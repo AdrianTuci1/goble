@@ -964,6 +964,22 @@ fn main() -> anyhow::Result<()> {
                     s.right_sidebar_open = true;
                     s.side_tabs = vec![goble_app::state::SideTabKind::Automations];
                     s.active_side_tab = 0;
+                    s.crons = vec![
+                        goble_app::ui::CronEntry {
+                            id: "nightly-audit".into(),
+                            name: "Nightly audit".into(),
+                            schedule: "Every day at 02:00".into(),
+                            last_run: "2h ago".into(),
+                            enabled: true,
+                        },
+                        goble_app::ui::CronEntry {
+                            id: "pr-digest".into(),
+                            name: "PR digest".into(),
+                            schedule: "Every Friday at 16:00".into(),
+                            last_run: "6d ago".into(),
+                            enabled: false,
+                        },
+                    ];
                 }
                 if name == "side-file-tab" {
                     let file = repo_path.join("src/lib.rs").to_string_lossy().to_string();

@@ -2299,6 +2299,551 @@ mod tests {
         }
     }
 
+    /// Render one frame with the pointer at `at`, so hover-only paint (a tab
+    /// chip's close X, the See all ink swap) is in the command list.
+    fn render_at(
+        root: &mut Box<dyn Element>,
+        app: &AppContext,
+        size: Vector2F,
+        at: Vector2F,
+    ) -> Vec<RenderCommand> {
+        let constraint = goble_ui::elements::SizeConstraint::loose(size);
+        let mut layout_ctx = goble_ui::elements::LayoutContext::default();
+        let _ = root.layout(constraint, &mut layout_ctx, app);
+        let renderer = Renderer::new();
+        let mut paint_ctx = goble_ui::elements::PaintContext::new(renderer);
+        paint_ctx.cursor_position = at;
+        paint_ctx.cursor_inside = true;
+        root.paint(vec2f(0.0, 0.0), &mut paint_ctx, app);
+        paint_ctx
+            .renderer
+            .take()
+            .map(|renderer| renderer.commands().to_vec())
+            .unwrap_or_default()
+    }
+
+    /// The x a chip's label needs at its 12.5 pt medium font, so a test can
+    /// aim at the chip's own centre rather than at its left edge.
+    fn chip_label_width(label: &str) -> f32 {
+        goble_ui::platform::text_atlas::advance_width(
+            label,
+            12.5,
+            goble_ui::platform::text_atlas::FontWeight::Medium,
+            goble_ui::theme::FontFamily::System,
+            false,
+        )
+    }
+
+    fn topbar_text_origin(commands: &[RenderCommand], label: &str) -> Option<Vector2F> {
+        commands.iter().find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. }
+                if text == label && origin.y < crate::ui::chrome::CHROME_HEIGHT =>
+            {
+                Some(*origin)
+            }
+            _ => None,
+        })
+    }
+
+    /// Seed the live Overview data: six questions in the side-panel Agent
+    /// conversation and fifty running tool calls on the active pane. Returns
+    /// the pane's real task descriptions (the same the Overview draws).
+    fn seed_overview_live(state: &Rc<RefCell<UiState>>) -> Vec<String> {
+        let mut s = state.borrow_mut();
+        s.right_sidebar_open = true;
+        s.side_tabs = vec![SideTabKind::Overview];
+        s.active_side_tab = 0;
+        s.global_search_focused = true;
+        s.ensure_pane_controls();
+        {
+            let runtime = s
+                .pane_runtime
+                .entry(crate::state::SIDE_AGENT_PANE_ID)
+                .or_default();
+            runtime.messages.clear();
+            for index in 1..=6 {
+                runtime.messages.push(goble_ui::ChatMessage::new(
+                    goble_ui::ChatRole::User,
+                    vec![goble_ui::ChatFragment::text(format!(
+                        "Side question {index:02}"
+                    ))],
+                ));
+                runtime.messages.push(goble_ui::ChatMessage::new(
+                    goble_ui::ChatRole::Assistant,
+                    vec![goble_ui::ChatFragment::text("Side answer")],
+                ));
+            }
+        }
+        let active = s.active_pane_id;
+        {
+            let runtime = s.pane_runtime.entry(active).or_default();
+            for index in 0..50 {
+                let id = format!("overview-task-{index:02}");
+                runtime.in_flight_tools.insert(
+                    id.clone(),
+                    goble_ui::ToolCall {
+                        id,
+                        name: "Shell".to_string(),
+                        arguments: format!("{{\"command\":\"background task {index:02}\"}}"),
+                        status: ToolCallStatus::Running,
+                        result: None,
+                        diff: None,
+                    },
+                );
+            }
+        }
+        s.pane_live_work(active)
+            .into_iter()
+            .map(|item| item.description)
+            .collect()
+    }
+
+    fn drawn_texts(commands: &[RenderCommand]) -> Vec<String> {
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// 639/640: with real side questions and real running tasks the Overview
+    /// shows both sections with their live counts and only the LAST four rows.
+    #[test]
+    fn overview_lists_real_side_questions_and_running_tasks_last_four() {
+        let app = AppContext::default();
+        let (mut root, state, _dir) = app_root();
+        let tasks = seed_overview_live(&state);
+        assert_eq!(tasks.len(), 50, "the pane holds fifty running tasks");
+        let commands = render_element(&mut root, window(), &app);
+        let texts = drawn_texts(&commands);
+        for expected in [
+            "Side Questions",
+            "6",
+            "Background Tasks",
+            "50",
+            "Side question 03",
+            "Side question 04",
+            "Side question 05",
+            "Side question 06",
+        ] {
+            assert!(
+                texts.iter().any(|text| text == expected),
+                "the Overview draws {expected:?}: {texts:?}"
+            );
+        }
+        assert_eq!(
+            texts.iter().filter(|text| *text == "Open").count(),
+            1,
+            "only the current side question is marked Open"
+        );
+        assert!(
+            !texts
+                .iter()
+                .any(|text| text == "Side question 01" || text == "Side question 02"),
+            "the section keeps the last four questions only: {texts:?}"
+        );
+        for task in &tasks[46..] {
+            assert!(
+                texts.iter().any(|text| text == task),
+                "the last-four task {task:?} is drawn: {texts:?}"
+            );
+        }
+        for task in &tasks[..46] {
+            assert!(
+                !texts.iter().any(|text| text == task),
+                "the older task {task:?} is folded away: {texts:?}"
+            );
+        }
+    }
+
+    /// 640: See all shows every row, See less folds back, and the choice lives
+    /// in app state so the next frame keeps it.
+    #[test]
+    fn overview_see_all_expands_persists_and_folds_back() {
+        let app = AppContext::default();
+        let (mut root, state, _dir) = app_root();
+        seed_overview_live(&state);
+        let commands = render_element(&mut root, window(), &app);
+        let see_all = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == "See all" => {
+                    Some(*origin + vec2f(10.0, 5.0))
+                }
+                _ => None,
+            })
+            .expect("the side-questions See all");
+        click(&mut root, &app, see_all);
+        let commands = render_element(&mut root, window(), &app);
+        let texts = drawn_texts(&commands);
+        assert!(
+            texts.iter().any(|text| text == "See less"),
+            "See all became See less: {texts:?}"
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|text| text == "Side question 01" || text == "Side question 02"),
+            "every side question is drawn once expanded: {texts:?}"
+        );
+        // A second frame with no new click keeps the expanded state.
+        let commands = render_element(&mut root, window(), &app);
+        let texts = drawn_texts(&commands);
+        assert!(
+            texts.iter().any(|text| text == "See less"),
+            "the toggle persists across the frame rebuild: {texts:?}"
+        );
+        let see_less = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == "See less" => {
+                    Some(*origin + vec2f(10.0, 5.0))
+                }
+                _ => None,
+            })
+            .expect("the See less control");
+        click(&mut root, &app, see_less);
+        let commands = render_element(&mut root, window(), &app);
+        let texts = drawn_texts(&commands);
+        assert!(
+            texts.iter().any(|text| text == "See all"),
+            "See less folds back to See all: {texts:?}"
+        );
+        assert!(
+            !texts
+                .iter()
+                .any(|text| text == "Side question 01" || text == "Side question 02"),
+            "the folded section keeps the last four only: {texts:?}"
+        );
+    }
+
+    /// 640: See all is text only — muted at rest, normal ink under the pointer,
+    /// with no background band added.
+    #[test]
+    fn overview_see_all_turns_to_ink_without_a_background() {
+        let app = AppContext::default();
+        let (mut root, state, _dir) = app_root();
+        seed_overview_live(&state);
+        let commands = render_element(&mut root, window(), &app);
+        let (origin, rest_color) = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText {
+                    text,
+                    origin,
+                    color,
+                    ..
+                } if text == "See all" => Some((*origin, *color)),
+                _ => None,
+            })
+            .expect("the See all control");
+        assert_eq!(
+            rest_color,
+            app.theme.color(ColorToken::Muted),
+            "See all is muted at rest"
+        );
+        let label = rectf(origin.x, origin.y, 40.0, 14.0);
+        let fills_at = |commands: &[RenderCommand]| {
+            commands
+                .iter()
+                .filter(|command| match command {
+                    RenderCommand::FillRect { rect, .. } => {
+                        rect.min_x() <= label.min_x()
+                            && rect.max_x() >= label.max_x()
+                            && rect.min_y() <= label.min_y()
+                            && rect.max_y() >= label.max_y()
+                    }
+                    _ => false,
+                })
+                .count()
+        };
+        let rest_fills = fills_at(&commands);
+        let commands = render_at(&mut root, &app, window(), origin + vec2f(10.0, 5.0));
+        let (hover_color, hover_fills) = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, color, .. } if text == "See all" => {
+                    Some((*color, fills_at(&commands)))
+                }
+                _ => None,
+            })
+            .expect("the hovered See all control");
+        assert_eq!(
+            hover_color,
+            app.theme.color(ColorToken::Text),
+            "See all turns to normal ink under the pointer"
+        );
+        assert_eq!(
+            hover_fills, rest_fills,
+            "See all paints no background on hover"
+        );
+    }
+
+    /// 641: the search field is the pinned header: scrolling the rows below it
+    /// leaves the search where it was and only moves the list.
+    #[test]
+    fn overview_search_header_stays_pinned_while_the_list_scrolls() {
+        let app = AppContext::default();
+        let (mut root, state, _dir) = app_root();
+        seed_overview_live(&state);
+        {
+            let mut s = state.borrow_mut();
+            s.overview_expanded_sections
+                .insert("side-questions".to_string());
+            s.overview_expanded_sections
+                .insert("background-tasks".to_string());
+        }
+        let commands = render_element(&mut root, window(), &app);
+        let search_y = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == "Search or enter a URL" => {
+                    Some(origin.y)
+                }
+                _ => None,
+            })
+            .expect("the pinned search field");
+        let question_y = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == "Side question 04" => {
+                    Some(origin.y)
+                }
+                _ => None,
+            })
+            .expect("a list row below the header");
+        let mut ctx = EventContext;
+        let over_list = vec2f(820.0, 520.0);
+        let _ = root.dispatch_event(
+            &DispatchedEvent::MouseMove {
+                position: over_list,
+            },
+            &mut ctx,
+            &app,
+        );
+        assert!(
+            root.dispatch_event(
+                &DispatchedEvent::Scroll {
+                    delta: vec2f(0.0, -180.0),
+                    precise: false,
+                },
+                &mut ctx,
+                &app,
+            ),
+            "the wheel belongs to the Overview list"
+        );
+        assert!(
+            state.borrow().overview_scroll.borrow().offset() > 0.0,
+            "the list really scrolled"
+        );
+        let commands = render_element(&mut root, window(), &app);
+        let search_after = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == "Search or enter a URL" => {
+                    Some(origin.y)
+                }
+                _ => None,
+            })
+            .expect("the pinned search field after the scroll");
+        assert!(
+            (search_after - search_y).abs() < 0.01,
+            "the search header stays at {search_y}, was {search_after}"
+        );
+        let question_after = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == "Side question 04" => {
+                    Some(origin.y)
+                }
+                _ => None,
+            })
+            .expect("the same row after the scroll");
+        assert!(
+            question_after < question_y - 10.0,
+            "the list moved under the fixed header ({question_y} -> {question_after})"
+        );
+    }
+
+    /// 652-654: a real left click at the centre of each visible chip switches
+    /// the active tab and the content, whatever tab was showing before.
+    #[test]
+    fn every_side_tab_chip_centre_switches_the_active_tab() {
+        let app = AppContext::default();
+        let (mut root, state, _dir) = app_root();
+        let kinds = [
+            SideTabKind::Terminal,
+            SideTabKind::Agent,
+            SideTabKind::Files,
+            SideTabKind::TaskOutput,
+        ];
+        {
+            let mut s = state.borrow_mut();
+            s.right_sidebar_open = true;
+            s.side_tabs = kinds.to_vec();
+            s.active_side_tab = 0;
+        }
+        let wide = vec2f(1600.0, 1000.0);
+        for (index, kind) in kinds.iter().enumerate().skip(1) {
+            let commands = render_element(&mut root, wide, &app);
+            let origin = topbar_text_origin(&commands, kind.title()).unwrap_or_else(|| {
+                let drawn: Vec<(String, f32)> = commands
+                    .iter()
+                    .filter_map(|command| match command {
+                        RenderCommand::DrawText { text, origin, .. } => {
+                            Some((text.clone(), origin.y))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                panic!(
+                    "the {:?} chip is drawn: tabs={:?} active={} drawn={drawn:?}",
+                    kind,
+                    state.borrow().side_tabs,
+                    state.borrow().active_side_tab
+                )
+            });
+            let centre = origin + vec2f(chip_label_width(kind.title()) / 2.0, 7.0);
+            click(&mut root, &app, centre);
+            assert_eq!(
+                state.borrow().active_side_tab,
+                index,
+                "a click at the {:?} chip centre selects it",
+                kind
+            );
+            assert_eq!(state.borrow().active_side_tab_kind(), *kind);
+        }
+    }
+
+    /// 652-654: after a horizontal wheel scroll the painted chip centres are
+    /// still the hit targets, so a click on an off-screen-before tab selects it.
+    #[test]
+    fn a_scrolled_strip_chip_click_selects_through_the_scroll_offset() {
+        let app = AppContext::default();
+        let (mut root, state, _dir) = app_root();
+        {
+            let mut s = state.borrow_mut();
+            s.right_sidebar_open = true;
+            s.side_tabs = vec![
+                SideTabKind::Terminal,
+                SideTabKind::Agent,
+                SideTabKind::Files,
+                SideTabKind::TaskOutput,
+                SideTabKind::Review,
+                SideTabKind::Browser,
+            ];
+            s.active_side_tab = 0;
+        }
+        let size = window();
+        let commands = render_element(&mut root, size, &app);
+        let first = topbar_text_origin(&commands, "Terminal").expect("the first chip");
+        let mut ctx = EventContext;
+        let _ = root.dispatch_event(
+            &DispatchedEvent::MouseMove {
+                position: first + vec2f(4.0, 8.0),
+            },
+            &mut ctx,
+            &app,
+        );
+        assert!(
+            root.dispatch_event(
+                &DispatchedEvent::Scroll {
+                    delta: vec2f(-340.0, 0.0),
+                    precise: false,
+                },
+                &mut ctx,
+                &app,
+            ),
+            "the horizontal notch belongs to the chip strip"
+        );
+        let commands = render_element(&mut root, size, &app);
+        let review = topbar_text_origin(&commands, "Review").unwrap_or_else(|| {
+            let drawn: Vec<(String, f32, f32)> = commands
+                .iter()
+                .filter_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. } => {
+                        Some((text.clone(), origin.x, origin.y))
+                    }
+                    _ => None,
+                })
+                .collect();
+            panic!(
+                "Review is visible after the strip scroll: offset={} drawn={drawn:?}",
+                state.borrow().overview_scroll.borrow().offset()
+            )
+        });
+        assert!(
+            review.x >= 0.0 && review.x <= size.x,
+            "the Review chip paints inside the strip viewport: {review:?}"
+        );
+        let centre = review + vec2f(chip_label_width("Review") / 2.0, 7.0);
+        click(&mut root, &app, centre);
+        assert_eq!(
+            state.borrow().active_side_tab_kind(),
+            SideTabKind::Review,
+            "the click maps through the strip's scroll offset"
+        );
+        assert_eq!(state.borrow().active_side_tab, 4);
+    }
+
+    /// 652-654: the hover X closes the chip it belongs to; it never selects
+    /// that chip instead.
+    #[test]
+    fn a_chip_close_click_closes_the_tab_without_selecting_it() {
+        let app = AppContext::default();
+        let (mut root, state, _dir) = app_root();
+        {
+            let mut s = state.borrow_mut();
+            s.right_sidebar_open = true;
+            s.side_tabs = vec![
+                SideTabKind::Terminal,
+                SideTabKind::Agent,
+                SideTabKind::Files,
+            ];
+            s.active_side_tab = 0;
+        }
+        let commands = render_element(&mut root, window(), &app);
+        let origin = topbar_text_origin(&commands, "Side Question").expect("the middle chip");
+        let chip_centre = origin + vec2f(chip_label_width("Side Question") / 2.0, 7.0);
+        let commands = render_at(&mut root, &app, window(), chip_centre);
+        let close = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawIcon {
+                    name, origin, size, ..
+                } if name == "x-close" && origin.y < crate::ui::chrome::CHROME_HEIGHT => {
+                    Some(*origin + vec2f(*size / 2.0, *size / 2.0))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| {
+                let icons: Vec<(String, Vector2F, f32)> = commands
+                    .iter()
+                    .filter_map(|command| match command {
+                        RenderCommand::DrawIcon {
+                            name, origin, size, ..
+                        } => Some((name.clone(), *origin, *size)),
+                        _ => None,
+                    })
+                    .collect();
+                panic!("hovering the chip at {chip_centre:?} paints its close X: {icons:?}")
+            });
+        click(&mut root, &app, close);
+        let s = state.borrow();
+        assert_eq!(
+            s.side_tabs,
+            vec![SideTabKind::Terminal, SideTabKind::Files],
+            "the X closed the second tab"
+        );
+        assert_eq!(
+            s.active_side_tab, 0,
+            "closing an inactive tab does not select it"
+        );
+        assert_eq!(s.active_side_tab_kind(), SideTabKind::Terminal);
+    }
+
     /// The sidebar auto-collapses below its responsive breakpoint and the
     /// preference restores it when the window grows: with the sidebar gone the
     /// panes take the frame from the panel inset.

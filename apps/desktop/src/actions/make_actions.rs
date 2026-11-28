@@ -267,6 +267,7 @@ pub fn make_actions(
     let on_toggle_conversations_expanded = Rc::clone(&state);
     let on_select_sidebar_view = Rc::clone(&state);
     let on_toggle_section = Rc::clone(&state);
+    let on_toggle_overview_see_all = Rc::clone(&state);
     let on_toggle_star = Rc::clone(&state);
     let desktop_toggle_star = desktop.clone();
     let on_session_rename_start = Rc::clone(&state);
@@ -2598,6 +2599,12 @@ pub fn make_actions(
             let mut state = on_toggle_section.borrow_mut();
             if !state.collapsed_sections.remove(&key) {
                 state.collapsed_sections.insert(key);
+            }
+        })),
+        on_toggle_overview_see_all: Rc::new(RefCell::new(move |key: String| {
+            let mut state = on_toggle_overview_see_all.borrow_mut();
+            if !state.overview_expanded_sections.remove(&key) {
+                state.overview_expanded_sections.insert(key);
             }
         })),
         on_toggle_star: Rc::new(RefCell::new(move |id: String| {

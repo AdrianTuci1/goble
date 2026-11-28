@@ -639,6 +639,15 @@ pub struct UiState {
     /// Scroll offsets of the project explorer's and the global search's lists.
     pub explorer_scroll: Rc<RefCell<ScrollState>>,
     pub global_search_scroll: Rc<RefCell<ScrollState>>,
+    /// The Overview launcher's sections the user expanded with "See all", by
+    /// key (`side-questions`, `background-tasks`). App-owned so the toggle
+    /// survives the per-frame element rebuild: the search header is pinned and
+    /// only the list under it scrolls, so a fold must not reset when the list
+    /// moves.
+    pub overview_expanded_sections: HashSet<String>,
+    /// The Overview launcher's list scroll offset. The section list is rebuilt
+    /// every frame; this keeps the user's place below the pinned search field.
+    pub overview_scroll: Rc<RefCell<ScrollState>>,
     /// Q: the centered spotlight window opened by the topbar Search.
     pub spotlight: crate::ui::spotlight::SpotlightState,
     /// Whether the topbar workspace frame is in inline-rename mode (entered by

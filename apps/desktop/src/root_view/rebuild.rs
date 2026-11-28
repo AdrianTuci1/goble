@@ -700,6 +700,14 @@ impl RootView {
                 sidebar_scroll: s.sidebar_scroll.clone(),
                 explorer_scroll: s.explorer_scroll.clone(),
                 global_search_scroll: s.global_search_scroll.clone(),
+                side_questions: s.side_questions(),
+                overview_expanded_sections: {
+                    let mut keys: Vec<String> =
+                        s.overview_expanded_sections.iter().cloned().collect();
+                    keys.sort();
+                    keys
+                },
+                overview_scroll: s.overview_scroll.clone(),
                 space_rename_editing: s.space_rename_editing,
                 command_held: s.command_held,
                 space_rename_draft: s.space_rename_draft.clone(),

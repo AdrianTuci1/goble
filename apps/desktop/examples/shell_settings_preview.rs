@@ -181,6 +181,12 @@ fn main() -> anyhow::Result<()> {
                 SettingsCategory::General,
             ),
             (
+                "side-tabs-active",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
                 "side-tabs-hover",
                 vec2f(1600.0, 1000.0),
                 false,
@@ -278,6 +284,12 @@ fn main() -> anyhow::Result<()> {
             ),
             (
                 "overview",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "overview-live",
                 vec2f(1600.0, 1000.0),
                 false,
                 SettingsCategory::General,
@@ -690,6 +702,18 @@ fn main() -> anyhow::Result<()> {
                         ),
                     );
                 }
+                if name == "side-tabs-active" {
+                    // The panel after a real switch: four chips, the third
+                    // selected, so the active chip state is in the shot.
+                    s.right_sidebar_open = true;
+                    s.side_tabs = vec![
+                        goble_app::state::SideTabKind::Terminal,
+                        goble_app::state::SideTabKind::Agent,
+                        goble_app::state::SideTabKind::Files,
+                        goble_app::state::SideTabKind::Review,
+                    ];
+                    s.active_side_tab = 2;
+                }
                 if name == "side-tabs-overflow" {
                     s.right_sidebar_open = true;
                     s.side_tabs = vec![
@@ -1029,6 +1053,70 @@ fn main() -> anyhow::Result<()> {
                 if name == "overview-popover" {
                     s.right_sidebar_open = true;
                     *s.chrome_overview_open.borrow_mut() = true;
+                }
+                if name == "overview-live" {
+                    // 642: six real side questions and fifty real running
+                    // tasks, with the search focused. The list is scrolled and
+                    // the pointer rests on See all in the final render.
+                    s.right_sidebar_open = true;
+                    s.side_tabs = vec![goble_app::state::SideTabKind::Overview];
+                    s.active_side_tab = 0;
+                    s.global_search_focused = true;
+                    s.ensure_pane_controls();
+                    {
+                        let runtime = s
+                            .pane_runtime
+                            .entry(goble_app::state::SIDE_AGENT_PANE_ID)
+                            .or_default();
+                        runtime.messages.clear();
+                        for question in [
+                            "Estimate Timp Credite Modal",
+                            "Durata Procesului Curent",
+                            "Romanian Traffic Signs in Training",
+                            "Estimated Training Time For 12 Epochs",
+                            "Which policy checkpoint is current?",
+                            "How long until the deploy finishes?",
+                        ] {
+                            runtime.messages.push(goble_ui::ChatMessage::new(
+                                goble_ui::ChatRole::User,
+                                vec![goble_ui::ChatFragment::text(question)],
+                            ));
+                            runtime.messages.push(goble_ui::ChatMessage::new(
+                                goble_ui::ChatRole::Assistant,
+                                vec![goble_ui::ChatFragment::text("Here is the answer.")],
+                            ));
+                        }
+                    }
+                    let active = s.active_pane_id;
+                    let runtime = s.pane_runtime.entry(active).or_default();
+                    for (index, command) in [
+                        "Run compileall and full pytest suite",
+                        "Render 2m30s UE5.8 showcase on Modal",
+                        "Evaluate policy_rl_ppo.pt closed-loop on Modal",
+                        "Upload the release assets to the bucket",
+                        "Watch Release v1.1.0 workflow run",
+                        "Rebuild the native preview bundle",
+                        "Probe the antigravity harness catalog",
+                        "Scan the workspace for stale screenshots",
+                    ]
+                    .into_iter()
+                    .cycle()
+                    .take(50)
+                    .enumerate()
+                    {
+                        let id = format!("overview-live-task-{index:02}");
+                        runtime.in_flight_tools.insert(
+                            id.clone(),
+                            goble_ui::ToolCall {
+                                id,
+                                name: "Shell".to_string(),
+                                arguments: format!("{{\"command\":\"{command} {index:02}\"}}"),
+                                status: goble_core::harness::ToolCallStatus::Running,
+                                result: None,
+                                diff: None,
+                            },
+                        );
+                    }
                 }
                 if name == "overview" {
                     s.right_sidebar_open = true;
@@ -1396,6 +1484,45 @@ fn main() -> anyhow::Result<()> {
                         size.y,
                         1.0,
                         origin + vec2f(20.0, 4.0),
+                        None,
+                        &path,
+                    );
+                }
+            }
+            if name == "overview-live" {
+                // Scroll the list under the pinned header, then paint with the
+                // pointer on the side-questions "See all" control.
+                let mut ctx = EventContext;
+                let _ = root.dispatch_event(
+                    &DispatchedEvent::MouseMove {
+                        position: vec2f(size.x - 160.0, 520.0),
+                    },
+                    &mut ctx,
+                    &app,
+                );
+                let _ = root.dispatch_event(
+                    &DispatchedEvent::Scroll {
+                        delta: vec2f(0.0, -160.0),
+                        precise: false,
+                    },
+                    &mut ctx,
+                    &app,
+                );
+                let commands = raster::render_commands(&mut root, size, &app);
+                if let Some(origin) = commands.iter().find_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. } if text == "See all" => {
+                        Some(*origin)
+                    }
+                    _ => None,
+                }) {
+                    let _ = raster::render_element_to_png_at(
+                        &assets,
+                        &app,
+                        &mut root,
+                        size.x,
+                        size.y,
+                        1.0,
+                        origin + vec2f(18.0, 5.0),
                         None,
                         &path,
                     );

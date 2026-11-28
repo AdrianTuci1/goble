@@ -582,6 +582,14 @@ pub struct UiSnapshot {
     /// Scroll offsets of the project explorer's and the global search's lists.
     pub explorer_scroll: Rc<RefCell<ScrollState>>,
     pub global_search_scroll: Rc<RefCell<ScrollState>>,
+    /// 639: the live side questions asked in the side-panel Agent conversation,
+    /// newest last. Read from that conversation's own runtime rows, so the
+    /// Overview's count and rows are real.
+    pub side_questions: Vec<crate::state::SideQuestion>,
+    /// 640: the Overview sections expanded with "See all", by key, and the
+    /// scroll offset of the section list under the pinned search header.
+    pub overview_expanded_sections: Vec<String>,
+    pub overview_scroll: Rc<RefCell<ScrollState>>,
     /// Whether the topbar workspace frame is in inline-rename mode.
     pub space_rename_editing: bool,
     /// Whether the platform's chord modifier (Command on macOS, Ctrl elsewhere)

@@ -231,6 +231,23 @@ pub struct PaneWorkItem {
     pub description: String,
 }
 
+/// One question the user asked in the side-panel Agent conversation.
+///
+/// The Side Question tab is a real conversation of its own ([`SIDE_AGENT_PANE_ID`]),
+/// so its questions are the user rows of that conversation's transcript. The
+/// Overview lists them as the live "Side Questions" section instead of a
+/// placeholder; the newest one is the question the tab currently has open.
+///
+/// [`SIDE_AGENT_PANE_ID`]: crate::state::SIDE_AGENT_PANE_ID
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SideQuestion {
+    /// The first line of the question, which is what the Overview row draws.
+    pub title: String,
+    /// Whether this is the question the Side Question tab has open: the newest
+    /// one, marked "Open" in the Overview list.
+    pub active: bool,
+}
+
 /// What a [`PaneWorkItem`] is, spelled in the chip's tooltip. Durable scheduled
 /// tasks and workflows have no kind here because nothing attributes them to a
 /// pane: they are registered app-wide, so they stay on the app-level cue.

@@ -86,6 +86,11 @@ const OVERVIEW_MENU_ID: MenuId = "chrome.overview";
 const OVERVIEW_TASKS_KEY: &str = "chrome.overview.background-tasks";
 const OVERVIEW_SUBAGENTS_KEY: &str = "chrome.overview.subagents";
 const OVERVIEW_WORKFLOWS_KEY: &str = "chrome.overview.workflows";
+/// 640: the `overview_expanded_sections` keys the launcher's "See all" toggles
+/// use. The launcher shows the last four rows of a section until its key is
+/// here, then every row; the fold is app-owned, so it survives the rebuild.
+const OVERVIEW_SIDE_QUESTIONS_SEE_ALL: &str = "side-questions";
+const OVERVIEW_TASKS_SEE_ALL: &str = "background-tasks";
 
 thread_local! {
     // Session-only element state the snapshot has no field for: the tab
@@ -100,7 +105,7 @@ thread_local! {
     static OVERVIEW_SCROLL: Rc<RefCell<ScrollState>> =
         Rc::new(RefCell::new(ScrollState::default()));
     static OVERVIEW_HIGHLIGHT: Cell<usize> = Cell::new(0);
-    static SIDE_TAB_REVEAL: Cell<Option<(usize, usize, f32)>> = Cell::new(None);
+    static SIDE_TAB_REVEAL: Cell<Option<(usize, usize, i32)>> = Cell::new(None);
 }
 
 fn side_tab_scroll() -> Rc<RefCell<ScrollState>> {
@@ -1020,7 +1025,12 @@ impl TabStripScroller {
         if viewport <= 0.0 || self.widths.is_empty() {
             return;
         }
-        let key = (self.active, self.tabs, viewport);
+        // The viewport is measured in subpixel layout units and can differ by
+        // a fraction between two frames with identical content (the text
+        // atlas rounds advances). Quantise it, so a manual horizontal scroll
+        // is not mistaken for a selection change and snapped back to the
+        // selected chip every frame.
+        let key = (self.active, self.tabs, viewport.round() as i32);
         let already = SIDE_TAB_REVEAL.with(|last| last.get() == Some(key));
         if already {
             return;
@@ -1789,6 +1799,129 @@ fn overview_info_row(app: &AppContext, icon: &'static str, label: &str) -> Box<d
     .finish()
 }
 
+/// 640: the muted "See all"/"See less" control. At rest it is muted ink; under
+/// the pointer the same text turns to the normal ink. It paints no background,
+/// fill or chip — the reference's toggle is text alone — and the whole padded
+/// line is its hit target.
+struct OverviewSeeAll {
+    muted: Box<dyn Element>,
+    ink: Box<dyn Element>,
+    padding: EdgeInsets,
+    on_click: Rc<RefCell<dyn FnMut()>>,
+    pressed: bool,
+    size: Option<Vector2F>,
+    origin: Option<Point>,
+}
+
+impl OverviewSeeAll {
+    fn new(app: &AppContext, expanded: bool, on_click: impl FnMut() + 'static) -> Self {
+        let label = if expanded { "See less" } else { "See all" };
+        let muted = Text::new(label)
+            .with_font_size(12.0)
+            .with_theme_color(ColorToken::Muted, app)
+            .with_max_lines(1)
+            .finish();
+        let ink = Text::new(label)
+            .with_font_size(12.0)
+            .with_theme_color(ColorToken::Text, app)
+            .with_max_lines(1)
+            .finish();
+        Self {
+            muted,
+            ink,
+            // The leading inset puts the label on the rows' text x, while the
+            // space to its right and below keeps a comfortable target.
+            padding: EdgeInsets::new(0.0, 4.0, 6.0, 4.0),
+            on_click: Rc::new(RefCell::new(on_click)),
+            pressed: false,
+            size: None,
+            origin: None,
+        }
+    }
+
+    fn finish(self) -> Box<dyn Element> {
+        Box::new(self)
+    }
+}
+
+impl Element for OverviewSeeAll {
+    fn layout(
+        &mut self,
+        constraint: SizeConstraint,
+        ctx: &mut LayoutContext,
+        app: &AppContext,
+    ) -> Vector2F {
+        let inner = SizeConstraint::new(
+            Vector2F::zero(),
+            vec2f(
+                (constraint.max.x - self.padding.left - self.padding.right).max(0.0),
+                (constraint.max.y - self.padding.top - self.padding.bottom).max(0.0),
+            ),
+        );
+        let muted = self.muted.layout(inner, ctx, app);
+        let ink = self.ink.layout(inner, ctx, app);
+        let size = vec2f(
+            muted.x.max(ink.x) + self.padding.left + self.padding.right,
+            muted.y.max(ink.y) + self.padding.top + self.padding.bottom,
+        );
+        self.size = Some(size);
+        size
+    }
+
+    fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, app: &AppContext) {
+        self.origin = Some(Point::from_vec2f(origin, Default::default()));
+        let bounds = self.bounds();
+        let hovered = bounds.is_some_and(|bounds| ctx.hovered(bounds));
+        let at = vec2f(origin.x + self.padding.left, origin.y + self.padding.top);
+        if hovered {
+            self.ink.paint(at, ctx, app);
+        } else {
+            self.muted.paint(at, ctx, app);
+        }
+    }
+
+    fn size(&self) -> Option<Vector2F> {
+        self.size
+    }
+
+    fn origin(&self) -> Option<Point> {
+        self.origin
+    }
+
+    fn dispatch_event(
+        &mut self,
+        event: &DispatchedEvent,
+        _ctx: &mut EventContext,
+        _app: &AppContext,
+    ) -> bool {
+        let Some(bounds) = self.bounds() else {
+            return false;
+        };
+        match event {
+            DispatchedEvent::MouseDown {
+                position,
+                button: BUTTON_PRIMARY,
+            } if contains(bounds, *position) => {
+                self.pressed = true;
+                true
+            }
+            DispatchedEvent::MouseUp {
+                position,
+                button: BUTTON_PRIMARY,
+            } if self.pressed => {
+                self.pressed = false;
+                if contains(bounds, *position) {
+                    (self.on_click.borrow_mut())();
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        }
+    }
+}
+
 /// The Overview popover's body: the active pane's real Review/Files/Terminal
 /// actions, then the live background-task and sub-agent rows and the registered
 /// workflows. The last three groups fold through the same app-owned
@@ -2471,11 +2604,84 @@ fn build_overview_content(
     let mut sections = Flex::column()
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
         .with_spacing(4.0);
+
+    // 639/640: the side-panel Agent conversation's real questions, newest
+    // last. The newest one is the question the side tab has open, marked
+    // "Open"; the section shows its last four rows until "See all" expands it.
+    if !state.side_questions.is_empty() {
+        let expanded = state
+            .overview_expanded_sections
+            .iter()
+            .any(|key| key == OVERVIEW_SIDE_QUESTIONS_SEE_ALL);
+        let total = state.side_questions.len();
+        let first = if expanded || total <= 4 { 0 } else { total - 4 };
+        sections = sections.with_child(
+            Container::new(section_header(app, "Side Questions", total))
+                .with_padding(EdgeInsets::new(0.0, 12.0, 0.0, 0.0))
+                .finish(),
+        );
+        for question in &state.side_questions[first..] {
+            let on_side_tab = on_side_tab.clone();
+            let mut line = Flex::row()
+                .with_main_axis_size(MainAxisSize::Max)
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_spacing(10.0)
+                .with_child(
+                    Icon::new("side-question")
+                        .with_size(15.0)
+                        .with_theme_color(ColorToken::Muted, app)
+                        .finish(),
+                )
+                .with_child(
+                    Expanded::new(
+                        Text::new(question.title.clone())
+                            .with_font_size(13.0)
+                            .with_theme_color(ColorToken::Text, app)
+                            .with_max_lines(1)
+                            .finish(),
+                    )
+                    .finish(),
+                );
+            if question.active {
+                line = line.with_child(
+                    Text::new("Open")
+                        .with_font_size(12.5)
+                        .with_theme_color(ColorToken::Muted, app)
+                        .with_max_lines(1)
+                        .finish(),
+                );
+            }
+            sections = sections.with_child(
+                HoverRow::new(line.finish())
+                    .with_padding(EdgeInsets::new(6.0, 4.0, 6.0, 4.0))
+                    .with_corner_radius(8.0)
+                    .with_on_click(move || {
+                        (on_side_tab.borrow_mut())(SideTabAction::Add(SideTabKind::Agent))
+                    })
+                    .finish(),
+            );
+        }
+        if total > 4 {
+            let on_toggle_see_all = actions.on_toggle_overview_see_all.clone();
+            let key = OVERVIEW_SIDE_QUESTIONS_SEE_ALL.to_string();
+            sections = sections.with_child(
+                OverviewSeeAll::new(app, expanded, move || {
+                    (on_toggle_see_all.borrow_mut())(key.clone())
+                })
+                .finish(),
+            );
+        }
+    }
+
     let subagents: Vec<_> = pane
         .map(|pane| pane.sub_agents.values().cloned().collect())
         .unwrap_or_default();
     if !subagents.is_empty() {
-        sections = sections.with_child(section_header(app, "Subagents", subagents.len()));
+        sections = sections.with_child(
+            Container::new(section_header(app, "Subagents", subagents.len()))
+                .with_padding(EdgeInsets::new(0.0, 12.0, 0.0, 0.0))
+                .finish(),
+        );
         for row in &subagents {
             let open = actions.on_open_sub_agent.clone();
             let active = state.active_pane_id;
@@ -2510,6 +2716,9 @@ fn build_overview_content(
             );
         }
     }
+
+    // 639: the active pane's actual running tasks. The list is live work, not
+    // a placeholder; only the last four rows are drawn until "See all".
     let tasks: Vec<_> = state
         .pane_live_work
         .get(&active)
@@ -2521,12 +2730,18 @@ fn build_overview_content(
         })
         .unwrap_or_default();
     if !tasks.is_empty() {
+        let expanded = state
+            .overview_expanded_sections
+            .iter()
+            .any(|key| key == OVERVIEW_TASKS_SEE_ALL);
+        let total = tasks.len();
+        let first = if expanded || total <= 4 { 0 } else { total - 4 };
         sections = sections.with_child(
-            Container::new(section_header(app, "Background Tasks", tasks.len()))
-                .with_padding(EdgeInsets::new(12.0, 0.0, 0.0, 0.0))
+            Container::new(section_header(app, "Background Tasks", total))
+                .with_padding(EdgeInsets::new(0.0, 12.0, 0.0, 0.0))
                 .finish(),
         );
-        for task in tasks.iter().take(4) {
+        for task in &tasks[first..] {
             let text = task.description.to_ascii_lowercase();
             // 615: the running task uses the terminal-2 glyph with a blinking
             // cursor bar; a failed command uses circle-x; an elapsed/timed task
@@ -2538,52 +2753,64 @@ fn build_overview_content(
             } else {
                 ("terminal-2", None)
             };
+            let on_side_tab = on_side_tab.clone();
             sections = sections.with_child(
                 HoverRow::new(panel_row(app, icon, &task.description, false, trailing))
-                    .with_padding(EdgeInsets::new(10.0, 7.0, 10.0, 7.0))
+                    .with_padding(EdgeInsets::new(6.0, 4.0, 6.0, 4.0))
                     .with_corner_radius(8.0)
+                    .with_on_click(move || {
+                        (on_side_tab.borrow_mut())(SideTabAction::Add(SideTabKind::TaskOutput))
+                    })
                     .finish(),
             );
         }
-        if tasks.len() > 4 {
-            let on_side_tab = on_side_tab.clone();
+        if total > 4 {
+            let on_toggle_see_all = actions.on_toggle_overview_see_all.clone();
+            let key = OVERVIEW_TASKS_SEE_ALL.to_string();
             sections = sections.with_child(
-                HoverRow::new(
-                    Container::new(muted_line(app, "See all"))
-                        .with_padding(EdgeInsets::new(10.0, 4.0, 4.0, 4.0))
-                        .finish(),
-                )
-                .with_corner_radius(6.0)
-                .with_on_click(move || {
-                    (on_side_tab.borrow_mut())(SideTabAction::Add(SideTabKind::TaskOutput))
+                OverviewSeeAll::new(app, expanded, move || {
+                    (on_toggle_see_all.borrow_mut())(key.clone())
                 })
                 .finish(),
             );
         }
     }
 
-    let body = Flex::column()
+    // 641: the search field and kebab are the pinned header; everything below
+    // them is the one scrolling list. The header keeps its top gap and its
+    // small gap to the rows, and never travels with the wheel.
+    let list = Flex::column()
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
         .with_spacing(10.0)
-        .with_child(search_row)
         .with_child(results.finish())
         .with_child(rows.finish())
-        .with_child(
-            Container::new(sections.finish())
-                .with_padding(EdgeInsets::new(12.0, 0.0, 12.0, 0.0))
-                .finish(),
-        )
+        .with_child(sections.finish())
         .finish();
     // The reference launcher is a content column, not full-bleed: cap and
     // inset it while keeping the search field and kebab inside the same column.
-    let body = ConstrainedBox::new(
-        Container::new(body)
-            .with_padding(EdgeInsets::new(20.0, 0.0, 20.0, 0.0))
+    let header = ConstrainedBox::new(
+        Container::new(search_row)
+            .with_padding(EdgeInsets::new(20.0, 20.0, 20.0, 8.0))
             .finish(),
     )
     .with_max_width(980.0)
     .finish();
-    Scrollable::new(body, goble_ui::elements::Axis::Vertical).finish()
+    let list = ConstrainedBox::new(
+        Container::new(list)
+            .with_padding(EdgeInsets::new(20.0, 0.0, 20.0, 12.0))
+            .finish(),
+    )
+    .with_max_width(980.0)
+    .finish();
+    let list = Scrollable::new(list, goble_ui::elements::Axis::Vertical)
+        .with_state(state.overview_scroll.clone())
+        .finish();
+    Flex::column()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .with_child(header)
+        .with_child(Expanded::new(list).finish())
+        .finish()
 }
 
 /// AF: the per-tab content topbar. The Review tab owns a richer one inside

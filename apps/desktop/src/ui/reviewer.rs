@@ -29,6 +29,9 @@ use goble_ui::elements::{
 };
 use goble_ui::geometry::{rectf, vec2f, Vector2F};
 use goble_ui::platform::text_atlas::{wrapped_lines, FontWeight};
+/// 671: the 7px inner inset of every Review/explorer file row.
+pub(crate) const FILE_ROW_INSET: f32 = 7.0;
+
 use goble_ui::theme::{ColorToken, FontFamily};
 
 use super::pickers::{DiffDetail, DiffFileDetail};
@@ -608,6 +611,25 @@ struct ReviewDiff {
     origin: Option<Point>,
 }
 
+/// 677: the one gutter number a visual row draws. A split row is either the
+/// old-side cell (context/removed) or an added-only right cell.
+fn visible_line_number(
+    old_no: Option<u32>,
+    new_no: Option<u32>,
+    kind: DiffLineKind,
+    split: bool,
+) -> Option<u32> {
+    if split {
+        match kind {
+            DiffLineKind::Added => new_no,
+            DiffLineKind::Removed | DiffLineKind::Context => old_no,
+            _ => old_no.or(new_no),
+        }
+    } else {
+        new_no.or(old_no)
+    }
+}
+
 impl ReviewDiff {
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -777,50 +799,19 @@ impl ReviewDiff {
         let gutter = self.gutter_width();
         let color = Self::text_color(cell.kind, app);
         let muted = app.theme.color(ColorToken::Muted);
-        if self.split {
-            // 677: one number per visual row, not an old/new pair. Context
-            // shows the old side (left cell); an added-only right cell shows
-            // its new number.
-            if let Some(number) = cell.old_no {
-                draw_number(
-                    renderer,
-                    origin.x + gutter - 12.0,
-                    y,
-                    number,
-                    if cell.kind == DiffLineKind::Removed {
-                        color
-                    } else {
-                        muted
-                    },
-                );
-            } else if let Some(number) = cell.new_no {
-                draw_number(
-                    renderer,
-                    origin.x + gutter - 12.0,
-                    y,
-                    number,
-                    if cell.kind == DiffLineKind::Added {
-                        color
-                    } else {
-                        muted
-                    },
-                );
-            }
-        } else {
-            // 628: one gutter, carrying the number for the visible side.
-            if let Some(number) = cell.new_no.or(cell.old_no) {
-                draw_number(
-                    renderer,
-                    origin.x + gutter - 12.0,
-                    y,
-                    number,
-                    if matches!(cell.kind, DiffLineKind::Added | DiffLineKind::Removed) {
-                        color
-                    } else {
-                        muted
-                    },
-                );
-            }
+        // 677: one number per visual row, whichever side is visible.
+        if let Some(number) = visible_line_number(cell.old_no, cell.new_no, cell.kind, self.split) {
+            draw_number(
+                renderer,
+                origin.x + gutter - 12.0,
+                y,
+                number,
+                if matches!(cell.kind, DiffLineKind::Added | DiffLineKind::Removed) {
+                    color
+                } else {
+                    muted
+                },
+            );
         }
         let marker = Self::sign(cell.kind);
         if marker != " " {
@@ -1524,7 +1515,7 @@ pub(crate) fn files_changed_rail(
         // selected surface. The 1px rule is the row's only separator.
         let row = HoverRow::new(
             Container::new(row)
-                .with_padding(EdgeInsets::new(7.0, 9.0, 7.0, 9.0))
+                .with_padding(EdgeInsets::new(FILE_ROW_INSET, 9.0, FILE_ROW_INSET, 9.0))
                 .finish(),
         )
         .with_selected(sel)
@@ -1699,5 +1690,45 @@ pub(crate) fn badge_color(path: &str) -> ColorToken {
         "sh" | "bash" | "zsh" => ColorToken::Success,
         "md" => ColorToken::Text,
         _ => ColorToken::Muted,
+    }
+}
+
+#[cfg(test)]
+mod single_gutter_tests {
+    use super::*;
+
+    /// 671/666/667: measured row inset and header metrics.
+    #[test]
+    fn file_row_insets_are_seven_px_and_header_is_compact() {
+        assert_eq!(FILE_ROW_INSET, 7.0);
+        assert_eq!(crate::ui::diff_panel::FILE_HEADER_HEIGHT, 31.0);
+        assert_eq!(crate::ui::chrome::CHROME_HEIGHT, 44.0);
+    }
+
+    /// 677: each visual row yields exactly one gutter number.
+    #[test]
+    fn a_split_row_has_one_visible_line_number() {
+        let context = LogicalCell {
+            old_no: Some(7),
+            new_no: Some(9),
+            kind: DiffLineKind::Context,
+            text: "x".into(),
+        };
+        assert_eq!(visible_line_number(context.old_no, context.new_no, context.kind, true), Some(7));
+        assert_eq!(visible_line_number(context.old_no, context.new_no, context.kind, false), Some(9));
+        let added = LogicalCell {
+            old_no: None,
+            new_no: Some(10),
+            kind: DiffLineKind::Added,
+            text: "x".into(),
+        };
+        assert_eq!(visible_line_number(added.old_no, added.new_no, added.kind, true), Some(10));
+        let removed = LogicalCell {
+            old_no: Some(8),
+            new_no: None,
+            kind: DiffLineKind::Removed,
+            text: "x".into(),
+        };
+        assert_eq!(visible_line_number(removed.old_no, removed.new_no, removed.kind, true), Some(8));
     }
 }

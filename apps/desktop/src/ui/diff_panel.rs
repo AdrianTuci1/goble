@@ -73,7 +73,7 @@ const COMPACT_COMMIT: f32 = 280.0;
 /// heights those blocks are laid out at, and a test pins the editor's rows to
 /// the same box the field uses.
 /// DSH's changed-file card header: a 40pt file tile in a 60pt row.
-const FILE_HEADER_HEIGHT: f32 = 31.0;
+pub(crate) const FILE_HEADER_HEIGHT: f32 = 31.0;
 const FILE_TILE_SIZE: f32 = 40.0;
 /// The height of the review's controls bar under the pane's topbar, and of the
 /// hairline that separates the two. The bars are the pane's overlay chrome, so
@@ -1547,7 +1547,7 @@ fn file_header(
     let header = HoverRow::new(
         ConstrainedBox::new(
             Container::new(row)
-                .with_padding(EdgeInsets::new(7.0, 8.0, 7.0, 8.0))
+                .with_padding(EdgeInsets::new(reviewer::FILE_ROW_INSET, 8.0, reviewer::FILE_ROW_INSET, 8.0))
                 .finish(),
         )
         .with_width(content_width)

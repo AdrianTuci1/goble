@@ -325,7 +325,10 @@ pub(crate) fn build_review_tab(
             * crate::ui::build::resolved_side_split_ratio(state.side_split_ratio, area_width))
         .max(240.0)
     };
-    let show_rail = panel_width >= 520.0;
+    let show_rail = panel_width >= 520.0
+        && controls
+            .as_ref()
+            .is_none_or(|controls| *controls.diff_sidebar.borrow());
     let compact = panel_width < 900.0;
 
     let mut column = Flex::column()

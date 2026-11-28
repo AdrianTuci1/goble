@@ -529,6 +529,18 @@ fn main() -> anyhow::Result<()> {
                 SettingsCategory::General,
             ),
             (
+                "split-review-many",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "split-review-collapsed",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
                 "split-review-narrow",
                 vec2f(1200.0, 900.0),
                 false,
@@ -596,10 +608,27 @@ fn main() -> anyhow::Result<()> {
                     s.side_tabs = vec![goble_app::state::SideTabKind::Review];
                     s.active_side_tab = 0;
                     let pane = s.active_pane_id;
+                    if name.contains("many") || name.contains("collapsed") {
+                        for index in 0..12 {
+                            let path = repo_path.join(format!("src/generated_{index}.rs"));
+                            std::fs::write(
+                                &path,
+                                format!("pub fn generated_{index}() -> usize {{ {index} }}\n"),
+                            )?;
+                            let _ = std::process::Command::new("git")
+                                .arg("-C")
+                                .arg(&repo_path)
+                                .args(["add", "src"])
+                                .status();
+                        }
+                    }
                     let root = repo_path.to_string_lossy().to_string();
                     s.pane_sessions.entry(pane).or_default().path = root.clone();
                     s.side_review = Some((pane, root));
                     s.select_diff_file(pane, None);
+                    if name.contains("collapsed") {
+                        *s.pane_controls_mut(pane).diff_sidebar.borrow_mut() = false;
+                    }
                     if !name.ends_with("narrow") {
                         // The reference's wrapped inline diff.
                         s.toggle_diff_wrap(pane);

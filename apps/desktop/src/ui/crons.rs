@@ -2,7 +2,8 @@
 
 use goble_ui::elements::{
     AppContext, Axis, Button, ButtonVariant, ConstrainedBox, Container, CrossAxisAlignment,
-    Divider, EdgeInsets, Element, Fill, Flex, HoverRow, Icon, MainAxisSize, Rect, Scrollable,
+    Divider, EdgeInsets, Element, Expanded, Fill, Flex, HoverRow, Icon, MainAxisSize, Rect,
+    Scrollable,
     Spacer, Switch, Text, TopbarButton,
 };
 use goble_ui::geometry::vec2f;
@@ -71,7 +72,9 @@ pub fn build_crons_drawer(
         .with_spacing(spacing);
     column = column.with_child(header);
     column = column.with_child(Divider::horizontal().finish());
-    column = column.with_child(Scrollable::new(list.finish(), Axis::Vertical).finish());
+    column = column.with_child(Expanded::new(
+        Scrollable::new(list.finish(), Axis::Vertical).finish(),
+    ).finish());
     column = column.with_child(create_button);
 
     Container::new(column.finish())

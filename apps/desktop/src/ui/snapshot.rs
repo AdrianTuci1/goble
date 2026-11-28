@@ -320,6 +320,10 @@ pub struct UiSnapshot {
     /// keyed by the call's id; shared with app state so a fold survives the
     /// per-frame rebuild.
     pub tool_fold: Rc<RefCell<HashMap<String, goble_ui::ToolDisplayMode>>>,
+    /// Fold per transcript card (questions, a terminal command, the work
+    /// thread), keyed by the card's own key; shared with app state so an open
+    /// card survives the rebuild.
+    pub card_fold: Rc<RefCell<HashMap<String, bool>>>,
     /// The tool row under the pointer, set by the row's own paint; the next
     /// frame draws that row's arrow and white label.
     pub tool_hover: Rc<RefCell<Option<String>>>,

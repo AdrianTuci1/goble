@@ -664,7 +664,12 @@ impl Element for ScrollDotsRail {
                 let is_hovered = hovered == Some(start);
                 let color = if active || is_hovered { ink } else { muted };
                 renderer.fill_rounded_rect(
-                    rectf(x, top - DOT_SIZE / 2.0, RAIL_WIDTH, (bottom - top) + LONG_SEGMENT),
+                    rectf(
+                        x,
+                        top - DOT_SIZE / 2.0,
+                        RAIL_WIDTH,
+                        (bottom - top) + LONG_SEGMENT,
+                    ),
                     color,
                     RAIL_WIDTH / 2.0,
                 );
@@ -675,10 +680,18 @@ impl Element for ScrollDotsRail {
                 if index == group.0 {
                     self.group_label(group)
                 } else {
-                    self.labels.get(index).map(String::as_str).unwrap_or("Turn").to_string()
+                    self.labels
+                        .get(index)
+                        .map(String::as_str)
+                        .unwrap_or("Turn")
+                        .to_string()
                 }
             } else {
-                self.labels.get(index).map(String::as_str).unwrap_or("Turn").to_string()
+                self.labels
+                    .get(index)
+                    .map(String::as_str)
+                    .unwrap_or("Turn")
+                    .to_string()
             };
             let anchor_y = origin.y + self.marker_y(fractions[index]);
             let card = rectf(
@@ -736,15 +749,11 @@ impl Element for ScrollDotsRail {
                         }
                     }
                     for (index, fraction) in fractions.iter().enumerate() {
-                        if self
-                            .tail_group()
-                            .is_some_and(|(start, _)| index >= start)
-                        {
+                        if self.tail_group().is_some_and(|(start, _)| index >= start) {
                             continue;
                         }
                         let y = origin.y() + self.marker_y(*fraction);
-                        let hit = if self.tail_group().is_none()
-                            && Some(index) == self.long_index()
+                        let hit = if self.tail_group().is_none() && Some(index) == self.long_index()
                         {
                             LONG_SEGMENT / 2.0
                         } else {
@@ -1495,6 +1504,7 @@ impl ChatView {
                     .with_tool_calls(message.tool_calls.clone())
                     .with_terminal_filters(self.terminal_filters.clone())
                     .with_reasoning_expanded(self.reasoning_expanded.clone())
+                    .with_card_fold(self.card_fold.clone())
                     .with_tool_fold(self.tool_fold.clone())
                     .with_tool_hover(self.tool_hover.clone())
                     .with_sub_agents(self.sub_agents.clone())
@@ -1683,9 +1693,9 @@ impl ChatView {
                 .finish(),
                 Axis::Vertical,
             )
-                .with_state(self.scroll.clone())
-                .with_bottom_anchor(true)
-                .finish();
+            .with_state(self.scroll.clone())
+            .with_bottom_anchor(true)
+            .finish();
             // The surface records what its text elements painted and draws the
             // selection over them; it is also the box the pointer is read
             // against, so a press outside the transcript clears the selection.

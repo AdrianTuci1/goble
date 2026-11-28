@@ -349,6 +349,10 @@ pub struct UiState {
     /// keyed by the call's id. Shared with the UI next to `reasoning_expanded`
     /// so a call the user folded stays folded across the per-frame rebuild.
     pub tool_fold: Rc<RefCell<HashMap<String, ToolDisplayMode>>>,
+    /// Per-transcript-card fold (questions, a terminal command, the work
+    /// thread), keyed by the card's own `key`. Shared with the UI so a card the
+    /// user opened stays open across the per-frame rebuild.
+    pub card_fold: Rc<RefCell<HashMap<String, bool>>>,
     /// The tool row (a chain's header, keyed by its group key) the pointer is
     /// over, reported by the row's own paint. The next frame reads it to draw
     /// the row's arrow and its white label without a hover band behind it.

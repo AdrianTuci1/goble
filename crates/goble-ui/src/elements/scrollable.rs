@@ -8,6 +8,7 @@ use crate::elements::{
 };
 use crate::event::DispatchedEvent;
 use crate::geometry::{rectf, vec2f, RectF, Vector2F};
+use crate::theme::ColorToken;
 
 /// How close to the end of the content counts as "at the end" when deciding
 /// whether a following region keeps following.
@@ -396,6 +397,16 @@ pub struct Scrollable {
     /// instead of filling the constraint (see
     /// [`Scrollable::with_fit_content`]).
     fit_content: bool,
+    /// Whether the viewport draws its own scrollbar track and thumb when the
+    /// content overflows. Off by default: the transcript's own rail is the
+    /// scrollbar for the long regions, and a nested body keeps the quiet,
+    /// chrome-free look. A horizontally scrolling table turns it on so the one
+    /// place it scrolls is visible.
+    scrollbar: bool,
+    /// Whether content that runs past an edge fades into the background there.
+    /// The left fade appears only once the region is scrolled off the start;
+    /// the right fade only while content remains past the end.
+    edge_fades: bool,
     /// The child's size from the last layout, which is what the flush above is
     /// measured against.
     content: Vector2F,
@@ -420,6 +431,8 @@ impl Scrollable {
             state: None,
             bottom_anchor: false,
             fit_content: false,
+            scrollbar: false,
+            edge_fades: false,
             content: Vector2F::zero(),
             pointer_over: false,
             cursor: None,
@@ -450,6 +463,21 @@ impl Scrollable {
     /// list fills the space it is given.
     pub fn with_fit_content(mut self, fit: bool) -> Self {
         self.fit_content = fit;
+        self
+    }
+
+    /// Draw the viewport's own scrollbar track and thumb while the content
+    /// overflows along the scroll axis.
+    pub fn with_scrollbar(mut self, show: bool) -> Self {
+        self.scrollbar = show;
+        self
+    }
+
+    /// Fade content out at the edges that still hold more of it: the left edge
+    /// once the region is scrolled off its start, the right edge while content
+    /// remains past its end.
+    pub fn with_edge_fades(mut self, show: bool) -> Self {
+        self.edge_fades = show;
         self
     }
 
@@ -578,6 +606,96 @@ impl Element for Scrollable {
         self.child.paint(child_origin, ctx, app);
         if let Some(renderer) = ctx.renderer.as_mut() {
             renderer.pop_clip();
+        }
+        let (max_offset, content) = self
+            .state
+            .as_ref()
+            .map(|state| {
+                let state = state.borrow();
+                (state.max_offset(), state.content)
+            })
+            .unwrap_or((0.0, 0.0));
+        if max_offset <= 0.0 || viewport.along(self.axis) <= 0.0 {
+            return;
+        }
+        let Some(renderer) = ctx.renderer.as_mut() else {
+            return;
+        };
+        let fade_width = 24.0f32.min(viewport.along(self.axis) / 2.0);
+        if self.edge_fades {
+            let fade_color = app.theme.color(ColorToken::Bg);
+            if offset > 0.5 {
+                let left = match self.axis {
+                    Axis::Horizontal => rectf(origin.x, origin.y, fade_width, viewport.y),
+                    Axis::Vertical => rectf(origin.x, origin.y, viewport.x, fade_width),
+                };
+                renderer.fill_rect_fade_left(left, fade_color, 0.0);
+            }
+            if offset < max_offset - END_EPSILON {
+                let right = match self.axis {
+                    Axis::Horizontal => rectf(
+                        origin.x + viewport.x - fade_width,
+                        origin.y,
+                        fade_width,
+                        viewport.y,
+                    ),
+                    Axis::Vertical => rectf(
+                        origin.x,
+                        origin.y + viewport.y - fade_width,
+                        viewport.x,
+                        fade_width,
+                    ),
+                };
+                renderer.fill_rect_fade_right(right, fade_color, 0.0);
+            }
+        }
+        if self.scrollbar {
+            let track_color = app.theme.color(ColorToken::Border);
+            let thumb_color = app.theme.color(ColorToken::Muted);
+            let length = viewport.along(self.axis);
+            let thickness = 3.0;
+            let fraction = (length / content.max(1.0)).clamp(0.0, 1.0);
+            let thumb_length = (length * fraction).max(24.0).min(length);
+            let travel = (length - thumb_length).max(0.0);
+            let start = (offset / max_offset).clamp(0.0, 1.0) * travel;
+            match self.axis {
+                Axis::Horizontal => {
+                    let track_y = origin.y + viewport.y - thickness - 1.0;
+                    renderer.fill_rounded_rect(
+                        rectf(
+                            origin.x + 2.0,
+                            track_y,
+                            (viewport.x - 4.0).max(0.0),
+                            thickness,
+                        ),
+                        track_color,
+                        1.5,
+                    );
+                    renderer.fill_rounded_rect(
+                        rectf(origin.x + 2.0 + start, track_y, thumb_length, thickness),
+                        thumb_color,
+                        1.5,
+                    );
+                }
+                Axis::Vertical => {
+                    let track_x = origin.x + viewport.x - thickness - 1.0;
+                    renderer.fill_rounded_rect(
+                        rectf(
+                            track_x,
+                            origin.y + 2.0,
+                            thickness,
+                            (viewport.y - 4.0).max(0.0),
+                        ),
+                        track_color,
+                        1.5,
+                    );
+                    renderer.fill_rounded_rect(
+                        rectf(track_x, origin.y + 2.0 + start, thickness, thumb_length),
+                        thumb_color,
+                        1.5,
+                    );
+                }
+            }
         }
     }
 

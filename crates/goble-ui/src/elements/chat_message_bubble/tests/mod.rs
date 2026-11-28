@@ -21,11 +21,13 @@ use crate::test_util::{command_counts, render_element};
 use crate::theme::{ColorToken, FontFamily};
 use goble_core::harness::ToolCallStatus;
 
+mod cards;
 mod image;
 mod interaction;
 mod markdown;
 mod pill;
 mod sub_agent;
+mod table_scroll;
 mod tool_body;
 mod tool_call;
 mod typography;

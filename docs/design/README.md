@@ -207,6 +207,19 @@ card on the chat background, "N files changed" + counts + chevron and a
 Review button, expanding to full-path rows with counts flush right; on narrow
 widths only the path shrinks, with a leading ellipsis.
 
+The transcript also carries the expandable 1 px-border cards (`chat-questions-*`,
+`chat-steps-*`, `chat-command-*`): the questions card has an "N questions"
+header with the side-question glyph, bold questions and muted recommended
+answers separated by 1 px rules; the terminal command card keeps the command in
+its header and its monospace output in a scrollable body; the work thread is
+the "Worked for X › n/m steps" row opening onto the done/active/pending
+checklist. `chat-*-compare-*` places the supplied target and the Goble render
+side by side at the same scale with the score. Markdown tables
+(`chat-table-fit-*`, `chat-table-wide-*`, `chat-table-narrow-*`) fill the lane
+when their content fits and otherwise get one horizontal viewport with a
+visible track/thumb and edge fades; the transcript itself never scrolls
+sideways.
+
 The topbar Search opens the centered spotlight (`spotlight-*`): scope pill,
 query field, sort/filter menu and real conversation rows. `spotlight-compare-*`
 puts the supplied reference and the Goble render side by side at the same full

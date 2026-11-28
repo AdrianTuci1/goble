@@ -122,6 +122,17 @@ impl WgpuRenderEngine {
                         *corner_radius * scale,
                     ));
                 }
+                RenderCommand::FillRectFadeLeft {
+                    rect,
+                    color,
+                    corner_radius,
+                } => {
+                    rect_instances.push(RectInstance::new_fade_left(
+                        rect.scale(scale, scale),
+                        *color,
+                        *corner_radius * scale,
+                    ));
+                }
                 RenderCommand::StrokeRect {
                     rect,
                     color,
@@ -209,10 +220,8 @@ impl WgpuRenderEngine {
                             .unwrap_or_default();
                     }
                     for quad in emoji {
-                        let quad_left =
-                            origin.x * scale + atlas_offset[0] + quad.offset[0];
-                        let quad_top =
-                            origin.y * scale + atlas_offset[1] + quad.offset[1];
+                        let quad_left = origin.x * scale + atlas_offset[0] + quad.offset[0];
+                        let quad_top = origin.y * scale + atlas_offset[1] + quad.offset[1];
                         let quad_right = quad_left + quad.width as f32;
                         let quad_bottom = quad_top + quad.height as f32;
                         let vertex_index = image_vertices.len();

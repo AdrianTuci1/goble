@@ -191,6 +191,7 @@ mod tests {
             .filter(|command| match command {
                 RenderCommand::FillRect { corner_radius, .. }
                 | RenderCommand::FillRectFadeRight { corner_radius, .. }
+                | RenderCommand::FillRectFadeLeft { corner_radius, .. }
                 | RenderCommand::StrokeRect { corner_radius, .. } => *corner_radius > 0.0,
                 _ => false,
             })

@@ -174,6 +174,14 @@ impl ChatView {
         self
     }
 
+    /// Set the app-owned fold map for the transcript's cards (questions, a
+    /// terminal command, the work thread), keyed by each card's `key`, so a
+    /// card the user opened stays open across rebuilds.
+    pub fn with_card_fold(mut self, card_fold: Rc<RefCell<HashMap<String, bool>>>) -> Self {
+        self.card_fold = card_fold;
+        self
+    }
+
     /// Set the app-owned three-state fold map for the transcript's tool calls,
     /// keyed by [`tool_fold_key`], so a fold survives the rebuild.
     pub fn with_tool_fold(

@@ -549,6 +549,7 @@ impl RootView {
                 terminal_filters: s.terminal_filters.clone(),
                 reasoning_expanded: s.reasoning_expanded.clone(),
                 tool_fold: s.tool_fold.clone(),
+                card_fold: s.card_fold.clone(),
                 tool_hover: s.tool_hover.clone(),
                 terminal_global_filters: s.terminal_global_filters.clone(),
                 pane_terminal_scroll: s.pane_terminal_scroll.clone(),

@@ -10,6 +10,7 @@
 
 pub mod ansi;
 mod block;
+mod cards;
 mod changed_files;
 mod file_mention;
 mod fragment;
@@ -22,6 +23,9 @@ mod tool_call;
 mod work_dock;
 
 pub use block::{group_fragments_into_blocks, ChatBlock, InlineSpan, InlineStyle};
+pub use cards::{
+    Question, QuestionsCard, TerminalCommandCard, WorkStep, WorkStepStatus, WorkThread,
+};
 pub use changed_files::{changed_files_for_message, ChangedFile, ChangedFiles};
 pub use file_mention::inline_code_file_path;
 pub use fragment::{ChatFragment, ChatFragmentKind, ListItem};

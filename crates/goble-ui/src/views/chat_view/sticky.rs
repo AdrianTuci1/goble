@@ -343,7 +343,10 @@ fn first_line(message: &ChatMessage) -> Option<String> {
             | ChatFragmentKind::Action { .. }
             | ChatFragmentKind::Terminal(_)
             | ChatFragmentKind::Notice(_)
-            | ChatFragmentKind::Reasoning { .. } => break,
+            | ChatFragmentKind::Reasoning { .. }
+            | ChatFragmentKind::Questions(_)
+            | ChatFragmentKind::TerminalCommand(_)
+            | ChatFragmentKind::WorkThread(_) => break,
         };
         if let Some((first, _)) = text.split_once('\n') {
             line.push_str(first);

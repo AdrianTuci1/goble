@@ -79,6 +79,10 @@ pub struct ChatView {
     /// The tool row under the pointer, reported by the row's own paint, so a
     /// chain's header can draw its arrow and its white label.
     tool_hover: Rc<RefCell<Option<String>>>,
+    /// App-owned fold per transcript card (questions, a command, the work
+    /// thread), keyed by each card's own key, shared with the app so a card the
+    /// user opened stays open across the rebuild.
+    card_fold: Rc<RefCell<HashMap<String, bool>>>,
     /// The live sub-agent records the tool-call rows read their status from,
     /// keyed by the id of the tool call that spawned each child; held by the
     /// app from S4's `chat:subagent_*` events and handed down every frame.
@@ -325,6 +329,7 @@ impl ChatView {
             reasoning_expanded: Rc::new(RefCell::new(HashMap::new())),
             tool_fold: Rc::new(RefCell::new(HashMap::new())),
             tool_hover: Rc::new(RefCell::new(None)),
+            card_fold: Rc::new(RefCell::new(HashMap::new())),
             sub_agents: HashMap::new(),
             sub_agent_model: String::new(),
             spinner_phase: 0.0,

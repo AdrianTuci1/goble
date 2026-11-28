@@ -14,6 +14,9 @@ use goble_app::state::UiState;
 use goble_app::ui::SettingsCategory;
 use goble_core::store::Store;
 use goble_desktop_service::{DesktopState, ThreadStore};
+use goble_ui::elements::chat_content::{
+    Question, QuestionsCard, TerminalCommandCard, WorkStep, WorkThread,
+};
 use goble_ui::elements::{AppContext, Element, EventContext};
 use goble_ui::event::DispatchedEvent;
 use goble_ui::render::RenderCommand;
@@ -395,6 +398,18 @@ fn main() -> anyhow::Result<()> {
             ),
             (
                 "chat-no-model",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "chat-cards",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "chat-tables",
                 vec2f(1600.0, 1000.0),
                 false,
                 SettingsCategory::General,
@@ -1097,6 +1112,67 @@ fn main() -> anyhow::Result<()> {
                             )],
                         ));
                     }
+                }
+                if name == "chat-cards" {
+                    let messages = vec![
+                        ChatMessage::new(
+                            ChatRole::User,
+                            vec![ChatFragment::text(
+                                "Ask the two decisions, run the suite and report the steps.",
+                            )],
+                        ),
+                        ChatMessage::new(
+                            ChatRole::Assistant,
+                            vec![
+                                ChatFragment::questions(QuestionsCard::new(
+                                    "shell-questions",
+                                    vec![
+                                        Question::new(
+                                            "Unde vrei să rulăm simulatorul CARLA live pentru closed-loop?",
+                                            "(Recommended) Direct pe Modal GPU (L4 / L40S) cu container headless carlasim/carla:0.9.15 Vulkan co-locat cu policy_best.pt",
+                                        ),
+                                        Question::new(
+                                            "Ce strategie de closed-loop vrei să implementăm pornind de la Perception V2?",
+                                            "(Recommended) Pipeline complet: CarlaLiveBackend + Eval live (baseline video) -> DAgger -> PPO RL cu penalizare KL",
+                                        ),
+                                    ],
+                                )),
+                                ChatFragment::terminal_command(TerminalCommandCard::new(
+                                    "shell-command",
+                                    "cargo test -p goble-ui --lib",
+                                    "running 988 tests\ntest result: ok. 988 passed; 0 failed\n\n   Finished `test` profile in 1m 04s",
+                                )),
+                                ChatFragment::work_thread(WorkThread::new(
+                                    "shell-work",
+                                    "10m",
+                                    vec![
+                                        WorkStep::done("Implement the questions card"),
+                                        WorkStep::done("Implement the command card"),
+                                        WorkStep::active("Run local unit test suite"),
+                                        WorkStep::pending("Push repo & deliver the report"),
+                                    ],
+                                )),
+                            ],
+                        ),
+                    ];
+                    s.chat_messages = messages.clone();
+                    let pane = s.active_pane_id;
+                    s.pane_runtime.entry(pane).or_default().messages = messages;
+                    s.card_fold
+                        .borrow_mut()
+                        .insert("shell-command".to_string(), true);
+                    s.card_fold
+                        .borrow_mut()
+                        .insert("shell-work".to_string(), true);
+                }
+                if name == "chat-tables" {
+                    let messages = vec![ChatMessage::from_markdown(
+                        ChatRole::Assistant,
+                        "## Closed-loop results\n\n| Deployment target environment | Runtime container image | Model artifact checkpoint | Evaluation job name |\n| --- | --- | --- | --- |\n| modal-l4-l40s-eu-west | carlasim/carla:0.9.15-vulkan-headless | policy_best_checkpoint_0042.pt | closed-loop-baseline-video-eval |\n| modal-a100-us-east | carlasim/carla:0.9.15-vulkan-server | policy_next_checkpoint_0043.pt | dagger-plus-ppo-final-eval |\n",
+                    )];
+                    s.chat_messages = messages.clone();
+                    let pane = s.active_pane_id;
+                    s.pane_runtime.entry(pane).or_default().messages = messages;
                 }
                 if name == "chat-no-model" {
                     s.show_llm_key_banner = true;

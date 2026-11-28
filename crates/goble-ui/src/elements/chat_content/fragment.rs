@@ -1,3 +1,4 @@
+use super::cards::{QuestionsCard, TerminalCommandCard, WorkThread};
 use super::message::ChatAction;
 use crate::color::ColorU;
 use crate::elements::terminal_block::TerminalData;
@@ -150,6 +151,22 @@ impl ChatFragment {
     pub fn notice(text: impl Into<String>) -> Self {
         Self::of(ChatFragmentKind::Notice(text.into()))
     }
+
+    /// The questions an agent asked, drawn as the expandable "N questions"
+    /// card.
+    pub fn questions(card: QuestionsCard) -> Self {
+        Self::of(ChatFragmentKind::Questions(card))
+    }
+
+    /// A command the agent ran, drawn as an expandable card with its output.
+    pub fn terminal_command(card: TerminalCommandCard) -> Self {
+        Self::of(ChatFragmentKind::TerminalCommand(card))
+    }
+
+    /// The work-thread steps a turn reports, drawn as the "Worked for X" block.
+    pub fn work_thread(thread: WorkThread) -> Self {
+        Self::of(ChatFragmentKind::WorkThread(thread))
+    }
 }
 
 /// The concrete content kind for a [`ChatFragment`].
@@ -213,4 +230,10 @@ pub enum ChatFragmentKind {
     /// A harness note about the conversation itself — a compaction, say — drawn
     /// as a quiet line rather than as something either side said.
     Notice(String),
+    /// The questions an agent asked in one card.
+    Questions(QuestionsCard),
+    /// A terminal command and its output, in an expandable card.
+    TerminalCommand(TerminalCommandCard),
+    /// The turn's work thread: elapsed time and the step checklist.
+    WorkThread(WorkThread),
 }

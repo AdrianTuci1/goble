@@ -497,6 +497,9 @@ pub fn build_agent_chat(
         // The app-owned reasoning expand map: a thinking row the user opened
         // survives the per-frame rebuild.
         .with_reasoning_expanded(state.reasoning_expanded.clone())
+        // The app-owned transcript-card fold map: an open questions/command/
+        // work-thread card survives the rebuild.
+        .with_card_fold(state.card_fold.clone())
         // The app-owned tool-call fold map: a folded call survives the rebuild.
         .with_tool_fold(state.tool_fold.clone())
         .with_tool_hover(state.tool_hover.clone())

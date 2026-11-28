@@ -1,3 +1,4 @@
+use super::cards::{QuestionsCard, TerminalCommandCard, WorkThread};
 use super::fragment::{ChatFragment, ChatFragmentKind, ListItem};
 use super::message::ChatAction;
 use crate::color::ColorU;
@@ -75,6 +76,12 @@ pub enum ChatBlock {
     Notice {
         text: String,
     },
+    /// The questions an agent asked, drawn as one expandable card.
+    Questions(QuestionsCard),
+    /// A terminal command and the output it printed, in an expandable card.
+    TerminalCommand(TerminalCommandCard),
+    /// The work a turn did, as elapsed time plus a collapsible step checklist.
+    WorkThread(WorkThread),
 }
 
 impl InlineSpan {
@@ -213,6 +220,15 @@ pub fn group_fragments_into_blocks(fragments: &[ChatFragment]) -> Vec<ChatBlock>
                     text: text.clone(),
                     done: *done,
                 });
+            }
+            ChatFragmentKind::Questions(card) => {
+                blocks.push(ChatBlock::Questions(card.clone()));
+            }
+            ChatFragmentKind::TerminalCommand(card) => {
+                blocks.push(ChatBlock::TerminalCommand(card.clone()));
+            }
+            ChatFragmentKind::WorkThread(thread) => {
+                blocks.push(ChatBlock::WorkThread(thread.clone()));
             }
             // A line break separates paragraphs; it is represented by the flush
             // above and does not produce a block of its own.

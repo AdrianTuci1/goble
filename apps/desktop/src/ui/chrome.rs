@@ -611,12 +611,9 @@ pub fn build_chrome_row(
             // handling (select / close), so a mouse click reaches it directly.
             // Drag-reorder and the measured auto-scroll scroller are disabled
             // until that path stops stealing the clicks.
-            let chips = Scrollable::new(
-                side_tabs::build_tab_strip(app, state, actions),
-                Axis::Horizontal,
-            )
-            .with_state(side_tab_scroll())
-            .finish();
+            // No scroll container between the pointer and the chips: the row
+            // is laid out directly in the bar so the chips own every press.
+            let chips = side_tabs::build_tab_strip(app, state, actions);
             Flex::row()
                 .with_main_axis_size(MainAxisSize::Max)
                 .with_cross_axis_alignment(CrossAxisAlignment::Center)

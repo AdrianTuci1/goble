@@ -81,8 +81,8 @@ const FILE_TILE_SIZE: f32 = 40.0;
 const TOOLBAR_HEIGHT: f32 = 32.0;
 const TOOLBAR_SEPARATOR_HEIGHT: f32 = 1.0;
 /// The clear space between two file boxes, measured into the next box's top.
-const FILE_BOX_GAP: f32 = 8.0;
-const LIST_PAD_TOP: f32 = 10.0;
+const FILE_BOX_GAP: f32 = 0.0;
+const LIST_PAD_TOP: f32 = 0.0;
 /// How far above and below the viewport a file box is still built: enough for
 /// a wheel's next frame, so scrolling into a box never shows a hole.
 const VISIBLE_MARGIN: f32 = 320.0;
@@ -1555,10 +1555,6 @@ fn file_header(
         .finish(),
     )
     .with_selected(selected)
-    .with_on_click(move || {
-        (on_diff.borrow_mut())(pane_id, DiffPanelAction::Select(Some(select_path.clone())));
-        (on_diff.borrow_mut())(pane_id, DiffPanelAction::SetFileOpen(path.clone(), !open))
-    })
     .finish();
     let header: Box<dyn Element> = if content_width > 0.0 {
         ConstrainedBox::new(header)

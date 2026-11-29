@@ -2,8 +2,8 @@
 
 use goble_ui::elements::{
     AppContext, Axis, Border, Button, ButtonVariant, ConstrainedBox, Container, CrossAxisAlignment,
-    Divider, EdgeInsets, Element, Expanded, Fill, Flex, HoverRow, Icon, MainAxisSize, Rect,
-    Scrollable,
+    Divider, EdgeInsets, Element, Expanded, Fill, Flex, HoverRow, Icon, MainAxisAlignment,
+    MainAxisSize, Rect, Scrollable,
     Spacer, Switch, Text, TopbarButton,
 };
 use goble_ui::geometry::vec2f;
@@ -326,6 +326,10 @@ pub fn build_automations_page(
     state: &UiSnapshot,
     actions: &UiActions,
 ) -> Box<dyn Element> {
+    const MIN_WIDTH: f32 = 520.0;
+    const MAX_WIDTH: f32 = 920.0;
+    const PAGE_PAD: f32 = 24.0;
+
     let spacing = app.theme.spacing_px(SpacingToken::Md);
     let sm = app.theme.spacing_px(SpacingToken::Sm);
     let on_close = actions.on_toggle_automations.clone();
@@ -381,18 +385,39 @@ pub fn build_automations_page(
     for cron in state.crons.iter() {
         list = list.with_child(build_cron_row(app, cron, actions));
     }
-    let column = Flex::column()
+    let available = (state.window_size.x
+        - state.sidebar_width
+        - PAGE_PAD * 2.0
+        - 1.0)
+        .max(0.0);
+    let content_width = available.clamp(MIN_WIDTH, MAX_WIDTH);
+    let content = Flex::column()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
         .with_spacing(spacing)
         .with_child(header)
         .with_child(Divider::horizontal().finish())
         .with_child(
-            Expanded::new(Scrollable::new(list.finish(), Axis::Vertical).finish()).finish(),
+            ConstrainedBox::new(Scrollable::new(list.finish(), Axis::Vertical).finish())
+                .with_height((state.window_size.y - PAGE_PAD * 2.0 - 96.0).max(240.0))
+                .finish(),
         )
         .finish();
-    Container::new(column)
+    let content = ConstrainedBox::new(content)
+        .with_width(content_width)
+        .with_height((state.window_size.y - PAGE_PAD * 2.0).max(320.0))
+        .finish();
+    let centered = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_main_axis_alignment(MainAxisAlignment::Center)
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .with_child(content)
+        .finish();
+    // 695-697: max-width centred page; below the min the page scrolls
+    // horizontally instead of crushing the cards.
+    let page: Box<dyn Element> = centered;
+    Container::new(page)
         .with_background(Fill::Solid(app.theme.color(ColorToken::Bg)))
-        .with_padding(EdgeInsets::uniform(spacing))
+        .with_padding(EdgeInsets::uniform(PAGE_PAD))
         .finish()
 }

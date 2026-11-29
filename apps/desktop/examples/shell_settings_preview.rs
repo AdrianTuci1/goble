@@ -433,6 +433,18 @@ fn main() -> anyhow::Result<()> {
                 SettingsCategory::General,
             ),
             (
+                "automations-wide",
+                vec2f(1920.0, 1080.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "automations-narrow",
+                vec2f(760.0, 900.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
                 "automations-empty",
                 vec2f(1600.0, 1000.0),
                 false,
@@ -1039,7 +1051,10 @@ fn main() -> anyhow::Result<()> {
                     s.right_sidebar_open = false;
                     s.crons.clear();
                 }
-                if name == "side-automations" {
+                if name == "side-automations"
+                    || name == "automations-wide"
+                    || name == "automations-narrow"
+                {
                     s.automations_open = true;
                     s.right_sidebar_open = false;
                     s.crons = vec![

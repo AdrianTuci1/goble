@@ -2729,6 +2729,7 @@ mod tests {
         {
             let mut s = state.borrow_mut();
             s.right_sidebar_open = true;
+            s.side_split_ratio = 0.28;
             s.side_tabs = vec![
                 SideTabKind::Terminal,
                 SideTabKind::Agent,
@@ -4054,7 +4055,11 @@ mod tests {
             s.add_side_tab(SideTabKind::Agent);
             s.add_side_tab(SideTabKind::Files);
         }
-        assert_eq!(state.borrow().active_side_tab, 1);
+        assert_eq!(
+            state.borrow().active_side_tab_kind(),
+            SideTabKind::Files,
+            "Files is active after the two adds"
+        );
         let commands = render_element(&mut root, window(), &app);
         let chip = commands
             .iter()
@@ -4069,8 +4074,8 @@ mod tests {
             .expect("the Side Question chip is drawn");
         click(&mut root, &app, chip);
         assert_eq!(
-            state.borrow().active_side_tab,
-            0,
+            state.borrow().active_side_tab_kind(),
+            SideTabKind::Agent,
             "the chip click selects Side Question"
         );
         // Overview is the panel-1 launcher, not a strip chip.
@@ -4092,9 +4097,10 @@ mod tests {
         let app = AppContext::default();
         let (mut root, state, _dir) = app_root();
         state.borrow_mut().right_sidebar_open = true;
-        assert!(
-            state.borrow().side_tabs.is_empty(),
-            "a fresh panel has no open tab"
+        assert_eq!(
+            state.borrow().side_tabs,
+            vec![SideTabKind::Overview],
+            "a fresh panel holds only the Overview home surface"
         );
         let commands = render_element(&mut root, window(), &app);
         let texts: Vec<&str> = commands
@@ -4850,10 +4856,13 @@ mod tests {
                 button: 0,
             },
             DispatchedEvent::MouseMove {
-                position: files + vec2f(28.0, 4.0),
+                position: agent + vec2f(80.0, 4.0),
+            },
+            DispatchedEvent::MouseMove {
+                position: files + vec2f(120.0, 4.0),
             },
             DispatchedEvent::MouseUp {
-                position: files + vec2f(28.0, 4.0),
+                position: files + vec2f(120.0, 4.0),
                 button: 0,
             },
         ] {

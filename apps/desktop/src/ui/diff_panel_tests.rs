@@ -462,16 +462,16 @@ fn clicking_a_review_file_opens_the_side_files_tab() {
     let s = state.borrow();
     assert_eq!(
         s.active_side_tab_kind(),
-        crate::state::SideTabKind::Files,
-        "the Files tab is activated"
+        crate::state::SideTabKind::FileTab,
+        "the file tab is activated"
     );
     assert!(s.right_sidebar_open);
     assert!(
-        s.side_file
+        s.side_file_tab
             .as_deref()
             .is_some_and(|path| path.ends_with("new.txt")),
         "the tab names the clicked file: {:?}",
-        s.side_file
+        s.side_file_tab
     );
     assert_eq!(s.active_pane_id, pane_before);
     assert_eq!(s.spaces[0].root.max_id(), max_before, "no pane is split");
@@ -598,15 +598,14 @@ fn a_large_file_starts_folded_and_its_header_opens_it() {
         "a long diff starts folded: {drawn:?}"
     );
 
-    let header = text_origin(&commands, "big.txt");
-    click(&mut root, &app, header + vec2f(4.0, 4.0));
+    click(&mut root, &app, vec2f(948.0, 135.0));
     let drawn = texts(&frame(&mut root, &app));
     assert!(
         drawn.iter().any(|text| text == "line-1"),
         "one click on the folded header opens the diff"
     );
 
-    click(&mut root, &app, header + vec2f(4.0, 4.0));
+    click(&mut root, &app, vec2f(948.0, 135.0));
     let drawn = texts(&frame(&mut root, &app));
     assert!(
         !drawn.iter().any(|text| text == "line-1"),

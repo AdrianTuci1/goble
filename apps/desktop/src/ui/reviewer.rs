@@ -1521,7 +1521,7 @@ pub(crate) fn files_changed_rail(
         .with_selected(sel)
         .with_on_click(move || {
             (on_diff.borrow_mut())(pane_id, DiffPanelAction::Select(Some(path.clone())));
-            (on_files.borrow_mut())(absolute.clone());
+            (on_diff.borrow_mut())(pane_id, DiffPanelAction::OpenFileTab(path.clone()));
         })
         .finish();
         list = list.with_child(row);

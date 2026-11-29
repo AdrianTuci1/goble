@@ -3050,12 +3050,7 @@ pub fn make_actions(
             match action {
                 SideTabAction::Select(index) => state.select_side_tab(index),
                 SideTabAction::Close(index) => state.close_side_tab(index),
-                SideTabAction::Add(kind) => {
-                    if kind == crate::state::SideTabKind::Automations {
-                        state.right_sidebar_open = true;
-                    }
-                    state.add_side_tab(kind)
-                }
+                SideTabAction::Add(kind) => state.add_side_tab(kind),
                 SideTabAction::Cycle(step) => state.cycle_side_tab(step),
                 SideTabAction::ToggleRail => {
                     state.side_rail_open = !state.side_rail_open;
@@ -3319,6 +3314,14 @@ pub fn make_actions(
         })),
         on_toggle_automations: Rc::new(RefCell::new(move || {
             let mut state = on_toggle_automations.borrow_mut();
+            if state.automations_open {
+                if let Some(open) = state.automations_restore_sidebar.take() {
+                    state.right_sidebar_open = open;
+                }
+            } else {
+                state.automations_restore_sidebar = Some(state.right_sidebar_open);
+                state.right_sidebar_open = false;
+            }
             state.automations_open = !state.automations_open;
             state.automations_highlight = usize::MAX;
         })),

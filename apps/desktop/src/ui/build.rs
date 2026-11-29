@@ -498,6 +498,13 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
         };
         shell::build_workspace_surface(app, row)
     };
+    // 682-685: Automations replaces the workspace + side panel as a full
+    // content page; the sidebar stays visible and usable.
+    let main: Box<dyn Element> = if state.automations_open {
+        crons::build_automations_page(app, state, actions)
+    } else {
+        main
+    };
     let sidebar_shown = state.responsive.sidebar_shown(state.sidebar_visible);
     let body: Box<dyn Element> = if sidebar_shown {
         let on_drag_start = actions.on_sidebar_drag_start.clone();
@@ -668,14 +675,6 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
     ]);
     let mut stack = Stack::new().with_children(children);
 
-    // 349: the Automations popover is anchored beside the sidebar row and
-    // floats above the workspace, below the settings/spotlight top layers.
-    if state.automations_open {
-        stack = stack.with_overlay(
-            crons::build_automations_popover(app, state, actions),
-            vec2f(crate::ui::SIDEBAR_WIDTH + 24.0, 56.0),
-        );
-    }
     // A finished turn is announced here, at the window's top layer, so the
     // banner reads the same over the workspace, over settings and over every
     // other page, and shifts nothing it is drawn above.
@@ -5049,6 +5048,9 @@ mod tests {
             let mut s = state.borrow_mut();
             s.show_workspace_choice = false;
             s.show_llm_key_banner = false;
+            s.right_sidebar_open = true;
+            s.side_tabs = vec![crate::state::SideTabKind::Terminal];
+            s.active_side_tab = 0;
             s.crons = vec![crate::ui::CronEntry::new(
                 "auto-1",
                 "Nightly audit",
@@ -5074,10 +5076,9 @@ mod tests {
             })
             .expect("the Automations row");
         click(&mut root, &app, automations + vec2f(8.0, 6.0));
-        assert_eq!(
-            state.borrow().active_side_tab_kind(),
-            crate::state::SideTabKind::Automations,
-            "the clock shows the Automations side-panel surface"
+        assert!(
+            state.borrow().automations_open,
+            "the clock shows the full Automations page"
         );
         let commands = render_element(&mut root, vec2f(1200.0, 900.0), &app);
         let texts: Vec<&str> = commands
@@ -5087,7 +5088,12 @@ mod tests {
                 _ => None,
             })
             .collect();
-        for label in ["Automations", "Nightly audit", "New automation"] {
+        for label in [
+            "Automations",
+            "Nightly audit",
+            "New automation",
+            "New conversation",
+        ] {
             assert!(
                 texts.contains(&label),
                 "the real automation popover lists {label:?}: {texts:?}"
@@ -5100,6 +5106,15 @@ mod tests {
             )),
             "the sidebar Automations row uses the clock icon"
         );
+        // The page close control restores the previous workspace + side panel.
+        click(&mut root, &app, vec2f(1180.0, 32.0));
+        assert!(!state.borrow().automations_open);
+        assert_eq!(
+            state.borrow().active_side_tab_kind(),
+            crate::state::SideTabKind::Terminal,
+            "the previous side panel is restored"
+        );
+        assert!(state.borrow().right_sidebar_open);
     }
 
     /// 339/343: the Conversations heading only appears when loose rows exist,

@@ -280,11 +280,8 @@ fn agents_view(
         .with_state(state.sidebar_scroll.clone())
         .finish();
 
-    let on_automations = actions.on_side_tab.clone();
-    let automations_active = state
-        .side_tabs
-        .get(state.active_side_tab)
-        .is_some_and(|kind| *kind == SideTabKind::Automations);
+    let on_automations = actions.on_toggle_automations.clone();
+    let automations_active = state.automations_open;
     let automations = SidebarActionRow::new("clock", "Automations")
         .with_label_color(if automations_active {
             ColorToken::Accent
@@ -293,9 +290,7 @@ fn agents_view(
         })
         .with_hovered(is_hovered(state, "sidebar.automations"))
         .with_hover_cell(state.sidebar_hover_row.clone(), "sidebar.automations")
-        .with_on_click(move || {
-            (on_automations.borrow_mut())(SideTabAction::Add(SideTabKind::Automations))
-        })
+        .with_on_click(move || (on_automations.borrow_mut())())
         .finish();
     let customizations = sidebar_action(
         app,

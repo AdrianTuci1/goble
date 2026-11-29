@@ -493,6 +493,12 @@ fn main() -> anyhow::Result<()> {
                 SettingsCategory::General,
             ),
             (
+                "automations-empty",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
                 "side-file-tab",
                 vec2f(1600.0, 1000.0),
                 false,
@@ -1028,10 +1034,14 @@ fn main() -> anyhow::Result<()> {
                     s.settings.shortcuts_recording = Some("Command palette".to_string());
                     s.settings.shortcuts_recorded = vec!["⌘".to_string(), "K".to_string()];
                 }
+                if name == "automations-empty" {
+                    s.automations_open = true;
+                    s.right_sidebar_open = false;
+                    s.crons.clear();
+                }
                 if name == "side-automations" {
-                    s.right_sidebar_open = true;
-                    s.side_tabs = vec![goble_app::state::SideTabKind::Automations];
-                    s.active_side_tab = 0;
+                    s.automations_open = true;
+                    s.right_sidebar_open = false;
                     s.crons = vec![
                         goble_app::ui::CronEntry {
                             id: "nightly-audit".into(),

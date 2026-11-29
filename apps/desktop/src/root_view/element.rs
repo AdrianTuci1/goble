@@ -42,6 +42,10 @@ impl Element for RootView {
         // own surface: seed the gate before anything paints, so the rows, pills
         // and tooltips behind it are told the pointer is not over them. The
         // menus paint-report their surface below, for the frame after this one.
+        // The cursor is re-decided from scratch every frame: without this reset
+        // a resize cursor set by a split/lane over its handle would stick after
+        // the pointer moved away (nothing else requests Default).
+        app.window_control.set_cursor(goble_ui::platform::window::CursorKind::Default);
         ctx.open_menu_surfaces = app.open_menus.surfaces();
         app.open_menus.begin_paint();
         // Paint-time hover is gated by the context, but a few cells are written

@@ -235,6 +235,9 @@ impl Element for RootView {
                 }
                 if state.automations_open {
                     state.automations_open = false;
+                    if let Some(open) = state.automations_restore_sidebar.take() {
+                        state.right_sidebar_open = open;
+                    }
                     self.redraw_requested = true;
                     return true;
                 }
@@ -431,21 +434,6 @@ impl Element for RootView {
                         (actions.on_pane_navigate.borrow_mut())(dir);
                         return true;
                     }
-                }
-            }
-        }
-        // 349: an outside press dismisses the Automations popover.
-        if self.state.borrow().automations_open {
-            if let DispatchedEvent::MouseDown { position, .. } = event {
-                let left = crate::ui::SIDEBAR_WIDTH + 24.0;
-                let inside = position.x >= left
-                    && position.x <= left + 480.0
-                    && position.y >= 56.0
-                    && position.y <= 696.0;
-                if !inside {
-                    self.state.borrow_mut().automations_open = false;
-                    self.redraw_requested = true;
-                    return true;
                 }
             }
         }

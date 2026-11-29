@@ -1,7 +1,7 @@
 //! Agent crons drawer: scheduled tasks list + create.
 
 use goble_ui::elements::{
-    AppContext, Axis, Button, ButtonVariant, ConstrainedBox, Container, CrossAxisAlignment,
+    AppContext, Axis, Border, Button, ButtonVariant, ConstrainedBox, Container, CrossAxisAlignment,
     Divider, EdgeInsets, Element, Expanded, Fill, Flex, HoverRow, Icon, MainAxisSize, Rect,
     Scrollable,
     Spacer, Switch, Text, TopbarButton,
@@ -154,6 +154,7 @@ fn build_cron_row(app: &AppContext, cron: &CronEntry, actions: &UiActions) -> Bo
 
     Container::new(
         Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
             .with_spacing(spacing)
             .with_child(
@@ -170,6 +171,9 @@ fn build_cron_row(app: &AppContext, cron: &CronEntry, actions: &UiActions) -> Bo
             .finish(),
     )
     .with_background(Fill::Solid(app.theme.color(ColorToken::SurfaceRaised)))
+    .with_border(
+        Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)),
+    )
     .with_corner_radius(radius)
     .with_padding(EdgeInsets::uniform(spacing))
     .finish()
@@ -334,16 +338,33 @@ pub fn build_automations_page(
     .with_size(28.0)
     .with_on_click(move || (on_close.borrow_mut())())
     .finish();
-    let header = Flex::row()
-        .with_main_axis_size(MainAxisSize::Max)
-        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+    let on_create = actions.on_cron_create.clone();
+    let create = Button::new(Text::new("New automation").finish())
+        .with_variant(ButtonVariant::Primary)
+        .with_on_click(move || (on_create.borrow_mut())())
+        .finish();
+    let title = Flex::column()
+        .with_cross_axis_alignment(CrossAxisAlignment::Start)
+        .with_spacing(2.0)
         .with_child(
             Text::new("Automations")
                 .with_font_size(18.0)
                 .with_theme_color(ColorToken::Text, app)
                 .finish(),
         )
+        .with_child(
+            Text::new("Automate recurring work with an agent.")
+                .with_font_size(12.0)
+                .with_theme_color(ColorToken::Muted, app)
+                .finish(),
+        )
+        .finish();
+    let header = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_child(title)
         .with_child(Spacer::new().finish())
+        .with_child(create)
         .with_child(close)
         .finish();
     let mut list = Flex::column()
@@ -360,11 +381,6 @@ pub fn build_automations_page(
     for cron in state.crons.iter() {
         list = list.with_child(build_cron_row(app, cron, actions));
     }
-    let on_create = actions.on_cron_create.clone();
-    let create = Button::new(Text::new("New automation").finish())
-        .with_variant(ButtonVariant::Primary)
-        .with_on_click(move || (on_create.borrow_mut())())
-        .finish();
     let column = Flex::column()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
@@ -374,7 +390,6 @@ pub fn build_automations_page(
         .with_child(
             Expanded::new(Scrollable::new(list.finish(), Axis::Vertical).finish()).finish(),
         )
-        .with_child(create)
         .finish();
     Container::new(column)
         .with_background(Fill::Solid(app.theme.color(ColorToken::Bg)))

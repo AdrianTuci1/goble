@@ -555,7 +555,11 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
     // The body must consume only the *remaining* height below the topbar, so
     // wrap it in `Expanded`; otherwise the chat composer would be pushed past
     // the bottom edge of the window.
-    shell_col = shell_col.with_child(chrome::build_chrome_row(app, state, actions));
+    // 689: while Automations owns the content area, the general topbar to the
+    // right of the sidebar is hidden; only the sidebar column remains.
+    if !state.automations_open {
+        shell_col = shell_col.with_child(chrome::build_chrome_row(app, state, actions));
+    }
     shell_col = shell_col.with_child(Expanded::new(body).finish());
 
     let on_close_crons = actions.on_close_crons.clone();
@@ -5080,6 +5084,11 @@ mod tests {
             state.borrow().automations_open,
             "the clock shows the full Automations page"
         );
+        assert_eq!(
+            state.borrow().automations_restore_sidebar,
+            Some(true),
+            "opening remembers the side-panel state"
+        );
         let commands = render_element(&mut root, vec2f(1200.0, 900.0), &app);
         let texts: Vec<&str> = commands
             .iter()
@@ -5106,15 +5115,27 @@ mod tests {
             )),
             "the sidebar Automations row uses the clock icon"
         );
-        // The page close control restores the previous workspace + side panel.
-        click(&mut root, &app, vec2f(1180.0, 32.0));
+        // Escape closes the page and restores the previous side panel.
+        let mut ctx = EventContext;
+        let _ = root.dispatch_event(
+            &DispatchedEvent::KeyDown {
+                key: "Escape".to_string(),
+                modifiers: Default::default(),
+            },
+            &mut ctx,
+            &app,
+        );
         assert!(!state.borrow().automations_open);
         assert_eq!(
             state.borrow().active_side_tab_kind(),
             crate::state::SideTabKind::Terminal,
             "the previous side panel is restored"
         );
-        assert!(state.borrow().right_sidebar_open);
+        assert_eq!(
+            state.borrow().automations_restore_sidebar,
+            None,
+            "the saved side-panel state was restored"
+        );
     }
 
     /// 339/343: the Conversations heading only appears when loose rows exist,

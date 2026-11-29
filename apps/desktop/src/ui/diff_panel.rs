@@ -1415,22 +1415,17 @@ fn file_block(
 ) -> Box<dyn Element> {
     let mut column = Flex::column()
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .with_child(open_file_tab_on_hover(
-            file_header(
-                app,
-                actions,
-                pane_id,
-                file,
-                open,
-                editing,
-                editor,
-                confirming_revert,
-                content_width,
-                selected,
-            ),
-            actions.on_diff_panel.clone(),
+        .with_child(file_header(
+            app,
+            actions,
             pane_id,
-            file.path.clone(),
+            file,
+            open,
+            editing,
+            editor,
+            confirming_revert,
+            content_width,
+            selected,
         ))
         // 225: every filename row is followed by a 1 px rule at the card width.
         .with_child(Divider::horizontal().finish());
@@ -1507,12 +1502,18 @@ fn file_header(
             reviewer::FileTypeIcon::new(reviewer::file_type_icon(&file.path), 16.0).finish(),
         )
         .with_child(
-            Text::new(name)
-                .with_font_size(13.0)
-                .with_weight(FontWeight::SemiBold)
-                .with_theme_color(ColorToken::Text, app)
-                .with_max_lines(1)
-                .finish(),
+            FileNameLink::new(
+                Text::new(name)
+                    .with_font_size(13.0)
+                    .with_weight(FontWeight::SemiBold)
+                    .with_theme_color(ColorToken::Text, app)
+                    .with_max_lines(1)
+                    .finish(),
+                actions.on_diff_panel.clone(),
+                pane_id,
+                file.path.clone(),
+            )
+            .finish(),
         )
         .with_child(
             Expanded::new(
@@ -1570,6 +1571,116 @@ fn file_header(
             .finish()
     };
     header
+}
+
+/// The filename inside a Review row: clicking it opens the file tab. Hovering
+/// underlines the name (and only the name), not the whole row.
+struct FileNameLink {
+    child: Box<dyn Element>,
+    on_diff: Rc<RefCell<dyn FnMut(u64, DiffPanelAction)>>,
+    pane_id: u64,
+    path: String,
+    pressed: bool,
+    size: Option<Vector2F>,
+    origin: Option<Point>,
+}
+
+impl FileNameLink {
+    fn new(
+        child: Box<dyn Element>,
+        on_diff: Rc<RefCell<dyn FnMut(u64, DiffPanelAction)>>,
+        pane_id: u64,
+        path: String,
+    ) -> Self {
+        Self {
+            child,
+            on_diff,
+            pane_id,
+            path,
+            pressed: false,
+            size: None,
+            origin: None,
+        }
+    }
+
+    fn finish(self) -> Box<dyn Element> {
+        Box::new(self)
+    }
+}
+
+impl Element for FileNameLink {
+    fn layout(
+        &mut self,
+        constraint: SizeConstraint,
+        ctx: &mut LayoutContext,
+        app: &AppContext,
+    ) -> Vector2F {
+        let size = self.child.layout(constraint, ctx, app);
+        self.size = Some(size);
+        size
+    }
+
+    fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, app: &AppContext) {
+        self.origin = Some(Point::from_vec2f(origin, Default::default()));
+        self.child.paint(origin, ctx, app);
+        let hovered = self
+            .size
+            .is_some_and(|size| ctx.hovered(rectf(origin.x, origin.y, size.x, size.y)));
+        if let (Some(size), Some(renderer)) = (self.size, ctx.renderer.as_mut()) {
+            let bounds = rectf(origin.x, origin.y, size.x, size.y);
+            if hovered {
+                renderer.fill_rect(
+                    rectf(origin.x, origin.y + size.y - 1.0, size.x, 1.0),
+                    app.theme.color(ColorToken::Text),
+                );
+            }
+        }
+    }
+
+    fn size(&self) -> Option<Vector2F> {
+        self.size
+    }
+
+    fn origin(&self) -> Option<Point> {
+        self.origin
+    }
+
+    fn dispatch_event(
+        &mut self,
+        event: &goble_ui::event::DispatchedEvent,
+        ctx: &mut goble_ui::elements::EventContext,
+        app: &AppContext,
+    ) -> bool {
+        if let (Some(origin), Some(size)) = (self.origin, self.size) {
+            let bounds = rectf(origin.x(), origin.y(), size.x, size.y);
+            match event {
+                goble_ui::event::DispatchedEvent::MouseDown { position, button }
+                    if *button == goble_ui::event::BUTTON_PRIMARY =>
+                {
+                    if position.x >= bounds.min_x() && position.x <= bounds.max_x() && position.y >= bounds.min_y() && position.y <= bounds.max_y() {
+                        self.pressed = true;
+                        return true;
+                    }
+                }
+                goble_ui::event::DispatchedEvent::MouseUp { position, button }
+                    if *button == goble_ui::event::BUTTON_PRIMARY =>
+                {
+                    if self.pressed {
+                        self.pressed = false;
+                        if position.x >= bounds.min_x() && position.x <= bounds.max_x() && position.y >= bounds.min_y() && position.y <= bounds.max_y() {
+                            (self.on_diff.borrow_mut())(
+                                self.pane_id,
+                                DiffPanelAction::OpenFileTab(self.path.clone()),
+                            );
+                            return true;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.child.dispatch_event(event, ctx, app)
+    }
 }
 
 /// 616: hovering a Review file header reveals/opens its dedicated file tab.

@@ -311,10 +311,10 @@ impl Element for SideTabChip {
                 false
             }
             DispatchedEvent::MouseUp { position, button } if *button == BUTTON_PRIMARY => {
-                if !self.pressed {
-                    return false;
-                }
-                self.pressed = false;
+                // The tree is rebuilt every frame, so an element-local
+                // `pressed` flag does not survive between the press and the
+                // release: a hover/repaint in between would swallow the click.
+                // A release inside the chip is the click.
                 if !contains(bounds, *position) {
                     return false;
                 }

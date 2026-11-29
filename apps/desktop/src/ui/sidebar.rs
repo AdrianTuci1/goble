@@ -315,7 +315,11 @@ fn agents_view(
     column = column.with_child(automations);
     column = column.with_child(customizations);
     column = column.with_child(Expanded::new(list).finish());
-    column = column.with_child(settings);
+    // Settings sits a little above the window's bottom edge (owner request),
+    // with the sidebar surface continuing underneath it.
+    column = column.with_child(
+        Padding::new(settings, EdgeInsets::new(0.0, 0.0, 0.0, 8.0)).finish(),
+    );
     column.finish()
 }
 

@@ -23,9 +23,30 @@ impl UiState {
     /// left out of range (a test fixture, a stale layout) falls back to the
     /// first tab instead of drawing nothing.
     pub fn ensure_side_tabs(&mut self) {
-        if self.active_side_tab >= self.side_tabs.len() {
-            self.active_side_tab = 0;
+        // One tab per kind, always: a stale state can carry duplicates (four
+        // Terminal tabs for one terminal). The active KIND survives.
+        let active_kind = self
+            .side_tabs
+            .get(self.active_side_tab)
+            .copied()
+            .unwrap_or(super::SideTabKind::Overview);
+        let mut seen: Vec<super::SideTabKind> = Vec::new();
+        self.side_tabs.retain(|kind| {
+            if seen.contains(kind) {
+                false
+            } else {
+                seen.push(*kind);
+                true
+            }
+        });
+        if self.side_tabs.is_empty() {
+            self.side_tabs.push(super::SideTabKind::Overview);
         }
+        self.active_side_tab = self
+            .side_tabs
+            .iter()
+            .position(|kind| *kind == active_kind)
+            .unwrap_or(0);
     }
 
     /// The tab the side panel is showing. Overview is the fallback, so the

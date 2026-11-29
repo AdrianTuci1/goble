@@ -534,12 +534,39 @@ impl UiState {
             .get(conversation_id)
             .cloned()
             .unwrap_or_default();
-        self.side_tabs = if state.tabs.is_empty() {
+        let restored = if state.tabs.is_empty() {
             vec![SideTabKind::Overview]
         } else {
             state.tabs
         };
-        self.active_side_tab = state.active.min(self.side_tabs.len().saturating_sub(1));
+        // A saved panel can carry duplicates from an older build (four
+        // Terminal tabs for one terminal). One tab per kind is the invariant:
+        // keep the first, and keep the selection on the same KIND it was on.
+        let selected_kind = restored
+            .get(state.active)
+            .copied()
+            .or_else(|| restored.first().copied())
+            .unwrap_or(SideTabKind::Overview);
+        let mut seen: Vec<SideTabKind> = Vec::new();
+        self.side_tabs = restored
+            .into_iter()
+            .filter(|kind| {
+                if seen.contains(kind) {
+                    false
+                } else {
+                    seen.push(*kind);
+                    true
+                }
+            })
+            .collect();
+        if self.side_tabs.is_empty() {
+            self.side_tabs.push(SideTabKind::Overview);
+        }
+        self.active_side_tab = self
+            .side_tabs
+            .iter()
+            .position(|kind| *kind == selected_kind)
+            .unwrap_or(0);
         self.right_sidebar_open = state.open;
         self.side_split_ratio = state.split_ratio;
         self.side_panel_maximized = state.maximized;

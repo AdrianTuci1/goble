@@ -2072,19 +2072,10 @@ impl ChatView {
         } else {
             content
         };
-        // 310: a left rail of scroll dots, matching the transcript's position.
-        let content: Box<dyn Element> = Stack::new()
-            .with_children(vec![content])
-            .with_overlay(
-                ScrollDotsRail::new(
-                    self.scroll.clone(),
-                    turn_markers(&self.messages),
-                    turn_slots.clone(),
-                )
-                .finish(),
-                Vector2F::zero(),
-            )
-            .finish();
+        // The left turn-dots rail is disabled for now (owner request); the
+        // transcript keeps its full width and the rail stays in the codebase
+        // for when it is re-enabled.
+        let content: Box<dyn Element> = content;
         // The pane's tree: the full-width chrome band above the laned content
         // column. The chrome takes its own height (the bar's reserved height
         // and the dock's own); the lane fills the rest.

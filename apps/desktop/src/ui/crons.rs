@@ -3,7 +3,7 @@
 use goble_ui::elements::{
     AppContext, Axis, Border, Button, ButtonVariant, ConstrainedBox, Container, CrossAxisAlignment,
     Divider, EdgeInsets, Element, Expanded, Fill, Flex, HoverRow, Icon, MainAxisAlignment,
-    MainAxisSize, Rect, Scrollable,
+    MainAxisSize, PopupMenu, PopupMenuItem, PopupMenuPosition, Rect, Scrollable, TextInput,
     Spacer, Switch, Text, TopbarButton,
 };
 use goble_ui::geometry::vec2f;
@@ -332,76 +332,203 @@ pub fn build_automations_page(
 
     let spacing = app.theme.spacing_px(SpacingToken::Md);
     let sm = app.theme.spacing_px(SpacingToken::Sm);
-    let on_close = actions.on_toggle_automations.clone();
-    let close = TopbarButton::new(
-        Icon::new("x")
-            .with_size(14.0)
-            .with_theme_color(ColorToken::Muted, app)
-            .finish(),
-    )
-    .with_size(28.0)
-    .with_on_click(move || (on_close.borrow_mut())())
-    .finish();
     let on_create = actions.on_cron_create.clone();
-    let create = Button::new(Text::new("New automation").finish())
+    let new = Button::new(Text::new("+ New").finish())
         .with_variant(ButtonVariant::Primary)
         .with_on_click(move || (on_create.borrow_mut())())
         .finish();
-    let title = Flex::column()
-        .with_cross_axis_alignment(CrossAxisAlignment::Start)
-        .with_spacing(2.0)
-        .with_child(
-            Text::new("Automations")
-                .with_font_size(18.0)
+    let menu = PopupMenu::new(
+        TopbarButton::new(
+            Icon::new("chevron-down")
+                .with_size(12.0)
                 .with_theme_color(ColorToken::Text, app)
                 .finish(),
         )
-        .with_child(
-            Text::new("Automate recurring work with an agent.")
-                .with_font_size(12.0)
-                .with_theme_color(ColorToken::Muted, app)
+        .with_size(26.0)
+        .finish(),
+        vec![
+            PopupMenuItem::new("Blank automation").with_description("Start from scratch"),
+            PopupMenuItem::new("From template").with_description("Use a template"),
+        ],
+    )
+    .with_open(state.automations_new_menu_open.clone())
+    .with_position(PopupMenuPosition::Below)
+    .with_on_select(|_| {})
+    .finish();
+    let split = Container::new(
+        Flex::row()
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(0.0)
+            .with_child(new)
+            .with_child(
+                ConstrainedBox::new(
+                    Container::new(Rect::new().finish())
+                        .with_background(Fill::Solid(app.theme.color(ColorToken::Border)))
+                        .finish(),
+                )
+                .with_width(1.0)
+                .with_height(20.0)
                 .finish(),
-        )
-        .finish();
+            )
+            .with_child(menu)
+            .finish(),
+    )
+    .with_border(Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)))
+    .with_corner_radius(8.0)
+    .finish();
     let header = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_child(title)
-        .with_child(Spacer::new().finish())
-        .with_child(create)
-        .with_child(close)
-        .finish();
-    let mut list = Flex::column()
-        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .with_spacing(sm);
-    if state.crons.is_empty() {
-        list = list.with_child(
-            Text::new("No automation tasks yet. Create one to run an agent on a schedule.")
-                .with_font_size(12.0)
-                .with_theme_color(ColorToken::Muted, app)
+        .with_child(
+            Text::new("Automation tasks")
+                .with_font_size(20.0)
+                .with_theme_color(ColorToken::Text, app)
                 .finish(),
+        )
+        .with_child(Spacer::new().finish())
+        .with_child(split)
+        .finish();
+
+    // 703: Enabled | Paused | Ended | All, selected pill filled.
+    let filter = state.automations_filter.clone();
+    let selected = filter.get();
+    let mut tabs = Flex::row()
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(4.0);
+    for (index, label) in ["Enabled", "Paused", "Ended", "All"].iter().enumerate() {
+        let filter = filter.clone();
+        let active = selected == index;
+        tabs = tabs.with_child(
+            HoverRow::new(
+                Text::new(*label)
+                    .with_font_size(12.0)
+                    .with_theme_color(if active {
+                        ColorToken::Text
+                    } else {
+                        ColorToken::Muted
+                    }, app)
+                    .finish(),
+            )
+            .with_padding(EdgeInsets::new(10.0, 4.0, 10.0, 4.0))
+            .with_corner_radius(14.0)
+            .with_selected(active)
+            .with_on_click(move || filter.set(index))
+            .finish(),
         );
     }
-    for cron in state.crons.iter() {
-        list = list.with_child(build_cron_row(app, cron, actions));
-    }
-    let available = (state.window_size.x
-        - state.sidebar_width
-        - PAGE_PAD * 2.0
-        - 1.0)
-        .max(0.0);
+    let tabs = Container::new(tabs.finish())
+        .with_background(Fill::Solid(app.theme.color(ColorToken::SurfaceRaised)))
+        .with_corner_radius(16.0)
+        .with_padding(EdgeInsets::uniform(2.0))
+        .finish();
+
+    // 704: search under the tabs, full width, 1px casing.
+    let search_state = state.automations_search.clone();
+    let search = TextInput::new()
+        .with_value(state.automations_search.borrow().clone())
+        .with_placeholder("Search automation tasks")
+        .with_full_width(true)
+        .with_on_change({
+            let search = search_state.clone();
+            move |value| *search.borrow_mut() = value
+        })
+        .finish();
+    let search = Container::new(
+        Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(8.0)
+            .with_child(
+                Icon::new("search")
+                    .with_size(14.0)
+                    .with_theme_color(ColorToken::Muted, app)
+                    .finish(),
+            )
+            .with_child(Expanded::new(search).finish())
+            .finish(),
+    )
+    .with_border(Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)))
+    .with_corner_radius(8.0)
+    .with_padding(EdgeInsets::new(8.0, 4.0, 8.0, 4.0))
+    .finish();
+
+    let query = state.automations_search.borrow().to_ascii_lowercase();
+    let visible: Vec<&CronEntry> = state
+        .crons
+        .iter()
+        .filter(|cron| match selected {
+            0 => cron.enabled,
+            1 => !cron.enabled && !cron.last_run.to_ascii_lowercase().contains("ended"),
+            2 => cron.last_run.to_ascii_lowercase().contains("ended"),
+            _ => true,
+        })
+        .filter(|cron| {
+            query.is_empty()
+                || cron.name.to_ascii_lowercase().contains(&query)
+                || cron.schedule.to_ascii_lowercase().contains(&query)
+        })
+        .collect();
+
+    let body: Box<dyn Element> = if visible.is_empty() {
+        // 705: centred document+clock illustration, muted line, bordered CTA.
+        let empty = Flex::column()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_main_axis_alignment(MainAxisAlignment::Center)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(12.0)
+            .with_child(
+                Icon::new("file")
+                    .with_size(52.0)
+                    .with_theme_color(ColorToken::Muted, app)
+                    .finish(),
+            )
+            .with_child(
+                Icon::new("clock")
+                    .with_size(24.0)
+                    .with_theme_color(ColorToken::Muted, app)
+                    .finish(),
+            )
+            .with_child(
+                Text::new("No active automation tasks")
+                    .with_font_size(13.0)
+                    .with_theme_color(ColorToken::Muted, app)
+                    .finish(),
+            )
+            .with_child(
+                Button::new(
+                    Text::new("New automation task")
+                        .with_theme_color(ColorToken::Text, app)
+                        .finish(),
+                )
+                .with_variant(ButtonVariant::Outline)
+                .with_on_click({
+                        let on_create = actions.on_cron_create.clone();
+                        move || (on_create.borrow_mut())()
+                    })
+                    .finish(),
+            )
+            .finish();
+        Container::new(empty).with_padding(EdgeInsets::new(0.0, 48.0, 0.0, 0.0)).finish()
+    } else {
+        let mut list = Flex::column()
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_spacing(sm);
+        for cron in visible {
+            list = list.with_child(build_cron_row(app, cron, actions));
+        }
+        Scrollable::new(list.finish(), Axis::Vertical).finish()
+    };
+
+    let available = (state.window_size.x - state.sidebar_width - PAGE_PAD * 2.0 - 1.0).max(0.0);
     let content_width = available.clamp(MIN_WIDTH, MAX_WIDTH);
     let content = Flex::column()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
         .with_spacing(spacing)
         .with_child(header)
-        .with_child(Divider::horizontal().finish())
-        .with_child(
-            ConstrainedBox::new(Scrollable::new(list.finish(), Axis::Vertical).finish())
-                .with_height((state.window_size.y - PAGE_PAD * 2.0 - 96.0).max(240.0))
-                .finish(),
-        )
+        .with_child(tabs)
+        .with_child(search)
+        .with_child(Expanded::new(body).finish())
         .finish();
     let content = ConstrainedBox::new(content)
         .with_width(content_width)
@@ -413,10 +540,7 @@ pub fn build_automations_page(
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
         .with_child(content)
         .finish();
-    // 695-697: max-width centred page; below the min the page scrolls
-    // horizontally instead of crushing the cards.
-    let page: Box<dyn Element> = centered;
-    Container::new(page)
+    Container::new(centered)
         .with_background(Fill::Solid(app.theme.color(ColorToken::Bg)))
         .with_padding(EdgeInsets::uniform(PAGE_PAD))
         .finish()

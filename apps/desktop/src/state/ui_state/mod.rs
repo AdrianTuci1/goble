@@ -8,6 +8,8 @@
 //! derived from its first prompt (the model-backed title request included), not
 //! held by the state machine.
 
+use std::cell::Cell;
+
 use super::*;
 
 use goble_ui::elements::conversation_list_item::SidebarGroupUi;
@@ -779,6 +781,10 @@ pub struct UiState {
     pub automations_open: bool,
     /// 684: side-panel open state to restore when Automations closes.
     pub automations_restore_sidebar: Option<bool>,
+    /// 702-705: Automation page filter/search/New menu state.
+    pub automations_filter: Rc<Cell<usize>>,
+    pub automations_search: Rc<RefCell<String>>,
+    pub automations_new_menu_open: Rc<RefCell<bool>>,
     /// Keyboard row in the Automations popover (`crons.len()` = New automation).
     pub automations_highlight: usize,
     /// Whether the composer's project pill menu is up.

@@ -533,6 +533,9 @@ pub struct UiSnapshot {
     pub sidebar_add_menu_open: Rc<RefCell<bool>>,
     pub conversations_add_menu_open: Rc<RefCell<bool>>,
     pub automations_open: bool,
+    pub automations_filter: std::rc::Rc<std::cell::Cell<usize>>,
+    pub automations_search: std::rc::Rc<std::cell::RefCell<String>>,
+    pub automations_new_menu_open: std::rc::Rc<std::cell::RefCell<bool>>,
     pub automations_highlight: usize,
     pub project_menu_open: Rc<RefCell<bool>>,
     /// The chat changed-files card's fold.

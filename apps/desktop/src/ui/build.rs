@@ -5097,12 +5097,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        for label in [
-            "Automations",
-            "Nightly audit",
-            "New automation",
-            "New conversation",
-        ] {
+        for label in ["Automation tasks", "Nightly audit", "+ New", "New conversation"] {
             assert!(
                 texts.contains(&label),
                 "the real automation popover lists {label:?}: {texts:?}"
@@ -5661,5 +5656,57 @@ mod tests {
         let app = AppContext::default();
         let view = RootView::new(&app, &desktop, None);
         assert_eq!(view.state_rc().borrow().sidebar_width, 420.0);
+    }
+
+    /// 702-705: the automation page filters by tab and search and shows the
+    /// reference empty state.
+    #[test]
+    fn automation_page_tabs_search_and_empty_state() {
+        let app = AppContext::default();
+        let (mut root, state, _dir) = app_root();
+        {
+            let mut s = state.borrow_mut();
+            s.show_workspace_choice = false;
+            s.show_llm_key_banner = false;
+            s.automations_open = true;
+            s.crons = vec![
+                crate::ui::CronEntry::new("a", "Nightly audit", "Every day at 02:00", "2h ago"),
+                crate::ui::CronEntry::new("b", "PR digest", "Every Friday at 16:00", "6d ago")
+                    .with_enabled(false),
+            ];
+        }
+        let render = |root: &mut Box<dyn Element>| {
+            let commands = render_element(root, vec2f(1200.0, 900.0), &app);
+            let texts: Vec<String> = commands
+                .iter()
+                .filter_map(|command| match command {
+                    RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect();
+            (commands, texts)
+        };
+        let (commands, texts) = render(&mut root);
+        assert!(texts.iter().any(|text| text == "Nightly audit"));
+        assert!(!texts.iter().any(|text| text == "PR digest"));
+        let paused = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == "Paused" => Some(*origin),
+                _ => None,
+            })
+            .expect("the Paused tab");
+        click(&mut root, &app, paused + vec2f(6.0, 6.0));
+        let (_, texts) = render(&mut root);
+        assert!(texts.iter().any(|text| text == "PR digest"));
+        assert!(!texts.iter().any(|text| text == "Nightly audit"));
+        state.borrow_mut().automations_filter.set(2);
+        let (_, texts) = render(&mut root);
+        assert!(texts.iter().any(|text| text == "No active automation tasks"));
+        state.borrow_mut().automations_filter.set(3);
+        *state.borrow().automations_search.borrow_mut() = "nightly".to_string();
+        let (_, texts) = render(&mut root);
+        assert!(texts.iter().any(|text| text == "Nightly audit"));
+        assert!(!texts.iter().any(|text| text == "PR digest"));
     }
 }

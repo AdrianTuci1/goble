@@ -607,7 +607,22 @@ pub fn build_chrome_row(
             .iter()
             .any(|kind| !matches!(*kind, SideTabKind::Overview | SideTabKind::NewTab));
         let tab_strip: Box<dyn Element> = if has_tabs {
-            TabStripScroller::new(app, state, actions).finish()
+            // A plain scrollable row of chips: every chip keeps its own press
+            // handling (select / close), so a mouse click reaches it directly.
+            // Drag-reorder and the measured auto-scroll scroller are disabled
+            // until that path stops stealing the clicks.
+            let chips = Scrollable::new(
+                side_tabs::build_tab_strip(app, state, actions),
+                Axis::Horizontal,
+            )
+            .with_state(side_tab_scroll())
+            .finish();
+            Flex::row()
+                .with_main_axis_size(MainAxisSize::Max)
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_child(Expanded::new(chips).finish())
+                .with_child(side_tab_add_menu(app, state, actions))
+                .finish()
         } else {
             // With no open tab the panel shows the Overview menu in its body;
             // the "+" is not part of the bar in that state.

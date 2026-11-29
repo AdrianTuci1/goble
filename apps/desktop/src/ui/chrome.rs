@@ -1189,7 +1189,7 @@ impl Element for TabStripScroller {
                         return true;
                     }
                 }
-                DispatchedEvent::MouseUp { .. } => {
+                DispatchedEvent::MouseUp { position, .. } => {
                     if let Some((_, from, to)) = self.drag.take() {
                         if from != to {
                             let from_state = self.indices.get(from).copied();
@@ -1197,6 +1197,32 @@ impl Element for TabStripScroller {
                             if let (Some(from_state), Some(to_state)) = (from_state, to_state) {
                                 (self.on_reorder.borrow_mut())(SideTabAction::Reorder(
                                     from_state, to_state,
+                                ));
+                            }
+                            return true;
+                        }
+                        // A press and release on one chip is a CLICK: select it
+                        // here, not only through the chip's own handler (which
+                        // the strip's press path can swallow). A release in the
+                        // chip's trailing close zone closes it instead.
+                        if let Some(state_index) = self.indices.get(from).copied() {
+                            let x = self
+                                .origin
+                                .map(|origin| position.x - origin.x())
+                                .unwrap_or(0.0);
+                            let right = self.chip_left(from)
+                                + self.widths.get(from).copied().unwrap_or(0.0);
+                            let close_from = right
+                                - (TAB_STRIP_PADDING_X
+                                    + TAB_STRIP_CLOSE
+                                    + TAB_STRIP_CLOSE_GAP);
+                            if x >= close_from {
+                                (self.on_reorder.borrow_mut())(SideTabAction::Close(
+                                    state_index,
+                                ));
+                            } else {
+                                (self.on_reorder.borrow_mut())(SideTabAction::Select(
+                                    state_index,
                                 ));
                             }
                             return true;

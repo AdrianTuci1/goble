@@ -2984,7 +2984,89 @@ fn side_tab_topbar(
         SideTabKind::Overview => ("Overview".to_string(), None),
         SideTabKind::NewTab => ("New tab".to_string(), None),
         SideTabKind::Browser => ("Browser".to_string(), None),
-        SideTabKind::FileTab => ("File".to_string(), None),
+        SideTabKind::FileTab => {
+            let path = state.side_file_tab.clone().unwrap_or_default();
+            let label = if path.is_empty() {
+                "File".to_string()
+            } else {
+                crate::state::display_path(&path)
+            };
+            let on_diff = actions.on_diff_panel.clone();
+            let pane_id = state.active_pane_id;
+            let kebab = TopbarButton::new(
+                Icon::new("dots-vertical")
+                    .with_size(14.0)
+                    .with_theme_color(ColorToken::Muted, app)
+                    .finish(),
+            )
+            .with_size(24.0)
+            .with_corner_radius(6.0)
+            .finish();
+            let diff = Tooltip::new(
+                TopbarButton::new(
+                    Icon::new("square-split-horizontal")
+                        .with_size(14.0)
+                        .with_theme_color(ColorToken::Muted, app)
+                        .finish(),
+                )
+                .with_size(24.0)
+                .with_corner_radius(6.0)
+                .with_on_click({
+                    let on_diff = on_diff.clone();
+                    move || (on_diff.borrow_mut())(pane_id, DiffPanelAction::Open(None))
+                })
+                .finish(),
+                "Review changes",
+            )
+            .with_position(TooltipPosition::Below)
+            .finish();
+            let refresh_path = path.clone();
+            let on_refresh = actions.on_explorer_file_click.clone();
+            let refresh = Tooltip::new(
+                TopbarButton::new(
+                    Icon::new("refresh")
+                        .with_size(14.0)
+                        .with_theme_color(ColorToken::Muted, app)
+                        .finish(),
+                )
+                .with_size(24.0)
+                .with_corner_radius(6.0)
+                .with_on_click(move || (on_refresh.borrow_mut())(refresh_path.clone()))
+                .finish(),
+                "Reload file",
+            )
+            .with_position(TooltipPosition::Below)
+            .finish();
+            let on_files = actions.on_open_files_tab.clone();
+            let sidebar = Tooltip::new(
+                TopbarButton::new(
+                    Icon::new("panel-right-outline")
+                        .with_size(14.0)
+                        .with_theme_color(ColorToken::Muted, app)
+                        .finish(),
+                )
+                .with_size(24.0)
+                .with_corner_radius(6.0)
+                .with_on_click(move || (on_files.borrow_mut())())
+                .finish(),
+                "Files",
+            )
+            .with_position(TooltipPosition::Below)
+            .finish();
+            (
+                label,
+                Some(
+                    Flex::row()
+                        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                        .with_spacing(2.0)
+                        .with_child(kebab)
+                        .with_child(diff)
+                        .with_child(refresh)
+                        .with_child(sidebar)
+                        .finish(),
+                ),
+            )
+        }
         SideTabKind::Review => ("Review".to_string(), None),
     };
     row = row.with_child(

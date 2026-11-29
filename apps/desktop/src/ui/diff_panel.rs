@@ -1637,7 +1637,7 @@ impl Element for OpenFileTabOnHover {
                     event,
                     goble_ui::event::DispatchedEvent::MouseUp { button: 0, .. }
                 );
-                if inside && (!self.inside || clicked) {
+                if inside && clicked {
                     (self.on_diff.borrow_mut())(
                         self.pane_id,
                         DiffPanelAction::OpenFileTab(self.path.clone()),

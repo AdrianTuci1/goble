@@ -303,9 +303,11 @@ impl Element for SideTabChip {
         match event {
             DispatchedEvent::MouseDown { position, button } if *button == BUTTON_PRIMARY => {
                 if contains(bounds, *position) {
+                    eprintln!("[tab-debug] DOWN at {:?} bounds {:?}", position, bounds);
                     self.pressed = true;
                     return true;
                 }
+                eprintln!("[tab-debug] down outside {:?} bounds {:?}", position, bounds);
                 false
             }
             DispatchedEvent::MouseUp { position, button } if *button == BUTTON_PRIMARY => {
@@ -316,6 +318,7 @@ impl Element for SideTabChip {
                 if !contains(bounds, *position) {
                     return false;
                 }
+                eprintln!("[tab-debug] UP at {:?} pressed=true", position);
                 let close = self
                     .close_bounds()
                     .is_some_and(|close| contains(close, *position));

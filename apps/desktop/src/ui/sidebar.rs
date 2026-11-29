@@ -922,6 +922,18 @@ fn group_block(
         .with_spacing(GOBLE_ROW_GAP)
         .with_child(header.finish());
     if !collapsed {
+        if entries.is_empty() && workspace.is_some() {
+            block = block.with_child(
+                Container::new(
+                    Text::new("No conversations yet")
+                        .with_font_size(12.0)
+                        .with_theme_color(ColorToken::Muted, app)
+                        .finish(),
+                )
+                .with_padding(EdgeInsets::new(28.0, 4.0, 8.0, 4.0))
+                .finish(),
+            );
+        }
         let group_ids: Vec<String> = entries.iter().map(|entry| entry.id.clone()).collect();
         for entry in entries {
             if !shown_ids.contains(entry.id.as_str()) {

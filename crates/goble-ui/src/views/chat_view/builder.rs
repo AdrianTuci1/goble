@@ -174,6 +174,14 @@ impl ChatView {
         self
     }
 
+    /// Set the app-owned fold map for the transcript's cards (questions, a
+    /// terminal command, the work thread), keyed by each card's `key`, so a
+    /// card the user opened stays open across rebuilds.
+    pub fn with_card_fold(mut self, card_fold: Rc<RefCell<HashMap<String, bool>>>) -> Self {
+        self.card_fold = card_fold;
+        self
+    }
+
     /// Set the app-owned three-state fold map for the transcript's tool calls,
     /// keyed by [`tool_fold_key`], so a fold survives the rebuild.
     pub fn with_tool_fold(
@@ -421,6 +429,20 @@ impl ChatView {
     /// pane's input answers, as key caps and names.
     pub fn with_composer_hints(mut self, hints: Vec<ShortcutHint>) -> Self {
         self.composer_hints = hints;
+        self
+    }
+
+    /// Set the empty space under the composer card. The agent view ships the
+    /// tight bottom gutter by default; a host keeps the shared card's standard
+    /// gutter when it wants the input where the terminal band would put it.
+    pub fn with_composer_bottom_gutter(mut self, gutter: f32) -> Self {
+        self.composer_bottom_gutter = gutter.max(0.0);
+        self
+    }
+
+    /// A host-built project picker above the composer.
+    pub fn with_project_pill(mut self, pill: Box<dyn Element>) -> Self {
+        self.project_pill = Some(pill);
         self
     }
 

@@ -8,20 +8,22 @@ use super::tool_call::{build_tool_call_rows, to_text_span};
 use crate::color::ColorU;
 use crate::elements::chat_content::{
     group_fragments_into_blocks, ChatAction, ChatBlock, ChatFragment, ChatRole, InlineStyle,
-    ListItem, SubAgentRow, ToolCall, ToolDisplayMode,
+    ListItem, QuestionsCard, SubAgentRow, TerminalCommandCard, ToolCall, ToolDisplayMode, WorkStep,
+    WorkStepStatus, WorkThread,
 };
 use crate::elements::chat_typography;
-use crate::elements::table_grid::{self, TableCell, TableGrid};
+use crate::elements::table_grid::{TableCell, TableGrid};
 use crate::elements::terminal_block::TerminalBlockPlumbing;
 use crate::elements::{
-    Chip, Code, ConstrainedBox, Container, CrossAxisAlignment, Divider, EdgeInsets, Element, Empty,
-    Expanded, Fill, Flex, Icon, InlineText, LayoutContext, MainAxisAlignment, MainAxisSize,
-    Padding, PaintContext, Point, SizeConstraint, TerminalFilter, Text, TextSpan, TopbarButton,
+    Axis, Border, Chip, Code, ConstrainedBox, Container, CrossAxisAlignment, Divider, EdgeInsets,
+    Element, Empty, Expanded, Fill, Flex, HoverRow, Icon, InlineText, LayoutContext,
+    MainAxisAlignment, MainAxisSize, Padding, PaintContext, Point, ScrollState, Scrollable,
+    SizeConstraint, TerminalFilter, Text, TextSpan, TopbarButton,
 };
 use crate::event::DispatchedEvent;
 use crate::geometry::{vec2f, Vector2F};
 use crate::platform::text_atlas::FontWeight;
-use crate::theme::{ColorToken, SpacingToken};
+use crate::theme::{ColorToken, FontFamily, SpacingToken};
 
 /// The paragraph size of a transcript row; the marker is centred on the
 /// first line's box rather than on the row's top edge. DSH's 14 px content
@@ -125,7 +127,8 @@ impl Element for RightAlignedBubble {
         // The bubble keeps a small inset from the lane's trailing edge instead
         // of touching it: the chat column's right margin reads the same for the
         // user's message as for the assistant's prose.
-        let right_inset = chat_typography::USER_BUBBLE_RIGHT_INSET.min((row_width - child_width).max(0.0));
+        let right_inset =
+            chat_typography::USER_BUBBLE_RIGHT_INSET.min((row_width - child_width).max(0.0));
         self.child.paint(
             origin + vec2f((row_width - child_width - right_inset).max(0.0), 0.0),
             ctx,
@@ -203,6 +206,10 @@ pub struct ChatMessageBubble {
     /// The tool row under the pointer, reported by the row's paint; the next
     /// frame draws that row's arrow and its white label.
     tool_hover: Rc<RefCell<Option<String>>>,
+    /// App-owned fold per transcript card (questions, command, work thread),
+    /// keyed by the card's own `key`; shared so a card the user opened stays
+    /// open across the per-frame rebuild.
+    card_fold: Rc<RefCell<HashMap<String, bool>>>,
     /// The live sub-agent records the parent's tool-call rows read their status
     /// from, keyed by the id of the tool call that spawned the child. The app
     /// holds them from S4's `chat:subagent_*` events.
@@ -232,6 +239,7 @@ impl ChatMessageBubble {
             reasoning_expanded: Rc::new(RefCell::new(HashMap::new())),
             tool_fold: Rc::new(RefCell::new(HashMap::new())),
             tool_hover: Rc::new(RefCell::new(None)),
+            card_fold: Rc::new(RefCell::new(HashMap::new())),
             sub_agents: HashMap::new(),
             sub_agent_model: String::new(),
             spinner_phase: 0.0,
@@ -252,6 +260,13 @@ impl ChatMessageBubble {
     /// a chain's header can draw its arrow without a hover band behind it.
     pub fn with_tool_hover(mut self, tool_hover: Rc<RefCell<Option<String>>>) -> Self {
         self.tool_hover = tool_hover;
+        self
+    }
+
+    /// Share the app-owned fold map for the transcript cards (questions, a
+    /// terminal command, the work thread), keyed by each card's `key`.
+    pub fn with_card_fold(mut self, card_fold: Rc<RefCell<HashMap<String, bool>>>) -> Self {
+        self.card_fold = card_fold;
         self
     }
 
@@ -389,6 +404,13 @@ impl ChatMessageBubble {
         } else {
             f32::INFINITY
         };
+        // The width a block may lay itself out in: the lane less the band's
+        // own inset. A table uses it to decide whether it fits or scrolls.
+        let content_lane = if user {
+            content_max
+        } else {
+            (lane - 2.0 * chat_typography::BAND_PADDING_X).max(0.0)
+        };
         let mut column = Flex::column().with_cross_axis_alignment(if user {
             CrossAxisAlignment::Start
         } else {
@@ -418,7 +440,7 @@ impl ChatMessageBubble {
             if gap > 0.0 {
                 column = column.with_child(Empty::new().with_size(vec2f(0.0, gap)).finish());
             }
-            let mut element = self.render_block(block, app);
+            let mut element = self.render_block(block, app, content_lane);
             // DSH's heading margins: h1–h3 keep 32 px above and 16 below, h4
             // 16 either side. The pair gap already supplies 16 below; the top
             // margin is split between the pair gap and a padding on the
@@ -507,6 +529,7 @@ impl ChatMessageBubble {
         &self,
         block: &ChatBlock,
         app: &crate::elements::AppContext,
+        lane: f32,
     ) -> Box<dyn Element> {
         match block {
             ChatBlock::Paragraph(spans) => {
@@ -649,14 +672,14 @@ impl ChatMessageBubble {
                 }
                 column.finish()
             }
-            ChatBlock::List { items, start } => self.render_list(items, *start, app),
+            ChatBlock::List { items, start } => self.render_list(items, *start, app, lane),
             // A quote is an indent plus a rail, not a rounded box.
             ChatBlock::BlockQuote(inner) => QuoteRail::new(
-                self.render_blocks(inner, app),
+                self.render_blocks(inner, app, lane),
                 app.theme.spacing_px(SpacingToken::Md),
             )
             .finish(),
-            ChatBlock::Table { header, rows } => self.render_table(header, rows, app),
+            ChatBlock::Table { header, rows } => self.render_table(header, rows, app, lane),
             ChatBlock::Rule => Divider::horizontal().finish(),
             // A notice is DSH's compaction-marker row: one quiet
             // process-sized line, no band behind it.
@@ -734,6 +757,9 @@ impl ChatMessageBubble {
                 done,
             } => self.render_reasoning(key, mode, text, *done, app),
             ChatBlock::Terminal(data) => self.terminal_plumbing().element(data),
+            ChatBlock::Questions(card) => self.render_questions_card(card, app),
+            ChatBlock::TerminalCommand(card) => self.render_terminal_command_card(card, app),
+            ChatBlock::WorkThread(thread) => self.render_work_thread(thread, app),
         }
     }
 
@@ -825,6 +851,7 @@ impl ChatMessageBubble {
         &self,
         blocks: &[ChatBlock],
         app: &crate::elements::AppContext,
+        lane: f32,
     ) -> Box<dyn Element> {
         // DSH's assistant block gap is 16 px; the nested stacks (a quote's or a
         // list item's blocks) keep it, so paragraphs stay distinct.
@@ -833,7 +860,7 @@ impl ChatMessageBubble {
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
             .with_spacing(spacing);
         for block in blocks {
-            column = column.with_child(self.render_block(block, app));
+            column = column.with_child(self.render_block(block, app, lane));
         }
         column.finish()
     }
@@ -843,6 +870,7 @@ impl ChatMessageBubble {
         items: &[ListItem],
         start: Option<u64>,
         app: &crate::elements::AppContext,
+        lane: f32,
     ) -> Box<dyn Element> {
         let spacing = app.theme.spacing_px(SpacingToken::Sm);
         let mut column = Flex::column()
@@ -857,7 +885,11 @@ impl ChatMessageBubble {
                     None => "• ".to_string(),
                 },
             };
-            let content = self.render_blocks(&group_fragments_into_blocks(&item.content), app);
+            let content = self.render_blocks(
+                &group_fragments_into_blocks(&item.content),
+                app,
+                (lane - 18.0).max(0.0),
+            );
             // The row claims the width it was given and the item's content
             // takes what the marker leaves, so its paragraphs wrap at the
             // pane's edge. A content-sized row measures the text unbounded and
@@ -888,22 +920,39 @@ impl ChatMessageBubble {
         header: &[String],
         rows: &[Vec<String>],
         app: &crate::elements::AppContext,
+        lane: f32,
     ) -> Box<dyn Element> {
         let spacing = app.theme.spacing_px(SpacingToken::Sm);
-        let weights = table_grid::column_weights(header, rows);
+        let widths = table_column_widths(header, rows, spacing, lane, app);
         let grid = TableGrid::new(spacing);
         let mut column = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
         column = column.with_child(grid.row(
-            self.render_table_row(header, true, &weights, &grid, app),
+            self.render_table_row(header, true, &widths, &grid, app),
             !rows.is_empty(),
         ));
         for (index, row) in rows.iter().enumerate() {
             column = column.with_child(grid.row(
-                self.render_table_row(row, false, &weights, &grid, app),
+                self.render_table_row(row, false, &widths, &grid, app),
                 index + 1 < rows.len(),
             ));
         }
         let table = grid.outline(column.finish(), app);
+        let table_width: f32 = widths.iter().sum();
+
+        // One horizontal viewport inside the table. The grid is laid out at
+        // the width its columns ask for; when that is wider than the lane the
+        // viewport clips it and takes the wheel, so the transcript itself never
+        // scrolls sideways. The track, the thumb and the two edge fades are the
+        // viewport's own affordances, drawn only while there is somewhere to
+        // scroll.
+        let scroll = Scrollable::new(
+            ConstrainedBox::new(table).with_width(table_width).finish(),
+            Axis::Horizontal,
+        )
+        .with_state(table_scroll_state(header, rows))
+        .with_scrollbar(true)
+        .with_edge_fades(true)
+        .finish();
 
         // The table's footer: one copy control at the trailing edge, under the
         // grid, holding the rows as CSV. A paste into a spreadsheet wants the
@@ -932,7 +981,7 @@ impl ChatMessageBubble {
         Flex::column()
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
             .with_spacing(2.0)
-            .with_child(table)
+            .with_child(scroll)
             .with_child(footer)
             .finish()
     }
@@ -941,17 +990,18 @@ impl ChatMessageBubble {
         &self,
         cells: &[String],
         header: bool,
-        weights: &[f32],
+        widths: &[f32],
         grid: &TableGrid,
         app: &crate::elements::AppContext,
     ) -> Vec<TableCell> {
-        // The row claims the transcript's width and splits it by the table's
-        // column weights. A cell is an inline flow so even an over-wide token
-        // breaks inside its column instead of running past the pane's edge.
-        weights
+        // The row splits the grid's explicit width by the column widths. Every
+        // column is at least as wide as its longest cell asks for, so a cell
+        // stays on one line and the rows keep one height whether the table fits
+        // or scrolls.
+        widths
             .iter()
             .enumerate()
-            .map(|(index, weight)| {
+            .map(|(index, width)| {
                 let text = cells.get(index).cloned().unwrap_or_default();
                 let span = crate::elements::TextSpan::plain(text)
                     .with_color(app.theme.color(ColorToken::Text))
@@ -970,9 +1020,530 @@ impl ChatMessageBubble {
                             .with_line_height(chat_typography::TABLE_LH),
                     )
                     .finish();
-                grid.cell(cell, *weight)
+                grid.cell(cell, *width)
             })
             .collect()
+    }
+
+    /// The questions card: a 1 px-border card on the chat background. The
+    /// header says how many questions it holds; opening it draws each question
+    /// in bold over its muted description, with a 1 px rule between questions.
+    fn render_questions_card(
+        &self,
+        card: &QuestionsCard,
+        app: &crate::elements::AppContext,
+    ) -> Box<dyn Element> {
+        let open = self.card_open(&card.key, true);
+        let count = card.len();
+        let title = if count == 1 {
+            "1 question".to_string()
+        } else {
+            format!("{count} questions")
+        };
+        let header = HoverRow::new(
+            Flex::row()
+                .with_main_axis_size(MainAxisSize::Max)
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_spacing(8.0)
+                .with_child(
+                    Icon::new("side-question")
+                        .with_size(15.0)
+                        .with_theme_color(ColorToken::Muted, app)
+                        .finish(),
+                )
+                .with_child(
+                    Text::new(title)
+                        .with_font_family(chat_typography::chat_font(app))
+                        .with_font_size(13.0)
+                        .with_line_height(20.0 / 13.0)
+                        .with_weight(FontWeight::Medium)
+                        .with_theme_color(ColorToken::Text, app)
+                        .with_max_lines(1)
+                        .finish(),
+                )
+                .with_child(Expanded::new(Empty::new().finish()).finish())
+                .with_child(chevron(open, 13.0, app))
+                .finish(),
+        )
+        .with_padding(EdgeInsets::new(CARD_PAD_X, 10.0, CARD_PAD_X, 10.0))
+        .with_on_click(card_toggle(self.card_fold.clone(), card.key.clone(), true))
+        .finish();
+
+        let mut body = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
+        if open {
+            for (index, question) in card.questions.iter().enumerate() {
+                if index > 0 {
+                    body = body.with_child(Divider::horizontal().with_thickness(1.0).finish());
+                }
+                body = body.with_child(question_row(question, app));
+            }
+        }
+        let mut card_column = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
+        card_column = card_column.with_child(header);
+        if open {
+            card_column =
+                card_column.with_child(Divider::horizontal().with_thickness(1.0).finish());
+            card_column = card_column.with_child(body.finish());
+        }
+        card_shell(card_column.finish(), app)
+    }
+
+    /// A terminal command card: the command line in the header, its output in
+    /// a monospace, vertically scrollable body under a 1 px rule.
+    fn render_terminal_command_card(
+        &self,
+        card: &TerminalCommandCard,
+        app: &crate::elements::AppContext,
+    ) -> Box<dyn Element> {
+        let open = self.card_open(&card.key, false);
+        let header = HoverRow::new(
+            Flex::row()
+                .with_main_axis_size(MainAxisSize::Max)
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_spacing(8.0)
+                .with_child(
+                    Icon::new("terminal")
+                        .with_size(14.0)
+                        .with_theme_color(ColorToken::Muted, app)
+                        .finish(),
+                )
+                .with_child(
+                    Expanded::new(
+                        Text::new(card.command.clone())
+                            .with_font_family(FontFamily::Mono)
+                            .with_font_size(12.0)
+                            .with_line_height(18.0 / 12.0)
+                            .with_theme_color(ColorToken::Text, app)
+                            .with_max_lines(1)
+                            .finish(),
+                    )
+                    .finish(),
+                )
+                .with_child(chevron(open, 13.0, app))
+                .finish(),
+        )
+        .with_padding(EdgeInsets::new(CARD_PAD_X, 9.0, CARD_PAD_X, 9.0))
+        .with_on_click(card_toggle(self.card_fold.clone(), card.key.clone(), false))
+        .finish();
+
+        let mut card_column = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
+        card_column = card_column.with_child(header);
+        if open {
+            card_column =
+                card_column.with_child(Divider::horizontal().with_thickness(1.0).finish());
+            if !card.is_empty() {
+                card_column = card_column.with_child(command_output(card, app));
+            }
+        }
+        card_shell(card_column.finish(), app)
+    }
+
+    /// The work-thread block: the collapsed "Worked for X › n/m steps" row is
+    /// always drawn; opening it reveals the bordered step checklist.
+    fn render_work_thread(
+        &self,
+        thread: &WorkThread,
+        app: &crate::elements::AppContext,
+    ) -> Box<dyn Element> {
+        let open = self.card_open(&thread.key, false);
+        let done = thread.done_count();
+        let total = thread.total();
+        let header = HoverRow::new(
+            Flex::row()
+                .with_main_axis_size(MainAxisSize::Max)
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_spacing(7.0)
+                .with_child(
+                    Text::new(format!("Worked for {}", thread.elapsed))
+                        .with_font_family(chat_typography::chat_font(app))
+                        .with_font_size(14.0)
+                        .with_line_height(22.0 / 14.0)
+                        .with_theme_color(ColorToken::Muted, app)
+                        .finish(),
+                )
+                .with_child(chevron(open, 12.0, app))
+                .with_child(
+                    Icon::new(if thread.is_running() {
+                        "status-running"
+                    } else {
+                        "check"
+                    })
+                    .with_size(15.0)
+                    .with_theme_color(ColorToken::Text, app)
+                    .finish(),
+                )
+                .with_child(
+                    Text::new(format!("{done}/{total} steps"))
+                        .with_font_family(chat_typography::chat_font(app))
+                        .with_font_size(14.0)
+                        .with_line_height(22.0 / 14.0)
+                        .with_weight(FontWeight::Medium)
+                        .with_theme_color(ColorToken::Text, app)
+                        .finish(),
+                )
+                .with_child(Expanded::new(Empty::new().finish()).finish())
+                .finish(),
+        )
+        .with_padding(EdgeInsets::new(0.0, 4.0, 0.0, 4.0))
+        .with_on_click(card_toggle(
+            self.card_fold.clone(),
+            thread.key.clone(),
+            false,
+        ))
+        .finish();
+
+        let mut column = Flex::column()
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_spacing(6.0)
+            .with_child(header);
+        if open {
+            let mut steps = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
+            for (index, step) in thread.steps.iter().enumerate() {
+                if index > 0 {
+                    steps = steps.with_child(Divider::horizontal().with_thickness(1.0).finish());
+                }
+                steps = steps.with_child(work_step_row(step, app));
+            }
+            let checklist = Scrollable::new(steps.finish(), Axis::Vertical)
+                .with_state(card_scroll_state(&thread.key))
+                .with_fit_content(true)
+                .finish();
+            column = column.with_child(card_shell(
+                ConstrainedBox::new(checklist)
+                    .with_max_height(CARD_MAX_STEPS_HEIGHT)
+                    .finish(),
+                app,
+            ));
+        }
+        column.finish()
+    }
+
+    /// Whether a card is open. The app-owned map wins; an absent entry keeps
+    /// the card's own default (questions open, a command and the work thread
+    /// closed).
+    fn card_open(&self, key: &str, default: bool) -> bool {
+        self.card_fold.borrow().get(key).copied().unwrap_or(default)
+    }
+}
+
+/// The horizontal padding of a card's header and body.
+const CARD_PAD_X: f32 = 14.0;
+/// How tall a command card's output may grow before it scrolls.
+const CARD_MAX_OUTPUT_HEIGHT: f32 = 220.0;
+/// How tall a work thread's checklist may grow before it scrolls.
+const CARD_MAX_STEPS_HEIGHT: f32 = 300.0;
+/// The smallest readable table column; the content wants at least this much.
+const TABLE_MIN_COLUMN_WIDTH: f32 = 64.0;
+/// The room a table cell keeps around its text, on top of the grid's own
+/// padding, so a column never crowds the rule beside it.
+const TABLE_COLUMN_SLACK: f32 = 10.0;
+
+/// The table's column widths in points. Every column starts at its longest
+/// cell's measured width (content-aware, with a readable floor). When the
+/// columns fit the lane they grow proportionally to fill it exactly, so a
+/// 3-column table uses the transcript's full content width with no scroll;
+/// when they do not, their natural widths overflow evenly and the viewport
+/// scrolls.
+fn table_column_widths(
+    header: &[String],
+    rows: &[Vec<String>],
+    spacing: f32,
+    lane: f32,
+    app: &crate::elements::AppContext,
+) -> Vec<f32> {
+    let columns = header
+        .len()
+        .max(rows.iter().map(Vec::len).max().unwrap_or(0));
+    let family = chat_typography::chat_font(app);
+    let padding = spacing + TABLE_COLUMN_SLACK;
+    let mut widths: Vec<f32> = (0..columns)
+        .map(|index| {
+            let header_width = header
+                .get(index)
+                .map(|text| {
+                    crate::platform::text_atlas::advance_width(
+                        text,
+                        chat_typography::TABLE_SIZE,
+                        FontWeight::Medium,
+                        family,
+                        false,
+                    )
+                })
+                .unwrap_or(0.0);
+            let body_width = rows
+                .iter()
+                .filter_map(|row| row.get(index))
+                .map(|text| {
+                    crate::platform::text_atlas::advance_width(
+                        text,
+                        chat_typography::TABLE_SIZE,
+                        FontWeight::Regular,
+                        family,
+                        false,
+                    )
+                })
+                .fold(0.0, f32::max);
+            (header_width.max(body_width) + padding).max(TABLE_MIN_COLUMN_WIDTH)
+        })
+        .collect();
+    let natural: f32 = widths.iter().sum();
+    if lane.is_finite() && lane > 0.0 && natural > 0.0 && natural < lane {
+        let scale = lane / natural;
+        for width in &mut widths {
+            *width *= scale;
+        }
+    }
+    widths
+}
+
+/// The one scroll state a table keeps, keyed by its own content. The element
+/// tree is rebuilt every frame, so the offset has to live somewhere that
+/// outlives the instance; a table has no app-owned key, and its header and
+/// rows are its identity. Bounded like the expanded-body memo so a long
+/// conversation cannot grow it without limit.
+fn table_scroll_state(header: &[String], rows: &[Vec<String>]) -> Rc<RefCell<ScrollState>> {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    header.hash(&mut hasher);
+    rows.hash(&mut hasher);
+    let key = hasher.finish();
+    thread_local! {
+        static TABLE_SCROLL: RefCell<Vec<(u64, Rc<RefCell<ScrollState>>)>> =
+            RefCell::new(Vec::new());
+    }
+    TABLE_SCROLL.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some((_, state)) = cache.iter().find(|(cached, _)| *cached == key) {
+            return Rc::clone(state);
+        }
+        let state = Rc::new(RefCell::new(ScrollState::default()));
+        if cache.len() >= 32 {
+            cache.remove(0);
+        }
+        cache.push((key, Rc::clone(&state)));
+        state
+    })
+}
+
+/// The scroll state of an expanded card body (a command's output), keyed by the
+/// card's own key.
+fn card_scroll_state(key: &str) -> Rc<RefCell<ScrollState>> {
+    thread_local! {
+        static CARD_SCROLL: RefCell<Vec<(String, Rc<RefCell<ScrollState>>)>> =
+            RefCell::new(Vec::new());
+    }
+    CARD_SCROLL.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some((_, state)) = cache.iter().find(|(cached, _)| cached == key) {
+            return Rc::clone(state);
+        }
+        let state = Rc::new(RefCell::new(ScrollState::default()));
+        if cache.len() >= 32 {
+            cache.remove(0);
+        }
+        cache.push((key.to_string(), Rc::clone(&state)));
+        state
+    })
+}
+
+/// The one-click fold a card header toggles in the app-owned map.
+fn card_toggle(
+    fold: Rc<RefCell<HashMap<String, bool>>>,
+    key: String,
+    default_open: bool,
+) -> impl FnMut() + 'static {
+    move || {
+        let mut fold = fold.borrow_mut();
+        let next = !fold.get(&key).copied().unwrap_or(default_open);
+        fold.insert(key.clone(), next);
+    }
+}
+
+fn chevron(open: bool, size: f32, app: &crate::elements::AppContext) -> Box<dyn Element> {
+    Icon::new(if open {
+        "chevron-down"
+    } else {
+        "chevron-right"
+    })
+    .with_size(size)
+    .with_theme_color(ColorToken::Muted, app)
+    .finish()
+}
+
+/// The card casing the reference draws: the chat's own background, a 1 px
+/// border and the card radius — no raised fill.
+fn card_shell(content: Box<dyn Element>, app: &crate::elements::AppContext) -> Box<dyn Element> {
+    Container::new(content)
+        .with_background(Fill::Solid(app.theme.color(ColorToken::Bg)))
+        .with_border(Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)))
+        .with_corner_radius(10.0)
+        .finish()
+}
+
+fn question_row(
+    question: &crate::elements::chat_content::Question,
+    app: &crate::elements::AppContext,
+) -> Box<dyn Element> {
+    let family = chat_typography::chat_font(app);
+    let mut column = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
+    column = column.with_child(
+        InlineText::new(vec![TextSpan::plain(question.question.clone())
+            .with_color(app.theme.color(ColorToken::Text))
+            .with_family(family)
+            .with_weight(FontWeight::Bold)])
+        .with_font_size(14.0)
+        .with_line_height(22.0 / 14.0)
+        .finish(),
+    );
+    if !question.description.trim().is_empty() {
+        column = column.with_child(Empty::new().with_size(vec2f(0.0, 4.0)).finish());
+        column = column.with_child(
+            InlineText::new(vec![TextSpan::plain(question.description.clone())
+                .with_color(chat_typography::chat_ink_quiet(app))
+                .with_family(family)])
+            .with_font_size(12.0)
+            .with_line_height(18.0 / 12.0)
+            .finish(),
+        );
+    }
+    Padding::new(
+        column.finish(),
+        EdgeInsets::new(CARD_PAD_X, 12.0, CARD_PAD_X, 12.0),
+    )
+    .finish()
+}
+
+fn command_output(
+    card: &TerminalCommandCard,
+    app: &crate::elements::AppContext,
+) -> Box<dyn Element> {
+    let mut output = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
+    for line in card.output.lines() {
+        output = output.with_child(
+            InlineText::new(vec![TextSpan::plain(line.to_string())
+                .with_color(chat_typography::chat_ink_quiet(app))
+                .with_family(FontFamily::Mono)])
+            .with_font_size(12.0)
+            .with_line_height(18.0 / 12.0)
+            .finish(),
+        );
+    }
+    let scroll = Scrollable::new(output.finish(), Axis::Vertical)
+        .with_state(card_scroll_state(&format!("{}:output", card.key)))
+        .with_fit_content(true)
+        .finish();
+    Padding::new(
+        ConstrainedBox::new(scroll)
+            .with_max_height(CARD_MAX_OUTPUT_HEIGHT)
+            .finish(),
+        EdgeInsets::new(CARD_PAD_X, 10.0, CARD_PAD_X, 10.0),
+    )
+    .finish()
+}
+
+/// One checklist row: the status mark and its text.
+fn work_step_row(step: &WorkStep, app: &crate::elements::AppContext) -> Box<dyn Element> {
+    let color = match step.status {
+        WorkStepStatus::Done => chat_typography::chat_ink_quiet(app),
+        WorkStepStatus::Active | WorkStepStatus::Pending => app.theme.color(ColorToken::Text),
+    };
+    Padding::new(
+        Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(12.0)
+            .with_child(StepMark::new(step.status, app).finish())
+            .with_child(
+                Expanded::new(
+                    InlineText::new(vec![TextSpan::plain(step.text.clone())
+                        .with_color(color)
+                        .with_family(chat_typography::chat_font(app))])
+                    .with_font_size(14.0)
+                    .with_line_height(22.0 / 14.0)
+                    .finish(),
+                )
+                .finish(),
+            )
+            .finish(),
+        EdgeInsets::new(CARD_PAD_X, 3.0, CARD_PAD_X, 3.0),
+    )
+    .finish()
+}
+
+/// The status mark beside a checklist row: a check in a circle for a done step,
+/// the pause/running bars for the active one, and an empty circle while pending.
+struct StepMark {
+    status: WorkStepStatus,
+    color: ColorU,
+    size: Option<Vector2F>,
+    origin: Option<Point>,
+}
+
+impl StepMark {
+    const SIZE: f32 = 16.0;
+
+    fn new(status: WorkStepStatus, app: &crate::elements::AppContext) -> Self {
+        Self {
+            status,
+            color: app.theme.color(ColorToken::Muted),
+            size: None,
+            origin: None,
+        }
+    }
+
+    fn finish(self) -> Box<dyn Element> {
+        Box::new(self)
+    }
+}
+
+impl Element for StepMark {
+    fn layout(
+        &mut self,
+        _constraint: SizeConstraint,
+        _ctx: &mut LayoutContext,
+        _app: &crate::elements::AppContext,
+    ) -> Vector2F {
+        let size = vec2f(Self::SIZE, Self::SIZE);
+        self.size = Some(size);
+        size
+    }
+
+    fn paint(
+        &mut self,
+        origin: Vector2F,
+        ctx: &mut PaintContext,
+        _app: &crate::elements::AppContext,
+    ) {
+        self.origin = Some(Point::from_vec2f(origin, Default::default()));
+        let Some(renderer) = ctx.renderer.as_mut() else {
+            return;
+        };
+        let circle = crate::geometry::rectf(origin.x + 0.5, origin.y + 0.5, 15.0, 15.0);
+        renderer.stroke_rect(circle, self.color, 1.0, 7.5);
+        match self.status {
+            WorkStepStatus::Done => {
+                renderer.draw_icon(origin + vec2f(4.0, 4.0), "check", 8.0, self.color);
+            }
+            WorkStepStatus::Active => {
+                renderer.fill_rect(
+                    crate::geometry::rectf(origin.x + 5.0, origin.y + 5.0, 2.0, 6.0),
+                    self.color,
+                );
+                renderer.fill_rect(
+                    crate::geometry::rectf(origin.x + 9.0, origin.y + 5.0, 2.0, 6.0),
+                    self.color,
+                );
+            }
+            WorkStepStatus::Pending => {}
+        }
+    }
+
+    fn size(&self) -> Option<Vector2F> {
+        self.size
+    }
+
+    fn origin(&self) -> Option<Point> {
+        self.origin
     }
 }
 

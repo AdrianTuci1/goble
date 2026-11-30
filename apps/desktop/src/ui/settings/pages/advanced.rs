@@ -17,14 +17,18 @@ pub fn page(state: &SettingsUiState) -> PageModel {
         (
             ConfigFile::Config,
             "config.toml",
-            "App, theme, models, connectors, harnesses and remote configuration.",
+            "App, theme, models and remote configuration.",
         ),
         (
             ConfigFile::Environment,
             "environment.toml",
-            "Named environment groups a session can start with.",
+            "Named environment groups for sessions.",
         ),
-        (ConfigFile::Hosts, "hosts.toml", "Saved SSH targets."),
+        (
+            ConfigFile::Hosts,
+            "hosts.toml",
+            "Saved SSH targets in hosts.toml.",
+        ),
     ] {
         let view = match file {
             ConfigFile::Config => state.config.as_ref(),
@@ -61,7 +65,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
                 RowModel::new(
                     format!("file.{}.mode", file.file_name()),
                     "Permissions",
-                    "Settings files are written atomically with mode 0600.",
+                    "Files are written atomically as 0600.",
                 )
                 .read_only(mode.clone())
                 .with_status(
@@ -77,7 +81,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
                 RowModel::new(
                     format!("file.{}.revision", file.file_name()),
                     "Revision",
-                    "The content hash the last read or write produced; a write fences against it.",
+                    "Hash of the last read or write.",
                 )
                 .read_only(revision.clone())
                 .with_status(StatusKind::Muted, revision),
@@ -96,7 +100,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
                 RowModel::new(
                     format!("file.{}.problems", file.file_name()),
                     "Parse problems",
-                    "Goble refuses to overwrite a file it cannot fully parse.",
+                    "Edits stop when parsing fails.",
                 )
                 .read_only(format!("{problems} problem(s)"))
                 .with_status(StatusKind::Warning, detail),
@@ -106,7 +110,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
                 RowModel::new(
                     format!("file.{}.problems", file.file_name()),
                     "Parse problems",
-                    "A file that is not TOML, or has a wrong-shaped section, is reported here.",
+                    "Wrong-shaped TOML is reported here.",
                 )
                 .read_only("none")
                 .with_status(StatusKind::Success, "The file parses cleanly."),
@@ -120,21 +124,18 @@ pub fn page(state: &SettingsUiState) -> PageModel {
                 RowModel::new(
                     "advanced.reload",
                     "Reload from disk",
-                    "Re-read all three files; an edit made by hand (or by `goble-cli`) is picked up.",
+                    "Re-read all files from disk.",
                 )
                 .buttons(vec![
                     ActionModel::new("Reload", SettingsAction::Reload).with_icon("refresh"),
-                    ActionModel::new(
-                        "Open settings folder",
-                        SettingsAction::OpenSettingsFolder,
-                    )
-                    .with_icon("folder-open"),
+                    ActionModel::new("Open settings folder", SettingsAction::OpenSettingsFolder)
+                        .with_icon("folder-open"),
                 ]),
             )
             .with_row(unavailable_row(
                 "advanced-reset",
                 "Reset all settings",
-                "Delete the files and start from the defaults.",
+                "Delete the files and reset defaults.",
                 "destructive bulk reset is not wired; delete a row or edit the file instead",
             ))
             .with_row(unavailable_row(
@@ -146,16 +147,9 @@ pub fn page(state: &SettingsUiState) -> PageModel {
     );
     sections.push(
         SectionModel::new("advanced-about-model", "The file is the source of truth")
-            .with_description(
-                "Every write is a document edit: comments, unknown keys and the file's own order survive. A write is atomic (temp file, fsync, rename) and takes a lock, so the app and `goble-cli setup` cannot interleave. A revision mismatch is reported as a conflict instead of overwriting the other writer.",
-            )
+            .with_description("Writes preserve comments and unknown keys.")
             .with_row(
-                RowModel::new(
-                    "advanced.path",
-                    "Home",
-                    "The Goble home the app resolves at startup.",
-                )
-                .read_only(
+                RowModel::new("advanced.path", "Home", "The Goble home at startup.").read_only(
                     state
                         .paths
                         .home

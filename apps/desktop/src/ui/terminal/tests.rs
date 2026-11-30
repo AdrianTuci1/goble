@@ -126,6 +126,66 @@ fn a_pointer_position_maps_to_the_cell_it_is_over() {
     );
 }
 
+/// A terminal owns the pointer as the platform's arrow. There is no text
+/// cursor in the app's cursor vocabulary, and a stale resize arrow from a lane
+/// or divider must not survive into the terminal's frame: the root resets the
+/// pointer to `Default` before the tree paints, and the terminal asks for no
+/// other kind. The terminal's own block cursor is drawn by the grid, so a text
+/// I-beam beside it would be the double cursor.
+#[test]
+fn entering_a_terminal_leaves_the_pointer_default_with_no_text_cursor() {
+    use goble_ui::platform::window::CursorKind;
+
+    let app = AppContext::default();
+    let (mut root, _state, _dir) = shell_root();
+
+    // A resize handle asked for the east-west arrow on an earlier frame.
+    app.window_control.set_cursor(CursorKind::EwResize);
+
+    // The terminal frame is painted: the frame baseline wins.
+    let commands = render_element(&mut root, vec2f(1024.0, 768.0), &app);
+    assert_eq!(
+        app.window_control.cursor(),
+        CursorKind::Default,
+        "a terminal frame resets a stale resize arrow to the arrow cursor"
+    );
+
+    // Moving the pointer into the terminal's own grid keeps it there: the
+    // pane never requests a text/I-beam cursor (the enum has no such kind).
+    let mut ctx = EventContext;
+    let over_the_grid = vec2f(crate::ui::SIDEBAR_WIDTH + 360.0, 300.0);
+    let _ = root.dispatch_event(
+        &DispatchedEvent::MouseMove {
+            position: over_the_grid,
+        },
+        &mut ctx,
+        &app,
+    );
+    let _ = render_element(&mut root, vec2f(1024.0, 768.0), &app);
+    assert_eq!(
+        app.window_control.cursor(),
+        CursorKind::Default,
+        "the terminal keeps the default pointer"
+    );
+
+    // No app text-selection band is painted over the pane's content.
+    let band = app.theme.color(goble_ui::theme::ColorToken::Selection);
+    let app_band_over_terminal = commands.iter().filter(|command| {
+        matches!(
+            command,
+            RenderCommand::FillRect { rect, color, .. }
+                if *color == band
+                    && rect.min_x() >= crate::ui::SIDEBAR_WIDTH
+                    && rect.height() > 2.0
+        )
+    });
+    assert_eq!(
+        app_band_over_terminal.count(),
+        0,
+        "no selection overlay covers the terminal content"
+    );
+}
+
 #[test]
 fn mouse_button_ids_map_to_the_buttons_the_platform_numbers() {
     assert_eq!(mouse_button(0), Some(MouseButton::Left));
@@ -446,6 +506,7 @@ fn shell_root() -> (Box<dyn Element>, Rc<RefCell<UiState>>, tempfile::TempDir) {
         let mut s = state.borrow_mut();
         s.show_workspace_choice = false;
         s.show_llm_key_banner = false;
+        s.sidebar_visible = true;
         s.right_sidebar_open = false;
         s.crons_open = false;
         s.spaces = vec![Space::new(
@@ -492,6 +553,7 @@ fn chat_root() -> (Box<dyn Element>, tempfile::TempDir) {
         let mut s = state.borrow_mut();
         s.show_workspace_choice = false;
         s.show_llm_key_banner = false;
+        s.sidebar_visible = true;
         s.right_sidebar_open = false;
         s.crons_open = false;
         s.terminal
@@ -612,9 +674,10 @@ fn the_shells_bottom_bar_is_the_shared_composer() {
             "the shell bar draws no instruction {label:?}: {shell_runs:?}"
         );
     }
+    // 302: the chat surface no longer draws a shortcut strip under its card.
     assert!(
-        pane_has(&chat_runs, "send") && pane_has(&chat_runs, "send to cloud"),
-        "the chat pane draws its own instructions: {chat_runs:?}"
+        !pane_has(&chat_runs, "send") && !pane_has(&chat_runs, "send to cloud"),
+        "the chat pane draws no shortcut strip: {chat_runs:?}"
     );
 
     // The shell's one instruction is the exception to the pane's rule that
@@ -690,7 +753,7 @@ fn the_shells_composer_is_the_panes_bottom_band() {
     let app = AppContext::default();
     let surface = app.theme.color(ColorToken::Surface);
     let raised = app.theme.color(ColorToken::SurfaceRaised);
-    let pane_bg = app.theme.color(ColorToken::Bg);
+    let pane_bg = app.theme.color(ColorToken::ContentBg);
     let radius = crate::ui::panes::WINDOW_CORNER_RADIUS;
     let fills = |commands: &[RenderCommand], color: ColorU, corner_radius: f32, min_height: f32| {
         commands
@@ -1993,8 +2056,8 @@ fn the_panes_mode_decides_its_surface_and_the_switch_puts_the_agent_surface_up()
     );
     let runs = pane_runs(&mut root, &app);
     assert!(
-        pane_has(&runs, "send to cloud"),
-        "the agent surface's own instruction strip is drawn: {runs:?}"
+        !pane_has(&runs, "send to cloud"),
+        "the agent surface draws no instruction strip: {runs:?}"
     );
     assert!(
         !pane_has(&runs, "for terminal") && !pane_has(&runs, "esc"),
@@ -2141,8 +2204,8 @@ fn cmd_enter_switches_an_ssh_bound_pane_to_the_agent_view_on_the_same_session() 
     let runs = pane_runs(&mut root, &app);
     for label in AGENT_SURFACE_RUNS {
         assert!(
-            pane_has(&runs, label),
-            "the agent surface is up over the same shell, so {label:?} is drawn: {runs:?}"
+            !pane_has(&runs, label),
+            "the agent surface draws no shortcut strip, so {label:?} is absent: {runs:?}"
         );
     }
     assert!(

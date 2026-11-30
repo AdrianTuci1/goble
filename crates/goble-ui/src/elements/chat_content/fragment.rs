@@ -1,6 +1,7 @@
+use super::cards::{QuestionsCard, TerminalCommandCard, WorkThread};
+use super::message::ChatAction;
 use crate::color::ColorU;
 use crate::elements::terminal_block::TerminalData;
-use super::message::ChatAction;
 
 /// A single list item: its checkbox state (only set for GFM task lists) and
 /// the content it holds. Item content is itself a fragment sequence so a
@@ -150,6 +151,22 @@ impl ChatFragment {
     pub fn notice(text: impl Into<String>) -> Self {
         Self::of(ChatFragmentKind::Notice(text.into()))
     }
+
+    /// The questions an agent asked, drawn as the expandable "N questions"
+    /// card.
+    pub fn questions(card: QuestionsCard) -> Self {
+        Self::of(ChatFragmentKind::Questions(card))
+    }
+
+    /// A command the agent ran, drawn as an expandable card with its output.
+    pub fn terminal_command(card: TerminalCommandCard) -> Self {
+        Self::of(ChatFragmentKind::TerminalCommand(card))
+    }
+
+    /// The work-thread steps a turn reports, drawn as the "Worked for X" block.
+    pub fn work_thread(thread: WorkThread) -> Self {
+        Self::of(ChatFragmentKind::WorkThread(thread))
+    }
 }
 
 /// The concrete content kind for a [`ChatFragment`].
@@ -160,12 +177,21 @@ pub enum ChatFragmentKind {
     Italic(String),
     BoldItalic(String),
     Code(String),
-    CodeBlock { lang: Option<String>, code: String },
+    CodeBlock {
+        lang: Option<String>,
+        code: String,
+    },
     /// ANSI-coloured output drawn as prose: the escapes are interpreted for
     /// colour and the block gets no code panel. See [`super::ansi`].
     Ansi(String),
-    Heading { level: u8, text: String },
-    Link { label: String, url: String },
+    Heading {
+        level: u8,
+        text: String,
+    },
+    Link {
+        label: String,
+        url: String,
+    },
     /// A list and its items. `start` is `Some(n)` for an ordered list whose
     /// first item is numbered `n`, and `None` for a bulleted list.
     List {
@@ -183,9 +209,15 @@ pub enum ChatFragmentKind {
     /// A horizontal rule.
     Rule,
     /// An image, carried by its alt text and destination URL.
-    Image { alt: String, url: String },
+    Image {
+        alt: String,
+        url: String,
+    },
     LineBreak,
-    Action { label: String, payload: ChatAction },
+    Action {
+        label: String,
+        payload: ChatAction,
+    },
     Terminal(TerminalData),
     /// A model reasoning (thinking) step, rendered recessed and collapsed until
     /// the user expands it. `key` identifies the row's app-owned expand state.
@@ -198,4 +230,10 @@ pub enum ChatFragmentKind {
     /// A harness note about the conversation itself — a compaction, say — drawn
     /// as a quiet line rather than as something either side said.
     Notice(String),
+    /// The questions an agent asked in one card.
+    Questions(QuestionsCard),
+    /// A terminal command and its output, in an expandable card.
+    TerminalCommand(TerminalCommandCard),
+    /// The turn's work thread: elapsed time and the step checklist.
+    WorkThread(WorkThread),
 }

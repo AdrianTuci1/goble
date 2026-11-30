@@ -41,6 +41,9 @@ impl DesktopState {
     /// composer's thinking level, held per conversation. Unset means on — the
     /// harness plans a turn in explicit steps unless the user turned it off.
     pub fn get_chat_reasoning(&self, chat_id: &str) -> bool {
+        if let Some(level) = self.get_chat_thinking_level(chat_id) {
+            return level != "off";
+        }
         self.store
             .lock()
             .get_setting(&format!("chat.{chat_id}.reasoning"))
@@ -50,13 +53,57 @@ impl DesktopState {
             .unwrap_or(true)
     }
 
-    /// Persist the thinking level the composer picked for `chat_id`, so the next
-    /// turn on that conversation runs the way the tray says.
+    /// The exact thinking level a conversation last picked, by the id its
+    /// model/integration advertises (`off`, `on`, `low`, `high`, …). `None`
+    /// when no level has been stored, so the caller can fall back to the
+    /// legacy on/off reasoning flag.
+    pub fn get_chat_thinking_level(&self, chat_id: &str) -> Option<String> {
+        self.store
+            .lock()
+            .get_setting(&format!("chat.{chat_id}.thinking"))
+            .ok()
+            .flatten()
+            .filter(|value| !value.trim().is_empty())
+    }
+
+    /// Persist the exact thinking level the composer picked for `chat_id`, so
+    /// the next turn and the reopened tray read the same level the user chose.
+    pub fn set_chat_thinking_level(&self, chat_id: &str, level: &str) -> anyhow::Result<()> {
+        self.store.lock().set_setting(
+            &format!("chat.{chat_id}.thinking"),
+            level.trim(),
+        )?;
+        Ok(())
+    }
+
+    /// Persist the legacy boolean reasoning view of a thinking level, so an
+    /// older reader still sees the off/on state it understands.
     pub fn set_chat_reasoning(&self, chat_id: &str, enabled: bool) -> anyhow::Result<()> {
         self.store.lock().set_setting(
             &format!("chat.{chat_id}.reasoning"),
             if enabled { "on" } else { "off" },
         )?;
+        Ok(())
+    }
+
+    /// Whether the agent runs with agent teamwork enabled. The model
+    /// popover's first-level switch reads this, so the choice is restored on
+    /// the next launch and is the same for every pane.
+    pub fn get_agent_teamwork(&self) -> bool {
+        self.store
+            .lock()
+            .get_setting("agent_teamwork")
+            .ok()
+            .flatten()
+            .map(|value| value == "1" || value == "true")
+            .unwrap_or(false)
+    }
+
+    /// Persist the agent-teamwork switch from the model popover.
+    pub fn set_agent_teamwork(&self, enabled: bool) -> anyhow::Result<()> {
+        self.store
+            .lock()
+            .set_setting("agent_teamwork", if enabled { "1" } else { "0" })?;
         Ok(())
     }
 
@@ -188,8 +235,58 @@ impl DesktopState {
     /// the next launch even when no conversation has run in it yet (the folder
     /// groups the sidebar derives from `chats.working_dir` only cover
     /// directories that already hold sessions).
+    /// The custom shortcut chords, as a JSON object keyed by binding label.
+    pub fn get_ui_shortcuts(&self) -> Option<String> {
+        self.store.lock().get_setting("ui.shortcuts").ok().flatten()
+    }
+
+    pub fn set_ui_shortcuts(&self, json: &str) -> anyhow::Result<()> {
+        self.store.lock().set_setting("ui.shortcuts", json)?;
+        Ok(())
+    }
+
+    /// Whether the sidebar was open on the last run. `None` on a fresh
+    /// install (the first launch starts closed).
+    pub fn get_ui_sidebar_visible(&self) -> Option<bool> {
+        self.store
+            .lock()
+            .get_setting("ui.sidebar_visible")
+            .ok()
+            .flatten()
+            .map(|value| value == "true")
+    }
+
+    pub fn set_ui_sidebar_visible(&self, visible: bool) -> anyhow::Result<()> {
+        self.store
+            .lock()
+            .set_setting("ui.sidebar_visible", if visible { "true" } else { "false" })?;
+        Ok(())
+    }
+
+    /// 528: the sidebar width persists across launches.
+    pub fn get_ui_sidebar_width(&self) -> Option<f32> {
+        self.store
+            .lock()
+            .get_setting("ui.sidebar_width")
+            .ok()
+            .flatten()
+            .and_then(|value| value.parse::<f32>().ok())
+            .filter(|width| width.is_finite())
+    }
+
+    pub fn set_ui_sidebar_width(&self, width: f32) -> anyhow::Result<()> {
+        self.store
+            .lock()
+            .set_setting("ui.sidebar_width", &format!("{width:.1}"))?;
+        Ok(())
+    }
+
     pub fn get_ui_workspaces(&self) -> Option<String> {
-        self.store.lock().get_setting("ui.workspaces").ok().flatten()
+        self.store
+            .lock()
+            .get_setting("ui.workspaces")
+            .ok()
+            .flatten()
     }
 
     /// Persist the sidebar's Workspaces list as a JSON blob, replacing any

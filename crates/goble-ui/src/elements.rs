@@ -8,8 +8,8 @@ pub use button::{Button, ButtonVariant};
 pub use caption::Caption;
 pub use caret::{caret_beam, CaretShape, CARET_HEIGHT};
 pub use chat_composer::{
-    ChatComposer, CommandProposalUi, DiffFileStat, DiffSummary, COMPOSER_CARD_GUTTER,
-    COMPOSER_CARD_INSET, COMPOSER_CARD_RADIUS, COMPOSER_EDITOR_MAX_HEIGHT,
+    ChatComposer, CommandProposalUi, DiffFileStat, DiffSummary, AGENT_COMPOSER_BOTTOM_GUTTER,
+    COMPOSER_CARD_GUTTER, COMPOSER_CARD_INSET, COMPOSER_CARD_RADIUS, COMPOSER_EDITOR_MAX_HEIGHT,
     COMPOSER_EDITOR_MIN_HEIGHT, COMPOSER_FOOTER_GAP, COMPOSER_FOOTER_HEIGHT,
     COMPOSER_INPUT_MIN_HEIGHT, COMPOSER_INPUT_RADIUS, COMPOSER_SEND_SIZE,
 };
@@ -561,6 +561,19 @@ impl Border {
         }
     }
 
+    /// Only the leading edge: the rule that separates an inner rail from the
+    /// content beside it.
+    pub fn left(width: f32) -> Self {
+        Self {
+            width,
+            color: Fill::None,
+            top: false,
+            left: true,
+            bottom: false,
+            right: false,
+        }
+    }
+
     pub fn with_border_fill<F: Into<Fill>>(mut self, fill: F) -> Self {
         self.color = fill.into();
         self
@@ -748,6 +761,7 @@ pub mod open_menu;
 pub mod padding;
 pub mod page;
 pub mod pointer_menu;
+pub mod popover;
 pub mod popup_menu;
 pub mod progress_bar;
 pub mod quick_action_button;

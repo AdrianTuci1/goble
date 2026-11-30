@@ -15,8 +15,8 @@ use goble_ui::theme::ThemePreset;
 use goble_ui::{ChatMessage, ChatRole};
 
 use super::pane_ops::{
-    close_space_at, ensure_pane_hover, open_diff_pane, open_file_pane, open_pane_harness,
-    open_ssh_host_pane, reconnect_ssh_host, split_active_pane,
+    close_space_at, ensure_pane_hover, open_diff_pane, open_explorer_pane, open_file_pane,
+    open_pane_harness, open_ssh_host_pane, reconnect_ssh_host, split_active_pane,
 };
 use super::prompt::{
     run_terminal_command, send_agent_prompt, send_agent_prompt_with_attachments,
@@ -257,6 +257,7 @@ pub fn make_actions(
     let on_create_focus_change = Rc::clone(&state);
     let on_create_submit = Rc::clone(&state);
     let on_toggle_sidebar = Rc::clone(&state);
+    let desktop_toggle_sidebar = desktop.clone();
     let on_diff_panel = Rc::clone(&state);
     let desktop_diff_panel = desktop.clone();
     let on_file_menu = Rc::clone(&state);
@@ -266,6 +267,7 @@ pub fn make_actions(
     let on_toggle_conversations_expanded = Rc::clone(&state);
     let on_select_sidebar_view = Rc::clone(&state);
     let on_toggle_section = Rc::clone(&state);
+    let on_toggle_overview_see_all = Rc::clone(&state);
     let on_toggle_star = Rc::clone(&state);
     let desktop_toggle_star = desktop.clone();
     let on_session_rename_start = Rc::clone(&state);
@@ -287,6 +289,12 @@ pub fn make_actions(
     let on_archive_cancel = Rc::clone(&state);
     let on_archived_filter_change = Rc::clone(&state);
     let on_add_workspace = Rc::clone(&state);
+    let on_bind_project = Rc::clone(&state);
+    let desktop_bind_project = desktop.clone();
+    let on_new_project_conversation = Rc::clone(&state);
+    let desktop_new_project_conversation = desktop.clone();
+    let on_clear_project = Rc::clone(&state);
+    let desktop_clear_project = desktop.clone();
     let desktop_add_workspace = desktop.clone();
     let on_sidebar_workspace_new_session = Rc::clone(&state);
     let media_sidebar_workspace_new_session = Rc::clone(&media);
@@ -303,6 +311,10 @@ pub fn make_actions(
     let on_toast_dismiss = Rc::clone(&state);
     let on_toggle_explorer_dir = Rc::clone(&state);
     let on_explorer_file_click = Rc::clone(&state);
+    let on_open_file_side = Rc::clone(&state);
+    let on_open_files_tab = Rc::clone(&state);
+    let on_open_explorer = Rc::clone(&state);
+    let desktop_explorer = desktop.clone();
     let on_open_file_floating = Rc::clone(&state);
     let desktop_open_file_floating = desktop.clone();
     let on_dock_float = Rc::clone(&state);
@@ -346,6 +358,7 @@ pub fn make_actions(
     let on_select_dir = Rc::clone(&state);
     let on_select_medium = Rc::clone(&media);
     let on_create_medium = Rc::clone(&media);
+    let create_medium_new_project = Rc::clone(&on_create_medium);
     let on_select_branch = Rc::clone(&state);
     let on_stop = Rc::clone(&state);
     let on_open_sub_agent = Rc::clone(&state);
@@ -365,6 +378,7 @@ pub fn make_actions(
     let on_skip_ask = Rc::clone(&state);
     let on_command_decision = Rc::clone(&state);
     let on_toggle_auto_approve = Rc::clone(&state);
+    let on_toggle_agent_teamwork = Rc::clone(&state);
     let on_select_approval_mode_state = Rc::clone(&state);
     let on_select_thinking_state = Rc::clone(&state);
     let on_toggle_vim_mode = Rc::clone(&state);
@@ -452,6 +466,9 @@ pub fn make_actions(
     let on_cron_create = Rc::clone(&state);
     let on_cron_delete = Rc::clone(&state);
     let on_cron_trigger = Rc::clone(&state);
+    let on_cron_toggle = Rc::clone(&state);
+    let on_toggle_automations = Rc::clone(&state);
+    let desktop_cron_toggle = desktop.clone();
     let on_sidebar_drag_start = Rc::clone(&state);
     let on_sidebar_drag_move = Rc::clone(&state);
     let on_sidebar_drag_end = Rc::clone(&state);
@@ -544,6 +561,8 @@ pub fn make_actions(
     let on_remove_authorized_key = Rc::clone(&state);
     let on_config_llm_key = Rc::clone(&state);
     let on_open_config_file = Rc::clone(&state);
+    let on_open_models_settings = Rc::clone(&state);
+    let desktop_open_models_settings = desktop.clone();
     let on_choose_workspace = Rc::clone(&state);
     let on_open_remote_settings = Rc::clone(&state);
     let on_close_llm_dialog = Rc::clone(&state);
@@ -559,6 +578,7 @@ pub fn make_actions(
     let desktop_select = desktop.clone();
     let desktop_send = desktop.clone();
     let desktop_side_chat = desktop.clone();
+    let desktop_side_tab = desktop.clone();
     let desktop_side_split_end = desktop.clone();
     let desktop_cmd_enter = desktop.clone();
     let desktop_send_to_cloud = desktop.clone();
@@ -567,6 +587,7 @@ pub fn make_actions(
     let desktop_skip = desktop.clone();
     let desktop_command = desktop.clone();
     let desktop_auto = desktop.clone();
+    let desktop_teamwork = desktop.clone();
     let desktop_approval_mode = desktop.clone();
     let desktop_thinking = desktop.clone();
     let desktop_vim = desktop.clone();
@@ -819,6 +840,18 @@ pub fn make_actions(
                 }
             }
         }));
+    // The model popover's first-level "Enable agent teamwork" switch. The
+    // state changes on the frame of the press and the settings store keeps it,
+    // so reopening the card (or restarting) reads the same value.
+    let action_toggle_agent_teamwork: Rc<RefCell<dyn FnMut(bool)>> =
+        Rc::new(RefCell::new(move |enabled: bool| {
+            on_toggle_agent_teamwork.borrow_mut().agent_teamwork = enabled;
+            if let Some(desktop) = &desktop_teamwork {
+                if let Err(e) = desktop.set_agent_teamwork(enabled) {
+                    log::warn!("set_agent_teamwork failed: {e}");
+                }
+            }
+        }));
     // The pane's approval mode: how a proposed command reaches the shell. The
     // control and Shift+Tab both land here, so the pane's stored mode is the
     // one policy the turn and the composer read.
@@ -851,9 +884,12 @@ pub fn make_actions(
                 return;
             }
             if let Some(desktop) = &desktop_thinking {
-                if let Err(e) = desktop.set_chat_reasoning(&chat_id, level == "on") {
-                    log::warn!("set_chat_reasoning for {chat_id} failed: {e}");
+                if let Err(e) = desktop.set_chat_thinking_level(&chat_id, &level) {
+                    log::warn!("set_chat_thinking_level for {chat_id} failed: {e}");
                 }
+                // Keep the legacy boolean view in step for readers that still
+                // ask the two-state question.
+                let _ = desktop.set_chat_reasoning(&chat_id, level != "off");
             }
         }));
     // A taken model: the pane's own choice, from the flat list or from the
@@ -1249,10 +1285,8 @@ pub fn make_actions(
                         .slash_dismissed
                         .borrow_mut() = false;
                 }
-                SideChatAction::Focus(_focused) => {
-                    // Focus is per element tree: the frame that draws the side
-                    // composer is the one that owns its caret, so there is no
-                    // app-wide flag to flip here.
+                SideChatAction::Focus(focused) => {
+                    state.side_composer_focused = focused;
                 }
                 SideChatAction::Attach => {
                     if let Some(path) = goble_ui::platform::current::pick_file() {
@@ -1864,6 +1898,7 @@ pub fn make_actions(
             },
         )),
         on_toggle_auto_approve: action_toggle_auto_approve.clone(),
+        on_toggle_agent_teamwork: action_toggle_agent_teamwork.clone(),
         on_select_approval_mode: action_select_approval_mode.clone(),
         on_thinking_select: action_select_thinking.clone(),
         on_toggle_vim_mode: action_toggle_vim_mode.clone(),
@@ -2469,9 +2504,13 @@ pub fn make_actions(
                             *controls.diff_git_status.borrow_mut() = Some((error, false));
                         }
                     }
+                    DiffPanelAction::OpenFileTab(path) => {
+                        state.open_file_tab(path);
+                    }
                     DiffPanelAction::OpenFile(path) => {
-                        state.focus_pane(pane_id);
-                        open_file_pane(&mut state, path, desktop_diff_panel.as_ref());
+                        // Y: a file reference opens the side panel's Files tab;
+                        // it never splits or retargets a main pane.
+                        state.open_file_side(path);
                     }
                     DiffPanelAction::CopyPaths(paths) => {
                         crate::clipboard::copy_text(&paths.join("\n"));
@@ -2541,6 +2580,11 @@ pub fn make_actions(
             // visibility preference for the wide layout (DSH's
             // `narrowExpanded`); above it, it is the ordinary toggle.
             state.toggle_sidebar_responsive();
+            if let Some(desktop) = desktop_toggle_sidebar.as_deref() {
+                if let Err(error) = desktop.set_ui_sidebar_visible(state.sidebar_visible) {
+                    log::warn!("set_ui_sidebar_visible failed: {error}");
+                }
+            }
         })),
         on_toggle_conversations_expanded: Rc::new(RefCell::new(move || {
             let mut state = on_toggle_conversations_expanded.borrow_mut();
@@ -2574,6 +2618,12 @@ pub fn make_actions(
             let mut state = on_toggle_section.borrow_mut();
             if !state.collapsed_sections.remove(&key) {
                 state.collapsed_sections.insert(key);
+            }
+        })),
+        on_toggle_overview_see_all: Rc::new(RefCell::new(move |key: String| {
+            let mut state = on_toggle_overview_see_all.borrow_mut();
+            if !state.overview_expanded_sections.remove(&key) {
+                state.overview_expanded_sections.insert(key);
             }
         })),
         on_toggle_star: Rc::new(RefCell::new(move |id: String| {
@@ -2668,6 +2718,53 @@ pub fn make_actions(
             let mut state = on_add_workspace.borrow_mut();
             state.add_workspace(&path, desktop_add_workspace.as_deref());
         })),
+        on_bind_project: Rc::new(RefCell::new(move || {
+            let Some(path) = goble_ui::platform::current::pick_directory() else {
+                return;
+            };
+            let mut state = on_bind_project.borrow_mut();
+            state.set_active_pane_path(path.clone());
+            if let Some(chat) = state.pane_conversation_id(state.active_pane_id) {
+                if let Some(desktop) = desktop_bind_project.as_ref() {
+                    if let Err(e) = desktop.set_chat_working_dir(&chat, &path) {
+                        log::warn!("set_chat_working_dir failed: {e}");
+                    }
+                }
+            }
+        })),
+        on_new_project_conversation: Rc::new(RefCell::new(move || {
+            let Some(path) = goble_ui::platform::current::pick_directory() else {
+                return;
+            };
+            let mut state = on_new_project_conversation.borrow_mut();
+            create_conversation_space(
+                &mut state,
+                &create_medium_new_project,
+                desktop_new_project_conversation.as_ref(),
+                NEW_CONVERSATION_TITLE,
+                None,
+            );
+            let pane = state.active_pane_id;
+            state.set_active_pane_path(path.clone());
+            if let Some(chat) = state.pane_conversation_id(pane) {
+                if let Some(desktop) = desktop_new_project_conversation.as_ref() {
+                    if let Err(e) = desktop.set_chat_working_dir(&chat, &path) {
+                        log::warn!("set_chat_working_dir failed: {e}");
+                    }
+                }
+            }
+        })),
+        on_clear_project: Rc::new(RefCell::new(move || {
+            let mut state = on_clear_project.borrow_mut();
+            state.set_active_pane_path(String::new());
+            if let Some(chat) = state.pane_conversation_id(state.active_pane_id) {
+                if let Some(desktop) = desktop_clear_project.as_ref() {
+                    if let Err(e) = desktop.set_chat_working_dir(&chat, "") {
+                        log::warn!("set_chat_working_dir failed: {e}");
+                    }
+                }
+            }
+        })),
         // A workspace row's New-session control: a conversation in that
         // workspace's directory, so its card lands under the workspace's folder
         // group (which is the directory's last segment).
@@ -2761,8 +2858,17 @@ pub fn make_actions(
             }
         })),
         on_explorer_file_click: Rc::new(RefCell::new(move |path: String| {
-            let mut state = on_explorer_file_click.borrow_mut();
-            open_file_pane(&mut state, path, desktop_file_view.as_ref());
+            on_explorer_file_click.borrow_mut().open_file_side(path);
+        })),
+        on_open_file_side: Rc::new(RefCell::new(move |path: String| {
+            on_open_file_side.borrow_mut().open_file_side(path);
+        })),
+        on_open_files_tab: Rc::new(RefCell::new(move || {
+            on_open_files_tab.borrow_mut().open_files_tab();
+        })),
+        on_open_explorer: Rc::new(RefCell::new(move || {
+            let mut state = on_open_explorer.borrow_mut();
+            open_explorer_pane(&mut state, desktop_explorer.as_ref());
         })),
         // DSH's "Open in floating panel": the file pane opens first (beside the
         // active pane, or as a chip in the file pane already in front), then the
@@ -2939,6 +3045,14 @@ pub fn make_actions(
                 state.refresh_settings(desktop);
             }
         })),
+        on_open_models_settings: Rc::new(RefCell::new(move || {
+            let mut state = on_open_models_settings.borrow_mut();
+            state.settings.page = crate::ui::SettingsCategory::Providers;
+            state.settings_overlay_open = true;
+            if let Some(desktop) = desktop_open_models_settings.as_deref() {
+                state.refresh_settings(desktop);
+            }
+        })),
         on_close_settings_overlay: Rc::new(RefCell::new(move || {
             on_close_settings_overlay.borrow_mut().settings_overlay_open = false;
         })),
@@ -2957,6 +3071,21 @@ pub fn make_actions(
                 SideTabAction::Close(index) => state.close_side_tab(index),
                 SideTabAction::Add(kind) => state.add_side_tab(kind),
                 SideTabAction::Cycle(step) => state.cycle_side_tab(step),
+                SideTabAction::ToggleRail => {
+                    state.side_rail_open = !state.side_rail_open;
+                }
+                SideTabAction::Reorder(from, to) => state.reorder_side_tab(from, to),
+                SideTabAction::ContinueSideQuestion => {
+                    if state
+                        .continue_side_question(desktop_side_tab.as_deref())
+                        .is_some()
+                    {
+                        state.sync_active_view();
+                    }
+                }
+                SideTabAction::DeleteSideQuestion => {
+                    state.delete_side_question(desktop_side_tab.as_deref());
+                }
             }
             // The Terminal tab mounts the live grid: make sure the active
             // pane's PTY exists before that surface reads it (the dock starts
@@ -3213,6 +3342,29 @@ pub fn make_actions(
                 }
             }
         })),
+        on_toggle_automations: Rc::new(RefCell::new(move || {
+            let mut state = on_toggle_automations.borrow_mut();
+            if state.automations_open {
+                if let Some(open) = state.automations_restore_sidebar.take() {
+                    state.right_sidebar_open = open;
+                }
+            } else {
+                state.automations_restore_sidebar = Some(state.right_sidebar_open);
+                state.right_sidebar_open = false;
+            }
+            state.automations_open = !state.automations_open;
+            state.automations_highlight = usize::MAX;
+        })),
+        on_cron_toggle: Rc::new(RefCell::new(move |id: String, enabled: bool| {
+            let mut state = on_cron_toggle.borrow_mut();
+            if let Some(desktop) = desktop_cron_toggle.as_ref() {
+                if let Err(error) = desktop.set_workflow_enabled(&id, enabled) {
+                    log::warn!("set_workflow_enabled failed: {error}");
+                } else {
+                    state.refresh_crons(desktop);
+                }
+            }
+        })),
         on_sidebar_drag_start: Rc::new(RefCell::new(move |pointer_x: f32| {
             let mut state = on_sidebar_drag_start.borrow_mut();
             state.sidebar_drag_origin_x = pointer_x;
@@ -3224,8 +3376,21 @@ pub fn make_actions(
             let delta = pointer_x - state.sidebar_drag_origin_x;
             state.sidebar_width = (state.sidebar_drag_start_width + delta).clamp(200.0, 480.0);
         })),
-        on_sidebar_drag_end: Rc::new(RefCell::new(move || {
-            on_sidebar_drag_end.borrow_mut().sidebar_dragging = false;
+        on_sidebar_drag_end: Rc::new(RefCell::new({
+            let desktop = desktop.clone();
+            let state = on_sidebar_drag_end;
+            move || {
+                let width = {
+                    let mut state = state.borrow_mut();
+                    state.sidebar_dragging = false;
+                    state.sidebar_width
+                };
+                if let Some(desktop) = desktop.as_ref() {
+                    if let Err(error) = desktop.set_ui_sidebar_width(width) {
+                        log::warn!("set_ui_sidebar_width failed: {error}");
+                    }
+                }
+            }
         })),
         // The shared main/side-panel boundary. The element resolves the
         // pointer to a ratio of the measured content width and clamps it to
@@ -3333,16 +3498,16 @@ pub fn make_actions(
         })),
         on_split_down: Rc::new(RefCell::new(move || {
             let (mut state, media) = (on_split_down.borrow_mut(), media_split_down.borrow());
+            // A stacked split opens a chat pane, not a terminal: the terminal
+            // lives in the side panel / dock.
             split_active_pane(
                 &mut state,
                 SplitDir::Vertical,
                 desktop_split_down.as_ref(),
                 &media,
-                PaneKind::Terminal,
+                PaneKind::Chat,
             );
             drop(media);
-            let pane_id = state.active_pane_id;
-            open_pane_harness(&mut state, pane_id, desktop_split_down.as_ref());
             if let Some(desktop) = &desktop_split_down {
                 state.save_panes(desktop);
             }
@@ -3938,7 +4103,12 @@ pub fn make_actions(
             // the space's own state and is persisted with the rect.
             let space_idx = state.active_space;
             if let Some(space) = state.spaces.get_mut(space_idx) {
-                if space.layout == LayoutKind::Floating {
+                if space.layout == LayoutKind::Floating
+                    || space
+                        .floating
+                        .iter()
+                        .any(|pane| pane.pane_id == id && pane.overlay)
+                {
                     space.raise_pane(id);
                 }
             }

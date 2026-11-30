@@ -31,8 +31,8 @@ use std::rc::Rc;
 use crate::elements::icon::icon_atlas_name;
 use crate::elements::interactive::{contains, handle_mouse_event, InteractiveState};
 use crate::elements::{
-    AppContext, Element, EventContext, LayoutContext, MenuClose, MenuId, MenuPointer, PaintContext,
-    Point, PopupMenuItem, SizeConstraint,
+    popover, AppContext, Element, EventContext, LayoutContext, MenuClose, MenuId, MenuPointer,
+    PaintContext, Point, PopupMenuItem, SizeConstraint,
 };
 use crate::event::DispatchedEvent;
 use crate::geometry::{rectf, RectF, Vector2F};
@@ -51,37 +51,37 @@ const FALLBACK_WIDTH: f32 = 360.0;
 /// The card's side inset: the composer card keeps this gutter from the surface
 /// it is drawn on, so the menu card lines up with it exactly.
 const CARD_INSET: f32 = 12.0;
-/// The casing's padding, the same 4pt the DSH menu surface keeps.
-const CARD_PADDING: f32 = 4.0;
+/// The casing's padding: the shared popover inset.
+const CARD_PADDING: f32 = popover::PADDING;
 /// The air between the menu card and the input block under it (DSH's
 /// `bottom: calc(100% + 4px)`).
 const CARD_GAP: f32 = 4.0;
 /// The radius of the menu card and of the row highlight inside it.
-const CARD_RADIUS: f32 = 8.0;
-const ROW_RADIUS: f32 = 6.0;
+const CARD_RADIUS: f32 = popover::RADIUS;
+const ROW_RADIUS: f32 = popover::ROW_RADIUS;
 
-/// One row: DSH's 34pt minimum cell, its 8pt side inset and the 6pt gap between
-/// the glyph, the title and the description.
-const ROW_HEIGHT: f32 = 34.0;
-const ROW_PAD_X: f32 = 8.0;
+/// One row: the Overview popover's measured row height, its content inset and
+/// the 6pt gap between the glyph, the title and the description.
+const ROW_HEIGHT: f32 = popover::ROW_HEIGHT;
+const ROW_PAD_X: f32 = popover::ROW_PADDING_X;
 const ROW_GAP: f32 = 6.0;
-const ICON_SIZE: f32 = 14.0;
-const CHECK_SIZE: f32 = 14.0;
+const ICON_SIZE: f32 = popover::ICON_SIZE;
+const CHECK_SIZE: f32 = popover::ICON_SIZE;
 
-/// A source/section heading row: 4pt above, the 16pt line, 2pt below.
+/// A source/section heading row: 4pt above, the 13.2pt line, 2pt below.
 const HEADING_HEIGHT: f32 = 22.0;
-const HEADING_PAD_X: f32 = 8.0;
+const HEADING_PAD_X: f32 = popover::ROW_PADDING_X;
 const HEADING_PAD_TOP: f32 = 4.0;
 
 /// The status row a list with nothing to say draws inside its card.
 const STATUS_HEIGHT: f32 = 28.0;
 
-const NAME_FONT_SIZE: f32 = 13.0;
-const NAME_LINE_HEIGHT: f32 = 20.0;
-const DESCRIPTION_FONT_SIZE: f32 = 12.0;
-const DESCRIPTION_LINE_HEIGHT: f32 = 18.0;
-const HEADING_FONT_SIZE: f32 = 11.0;
-const HEADING_LINE_HEIGHT: f32 = 16.0;
+const NAME_FONT_SIZE: f32 = popover::LABEL_SIZE;
+const NAME_LINE_HEIGHT: f32 = 15.0;
+const DESCRIPTION_FONT_SIZE: f32 = popover::META_SIZE;
+const DESCRIPTION_LINE_HEIGHT: f32 = 13.0;
+const HEADING_FONT_SIZE: f32 = popover::SECTION_SIZE;
+const HEADING_LINE_HEIGHT: f32 = 13.2;
 
 /// The title keeps its own column: a long command name never runs into what the
 /// description says about it.
@@ -242,6 +242,8 @@ struct MenuBand {
     /// (the slash card and the model card are). `None` leaves a bare band — the
     /// one a test lays out — out of the open-menu state.
     menu: Option<(MenuId, MenuClose)>,
+    /// The capped card's left edge inside the band's own full-width slot.
+    card_left: f32,
     size: Option<Vector2F>,
     origin: Option<Point>,
 }
@@ -262,6 +264,7 @@ impl MenuBand {
             on_accept: None,
             drawn: Vec::new(),
             menu: None,
+            card_left: CARD_INSET,
             size: None,
             origin: None,
         }
@@ -291,7 +294,8 @@ impl MenuBand {
     fn publish(&self, ctx: &mut PaintContext, app: &AppContext, card: RectF) {
         ctx.leave_menu_surface();
         if let Some((id, close)) = self.menu.clone() {
-            app.open_menus.report(id, close, vec![card], MenuPointer::Events);
+            app.open_menus
+                .report(id, close, vec![card], MenuPointer::Events);
         }
     }
 
@@ -344,7 +348,7 @@ impl MenuBand {
     /// The drawn bounds of one visible row, relative to the band's origin.
     fn row_rect(&self, position: usize, width: f32) -> RectF {
         rectf(
-            CARD_INSET + CARD_PADDING,
+            self.card_left + CARD_PADDING,
             CARD_PADDING + self.heading_height() + position as f32 * ROW_HEIGHT,
             width.max(0.0),
             ROW_HEIGHT,
@@ -407,7 +411,9 @@ impl Element for MenuBand {
         } else {
             FALLBACK_WIDTH
         };
-        let card_width = (width - CARD_INSET * 2.0).max(0.0);
+        let available = (width - CARD_INSET * 2.0).max(0.0);
+        let card_width = available.min(popover::WIDTH);
+        self.card_left = CARD_INSET + (available - card_width).max(0.0) / 2.0;
         let row_width = (card_width - CARD_PADDING * 2.0).max(0.0);
         let first = self.window_start();
         self.drawn = (0..self.visible_rows())
@@ -439,10 +445,11 @@ impl Element for MenuBand {
         self.track_hover(ctx);
 
         let size = self.size.unwrap_or(Vector2F::zero());
+        let card_width = (size.x - CARD_INSET * 2.0).max(0.0).min(popover::WIDTH);
         let card = rectf(
-            origin.x + CARD_INSET,
+            origin.x + self.card_left,
             origin.y,
-            (size.x - CARD_INSET * 2.0).max(0.0),
+            card_width,
             (size.y - CARD_GAP).max(0.0),
         );
         let radius = CARD_RADIUS;
@@ -520,7 +527,11 @@ impl Element for MenuBand {
                 );
                 text_left += ICON_SIZE + ROW_GAP;
             }
-            let check_width = if row.current { CHECK_SIZE + ROW_GAP } else { 0.0 };
+            let check_width = if row.current {
+                CHECK_SIZE + ROW_GAP
+            } else {
+                0.0
+            };
             let available = (bounds.max_x() - ROW_PAD_X - text_left - check_width).max(0.0);
             let measured_name = measure_text_family(
                 &row.label,
@@ -1019,12 +1030,12 @@ mod tests {
             })
             .expect("the menu card is a raised fill");
         assert!(
-            (card.0.min_x() - COMPOSER_CARD_GUTTER).abs() < 0.5,
-            "the card lines up with the composer card: {card:?}"
+            (card.0.width() - popover::WIDTH).abs() < 0.5,
+            "the card uses the shared Overview width: {card:?}"
         );
         assert!(
-            (card.0.width() - (640.0 - COMPOSER_CARD_GUTTER * 2.0)).abs() < 0.5,
-            "and ends on the card's other edge: {card:?}"
+            card.0.min_x() > COMPOSER_CARD_GUTTER && card.0.max_x() < 640.0,
+            "the capped card stays inside the composer card: {card:?}"
         );
         assert!(
             (card.1 - CARD_RADIUS).abs() < 0.01,
@@ -1045,7 +1056,10 @@ mod tests {
         let mut menu = SlashMenu::new(items(), Rc::new(RefCell::new(0)));
         let commands = drawn(&mut menu, &app);
         let labels = texts(&commands);
-        assert!(labels.iter().any(|text| text == "Commands"), "got {labels:?}");
+        assert!(
+            labels.iter().any(|text| text == "Commands"),
+            "got {labels:?}"
+        );
         assert!(labels.iter().any(|text| text == "/new"), "got {labels:?}");
         assert!(
             labels
@@ -1054,7 +1068,9 @@ mod tests {
             "got {labels:?}"
         );
         assert!(
-            !labels.iter().any(|text| text.contains('⌘') || text.contains('↵')),
+            !labels
+                .iter()
+                .any(|text| text.contains('⌘') || text.contains('↵')),
             "no chord is drawn in the list: {labels:?}"
         );
         let icons: Vec<&str> = commands
@@ -1145,7 +1161,10 @@ mod tests {
         let labels = texts(&commands);
         assert!(labels.iter().any(|text| text == "Models"), "got {labels:?}");
         assert!(labels.iter().any(|text| text == "gpt-4o"), "got {labels:?}");
-        assert!(labels.iter().any(|text| text == "o3-mini"), "got {labels:?}");
+        assert!(
+            labels.iter().any(|text| text == "o3-mini"),
+            "got {labels:?}"
+        );
         let checks = commands
             .iter()
             .filter(|command| {

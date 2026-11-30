@@ -55,20 +55,20 @@ impl RunMetrics {
 
     /// The metrics a monospaced terminal/code run is drawn with.
     pub const fn mono(font_size: f32, line_height: f32) -> Self {
-        Self::new(font_size, line_height, FontFamily::Mono, FontWeight::Regular, false)
+        Self::new(
+            font_size,
+            line_height,
+            FontFamily::Mono,
+            FontWeight::Regular,
+            false,
+        )
     }
 
     fn advance(&self, text: &str) -> f32 {
         if text.is_empty() {
             return 0.0;
         }
-        advance_width(
-            text,
-            self.font_size,
-            self.weight,
-            self.family,
-            self.italic,
-        )
+        advance_width(text, self.font_size, self.weight, self.family, self.italic)
     }
 
     /// The width one monospaced cell is drawn at. Drawing rounds every glyph
@@ -248,6 +248,14 @@ impl TranscriptSelection {
         self.text.point_at(position)
     }
 
+    /// The position under `position` only when it is over a recorded line.
+    /// This is what a press uses: a press on a terminal block (which records
+    /// no app-selectable text) must start no selection rather than snap to the
+    /// nearest prose row.
+    pub fn point_at_if_over_text(&self, position: Vector2F) -> Option<SelectionPoint> {
+        self.text.point_at_if_over_text(position)
+    }
+
     pub fn is_dragging(&self) -> bool {
         self.dragging
     }
@@ -358,6 +366,26 @@ impl SelectableText {
         Some(SelectionPoint::new(index, line.column_at(position.x)))
     }
 
+    /// The position under a pointer only when the pointer is actually over a
+    /// recorded line. A point in the gap between two rows — or over a surface
+    /// that draws text without recording it, such as a terminal block — is not
+    /// a text position at all.
+    ///
+    /// A press uses this rather than [`point_at`](Self::point_at), which snaps
+    /// to the nearest row: snapping is what makes a drag past the end select
+    /// all of it, but it would also start the app's text selection when the
+    /// user pressed a terminal block below the transcript's prose. A terminal
+    /// owns its own pointer there, so the app selection must stay out of it.
+    pub fn point_at_if_over_text(&self, position: Vector2F) -> Option<SelectionPoint> {
+        let index = self.lines.iter().position(|line| {
+            position.y >= line.top
+                && position.y <= line.top + line.height
+                && position.x >= line.left
+        })?;
+        let line = &self.lines[index];
+        Some(SelectionPoint::new(index, line.column_at(position.x)))
+    }
+
     fn line_at(&self, y: f32) -> Option<usize> {
         if self.lines.is_empty() {
             return None;
@@ -429,11 +457,7 @@ impl SelectableText {
     }
 
     /// The boxes a selection covers, in window coordinates, one per line.
-    pub fn highlight_rects(
-        &self,
-        anchor: SelectionPoint,
-        cursor: SelectionPoint,
-    ) -> Vec<RectF> {
+    pub fn highlight_rects(&self, anchor: SelectionPoint, cursor: SelectionPoint) -> Vec<RectF> {
         if self.lines.is_empty() {
             return Vec::new();
         }
@@ -570,6 +594,34 @@ mod tests {
             .point_at(Vector2F::new(10.0 + width * 40.0, 5.0))
             .expect("past the text is the line's end");
         assert_eq!(past.column, 4);
+    }
+
+    #[test]
+    fn a_press_between_rows_is_not_over_text() {
+        let mut text = SelectableText::default();
+        text.lines.push(line(0.0, "one"));
+        text.lines.push(line(20.0, "two"));
+
+        assert!(
+            text.point_at_if_over_text(Vector2F::new(12.0, 5.0))
+                .is_some(),
+            "a point on a recorded row is a text position"
+        );
+        assert!(
+            text.point_at_if_over_text(Vector2F::new(12.0, 19.0))
+                .is_none(),
+            "the gap between two rows is not"
+        );
+        assert!(
+            text.point_at_if_over_text(Vector2F::new(12.0, 80.0))
+                .is_none(),
+            "neither is a surface below the recording, such as a terminal block"
+        );
+        assert_eq!(
+            text.point_at(Vector2F::new(12.0, 80.0)),
+            Some(SelectionPoint::new(1, 0)),
+            "the snapping lookup is kept for drags past the text"
+        );
     }
 
     #[test]

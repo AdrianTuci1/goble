@@ -34,12 +34,12 @@ const BINDINGS: &[Binding] = &[
     Binding {
         keys: &["⌘", "K"],
         label: "Command palette",
-        hint: "Jump to a conversation, a file or a command.",
+        hint: "Jump to a conversation, file or command.",
     },
     Binding {
         keys: &["⌘", "T"],
         label: "New tab",
-        hint: "Open a new tab in the active space.",
+        hint: "Open a tab in the active space.",
     },
     Binding {
         keys: &["⌘", "W"],
@@ -49,7 +49,7 @@ const BINDINGS: &[Binding] = &[
     Binding {
         keys: &["⌘", "⇧", "W"],
         label: "Close space",
-        hint: "Close the space and every tab in it.",
+        hint: "Close the space and all tabs.",
     },
     Binding {
         keys: &["⌘", "N"],
@@ -69,22 +69,22 @@ const BINDINGS: &[Binding] = &[
     Binding {
         keys: &["⌘", ","],
         label: "Settings",
-        hint: "Open this tab.",
+        hint: "Open the Settings sheet here.",
     },
     Binding {
         keys: &["⌘", "Enter"],
         label: "Agent view",
-        hint: "Show the agent view of a terminal pane, or the shell behind an agent.",
+        hint: "Toggle the agent view or shell.",
     },
     Binding {
         keys: &["⌘", "⇧", "Enter"],
         label: "Queue prompt",
-        hint: "Queue a prompt for the running turn instead of interrupting it.",
+        hint: "Queue a prompt for the running turn.",
     },
     Binding {
         keys: &["Esc"],
         label: "Back",
-        hint: "Step back one level on the page that owns the keyboard.",
+        hint: "Step back one level in this page.",
     },
 ];
 
@@ -150,7 +150,7 @@ fn empty_row(query: &str) -> RowModel {
     RowModel::new(
         "shortcuts-empty",
         format!("No shortcuts match “{}”", query.trim()),
-        "The search checks labels, descriptions and key chords.",
+        "Search checks labels, descriptions and chords.",
     )
     .with_status(StatusKind::Muted, "Clear the search to see every binding.")
 }
@@ -158,25 +158,29 @@ fn empty_row(query: &str) -> RowModel {
 pub fn page(state: &SettingsUiState) -> PageModel {
     let query = state.shortcuts_search.trim().to_string();
     let mut section = SectionModel::new("bindings", "Keyboard")
-        .with_description(
-            "The chords this build answers. Remapping is not available in this build; the list is read-only.",
-        );
+        .with_description("Read-only chords; remapping is not available.");
     let mut matched = 0usize;
     for binding in BINDINGS {
         if !binding_matches(&query, binding) {
             continue;
         }
         matched += 1;
-        let keys = binding
-            .keys
-            .iter()
-            .map(|key| (*key).to_string())
-            .collect::<Vec<_>>();
+        let keys = state
+            .shortcuts
+            .get(binding.label)
+            .cloned()
+            .unwrap_or_else(|| binding.keys.iter().map(|key| (*key).to_string()).collect());
         let remap = ActionModel::new(
-            "Remapping is not available in this build.",
+            "Remove this custom chord.",
             SettingsAction::ShortcutRemap(format!("shortcut.{}", binding.label)),
         )
         .with_icon("trash")
+        .with_ghost();
+        let add = ActionModel::new(
+            "Add a shortcut",
+            SettingsAction::ShortcutAdd(format!("shortcut.{}", binding.label)),
+        )
+        .with_icon("plus")
         .with_ghost();
         section = section.with_row(
             RowModel::new(
@@ -184,8 +188,26 @@ pub fn page(state: &SettingsUiState) -> PageModel {
                 binding.label,
                 binding.hint,
             )
-            .key_chips(keys, Some(remap)),
+            .key_chips_with_add(keys, Some(remap), Some(add)),
         );
+        if state.shortcuts_recording.as_deref() == Some(binding.label) {
+            let cancel = ActionModel::new("Cancel recording", SettingsAction::ShortcutCancel)
+                .with_icon("x")
+                .with_ghost();
+            let recorded = if state.shortcuts_recorded.is_empty() {
+                vec!["Press a chord…".to_string()]
+            } else {
+                state.shortcuts_recorded.clone()
+            };
+            section = section.with_row(
+                RowModel::new(
+                    format!("shortcut.record.{}", binding.label),
+                    "Recording…",
+                    "Press the next key combination; Escape cancels.",
+                )
+                .key_chips(recorded, Some(cancel)),
+            );
+        }
     }
     if matched == 0 {
         section = section.with_row(empty_row(&query));
@@ -202,7 +224,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
             .with_row(unavailable_row(
                 "shortcut-conflicts",
                 "Resolve a conflict",
-                "See which action wins when two bindings share a chord.",
+                "See which action wins on a chord.",
                 "remapping is not available",
             )),
     ])
@@ -313,7 +335,7 @@ mod tests {
             .find(|row| row.id == "shortcut.Command palette")
             .expect("the command-palette row");
         match &row.control {
-            ControlModel::KeyChips { keys, action } => {
+            ControlModel::KeyChips { keys, action, .. } => {
                 assert_eq!(keys, &vec!["⌘".to_string(), "K".to_string()]);
                 let action = action.as_ref().expect("the trailing trash action");
                 assert_eq!(action.icon, Some("trash"));
@@ -341,5 +363,34 @@ mod tests {
             command,
             goble_ui::render::RenderCommand::DrawIcon { name, .. } if name == "trash-02"
         )));
+    }
+
+    /// 366-371: every binding row carries an Add action after the trash, and
+    /// the recorder row is inserted directly below the active binding.
+    #[test]
+    fn the_shortcut_recorder_opens_below_its_row() {
+        let mut state = SettingsUiState::default();
+        state.shortcuts_recording = Some("Command palette".to_string());
+        state.shortcuts_recorded = vec!["⌘".to_string(), "K".to_string()];
+        let model = page(&state);
+        let rows = binding_rows(&model);
+        let first = rows.first().expect("a binding row");
+        match &first.control {
+            ControlModel::KeyChips {
+                action, add_action, ..
+            } => {
+                assert!(action.is_some(), "the trash action stays");
+                assert!(add_action.is_some(), "the add action follows it");
+            }
+            other => panic!("the row is not key chips: {other:?}"),
+        }
+        assert_eq!(rows[1].label, "Recording…");
+        match &rows[1].control {
+            ControlModel::KeyChips { keys, action, .. } => {
+                assert_eq!(keys, &vec!["⌘".to_string(), "K".to_string()]);
+                assert!(action.is_some(), "the recorder has its x control");
+            }
+            other => panic!("the recorder is not key chips: {other:?}"),
+        }
     }
 }

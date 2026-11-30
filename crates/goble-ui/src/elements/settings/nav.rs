@@ -84,6 +84,9 @@ pub struct SettingsNav {
     search_focused: bool,
     search_placeholder: String,
     show_search: bool,
+    /// Whether the rail paints its own fill. The overlay mounts the rail on one
+    /// shared grey column, so it turns the fill off and keeps only the edge.
+    surface: bool,
     on_select: Option<SelectCallback>,
     on_search: Option<SearchCallback>,
     on_search_focus: Option<SearchFocusCallback>,
@@ -103,6 +106,7 @@ impl SettingsNav {
             search_focused: false,
             search_placeholder: "Search settings".to_string(),
             show_search: true,
+            surface: true,
             on_select: None,
             on_search: None,
             on_search_focus: None,
@@ -141,6 +145,13 @@ impl SettingsNav {
 
     pub fn without_search(mut self) -> Self {
         self.show_search = false;
+        self
+    }
+
+    /// Draw the rows without a fill of their own: the caller owns the one rail
+    /// surface and this element contributes only the hairline edge.
+    pub fn without_surface(mut self) -> Self {
+        self.surface = false;
         self
     }
 
@@ -241,9 +252,14 @@ impl SettingsNav {
             } else {
                 FontWeight::Regular
             })
-            // L: every rail entry is primary text, selected or not; weight
-            // carries the selection instead of a muted colour.
-            .with_color(app.theme.color(ColorToken::Text))
+            // CZ: menu items read muted; the selected page steps up to primary
+            // (with its fill and medium weight) so the current page still reads
+            // as the one title in the rail.
+            .with_color(app.theme.color(if selected {
+                ColorToken::Text
+            } else {
+                ColorToken::Muted
+            }))
             .finish();
         let content = crate::elements::Flex::row()
             .with_main_axis_size(crate::elements::MainAxisSize::Max)
@@ -398,11 +414,14 @@ impl Element for SettingsNav {
         let size = self.size.unwrap_or(Vector2F::zero());
         if let Some(renderer) = ctx.renderer.as_mut() {
             // The rail's own surface, then the hairline T3 draws on its end
-            // (`border-e`), read as the `Border` token.
-            renderer.fill_rect(
-                rectf(origin.x, origin.y, size.x, size.y),
-                app.theme.color(ColorToken::Surface),
-            );
+            // (`border-e`), read as the `Border` token. A caller that owns the
+            // one grey rail turns the fill off but keeps the edge.
+            if self.surface {
+                renderer.fill_rect(
+                    rectf(origin.x, origin.y, size.x, size.y),
+                    app.theme.color(ColorToken::Surface),
+                );
+            }
             renderer.fill_rect(
                 rectf(origin.x + size.x - 1.0, origin.y, 1.0, size.y),
                 app.theme.color(ColorToken::Border),

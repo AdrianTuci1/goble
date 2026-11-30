@@ -40,10 +40,8 @@ const MENU_LABELS: [&str; 8] = [
     "Delete conversation",
 ];
 
-/// DSH's menu row label type: `.item { font-size: 13px }` in
-/// `ui-primitives/src/Menu.module.css`. The tray no longer draws the old 12pt
-/// row, so the frame reader below keys on the menu's own size.
-const MENU_LABEL_SIZE: f32 = 13.0;
+/// The shared Overview popover row label size the session tray now draws.
+const MENU_LABEL_SIZE: f32 = goble_ui::elements::popover::LABEL_SIZE;
 
 /// The app over a real store with two answered conversations.
 fn seeded() -> (

@@ -501,6 +501,7 @@ pub fn commands_min_y(commands: &[RenderCommand]) -> f32 {
         let top = match command {
             RenderCommand::FillRect { rect, .. }
             | RenderCommand::FillRectFadeRight { rect, .. }
+            | RenderCommand::FillRectFadeLeft { rect, .. }
             | RenderCommand::StrokeRect { rect, .. }
             | RenderCommand::DrawImage { rect, .. } => rect.min_y(),
             RenderCommand::DrawText {
@@ -583,12 +584,17 @@ impl<'a> Rasterizer<'a> {
                     rect,
                     color,
                     corner_radius,
-                } => self.fill_rect(*rect, *color, *corner_radius, false),
+                } => self.fill_rect(*rect, *color, *corner_radius, 0),
                 RenderCommand::FillRectFadeRight {
                     rect,
                     color,
                     corner_radius,
-                } => self.fill_rect(*rect, *color, *corner_radius, true),
+                } => self.fill_rect(*rect, *color, *corner_radius, 1),
+                RenderCommand::FillRectFadeLeft {
+                    rect,
+                    color,
+                    corner_radius,
+                } => self.fill_rect(*rect, *color, *corner_radius, 2),
                 RenderCommand::StrokeRect {
                     rect,
                     color,
@@ -652,7 +658,7 @@ impl<'a> Rasterizer<'a> {
         bounds
     }
 
-    fn fill_rect(&mut self, rect: RectF, color: ColorU, radius: f32, fade_right: bool) {
+    fn fill_rect(&mut self, rect: RectF, color: ColorU, radius: f32, fade: i32) {
         let rect = scale_rect(rect, self.scale);
         let radius = radius * self.scale;
         let clip = self.clip_px();
@@ -672,9 +678,9 @@ impl<'a> Rasterizer<'a> {
                 if coverage <= 0.0 {
                     continue;
                 }
-                if fade_right {
+                if fade != 0 {
                     let t = ((cx - rect.min_x()) / rect.width().max(0.001)).clamp(0.0, 1.0);
-                    coverage *= t;
+                    coverage *= if fade == 1 { t } else { 1.0 - t };
                 }
                 blend(
                     &mut self.pixels,

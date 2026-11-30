@@ -42,6 +42,10 @@ impl Element for RootView {
         // own surface: seed the gate before anything paints, so the rows, pills
         // and tooltips behind it are told the pointer is not over them. The
         // menus paint-report their surface below, for the frame after this one.
+        // The cursor is re-decided from scratch every frame: without this reset
+        // a resize cursor set by a split/lane over its handle would stick after
+        // the pointer moved away (nothing else requests Default).
+        app.window_control.set_cursor(goble_ui::platform::window::CursorKind::Default);
         ctx.open_menu_surfaces = app.open_menus.surfaces();
         app.open_menus.begin_paint();
         // Paint-time hover is gated by the context, but a few cells are written
@@ -232,6 +236,75 @@ impl Element for RootView {
                     state.settings_overlay_open = false;
                     self.redraw_requested = true;
                     return true;
+                }
+                if state.automations_open {
+                    state.automations_open = false;
+                    if let Some(open) = state.automations_restore_sidebar.take() {
+                        state.right_sidebar_open = open;
+                    }
+                    self.redraw_requested = true;
+                    return true;
+                }
+                // AG: Escape hides the topmost floating file window (it docks
+                // back into the layout its close control docks into).
+                let floating = state.spaces.get(state.active_space).and_then(|space| {
+                    space
+                        .floating
+                        .iter()
+                        .rev()
+                        .find(|pane| pane.overlay && !pane.minimized)
+                        .map(|pane| pane.pane_id)
+                });
+                if let Some(pane) = floating {
+                    if state.dock_floating_pane(pane, None) {
+                        self.redraw_requested = true;
+                        return true;
+                    }
+                }
+            }
+        }
+        // 349: the Automations popover owns Up/Down/Enter while it is open.
+        if let DispatchedEvent::KeyDown { key, .. } = event {
+            if self.state.borrow().automations_open {
+                if let Some(actions) = &self.actions {
+                    match key.as_str() {
+                        "ArrowDown" | "ArrowUp" => {
+                            let mut state = self.state.borrow_mut();
+                            let len = state.crons.len() + 1;
+                            let delta = if key == "ArrowDown" { 1 } else { -1 };
+                            let current = if state.automations_highlight < len {
+                                state.automations_highlight as i32
+                            } else if delta > 0 {
+                                -1
+                            } else {
+                                len as i32
+                            };
+                            state.automations_highlight =
+                                (current + delta).rem_euclid(len as i32) as usize;
+                            self.redraw_requested = true;
+                            return true;
+                        }
+                        "Enter" => {
+                            let (index, enabled, id) = {
+                                let state = self.state.borrow();
+                                let index = state.automations_highlight;
+                                let cron = state.crons.get(index);
+                                (
+                                    index,
+                                    cron.map(|cron| cron.enabled),
+                                    cron.map(|cron| cron.id.clone()),
+                                )
+                            };
+                            if let (Some(enabled), Some(id)) = (enabled, id) {
+                                (actions.on_cron_toggle.borrow_mut())(id, !enabled);
+                            } else if index >= self.state.borrow().crons.len() {
+                                (actions.on_cron_create.borrow_mut())();
+                            }
+                            self.redraw_requested = true;
+                            return true;
+                        }
+                        _ => {}
+                    }
                 }
             }
         }

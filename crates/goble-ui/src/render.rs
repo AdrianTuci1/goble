@@ -18,6 +18,14 @@ pub enum RenderCommand {
         color: ColorU,
         corner_radius: f32,
     },
+    /// A fill whose alpha ramps 1 -> 0 from left to right: the mirror of
+    /// [`RenderCommand::FillRectFadeRight`], used for the fade at the left edge
+    /// of a region scrolled off its start.
+    FillRectFadeLeft {
+        rect: crate::geometry::RectF,
+        color: ColorU,
+        corner_radius: f32,
+    },
     StrokeRect {
         rect: crate::geometry::RectF,
         color: ColorU,
@@ -122,6 +130,21 @@ impl Renderer {
         corner_radius: f32,
     ) {
         self.commands.push(RenderCommand::FillRectFadeRight {
+            rect,
+            color,
+            corner_radius,
+        });
+    }
+
+    /// Fills a rect whose alpha ramps from fully opaque (left) to fully
+    /// transparent (right). The mirror of [`Renderer::fill_rect_fade_right`].
+    pub fn fill_rect_fade_left(
+        &mut self,
+        rect: crate::geometry::RectF,
+        color: ColorU,
+        corner_radius: f32,
+    ) {
+        self.commands.push(RenderCommand::FillRectFadeLeft {
             rect,
             color,
             corner_radius,

@@ -54,14 +54,12 @@ pub fn page(state: &SettingsUiState) -> PageModel {
     );
     sections.push(
         SectionModel::new("remote", "Remote")
-            .with_description(
-                "How a harness runs somewhere other than this machine. The file is the source of truth; nothing here provisions a sandbox.",
-            )
+            .with_description("How harnesses run on other machines.")
             .with_row(
                 RowModel::new(
                     "remote.mode",
                     "Remote mode",
-                    "`platform` ships a worker to a [remote_agents.*] table; `gateway` points at a goble-gateway.",
+                    "Choose platform workers or a gateway.",
                 )
                 .select(
                     "remote.mode",
@@ -124,14 +122,14 @@ pub fn page(state: &SettingsUiState) -> PageModel {
             RowModel::new(
                 "remote-agents-empty",
                 "No remote agents configured",
-                "Add a [remote_agents.<name>] table to config.toml to offer a sandbox provider.",
+                "Add a remote agent in config.toml.",
             )
             .with_status(StatusKind::Muted, "Turns run on this machine."),
         );
     }
     sections.push(
         SectionModel::new("remote-agents", "Environments")
-            .with_description("One [remote_agents.<name>] table declares a sandbox provider the harness can be shipped to.")
+            .with_description("One table declares one sandbox provider.")
             .with_header_action(ActionModel::new(
                 "Open config.toml",
                 SettingsAction::OpenFile(ConfigFile::Config),
@@ -140,7 +138,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
             .with_row(super::unavailable_row(
                 "remote-deploy",
                 "Deploy a sandbox from Settings",
-                "Ship a worker to a provider from this page.",
+                "Provisioning happens in the app, not here.",
                 "the page reports the file; provisioning is done by the app's own actions",
             )),
     );
@@ -149,14 +147,12 @@ pub fn page(state: &SettingsUiState) -> PageModel {
     // these sections besides the file itself.
     sections.push(
         SectionModel::new("agent-setup", "Set up with the agent")
-            .with_description(
-                "Open a conversation that asks for what is missing and writes it for you.",
-            )
+            .with_description("A conversation writes what is missing.")
             .with_row(
                 RowModel::new(
                     "setup.remote",
                     "Set up Remote",
-                    "The agent asks for a gateway or a sandbox provider and writes the table.",
+                    "The agent writes the missing configuration.",
                 )
                 .buttons(vec![ActionModel::new(
                     "Start setup",
@@ -169,7 +165,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
                 RowModel::new(
                     "setup.hub",
                     "Set up the hub",
-                    "The same conversation for the hub's URL and token.",
+                    "The agent asks for the hub details.",
                 )
                 .buttons(vec![ActionModel::new(
                     "Start setup",

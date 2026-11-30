@@ -3,8 +3,8 @@ use std::rc::Rc;
 
 use crate::elements::interactive::{contains, handle_mouse_event, InteractiveState};
 use crate::elements::{
-    AppContext, AppMark, Border, Container, CrossAxisAlignment, EdgeInsets, Element, Empty,
-    EventContext, Expanded, Fill, Flex, HoverRow, Icon, LayoutContext, MainAxisAlignment,
+    popover, AppContext, AppMark, Border, Container, CrossAxisAlignment, EdgeInsets, Element,
+    Empty, EventContext, Expanded, Fill, Flex, HoverRow, Icon, LayoutContext, MainAxisAlignment,
     MainAxisSize, MenuClose, MenuId, MenuPointer, Padding, PaintContext, Point, SizeConstraint,
     Stack, Text, TopbarButton,
 };
@@ -72,7 +72,7 @@ const TEXT_INSET: f32 = CARD_CONTENT_INSET + TEXT_GUTTER;
 /// The widest the card's tray grows before its rows' own width is what it takes.
 /// Wide enough for "Delete conversation" on one line with the row's own
 /// padding, since the tray now opens beside the dots where that width is free.
-const TRAY_MAX_WIDTH: f32 = 200.0;
+const TRAY_MAX_WIDTH: f32 = popover::WIDTH;
 
 /// How far the tray's top sits below the card the control is on.
 const TRAY_GAP: f32 = 4.0;
@@ -81,11 +81,11 @@ const TRAY_GAP: f32 = 4.0;
 /// the rich input's controls open beside themselves, so the two trays read as
 /// one surface (see `PopupMenu`). The chat card's own tray keeps this; the
 /// sidebar rows use the DSH context-menu metrics below.
-const TRAY_RADIUS: f32 = 6.0;
+const TRAY_RADIUS: f32 = popover::RADIUS;
 /// The tray's vertical padding, and the horizontal inset each of its rows keeps
 /// for its own content. The tray itself has no horizontal padding: a row's band
 /// spans the tray edge to edge.
-const TRAY_PADDING: f32 = 8.0;
+const TRAY_PADDING: f32 = popover::PADDING;
 
 // -- the sidebar rows' context menus (DSH's `Menu` primitive) ----------------
 //
@@ -110,26 +110,24 @@ const TRAY_PADDING: f32 = 8.0;
 const SIDEBAR_MENU_MIN_WIDTH: f32 = 144.0;
 /// The widest a sidebar tray grows: DSH's `.list` caps at 360px, a sidebar row's
 /// menu keeps inside the sidebar's own budget.
-const SIDEBAR_MENU_MAX_WIDTH: f32 = 240.0;
-/// The casing's own padding (DSH's `.list { padding: 4px }`).
-const SIDEBAR_MENU_PADDING: f32 = 4.0;
-/// The casing's radius: DSH's `--dsw-radius-lg` (16px).
-const SIDEBAR_MENU_RADIUS: f32 = 16.0;
-/// A row band's radius: DSH's `--dsw-radius-md` (12px).
-const SIDEBAR_MENU_ROW_RADIUS: f32 = 12.0;
-/// A row's height: DSH's `.item { min-height: 34px }` (the label's 20px line
-/// plus the 6px padding above and below is 32, so the row pads to 34).
-const SIDEBAR_MENU_ROW_HEIGHT: f32 = 34.0;
-/// A row's label: DSH's `.item { font-size: 13px; line-height: 20px }`.
-const SIDEBAR_MENU_LABEL_SIZE: f32 = 13.0;
-const SIDEBAR_MENU_LABEL_LINE: f32 = 20.0;
-/// The gap between a row's icon and its label (DSH `.item { gap: 6px }`).
+const SIDEBAR_MENU_MAX_WIDTH: f32 = popover::WIDTH;
+/// The casing's own padding: the shared popover inset.
+const SIDEBAR_MENU_PADDING: f32 = popover::PADDING;
+/// The casing's radius: the Overview popover's 12pt.
+const SIDEBAR_MENU_RADIUS: f32 = popover::RADIUS;
+/// A row band's radius.
+const SIDEBAR_MENU_ROW_RADIUS: f32 = popover::ROW_RADIUS;
+/// A row's height: the Overview popover's measured row.
+const SIDEBAR_MENU_ROW_HEIGHT: f32 = popover::ROW_HEIGHT;
+/// A row's label: the Overview popover's label scale.
+const SIDEBAR_MENU_LABEL_SIZE: f32 = popover::LABEL_SIZE;
+const SIDEBAR_MENU_LABEL_LINE: f32 = 15.0;
+/// The gap between a row's icon and its label.
 const SIDEBAR_MENU_ICON_GAP: f32 = 6.0;
-/// A row's leading icon box (DSH `.itemIcon { width/height: 14px }`).
-const SIDEBAR_MENU_ICON_SIZE: f32 = 14.0;
-/// A row's own horizontal padding inside the casing (DSH `.item { padding: 6px
-/// 8px }`; the 4px casing padding puts the content 12px inside the card).
-const SIDEBAR_MENU_ROW_PADDING_X: f32 = 8.0;
+/// A row's leading icon box.
+const SIDEBAR_MENU_ICON_SIZE: f32 = popover::ICON_SIZE;
+/// A row's own horizontal padding inside the casing.
+const SIDEBAR_MENU_ROW_PADDING_X: f32 = popover::ROW_PADDING_X;
 /// A separator's rule and breathing room (DSH `.separator { height: .5px;
 /// margin: 3px 8px }`).
 const SIDEBAR_MENU_SEPARATOR_HEIGHT: f32 = 0.5;
@@ -450,9 +448,7 @@ impl ConversationListItem {
         // The band's own colour, which `paint` fills the whole card with (and
         // the fade blends into): the pointer over the card, the selected
         // conversation, or the surface the card sits on.
-        self.bg = if self.selected {
-            app.theme.color(ColorToken::Selected)
-        } else if hover {
+        self.bg = if hover {
             app.theme.color(ColorToken::Hover)
         } else {
             app.theme.color(ColorToken::Surface)
@@ -2245,21 +2241,16 @@ mod tests {
         );
         let mut element: Box<dyn Element> = Box::new(selected);
         let commands = crate::test_util::render_element(&mut element, vec2f(width, 200.0), &app);
-        let band = commands
-            .iter()
-            .find_map(|command| match command {
-                RenderCommand::FillRect { rect, color, .. }
-                    if *color == app.theme.color(ColorToken::Selected) =>
-                {
-                    Some(*rect)
-                }
-                _ => None,
-            })
-            .expect("the selected card paints its band");
-        assert_eq!(
-            (band.min_x(), band.max_x()),
-            (0.0, width),
-            "the selected band spans the card too: {band:?}"
+        // 471/remote: a selected row is flat at rest; the surface appears only
+        // on hover, matching the Review rows.
+        assert!(
+            !commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::FillRect { color, .. }
+                    if *color == app.theme.color(ColorToken::Hover)
+                        || *color == app.theme.color(ColorToken::Selected)
+            )),
+            "the selected card paints no rest band: {commands:?}"
         );
     }
 
@@ -2903,6 +2894,9 @@ pub struct SidebarGroupRow {
     /// A fixed leading glyph (the Starred group's pin). `None` draws the
     /// folder, swapped for the disclosure triangle while hovered.
     leading_icon: Option<&'static str>,
+    /// A plain heading with no leading glyph at all (the label starts where
+    /// the icon slot used to be).
+    hide_leading_icon: bool,
     expanded: bool,
     /// Whether the group holds the selected conversation: its folder takes the
     /// theme accent, the way DSH blues the folder of the active workspace.
@@ -2959,6 +2953,7 @@ impl SidebarGroupRow {
         Self {
             label: label.into(),
             leading_icon: None,
+            hide_leading_icon: false,
             expanded,
             active: false,
             hovered: false,
@@ -2983,6 +2978,13 @@ impl SidebarGroupRow {
     /// group's pin).
     pub fn with_leading_icon(mut self, icon: &'static str) -> Self {
         self.leading_icon = Some(icon);
+        self
+    }
+
+    /// Draw the heading with no leading glyph; the label takes the icon slot's
+    /// width, so it starts where the folder used to be.
+    pub fn without_leading_icon(mut self) -> Self {
+        self.hide_leading_icon = true;
         self
     }
 
@@ -3300,13 +3302,15 @@ impl SidebarGroupRow {
         let menu_open = self.menu_open();
         let highlight = self.ui.borrow().highlight;
         let (glyph, size, color) = self.glyph();
-        let leading = sidebar_leading_slot(
-            Icon::new(glyph)
-                .with_size(size)
-                .with_theme_color(color, app)
-                .finish(),
-            size,
-        );
+        let leading = (!self.hide_leading_icon).then(|| {
+            sidebar_leading_slot(
+                Icon::new(glyph)
+                    .with_size(size)
+                    .with_theme_color(color, app)
+                    .finish(),
+                size,
+            )
+        });
         let label = match label_width {
             Some(width) if width.is_finite() => {
                 truncate_with_ellipsis(&self.label, SIDEBAR_TITLE_SIZE, SIDEBAR_TITLE_LINE, width)
@@ -3316,23 +3320,25 @@ impl SidebarGroupRow {
         let mut row = Flex::row()
             .with_main_axis_size(MainAxisSize::Max)
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
-            .with_spacing(SIDEBAR_LABEL_GAP)
-            .with_child(leading)
-            .with_child(
-                Expanded::new(
-                    Padding::new(
-                        Text::new(label)
-                            .with_font_size(SIDEBAR_TITLE_SIZE)
-                            .with_line_height(SIDEBAR_TITLE_LINE / SIDEBAR_TITLE_SIZE)
-                            .with_max_lines(1)
-                            .with_theme_color(ColorToken::Text, app)
-                            .finish(),
-                        EdgeInsets::new(0.0, 0.0, 0.0, 0.0),
-                    )
-                    .finish(),
+            .with_spacing(SIDEBAR_LABEL_GAP);
+        if let Some(leading) = leading {
+            row = row.with_child(leading);
+        }
+        let mut row = row.with_child(
+            Expanded::new(
+                Padding::new(
+                    Text::new(label)
+                        .with_font_size(SIDEBAR_TITLE_SIZE)
+                        .with_line_height(SIDEBAR_TITLE_LINE / SIDEBAR_TITLE_SIZE)
+                        .with_max_lines(1)
+                        .with_theme_color(ColorToken::Text, app)
+                        .finish(),
+                    EdgeInsets::new(0.0, 0.0, 0.0, 0.0),
                 )
                 .finish(),
-            );
+            )
+            .finish(),
+        );
         // The strip's layout footprint: the label keeps clear of it while the
         // controls are shown, exactly as DSH's flex row does.
         let strip = self.strip_width();
@@ -3399,8 +3405,11 @@ impl Element for SidebarGroupRow {
                     - 2.0 * SIDEBAR_PAINT_INSET
                     - SIDEBAR_ROW_PADDING_START
                     - SIDEBAR_ROW_PADDING_END
-                    - SIDEBAR_LEADING_SLOT_W
-                    - SIDEBAR_LABEL_GAP
+                    - if false {
+                        0.0
+                    } else {
+                        SIDEBAR_LEADING_SLOT_W + SIDEBAR_LABEL_GAP
+                    }
                     - trailing)
                     .max(0.0),
             )
@@ -4394,8 +4403,7 @@ impl SidebarSessionRow {
         } else {
             let mut cluster = Flex::row()
                 .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                .with_spacing(SIDEBAR_TRAILING_GAP)
-                .with_child(harness_bar_mark(&self.harness, SIDEBAR_HARNESS_MARK, app));
+                .with_spacing(SIDEBAR_TRAILING_GAP);
             if self.remote {
                 cluster = cluster.with_child(
                     Icon::new(SIDEBAR_ICON_CLOUD)
@@ -5944,8 +5952,11 @@ mod sidebar_workspaces_tests {
                     - 2.0 * SIDEBAR_PAINT_INSET
                     - SIDEBAR_ROW_PADDING_START
                     - SIDEBAR_ROW_PADDING_END
-                    - SIDEBAR_LEADING_SLOT_W
-                    - SIDEBAR_LABEL_GAP
+                    - if false {
+                        0.0
+                    } else {
+                        SIDEBAR_LEADING_SLOT_W + SIDEBAR_LABEL_GAP
+                    }
                     - 6.0
                     - strip)
                     .max(0.0);
@@ -6696,8 +6707,14 @@ mod sidebar_workspaces_tests {
         let at = dots + vec2f(8.0, 8.0);
         let mut ctx = EventContext::default();
         for event in [
-            DispatchedEvent::MouseDown { position: at, button: 0 },
-            DispatchedEvent::MouseUp { position: at, button: 0 },
+            DispatchedEvent::MouseDown {
+                position: at,
+                button: 0,
+            },
+            DispatchedEvent::MouseUp {
+                position: at,
+                button: 0,
+            },
         ] {
             row.dispatch_event(&event, &mut ctx, &app);
         }
@@ -6774,8 +6791,14 @@ mod sidebar_workspaces_tests {
         let at = dots + vec2f(8.0, 8.0);
         let mut ctx = EventContext::default();
         for event in [
-            DispatchedEvent::MouseDown { position: at, button: 0 },
-            DispatchedEvent::MouseUp { position: at, button: 0 },
+            DispatchedEvent::MouseDown {
+                position: at,
+                button: 0,
+            },
+            DispatchedEvent::MouseUp {
+                position: at,
+                button: 0,
+            },
         ] {
             row.dispatch_event(&event, &mut ctx, &app);
         }

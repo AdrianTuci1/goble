@@ -32,6 +32,9 @@ const OVERLAY_MAX_WIDTH: f32 = 1060.0;
 const OVERLAY_MARGIN: f32 = 96.0;
 /// Below this window width the rail gives way to the hamburger.
 const OVERLAY_NARROW: f32 = 740.0;
+/// The settings rail column: the nav element's own 200px width, so the one
+/// grey column and its hairline edge line up exactly.
+const RAIL_WIDTH: f32 = 200.0;
 
 /// Build the settings overlay. A closed overlay is a zero-size inert dialog.
 pub fn build_settings_overlay(
@@ -78,7 +81,6 @@ fn overlay_content(
     let settings = &state.settings;
     let page = settings.page;
     let model = pages::page_model(page, settings);
-    let body = render::render_page_content(app, &model, settings, &actions.settings);
     // L: the Interface Layout tiles take the page's full width: two long
     // cards with an 8 pt gap when wide, one full-width pair stacked narrow.
     let window_width = if state.window_size.x > 0.0 {
@@ -91,21 +93,23 @@ fn overlay_content(
     } else {
         (window_width - OVERLAY_MARGIN).min(OVERLAY_MAX_WIDTH)
     };
-    let rail_width = if narrow { 0.0 } else { 196.0 };
+    let rail_width = if narrow { 0.0 } else { RAIL_WIDTH };
     let available = (sheet_width - rail_width - 48.0).max(220.0);
-    let body = if page == SettingsCategory::General {
-        Flex::column()
-            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-            .with_child(
-                Container::new(layout_cards(app, narrow, available))
-                    .with_padding(EdgeInsets::new(24.0, 20.0, 24.0, 0.0))
-                    .finish(),
-            )
-            .with_child(body)
-            .finish()
+    // The page's own title ("General", "Appearance", …) is primary ink inside
+    // the page; "Settings" is only the rail's heading above the grey column.
+    let lead = if page == SettingsCategory::General {
+        Some(layout_cards(app, narrow, available))
     } else {
-        body
+        None
     };
+    let body = render::render_page_content_with(
+        app,
+        &model,
+        settings,
+        &actions.settings,
+        Some(page.label()),
+        lead,
+    );
     // The floating x sits over the sheet's top-right corner without a bar.
     // Keep the page's first row clear of it: the scroll content starts under a
     // small top band, so the x never covers a control.
@@ -181,7 +185,6 @@ fn overlay_content(
         let menu = PopupMenu::new(trigger, items)
             .with_open(open)
             .with_position(PopupMenuPosition::Below)
-            .with_max_width(220.0)
             .with_on_select(move |index| {
                 if let Some(page) = pages.get(index).copied() {
                     (dispatch.borrow_mut())(SettingsAction::Navigate(page));
@@ -224,7 +227,7 @@ fn overlay_rail(app: &AppContext, state: &UiSnapshot, actions: &UiActions) -> Bo
     let feedback = goble_ui::elements::HoverRow::new(
         Text::new("Give Feedback")
             .with_font_size(13.0)
-            .with_theme_color(ColorToken::Text, app)
+            .with_theme_color(ColorToken::Muted, app)
             .finish(),
     )
     .with_padding(EdgeInsets::new(8.0, 6.0, 8.0, 6.0))
@@ -233,114 +236,48 @@ fn overlay_rail(app: &AppContext, state: &UiSnapshot, actions: &UiActions) -> Bo
         (feedback.borrow_mut())("https://github.com/AdrianTuci1/goble/issues".to_string())
     })
     .finish();
-    // L: the rail is one full-height secondary column (same grey tone top to
-    // bottom), with a smaller muted heading, no search field, no row rules, and
-    // no user/avatar footer.
+    // L/CZ: the "Settings" heading and exactly ONE full-height grey rail under
+    // it. The nav contributes no fill of its own, so the single grey column is
+    // the only background; its hairline edge outlines the rail against the page.
+    rail_frame(app, nav, feedback)
+}
+
+/// The rail's one surface: the muted "Settings" heading on the sheet, then a
+/// single full-height grey column (the caller's nav plus the feedback action)
+/// outlined by the nav's hairline edge. Kept separate so a test can hold it to
+/// exactly one fill without building the whole overlay.
+fn rail_frame(
+    app: &AppContext,
+    nav: Box<dyn Element>,
+    feedback: Box<dyn Element>,
+) -> Box<dyn Element> {
+    let title = Container::new(
+        Text::new("Settings")
+            .with_font_size(12.0)
+            .with_weight(FontWeight::Medium)
+            .with_theme_color(ColorToken::Muted, app)
+            .finish(),
+    )
+    .with_padding(EdgeInsets::new(14.0, 14.0, 12.0, 6.0))
+    .finish();
+    let grey = Container::new(
+        Flex::column()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_spacing(12.0)
+            .with_child(Expanded::new(nav).finish())
+            .with_child(feedback)
+            .finish(),
+    )
+    .with_background(Fill::Solid(app.theme.color(ColorToken::SurfaceRaised)))
+    .finish();
     let column = Flex::column()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .with_spacing(12.0)
-        .with_child(
-            Container::new(
-                Text::new("Settings")
-                    .with_font_size(12.0)
-                    .with_weight(FontWeight::Medium)
-                    .with_theme_color(ColorToken::Muted, app)
-                    .finish(),
-            )
-            .with_padding(EdgeInsets::new(14.0, 14.0, 12.0, 2.0))
-            .finish(),
-        )
-        .with_child(ConstrainedBox::new(nav).with_height(520.0).finish())
-        .with_child(Spacer::new().finish())
-        .with_child(feedback)
+        .with_child(title)
+        .with_child(Expanded::new(grey).finish())
         .finish();
-    ConstrainedBox::new(RailSurface::new(column, app).finish())
-        .with_width(196.0)
-        .finish()
-}
-
-/// The rail's full-height secondary column. It paints the same grey from the
-/// sheet's top edge to its bottom edge, with the sheet's own radius on the two
-/// OUTER (left) corners and a square edge on the page side — the rounded sheet
-/// must not be squared off by its rail child.
-struct RailSurface {
-    child: Box<dyn Element>,
-    fill: goble_ui::ColorU,
-    radius: f32,
-    size: Option<goble_ui::geometry::Vector2F>,
-    origin: Option<goble_ui::elements::Point>,
-}
-
-impl RailSurface {
-    fn new(child: Box<dyn Element>, app: &AppContext) -> Self {
-        Self {
-            child,
-            fill: app.theme.color(ColorToken::SurfaceRaised),
-            radius: 16.0,
-            size: None,
-            origin: None,
-        }
-    }
-}
-
-impl Element for RailSurface {
-    fn layout(
-        &mut self,
-        constraint: goble_ui::elements::SizeConstraint,
-        ctx: &mut goble_ui::elements::LayoutContext,
-        app: &AppContext,
-    ) -> goble_ui::geometry::Vector2F {
-        let size = self.child.layout(constraint, ctx, app);
-        self.size = Some(size);
-        size
-    }
-
-    fn paint(
-        &mut self,
-        origin: goble_ui::geometry::Vector2F,
-        ctx: &mut goble_ui::elements::PaintContext,
-        app: &AppContext,
-    ) {
-        self.origin = Some(goble_ui::elements::Point::from_vec2f(
-            origin,
-            Default::default(),
-        ));
-        let Some(size) = self.size else { return };
-        if let Some(renderer) = ctx.renderer.as_mut() {
-            let rect = goble_ui::geometry::rectf(origin.x, origin.y, size.x, size.y);
-            renderer.fill_rounded_rect(rect, self.fill, self.radius);
-            // Square the page-side edge after rounding: only the two left
-            // corners should follow the sheet's radius.
-            renderer.fill_rect(
-                goble_ui::geometry::rectf(
-                    origin.x + self.radius,
-                    origin.y,
-                    (size.x - self.radius).max(0.0),
-                    size.y,
-                ),
-                self.fill,
-            );
-        }
-        self.child.paint(origin, ctx, app);
-    }
-
-    fn size(&self) -> Option<goble_ui::geometry::Vector2F> {
-        self.size
-    }
-
-    fn origin(&self) -> Option<goble_ui::elements::Point> {
-        self.origin
-    }
-
-    fn dispatch_event(
-        &mut self,
-        event: &goble_ui::event::DispatchedEvent,
-        ctx: &mut goble_ui::elements::EventContext,
-        app: &AppContext,
-    ) -> bool {
-        self.child.dispatch_event(event, ctx, app)
-    }
+    ConstrainedBox::new(column).with_width(RAIL_WIDTH).finish()
 }
 
 /// The rail labels and order from the reference photos, mapped onto the real
@@ -394,6 +331,7 @@ fn photo_nav(
     let dispatch = actions.settings.dispatch.clone();
     let nav = SettingsNav::new(vec![SettingsNavGroup::new("").with_items(items), advanced])
         .with_selected(selected)
+        .without_surface()
         .without_search()
         .with_on_select(move |selected| {
             if let Some(page) = pages.get(selected).copied() {
@@ -402,7 +340,7 @@ fn photo_nav(
         })
         .finish();
     let _ = app;
-    ConstrainedBox::new(nav).with_width(196.0).finish()
+    ConstrainedBox::new(nav).with_width(RAIL_WIDTH).finish()
 }
 
 /// The photo's two Interface Layout tiles: a 2-up card pair with a selected
@@ -505,4 +443,92 @@ fn layout_cards(app: &AppContext, narrow: bool, available: f32) -> Box<dyn Eleme
         )
         .with_child(cards)
         .finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use goble_ui::elements::Element;
+    use goble_ui::geometry::vec2f;
+    use goble_ui::render::RenderCommand;
+    use goble_ui::test_util::render_element;
+
+    /// CZ: the "Settings" word is the rail's heading, and there is exactly one
+    /// grey rail under it — one SurfaceRaised fill spanning the full height,
+    /// with the nav's hairline edge and no second nav background.
+    #[test]
+    fn the_settings_rail_has_one_full_height_surface_below_its_heading() {
+        let app = AppContext::default();
+        let nav = SettingsNav::new(vec![SettingsNavGroup::new("").with_items([
+            SettingsNavItem::new("General"),
+            SettingsNavItem::new("Appearance"),
+        ])])
+        // The rail's own fill is off: the frame owns the one grey surface.
+        .without_surface()
+        .finish();
+        let feedback = Text::new("Give Feedback")
+            .with_font_size(13.0)
+            .with_theme_color(ColorToken::Muted, &app)
+            .finish();
+        let mut rail = rail_frame(&app, nav, feedback);
+        let commands = render_element(&mut rail, vec2f(RAIL_WIDTH, 600.0), &app);
+
+        let surface = app.theme.color(ColorToken::SurfaceRaised);
+        let grey: Vec<_> = commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::FillRect { rect, color, .. }
+                    if *color == surface && rect.width() > 150.0 =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(grey.len(), 1, "one grey rail fill, got {grey:?}");
+        assert!(
+            (grey[0].width() - RAIL_WIDTH).abs() < 0.5,
+            "the rail spans the column: {:?}",
+            grey[0]
+        );
+        assert!(
+            grey[0].height() > 500.0,
+            "the rail runs to the bottom: {:?}",
+            grey[0]
+        );
+
+        let border = app.theme.color(ColorToken::Border);
+        let edge = commands.iter().find_map(|command| match command {
+            RenderCommand::FillRect { rect, color, .. }
+                if *color == border && rect.width() <= 1.5 && rect.height() > 500.0 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        });
+        let edge = edge.expect("the rail is outlined by its 1px edge");
+        assert!(
+            (edge.origin.x - (RAIL_WIDTH - 1.0)).abs() < 1.0,
+            "the outline sits on the rail's trailing edge: {edge:?}"
+        );
+
+        let settings_heading = commands.iter().find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. } if text == "Settings" => Some(*origin),
+            _ => None,
+        });
+        let heading = settings_heading.expect("the rail draws the Settings heading");
+        assert!(
+            heading.y < grey[0].origin.y,
+            "the heading sits above the grey rail: heading {heading:?}, rail {:?}",
+            grey[0]
+        );
+        assert_eq!(
+            commands
+                .iter()
+                .filter(|command| matches!(command, RenderCommand::DrawText { text, .. } if text == "Settings"))
+                .count(),
+            1,
+            "Settings appears once, as the rail heading"
+        );
+    }
 }

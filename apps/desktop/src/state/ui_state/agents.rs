@@ -672,6 +672,122 @@ impl UiState {
         }
     }
 
+    /// The questions the side-panel Agent conversation has asked, newest last.
+    ///
+    /// The Side Question tab is a real conversation of its own, so its
+    /// questions are the user rows of that conversation's transcript — the same
+    /// rows the tab draws. The Overview's live "Side Questions" section lists
+    /// them; the newest one is the question the tab has open, and only that one
+    /// carries the active marker. A side conversation with no user row yet has
+    /// no questions, which is the section's honest empty state.
+    pub fn side_questions(&self) -> Vec<SideQuestion> {
+        let Some(runtime) = self.pane_runtime.get(&SIDE_AGENT_PANE_ID) else {
+            return Vec::new();
+        };
+        let mut titles: Vec<String> = runtime
+            .messages
+            .iter()
+            .filter(|message| message.role == ChatRole::User)
+            .map(side_question_title)
+            .filter(|title| !title.is_empty())
+            .collect();
+        if titles.is_empty() {
+            return Vec::new();
+        }
+        let last = titles.len() - 1;
+        titles
+            .drain(..)
+            .enumerate()
+            .map(|(index, title)| SideQuestion {
+                title,
+                active: index == last,
+            })
+            .collect()
+    }
+
+    /// Continue a Side Question as a normal conversation.
+    ///
+    /// The side conversation's transcript is copied into a new ordinary
+    /// conversation (the same message-copy path the transcript's Fork uses),
+    /// that conversation opens in a main-panel tab, and the Side Question tab
+    /// closes. The side pane is then reset to a fresh question, so reopening it
+    /// does not show the transcript that just moved out. Returns the new
+    /// conversation's id, or `None` when there is no side conversation to
+    /// continue or no store to create it in.
+    pub fn continue_side_question(&mut self, desktop: Option<&DesktopState>) -> Option<String> {
+        let desktop = desktop?;
+        let source = self.pane_conversation_id(SIDE_AGENT_PANE_ID)?;
+        if self.side_questions().is_empty() {
+            return None;
+        }
+        let continued = self.fork_conversation(&source, Some(desktop))?;
+        // The fork is a new normal chat, so the sidebar and the main panel both
+        // have to see it before it is opened.
+        self.refresh_conversations(desktop);
+        self.open_conversation_tab(continued.clone(), Some(desktop));
+        self.close_side_question_tab();
+        self.reset_side_question();
+        Some(continued)
+    }
+
+    /// Delete the Side Question's conversation and its tab.
+    ///
+    /// The store row and its messages are removed when a desktop is present;
+    /// the side pane's session, runtime and transcript are cleared either way,
+    /// and the Agent tab closes (the panel falls back to its previous tab, or
+    /// Overview when it had no other tab). Returns whether the conversation
+    /// was deleted; a store failure leaves the side question in place rather
+    /// than claiming a delete that did not happen.
+    pub fn delete_side_question(&mut self, desktop: Option<&DesktopState>) -> bool {
+        let source = self
+            .pane_conversation_id(SIDE_AGENT_PANE_ID)
+            .filter(|id| !id.is_empty());
+        if let (Some(desktop), Some(id)) = (desktop, source.as_deref()) {
+            let _ = desktop.cancel_chat_turn(id);
+            if let Err(e) = desktop.store_clone().delete_chat(id) {
+                log::warn!("delete_side_question: delete_chat failed: {e}");
+                return false;
+            }
+        }
+        if let Some(id) = source.as_deref() {
+            self.conversations.retain(|entry| entry.id != id);
+            self.agent_cards.remove(id);
+            if self.selected_id.as_deref() == Some(id) {
+                self.selected_id = None;
+            }
+        }
+        self.close_side_question_tab();
+        self.reset_side_question();
+        self.refresh_space_labels();
+        true
+    }
+
+    /// Close the Side Question's tab when it is open, selecting its neighbour
+    /// the way every other tab close does. The panel keeps Overview as its
+    /// fallback when the Agent tab was the only one.
+    fn close_side_question_tab(&mut self) {
+        if let Some(index) = self
+            .side_tabs
+            .iter()
+            .position(|tab| *tab == SideTabKind::Agent)
+        {
+            self.close_side_tab(index);
+        }
+    }
+
+    /// Forget the side pane's conversation binding and transcript so the next
+    /// Side Question starts clean. The old conversation is left in the store
+    /// when it was continued (the new chat owns the copy).
+    fn reset_side_question(&mut self) {
+        if let Some(session) = self.pane_sessions.get_mut(&SIDE_AGENT_PANE_ID) {
+            session.conversation_id.clear();
+            session.draft.clear();
+        }
+        self.pane_runtime.remove(&SIDE_AGENT_PANE_ID);
+        self.clear_pane_transcript_selection(SIDE_AGENT_PANE_ID);
+        self.side_composer_focused = false;
+    }
+
     /// The background work `pane_id` alone can be charged with, one row per
     /// item: the tool calls its turn started and has not seen finish, and the
     /// sub-agent children it spawned that are still running. Empty for a pane
@@ -808,6 +924,71 @@ impl UiState {
         }
         true
     }
+}
+
+/// The one line the Overview uses to name a side question: the first non-empty
+/// line of the user row, with runs joined the way the transcript reads them.
+/// Anything longer is clipped by the drawing row, never by the model here.
+fn side_question_title(message: &ChatMessage) -> String {
+    let text = fragment_plain_text(&message.fragments);
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("")
+        .to_string()
+}
+
+/// Concatenate the human-readable text of a fragment run, recursing into quoted
+/// and listed blocks so their words are not lost.
+fn fragment_plain_text(fragments: &[ChatFragment]) -> String {
+    use goble_ui::elements::ChatFragmentKind;
+    let mut out = String::new();
+    for fragment in fragments {
+        match &fragment.kind {
+            ChatFragmentKind::Text(text)
+            | ChatFragmentKind::Bold(text)
+            | ChatFragmentKind::Italic(text)
+            | ChatFragmentKind::BoldItalic(text)
+            | ChatFragmentKind::Code(text)
+            | ChatFragmentKind::Heading { text, .. } => {
+                out.push_str(text);
+                out.push(' ');
+            }
+            ChatFragmentKind::CodeBlock { code, .. } => {
+                out.push_str(code);
+                out.push(' ');
+            }
+            ChatFragmentKind::Link { label, .. } | ChatFragmentKind::Image { alt: label, .. } => {
+                out.push_str(label);
+                out.push(' ');
+            }
+            ChatFragmentKind::List { items, .. } => {
+                for item in items {
+                    out.push_str(&fragment_plain_text(&item.content));
+                    out.push(' ');
+                }
+            }
+            ChatFragmentKind::BlockQuote(inner) => {
+                out.push_str(&fragment_plain_text(inner));
+                out.push(' ');
+            }
+            ChatFragmentKind::Table { header, rows } => {
+                for cell in header {
+                    out.push_str(cell);
+                    out.push(' ');
+                }
+                for row in rows {
+                    for cell in row {
+                        out.push_str(cell);
+                        out.push(' ');
+                    }
+                }
+            }
+            ChatFragmentKind::LineBreak | ChatFragmentKind::Rule => out.push(' '),
+            _ => {}
+        }
+    }
+    out.trim().to_string()
 }
 
 /// The chip's line for one in-flight tool call: the row its family gives it,

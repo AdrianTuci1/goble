@@ -74,6 +74,9 @@ pub fn render_nav(
     let select_dispatch = actions.dispatch.clone();
     let nav = SettingsNav::new(groups)
         .with_selected(selected)
+        // The pane wraps the rail in its one grey column, so the nav element
+        // contributes only the rows and the hairline edge.
+        .without_surface()
         .with_focused(rail_focused)
         .without_search()
         .with_on_select(move |index| {
@@ -256,7 +259,45 @@ pub fn render_page_content(
     settings: &State,
     actions: &SettingsActions,
 ) -> Box<dyn Element> {
+    render_page_content_with(app, model, settings, actions, None, None)
+}
+
+/// The page's sections with an optional page title and a leading block (the
+/// General page's Interface Layout cards). The title is the page's own heading,
+/// drawn in primary ink inside the page rather than in a bar over it; the lead
+/// rides between the title and the first section.
+pub fn render_page_content_with(
+    app: &AppContext,
+    model: &PageModel,
+    settings: &State,
+    actions: &SettingsActions,
+    title: Option<&str>,
+    lead: Option<Box<dyn Element>>,
+) -> Box<dyn Element> {
     let mut children: Vec<Box<dyn Element>> = Vec::new();
+    if let Some(title) = title {
+        children.push(
+            Text::new(title)
+                .with_font_size(20.0)
+                .with_line_height(1.2)
+                .with_weight(FontWeight::SemiBold)
+                .with_color(app.theme.color(ColorToken::Text))
+                .finish(),
+        );
+        children.push(
+            goble_ui::elements::Empty::new()
+                .with_size(vec2f(0.0, 14.0))
+                .finish(),
+        );
+    }
+    if let Some(lead) = lead {
+        children.push(lead);
+        children.push(
+            goble_ui::elements::Empty::new()
+                .with_size(vec2f(0.0, 12.0))
+                .finish(),
+        );
+    }
     if let Some(notice) = settings.notice.as_ref() {
         children.push(render_notice(app, notice, actions));
     }
@@ -359,9 +400,11 @@ fn render_section(
     slot: &mut usize,
 ) -> Box<dyn Element> {
     let mut element = SettingsSection::new(section.title.clone());
-    // K: Settings carry no description copy. Section headings, labels, values
-    // and controls are the whole page; the model keeps the strings for other
-    // surfaces (search indexing) but the sheet does not draw them.
+    // CZ: explanatory copy is muted and secondary to the primary section title.
+    // The section element paints it in the Muted token under the heading.
+    if !section.description.is_empty() {
+        element = element.with_description(section.description.clone());
+    }
     if let Some(action) = section.header_action.as_ref() {
         element = element.with_header_action(action_button(app, action, actions));
     }
@@ -408,10 +451,16 @@ fn render_row(
     // ring only when no field in it owns the caret (only one 2px ring is
     // visible on a row, as the parity document requires).
     let row_ring = focused && settings.focused_field.is_none();
+    // CZ: every row keeps its short muted description in column one, directly
+    // under the title. The control is column two and the description never
+    // crosses into it (the row element expands only the text column).
     let mut element =
-        SettingsRow::new(app, row.label.clone(), String::new()).with_focused(row_ring);
+        SettingsRow::new(app, row.label.clone(), row.hint.clone()).with_focused(row_ring);
     if let Some(swatch) = row.swatch {
         element = element.with_swatch(swatch);
+    }
+    if let Some(icon) = row.leading_icon {
+        element = element.with_leading_icon(icon);
     }
     if row.disabled {
         element = element.with_disabled(true);
@@ -655,10 +704,17 @@ fn render_control(
                 .with_child(slider)
                 .finish()
         }
-        ControlModel::KeyChips { keys, action } => {
+        ControlModel::KeyChips {
+            keys,
+            action,
+            add_action,
+        } => {
             let chip = SettingsKeyChip::new(keys.clone()).finish();
             let mut parts: Vec<Box<dyn Element>> = vec![chip];
             if let Some(action) = action {
+                parts.push(icon_action_button(app, action, actions));
+            }
+            if let Some(action) = add_action {
                 parts.push(icon_action_button(app, action, actions));
             }
             Flex::row()
@@ -834,10 +890,16 @@ fn render_sheet_row(
         *slot += 1;
     }
     let row_ring = focused && settings.focused_field.is_none();
+    // CZ: every row keeps its short muted description in column one, directly
+    // under the title. The control is column two and the description never
+    // crosses into it (the row element expands only the text column).
     let mut element =
-        SettingsRow::new(app, row.label.clone(), String::new()).with_focused(row_ring);
+        SettingsRow::new(app, row.label.clone(), row.hint.clone()).with_focused(row_ring);
     if let Some(swatch) = row.swatch {
         element = element.with_swatch(swatch);
+    }
+    if let Some(icon) = row.leading_icon {
+        element = element.with_leading_icon(icon);
     }
     if row.disabled {
         element = element.with_disabled(true);

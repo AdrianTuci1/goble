@@ -21,6 +21,7 @@ pub(super) fn starts_new_batch(
     let kind = match command {
         RenderCommand::FillRect { .. }
         | RenderCommand::FillRectFadeRight { .. }
+        | RenderCommand::FillRectFadeLeft { .. }
         | RenderCommand::StrokeRect { .. } => Primitive::Rect,
         RenderCommand::DrawText { .. } => Primitive::Text,
         RenderCommand::DrawIcon { .. } => Primitive::Icon,

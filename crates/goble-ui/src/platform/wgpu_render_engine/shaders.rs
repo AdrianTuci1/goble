@@ -68,9 +68,14 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         let alpha = 1.0 - smoothstep(0.0, softness, dist);
         var a = in.color.a * alpha;
         if in.gradient != 0u {
-            // Fade alpha 0 at the left edge -> full at the right edge.
             let t = clamp(in.local.x / max(in.size.x, 0.001), 0.0, 1.0);
-            a *= t;
+            if in.gradient == 1u {
+                // Fade alpha 0 at the left edge -> full at the right edge.
+                a *= t;
+            } else {
+                // The mirror: full at the left edge -> 0 at the right edge.
+                a *= 1.0 - t;
+            }
         }
         return vec4<f32>(in.color.rgb, a);
     }

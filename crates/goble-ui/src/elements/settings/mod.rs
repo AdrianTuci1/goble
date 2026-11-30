@@ -47,7 +47,9 @@ pub mod toggle;
 #[cfg(test)]
 mod tests;
 
-pub use fields::{SettingsButton, SettingsPathField, SettingsSegmented, SettingsSelect, SettingsTextField};
+pub use fields::{
+    SettingsButton, SettingsPathField, SettingsSegmented, SettingsSelect, SettingsTextField,
+};
 pub use fold::SettingsFold;
 pub use key_chip::SettingsKeyChip;
 pub use nav::{SettingsNav, SettingsNavGroup, SettingsNavItem};
@@ -118,8 +120,10 @@ pub const SETTINGS_ROW_LABEL_SIZE: f32 = 14.0;
 pub const SETTINGS_ROW_HINT_SIZE: f32 = 12.0;
 /// A row's description line box (`leading-normal`, 1.5 × 12 = 18).
 pub const SETTINGS_ROW_HINT_LINE_HEIGHT: f32 = 18.0;
-/// The description's width cap (T3's `max-w-2xl` = 672).
-pub const SETTINGS_ROW_HINT_MAX_WIDTH: f32 = 672.0;
+/// The description's width cap: a short sentence under the label, never a
+/// paragraph spanning the page. The label column still gives it whatever room
+/// is left beside the control; this only stops a wide sheet from stretching it.
+pub const SETTINGS_ROW_HINT_MAX_WIDTH: f32 = 440.0;
 /// The label column / control gap (`gap-8` = 32).
 pub const SETTINGS_ROW_CONTROL_GAP: f32 = 32.0;
 /// The 4px between a label and its description (`space-y-1`).

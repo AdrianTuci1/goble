@@ -79,6 +79,10 @@ pub struct ChatView {
     /// The tool row under the pointer, reported by the row's own paint, so a
     /// chain's header can draw its arrow and its white label.
     tool_hover: Rc<RefCell<Option<String>>>,
+    /// App-owned fold per transcript card (questions, a command, the work
+    /// thread), keyed by each card's own key, shared with the app so a card the
+    /// user opened stays open across the rebuild.
+    card_fold: Rc<RefCell<HashMap<String, bool>>>,
     /// The live sub-agent records the tool-call rows read their status from,
     /// keyed by the id of the tool call that spawned each child; held by the
     /// app from S4's `chat:subagent_*` events and handed down every frame.
@@ -148,6 +152,13 @@ pub struct ChatView {
     /// The instruction strip the pane draws above its input: the gestures this
     /// pane's input answers, as key caps and names. Empty draws nothing.
     composer_hints: Vec<ShortcutHint>,
+    /// The empty space the composer card keeps under itself. The agent view
+    /// ships the owner's tighter inset so the input sits a few pixels lower
+    /// than the shared card's standard gutter.
+    composer_bottom_gutter: f32,
+    /// A host-built project pill shown above the composer (the app's project
+    /// picker); `None` for surfaces without one.
+    project_pill: Option<Box<dyn Element>>,
     /// The live turn-status footer: what the pane is doing, or what is still
     /// running once its turn stops. [`TurnStatus::Idle`] gives the row zero
     /// height, so it costs nothing when nothing is in flight.
@@ -322,6 +333,7 @@ impl ChatView {
             reasoning_expanded: Rc::new(RefCell::new(HashMap::new())),
             tool_fold: Rc::new(RefCell::new(HashMap::new())),
             tool_hover: Rc::new(RefCell::new(None)),
+            card_fold: Rc::new(RefCell::new(HashMap::new())),
             sub_agents: HashMap::new(),
             sub_agent_model: String::new(),
             spinner_phase: 0.0,
@@ -351,6 +363,8 @@ impl ChatView {
             composer_attachments: Vec::new(),
             composer_stop_visible: false,
             composer_hints: Vec::new(),
+            composer_bottom_gutter: crate::elements::chat_composer::AGENT_COMPOSER_BOTTOM_GUTTER,
+            project_pill: None,
             turn_status: TurnStatus::Idle,
             on_composer_change: None,
             on_composer_focus_change: None,

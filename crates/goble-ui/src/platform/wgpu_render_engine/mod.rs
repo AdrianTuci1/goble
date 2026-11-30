@@ -58,7 +58,8 @@ struct RectInstance {
     radius: f32,
     stroke_width: f32,
     is_stroke: u32,
-    /// 1 = fade alpha 0 at the left edge -> 1 at the right edge.
+    /// 0 = solid, 1 = fade alpha 0 at the left edge -> 1 at the right edge,
+    /// 2 = the mirror (1 at the left edge -> 0 at the right edge).
     gradient: u32,
 }
 
@@ -86,6 +87,19 @@ impl RectInstance {
             stroke_width: 0.0,
             is_stroke: 0,
             gradient: 1,
+        }
+    }
+
+    fn new_fade_left(rect: crate::geometry::RectF, color: ColorU, radius: f32) -> Self {
+        Self {
+            origin: [rect.origin.x, rect.origin.y],
+            size: [rect.size.width, rect.size.height],
+            color: color.to_linear_f32(),
+            stroke_color: [0.0; 4],
+            radius,
+            stroke_width: 0.0,
+            is_stroke: 0,
+            gradient: 2,
         }
     }
 

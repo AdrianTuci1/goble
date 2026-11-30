@@ -22,13 +22,16 @@ use std::rc::Rc;
 use goble_ui::color::ColorU;
 use goble_ui::elements::diff::{DiffLineKind, Hunk};
 use goble_ui::elements::{
-    file_icon_name, AppContext, Axis, Button, ButtonVariant, ConstrainedBox, Container,
-    CrossAxisAlignment, EdgeInsets, Element, Empty, Expanded, Flex, HoverRow, Icon, LayoutContext,
-    MainAxisSize, PaintContext, Point, PopupMenu, PopupMenuItem, PopupMenuPosition, ScrollState,
-    Scrollable, SizeConstraint, Text, TextSpan, Tooltip, TooltipPosition,
+    file_icon_name, AppContext, Axis, Border, Button, ButtonVariant, ConstrainedBox, Container,
+    CrossAxisAlignment, Divider, EdgeInsets, Element, Empty, Expanded, Flex, HoverRow, Icon,
+    LayoutContext, MainAxisSize, PaintContext, Point, PopupMenu, PopupMenuItem, PopupMenuPosition,
+    ScrollState, Scrollable, SizeConstraint, Text, TextSpan, Tooltip, TooltipPosition,
 };
 use goble_ui::geometry::{rectf, vec2f, Vector2F};
 use goble_ui::platform::text_atlas::{wrapped_lines, FontWeight};
+/// 671: the 7px inner inset of every Review/explorer file row.
+pub(crate) const FILE_ROW_INSET: f32 = 7.0;
+
 use goble_ui::theme::{ColorToken, FontFamily};
 
 use super::pickers::{DiffDetail, DiffFileDetail};
@@ -364,7 +367,7 @@ fn tree_row(
         .with_padding(EdgeInsets::new(4.0, 5.0, 4.0, 6.0))
         .with_corner_radius(4.0)
         .with_on_click(move || {
-            (on_diff.borrow_mut())(pane_id, DiffPanelAction::Select(Some(path.clone())))
+            (on_diff.borrow_mut())(pane_id, DiffPanelAction::Select(Some(path.clone())));
         })
         .finish()
 }
@@ -481,6 +484,7 @@ pub(crate) fn comparison(
     file: &DiffFileDetail,
     split: bool,
     wrap: bool,
+    hunk_headers: bool,
     scroll: Rc<RefCell<ScrollState>>,
 ) -> Box<dyn Element> {
     #[cfg(feature = "file-diff-view")]
@@ -492,6 +496,7 @@ pub(crate) fn comparison(
                 DiffLayout::Unified
             })
             .with_wrap(wrap)
+            .with_hunk_headers(hunk_headers)
             .with_viewport(Rc::clone(&scroll))
             .with_fill_width(true);
         return Box::new(view);
@@ -604,6 +609,25 @@ struct ReviewDiff {
     gutter_digits: u32,
     size: Option<Vector2F>,
     origin: Option<Point>,
+}
+
+/// 677: the one gutter number a visual row draws. A split row is either the
+/// old-side cell (context/removed) or an added-only right cell.
+fn visible_line_number(
+    old_no: Option<u32>,
+    new_no: Option<u32>,
+    kind: DiffLineKind,
+    split: bool,
+) -> Option<u32> {
+    if split {
+        match kind {
+            DiffLineKind::Added => new_no,
+            DiffLineKind::Removed | DiffLineKind::Context => old_no,
+            _ => old_no.or(new_no),
+        }
+    } else {
+        new_no.or(old_no)
+    }
 }
 
 impl ReviewDiff {
@@ -775,60 +799,19 @@ impl ReviewDiff {
         let gutter = self.gutter_width();
         let color = Self::text_color(cell.kind, app);
         let muted = app.theme.color(ColorToken::Muted);
-        if self.split {
-            if let Some(number) = cell.old_no {
-                draw_number(
-                    renderer,
-                    origin.x + gutter - 12.0,
-                    y,
-                    number,
-                    if cell.kind == DiffLineKind::Removed {
-                        color
-                    } else {
-                        muted
-                    },
-                );
-            }
-            if let Some(number) = cell.new_no {
-                draw_number(
-                    renderer,
-                    origin.x + gutter - 12.0,
-                    y,
-                    number,
-                    if cell.kind == DiffLineKind::Added {
-                        color
-                    } else {
-                        muted
-                    },
-                );
-            }
-        } else {
-            if let Some(number) = cell.old_no {
-                draw_number(
-                    renderer,
-                    origin.x + 24.0,
-                    y,
-                    number,
-                    if cell.kind == DiffLineKind::Removed {
-                        color
-                    } else {
-                        muted
-                    },
-                );
-            }
-            if let Some(number) = cell.new_no {
-                draw_number(
-                    renderer,
-                    origin.x + gutter - 12.0,
-                    y,
-                    number,
-                    if cell.kind == DiffLineKind::Added {
-                        color
-                    } else {
-                        muted
-                    },
-                );
-            }
+        // 677: one number per visual row, whichever side is visible.
+        if let Some(number) = visible_line_number(cell.old_no, cell.new_no, cell.kind, self.split) {
+            draw_number(
+                renderer,
+                origin.x + gutter - 12.0,
+                y,
+                number,
+                if matches!(cell.kind, DiffLineKind::Added | DiffLineKind::Removed) {
+                    color
+                } else {
+                    muted
+                },
+            );
         }
         let marker = Self::sign(cell.kind);
         if marker != " " {
@@ -1348,8 +1331,8 @@ mod ui_tests {
         let drawn = texts(&frame(&mut root, &app));
         assert!(drawn.iter().any(|text| text == "gamma"), "its diff shows");
         assert!(
-            !drawn.iter().any(|text| text == "beta"),
-            "the other file's diff is out of the view: {drawn:?}"
+            drawn.iter().any(|text| text == "beta"),
+            "every file row and diff stays in the flat list: {drawn:?}"
         );
 
         press(&mut root, &app, "ArrowDown");
@@ -1370,6 +1353,21 @@ mod ui_tests {
                 .any(|text| text == "beta"),
             "the comparison followed the keyboard"
         );
+    }
+
+    /// 268: changed files resolve to the real per-extension icon assets.
+    #[test]
+    fn file_rows_use_real_per_extension_icons() {
+        assert_eq!(super::file_type_icon("src/lib.rs"), "file-rust");
+        assert_eq!(super::file_type_icon("include/wheel.h"), "file-c");
+        assert_eq!(super::file_type_icon("wheel.c"), "file-c");
+        assert_eq!(super::file_type_icon("queue.cpp"), "file-cpp");
+        assert_eq!(super::file_type_icon("README.md"), "file-markdown");
+        assert_eq!(super::file_type_icon("package.json"), "file-json");
+        assert_eq!(super::file_type_icon("config.yaml"), "file-json");
+        assert_eq!(super::file_type_icon("run.sh"), "terminal");
+        assert_eq!(super::file_type_icon("main.py"), "file-python");
+        assert_eq!(super::file_type_icon("LICENSE"), "file");
     }
 
     /// The toolbar toggles are real: the state flips and the bar's own label
@@ -1466,68 +1464,36 @@ pub(crate) fn files_changed_rail(
     pane_id: u64,
     detail: &DiffDetail,
     selected: Option<&str>,
+    width: f32,
 ) -> Box<dyn Element> {
-    let mut column = Flex::column()
+    let mut list = Flex::column()
         .with_main_axis_size(MainAxisSize::Min)
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .with_spacing(2.0)
-        .with_child(
-            Container::new(
-                Text::new("Files Changed")
-                    .with_font_size(12.0)
-                    .with_weight(FontWeight::Medium)
-                    .with_theme_color(ColorToken::Muted, app)
-                    .finish(),
-            )
-            .with_padding(EdgeInsets::new(8.0, 10.0, 8.0, 10.0))
-            .finish(),
-        );
-    // The rail's way back to the whole tree.
-    {
-        let on_diff = actions.on_diff_panel.clone();
-        let all = HoverRow::new(
-            Container::new(
-                Text::new("All changes")
-                    .with_font_size(12.0)
-                    .with_theme_color(
-                        if selected.is_none() {
-                            ColorToken::Text
-                        } else {
-                            ColorToken::Muted
-                        },
-                        app,
-                    )
-                    .finish(),
-            )
-            .with_padding(EdgeInsets::new(6.0, 8.0, 6.0, 8.0))
-            .with_corner_radius(6.0)
-            .finish(),
-        )
-        .with_selected(selected.is_none())
-        .with_on_click(move || (on_diff.borrow_mut())(pane_id, DiffPanelAction::Select(None)))
-        .finish();
-        column = column.with_child(all);
-    }
-    for file in &detail.files {
+        .with_spacing(0.0);
+    for file in detail.files.iter() {
         let path = file.path.clone();
+        let absolute = file.absolute_path.clone();
         let sel = selected == Some(file.path.as_str());
         let on_diff = actions.on_diff_panel.clone();
+        let on_files = actions.on_open_file_side.clone();
         let row = Flex::row()
             .with_main_axis_size(MainAxisSize::Max)
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
             .with_spacing(7.0)
             .with_child(
-                Text::new(type_badge(&file.path))
+                FileTypeIcon::new(file_type_icon(&file.path), 16.0).finish(),
+            )
+            .with_child(
+                Text::new(status_of(file).letter())
                     .with_font_family(FontFamily::Mono)
                     .with_font_size(10.0)
-                    .with_weight(FontWeight::SemiBold)
-                    .with_theme_color(badge_color(&file.path), app)
+                    .with_theme_color(status_of(file).color(), app)
                     .finish(),
             )
             .with_child(
                 Text::new(short_name(&file.path))
                     .with_font_family(FontFamily::System)
-                    .with_font_size(12.0)
+                    .with_font_size(13.0)
                     .with_weight(FontWeight::SemiBold)
                     .with_theme_color(ColorToken::Text, app)
                     .with_max_lines(1)
@@ -1537,7 +1503,7 @@ pub(crate) fn files_changed_rail(
                 Expanded::new(
                     Text::new(short_dir(&file.path))
                         .with_font_family(FontFamily::System)
-                        .with_font_size(11.0)
+                        .with_font_size(13.0)
                         .with_theme_color(ColorToken::Muted, app)
                         .with_max_lines(1)
                         .finish(),
@@ -1545,26 +1511,41 @@ pub(crate) fn files_changed_rail(
                 .finish(),
             )
             .finish();
+        // 471: flat full-bleed rows; no background at rest, only the hover/
+        // selected surface. The 1px rule is the row's only separator.
         let row = HoverRow::new(
             Container::new(row)
-                .with_padding(EdgeInsets::new(6.0, 8.0, 6.0, 8.0))
-                .with_corner_radius(6.0)
+                .with_padding(EdgeInsets::new(FILE_ROW_INSET, 9.0, FILE_ROW_INSET, 9.0))
                 .finish(),
         )
         .with_selected(sel)
         .with_on_click(move || {
-            (on_diff.borrow_mut())(pane_id, DiffPanelAction::Select(Some(path.clone())))
+            (on_diff.borrow_mut())(pane_id, DiffPanelAction::Select(Some(path.clone())));
+            (on_diff.borrow_mut())(pane_id, DiffPanelAction::OpenFileTab(path.clone()));
         })
         .finish();
-        column = column.with_child(row);
+        list = list.with_child(row);
     }
-    ConstrainedBox::new(
-        Container::new(Scrollable::new(column.finish(), Axis::Vertical).finish())
-            .with_padding(EdgeInsets::new(4.0, 4.0, 4.0, 4.0))
+    // 226: the rail is one full-height bordered column: a fixed header above a
+    // scroll region for the rows.
+    let rail = Flex::column()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .with_child(
+            Container::new(
+                Text::new("Files Changed")
+                    .with_font_size(12.0)
+                    .with_weight(FontWeight::Medium)
+                    .with_theme_color(ColorToken::Muted, app)
+                    .finish(),
+            )
+            .with_padding(EdgeInsets::new(0.0, 10.0, 0.0, 10.0))
             .finish(),
-    )
-    .with_width(220.0)
-    .finish()
+        )
+        .with_child(Divider::horizontal().finish())
+        .with_child(Expanded::new(Scrollable::new(list.finish(), Axis::Vertical).finish()).finish())
+        .finish();
+    ConstrainedBox::new(rail).with_width(width).finish()
 }
 
 fn short_name(path: &str) -> String {
@@ -1579,6 +1560,93 @@ fn short_dir(path: &str) -> String {
         String::new()
     } else {
         format!("…/{tail}")
+    }
+}
+
+/// 268: the real per-extension icon asset for a changed file, with the
+/// generic document as the fallback.
+/// 665: file-type assets are multi-colour, so they bypass the tinted icon
+/// pipeline and draw as images.
+pub(crate) struct FileTypeIcon {
+    name: &'static str,
+    size: f32,
+    size_out: Option<Vector2F>,
+    origin: Option<Point>,
+}
+
+impl FileTypeIcon {
+    pub(crate) fn new(name: &'static str, size: f32) -> Self {
+        Self {
+            name,
+            size,
+            size_out: None,
+            origin: None,
+        }
+    }
+}
+
+impl Element for FileTypeIcon {
+    fn layout(
+        &mut self,
+        _constraint: SizeConstraint,
+        _ctx: &mut LayoutContext,
+        _app: &AppContext,
+    ) -> Vector2F {
+        self.size_out = Some(vec2f(self.size, self.size));
+        vec2f(self.size, self.size)
+    }
+    fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, _app: &AppContext) {
+        self.origin = Some(Point::from_vec2f(origin, Default::default()));
+        if let Some((width, height, data)) =
+            goble_ui::platform::icon_atlas::colored_icon(self.name)
+        {
+            if let Some(renderer) = ctx.renderer.as_mut() {
+                renderer.draw_image(
+                    rectf(origin.x, origin.y, self.size, self.size),
+                    format!("file-type:{}", self.name),
+                    width,
+                    height,
+                    1,
+                    data,
+                );
+            }
+        }
+    }
+    fn size(&self) -> Option<Vector2F> {
+        self.size_out
+    }
+    fn origin(&self) -> Option<Point> {
+        self.origin
+    }
+}
+
+pub(crate) fn file_type_icon(path: &str) -> &'static str {
+    let name = short_name(path);
+    let lower = name.to_ascii_lowercase();
+    if lower == "makefile" {
+        return "file";
+    }
+    let ext = lower.rsplit_once('.').map(|(_, ext)| ext).unwrap_or("");
+    match ext {
+        "rs" => "file-rust",
+        "c" | "h" => "file-c",
+        "cc" | "cpp" | "cxx" | "hpp" | "hh" | "mm" => "file-cpp",
+        "py" | "pyi" => "file-python",
+        "js" | "jsx" | "mjs" | "cjs" => "file-javascript",
+        "ts" | "tsx" => "file-typescript",
+        "json" | "jsonc" | "yaml" | "yml" | "toml" => "file-json",
+        "md" | "mdx" => "file-markdown",
+        "go" => "file-go",
+        "sql" => "file-sql",
+        "zig" => "file-zig",
+        "wasm" => "file-wasm",
+        "kt" | "kts" => "file-kotlin",
+        "php" => "file-php",
+        "pl" | "pm" => "file-perl",
+        "tf" | "tfvars" => "file-terraform",
+        "mmd" => "file-mermaid",
+        "sh" | "bash" | "zsh" | "fish" => "terminal",
+        _ => "file",
     }
 }
 
@@ -1614,9 +1682,53 @@ pub(crate) fn badge_color(path: &str) -> ColorToken {
         .map(|(_, ext)| ext.to_string())
         .unwrap_or_default();
     match ext.as_str() {
-        "h" | "hpp" | "c" | "cc" | "cpp" | "rs" | "ts" | "tsx" | "js" | "jsx" => ColorToken::Accent,
-        "json" => ColorToken::Warning,
-        "yaml" | "yml" | "sh" | "bash" | "zsh" => ColorToken::Success,
+        "h" | "hpp" => ColorToken::Focus,
+        "c" | "cc" | "cpp" => ColorToken::Success,
+        "rs" => ColorToken::Error,
+        "ts" | "tsx" | "js" | "jsx" => ColorToken::Warning,
+        "json" | "yaml" | "yml" => ColorToken::Warning,
+        "sh" | "bash" | "zsh" => ColorToken::Success,
+        "md" => ColorToken::Text,
         _ => ColorToken::Muted,
+    }
+}
+
+#[cfg(test)]
+mod single_gutter_tests {
+    use super::*;
+
+    /// 671/666/667: measured row inset and header metrics.
+    #[test]
+    fn file_row_insets_are_seven_px_and_header_is_compact() {
+        assert_eq!(FILE_ROW_INSET, 7.0);
+        assert_eq!(crate::ui::diff_panel::FILE_HEADER_HEIGHT, 31.0);
+        assert_eq!(crate::ui::chrome::CHROME_HEIGHT, 44.0);
+    }
+
+    /// 677: each visual row yields exactly one gutter number.
+    #[test]
+    fn a_split_row_has_one_visible_line_number() {
+        let context = LogicalCell {
+            old_no: Some(7),
+            new_no: Some(9),
+            kind: DiffLineKind::Context,
+            text: "x".into(),
+        };
+        assert_eq!(visible_line_number(context.old_no, context.new_no, context.kind, true), Some(7));
+        assert_eq!(visible_line_number(context.old_no, context.new_no, context.kind, false), Some(9));
+        let added = LogicalCell {
+            old_no: None,
+            new_no: Some(10),
+            kind: DiffLineKind::Added,
+            text: "x".into(),
+        };
+        assert_eq!(visible_line_number(added.old_no, added.new_no, added.kind, true), Some(10));
+        let removed = LogicalCell {
+            old_no: Some(8),
+            new_no: None,
+            kind: DiffLineKind::Removed,
+            text: "x".into(),
+        };
+        assert_eq!(visible_line_number(removed.old_no, removed.new_no, removed.kind, true), Some(8));
     }
 }

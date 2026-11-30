@@ -14,7 +14,10 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use goble_core::harness::ToolCallStatus;
-use goble_ui::elements::chat_content::{tool_fold_key, ToolCall, ToolDisplayMode};
+use goble_ui::elements::chat_content::{
+    tool_fold_key, Question, QuestionsCard, TerminalCommandCard, ToolCall, ToolDisplayMode,
+    WorkStep, WorkThread,
+};
 use goble_ui::elements::{AppContext, Element};
 use goble_ui::elements::{HoverChipLayer, SlashMenuItem, Stack};
 use goble_ui::theme::Theme;
@@ -97,6 +100,83 @@ fn messages(image: &Path) -> Vec<ChatMessage> {
             calls
         }),
     ]
+}
+
+/// The questions card scene: the reference's "N questions" card with two
+/// questions, each in bold over its muted description.
+fn questions_message() -> Vec<ChatMessage> {
+    let card = QuestionsCard::new(
+        "preview-questions",
+        vec![
+            Question::new(
+                "Unde vrei să rulăm simulatorul CARLA live pentru closed-loop?",
+                "(Recommended) Direct pe Modal GPU (L4 / L40S) cu container headless carlasim/carla:0.9.15 Vulkan co-locat cu policy_best.pt",
+            ),
+            Question::new(
+                "Ce strategie de closed-loop vrei să implementăm pornind de la Perception V2?",
+                "(Recommended) Pipeline complet: CarlaLiveBackend + Eval live (baseline video) -> DAgger -> PPO RL cu penalizare KL",
+            ),
+        ],
+    );
+    vec![ChatMessage::new(
+        ChatRole::Assistant,
+        vec![ChatFragment::questions(card)],
+    )]
+}
+
+/// The work-thread scene: the reference's "Worked for 10m › 4/8 steps" row and
+/// its checklist, with done / active / pending marks.
+fn work_thread_message() -> Vec<ChatMessage> {
+    let thread = WorkThread::new(
+        "preview-steps",
+        "10m",
+        vec![
+            WorkStep::done("Implement CarlaClosedLoopEnv & backend"),
+            WorkStep::done("Build closed-loop evaluator & DAgger"),
+            WorkStep::done("Build KL-anchored PPO RL trainer"),
+            WorkStep::done("Create Modal CARLA 0.9.16 runner"),
+            WorkStep::active("Run local unit test suite"),
+            WorkStep::pending("Run CARLA smoke test & baseline eval"),
+            WorkStep::pending("Run DAgger + PPO RL & final eval"),
+            WorkStep::pending("Push repo & deliver comparison report"),
+        ],
+    );
+    vec![ChatMessage::new(
+        ChatRole::Assistant,
+        vec![ChatFragment::work_thread(thread)],
+    )]
+}
+
+/// A terminal command card scene: the header is the command and the body its
+/// output.
+fn command_message() -> Vec<ChatMessage> {
+    let card = TerminalCommandCard::new(
+        "preview-command",
+        "cargo test -p goble-ui --lib",
+        "running 988 tests
+..............................................................
+test result: ok. 988 passed; 0 failed; 0 ignored
+
+   Compiling goble-ui v0.1.0
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 04s",
+    );
+    vec![ChatMessage::new(
+        ChatRole::Assistant,
+        vec![ChatFragment::terminal_command(card)],
+    )]
+}
+
+/// A table scene at the given width: `columns` headers and two rows.
+fn table_message(header: &[&str], rows: &[&[&str]]) -> Vec<ChatMessage> {
+    vec![ChatMessage::new(
+        ChatRole::Assistant,
+        vec![ChatFragment::table(
+            header.iter().map(|cell| cell.to_string()).collect(),
+            rows.iter()
+                .map(|row| row.iter().map(|cell| cell.to_string()).collect())
+                .collect(),
+        )],
+    )]
 }
 
 fn main() -> anyhow::Result<()> {
@@ -210,6 +290,141 @@ fn main() -> anyhow::Result<()> {
         let path = dir.join(format!("slash-menu-{label}.png"));
         raster::render_element_to_png(&assets, &app, &mut slash, 920.0, 760.0, 2.0, None, &path)?;
         println!("wrote {}", path.display());
+
+        // BY: the expandable cards, at the reference snippets' own scale.
+        let mut card_view = |messages: Vec<ChatMessage>,
+                             fold: HashMap<String, bool>,
+                             width: f32,
+                             height: f32,
+                             scale: f32,
+                             name: &str|
+         -> anyhow::Result<()> {
+            let mut view = ChatView::new()
+                .without_composer()
+                .with_messages(messages)
+                .with_tool_fold(Rc::new(RefCell::new(HashMap::new())))
+                .with_tool_hover(Rc::new(RefCell::new(None)))
+                .with_card_fold(Rc::new(RefCell::new(fold)))
+                .with_on_review_changes(|| {})
+                .finish();
+            let path = dir.join(format!("{name}-{label}.png"));
+            raster::render_element_to_png(
+                &assets, &app, &mut view, width, height, scale, None, &path,
+            )?;
+            println!("wrote {}", path.display());
+            Ok(())
+        };
+        // The reference snippets are 2× captures of a ~429 pt pane, so the
+        // comparison previews render at that logical size and 2× scale: the
+        // target and our card then share one pixel scale.
+        card_view(
+            questions_message(),
+            HashMap::new(),
+            474.0,
+            300.0,
+            2.0,
+            "chat-questions",
+        )?;
+        card_view(
+            work_thread_message(),
+            HashMap::from([("preview-steps".to_string(), true)]),
+            474.0,
+            292.0,
+            2.0,
+            "chat-steps",
+        )?;
+        card_view(
+            work_thread_message(),
+            HashMap::new(),
+            428.0,
+            62.0,
+            2.0,
+            "chat-steps-collapsed",
+        )?;
+        card_view(
+            command_message(),
+            HashMap::from([("preview-command".to_string(), true)]),
+            920.0,
+            360.0,
+            1.0,
+            "chat-command",
+        )?;
+        card_view(
+            command_message(),
+            HashMap::new(),
+            920.0,
+            120.0,
+            1.0,
+            "chat-command-collapsed",
+        )?;
+
+        // CJ: 3 columns fit; 4+ overflow; a narrow 3 also overflows.
+        let fit_header = ["File", "Summary", "Notes"];
+        let fit_rows = [
+            &["src/main.rs", "entry point", "kept"][..],
+            &["src/table.rs", "grid and widths", "changed"][..],
+        ];
+        card_view(
+            table_message(&fit_header, &fit_rows),
+            HashMap::new(),
+            900.0,
+            360.0,
+            1.0,
+            "chat-table-fit",
+        )?;
+        let wide_header = [
+            "Deployment target environment",
+            "Runtime container image",
+            "Model artifact checkpoint",
+            "Evaluation job name",
+        ];
+        let wide_rows = [
+            &[
+                "modal-l4-l40s-eu-west",
+                "carlasim/carla:0.9.15-vulkan-headless",
+                "policy_best_checkpoint_0042.pt",
+                "closed-loop-baseline-video-eval",
+            ][..],
+            &[
+                "modal-a100-us-east",
+                "carlasim/carla:0.9.15-vulkan-server",
+                "policy_next_checkpoint_0043.pt",
+                "dagger-plus-ppo-final-eval",
+            ][..],
+        ];
+        card_view(
+            table_message(&wide_header, &wide_rows),
+            HashMap::new(),
+            700.0,
+            360.0,
+            1.0,
+            "chat-table-wide",
+        )?;
+        let narrow_header = [
+            "Deployment target environment",
+            "Runtime container image",
+            "Model artifact checkpoint",
+        ];
+        let narrow_rows = [
+            &[
+                "modal-l4-l40s-eu-west",
+                "carlasim/carla:0.9.15-vulkan-headless",
+                "policy_best_checkpoint_0042.pt",
+            ][..],
+            &[
+                "modal-a100-us-east",
+                "carlasim/carla:0.9.15-vulkan-server",
+                "policy_next_checkpoint_0043.pt",
+            ][..],
+        ];
+        card_view(
+            table_message(&narrow_header, &narrow_rows),
+            HashMap::new(),
+            380.0,
+            360.0,
+            1.0,
+            "chat-table-narrow",
+        )?;
     }
     Ok(())
 }

@@ -165,6 +165,7 @@ pub(crate) fn build_sub_agent_child_view(
         .with_scroll_state(session.scroll.clone())
         .with_terminal_filters(state.terminal_filters.clone())
         .with_reasoning_expanded(state.reasoning_expanded.clone())
+        .with_card_fold(state.card_fold.clone())
         .with_tool_fold(state.tool_fold.clone())
         .with_tool_hover(state.tool_hover.clone())
         .with_on_copy_terminal(Some(actions.on_copy_terminal.clone()))

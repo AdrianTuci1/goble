@@ -51,6 +51,7 @@ enum Scene {
     HoverCard,
     WorkspaceHover,
     WorkspaceMenu,
+    EmptyWorkspace,
     Menu,
     ViewOptions,
     Drag,
@@ -156,6 +157,19 @@ fn session(
         .with_on_quick_archive(|| {})
         .with_ui(row_ui())
         .finish()
+}
+
+/// The empty line under an expanded stored Workspace, at the same indentation
+/// and in the same muted type the app draws (see `ui::sidebar::empty_workspace_row`).
+fn empty_workspace_row(app: &AppContext) -> Box<dyn Element> {
+    Container::new(
+        Text::new("No conversations yet")
+            .with_font_size(12.0)
+            .with_theme_color(ColorToken::Muted, app)
+            .finish(),
+    )
+    .with_padding(EdgeInsets::new(34.0, 4.0, 8.0, 4.0))
+    .finish()
 }
 
 /// The restored "New conversation" row: a 32pt full-width rounded band with a
@@ -494,6 +508,26 @@ fn scene(app: &AppContext, scene: Scene) -> Box<dyn Element> {
                 ),
             ]));
         }
+        Scene::EmptyWorkspace => {
+            // 741–743: the stored workspace is expanded but has no sessions,
+            // so its group carries the muted empty row; the populated group
+            // below it draws its conversation instead.
+            rows.push(block(vec![
+                group("empty-project", true, false),
+                empty_workspace_row(app),
+            ]));
+            rows.push(block(vec![
+                group("goble", true, false),
+                session(
+                    "s1",
+                    "Redesign panouri și composer-ul",
+                    "4min",
+                    ConversationStatus::Success,
+                    false,
+                    false,
+                ),
+            ]));
+        }
         Scene::HoverCard => {
             let mut card_ui = AgentCardUi::default();
             card_ui.hover = true;
@@ -821,6 +855,12 @@ fn main() -> anyhow::Result<()> {
         ),
         ("workspace-menu", Scene::WorkspaceMenu, SIDEBAR_W, SIDEBAR_H),
         ("menu", Scene::Menu, SIDEBAR_W, SIDEBAR_H),
+        (
+            "empty-workspace",
+            Scene::EmptyWorkspace,
+            SIDEBAR_W,
+            SIDEBAR_H,
+        ),
         ("archived", Scene::Archived, 560.0, SIDEBAR_H),
         ("view-options", Scene::ViewOptions, 680.0, 840.0),
         ("drag", Scene::Drag, SIDEBAR_W, SIDEBAR_H),

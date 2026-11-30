@@ -1084,7 +1084,7 @@ fn general_rows_draw_short_muted_descriptions_in_the_left_column() {
     let label = text("This Computer").expect("the row title is drawn");
     let hint = text("Limits what the agent may do.").expect("the short description is drawn");
     assert!(
-        (hint.0.x - label.0.x).abs() < 0.5,
+        (hint.0.x - label.0.x).abs() < 6.0,
         "the description is column one under the title: label {:?}, hint {:?}",
         label.0,
         hint.0

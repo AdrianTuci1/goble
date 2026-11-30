@@ -235,16 +235,16 @@ pub fn problem_section(state: &SettingsUiState, file: ConfigFile) -> Option<Sect
         .join("\n");
     Some(
         SectionModel::new("file-problems", "File problems")
-            .with_description(
-                "The file has parse problems; edits paused.",
-            )
-            .with_row(RowModel::new(
-                "file-problems-row",
-                "config.toml",
-                "Edits wait until the file parses.",
-            )
-            .read_only(format!("{} problem(s)", view.problems.len()))
-            .with_status(StatusKind::Warning, lines)),
+            .with_description("The file has parse problems; edits paused.")
+            .with_row(
+                RowModel::new(
+                    "file-problems-row",
+                    "config.toml",
+                    "Edits wait until the file parses.",
+                )
+                .read_only(format!("{} problem(s)", view.problems.len()))
+                .with_status(StatusKind::Warning, lines),
+            ),
     )
 }
 

@@ -17,9 +17,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
     let mut sections = Vec::new();
     sections.push(
         SectionModel::new("conversations", "Conversations")
-            .with_description(
-                "Conversations live in the sidebar.",
-            )
+            .with_description("Conversations live in the sidebar.")
             .with_row(
                 RowModel::new(
                     "conversations.source",
@@ -111,9 +109,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
     rows.extend(ssh_rows);
     sections.push(
         SectionModel::new("ssh-hosts", "SSH hosts")
-            .with_description(
-                "Saved bindings plus read-only SSH hosts.",
-            )
+            .with_description("Saved bindings plus read-only SSH hosts.")
             .with_header_action(add_action("Add host", SettingsAction::NewHost))
             .with_rows(rows),
     );
@@ -200,12 +196,7 @@ pub(super) fn host_form_section(state: &SettingsUiState, form: &HostForm) -> Sec
             ),
         )
         .with_row(
-            RowModel::new(
-                "host-form.user",
-                "User",
-                "The SSH user for this host.",
-            )
-            .text(
+            RowModel::new("host-form.user", "User", "The SSH user for this host.").text(
                 "host-form.user",
                 field("host-form.user", &form.user),
                 "deploy",

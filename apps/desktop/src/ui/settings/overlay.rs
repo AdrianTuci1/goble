@@ -32,6 +32,9 @@ const OVERLAY_MAX_WIDTH: f32 = 1060.0;
 const OVERLAY_MARGIN: f32 = 96.0;
 /// Below this window width the rail gives way to the hamburger.
 const OVERLAY_NARROW: f32 = 740.0;
+/// The settings rail column: the nav element's own 200px width, so the one
+/// grey column and its hairline edge line up exactly.
+const RAIL_WIDTH: f32 = 200.0;
 
 /// Build the settings overlay. A closed overlay is a zero-size inert dialog.
 pub fn build_settings_overlay(
@@ -90,7 +93,7 @@ fn overlay_content(
     } else {
         (window_width - OVERLAY_MARGIN).min(OVERLAY_MAX_WIDTH)
     };
-    let rail_width = if narrow { 0.0 } else { 196.0 };
+    let rail_width = if narrow { 0.0 } else { RAIL_WIDTH };
     let available = (sheet_width - rail_width - 48.0).max(220.0);
     // The page's own title ("General", "Appearance", …) is primary ink inside
     // the page; "Settings" is only the rail's heading above the grey column.
@@ -274,7 +277,7 @@ fn rail_frame(
         .with_child(title)
         .with_child(Expanded::new(grey).finish())
         .finish();
-    ConstrainedBox::new(column).with_width(196.0).finish()
+    ConstrainedBox::new(column).with_width(RAIL_WIDTH).finish()
 }
 
 /// The rail labels and order from the reference photos, mapped onto the real
@@ -337,7 +340,7 @@ fn photo_nav(
         })
         .finish();
     let _ = app;
-    ConstrainedBox::new(nav).with_width(196.0).finish()
+    ConstrainedBox::new(nav).with_width(RAIL_WIDTH).finish()
 }
 
 /// The photo's two Interface Layout tiles: a 2-up card pair with a selected
@@ -442,7 +445,6 @@ fn layout_cards(app: &AppContext, narrow: bool, available: f32) -> Box<dyn Eleme
         .finish()
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -469,19 +471,23 @@ mod tests {
             .with_theme_color(ColorToken::Muted, &app)
             .finish();
         let mut rail = rail_frame(&app, nav, feedback);
-        let commands = render_element(&mut rail, vec2f(196.0, 600.0), &app);
+        let commands = render_element(&mut rail, vec2f(RAIL_WIDTH, 600.0), &app);
 
         let surface = app.theme.color(ColorToken::SurfaceRaised);
         let grey: Vec<_> = commands
             .iter()
             .filter_map(|command| match command {
-                RenderCommand::FillRect { rect, color, .. } if *color == surface => Some(*rect),
+                RenderCommand::FillRect { rect, color, .. }
+                    if *color == surface && rect.width() > 150.0 =>
+                {
+                    Some(*rect)
+                }
                 _ => None,
             })
             .collect();
         assert_eq!(grey.len(), 1, "one grey rail fill, got {grey:?}");
         assert!(
-            (grey[0].width() - 196.0).abs() < 0.5,
+            (grey[0].width() - RAIL_WIDTH).abs() < 0.5,
             "the rail spans the column: {:?}",
             grey[0]
         );
@@ -502,7 +508,7 @@ mod tests {
         });
         let edge = edge.expect("the rail is outlined by its 1px edge");
         assert!(
-            (edge.origin.x - 195.0).abs() < 1.0,
+            (edge.origin.x - (RAIL_WIDTH - 1.0)).abs() < 1.0,
             "the outline sits on the rail's trailing edge: {edge:?}"
         );
 

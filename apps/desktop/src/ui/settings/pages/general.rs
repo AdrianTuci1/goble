@@ -14,9 +14,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
     // voice. Controls with a real backend use it; the rest say so honestly.
     sections.push(
         SectionModel::new("permissions", "Permissions")
-            .with_description(
-                "Limits for local and remote conversations.",
-            )
+            .with_description("Limits for local and remote conversations.")
             .with_row(
                 RowModel::new(
                     "app.approval_mode",

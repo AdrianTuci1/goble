@@ -24,7 +24,11 @@ pub fn page(state: &SettingsUiState) -> PageModel {
             "environment.toml",
             "Named environment groups for sessions.",
         ),
-        (ConfigFile::Hosts, "hosts.toml", "Saved SSH targets in hosts.toml."),
+        (
+            ConfigFile::Hosts,
+            "hosts.toml",
+            "Saved SSH targets in hosts.toml.",
+        ),
     ] {
         let view = match file {
             ConfigFile::Config => state.config.as_ref(),
@@ -124,11 +128,8 @@ pub fn page(state: &SettingsUiState) -> PageModel {
                 )
                 .buttons(vec![
                     ActionModel::new("Reload", SettingsAction::Reload).with_icon("refresh"),
-                    ActionModel::new(
-                        "Open settings folder",
-                        SettingsAction::OpenSettingsFolder,
-                    )
-                    .with_icon("folder-open"),
+                    ActionModel::new("Open settings folder", SettingsAction::OpenSettingsFolder)
+                        .with_icon("folder-open"),
                 ]),
             )
             .with_row(unavailable_row(
@@ -146,16 +147,9 @@ pub fn page(state: &SettingsUiState) -> PageModel {
     );
     sections.push(
         SectionModel::new("advanced-about-model", "The file is the source of truth")
-            .with_description(
-                "Writes preserve comments and unknown keys.",
-            )
+            .with_description("Writes preserve comments and unknown keys.")
             .with_row(
-                RowModel::new(
-                    "advanced.path",
-                    "Home",
-                    "The Goble home at startup.",
-                )
-                .read_only(
+                RowModel::new("advanced.path", "Home", "The Goble home at startup.").read_only(
                     state
                         .paths
                         .home

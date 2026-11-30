@@ -43,12 +43,14 @@ pub fn page(state: &SettingsUiState) -> PageModel {
         view.channel.clone()
     };
     let mut status = SectionModel::new("update-status", "Update status")
-        .with_description(
-            "Read-only update status from the checker.",
-        )
+        .with_description("Read-only update status from the checker.")
         .with_row(
-            RowModel::new("updates.version", "This build", "The build that is running.")
-                .read_only(version),
+            RowModel::new(
+                "updates.version",
+                "This build",
+                "The build that is running.",
+            )
+            .read_only(version),
         )
         .with_row(
             RowModel::new(
@@ -115,9 +117,8 @@ pub fn page(state: &SettingsUiState) -> PageModel {
     sections.push(status);
 
     sections.push(
-        SectionModel::new("notifications-note", "How notifications work").with_description(
-            "The switch is stored in config.toml.",
-        ),
+        SectionModel::new("notifications-note", "How notifications work")
+            .with_description("The switch is stored in config.toml."),
     );
     PageModel::new(sections)
 }

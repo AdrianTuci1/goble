@@ -781,9 +781,7 @@ fn rail_items_are_muted_and_the_selected_item_is_primary() {
     let color = |text: &str| {
         commands.iter().find_map(|command| match command {
             RenderCommand::DrawText {
-                text: drawn,
-                color,
-                ..
+                text: drawn, color, ..
             } if drawn == text => Some(*color),
             _ => None,
         })

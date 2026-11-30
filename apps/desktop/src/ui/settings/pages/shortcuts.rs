@@ -158,9 +158,7 @@ fn empty_row(query: &str) -> RowModel {
 pub fn page(state: &SettingsUiState) -> PageModel {
     let query = state.shortcuts_search.trim().to_string();
     let mut section = SectionModel::new("bindings", "Keyboard")
-        .with_description(
-            "Read-only chords; remapping is not available.",
-        );
+        .with_description("Read-only chords; remapping is not available.");
     let mut matched = 0usize;
     for binding in BINDINGS {
         if !binding_matches(&query, binding) {

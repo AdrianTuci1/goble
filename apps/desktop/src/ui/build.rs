@@ -3655,16 +3655,21 @@ mod tests {
             app.theme.color(ColorToken::Muted),
             "the rail heading is secondary text"
         );
-        // Every rail entry is primary text, selected or not.
-        for label in ["General", "Appearance", "Shortcuts", "About"] {
+        // CZ: menu items are muted; the selected page is the one primary entry.
+        for (label, expected) in [
+            ("General", ColorToken::Text),
+            ("Appearance", ColorToken::Muted),
+            ("Shortcuts", ColorToken::Muted),
+            ("About", ColorToken::Muted),
+        ] {
             let ink = commands.iter().find_map(|command| match command {
                 RenderCommand::DrawText { text, color, .. } if text == label => Some(*color),
                 _ => None,
             });
             assert_eq!(
                 ink,
-                Some(app.theme.color(ColorToken::Text)),
-                "{label} is primary text"
+                Some(app.theme.color(expected)),
+                "{label} should use {expected:?}"
             );
         }
         // No 1 px row/section rules across the sheet.

@@ -17,9 +17,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
     let mut sections = Vec::new();
     sections.push(
         SectionModel::new("browser", "Browser")
-            .with_description(
-                "Browser preview is not in this build.",
-            )
+            .with_description("Browser preview is not in this build.")
             .with_row(super::unavailable_row(
                 "browser-surface",
                 "Browser preview",
@@ -60,9 +58,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
     }
     sections.push(
         SectionModel::new("mcp", "MCP servers")
-            .with_description(
-                "Servers declared in config.toml and synced.",
-            )
+            .with_description("Servers declared in config.toml and synced.")
             .with_header_action(add_action("Add connector", SettingsAction::NewConnector))
             .with_rows(rows),
     );
@@ -174,7 +170,12 @@ pub(super) fn connector_form_section(
         );
     if form.transport == 0 {
         section = section.with_row(
-            RowModel::new("connector-form.url", "URL", "The HTTP endpoint for this server.").text(
+            RowModel::new(
+                "connector-form.url",
+                "URL",
+                "The HTTP endpoint for this server.",
+            )
+            .text(
                 "connector-form.url",
                 field("connector-form.url", &form.url),
                 "http://localhost:4400/mcp",

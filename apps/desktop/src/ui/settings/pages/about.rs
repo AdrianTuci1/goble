@@ -13,25 +13,30 @@ pub fn page(state: &SettingsUiState) -> PageModel {
     let mut sections = Vec::new();
     sections.push(
         SectionModel::new("about", "Goble")
-            .with_description(
-                "A local-first workspace for agents.",
+            .with_description("A local-first workspace for agents.")
+            .with_row(
+                RowModel::new("about.name", "Name", "The app this build runs.").read_only("Goble"),
             )
             .with_row(
-                RowModel::new("about.name", "Name", "The app this build runs.")
-                    .read_only("Goble"),
+                RowModel::new(
+                    "about.version",
+                    "Version",
+                    "The version this build carries.",
+                )
+                .read_only(version)
+                .with_status(StatusKind::Muted, format!("v{version}")),
             )
             .with_row(
-                RowModel::new("about.version", "Version", "The version this build carries.")
-                    .read_only(version)
-                    .with_status(StatusKind::Muted, format!("v{version}")),
-            )
-            .with_row(
-                RowModel::new("about.channel", "Channel", "The release channel from the update manifest.")
-                    .read_only(if state.update_view.channel.is_empty() {
-                        "not configured".to_string()
-                    } else {
-                        state.update_view.channel.clone()
-                    }),
+                RowModel::new(
+                    "about.channel",
+                    "Channel",
+                    "The release channel from the update manifest.",
+                )
+                .read_only(if state.update_view.channel.is_empty() {
+                    "not configured".to_string()
+                } else {
+                    state.update_view.channel.clone()
+                }),
             )
             .with_row(
                 RowModel::new(
@@ -82,14 +87,15 @@ pub fn page(state: &SettingsUiState) -> PageModel {
                 ),
             )
             .with_row(
-                RowModel::new("about.hosts", "hosts.toml", "Saved SSH targets for panes.").read_only(
-                    state
-                        .paths
-                        .hosts
-                        .as_ref()
-                        .map(|path| path.display().to_string())
-                        .unwrap_or_else(|| "~/.goble/hosts.toml".to_string()),
-                ),
+                RowModel::new("about.hosts", "hosts.toml", "Saved SSH targets for panes.")
+                    .read_only(
+                        state
+                            .paths
+                            .hosts
+                            .as_ref()
+                            .map(|path| path.display().to_string())
+                            .unwrap_or_else(|| "~/.goble/hosts.toml".to_string()),
+                    ),
             ),
     );
     sections.push(

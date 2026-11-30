@@ -54,9 +54,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
     );
     sections.push(
         SectionModel::new("remote", "Remote")
-            .with_description(
-                "How harnesses run on other machines.",
-            )
+            .with_description("How harnesses run on other machines.")
             .with_row(
                 RowModel::new(
                     "remote.mode",
@@ -149,9 +147,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
     // these sections besides the file itself.
     sections.push(
         SectionModel::new("agent-setup", "Set up with the agent")
-            .with_description(
-                "A conversation writes what is missing.",
-            )
+            .with_description("A conversation writes what is missing.")
             .with_row(
                 RowModel::new(
                     "setup.remote",

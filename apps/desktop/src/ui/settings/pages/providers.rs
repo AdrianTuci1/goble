@@ -29,9 +29,8 @@ pub fn page(state: &SettingsUiState) -> PageModel {
 
     // [models] default — the model new sessions start on.
     let models = state.models();
-    let mut default_section = SectionModel::new("default-model", "Default model").with_description(
-        "The model new sessions start on.",
-    );
+    let mut default_section = SectionModel::new("default-model", "Default model")
+        .with_description("The model new sessions start on.");
     if models.is_empty() {
         default_section = default_section.with_row(
             RowModel::new(
@@ -73,9 +72,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
     }
     sections.push(
         SectionModel::new("models", "Models")
-            .with_description(
-                "One config table per provider.",
-            )
+            .with_description("One config table per provider.")
             .with_header_action(add_action("Add model", SettingsAction::NewModel))
             .with_rows(model_rows),
     );
@@ -84,9 +81,8 @@ pub fn page(state: &SettingsUiState) -> PageModel {
     // The agent CLIs are a stack of folds: one heading per CLI, its rows only
     // while the fold is open (the open state lives in `settings.folds`).
     sections.push(
-        SectionModel::new("harnesses", "Integrations").with_description(
-            "Catalogued agent CLIs and their overrides.",
-        ),
+        SectionModel::new("harnesses", "Integrations")
+            .with_description("Catalogued agent CLIs and their overrides."),
     );
     sections.extend(agent_cli_folds(state));
 
@@ -108,9 +104,8 @@ pub fn page(state: &SettingsUiState) -> PageModel {
 /// key / base URL route this build has) and a detection row per local agent
 /// CLI. Subscription sign-ins are the honest disabled rows at the bottom.
 fn accounts_section(state: &SettingsUiState) -> SectionModel {
-    let mut section = SectionModel::new("accounts", "Accounts").with_description(
-        "Providers and local agent CLIs.",
-    );
+    let mut section = SectionModel::new("accounts", "Accounts")
+        .with_description("Providers and local agent CLIs.");
     let models = state.models();
     if models.is_empty() {
         section = section.with_row(
@@ -771,9 +766,7 @@ pub(super) fn model_form_section(
         None => "Add model".to_string(),
     };
     let section = SectionModel::new("model-form", title)
-        .with_description(
-            "Saved as one model table.",
-        )
+        .with_description("Saved as one model table.")
         .with_header_action(ActionModel::new("Cancel", SettingsAction::CancelForm));
     let field = |id: &str, fallback: &str| state.draft(id, fallback).to_string();
     let mut rows = vec![
@@ -892,13 +885,15 @@ pub(super) fn harness_form_section(state: &SettingsUiState, form: &HarnessForm) 
     let title = format!("Configure {}", form.name);
     let field = |id: &str, fallback: &str| state.draft(id, fallback).to_string();
     SectionModel::new("harness-form", title)
-        .with_description(
-            "Writes one harness override table.",
-        )
+        .with_description("Writes one harness override table.")
         .with_header_action(ActionModel::new("Cancel", SettingsAction::CancelForm))
         .with_row(
-            RowModel::new("harness-form.name", "Harness", "The catalog id for this override.")
-                .read_only(form.editing.clone().unwrap_or_default()),
+            RowModel::new(
+                "harness-form.name",
+                "Harness",
+                "The catalog id for this override.",
+            )
+            .read_only(form.editing.clone().unwrap_or_default()),
         )
         .with_row(
             RowModel::new(

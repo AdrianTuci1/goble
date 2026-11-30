@@ -12,9 +12,8 @@ use super::unavailable_row;
 pub fn page(state: &SettingsUiState) -> PageModel {
     let mut sections = Vec::new();
     let vault = &state.vault;
-    let mut vault_section = SectionModel::new("vault", "Vault").with_description(
-        "Encrypted secrets with write-only values.",
-    );
+    let mut vault_section = SectionModel::new("vault", "Vault")
+        .with_description("Encrypted secrets with write-only values.");
     if vault.unlocked {
         vault_section =
             vault_section.with_header_action(ActionModel::new("Lock", SettingsAction::VaultLock));
@@ -109,9 +108,12 @@ pub fn page(state: &SettingsUiState) -> PageModel {
             )
             .with_row(
                 RowModel::new("vault.unlock", "Unlock", "Open the vault for this session.")
-                    .buttons(vec![ActionModel::new("Unlock", SettingsAction::VaultUnlock)
-                        .with_icon("key-arrow-right")
-                        .primary()]),
+                    .buttons(vec![ActionModel::new(
+                        "Unlock",
+                        SettingsAction::VaultUnlock,
+                    )
+                    .with_icon("key-arrow-right")
+                    .primary()]),
             );
     }
     sections.push(vault_section);

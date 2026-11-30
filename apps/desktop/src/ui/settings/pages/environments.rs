@@ -28,9 +28,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
     let mut sections = Vec::new();
     sections.push(
         SectionModel::new("projects", "Projects")
-            .with_description(
-                "Project folders live in the sidebar.",
-            )
+            .with_description("Project folders live in the sidebar.")
             .with_row(
                 RowModel::new(
                     "projects.source",
@@ -63,9 +61,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
     // New group: one field and a button, in its own card.
     sections.push(
         SectionModel::new("new-group", "Add a group")
-            .with_description(
-                "A named set of environment variables.",
-            )
+            .with_description("A named set of environment variables.")
             .with_row(
                 RowModel::new(
                     "env.new_group",

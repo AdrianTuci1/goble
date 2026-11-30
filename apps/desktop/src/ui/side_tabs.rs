@@ -252,7 +252,8 @@ impl Element for SideTabChip {
         };
         if let Some(renderer) = ctx.renderer.as_mut() {
             if let Some(token) = background {
-                renderer.fill_rounded_rect(bounds, app.theme.color(token), TAB_CORNER_RADIUS);
+                // 746: pill chip.
+                renderer.fill_rounded_rect(bounds, app.theme.color(token), size.y / 2.0);
             }
         }
         let middle = origin.y + size.y / 2.0;
@@ -274,6 +275,22 @@ impl Element for SideTabChip {
         // the pointer is on the chip it would close.
         if hovered {
             if let Some(close) = self.close_bounds() {
+                if let Some(renderer) = ctx.renderer.as_mut() {
+                    // 747: fade the label under the overlay x and give the x a
+                    // circular hover surface. The reserved trailing slot keeps
+                    // the chip width constant between rest and hover.
+                    let bg = background.unwrap_or(ColorToken::Surface);
+                    renderer.fill_rect_fade_right(
+                        rectf(close.min_x() - 16.0, origin.y, 16.0, size.y),
+                        app.theme.color(bg),
+                        0.0,
+                    );
+                    renderer.fill_rounded_rect(
+                        close,
+                        app.theme.color(ColorToken::SurfaceRaised),
+                        close.height() / 2.0,
+                    );
+                }
                 self.close.paint(
                     vec2f(close.min_x(), middle - self.close_size.y / 2.0),
                     ctx,

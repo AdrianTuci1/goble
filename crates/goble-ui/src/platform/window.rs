@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use crate::elements::{AppContext, Element, LayoutContext, PaintContext, SizeConstraint};
 use crate::event::DispatchedEvent;
-use crate::geometry::{vec2f, Vector2F};
+use crate::geometry::{rectf, vec2f, RectF, Vector2F};
 use crate::platform::scroll_momentum::ScrollMomentum;
 use crate::render::Renderer;
 use winit::application::ApplicationHandler;
@@ -53,6 +53,20 @@ pub const MIN_WINDOW_HEIGHT: f64 = 192.0;
 ///
 /// This is how the app crate (which constructs the element tree) reaches the
 /// platform window: `AppContext` carries a `WindowControl` clone.
+/// One frame's native Browser request: the URL and content rect the Browser
+/// tab painted, or a navigation command. The UI records it; the winit loop
+/// applies it to the child WebView after paint.
+#[derive(Clone, Default)]
+pub struct BrowserRequest {
+    pub url: String,
+    pub rect: Option<RectF>,
+    pub visible: bool,
+    pub back: bool,
+    pub forward: bool,
+    pub reload: bool,
+    pub frame: u64,
+}
+
 #[derive(Clone, Default)]
 pub struct WindowControl {
     inner: Rc<RefCell<Option<Box<dyn FnMut(bool)>>>>,
@@ -74,6 +88,9 @@ pub struct WindowControl {
     /// frame (the closures are fresh per frame); the native menu bar and the
     /// command palette dispatch into this table by name.
     pub commands: Rc<RefCell<HashMap<String, Rc<RefCell<dyn FnMut()>>>>>,
+    /// 717: native Browser surface request, applied by the event loop.
+    browser: Rc<RefCell<BrowserRequest>>,
+    browser_frame: Rc<Cell<u64>>,
 }
 
 impl WindowControl {
@@ -121,6 +138,50 @@ impl WindowControl {
     /// No-op on the window until the event loop has installed a handler via
     /// [`WindowControl::install_cursor`]; the request is recorded either way, so
     /// a tree built before the window exists still reads it back.
+    /// Begin a frame: requests not refreshed by the Browser tab this frame
+    /// are hidden by the event loop.
+    pub fn begin_browser_frame(&self) -> u64 {
+        let next = self.browser_frame.get().wrapping_add(1);
+        self.browser_frame.set(next);
+        next
+    }
+
+    /// The Browser tab painted its native viewport at `rect`.
+    pub fn show_browser(&self, url: &str, rect: RectF) {
+        let mut request = self.browser.borrow_mut();
+        request.url = url.to_string();
+        request.rect = Some(rect);
+        request.visible = true;
+        request.frame = self.browser_frame.get();
+    }
+
+    /// Navigation commands from the Browser chrome.
+    pub fn browser_back(&self) {
+        self.browser.borrow_mut().back = true;
+    }
+    pub fn browser_forward(&self) {
+        self.browser.borrow_mut().forward = true;
+    }
+    pub fn browser_reload(&self) {
+        self.browser.borrow_mut().reload = true;
+    }
+    /// Take the frame's request and clear one-shot navigation flags.
+    pub fn take_browser_request(&self) -> BrowserRequest {
+        let mut request = self.browser.borrow_mut();
+        let mut taken = request.clone();
+        // The Browser tab only records a request while it is the painted
+        // surface; a stale request from the previous tab must hide the native
+        // view rather than leave it floating over another tab.
+        if taken.frame != self.browser_frame.get() {
+            taken.visible = false;
+            taken.rect = None;
+        }
+        request.back = false;
+        request.forward = false;
+        request.reload = false;
+        taken
+    }
+
     pub fn set_cursor(&self, kind: CursorKind) {
         if self.cursor.get() == kind {
             return;
@@ -214,6 +275,7 @@ pub fn run_with_root(
         scroll_momentum: ScrollMomentum::default(),
         next_frame: std::time::Instant::now(),
         press_run: None,
+        browser: NativeBrowser::default(),
     };
     event_loop.run_app(&mut app)?;
     Ok(())
@@ -278,6 +340,59 @@ fn end_press(
     Some(DispatchedEvent::MouseDoubleClick { position, button })
 }
 
+#[derive(Default)]
+struct NativeBrowser {
+    webview: Option<wry::WebView>,
+    url: String,
+}
+
+impl NativeBrowser {
+    fn sync(&mut self, window: &Window, request: &BrowserRequest) {
+        let Some(rect) = request.rect.filter(|_| request.visible) else {
+            if let Some(webview) = self.webview.as_ref() {
+                let _ = webview.set_visible(false);
+            }
+            return;
+        };
+        if self.webview.is_none() {
+            match wry::WebViewBuilder::new()
+                .with_url(&request.url)
+                .build_as_child(window)
+            {
+                Ok(webview) => {
+                    self.url = request.url.clone();
+                    self.webview = Some(webview);
+                }
+                Err(error) => {
+                    log::warn!("native Browser unavailable: {error}");
+                    return;
+                }
+            }
+        }
+        let Some(webview) = self.webview.as_ref() else {
+            return;
+        };
+        if request.url != self.url {
+            self.url = request.url.clone();
+            let _ = webview.load_url(&request.url);
+        }
+        if request.back {
+            let _ = webview.go_back();
+        }
+        if request.forward {
+            let _ = webview.go_forward();
+        }
+        if request.reload {
+            let _ = webview.reload();
+        }
+        let _ = webview.set_visible(true);
+        let _ = webview.set_bounds(wry::Rect {
+            position: winit::dpi::LogicalPosition::new(rect.min_x(), rect.min_y()).into(),
+            size: winit::dpi::LogicalSize::new(rect.width(), rect.height()).into(),
+        });
+    }
+}
+
 struct App {
     window: Option<Arc<Window>>,
     surface_state: Option<SurfaceState>,
@@ -297,6 +412,7 @@ struct App {
     /// The element tree is rebuilt every frame, so the count lives here, where
     /// the whole press stream — and both presses of the gesture — is visible.
     press_run: Option<PressRun>,
+    browser: NativeBrowser,
 }
 
 impl App {
@@ -355,6 +471,10 @@ impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let _ = gtk::init();
         }
         let mut window_attributes = winit::window::WindowAttributes::default()
             .with_title("Goble")
@@ -510,6 +630,10 @@ impl ApplicationHandler for App {
                 let mut layout_ctx = LayoutContext::default();
                 let app_context = self.app_context.borrow().clone();
                 let _ = self.root.layout(constraint, &mut layout_ctx, &app_context);
+                self.app_context
+                    .borrow()
+                    .window_control
+                    .begin_browser_frame();
                 let mut renderer = Renderer::new();
                 {
                     let mut paint_ctx = PaintContext::new(renderer);
@@ -518,6 +642,14 @@ impl ApplicationHandler for App {
                     self.root
                         .paint(vec2f(0.0, 0.0), &mut paint_ctx, &app_context);
                     renderer = paint_ctx.renderer.take().unwrap();
+                }
+                {
+                    let request = self
+                        .app_context
+                        .borrow()
+                        .window_control
+                        .take_browser_request();
+                    self.browser.sync(window, &request);
                 }
                 if let Some(surface_state) = self.surface_state.as_mut() {
                     if let Err(e) = surface_state.render(&renderer, render_scale) {
@@ -721,6 +853,12 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        #[cfg(target_os = "linux")]
+        {
+            while gtk::events_pending() {
+                gtk::main_iteration_do(false);
+            }
+        }
         // The window repaints on demand. Input events request their own frames
         // as they arrive; between them a frame is only due when something is
         // animating (a live turn, a command printing), and an idle window wakes

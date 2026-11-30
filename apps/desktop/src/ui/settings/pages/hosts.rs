@@ -18,13 +18,13 @@ pub fn page(state: &SettingsUiState) -> PageModel {
     sections.push(
         SectionModel::new("conversations", "Conversations")
             .with_description(
-                "Conversations open in panes and are listed in the sidebar; this page holds their SSH host bindings below.",
+                "Conversations live in the sidebar.",
             )
             .with_row(
                 RowModel::new(
                     "conversations.source",
                     "Conversation list",
-                    "New, open, rename, star and archive conversations from the sidebar.",
+                    "Open and organize conversations in the sidebar.",
                 )
                 .read_only("Sidebar")
                 .with_status(StatusKind::Muted, "Managed from the sidebar"),
@@ -33,7 +33,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
                 RowModel::new(
                     "conversations.organize",
                     "Conversation organization",
-                    "Groups, starred conversations and archived conversations follow the sidebar's project grouping.",
+                    "Groups follow the sidebar's project grouping.",
                 )
                 .read_only("Sidebar")
                 .with_status(StatusKind::Muted, "Managed from the sidebar"),
@@ -49,7 +49,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
         RowModel::new(
             "saved-hosts",
             "Saved hosts",
-            "Bindings recorded in hosts.toml; the file is the source of truth.",
+            "Host bindings recorded in hosts.toml.",
         )
         .read_only(if hosts.is_empty() {
             "none".to_string()
@@ -66,7 +66,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
             RowModel::new(
                 "hosts-empty",
                 "No saved hosts",
-                "A saved host is a name, a hostname and optionally a user, port and identity file.",
+                "A name and target saved in hosts.toml.",
             )
             .with_status(
                 StatusKind::Muted,
@@ -80,7 +80,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
         RowModel::new(
             "ssh-config",
             "SSH config",
-            "Read from ~/.ssh/config; Goble never writes this file.",
+            "Read-only SSH hosts from the config file.",
         )
         .read_only("~/.ssh/config")
         .with_status(StatusKind::Muted, "Read-only"),
@@ -103,7 +103,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
             RowModel::new(
                 "ssh-empty",
                 "No SSH hosts found",
-                "`~/.ssh/config` has no concrete host blocks, or the directory is unreadable.",
+                "No SSH hosts found in the config.",
             )
             .with_status(StatusKind::Muted, "Read-only; Goble never writes ~/.ssh."),
         );
@@ -112,7 +112,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
     sections.push(
         SectionModel::new("ssh-hosts", "SSH hosts")
             .with_description(
-                "Saved host bindings from hosts.toml plus the read-only hosts in ~/.ssh/config. Goble never writes ~/.ssh.",
+                "Saved bindings plus read-only SSH hosts.",
             )
             .with_header_action(add_action("Add host", SettingsAction::NewHost))
             .with_rows(rows),
@@ -128,7 +128,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
             .with_row(unavailable_row(
                 "known-hosts",
                 "Known hosts",
-                "Edit `~/.ssh/known_hosts` from here.",
+                "Edit the known-hosts file here.",
                 "the file is read only",
             )),
     );
@@ -178,7 +178,7 @@ pub(super) fn host_form_section(state: &SettingsUiState, form: &HostForm) -> Sec
     };
     let field = |id: &str, fallback: &str| state.draft(id, fallback).to_string();
     SectionModel::new("host-form", title)
-        .with_description("Saved as one [hosts.<name>] entry in hosts.toml.")
+        .with_description("Saved as one hosts.toml entry.")
         .with_header_action(ActionModel::new("Cancel", SettingsAction::CancelForm))
         .with_row(
             RowModel::new("host-form.name", "Name", "The row's name in this page.").text(
@@ -203,7 +203,7 @@ pub(super) fn host_form_section(state: &SettingsUiState, form: &HostForm) -> Sec
             RowModel::new(
                 "host-form.user",
                 "User",
-                "The SSH user, if not your local one.",
+                "The SSH user for this host.",
             )
             .text(
                 "host-form.user",
@@ -212,7 +212,7 @@ pub(super) fn host_form_section(state: &SettingsUiState, form: &HostForm) -> Sec
             ),
         )
         .with_row(
-            RowModel::new("host-form.port", "Port", "Defaults to 22.").text(
+            RowModel::new("host-form.port", "Port", "The SSH port, usually 22.").text(
                 "host-form.port",
                 field("host-form.port", &form.port),
                 "22",
@@ -222,7 +222,7 @@ pub(super) fn host_form_section(state: &SettingsUiState, form: &HostForm) -> Sec
             RowModel::new(
                 "host-form.identity",
                 "Identity file",
-                "The path to the private key, if not the SSH default.",
+                "The private key file path.",
             )
             .text(
                 "host-form.identity",
@@ -234,7 +234,7 @@ pub(super) fn host_form_section(state: &SettingsUiState, form: &HostForm) -> Sec
             RowModel::new(
                 "host-form.actions",
                 "Save",
-                "Test connects with BatchMode and a five-second timeout.",
+                "Test uses a five-second timeout.",
             )
             .buttons(vec![
                 ActionModel::new("Save host", SettingsAction::SaveHostForm).primary(),

@@ -18,18 +18,18 @@ pub fn page(state: &SettingsUiState) -> PageModel {
     sections.push(
         SectionModel::new("browser", "Browser")
             .with_description(
-                "An embedded preview surface is not included in this build. The Extensions below are real MCP servers the agent can use.",
+                "Browser preview is not in this build.",
             )
             .with_row(super::unavailable_row(
                 "browser-surface",
                 "Browser preview",
-                "Open a URL in an embedded preview surface inside Goble.",
+                "Open a URL inside Goble.",
                 "browser preview is unavailable in this build",
             ))
             .with_row(super::unavailable_row(
                 "browser-inspector",
                 "Page inspector",
-                "Inspect a previewed page's DOM and network requests.",
+                "Inspect a previewed page's DOM and network.",
                 "there is no browser surface to inspect",
             )),
     );
@@ -50,7 +50,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
             RowModel::new(
                 "mcp-empty",
                 "No connectors yet",
-                "A connector is a [mcp_servers.<name>] table: an HTTP endpoint or a stdio command.",
+                "An endpoint or a stdio command.",
             )
             .with_status(
                 StatusKind::Muted,
@@ -61,7 +61,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
     sections.push(
         SectionModel::new("mcp", "MCP servers")
             .with_description(
-                "Extensions the agent can use, declared in [mcp_servers.<name>] in config.toml and synced into the runtime registry on save. A server is enabled unless it says otherwise.",
+                "Servers declared in config.toml and synced.",
             )
             .with_header_action(add_action("Add connector", SettingsAction::NewConnector))
             .with_rows(rows),
@@ -74,13 +74,13 @@ pub fn page(state: &SettingsUiState) -> PageModel {
         .with_row(super::unavailable_row(
             "onepassword",
             "1Password secrets",
-            "Pull a connector's credentials from a 1Password vault.",
+            "Pull credentials from a 1Password vault.",
             "no 1Password integration",
         ))
         .with_row(super::unavailable_row(
             "mcp-catalog",
             "Connector catalog",
-            "Browse a hosted catalog of MCP servers and install one.",
+            "Browse and install hosted MCP servers.",
             "no connector marketplace",
         )),
     );
@@ -146,7 +146,7 @@ pub(super) fn connector_form_section(
     };
     let field = |id: &str, fallback: &str| state.draft(id, fallback).to_string();
     let mut section = SectionModel::new("connector-form", title)
-        .with_description("Saved as an [mcp_servers.<name>] table in config.toml.")
+        .with_description("Saved as an mcp_servers table.")
         .with_header_action(ActionModel::new("Cancel", SettingsAction::CancelForm))
         .with_row(
             RowModel::new(
@@ -164,7 +164,7 @@ pub(super) fn connector_form_section(
             RowModel::new(
                 "connector-form.transport",
                 "Transport",
-                "HTTP talks to a streamable endpoint; stdio runs a program.",
+                "HTTP endpoint or stdio command.",
             )
             .select(
                 "connector-form.transport",
@@ -174,7 +174,7 @@ pub(super) fn connector_form_section(
         );
     if form.transport == 0 {
         section = section.with_row(
-            RowModel::new("connector-form.url", "URL", "The streamable-HTTP endpoint.").text(
+            RowModel::new("connector-form.url", "URL", "The HTTP endpoint for this server.").text(
                 "connector-form.url",
                 field("connector-form.url", &form.url),
                 "http://localhost:4400/mcp",
@@ -212,7 +212,7 @@ pub(super) fn connector_form_section(
             RowModel::new(
                 "connector-form.enabled",
                 "Enabled",
-                "Whether the server is synced into the runtime registry.",
+                "Sync this server into the registry.",
             )
             .toggle("connector-form.enabled", form.enabled),
         )
@@ -220,7 +220,7 @@ pub(super) fn connector_form_section(
             RowModel::new(
                 "connector-form.actions",
                 "Save",
-                "Test runs the server's initialize and tools/list before saving.",
+                "Test probes tools before saving.",
             )
             .buttons(vec![
                 ActionModel::new(

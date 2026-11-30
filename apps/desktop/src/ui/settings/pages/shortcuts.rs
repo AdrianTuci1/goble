@@ -34,12 +34,12 @@ const BINDINGS: &[Binding] = &[
     Binding {
         keys: &["⌘", "K"],
         label: "Command palette",
-        hint: "Jump to a conversation, a file or a command.",
+        hint: "Jump to a conversation, file or command.",
     },
     Binding {
         keys: &["⌘", "T"],
         label: "New tab",
-        hint: "Open a new tab in the active space.",
+        hint: "Open a tab in the active space.",
     },
     Binding {
         keys: &["⌘", "W"],
@@ -49,7 +49,7 @@ const BINDINGS: &[Binding] = &[
     Binding {
         keys: &["⌘", "⇧", "W"],
         label: "Close space",
-        hint: "Close the space and every tab in it.",
+        hint: "Close the space and all tabs.",
     },
     Binding {
         keys: &["⌘", "N"],
@@ -69,22 +69,22 @@ const BINDINGS: &[Binding] = &[
     Binding {
         keys: &["⌘", ","],
         label: "Settings",
-        hint: "Open this tab.",
+        hint: "Open the Settings sheet here.",
     },
     Binding {
         keys: &["⌘", "Enter"],
         label: "Agent view",
-        hint: "Show the agent view of a terminal pane, or the shell behind an agent.",
+        hint: "Toggle the agent view or shell.",
     },
     Binding {
         keys: &["⌘", "⇧", "Enter"],
         label: "Queue prompt",
-        hint: "Queue a prompt for the running turn instead of interrupting it.",
+        hint: "Queue a prompt for the running turn.",
     },
     Binding {
         keys: &["Esc"],
         label: "Back",
-        hint: "Step back one level on the page that owns the keyboard.",
+        hint: "Step back one level in this page.",
     },
 ];
 
@@ -150,7 +150,7 @@ fn empty_row(query: &str) -> RowModel {
     RowModel::new(
         "shortcuts-empty",
         format!("No shortcuts match “{}”", query.trim()),
-        "The search checks labels, descriptions and key chords.",
+        "Search checks labels, descriptions and chords.",
     )
     .with_status(StatusKind::Muted, "Clear the search to see every binding.")
 }
@@ -159,7 +159,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
     let query = state.shortcuts_search.trim().to_string();
     let mut section = SectionModel::new("bindings", "Keyboard")
         .with_description(
-            "The chords this build answers. Remapping is not available in this build; the list is read-only.",
+            "Read-only chords; remapping is not available.",
         );
     let mut matched = 0usize;
     for binding in BINDINGS {
@@ -226,7 +226,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
             .with_row(unavailable_row(
                 "shortcut-conflicts",
                 "Resolve a conflict",
-                "See which action wins when two bindings share a chord.",
+                "See which action wins on a chord.",
                 "remapping is not available",
             )),
     ])

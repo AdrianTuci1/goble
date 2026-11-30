@@ -1053,3 +1053,108 @@ fn the_sheet_dims_the_page_and_its_x_cancels_the_form() {
     );
     assert!(cancelled.get(), "the sheet's X dispatches CancelForm");
 }
+
+// ---------------------------------------------------------------------------
+// CZ: two-column rows, short muted descriptions, muted menu items and the one
+// Settings rail.
+// ---------------------------------------------------------------------------
+
+/// General's rows draw column one as the title plus a short muted description
+/// directly under it, and column two as the control on the right.
+#[test]
+fn general_rows_draw_short_muted_descriptions_in_the_left_column() {
+    use goble_ui::render::RenderCommand;
+    use goble_ui::theme::ColorToken;
+
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    let app = AppContext::default();
+    let commands = fixture.drawn(SettingsCategory::General);
+    let text = |needle: &str| {
+        commands.iter().find_map(|command| match command {
+            RenderCommand::DrawText {
+                text,
+                origin,
+                color,
+                max_width,
+                ..
+            } if text == needle => Some((*origin, *color, *max_width)),
+            _ => None,
+        })
+    };
+    let label = text("This Computer").expect("the row title is drawn");
+    let hint = text("Limits what the agent may do.").expect("the short description is drawn");
+    assert!(
+        (hint.0.x - label.0.x).abs() < 0.5,
+        "the description is column one under the title: label {:?}, hint {:?}",
+        label.0,
+        hint.0
+    );
+    assert!(
+        hint.0.y >= label.0.y + 12.0,
+        "the description sits directly under the title: label {:?}, hint {:?}",
+        label.0,
+        hint.0
+    );
+    assert_eq!(
+        hint.1,
+        app.theme.color(ColorToken::Muted),
+        "descriptions use muted ink, never primary"
+    );
+    assert!(
+        hint.2 <= 440.0,
+        "the description never spans the page: max width {}",
+        hint.2
+    );
+    // Column two: the select's value is to the right of the text column.
+    let control = text("Default").expect("the select value is drawn");
+    assert!(
+        control.0.x > hint.0.x + 200.0,
+        "the control lives in column two: value {:?}, hint {:?}",
+        control.0,
+        hint.0
+    );
+
+    // The menu and section titles read muted / primary respectively.
+    let section = text("Permissions").expect("the section title is drawn");
+    assert_eq!(
+        section.1,
+        app.theme.color(ColorToken::Text),
+        "section titles stay primary"
+    );
+}
+
+/// Every descriptive row hint on every page is 5–7 words. Dynamic values
+/// (hosts, model ids, table summaries) have no trailing sentence period and
+/// are skipped: they are values, not descriptions.
+#[test]
+fn every_settings_description_is_five_to_seven_words() {
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    for page in SettingsCategory::ALL {
+        let model = fixture.model(*page);
+        for section in &model.sections {
+            for row in &section.rows {
+                for row in std::iter::once(row).chain(row.children.iter()) {
+                    let hint = row.hint.trim();
+                    if !hint.contains(' ') || !hint.ends_with('.') || hint.contains('·') {
+                        continue;
+                    }
+                    let words = hint.split_whitespace().count();
+                    assert!(
+                        (5..=7).contains(&words),
+                        "page {page:?} row {:?} has a {words}-word description: {hint:?}",
+                        row.id
+                    );
+                }
+            }
+            let description = section.description.trim();
+            if description.contains(' ') && !description.contains('·') {
+                let words = description.split_whitespace().count();
+                assert!(
+                    words <= 7,
+                    "page {page:?} section {:?} description is {words} words: {description:?}",
+                    section.id
+                );
+            }
+        }
+    }
+}

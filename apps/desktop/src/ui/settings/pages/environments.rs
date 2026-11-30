@@ -29,13 +29,13 @@ pub fn page(state: &SettingsUiState) -> PageModel {
     sections.push(
         SectionModel::new("projects", "Projects")
             .with_description(
-                "Project folders are managed from the sidebar. The environment groups below are real, file-backed settings in environment.toml.",
+                "Project folders live in the sidebar.",
             )
             .with_row(
                 RowModel::new(
                     "projects.source",
                     "Project folders",
-                    "Create, rename, open and group project folders from the sidebar.",
+                    "Managed from the sidebar project list.",
                 )
                 .read_only("Sidebar")
                 .with_status(StatusKind::Muted, "Managed from the sidebar"),
@@ -44,7 +44,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
                 RowModel::new(
                     "projects.environments",
                     "Environment groups",
-                    "The [groups.<name>] tables this page edits; each one is listed in full below.",
+                    "The group tables edited on this page.",
                 )
                 .read_only(group_summary)
                 .with_status(
@@ -64,13 +64,13 @@ pub fn page(state: &SettingsUiState) -> PageModel {
     sections.push(
         SectionModel::new("new-group", "Add a group")
             .with_description(
-                "A group is a named set of environment variables a session can start with. Its name is the table key in environment.toml.",
+                "A named set of environment variables.",
             )
             .with_row(
                 RowModel::new(
                     "env.new_group",
                     "Group name",
-                    "Letters, digits, `-` and `_`; the table is created when you add it.",
+                    "Letters, digits, hyphens and underscores.",
                 )
                 .text(
                     "env.new_group",
@@ -101,7 +101,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
                     RowModel::new(
                         "env.empty",
                         "No environment groups",
-                        "Add one above; the file is created on the first write.",
+                        "Add one above to create the file.",
                     )
                     .with_status(StatusKind::Muted, "Nothing to show."),
                 )
@@ -145,7 +145,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
             RowModel::new(
                 format!("env.{}.new-name", group.name),
                 "New variable",
-                "The variable's name, exactly as the program expects it.",
+                "The name the program expects.",
             )
             .text(
                 &format!("env.{}.new-name", group.name),
@@ -157,7 +157,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
             RowModel::new(
                 format!("env.{}.new-value", group.name),
                 "Value",
-                "Write-only: the value is written to the file and never shown again.",
+                "Write-only; the file keeps the value.",
             )
             .secret(
                 &format!("env.{}.new-value", group.name),
@@ -169,7 +169,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
             RowModel::new(
                 format!("env.{}.add", group.name),
                 "Add variable",
-                "Write the name/value pair into this group.",
+                "Write this name and value pair.",
             )
             .buttons(vec![ActionModel::new(
                 "Add variable",
@@ -205,7 +205,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
             unavailable_row(
                 "env-vault-create",
                 "Create a vault entry",
-                "Write `VAR = { vault = \"key\" }` from this page.",
+                "Declare vault-backed values in the file.",
                 "vault-backed values are declared in the file",
             ),
         ),
@@ -227,7 +227,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
 impl SectionModel {
     fn with_footer_note(mut self) -> Self {
         // An empty-groups card keeps its rows; the note is the description.
-        self.description = "Add one above; the file is created on the first write.".to_string();
+        self.description = "Add one above to create the file.".to_string();
         self
     }
 }

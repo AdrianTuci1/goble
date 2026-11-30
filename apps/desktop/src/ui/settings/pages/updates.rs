@@ -13,7 +13,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
     let mut sections = Vec::new();
     sections.push(
         SectionModel::new("notifications", "Notifications")
-            .with_description("Choose how Goble tells you a turn has finished.")
+            .with_description("How Goble tells you a turn finished.")
             .with_row(super::toggle_row(
                 state,
                 "app.in_app_notifications",
@@ -24,7 +24,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
             .with_row(super::unavailable_row(
                 "system-notifications",
                 "System notifications",
-                "An operating-system banner when a turn finishes while Goble is in the background.",
+                "A system banner when a turn finishes.",
                 "system notifications are not wired into this build",
             )),
     );
@@ -44,7 +44,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
     };
     let mut status = SectionModel::new("update-status", "Update status")
         .with_description(
-            "A read-only status line from the update checker; checking and installing live on the Updates page under Advanced.",
+            "Read-only update status from the checker.",
         )
         .with_row(
             RowModel::new("updates.version", "This build", "The build that is running.")
@@ -63,7 +63,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
             RowModel::new(
                 "updates.last-check",
                 "Last check",
-                "When this installation last asked the release host.",
+                "When the release host was last checked.",
             )
             .read_only(
                 view.last_check
@@ -77,7 +77,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
                 RowModel::new(
                     "updates.available",
                     "Update available",
-                    "The release the checker last offered; install it from the Updates page.",
+                    "The release the checker last offered.",
                 )
                 .read_only(available.detail())
                 .with_status(
@@ -95,7 +95,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
                 RowModel::new(
                     "updates.none",
                     "No update available",
-                    "Nothing newer than this build is published on the channel.",
+                    "No newer build is published.",
                 )
                 .read_only(view.phase.label().to_string()),
             );
@@ -106,7 +106,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
             RowModel::new(
                 "updates.error",
                 "Last check failed",
-                "The rows above still report the last known state.",
+                "The rows show the last known state.",
             )
             .read_only("error")
             .with_status(StatusKind::Error, error),
@@ -116,7 +116,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
 
     sections.push(
         SectionModel::new("notifications-note", "How notifications work").with_description(
-            "The in-app switch is stored as [app] in_app_notifications in config.toml. System notifications need an operating-system backend this build does not include.",
+            "The switch is stored in config.toml.",
         ),
     );
     PageModel::new(sections)

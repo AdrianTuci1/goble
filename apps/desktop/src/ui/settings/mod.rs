@@ -53,10 +53,11 @@ use std::rc::Rc;
 
 use goble_ui::color::ColorU;
 use goble_ui::elements::{
-    AppContext, ConstrainedBox, CrossAxisAlignment, Divider, Element, Expanded, Flex, KeyHandler,
-    MainAxisAlignment, MainAxisSize, Scrollable, ShortcutHint, ShortcutHints, Text,
+    AppContext, ConstrainedBox, Container, CrossAxisAlignment, Divider, Element, Expanded, Flex,
+    KeyHandler, MainAxisAlignment, MainAxisSize, Scrollable, ShortcutHint, ShortcutHints, Text,
 };
 use goble_ui::event::ModifiersState;
+use goble_ui::platform::text_atlas::FontWeight;
 use goble_ui::theme::ColorToken;
 
 use crate::ui::color_picker::ColorTarget;
@@ -90,11 +91,40 @@ pub fn build_settings_pane(
         (on_activate.borrow_mut())(pane_id);
         (on_close.borrow_mut())();
     }));
+    let _ = &close;
     let model = pages::page_model(page, settings);
-    let nav = render::render_nav(app, settings, actions);
-    let header = render::render_header(app, settings, actions, page, Rc::clone(&close));
-    let body = render::render_page(app, &model, settings, actions);
+    let body = render::render_page_content_with(
+        app,
+        &model,
+        settings,
+        actions,
+        Some(page.label()),
+        None,
+    );
     let footer = render_footer(app, settings);
+    // CZ: the word "Settings" is the rail's heading only. There is no header
+    // band across the rail/content; the page owns its own title inside.
+    let rail_title = Container::new(
+        Text::new("Settings")
+            .with_font_size(12.0)
+            .with_weight(FontWeight::Medium)
+            .with_theme_color(ColorToken::Muted, app)
+            .finish(),
+    )
+    .with_padding(goble_ui::elements::EdgeInsets::new(14.0, 14.0, 12.0, 6.0))
+    .finish();
+    let nav = Container::new(
+        Flex::column()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_child(rail_title)
+            .with_child(Expanded::new(render::render_nav(app, settings, actions)).finish())
+            .finish(),
+    )
+    .with_background(goble_ui::elements::Fill::Solid(
+        app.theme.color(ColorToken::SurfaceRaised),
+    ))
+    .finish();
     let scroll = Scrollable::new(body, goble_ui::elements::Axis::Vertical)
         .with_state(Rc::clone(&settings.scroll))
         .finish();
@@ -105,7 +135,6 @@ pub fn build_settings_pane(
         // settings page (the header band, the scroll viewport, the footer) is
         // full width.
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .with_child(header)
         .with_child(Expanded::new(scroll).finish())
         .with_child(footer)
         .finish();

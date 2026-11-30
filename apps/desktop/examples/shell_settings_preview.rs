@@ -122,6 +122,11 @@ fn main() -> anyhow::Result<()> {
         "pub fn build() -> usize {\n    let panes = 2;\n    panes + 1\n}\n\npub fn layout() {\n    // new\n    render();\n}\n",
     )?;
     std::fs::write(repo_path.join("README.md"), "# Preview repo\n")?;
+    // A filtered run is how the settings pass is regenerated without paying
+    // for every unrelated scene: `GOBLE_PREVIEW_FILTER=settings cargo run …`.
+    let filter = std::env::var("GOBLE_PREVIEW_FILTER")
+        .ok()
+        .filter(|filter| !filter.trim().is_empty());
     for (label, theme) in [("dark", Theme::dark()), ("light", Theme::light())] {
         for (name, size, settings, page) in [
             (
@@ -626,6 +631,9 @@ fn main() -> anyhow::Result<()> {
             if let Some(only) = std::env::var_os("GOBLE_PREVIEW_SCENES") {
                 let only = only.to_string_lossy();
                 if !only.split(',').any(|scene| scene == name) {
+                    continue;
+                }
+            }
                     continue;
                 }
             }

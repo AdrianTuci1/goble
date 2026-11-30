@@ -13,7 +13,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
     let mut sections = Vec::new();
     let vault = &state.vault;
     let mut vault_section = SectionModel::new("vault", "Vault").with_description(
-        "Secrets are encrypted with a passphrase you supply. Values are write-only: the page shows key names, never values.",
+        "Encrypted secrets with write-only values.",
     );
     if vault.unlocked {
         vault_section =
@@ -42,7 +42,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
                 RowModel::new(
                     "vault.empty",
                     "No secrets yet",
-                    "Add one below; the value is encrypted before it is stored.",
+                    "Add one below to encrypt it.",
                 )
                 .with_status(StatusKind::Muted, "The vault is unlocked."),
             );
@@ -64,7 +64,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
                 RowModel::new(
                     "vault.new_value",
                     "Secret value",
-                    "Write-only: encrypted on save and never shown again.",
+                    "Write-only; encrypted and never shown.",
                 )
                 .secret(
                     "vault.new_value",
@@ -91,7 +91,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
                 RowModel::new(
                     "vault.locked",
                     "Vault locked",
-                    "Unlock with the passphrase you set; nothing on this page can read a secret until it is open.",
+                    "Unlock to read and add secrets.",
                 )
                 .with_status(StatusKind::Muted, "Locked"),
             )
@@ -99,7 +99,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
                 RowModel::new(
                     "vault.passphrase",
                     "Passphrase",
-                    "The passphrase is not stored: it opens the vault for this session.",
+                    "Not stored; opens the vault this session.",
                 )
                 .secret(
                     "vault.passphrase",
@@ -132,9 +132,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
     );
     sections.push(
         SectionModel::new("secrets-note", "How secrets reach a session")
-            .with_description(
-                "An environment group's `VAR = { vault = \"key\" }` value names a vault entry; the value is resolved when the session starts. A model's inline key in config.toml is written to that 0600 file, not the vault.",
-            )
+            .with_description("How vault values resolve at session start.")
             .with_row(
                 RowModel::new(
                     "vault.relation",

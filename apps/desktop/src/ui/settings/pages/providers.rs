@@ -30,14 +30,14 @@ pub fn page(state: &SettingsUiState) -> PageModel {
     // [models] default — the model new sessions start on.
     let models = state.models();
     let mut default_section = SectionModel::new("default-model", "Default model").with_description(
-        "The model new sessions start on. Written as [models] default in config.toml.",
+        "The model new sessions start on.",
     );
     if models.is_empty() {
         default_section = default_section.with_row(
             RowModel::new(
                 "models.default",
                 "No models configured",
-                "Add a model below; its table is what the picker and this row read.",
+                "Add a model table below.",
             )
             .disabled()
             .with_status(StatusKind::Muted, "The file has no [model.*] table yet."),
@@ -66,7 +66,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
             RowModel::new(
                 "models-empty",
                 "No providers yet",
-                "A provider is a [model.<slug>] table: an endpoint, a model id and its key.",
+                "An endpoint, model id and key.",
             )
             .with_status(StatusKind::Muted, "Add one to send turns to an API."),
         );
@@ -74,7 +74,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
     sections.push(
         SectionModel::new("models", "Models")
             .with_description(
-                "Each row is one [model.<slug>] table. The key is written inline in this 0600 file and never read back.",
+                "One config table per provider.",
             )
             .with_header_action(add_action("Add model", SettingsAction::NewModel))
             .with_rows(model_rows),
@@ -85,7 +85,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
     // while the fold is open (the open state lives in `settings.folds`).
     sections.push(
         SectionModel::new("harnesses", "Integrations").with_description(
-            "The agent CLIs the catalog knows, one fold each. Detection resolves the launch command on PATH; Configure writes a [harness.<id>] override.",
+            "Catalogued agent CLIs and their overrides.",
         ),
     );
     sections.extend(agent_cli_folds(state));
@@ -109,7 +109,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
 /// CLI. Subscription sign-ins are the honest disabled rows at the bottom.
 fn accounts_section(state: &SettingsUiState) -> SectionModel {
     let mut section = SectionModel::new("accounts", "Accounts").with_description(
-        "What this build can really connect to: model providers whose key and base URL live in config.toml, and agent CLIs detected on PATH. Subscription sign-ins are not wired in.",
+        "Providers and local agent CLIs.",
     );
     let models = state.models();
     if models.is_empty() {
@@ -117,7 +117,7 @@ fn accounts_section(state: &SettingsUiState) -> SectionModel {
             RowModel::new(
                 "account.none",
                 "No provider accounts",
-                "Add a model provider below; its [model.<slug>] table is the account.",
+                "Add a provider table below.",
             )
             .with_status(StatusKind::Muted, "Nothing connected yet."),
         );
@@ -131,7 +131,7 @@ fn accounts_section(state: &SettingsUiState) -> SectionModel {
             RowModel::new(
                 "account.harnesses",
                 "Local agent CLIs",
-                "Detection has not run yet: the service scans PATH from the catalog.",
+                "Scan PATH to find local CLIs.",
             )
             .buttons(vec![ActionModel::new(
                 "Scan PATH",
@@ -162,7 +162,7 @@ fn accounts_section(state: &SettingsUiState) -> SectionModel {
                 RowModel::new(
                     "account.harnesses.none",
                     "No local agent CLIs detected",
-                    "None of the catalog's harness commands resolve on PATH; the Agent CLIs list below still lets you configure one.",
+                    "None of the catalog's CLIs were found.",
                 )
                 .buttons(vec![ActionModel::new(
                     "Scan PATH",
@@ -179,7 +179,7 @@ fn accounts_section(state: &SettingsUiState) -> SectionModel {
                 RowModel::new(
                     "account.harnesses.missing",
                     format!("{missing} more agent CLIs"),
-                    "In the catalog, not installed and not configured: expand Agent CLIs below to configure one.",
+                    "Not installed or configured yet.",
                 )
                 .read_only(format!("{missing} not detected")),
             );
@@ -191,25 +191,25 @@ fn accounts_section(state: &SettingsUiState) -> SectionModel {
         .with_row(super::unavailable_row(
             "oauth-codex",
             "Sign in with Codex",
-            "Uses a ChatGPT subscription instead of an API key.",
+            "Use a ChatGPT subscription instead.",
             "no OAuth sign-in",
         ))
         .with_row(super::unavailable_row(
             "oauth-claude",
             "Sign in with Claude",
-            "Uses a Claude subscription instead of an API key.",
+            "Use a Claude subscription instead.",
             "no OAuth sign-in",
         ))
         .with_row(super::unavailable_row(
             "oauth-copilot",
             "Sign in with GitHub Copilot",
-            "Uses a Copilot subscription instead of an API key.",
+            "Use a Copilot subscription instead.",
             "no OAuth sign-in",
         ))
         .with_row(super::unavailable_row(
             "acp-registry",
             "Browse the ACP provider registry",
-            "Download an agent CLI from a registry.",
+            "Download an agent CLI here.",
             "no provider download or ACP registry",
         ));
     section
@@ -394,7 +394,7 @@ fn agent_cli_folds(state: &SettingsUiState) -> Vec<SectionModel> {
                     RowModel::new(
                         "harnesses-empty.scan",
                         "Detection has not run",
-                        "Scan PATH with the catalog's harness commands.",
+                        "Scan PATH for the catalog CLIs.",
                     )
                     .buttons(vec![ActionModel::new(
                         "Scan PATH",
@@ -434,7 +434,7 @@ fn agent_cli_folds(state: &SettingsUiState) -> Vec<SectionModel> {
     connected.push(
         SectionModel::new(more_id, "More integrations")
             .with_description(format!(
-                "{} catalog integrations are not installed or configured.",
+                "{} catalog integrations are not installed.",
                 missing.len()
             ))
             .with_fold(open, SettingsAction::ToggleFold(more_id.to_string())),
@@ -495,7 +495,7 @@ fn harness_fold(state: &SettingsUiState, harness: &HarnessStatus) -> SectionMode
                 RowModel::new(
                     format!("harness.{}.auth", harness.id),
                     "Authentication",
-                    "How the integration signs in.",
+                    "How this integration signs in.",
                 )
                 .read_only(integration.auth.clone())
                 .buttons(vec![ActionModel::new(
@@ -515,7 +515,7 @@ fn harness_fold(state: &SettingsUiState, harness: &HarnessStatus) -> SectionMode
                 RowModel::new(
                     format!("harness.{}.models", harness.id),
                     "Models",
-                    "The models the integration reports at runtime.",
+                    "Models the integration reports at runtime.",
                 )
                 .read_only(if integration.models.is_empty() {
                     "No models reported".to_string()
@@ -527,7 +527,7 @@ fn harness_fold(state: &SettingsUiState, harness: &HarnessStatus) -> SectionMode
                 RowModel::new(
                     format!("harness.{}.config", harness.id),
                     "Config",
-                    "Where the integration keeps its local configuration.",
+                    "Where this integration stores config.",
                 )
                 .read_only(
                     integration
@@ -540,7 +540,7 @@ fn harness_fold(state: &SettingsUiState, harness: &HarnessStatus) -> SectionMode
                 RowModel::new(
                     format!("harness.{}.refresh", harness.id),
                     "Refresh integration",
-                    "Re-read installation, sign-in and models.",
+                    "Re-read install, sign-in and models.",
                 )
                 .buttons(vec![ActionModel::new(
                     "Refresh",
@@ -555,7 +555,7 @@ fn harness_fold(state: &SettingsUiState, harness: &HarnessStatus) -> SectionMode
                 RowModel::new(
                     format!("harness.{}.error", harness.id),
                     "Probe",
-                    "The last detection error.",
+                    "The last detection error from probing.",
                 )
                 .read_only(error.clone())
                 .with_status(StatusKind::Error, error),
@@ -656,7 +656,7 @@ fn cli_section(
             format!("{row_prefix}.command"),
             "Launch command",
             if configured {
-                "Override from [harness] in config.toml."
+                "Override from the config file."
             } else {
                 "From the built-in catalog."
             },
@@ -666,13 +666,13 @@ fn cli_section(
         RowModel::new(
             format!("{row_prefix}.enabled"),
             "Enabled",
-            "Offer this CLI in the harness picker.",
+            "Offer this CLI in the picker.",
         )
         .toggle(format!("{row_prefix}.enabled"), enabled),
         RowModel::new(
             format!("{row_prefix}.actions"),
             "Actions",
-            "Test runs the CLI's --version probe; Configure edits the [harness] override.",
+            "Test runs the version probe.",
         )
         .buttons(vec![
             ActionModel::new("Test", SettingsAction::TestHarness(harness_id.to_string()))
@@ -772,7 +772,7 @@ pub(super) fn model_form_section(
     };
     let section = SectionModel::new("model-form", title)
         .with_description(
-            "Saved to config.toml as one [model.<slug>] table. The key is write-only: it is never read back.",
+            "Saved as one model table.",
         )
         .with_header_action(ActionModel::new("Cancel", SettingsAction::CancelForm));
     let field = |id: &str, fallback: &str| state.draft(id, fallback).to_string();
@@ -780,7 +780,7 @@ pub(super) fn model_form_section(
         form_text(
             "model-form.slug",
             "Slug",
-            "The table name: [model.<slug>].",
+            "The table name for this model.",
             &field("model-form.slug", &form.slug),
             "deepseek",
             form.editing.is_some(),
@@ -788,7 +788,7 @@ pub(super) fn model_form_section(
         form_text(
             "model-form.model_id",
             "Model id",
-            "The id sent to the API. Empty uses the slug.",
+            "The id sent to the API.",
             &field("model-form.model_id", &form.model_id),
             "deepseek-flash",
             false,
@@ -796,7 +796,7 @@ pub(super) fn model_form_section(
         form_text(
             "model-form.name",
             "Display name",
-            "The label the picker shows.",
+            "The label shown in the picker.",
             &field("model-form.name", &form.name),
             "DeepSeek V4 Flash",
             false,
@@ -804,7 +804,7 @@ pub(super) fn model_form_section(
         form_text(
             "model-form.base_url",
             "Base URL",
-            "The provider endpoint (http:// or https://).",
+            "The provider HTTP endpoint.",
             &field("model-form.base_url", &form.base_url),
             "https://api.deepseek.com",
             false,
@@ -814,14 +814,14 @@ pub(super) fn model_form_section(
         RowModel::new(
             "model-form.api_key",
             "API key",
-            "Write-only: an empty value keeps the key already in the file.",
+            "Write-only; empty keeps the stored key.",
         )
         .secret("model-form.api_key", field("model-form.api_key", ""), false),
     );
     rows.push(form_text(
         "model-form.api_key_env",
         "API key environment variable",
-        "Read the key from this variable at resolve time instead.",
+        "Read the key from this variable.",
         &field("model-form.api_key_env", &form.api_key_env),
         "DEEPSEEK_API_KEY",
         false,
@@ -863,7 +863,7 @@ pub(super) fn model_form_section(
             RowModel::new(
                 "model-form.probe",
                 "Connection test",
-                "The last probe's answer.",
+                "The last connection test result.",
             )
             .read_only(if text.is_empty() {
                 "—"
@@ -877,7 +877,7 @@ pub(super) fn model_form_section(
         RowModel::new(
             "model-form.actions",
             "Save",
-            "Test probes the endpoint before saving; Save writes the table.",
+            "Test probes the endpoint before saving.",
         )
         .buttons(vec![
             ActionModel::new("Test connection", SettingsAction::TestModelDraft).with_icon("plug"),
@@ -893,18 +893,18 @@ pub(super) fn harness_form_section(state: &SettingsUiState, form: &HarnessForm) 
     let field = |id: &str, fallback: &str| state.draft(id, fallback).to_string();
     SectionModel::new("harness-form", title)
         .with_description(
-            "Writes one [harness.<id>] override in config.toml: where the CLI lives and whether the picker offers it.",
+            "Writes one harness override table.",
         )
         .with_header_action(ActionModel::new("Cancel", SettingsAction::CancelForm))
         .with_row(
-            RowModel::new("harness-form.name", "Harness", "The catalog id this override belongs to.")
+            RowModel::new("harness-form.name", "Harness", "The catalog id for this override.")
                 .read_only(form.editing.clone().unwrap_or_default()),
         )
         .with_row(
             RowModel::new(
                 "harness-form.command",
                 "Launch command",
-                "Empty restores the catalog's own command.",
+                "Empty restores the catalog command.",
             )
             .text(
                 "harness-form.command",
@@ -916,7 +916,7 @@ pub(super) fn harness_form_section(state: &SettingsUiState, form: &HarnessForm) 
             RowModel::new(
                 "harness-form.args",
                 "Arguments",
-                "Space-separated; empty uses the catalog's arguments.",
+                "Space-separated; empty uses catalog arguments.",
             )
             .text(
                 "harness-form.args",
@@ -928,7 +928,7 @@ pub(super) fn harness_form_section(state: &SettingsUiState, form: &HarnessForm) 
             RowModel::new(
                 "harness-form.enabled",
                 "Enabled",
-                "Offer this CLI in the harness picker.",
+                "Offer this CLI in the picker.",
             )
             .toggle("harness-form.enabled", form.enabled),
         )
@@ -936,7 +936,7 @@ pub(super) fn harness_form_section(state: &SettingsUiState, form: &HarnessForm) 
             RowModel::new(
                 "harness-form.actions",
                 "Save",
-                "Save writes the override; Cancel leaves the file untouched.",
+                "Save writes the override table.",
             )
             .buttons(vec![
                 ActionModel::new("Save harness", SettingsAction::SaveHarnessForm).primary(),

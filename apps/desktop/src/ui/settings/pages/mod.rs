@@ -171,7 +171,7 @@ pub fn open_file_row(file: ConfigFile, label: &str, path: &str) -> RowModel {
     action_row(
         "open-file",
         label,
-        "The file is the source of truth: edits you make by hand are read back.",
+        "Edits here update the same file.",
         vec![
             ActionModel::new("Open file", SettingsAction::OpenFile(file)).with_icon("file"),
             ActionModel::new("Reload from file", SettingsAction::Reload).with_icon("refresh"),
@@ -204,7 +204,7 @@ pub fn file_status_row(state: &SettingsUiState, file: ConfigFile) -> RowModel {
     let mut row = info_row(
         "file-status",
         "File",
-        "Where this page's data lives and the revision the last write fenced against.",
+        "The file path, mode and revision.",
         format!("{path} · mode {mode} · revision {revision}"),
     );
     if problems > 0 {
@@ -236,12 +236,12 @@ pub fn problem_section(state: &SettingsUiState, file: ConfigFile) -> Option<Sect
     Some(
         SectionModel::new("file-problems", "File problems")
             .with_description(
-                "The file could not be fully parsed. Goble will not overwrite it until this is fixed.",
+                "The file has parse problems; edits paused.",
             )
             .with_row(RowModel::new(
                 "file-problems-row",
                 "config.toml",
-                "Every edit is refused while the file has problems.",
+                "Edits wait until the file parses.",
             )
             .read_only(format!("{} problem(s)", view.problems.len()))
             .with_status(StatusKind::Warning, lines)),

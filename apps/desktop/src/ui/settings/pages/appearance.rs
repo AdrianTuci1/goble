@@ -36,7 +36,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
     let mut theme_row = RowModel::new(
         "theme.preset",
         "Colour theme",
-        "The palette this build starts from; the channel rows below can override any one of them.",
+        "The palette every colour starts from.",
     )
     .select("theme.preset", labels, selected);
     if state.file_read_only() {
@@ -44,7 +44,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
     }
     let mut theme_section = SectionModel::new("theme", "Colors & themes")
         .with_description(
-            "A palette sets the base colours; the channel rows below override any one of them.",
+            "A palette sets the base colours.",
         )
         .with_row(theme_row);
     if !state.file_read_only() {
@@ -60,7 +60,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
     // anchored palette.
     let mut channels = SectionModel::new("theme-channels", "Colour channels")
         .with_description(
-            "Each channel is a #rrggbb override in [theme]. Unset a channel to use the palette's own colour.",
+            "Each channel overrides one palette colour.",
         );
     for (key, label, hint) in channel_rows() {
         let path = format!("theme.{key}");
@@ -91,7 +91,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
                 state,
                 "app.font_size",
                 "Font size",
-                "The interface text scale.",
+                "How large interface text appears.",
                 fields::app_f64(state, "font_size", 1.0) as f32,
                 0.6,
                 2.0,
@@ -101,7 +101,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
                 state,
                 "app.auto_save_on_close",
                 "Save on close",
-                "Save a file pane's edits instead of asking.",
+                "Save file edits when closing.",
                 false,
             )),
     );
@@ -122,7 +122,7 @@ fn channel_rows() -> Vec<(&'static str, &'static str, &'static str)> {
         (
             "accent",
             "Accent",
-            "The brand colour: focus rings, selected rows and primary actions.",
+            "The brand colour for focus and actions.",
         ),
         ("primary", "Primary", "The main foreground text colour."),
         (

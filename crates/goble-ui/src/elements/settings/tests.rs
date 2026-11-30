@@ -678,3 +678,124 @@ fn a_row_swatch_paints_its_colour() {
         "the chip is in the row: {rect:?}"
     );
 }
+
+/// CZ: column one is the title with a short muted description directly under
+/// it; column two is only the control, right-aligned and vertically centred.
+#[test]
+fn a_row_has_two_columns_with_a_muted_description_under_the_title() {
+    let app = dark();
+    let mut row: Box<dyn Element> = Box::new(
+        SettingsRow::new(&app, "Friendly name", "The name Goble calls you.")
+            .with_control(SettingsToggle::new(false).finish()),
+    );
+    let commands = layout_and_paint(&mut row, &app, vec2f(700.0, 300.0));
+    let label = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText {
+                text,
+                origin,
+                color,
+                ..
+            } if text == "Friendly name" => Some((*origin, *color)),
+            _ => None,
+        })
+        .expect("the row draws its label");
+    let hint = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText {
+                text,
+                origin,
+                color,
+                max_width,
+                ..
+            } if text == "The name Goble calls you." => Some((*origin, *color, *max_width)),
+            _ => None,
+        })
+        .expect("the row draws its description");
+    assert!(
+        (hint.0.x - label.0.x).abs() < 6.0,
+        "the description starts in column one: label {:?}, hint {:?}",
+        label.0,
+        hint.0
+    );
+    assert!(
+        hint.0.y >= label.0.y + 14.0,
+        "the description sits directly under the title: label {:?}, hint {:?}",
+        label.0,
+        hint.0
+    );
+    assert_eq!(
+        hint.1,
+        app.theme.color(ColorToken::Muted),
+        "the description is muted ink"
+    );
+    assert!(
+        hint.2 <= 440.0,
+        "the description is capped instead of spanning the page: {}",
+        hint.2
+    );
+
+    // The toggle is the only thing in column two: right aligned and centred on
+    // the row, clear of the text column.
+    let toggle = fills(&commands)
+        .into_iter()
+        .find(|(rect, _, _)| {
+            (rect.width() - SETTINGS_TOGGLE_WIDTH).abs() < 0.5
+                && (rect.height() - SETTINGS_TOGGLE_HEIGHT).abs() < 0.5
+        })
+        .expect("the row draws its toggle");
+    let row_height = row.size().expect("row laid out").y;
+    assert!(
+        (700.0 - toggle.0.origin.x - toggle.0.width()).abs() < 20.0,
+        "the control is right-aligned at the row's padding: {:?}",
+        toggle.0
+    );
+    assert!(
+        toggle.0.origin.x > hint.0.x + 200.0,
+        "the control starts after the text column: toggle {:?}, hint {:?}",
+        toggle.0,
+        hint.0
+    );
+    assert!(
+        (toggle.0.origin.y + toggle.0.height() / 2.0 - row_height / 2.0).abs() < 3.0,
+        "the control is vertically centred: toggle {:?}, row height {row_height}",
+        toggle.0
+    );
+}
+
+/// CZ: sidebar/menu labels are muted; the selected page steps up to primary so
+/// the current page still reads as the one title in the rail.
+#[test]
+fn rail_items_are_muted_and_the_selected_item_is_primary() {
+    let app = dark();
+    let mut nav: Box<dyn Element> = Box::new(
+        SettingsNav::new(vec![SettingsNavGroup::new("").with_items([
+            SettingsNavItem::new("General"),
+            SettingsNavItem::new("Appearance"),
+        ])])
+        .with_selected(0),
+    );
+    let commands = layout_and_paint(&mut nav, &app, vec2f(1024.0, 640.0));
+    let color = |text: &str| {
+        commands.iter().find_map(|command| match command {
+            RenderCommand::DrawText {
+                text: drawn,
+                color,
+                ..
+            } if drawn == text => Some(*color),
+            _ => None,
+        })
+    };
+    assert_eq!(
+        color("General"),
+        Some(app.theme.color(ColorToken::Text)),
+        "the selected page is primary ink"
+    );
+    assert_eq!(
+        color("Appearance"),
+        Some(app.theme.color(ColorToken::Muted)),
+        "the other menu items are muted"
+    );
+}

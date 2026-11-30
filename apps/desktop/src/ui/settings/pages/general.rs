@@ -15,13 +15,13 @@ pub fn page(state: &SettingsUiState) -> PageModel {
     sections.push(
         SectionModel::new("permissions", "Permissions")
             .with_description(
-                "Configure what the agent can do in local and remote conversations. Learn more.",
+                "Limits for local and remote conversations.",
             )
             .with_row(
                 RowModel::new(
                     "app.approval_mode",
                     "This Computer",
-                    "Controls the actions the agent can take.",
+                    "Limits what the agent may do.",
                 )
                 .select(
                     "app.approval_mode",
@@ -60,7 +60,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
                 RowModel::new(
                     "permissions.advanced",
                     "Advanced",
-                    "More permission controls.",
+                    "Opens the full permission controls.",
                 )
                 .buttons(vec![ActionModel::new(
                     "Open",
@@ -74,7 +74,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
                 RowModel::new(
                     "execution.queued",
                     "Queued Messages",
-                    "Configure when follow-up messages are sent. The queue is the built-in behaviour in this build.",
+                    "Sets when follow-up messages are sent.",
                 )
                 .segmented(
                     "app.send_immediately",
@@ -126,7 +126,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
                 state,
                 "app.friendly_name",
                 "Friendly name",
-                "How Goble addresses you.",
+                "The name Goble calls you.",
                 friendly,
                 "Your name",
             ))
@@ -134,7 +134,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
                 RowModel::new(
                     "app.usage",
                     "What you use Goble for",
-                    "The answer from onboarding.",
+                    "What onboarding says you use.",
                 )
                 .read_only(if fields::app_text(state, "usage").is_empty() {
                     "Not set".to_string()
@@ -155,7 +155,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
             .with_row(super::unavailable_row(
                 "system-notifications",
                 "System notifications",
-                "A banner from the operating system when a turn finishes.",
+                "A system banner when a turn finishes.",
                 "system notifications are not wired yet",
             )),
     );
@@ -165,7 +165,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
                 state,
                 "app.telemetry",
                 "Share anonymous usage data",
-                "Crash reports and usage counts. Off unless you turn it on.",
+                "Anonymous crash reports and usage counts.",
                 false,
             ))
             .with_row(toggle_row(
@@ -179,7 +179,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
                 state,
                 "app.scroll_speed",
                 "Scroll speed",
-                "1 (slowest) to 100 (fastest).",
+                "How fast the wheel scrolls.",
                 fields::app_i64(state, "scroll_speed", 50) as f32,
                 1.0,
                 100.0,

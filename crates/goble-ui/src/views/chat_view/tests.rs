@@ -347,7 +347,6 @@ fn the_empty_state_is_centered_in_a_frame() {
         "the title is centered in the frame: text middle {title_middle}, frame middle {frame_middle}"
     );
 
-
     // A pane wider than the cap: the frame takes the cap and stays centered,
     // rather than running the full width or hugging the left margin.
     let wide = draw(1200.0, 800.0);
@@ -1480,7 +1479,6 @@ fn chat_view_draws_the_turn_status_footer_without_a_cue() {
         )),
         "an idle view draws no footer"
     );
-
 }
 
 /// A read-only transcript drops the composer and takes Escape as its way
@@ -3739,6 +3737,100 @@ mod drag_to_copy {
     }
 
     #[test]
+    fn a_press_on_a_terminal_block_starts_no_app_text_selection() {
+        use crate::elements::{TerminalData, TerminalLine};
+
+        let app = AppContext::default();
+        let (copied, on_copy) = copy_sink();
+        let selection = Rc::new(RefCell::new(TranscriptSelection::default()));
+        let terminal = TerminalData::new(
+            "terminal",
+            vec![
+                TerminalLine::output("alpha line"),
+                TerminalLine::output("beta line"),
+            ],
+        );
+        let mut view = ChatView::new()
+            .with_messages(vec![
+                ChatMessage::new(ChatRole::Assistant, vec![ChatFragment::text("prose above")]),
+                ChatMessage::new(ChatRole::Tool, vec![ChatFragment::terminal(terminal)]),
+                ChatMessage::new(ChatRole::Assistant, vec![ChatFragment::text("prose below")]),
+            ])
+            .with_transcript_selection(selection.clone())
+            .with_on_copy_terminal(Some(on_copy));
+
+        let commands = paint(&mut view, vec2f(600.0, 520.0), &app);
+        let terminal_line = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { origin, text, .. } if text == "alpha line" => {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the terminal block draws its output");
+        let press = terminal_line + vec2f(2.0, 6.0);
+
+        // A press on the terminal's own text area is the terminal's gesture:
+        // the app selection would otherwise snap to the nearest prose row and
+        // drag a highlight across a surface that owns its own cursor.
+        let mut ctx = crate::elements::EventContext;
+        view.dispatch_event(
+            &DispatchedEvent::MouseDown {
+                position: press,
+                button: 0,
+            },
+            &mut ctx,
+            &app,
+        );
+        assert!(
+            !selection.borrow().has_selection(),
+            "the app selection is not started over terminal output"
+        );
+
+        // A drag that stays over the terminal block copies nothing and paints
+        // no app highlight over it.
+        for event in [
+            DispatchedEvent::MouseMove {
+                position: press + vec2f(120.0, 0.0),
+            },
+            DispatchedEvent::MouseUp {
+                position: press + vec2f(120.0, 0.0),
+                button: 0,
+            },
+        ] {
+            view.dispatch_event(&event, &mut ctx, &app);
+        }
+        assert!(
+            copied.borrow().is_empty(),
+            "a terminal drag is not an app text copy: {copied:?}"
+        );
+        assert!(
+            !selection.borrow().has_selection(),
+            "and leaves no app selection behind"
+        );
+
+        let commands = paint(&mut view, vec2f(600.0, 520.0), &app);
+        let band = app.theme.color(ColorToken::Selection);
+        let highlights_over_terminal = commands
+            .iter()
+            .filter(|command| {
+                matches!(
+                    command,
+                    RenderCommand::FillRect { rect, color, .. }
+                        if *color == band
+                            && rect.max_y() >= terminal_line.y
+                            && rect.min_y() <= terminal_line.y + 20.0
+                )
+            })
+            .count();
+        assert_eq!(
+            highlights_over_terminal, 0,
+            "no app selection band is painted over the terminal block"
+        );
+    }
+
+    #[test]
     fn a_press_outside_the_transcript_puts_the_highlight_away() {
         let app = AppContext::default();
         let selection = Rc::new(RefCell::new(TranscriptSelection::default()));
@@ -3852,7 +3944,6 @@ mod drag_to_copy {
 /// user prompt reaches that edge. Only the latest user message ever pins, and
 /// the pinned row is the user's own prompt band: the same grey fill, the same
 /// `❯` marker and the same 14 px line as the bubble it names.
-
 
 /// The in-chat notice surfaces — the queued prompt band, the failed-turn block
 /// and the footer pills — draw DSH's type at defaults: the queued prompt is the

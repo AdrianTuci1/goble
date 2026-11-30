@@ -23,9 +23,9 @@ use goble_ui::elements::conversation_list_item::{
 };
 use goble_ui::elements::{
     AgentCardUi, AppContext, Axis, ConstrainedBox, Container, ConversationEntry,
-    CrossAxisAlignment, EdgeInsets, Element, Empty, Expanded, Fill, Flex, HoverRow,
-    MainAxisSize, Padding, PopupMenu, PopupMenuItem, PopupMenuPosition, Scrollable, SearchInput,
-    Spacer, Text, Tooltip, TooltipPosition,
+    CrossAxisAlignment, EdgeInsets, Element, Empty, Expanded, Fill, Flex, HoverRow, MainAxisSize,
+    Padding, PopupMenu, PopupMenuItem, PopupMenuPosition, Scrollable, SearchInput, Spacer, Text,
+    Tooltip, TooltipPosition,
 };
 use goble_ui::geometry::vec2f;
 use goble_ui::theme::{ColorToken, SpacingToken};
@@ -317,9 +317,8 @@ fn agents_view(
     column = column.with_child(Expanded::new(list).finish());
     // Settings sits a little above the window's bottom edge (owner request),
     // with the sidebar surface continuing underneath it.
-    column = column.with_child(
-        Padding::new(settings, EdgeInsets::new(0.0, 0.0, 0.0, 8.0)).finish(),
-    );
+    column =
+        column.with_child(Padding::new(settings, EdgeInsets::new(0.0, 0.0, 0.0, 8.0)).finish());
     column.finish()
 }
 
@@ -922,17 +921,8 @@ fn group_block(
         .with_spacing(GOBLE_ROW_GAP)
         .with_child(header.finish());
     if !collapsed {
-        if entries.is_empty() && workspace.is_some() {
-            block = block.with_child(
-                Container::new(
-                    Text::new("No conversations yet")
-                        .with_font_size(12.0)
-                        .with_theme_color(ColorToken::Muted, app)
-                        .finish(),
-                )
-                .with_padding(EdgeInsets::new(28.0, 4.0, 8.0, 4.0))
-                .finish(),
-            );
+        if entries.is_empty() && workspace.is_some_and(|workspace| workspace.stored) {
+            block = block.with_child(empty_workspace_row(app));
         }
         let group_ids: Vec<String> = entries.iter().map(|entry| entry.id.clone()).collect();
         for entry in entries {
@@ -947,6 +937,28 @@ fn group_block(
 
 /// The row gap inside a group (2pt per the spec).
 const GOBLE_ROW_GAP: f32 = goble_ui::elements::conversation_list_item::SIDEBAR_ROW_GAP;
+
+/// The empty state under an expanded stored Workspace: a muted line indented
+/// to the conversation rows' own title column (their leading status slot plus
+/// label gap), and no click target of its own. It is drawn instead of a blank
+/// gap until the workspace's first session exists.
+fn empty_workspace_row(app: &AppContext) -> Box<dyn Element> {
+    use goble_ui::elements::conversation_list_item::{
+        SIDEBAR_LABEL_GAP, SIDEBAR_LEADING_SLOT_W, SIDEBAR_PAINT_INSET, SIDEBAR_ROW_PADDING_START,
+    };
+    let indent = SIDEBAR_PAINT_INSET
+        + SIDEBAR_ROW_PADDING_START
+        + SIDEBAR_LEADING_SLOT_W
+        + SIDEBAR_LABEL_GAP;
+    Container::new(
+        Text::new("No conversations yet")
+            .with_font_size(12.0)
+            .with_theme_color(ColorToken::Muted, app)
+            .finish(),
+    )
+    .with_padding(EdgeInsets::new(indent, 4.0, 8.0, 4.0))
+    .finish()
+}
 
 /// A child whose open popup must paint above the rest of the sidebar.
 ///
@@ -1311,7 +1323,7 @@ fn workspaces_list(
                     "conversations",
                     &group_ids,
                 ));
-                }
+            }
             blocks.push(block.finish());
         }
     }
@@ -2177,6 +2189,163 @@ mod sidebar_surface_tests {
                 .get_chat_title(&chat)
                 .expect("read the stored title"),
             Some("Text colorat in chat".to_string())
+        );
+    }
+
+    /// 741–743: a stored Workspace that has been added but has no sessions
+    /// yet draws a muted, indented "No conversations yet" row under its
+    /// expanded group. It is not a session row: it has no click and opens
+    /// nothing. Adding a conversation replaces it, and collapsing the group
+    /// hides it; every stored workspace gets its own row.
+    #[test]
+    fn an_expanded_stored_workspace_with_no_conversations_shows_a_muted_empty_row() {
+        use goble_ui::event::DispatchedEvent;
+
+        let dir = tempfile::tempdir().expect("temp thread-store dir");
+        let desktop = Arc::new(DesktopState::new(
+            Store::open_in_memory().expect("in-memory store"),
+            ThreadStore::new(dir.path()).expect("thread store"),
+        ));
+        let app = AppContext::default();
+        let view = RootView::new(&app, &desktop, None);
+        let state = view.state_rc();
+        {
+            let mut s = state.borrow_mut();
+            s.show_workspace_choice = false;
+            s.show_llm_key_banner = false;
+            s.right_sidebar_open = false;
+            s.crons_open = false;
+            s.add_workspace("/tmp/goble-work/empty-one", None)
+                .expect("the first stored workspace");
+            s.add_workspace("/tmp/goble-work/empty-two", None)
+                .expect("the second stored workspace");
+        }
+        let mut root: Box<dyn Element> = Box::new(view);
+        let window = vec2f(1024.0, 768.0);
+
+        let empty_rows = |commands: &[RenderCommand]| -> Vec<(Vector2F, ColorU)> {
+            commands
+                .iter()
+                .filter_map(|command| match command {
+                    RenderCommand::DrawText {
+                        text,
+                        origin,
+                        color,
+                        ..
+                    } if text == "No conversations yet"
+                        && origin.x < crate::ui::SIDEBAR_WIDTH
+                        && origin.y > crate::ui::shell::TOPBAR_HEIGHT =>
+                    {
+                        Some((*origin, *color))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let title_origin = |commands: &[RenderCommand], title: &str| -> Vector2F {
+            commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. }
+                        if text == title
+                            && origin.x < crate::ui::SIDEBAR_WIDTH
+                            && origin.y > crate::ui::shell::TOPBAR_HEIGHT =>
+                    {
+                        Some(*origin)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("the sidebar draws {title:?}: {commands:?}"))
+        };
+
+        let commands = render_element(&mut root, window, &app);
+        let rows = empty_rows(&commands);
+        assert_eq!(
+            rows.len(),
+            2,
+            "every empty stored workspace gets a row: {rows:?}"
+        );
+        // The two workspaces sort after the populated groups, so their rows
+        // are the only ones; the group titles are still drawn above each.
+        let first_group = title_origin(&commands, "empty-one");
+        let second_group = title_origin(&commands, "empty-two");
+        assert!(
+            rows[0].0.y > first_group.y && rows[1].0.y > second_group.y,
+            "each row sits under its own group: {rows:?} / {first_group:?} / {second_group:?}"
+        );
+        assert!(
+            (rows[0].0.x - first_group.x).abs() < 0.5,
+            "the row is indented to the group's conversation-title column: {:?} against {:?}",
+            rows[0].0,
+            first_group
+        );
+        assert_eq!(
+            rows[0].1,
+            app.theme.color(ColorToken::Muted),
+            "the empty row is muted"
+        );
+
+        // It is not a control: a press changes neither the pane tree nor the
+        // selected conversation.
+        let before_spaces = state.borrow().spaces.len();
+        let before_selected = state.borrow().selected_id.clone();
+        let at = rows[0].0 + vec2f(4.0, 4.0);
+        let mut ctx = goble_ui::elements::EventContext;
+        for event in [
+            DispatchedEvent::MouseDown {
+                position: at,
+                button: 0,
+            },
+            DispatchedEvent::MouseUp {
+                position: at,
+                button: 0,
+            },
+        ] {
+            root.dispatch_event(&event, &mut ctx, &app);
+        }
+        assert_eq!(
+            state.borrow().spaces.len(),
+            before_spaces,
+            "the empty row opens nothing"
+        );
+        assert_eq!(
+            state.borrow().selected_id,
+            before_selected,
+            "and selects no conversation"
+        );
+
+        // A conversation in the first workspace replaces its row. The second
+        // workspace still has none, so exactly one row remains, and its x is
+        // the conversation title's own column.
+        state.borrow_mut().conversations.push(conversation(
+            "empty-one-session",
+            "A session",
+            "empty-one",
+        ));
+        let commands = render_element(&mut root, window, &app);
+        let rows = empty_rows(&commands);
+        assert_eq!(
+            rows.len(),
+            1,
+            "the populated workspace draws no empty row: {rows:?}"
+        );
+        let session = title_origin(&commands, "A session");
+        assert!(
+            (rows[0].0.x - session.x).abs() < 0.5,
+            "the empty row lines up with a conversation title: {:?} against {:?}",
+            rows[0].0,
+            session
+        );
+
+        // Collapsed: no row at all.
+        state
+            .borrow_mut()
+            .collapsed_sections
+            .insert(folder_section("empty-two"));
+        let commands = render_element(&mut root, window, &app);
+        assert!(
+            empty_rows(&commands).is_empty(),
+            "a collapsed workspace hides its empty row"
         );
     }
 

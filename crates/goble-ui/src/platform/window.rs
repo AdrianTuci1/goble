@@ -16,6 +16,13 @@ use winit::window::{Window, WindowId};
 /// handle request one while the pointer is over it; everything else is the
 /// platform default.
 ///
+/// There is deliberately no text/I-beam variant: the app's text fields draw
+/// their own insertion caret, and a terminal pane's content is a grid with a
+/// terminal cursor, not an editable text surface. Asking the window for a text
+/// pointer over a terminal would put an I-beam beside the block cursor — the
+/// double cursor this enum refuses to express. Terminal output therefore stays
+/// on `Default`; only resize handles change the pointer.
+///
 /// The window applies the request only when it changes (see
 /// [`WindowControl::set_cursor`]), so an element may ask every frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -994,7 +1001,11 @@ mod tests {
     #[test]
     fn a_cursor_request_is_recorded_with_or_without_a_window() {
         let wc = WindowControl::default();
-        assert_eq!(wc.cursor(), CursorKind::Default, "the window starts on the arrow");
+        assert_eq!(
+            wc.cursor(),
+            CursorKind::Default,
+            "the window starts on the arrow"
+        );
         wc.set_cursor(CursorKind::EwResize);
         assert_eq!(wc.cursor(), CursorKind::EwResize);
         wc.set_cursor(CursorKind::Default);
@@ -1013,7 +1024,11 @@ mod tests {
         wc.set_cursor(CursorKind::EwResize);
         wc.set_cursor(CursorKind::EwResize);
         wc.set_cursor(CursorKind::EwResize);
-        assert_eq!(*seen.borrow(), vec![CursorKind::EwResize], "one request, one window call");
+        assert_eq!(
+            *seen.borrow(),
+            vec![CursorKind::EwResize],
+            "one request, one window call"
+        );
 
         wc.set_cursor(CursorKind::Default);
         wc.set_cursor(CursorKind::Default);

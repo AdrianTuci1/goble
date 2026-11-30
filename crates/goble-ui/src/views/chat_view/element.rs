@@ -93,8 +93,15 @@ impl Element for ChatView {
                         .unwrap_or(false);
                     if inside {
                         let recording = self.text_recording.borrow().clone();
-                        if let Some(point) = recording.point_at(*position) {
+                        if let Some(point) = recording.point_at_if_over_text(*position) {
                             selection.borrow_mut().begin(recording, point);
+                        } else {
+                            // A press in the transcript's gap — or on a terminal
+                            // block, which draws its own grid and its own cursor
+                            // and never records app-selectable text — is not a
+                            // text gesture. It puts an older highlight away and
+                            // starts no second selection.
+                            selection.borrow_mut().cancel();
                         }
                     } else {
                         // A press anywhere else (the composer, the filter bar)
@@ -104,7 +111,7 @@ impl Element for ChatView {
                 }
                 DispatchedEvent::MouseMove { position } => {
                     if selection.borrow().is_dragging() {
-                        let point = selection.borrow().point_at(*position);
+                        let point = selection.borrow().point_at_if_over_text(*position);
                         if let Some(point) = point {
                             selection.borrow_mut().extend(point);
                         }
@@ -114,7 +121,7 @@ impl Element for ChatView {
                     if selection.borrow().is_dragging() {
                         // The release point is the end even when the last move
                         // did not arrive.
-                        let point = selection.borrow().point_at(*position);
+                        let point = selection.borrow().point_at_if_over_text(*position);
                         if let Some(point) = point {
                             selection.borrow_mut().extend(point);
                         }

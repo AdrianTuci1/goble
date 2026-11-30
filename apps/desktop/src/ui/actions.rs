@@ -270,6 +270,8 @@ pub struct UiActions {
     pub on_command_decision: CommandDecisionHandler,
     /// Toggle one pane's auto-approve (autonomy) switch above its composer.
     pub on_toggle_auto_approve: Rc<RefCell<dyn FnMut(u64, bool)>>,
+    /// Toggle the model popover's persisted "Enable agent teamwork" setting.
+    pub on_toggle_agent_teamwork: Rc<RefCell<dyn FnMut(bool)>>,
     /// Set one pane's approval mode from the composer's mode control or the
     /// Shift+Tab cycle: always-approve, manual, plan, auto-review.
     pub on_select_approval_mode: Rc<RefCell<dyn FnMut(u64, goble_ui::ApprovalMode)>>,

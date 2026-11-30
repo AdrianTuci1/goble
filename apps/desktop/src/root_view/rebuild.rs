@@ -526,6 +526,7 @@ impl RootView {
                 live_work_phase: live_work.spinner_phase(),
                 pane_live_work,
                 auto_approve: s.auto_approve,
+                agent_teamwork: s.agent_teamwork,
                 approval_mode: s.approval_mode,
                 onboarding_open: s.onboarding_open,
                 onboarding_step: s.onboarding_step,

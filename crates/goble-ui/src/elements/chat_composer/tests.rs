@@ -1080,10 +1080,13 @@ fn the_model_control_opens_the_models_the_host_draws() {
             _ => None,
         })
         .expect("the band is a panel of its own");
+    let expected_width = crate::elements::popover::WIDTH
+        .min(size.x - crate::elements::COMPOSER_CARD_GUTTER * 2.0);
     assert!(
-        (panel.min_x() - crate::elements::COMPOSER_CARD_GUTTER).abs() < 0.5
-            && (panel.width() - (size.x - crate::elements::COMPOSER_CARD_GUTTER * 2.0)).abs() < 0.5,
-        "the DSH card lines up with the input card under it: {panel:?} in {size:?}"
+        (panel.width() - expected_width).abs() < 0.5
+            && panel.min_x() >= crate::elements::COMPOSER_CARD_GUTTER - 0.5
+            && panel.max_x() <= size.x - crate::elements::COMPOSER_CARD_GUTTER + 0.5,
+        "the model card uses the shared Overview width inside the input card: {panel:?} in {size:?}"
     );
     let editor = commands
         .iter()

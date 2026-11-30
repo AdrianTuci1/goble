@@ -455,7 +455,6 @@ pub(crate) fn build_agent_header_with(
     )
     .with_open(menu_open)
     .with_position(PopupMenuPosition::AboveEnd)
-    .with_max_width(220.0)
     .with_on_select(move |index| match index {
         0 => (on_split_right.borrow_mut())(),
         1 => (on_split_down.borrow_mut())(),

@@ -13,37 +13,42 @@ use crate::geometry::{rectf, vec2f, PointF, RectF, Size2F, Vector2F};
 use crate::platform::text_atlas::{advance_width, FontWeight};
 use crate::theme::{ColorToken, FontFamily};
 
-const POPUP_MAX_WIDTH: f32 = 300.0;
-const POPUP_ITEM_HEIGHT: f32 = 32.0;
+// Every menu row and casing comes from the Overview popover's measured scale
+// (`popover`), so no menu can drift into a larger or smaller design.
+use crate::elements::popover;
+
+const POPUP_MAX_WIDTH: f32 = popover::WIDTH;
+const POPUP_ITEM_HEIGHT: f32 = popover::ROW_HEIGHT;
 /// The height of a row that carries a second line: a short description under
 /// the label, the way the environment menu names what each medium does.
-const POPUP_ITEM_WITH_DESCRIPTION_HEIGHT: f32 = 48.0;
-const POPUP_ITEM_SPACING: f32 = 2.0;
-/// The label size of a menu row, and of the description line under it: the
-/// composer's type scale, one step up from the old 12pt rows.
-const POPUP_ITEM_LABEL_SIZE: f32 = 13.0;
-const POPUP_ITEM_DESCRIPTION_SIZE: f32 = 13.0;
+const POPUP_ITEM_WITH_DESCRIPTION_HEIGHT: f32 = popover::ROW_WITH_DESCRIPTION_HEIGHT;
+const POPUP_ITEM_SPACING: f32 = popover::ROW_SPACING;
+/// The label size of a menu row, and of the muted description under it: the
+/// Overview popover's type scale.
+const POPUP_ITEM_LABEL_SIZE: f32 = popover::LABEL_SIZE;
+const POPUP_ITEM_DESCRIPTION_SIZE: f32 = popover::META_SIZE;
+/// The horizontal inset of a row's content from its own band.
+const POPUP_ITEM_PADDING_X: f32 = popover::ROW_PADDING_X;
 /// The height a pane separator takes in the panel's flow: the 1px `Border` rule
 /// with four points above and below it (the reference's "Work in a New
 /// Worktree" divider).
 const POPUP_SEPARATOR_HEIGHT: f32 = 9.0;
 /// The panel's own inset around its rows. The rows are rounded boxes inside it
 /// (the reference menu casing), so the panel needs a gutter to hold them.
-const POPUP_PANEL_PADDING: f32 = 6.0;
+const POPUP_PANEL_PADDING: f32 = popover::PADDING;
 /// The rounding of a row's hover/highlight fill. It is smaller than the
 /// panel's own radius so the two curves read as one casing: the row is a
 /// control inside the panel, not a second panel.
-const POPUP_ITEM_RADIUS: f32 = 6.0;
+const POPUP_ITEM_RADIUS: f32 = popover::ROW_RADIUS;
 /// The panel's default corner radius (§ reference menu casing).
-pub const POPUP_PANEL_RADIUS: f32 = 12.0;
+pub const POPUP_PANEL_RADIUS: f32 = popover::RADIUS;
 /// How many rows a capped panel draws before its list scrolls.
 ///
-/// Rows are the natural unit: a row is a fixed [`POPUP_ITEM_HEIGHT`] with
-/// [`POPUP_ITEM_SPACING`] between rows, so eight rows are 270 px — a panel that
-/// still fits over the input in a short window, while showing every row of an
-/// ordinary directory. Longer lists scroll instead of running off the pane.
+/// A menu whose content is taller than this still scrolls inside its body; the
+/// row cap is the natural unit for a list of equal rows, while
+/// [`popover::MAX_HEIGHT`] is the hard limit every menu shares.
 pub const MENU_MAX_VISIBLE_ROWS: usize = 8;
-const POPUP_GAP: f32 = 6.0;
+const POPUP_GAP: f32 = popover::GAP;
 /// The gap between the hovered row and its tray (warp-new's action sidecar).
 const TRAY_GAP: f32 = 4.0;
 
@@ -311,6 +316,13 @@ pub struct PopupMenu {
     /// keep the defaults; the diff menu widens for file paths and squares its
     /// corners.
     max_width: f32,
+    /// The tallest the panel's body may grow before its rows scroll. The
+    /// Overview popover's own measured cap is the default; an app that knows
+    /// the window height passes [`popover::max_height`].
+    max_height: f32,
+    /// Whether the last-built panel scrolls its rows: set when the row cap or
+    /// the height cap actually bites.
+    scrollable: bool,
     /// The window width for the submenu's overflow test, when the app knows it.
     /// A topbar row can be laid out with an unbounded width (it shrinks to its
     /// content), so the layout constraint alone cannot tell the flyout where
@@ -358,6 +370,8 @@ impl PopupMenu {
             max_visible_rows: None,
             panel_scroll: PanelScroll::default(),
             max_width: POPUP_MAX_WIDTH,
+            max_height: popover::MAX_HEIGHT,
+            scrollable: false,
             window_width: None,
             corner_radius: POPUP_PANEL_RADIUS,
             row_height: None,
@@ -414,6 +428,15 @@ impl PopupMenu {
     /// room than the default item list.
     pub fn with_max_width(mut self, width: f32) -> Self {
         self.max_width = width;
+        self
+    }
+
+    /// Cap the panel's body at `height` points: content taller than that
+    /// scrolls inside the casing instead of running past it. Pass
+    /// [`popover::max_height`] with the real window height when the host knows
+    /// it; the default is the Overview cap at the reference window size.
+    pub fn with_max_height(mut self, height: f32) -> Self {
+        self.max_height = height.max(popover::MIN_MAX_HEIGHT);
         self
     }
 
@@ -658,7 +681,7 @@ impl PopupMenu {
     /// The panel's scroll offset: zero for a panel with no cap, which draws
     /// every row from the top.
     fn scroll_offset(&self) -> f32 {
-        if self.max_visible_rows.is_some() {
+        if self.scrollable {
             self.panel_scroll.state().borrow().offset()
         } else {
             0.0
@@ -680,7 +703,7 @@ impl PopupMenu {
         let width = (panel_size.x - padding * 2.0).max(0.0);
         let height = self.item_height(index);
         let top = self.item_top(index) - self.scroll_offset();
-        if self.max_visible_rows.is_some() {
+        if self.scrollable {
             let window = (panel_size.y - padding * 2.0).max(0.0);
             if top + height <= 0.0 || top >= window {
                 return None;
@@ -995,6 +1018,14 @@ impl PopupMenu {
         }
     }
 
+    /// The stacked height of every item row, separators included.
+    fn rows_height(&self) -> f32 {
+        match self.items.len() {
+            0 => 0.0,
+            len => self.item_top(len - 1) + self.items[len - 1].height(),
+        }
+    }
+
     fn rebuild(&mut self, app: &AppContext) {
         if !*self.open.borrow() {
             self.panel = None;
@@ -1100,22 +1131,33 @@ impl PopupMenu {
             .finish();
             column = column.with_child(row);
         }
-        // A capped panel is a viewport over the rows — the cap, or the whole
-        // list when that is shorter, so a three-row directory does not leave
-        // five rows of empty panel in the tray.
-        let list: Box<dyn Element> = match self.max_visible_rows {
-            Some(max_rows) => {
-                let visible = max_rows.max(1).min(self.items.len().max(1)) as f32;
-                let height = visible * POPUP_ITEM_HEIGHT + (visible - 1.0) * POPUP_ITEM_SPACING;
-                ConstrainedBox::new(
-                    Scrollable::new(column.finish(), Axis::Vertical)
-                        .with_state(self.panel_scroll.state())
-                        .finish(),
-                )
-                .with_max_height(height)
-                .finish()
+        // A capped panel is a viewport over the rows — the explicit row cap,
+        // the shared height cap, or the whole list when it is shorter, so a
+        // three-row directory does not leave five rows of empty panel in the
+        // tray. The viewport is the same mechanism in every case, which is what
+        // keeps the wheel and the keyboard's reveal working on every menu.
+        let natural = self.rows_height();
+        let max_body = (self.max_height - POPUP_PANEL_PADDING * 2.0).max(0.0);
+        let row_cap_height = self.max_visible_rows.map(|max_rows| {
+            let visible = max_rows.max(1).min(self.items.len().max(1));
+            if self.items.is_empty() {
+                0.0
+            } else {
+                self.item_top(visible - 1) + self.items[visible - 1].height()
             }
-            None => column.finish(),
+        });
+        let height_cap = row_cap_height.map_or(max_body, |rows| rows.min(max_body));
+        self.scrollable = row_cap_height.is_some() || natural > max_body + 0.01;
+        let list: Box<dyn Element> = if self.scrollable {
+            ConstrainedBox::new(
+                Scrollable::new(column.finish(), Axis::Vertical)
+                    .with_state(self.panel_scroll.state())
+                    .finish(),
+            )
+            .with_max_height(height_cap)
+            .finish()
+        } else {
+            column.finish()
         };
         // A footer row hangs below the list at its own height and outside the
         // list's viewport: the cap is a window over the *items*, and a row that
@@ -1144,7 +1186,7 @@ impl PopupMenu {
     /// Only a change of row moves the offset, so the wheel keeps whatever the
     /// user scrolled to, and an open menu still shows the row it is on.
     fn reveal_highlighted_row(&mut self) {
-        if self.max_visible_rows.is_none() {
+        if !self.scrollable {
             return;
         }
         let highlighted = *self.highlight_index.borrow();
@@ -1166,7 +1208,7 @@ impl PopupMenu {
             return;
         }
         let top = self.item_top(index);
-        let bottom = top + POPUP_ITEM_HEIGHT;
+        let bottom = top + self.item_height(index);
         let wanted = if top < offset {
             top
         } else if bottom > offset + viewport {
@@ -1718,7 +1760,7 @@ impl Element for PopupMenuItemView {
         app: &AppContext,
     ) -> Vector2F {
         let size = vec2f(constraint.max.x.min(self.max_width), self.height());
-        let content_width = (size.x - 16.0).max(0.0);
+        let content_width = (size.x - POPUP_ITEM_PADDING_X * 2.0).max(0.0);
         self.build_content(app, content_width);
         self.size = Some(size);
         let content = self.content.as_mut().unwrap();
@@ -1728,7 +1770,10 @@ impl Element for PopupMenuItemView {
             app,
         );
         let content_size = content.size().unwrap_or(Vector2F::zero());
-        self.content_origin = vec2f(8.0, (size.y - content_size.y).max(0.0) / 2.0);
+        self.content_origin = vec2f(
+            POPUP_ITEM_PADDING_X,
+            (size.y - content_size.y).max(0.0) / 2.0,
+        );
         size
     }
 

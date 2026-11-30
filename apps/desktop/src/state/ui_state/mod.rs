@@ -300,6 +300,9 @@ pub struct UiState {
     pub agent_busy: bool,
     /// Whether the agent auto-approves `ask_user` questions (skip the ask).
     pub auto_approve: bool,
+    /// Whether the agent runs with agent teamwork enabled. The model popover's
+    /// first-level switch edits this and the settings store persists it.
+    pub agent_teamwork: bool,
     /// The app-wide command-approval policy. A change here is written to the
     /// store and copied into every pane, so the composer, the proposal path and
     /// a restart all read the same mode.

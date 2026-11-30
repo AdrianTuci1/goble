@@ -22,7 +22,7 @@ use goble_ui::elements::conversation_list_item::{
     SIDEBAR_SECTION_TOP_INSET, SIDEBAR_TITLE_LINE, SIDEBAR_TITLE_SIZE,
 };
 use goble_ui::elements::{
-    AgentCardUi, AppContext, Axis, ConstrainedBox, Container, ConversationEntry,
+    popover, AgentCardUi, AppContext, Axis, ConstrainedBox, Container, ConversationEntry,
     CrossAxisAlignment, EdgeInsets, Element, Empty, Expanded, Fill, Flex, HoverRow, MainAxisSize,
     Padding, PopupMenu, PopupMenuItem, PopupMenuPosition, Scrollable, SearchInput, Spacer, Text,
     Tooltip, TooltipPosition,
@@ -396,10 +396,6 @@ fn conversations_header(
         ),
     )
     .with_open(state.conversations_add_menu_open.clone())
-    .with_corner_radius(12.0)
-    .with_max_width(220.0)
-    .with_row_height(34.0)
-    .with_icon_size(14.0)
     .with_position(PopupMenuPosition::BelowEnd)
     .with_menu_id("sidebar.add-conversation")
     .with_on_select(move |index| {
@@ -513,10 +509,7 @@ fn workspaces_header(
     let menu_open = state.sidebar_menu_open.clone();
     let settings = PopupMenu::new(settings_trigger, items)
         .with_open(state.sidebar_menu_open.clone())
-        .with_corner_radius(12.0)
-        .with_max_width(220.0)
-        .with_row_height(44.0)
-        .with_icon_size(16.0)
+        .with_max_height(popover::max_height(state.window_size.y))
         // The current choice reads in the web's accent cyan, as bright as its
         // neighbours' white labels (the shared casing's dimmer Accent is kept
         // for the composer menus).
@@ -564,10 +557,6 @@ fn workspaces_header(
         ),
     )
     .with_open(state.sidebar_add_menu_open.clone())
-    .with_corner_radius(12.0)
-    .with_max_width(220.0)
-    .with_row_height(34.0)
-    .with_icon_size(14.0)
     .with_position(PopupMenuPosition::BelowEnd)
     .with_menu_id("sidebar.add-workspace")
     .with_on_select(move |index| {

@@ -260,6 +260,7 @@ impl UiState {
             agent_name: "Goble Agent".to_string(),
             agent_busy: false,
             auto_approve: false,
+            agent_teamwork: false,
             approval_mode: ApprovalMode::Manual,
             onboarding_open: false,
             onboarding_step: 0,
@@ -538,6 +539,7 @@ impl UiState {
         self.refresh_agent_name(desktop);
         self.refresh_settings(desktop);
         self.auto_approve = desktop.get_auto_approve();
+        self.agent_teamwork = desktop.get_agent_teamwork();
         // The app-wide approval policy: a stored mode wins; before one was
         // stored, mirror the legacy auto-approve switch.
         let mode = desktop

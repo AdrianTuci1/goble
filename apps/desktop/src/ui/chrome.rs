@@ -11,11 +11,11 @@ use std::rc::Rc;
 use goble_ui::color::ColorU;
 use goble_ui::elements::interactive::contains;
 use goble_ui::elements::{
-    AppContext, Axis, Border, ConstrainedBox, Container, CrossAxisAlignment, Divider, EdgeInsets,
-    Element, Empty, EventContext, Expanded, Fill, Flex, HoverRow, Icon, KeyHandler, LayoutContext,
-    MainAxisSize, MenuId, MenuPointer, PaintContext, Point, PopupMenu, PopupMenuItem,
-    PopupMenuPosition, ScrollState, Scrollable, SearchInput, SizeConstraint, Spacer, Stack, Text,
-    TextInput, Tooltip, TooltipPosition, TopbarButton,
+    popover, AppContext, Axis, Border, ConstrainedBox, Container, CrossAxisAlignment, Divider,
+    EdgeInsets, Element, Empty, EventContext, Expanded, Fill, Flex, HoverRow, Icon, KeyHandler,
+    LayoutContext, MainAxisSize, MenuId, MenuPointer, PaintContext, Point, PopupMenu,
+    PopupMenuItem, PopupMenuPosition, ScrollState, Scrollable, SearchInput, SizeConstraint, Spacer,
+    Stack, Text, TextInput, Tooltip, TooltipPosition, TopbarButton,
 };
 use goble_ui::event::{DispatchedEvent, BUTTON_PRIMARY};
 use goble_ui::geometry::{rectf, vec2f, PointF, RectF, Size2F, Vector2F};
@@ -73,16 +73,8 @@ const MAIN_SECTION_RIGHT_PADDING: f32 = 12.0;
 /// The side-panel section's inset on both sides.
 const SIDE_SECTION_PADDING: f32 = 12.0;
 
-/// The Overview popover's width, corner radius and the gap under its trigger.
-/// It is a list of the active pane's actions and live work, not a document, so
-/// it stays narrower than the Overview side tab it duplicates.
-const OVERVIEW_POPOVER_WIDTH: f32 = 344.0;
-const OVERVIEW_POPOVER_RADIUS: f32 = 12.0;
-const OVERVIEW_POPOVER_GAP: f32 = 6.0;
-/// The room the floating panel keeps from the window's edges, and the most of
-/// the window's height its scrolled body may take.
-const OVERVIEW_EDGE_MARGIN: f32 = 8.0;
-const OVERVIEW_MAX_HEIGHT_FRACTION: f32 = 0.6;
+// The Overview popover is the reference surface every other popover follows;
+// its dimensions come from the shared scale rather than local numbers.
 /// The popover's label in the window's shared open-menu state: it takes part in
 /// the one-menu-at-a-time rule and the root's outside-press/Escape dismissal.
 const OVERVIEW_MENU_ID: MenuId = "chrome.overview";
@@ -498,7 +490,7 @@ pub fn build_chrome_row(
     let more = PopupMenu::new(button(app, "ellipsis-vertical", "More"), more_items)
         .with_open(state.chrome_more_open.clone())
         .with_position(PopupMenuPosition::BelowEnd)
-        .with_max_width(240.0)
+        .with_max_height(popover::max_height(state.window_size.y))
         .with_window_width(state.window_size.x)
         .with_submenu_state(submenu_index, submenu_highlight, submenu_keyboard)
         .with_on_select(move |index| match index {
@@ -1341,16 +1333,13 @@ impl OverviewPopover {
 
     fn width(&self) -> f32 {
         match self.window {
-            Some(window) => {
-                OVERVIEW_POPOVER_WIDTH.min((window.x - OVERVIEW_EDGE_MARGIN * 2.0).max(220.0))
-            }
-            None => OVERVIEW_POPOVER_WIDTH,
+            Some(window) => popover::width((window.x - popover::EDGE_MARGIN * 2.0).max(0.0)),
+            None => popover::WIDTH,
         }
     }
 
     fn cap(&self) -> Option<f32> {
-        self.window
-            .map(|window| (window.y * OVERVIEW_MAX_HEIGHT_FRACTION).max(160.0))
+        self.window.map(|window| popover::max_height(window.y))
     }
 
     /// Below the trigger and trailing-aligned with it, then clamped inside the
@@ -1362,26 +1351,26 @@ impl OverviewPopover {
             return match anchor {
                 Some(anchor) => vec2f(
                     anchor.max_x() - size.x,
-                    anchor.max_y() + OVERVIEW_POPOVER_GAP,
+                    anchor.max_y() + popover::GAP,
                 ),
-                None => vec2f(0.0, CHROME_HEIGHT + OVERVIEW_POPOVER_GAP),
+                None => vec2f(0.0, CHROME_HEIGHT + popover::GAP),
             };
         };
         let (x, y) = match anchor {
             Some(anchor) => (
                 anchor.max_x() - size.x,
-                anchor.max_y() + OVERVIEW_POPOVER_GAP,
+                anchor.max_y() + popover::GAP,
             ),
             None => (
-                window.x - size.x - OVERVIEW_EDGE_MARGIN,
-                CHROME_HEIGHT + OVERVIEW_POPOVER_GAP,
+                window.x - size.x - popover::EDGE_MARGIN,
+                CHROME_HEIGHT + popover::GAP,
             ),
         };
         vec2f(
-            x.min(window.x - size.x - OVERVIEW_EDGE_MARGIN)
-                .max(OVERVIEW_EDGE_MARGIN),
-            y.min(window.y - size.y - OVERVIEW_EDGE_MARGIN)
-                .max(OVERVIEW_EDGE_MARGIN),
+            x.min(window.x - size.x - popover::EDGE_MARGIN)
+                .max(popover::EDGE_MARGIN),
+            y.min(window.y - size.y - popover::EDGE_MARGIN)
+                .max(popover::EDGE_MARGIN),
         )
     }
 
@@ -1655,12 +1644,12 @@ fn overview_popover_header(
 ) -> Box<dyn Element> {
     let close = TopbarButton::new(
         Icon::new("x-close")
-            .with_size(12.0)
+            .with_size(popover::CLOSE_ICON_SIZE)
             .with_theme_color(ColorToken::Muted, app)
             .finish(),
     )
-    .with_size(22.0)
-    .with_corner_radius(6.0)
+    .with_size(popover::CLOSE_BOX_SIZE)
+    .with_corner_radius(popover::ROW_RADIUS)
     .with_on_click(move || (on_close.borrow_mut())())
     .finish();
     Container::new(
@@ -1670,7 +1659,7 @@ fn overview_popover_header(
             .with_spacing(8.0)
             .with_child(
                 Text::new("Overview")
-                    .with_font_size(13.0)
+                    .with_font_size(popover::TITLE_SIZE)
                     .with_weight(FontWeight::Medium)
                     .with_theme_color(ColorToken::Text, app)
                     .with_max_lines(1)
@@ -1697,14 +1686,14 @@ fn overview_row_content(
         .with_spacing(8.0)
         .with_child(
             Icon::new(icon)
-                .with_size(14.0)
+                .with_size(popover::ICON_SIZE)
                 .with_theme_color(ColorToken::Muted, app)
                 .finish(),
         )
         .with_child(
             Expanded::new(
                 Text::new(label.to_string())
-                    .with_font_size(12.5)
+                    .with_font_size(popover::LABEL_SIZE)
                     .with_theme_color(label_color, app)
                     .with_max_lines(1)
                     .finish(),
@@ -1714,7 +1703,7 @@ fn overview_row_content(
     if let Some(trailing) = trailing.filter(|value| !value.trim().is_empty()) {
         row = row.with_child(
             Text::new(trailing)
-                .with_font_size(10.5)
+                .with_font_size(popover::META_SIZE)
                 .with_theme_color(ColorToken::Muted, app)
                 .with_max_lines(1)
                 .finish(),
@@ -1737,8 +1726,13 @@ fn overview_action_row(
     let click_close = Rc::clone(&on_close);
     let row = HoverRow::new(content)
         .with_selected(selected)
-        .with_padding(EdgeInsets::new(6.0, 5.0, 6.0, 5.0))
-        .with_corner_radius(6.0)
+        .with_padding(EdgeInsets::new(
+            popover::ROW_PADDING_X,
+            popover::ROW_PADDING_Y,
+            popover::ROW_PADDING_X,
+            popover::ROW_PADDING_Y,
+        ))
+        .with_corner_radius(popover::ROW_RADIUS)
         .with_on_click(move || {
             (click_run.borrow_mut())();
             if closes {
@@ -1774,13 +1768,13 @@ fn overview_section_header(
             } else {
                 "chevron-down"
             })
-            .with_size(11.0)
+            .with_size(popover::SECTION_ICON_SIZE)
             .with_theme_color(ColorToken::Muted, app)
             .finish(),
         )
         .with_child(
             Text::new(label.to_string())
-                .with_font_size(11.0)
+                .with_font_size(popover::SECTION_SIZE)
                 .with_weight(FontWeight::Medium)
                 .with_theme_color(ColorToken::Muted, app)
                 .with_max_lines(1)
@@ -1789,15 +1783,15 @@ fn overview_section_header(
         .with_child(Spacer::new().finish())
         .with_child(
             Text::new(count.to_string())
-                .with_font_size(10.0)
+                .with_font_size(popover::META_SIZE)
                 .with_theme_color(ColorToken::Muted, app)
                 .finish(),
         )
         .finish();
     let row = HoverRow::new(content)
         .with_selected(selected)
-        .with_padding(EdgeInsets::new(8.0, 4.0, 6.0, 4.0))
-        .with_corner_radius(6.0)
+        .with_padding(EdgeInsets::new(8.0, 4.0, popover::ROW_PADDING_X, 4.0))
+        .with_corner_radius(popover::ROW_RADIUS)
         .with_on_click(move || (click_run.borrow_mut())())
         .finish();
     (row, OverviewAction { run, closes: false })
@@ -1806,12 +1800,12 @@ fn overview_section_header(
 fn overview_empty_line(app: &AppContext, text: &str) -> Box<dyn Element> {
     Container::new(
         Text::new(text.to_string())
-            .with_font_size(12.0)
+            .with_font_size(popover::EMPTY_SIZE)
             .with_theme_color(ColorToken::Muted, app)
             .with_max_lines(1)
             .finish(),
     )
-    .with_padding(EdgeInsets::new(24.0, 3.0, 6.0, 5.0))
+    .with_padding(EdgeInsets::new(24.0, 3.0, popover::ROW_PADDING_X, 5.0))
     .finish()
 }
 
@@ -1823,7 +1817,7 @@ fn overview_info_row(app: &AppContext, icon: &'static str, label: &str) -> Box<d
         None,
         ColorToken::Text,
     ))
-    .with_padding(EdgeInsets::new(24.0, 4.0, 6.0, 4.0))
+    .with_padding(EdgeInsets::new(24.0, 4.0, popover::ROW_PADDING_X, 4.0))
     .finish()
 }
 
@@ -1845,12 +1839,12 @@ impl OverviewSeeAll {
     fn new(app: &AppContext, expanded: bool, on_click: impl FnMut() + 'static) -> Self {
         let label = if expanded { "See less" } else { "See all" };
         let muted = Text::new(label)
-            .with_font_size(12.0)
+            .with_font_size(popover::EMPTY_SIZE)
             .with_theme_color(ColorToken::Muted, app)
             .with_max_lines(1)
             .finish();
         let ink = Text::new(label)
-            .with_font_size(12.0)
+            .with_font_size(popover::EMPTY_SIZE)
             .with_theme_color(ColorToken::Text, app)
             .with_max_lines(1)
             .finish();
@@ -1859,7 +1853,7 @@ impl OverviewSeeAll {
             ink,
             // The leading inset puts the label on the rows' text x, while the
             // space to its right and below keeps a comfortable target.
-            padding: EdgeInsets::new(0.0, 4.0, 6.0, 4.0),
+            padding: EdgeInsets::new(0.0, 4.0, popover::ROW_PADDING_X, 4.0),
             on_click: Rc::new(RefCell::new(on_click)),
             pressed: false,
             size: None,
@@ -1966,7 +1960,7 @@ fn build_overview_popover_content(
     let mut body = Flex::column()
         .with_main_axis_size(MainAxisSize::Min)
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .with_spacing(2.0)
+        .with_spacing(popover::ROW_SPACING)
         .with_child(overview_popover_header(app, Rc::clone(&on_close)));
 
     let on_diff = actions.on_diff_panel.clone();
@@ -2145,8 +2139,8 @@ fn build_overview_popover_content(
     let panel = Container::new(scroll)
         .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
         .with_border(Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)))
-        .with_corner_radius(OVERVIEW_POPOVER_RADIUS)
-        .with_padding(EdgeInsets::uniform(8.0))
+        .with_corner_radius(popover::RADIUS)
+        .with_padding(EdgeInsets::uniform(popover::PADDING))
         .finish();
     (Rc::new(RefCell::new(panel)), flat)
 }
@@ -2448,7 +2442,7 @@ fn build_overview_content(
     .with_open(side_panel_menu_open())
     .with_menu_id("chrome.side-panel")
     .with_position(PopupMenuPosition::BelowEnd)
-    .with_max_width(210.0)
+    .with_max_height(popover::max_height(state.window_size.y))
     .with_on_select(move |index| match index {
         0 => (on_max.borrow_mut())(),
         1 => (on_close.borrow_mut())(),

@@ -41,6 +41,9 @@ impl DesktopState {
     /// composer's thinking level, held per conversation. Unset means on — the
     /// harness plans a turn in explicit steps unless the user turned it off.
     pub fn get_chat_reasoning(&self, chat_id: &str) -> bool {
+        if let Some(level) = self.get_chat_thinking_level(chat_id) {
+            return level != "off";
+        }
         self.store
             .lock()
             .get_setting(&format!("chat.{chat_id}.reasoning"))
@@ -50,13 +53,57 @@ impl DesktopState {
             .unwrap_or(true)
     }
 
-    /// Persist the thinking level the composer picked for `chat_id`, so the next
-    /// turn on that conversation runs the way the tray says.
+    /// The exact thinking level a conversation last picked, by the id its
+    /// model/integration advertises (`off`, `on`, `low`, `high`, …). `None`
+    /// when no level has been stored, so the caller can fall back to the
+    /// legacy on/off reasoning flag.
+    pub fn get_chat_thinking_level(&self, chat_id: &str) -> Option<String> {
+        self.store
+            .lock()
+            .get_setting(&format!("chat.{chat_id}.thinking"))
+            .ok()
+            .flatten()
+            .filter(|value| !value.trim().is_empty())
+    }
+
+    /// Persist the exact thinking level the composer picked for `chat_id`, so
+    /// the next turn and the reopened tray read the same level the user chose.
+    pub fn set_chat_thinking_level(&self, chat_id: &str, level: &str) -> anyhow::Result<()> {
+        self.store.lock().set_setting(
+            &format!("chat.{chat_id}.thinking"),
+            level.trim(),
+        )?;
+        Ok(())
+    }
+
+    /// Persist the legacy boolean reasoning view of a thinking level, so an
+    /// older reader still sees the off/on state it understands.
     pub fn set_chat_reasoning(&self, chat_id: &str, enabled: bool) -> anyhow::Result<()> {
         self.store.lock().set_setting(
             &format!("chat.{chat_id}.reasoning"),
             if enabled { "on" } else { "off" },
         )?;
+        Ok(())
+    }
+
+    /// Whether the agent runs with agent teamwork enabled. The model
+    /// popover's first-level switch reads this, so the choice is restored on
+    /// the next launch and is the same for every pane.
+    pub fn get_agent_teamwork(&self) -> bool {
+        self.store
+            .lock()
+            .get_setting("agent_teamwork")
+            .ok()
+            .flatten()
+            .map(|value| value == "1" || value == "true")
+            .unwrap_or(false)
+    }
+
+    /// Persist the agent-teamwork switch from the model popover.
+    pub fn set_agent_teamwork(&self, enabled: bool) -> anyhow::Result<()> {
+        self.store
+            .lock()
+            .set_setting("agent_teamwork", if enabled { "1" } else { "0" })?;
         Ok(())
     }
 

@@ -24,6 +24,7 @@ use std::rc::Rc;
 
 use goble_ui::color::ColorU;
 use goble_ui::elements::{
+    popover,
     AppContext, Axis, Border, Button, ButtonVariant, ConstrainedBox, Container, CrossAxisAlignment,
     Divider, EdgeInsets, Element, Empty, Expanded, Fill, Flex, HoverRow, Icon, IconButton,
     KeyHandler, LayoutContext, MainAxisAlignment, MainAxisSize, PaintContext, Point, PopupMenu,
@@ -510,6 +511,7 @@ fn build_review_topbar(
     )
     .with_open(state.review_uncommitted_open.clone())
     .with_position(PopupMenuPosition::Below)
+    .with_max_height(popover::max_height(state.window_size.y))
     .with_on_select(|_| {})
     .finish();
     let counts = Flex::row()
@@ -559,6 +561,7 @@ fn build_review_topbar(
     )
     .with_open(state.review_commit_open.clone())
     .with_position(PopupMenuPosition::Below)
+    .with_max_height(popover::max_height(state.window_size.y))
     .with_on_select(|_| {})
     .finish();
     let split = Flex::row()
@@ -969,7 +972,6 @@ fn commit_split(
     let menu = PopupMenu::new(trigger, items)
         .with_open(open)
         .with_position(PopupMenuPosition::BelowEnd)
-        .with_corner_radius(0.0)
         .with_on_select(move |index| {
             let action = match index {
                 0 => DiffPanelAction::Push,

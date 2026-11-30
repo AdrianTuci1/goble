@@ -65,10 +65,6 @@ pub(crate) fn build_project_pill(
         project_menu::items(actions, ProjectMenuContext::Composer, no_project),
     )
     .with_open(state.project_menu_open.clone())
-    .with_corner_radius(12.0)
-    .with_max_width(220.0)
-    .with_row_height(34.0)
-    .with_icon_size(14.0)
     .with_position(PopupMenuPosition::Above)
     .with_menu_id("composer.project-pill")
     .with_on_select(move |index| {

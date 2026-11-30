@@ -6159,4 +6159,112 @@ mod tests {
         assert!(texts.iter().any(|text| text == "Nightly audit"));
         assert!(!texts.iter().any(|text| text == "PR digest"));
     }
+
+    #[test]
+    fn the_overview_popover_is_the_measured_reference_scale() {
+        use goble_ui::elements::popover;
+
+        let app = AppContext::default();
+        let (mut root, state, _dir) = app_root();
+        {
+            let mut s = state.borrow_mut();
+            s.right_sidebar_open = true;
+            *s.chrome_overview_open.borrow_mut() = true;
+        }
+        state.borrow_mut().side_tabs = vec![SideTabKind::Overview];
+        state.borrow_mut().active_side_tab = 0;
+        let commands = render_element(&mut root, window(), &app);
+
+        let panel = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::FillRect {
+                    rect,
+                    corner_radius,
+                    ..
+                } if (*corner_radius - popover::RADIUS).abs() < 0.01
+                    && rect.width() > 300.0 =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .expect("the Overview popover draws its casing");
+        assert!(
+            (panel.width() - popover::WIDTH).abs() < 0.01,
+            "the reference width is measured, not guessed: {panel:?}"
+        );
+        assert!(
+            panel.height() <= popover::max_height(window().y) + 0.5,
+            "the popover body never passes the shared height cap: {panel:?}"
+        );
+
+        let row = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::FillRect {
+                    rect,
+                    corner_radius,
+                    ..
+                } if (*corner_radius - popover::ROW_RADIUS).abs() < 0.01
+                    && rect.height() > 20.0
+                    && rect.height() < 40.0
+                    && rect.width() > 300.0
+                    && rect.width() < panel.width() =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .expect("the Overview popover draws a selected row");
+        assert!(
+            (row.height() - popover::ROW_HEIGHT).abs() < 0.01,
+            "the reference row height is the measured 25pt: {row:?}"
+        );
+        assert!(
+            (row.min_x() - (panel.min_x() + popover::PADDING)).abs() < 0.01,
+            "the panel's measured inset holds the row: {row:?} in {panel:?}"
+        );
+
+        let label = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText {
+                    text,
+                    font_size,
+                    origin,
+                    ..
+                } if text == "Review"
+                    && origin.x >= panel.min_x()
+                    && origin.x <= panel.max_x()
+                    && origin.y >= panel.min_y()
+                    && origin.y <= panel.max_y() =>
+                {
+                    Some(*font_size)
+                }
+                _ => None,
+            })
+            .expect("the Review row label");
+        assert!((label - popover::LABEL_SIZE).abs() < 0.01);
+        let icon = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawIcon {
+                    name,
+                    size,
+                    origin,
+                    ..
+                } if name == "review-file"
+                    && origin.x >= panel.min_x()
+                    && origin.x <= panel.max_x()
+                    && origin.y >= panel.min_y()
+                    && origin.y <= panel.max_y() =>
+                {
+                    Some(*size)
+                }
+                _ => None,
+            })
+            .expect("the Review row glyph");
+        assert!((icon - popover::ICON_SIZE).abs() < 0.01);
+    }
 }

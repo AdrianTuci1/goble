@@ -378,6 +378,7 @@ pub fn make_actions(
     let on_skip_ask = Rc::clone(&state);
     let on_command_decision = Rc::clone(&state);
     let on_toggle_auto_approve = Rc::clone(&state);
+    let on_toggle_agent_teamwork = Rc::clone(&state);
     let on_select_approval_mode_state = Rc::clone(&state);
     let on_select_thinking_state = Rc::clone(&state);
     let on_toggle_vim_mode = Rc::clone(&state);
@@ -586,6 +587,7 @@ pub fn make_actions(
     let desktop_skip = desktop.clone();
     let desktop_command = desktop.clone();
     let desktop_auto = desktop.clone();
+    let desktop_teamwork = desktop.clone();
     let desktop_approval_mode = desktop.clone();
     let desktop_thinking = desktop.clone();
     let desktop_vim = desktop.clone();
@@ -838,6 +840,18 @@ pub fn make_actions(
                 }
             }
         }));
+    // The model popover's first-level "Enable agent teamwork" switch. The
+    // state changes on the frame of the press and the settings store keeps it,
+    // so reopening the card (or restarting) reads the same value.
+    let action_toggle_agent_teamwork: Rc<RefCell<dyn FnMut(bool)>> =
+        Rc::new(RefCell::new(move |enabled: bool| {
+            on_toggle_agent_teamwork.borrow_mut().agent_teamwork = enabled;
+            if let Some(desktop) = &desktop_teamwork {
+                if let Err(e) = desktop.set_agent_teamwork(enabled) {
+                    log::warn!("set_agent_teamwork failed: {e}");
+                }
+            }
+        }));
     // The pane's approval mode: how a proposed command reaches the shell. The
     // control and Shift+Tab both land here, so the pane's stored mode is the
     // one policy the turn and the composer read.
@@ -870,9 +884,12 @@ pub fn make_actions(
                 return;
             }
             if let Some(desktop) = &desktop_thinking {
-                if let Err(e) = desktop.set_chat_reasoning(&chat_id, level == "on") {
-                    log::warn!("set_chat_reasoning for {chat_id} failed: {e}");
+                if let Err(e) = desktop.set_chat_thinking_level(&chat_id, &level) {
+                    log::warn!("set_chat_thinking_level for {chat_id} failed: {e}");
                 }
+                // Keep the legacy boolean view in step for readers that still
+                // ask the two-state question.
+                let _ = desktop.set_chat_reasoning(&chat_id, level != "off");
             }
         }));
     // A taken model: the pane's own choice, from the flat list or from the
@@ -1881,6 +1898,7 @@ pub fn make_actions(
             },
         )),
         on_toggle_auto_approve: action_toggle_auto_approve.clone(),
+        on_toggle_agent_teamwork: action_toggle_agent_teamwork.clone(),
         on_select_approval_mode: action_select_approval_mode.clone(),
         on_thinking_select: action_select_thinking.clone(),
         on_toggle_vim_mode: action_toggle_vim_mode.clone(),

@@ -3,8 +3,8 @@ use std::rc::Rc;
 
 use crate::elements::interactive::{contains, handle_mouse_event, InteractiveState};
 use crate::elements::{
-    AppContext, AppMark, Border, Container, CrossAxisAlignment, EdgeInsets, Element, Empty,
-    EventContext, Expanded, Fill, Flex, HoverRow, Icon, LayoutContext, MainAxisAlignment,
+    popover, AppContext, AppMark, Border, Container, CrossAxisAlignment, EdgeInsets, Element,
+    Empty, EventContext, Expanded, Fill, Flex, HoverRow, Icon, LayoutContext, MainAxisAlignment,
     MainAxisSize, MenuClose, MenuId, MenuPointer, Padding, PaintContext, Point, SizeConstraint,
     Stack, Text, TopbarButton,
 };
@@ -72,7 +72,7 @@ const TEXT_INSET: f32 = CARD_CONTENT_INSET + TEXT_GUTTER;
 /// The widest the card's tray grows before its rows' own width is what it takes.
 /// Wide enough for "Delete conversation" on one line with the row's own
 /// padding, since the tray now opens beside the dots where that width is free.
-const TRAY_MAX_WIDTH: f32 = 200.0;
+const TRAY_MAX_WIDTH: f32 = popover::WIDTH;
 
 /// How far the tray's top sits below the card the control is on.
 const TRAY_GAP: f32 = 4.0;
@@ -81,11 +81,11 @@ const TRAY_GAP: f32 = 4.0;
 /// the rich input's controls open beside themselves, so the two trays read as
 /// one surface (see `PopupMenu`). The chat card's own tray keeps this; the
 /// sidebar rows use the DSH context-menu metrics below.
-const TRAY_RADIUS: f32 = 6.0;
+const TRAY_RADIUS: f32 = popover::RADIUS;
 /// The tray's vertical padding, and the horizontal inset each of its rows keeps
 /// for its own content. The tray itself has no horizontal padding: a row's band
 /// spans the tray edge to edge.
-const TRAY_PADDING: f32 = 8.0;
+const TRAY_PADDING: f32 = popover::PADDING;
 
 // -- the sidebar rows' context menus (DSH's `Menu` primitive) ----------------
 //
@@ -110,26 +110,24 @@ const TRAY_PADDING: f32 = 8.0;
 const SIDEBAR_MENU_MIN_WIDTH: f32 = 144.0;
 /// The widest a sidebar tray grows: DSH's `.list` caps at 360px, a sidebar row's
 /// menu keeps inside the sidebar's own budget.
-const SIDEBAR_MENU_MAX_WIDTH: f32 = 240.0;
-/// The casing's own padding (DSH's `.list { padding: 4px }`).
-const SIDEBAR_MENU_PADDING: f32 = 4.0;
-/// The casing's radius: DSH's `--dsw-radius-lg` (16px).
-const SIDEBAR_MENU_RADIUS: f32 = 16.0;
-/// A row band's radius: DSH's `--dsw-radius-md` (12px).
-const SIDEBAR_MENU_ROW_RADIUS: f32 = 12.0;
-/// A row's height: DSH's `.item { min-height: 34px }` (the label's 20px line
-/// plus the 6px padding above and below is 32, so the row pads to 34).
-const SIDEBAR_MENU_ROW_HEIGHT: f32 = 34.0;
-/// A row's label: DSH's `.item { font-size: 13px; line-height: 20px }`.
-const SIDEBAR_MENU_LABEL_SIZE: f32 = 13.0;
-const SIDEBAR_MENU_LABEL_LINE: f32 = 20.0;
-/// The gap between a row's icon and its label (DSH `.item { gap: 6px }`).
+const SIDEBAR_MENU_MAX_WIDTH: f32 = popover::WIDTH;
+/// The casing's own padding: the shared popover inset.
+const SIDEBAR_MENU_PADDING: f32 = popover::PADDING;
+/// The casing's radius: the Overview popover's 12pt.
+const SIDEBAR_MENU_RADIUS: f32 = popover::RADIUS;
+/// A row band's radius.
+const SIDEBAR_MENU_ROW_RADIUS: f32 = popover::ROW_RADIUS;
+/// A row's height: the Overview popover's measured row.
+const SIDEBAR_MENU_ROW_HEIGHT: f32 = popover::ROW_HEIGHT;
+/// A row's label: the Overview popover's label scale.
+const SIDEBAR_MENU_LABEL_SIZE: f32 = popover::LABEL_SIZE;
+const SIDEBAR_MENU_LABEL_LINE: f32 = 15.0;
+/// The gap between a row's icon and its label.
 const SIDEBAR_MENU_ICON_GAP: f32 = 6.0;
-/// A row's leading icon box (DSH `.itemIcon { width/height: 14px }`).
-const SIDEBAR_MENU_ICON_SIZE: f32 = 14.0;
-/// A row's own horizontal padding inside the casing (DSH `.item { padding: 6px
-/// 8px }`; the 4px casing padding puts the content 12px inside the card).
-const SIDEBAR_MENU_ROW_PADDING_X: f32 = 8.0;
+/// A row's leading icon box.
+const SIDEBAR_MENU_ICON_SIZE: f32 = popover::ICON_SIZE;
+/// A row's own horizontal padding inside the casing.
+const SIDEBAR_MENU_ROW_PADDING_X: f32 = popover::ROW_PADDING_X;
 /// A separator's rule and breathing room (DSH `.separator { height: .5px;
 /// margin: 3px 8px }`).
 const SIDEBAR_MENU_SEPARATOR_HEIGHT: f32 = 0.5;

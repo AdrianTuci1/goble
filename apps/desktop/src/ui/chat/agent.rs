@@ -678,6 +678,7 @@ pub fn build_agent_chat(
         {
             let on_model_select = actions.on_model_select.clone();
             let on_thinking_select = actions.on_thinking_select.clone();
+            let on_toggle_teamwork = actions.on_toggle_agent_teamwork.clone();
             let on_configure = actions.on_open_models_settings.clone();
             let tray = ComposerModelTray::new(
                 tray_harnesses.clone(),
@@ -686,6 +687,13 @@ pub fn build_agent_chat(
             )
             .with_current(controls.model.clone(), controls.thinking.clone())
             .with_credential_source(state.llm_credential_source.clone())
+            .with_teamwork(state.agent_teamwork)
+            .with_on_toggle_teamwork(move |enabled| {
+                (on_toggle_teamwork.borrow_mut())(enabled);
+            })
+            .with_max_height(goble_ui::elements::popover::max_height(
+                state.window_size.y,
+            ))
             .with_on_select_model(move |row| {
                 if let Some(id) = tray_model_ids.get(row) {
                     if id.starts_with("__configure__:") {

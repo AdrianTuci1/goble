@@ -9,7 +9,7 @@ use crate::elements::conversation_list_item::truncate_with_ellipsis;
 use crate::elements::model_tray::MODEL_MENU_VIEWPORT_INSET;
 use crate::elements::text::measure_text;
 use crate::elements::{
-    harness_bar_mark, AppContext, ApprovalMode, Border, ComposerButton, ComposerModelTray,
+    popover, harness_bar_mark, AppContext, ApprovalMode, Border, ComposerButton, ComposerModelTray,
     ConstrainedBox, Container, ContextPill, CrossAxisAlignment, DiffSummary, EdgeInsets, Element,
     Empty, Expanded, Fill, Flex, Icon, LayoutContext, MainAxisSize, ModelTrayBounds, ModelTrayKey,
     Padding, PaintContext, PanelScroll, PillTraySide, Point, PopupMenu, PopupMenuItem,
@@ -1621,7 +1621,7 @@ impl ChatComposer {
                     mode.display_description()
                 ))
                 .with_tray_side(PillTraySide::Above)
-                .with_menu_max_width(360.0);
+                .with_menu_max_width(popover::WIDTH);
         if let Some(cb) = self.on_select_approval_mode.clone() {
             let items = ApprovalMode::DISPLAY_ORDER
                 .iter()
@@ -1827,7 +1827,7 @@ impl ChatComposer {
                 .with_open(self.attach_menu_open.clone())
                 .with_highlight_index(self.attach_menu_highlight.clone())
                 .with_position(PopupMenuPosition::Above)
-                .with_max_width(240.0)
+                .with_max_height(popover::MAX_HEIGHT)
                 .with_on_select(move |index| {
                     *open.borrow_mut() = false;
                     if custom_for_click {

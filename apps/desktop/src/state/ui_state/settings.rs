@@ -83,12 +83,16 @@ impl UiState {
             if chat_id.trim().is_empty() {
                 continue;
             }
-            let level = if desktop.get_chat_reasoning(&chat_id) {
-                "on"
-            } else {
-                "off"
-            };
-            self.pane_controls_mut(pane_id).thinking = level.to_string();
+            let level = desktop
+                .get_chat_thinking_level(&chat_id)
+                .unwrap_or_else(|| {
+                    if desktop.get_chat_reasoning(&chat_id) {
+                        "on".to_string()
+                    } else {
+                        "off".to_string()
+                    }
+                });
+            self.pane_controls_mut(pane_id).thinking = level;
         }
     }
 

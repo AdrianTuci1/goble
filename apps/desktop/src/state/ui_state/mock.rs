@@ -120,6 +120,7 @@ impl UiState {
             agent_name: "Goble Agent".to_string(),
             agent_busy: false,
             auto_approve: false,
+            agent_teamwork: false,
             approval_mode: ApprovalMode::Manual,
             onboarding_open: false,
             onboarding_step: 0,

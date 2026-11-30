@@ -289,6 +289,9 @@ pub struct UiSnapshot {
     pub pane_live_work: HashMap<u64, Vec<PaneWorkItem>>,
     /// Whether the agent auto-approves `ask_user` questions.
     pub auto_approve: bool,
+    /// Whether the model popover's agent-teamwork switch is on, as persisted in
+    /// the settings store.
+    pub agent_teamwork: bool,
     /// The app-wide approval policy the composer menu and the settings page
     /// draw.
     pub approval_mode: goble_ui::ApprovalMode,

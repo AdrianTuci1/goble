@@ -182,7 +182,6 @@ fn overlay_content(
         let menu = PopupMenu::new(trigger, items)
             .with_open(open)
             .with_position(PopupMenuPosition::Below)
-            .with_max_width(220.0)
             .with_on_select(move |index| {
                 if let Some(page) = pages.get(index).copied() {
                     (dispatch.borrow_mut())(SettingsAction::Navigate(page));

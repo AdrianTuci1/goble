@@ -2981,7 +2981,7 @@ fn the_slash_menu_opens_above_the_composer_without_moving_anything() {
                 color,
                 corner_radius,
             } if *color == app.theme.color(ColorToken::SurfaceRaised)
-                && (*corner_radius - 8.0).abs() < 0.01 =>
+                && (*corner_radius - crate::elements::popover::RADIUS).abs() < 0.01 =>
             {
                 Some(*rect)
             }
@@ -3025,7 +3025,7 @@ fn the_slash_menu_opens_above_the_composer_without_moving_anything() {
             matches!(command, RenderCommand::FillRect { rect, color, corner_radius }
                 if *rect == panel_card
                     && *color == app.theme.color(ColorToken::SurfaceRaised)
-                    && (*corner_radius - 8.0).abs() < 0.01)
+                    && (*corner_radius - crate::elements::popover::RADIUS).abs() < 0.01)
         })
         .expect("the menu panel is in the last layer");
     assert!(

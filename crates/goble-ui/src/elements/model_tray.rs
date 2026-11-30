@@ -30,8 +30,8 @@ use crate::elements::conversation_list_item::truncate_with_ellipsis;
 use crate::elements::icon::icon_atlas_name;
 use crate::elements::interactive::contains;
 use crate::elements::{
-    AppContext, Element, EventContext, LayoutContext, MenuClose, MenuId, MenuPointer, PaintContext,
-    Point, SizeConstraint,
+    popover, AppContext, Element, EventContext, LayoutContext, MenuClose, MenuId, MenuPointer,
+    PaintContext, Point, SizeConstraint, Switch,
 };
 use crate::event::DispatchedEvent;
 use crate::geometry::{rectf, vec2f, RectF, Vector2F};
@@ -49,68 +49,65 @@ pub const MODEL_TRAY_ROWS: usize = 8;
 /// other menu.
 pub const MODEL_TRAY_MENU_ID: MenuId = "composer.model";
 
-/// The width the card's root pane keeps: DSH's 240pt settings-menu casing
-/// (`ModelSelect.module.css` `.settingsMenu`). A window narrower than the card
-/// shrinks it instead of letting it run off the edge, exactly as DSH does with
-/// `min(240px, 100vw - 24px)`.
-const ROOT_WIDTH: f32 = 240.0;
-const MIN_WIDTH: f32 = 420.0;
-const MAX_WIDTH: f32 = 760.0;
-/// The design cap on the card's height (DSH clamps it to the window:
-/// `max-height: min(360px, calc(100dvh - 96px))`).
-const MAX_HEIGHT: f32 = 560.0;
-/// The air between the card and the chip it hangs from (DSH:
-/// `bottom: calc(anchor(top) + 8px)`).
-const CARD_GAP: f32 = 8.0;
-/// DSH clamps its portaled card 12pt inside the layout viewport (`.menu`
-/// `left: 12px` / `right: 12px`); the composer card is this surface's
-/// viewport, so the card keeps the same inset inside it. The composer publishes
-/// its card width minus twice this inset, so the card also max-sizes against
-/// DSH's `min(240px/420px, 100vw - 24px)` bounds.
+/// The card follows the Overview popover's measured width range and height
+/// cap. The root pane, the model list and the effort list are all the same
+/// surface, so none of them is narrower or taller than the reference.
+const ROOT_WIDTH: f32 = popover::WIDTH;
+const MIN_WIDTH: f32 = popover::MIN_WIDTH;
+const MAX_WIDTH: f32 = popover::WIDTH;
+/// The fallback height cap, used by a bare tray with no host window size.
+const MAX_HEIGHT: f32 = popover::MAX_HEIGHT;
+/// The air between the card and the chip it hangs from.
+const CARD_GAP: f32 = popover::GAP;
+/// The host clamps its portaled card 12pt inside the composer card.
 pub const MODEL_MENU_VIEWPORT_INSET: f32 = 12.0;
-/// DSH's menu surface (`MenuSurface.module.css`: `--dsw-radius-lg` = 16pt) and
-/// its 4pt casing padding (`ModelSelect.module.css` `.menu { padding: 4px }`).
-const CARD_RADIUS: f32 = 16.0;
-const CARD_PADDING: f32 = 4.0;
-/// A row/cell inside the surface: DSH `--dsw-radius-md` = 12pt
-/// (`.option`/`.cell { border-radius: var(--dsw-radius-md) }`).
-const ROW_RADIUS: f32 = 12.0;
+/// DSH's menu surface: the shared popover casing and inset.
+const CARD_RADIUS: f32 = popover::RADIUS;
+const CARD_PADDING: f32 = popover::PADDING;
+/// A row/cell inside the surface: the shared popover row.
+const ROW_RADIUS: f32 = popover::ROW_RADIUS;
 
-/// A cell/row: the shared menu row's 32pt rhythm, its content inset, the gap
-/// between its boxes and the glyph gaps. DSH's model menu rows are 34pt; the
-/// composer's other menus use 32 + a 2pt gap, so the model card follows the
-/// menu material it shares rather than the figma page's row height.
-const ROW_HEIGHT: f32 = 32.0;
-const ROW_SPACING: f32 = 2.0;
-/// DSH `.option` padding-x (5px 7px rows); the root pane's `.cell` uses
-/// [`CELL_PAD_X`] (0 8px).
-const ROW_PAD_X: f32 = 7.0;
-const CELL_PAD_X: f32 = 8.0;
+/// A cell/row: the Overview popover's measured row height and insets.
+const ROW_HEIGHT: f32 = popover::ROW_HEIGHT;
+const ROW_SPACING: f32 = popover::ROW_SPACING;
+const ROW_PAD_X: f32 = popover::ROW_PADDING_X;
+const CELL_PAD_X: f32 = popover::ROW_PADDING_X;
 const ROW_GAP: f32 = 6.0;
-const CHECK_SIZE: f32 = 14.0;
-const CHEVRON_SIZE: f32 = 12.0;
+const CHECK_SIZE: f32 = popover::ICON_SIZE;
+const CHEVRON_SIZE: f32 = popover::SECTION_ICON_SIZE;
 
-/// A provider/group heading over its rows: 4 above, the 16pt line, 2 below;
-/// groups are 3 apart.
-const GROUP_HEIGHT: f32 = 22.0;
-const GROUP_PAD_X: f32 = 7.0;
-const GROUP_PAD_TOP: f32 = 4.0;
-const GROUP_GAP: f32 = 3.0;
+/// A provider/group heading over its rows.
+const GROUP_HEIGHT: f32 = 20.0;
+const GROUP_PAD_X: f32 = popover::ROW_PADDING_X;
+const GROUP_PAD_TOP: f32 = 3.0;
+const GROUP_GAP: f32 = 2.0;
 
 /// A status row inside the card.
 const STATUS_HEIGHT: f32 = 28.0;
+/// The nested pane's header band, and where its list starts below it.
+const PANE_HEADER_HEIGHT: f32 = 32.0;
+/// The model list starts below its header, search field and the gap after it.
+const MODEL_LIST_TOP: f32 = 66.0;
+/// The Settings switch's 44x24 box, the real component the teamwork row uses.
+const TEAMWORK_SWITCH_WIDTH: f32 = 44.0;
+const TEAMWORK_SWITCH_HEIGHT: f32 = 24.0;
+/// The effort list starts directly below its header.
+const EFFORT_LIST_TOP: f32 = PANE_HEADER_HEIGHT;
 
-const LABEL_FONT_SIZE: f32 = 13.0;
-const CELL_LINE_HEIGHT: f32 = 20.0;
-const MODEL_LINE_HEIGHT: f32 = 18.0;
-const GROUP_FONT_SIZE: f32 = 11.0;
-const GROUP_LINE_HEIGHT: f32 = 16.0;
+const LABEL_FONT_SIZE: f32 = popover::LABEL_SIZE;
+const CELL_LINE_HEIGHT: f32 = 15.0;
+const MODEL_LINE_HEIGHT: f32 = 15.0;
+const GROUP_FONT_SIZE: f32 = popover::SECTION_SIZE;
+const GROUP_LINE_HEIGHT: f32 = 13.2;
 
 /// The root pane's two dictionary labels.
 pub const MODEL_CELL_LABEL: &str = "Model";
 pub const EFFORT_CELL_LABEL: &str = "Effort";
 /// The effort row's value when the pane runs on the model's default level.
 pub const EFFORT_DEFAULT_LABEL: &str = "Default";
+/// The effort row's value, and its disabled state, when the model advertises
+/// no thinking levels: the card says so instead of offering a fake list.
+pub const EFFORT_UNSUPPORTED_LABEL: &str = "Unsupported";
 /// The two empty states the card can draw.
 pub const NO_MODELS: &str = "No models configured";
 pub const NO_EFFORTS: &str = "This model provides no reasoning effort levels.";
@@ -538,8 +535,16 @@ pub struct ModelTray {
     current_model: String,
     current_level: String,
     credential_source: Option<String>,
+    /// The app-owned "Enable agent teamwork" value. The switch row draws it and
+    /// reports a change to the host, which persists it and updates the live
+    /// application state immediately.
+    teamwork: bool,
+    on_toggle_teamwork: Option<Rc<RefCell<dyn FnMut(bool) + 'static>>>,
     on_select_model: Option<Rc<RefCell<dyn FnMut(usize) + 'static>>>,
     on_select_level: Option<Rc<RefCell<dyn FnMut(String) + 'static>>>,
+    /// The most the card's body may take. The host passes the window's
+    /// Overview cap; a bare tray uses the shared fallback.
+    max_height: f32,
     panel: Option<Panel>,
     last_pointer: Option<Vector2F>,
     size: Option<Vector2F>,
@@ -559,8 +564,11 @@ impl ModelTray {
         current_model: impl Into<String>,
         current_level: impl Into<String>,
         credential_source: Option<String>,
+        teamwork: bool,
+        on_toggle_teamwork: Option<Rc<RefCell<dyn FnMut(bool) + 'static>>>,
         on_select_model: Option<Rc<RefCell<dyn FnMut(usize) + 'static>>>,
         on_select_level: Option<Rc<RefCell<dyn FnMut(String) + 'static>>>,
+        max_height: f32,
         bounds: Option<ModelTrayBounds>,
     ) -> Self {
         Self {
@@ -571,8 +579,11 @@ impl ModelTray {
             current_model: current_model.into(),
             current_level: current_level.into(),
             credential_source,
+            teamwork,
+            on_toggle_teamwork,
             on_select_model,
             on_select_level,
+            max_height: max_height.max(popover::MIN_MAX_HEIGHT),
             panel: None,
             last_pointer: None,
             size: None,
@@ -584,6 +595,10 @@ impl ModelTray {
     /// Place the shared state on the pane's own model, once per open.
     fn seed(&self) {
         let mut state = self.state.borrow_mut();
+        // The persisted switch is the truth on every open: the transient cell
+        // can still hold the value from the previous frame, and a setting
+        // changed elsewhere must be picked up when the card reopens.
+        state.teamwork = self.teamwork;
         if state.seeded {
             return;
         }
@@ -634,9 +649,12 @@ impl ModelTray {
     }
 
     /// The current model's thinking levels: the effort pane and the root cell's
-    /// presence both read them.
+    /// presence both read them. They are the metadata the model/integration
+    /// advertises, never a table written into the card, so a model with no
+    /// levels honestly offers none.
     fn levels(&self) -> Vec<String> {
         model_by_id(&self.harnesses, &self.current_model)
+            .or_else(|| self.state.borrow().model_at(&self.harnesses))
             .map(|model| model.thinking.clone())
             .unwrap_or_default()
     }
@@ -649,9 +667,12 @@ impl ModelTray {
             .unwrap_or_else(|| self.current_model.clone())
     }
 
-    /// The label of the level in force, as the root cell's value reads it.
+    /// The label of the level in force, as the root cell's value reads it. A
+    /// model that advertises no levels says so instead of offering a fake row.
     fn current_level_label(&self) -> String {
-        if self.current_level.trim().is_empty() {
+        if self.levels().is_empty() {
+            EFFORT_UNSUPPORTED_LABEL.to_string()
+        } else if self.current_level.trim().is_empty() {
             EFFORT_DEFAULT_LABEL.to_string()
         } else {
             level_label(&self.current_level)
@@ -691,82 +712,165 @@ impl ModelTray {
         .x
     }
 
-    /// The card caps for the surface the card opens over: DSH's
-    /// `min(240px, 100vw - 24px)` root, `min(420px, 100vw - 24px)` list.
-    fn card_limits(available: Option<f32>) -> (f32, f32, f32) {
-        let cap = available.unwrap_or(f32::INFINITY).max(0.0);
-        let root = ROOT_WIDTH.min(cap);
-        let min = MIN_WIDTH.min(cap);
-        let max = MAX_WIDTH.min(cap).max(min);
-        (root, min, max)
+    /// The card's width on the surface it opens over: the Overview reference
+    /// width, shrunk to a narrower composer but never grown past it.
+    fn card_width(available: Option<f32>) -> f32 {
+        match available {
+            Some(available) => popover::width(available.max(0.0)),
+            None => ROOT_WIDTH.min(MAX_WIDTH),
+        }
+    }
+
+    /// The natural height of the model list's rows, group headings included.
+    fn model_list_height(&self) -> f32 {
+        let flat = flat_models(&self.harnesses);
+        let mut y = 0.0;
+        let mut group: Option<usize> = None;
+        for (index, (owner, _)) in flat.iter().enumerate() {
+            if group != Some(*owner) {
+                if group.is_some() {
+                    y += GROUP_GAP;
+                }
+                group = Some(*owner);
+                y += GROUP_HEIGHT;
+            } else if index > 0 {
+                y += ROW_SPACING;
+            }
+            y += ROW_HEIGHT;
+        }
+        y
     }
 
     /// Build the panel the current pane draws: its size, where it sits relative
     /// to the chip, and its rows for the hit test. `available` is the width of
-    /// the surface the card opens over; a card that cannot fit shrinks its root
-    /// casing and its list instead of running off the surface's edge.
+    /// the surface the card opens over; a card that cannot fit shrinks to it.
+    ///
+    /// Every pane is one viewport: the card is at most the shared Overview
+    /// height, and a list longer than that scrolls under its own offset. The
+    /// selected row is kept inside the viewport here, so keyboard navigation
+    /// never walks the highlight out of sight.
     fn build_panel(&self, available: Option<f32>) -> Panel {
-        let state = self.state.borrow().clone();
+        let mut state = self.state.borrow().clone();
         let flat = flat_models(&self.harnesses);
         let levels = self.levels();
+        let width = Self::card_width(available);
+        let content_width = (width - CARD_PADDING * 2.0).max(0.0);
         let mut rows = Vec::new();
-        let (width, height) = match state.pane {
+        let height = match state.pane {
             ModelTrayPane::Root => {
-                // 559: DSH's first level is exactly Model / Effort / Teamwork.
-                rows.push(PanelRow {
-                    kind: PanelRowKind::Cell(0),
-                    rect: rectf(8.0, 8.0, 264.0, 34.0),
-                });
-                rows.push(PanelRow {
-                    kind: PanelRowKind::Cell(1),
-                    rect: rectf(8.0, 44.0, 264.0, 34.0),
-                });
-                rows.push(PanelRow {
-                    kind: PanelRowKind::Teamwork,
-                    rect: rectf(8.0, 92.0, 264.0, 34.0),
-                });
-                (280.0, 140.0)
+                // The first level is exactly Model / Effort / Teamwork.
+                let mut y = CARD_PADDING;
+                for kind in [
+                    PanelRowKind::Cell(0),
+                    PanelRowKind::Cell(1),
+                    PanelRowKind::Teamwork,
+                ] {
+                    rows.push(PanelRow {
+                        kind,
+                        rect: rectf(CARD_PADDING, y, content_width, ROW_HEIGHT),
+                    });
+                    y += ROW_HEIGHT + ROW_SPACING;
+                }
+                (y - ROW_SPACING + CARD_PADDING).min(self.max_height)
             }
             ModelTrayPane::Effort => {
+                let content_height = levels.len() as f32 * ROW_HEIGHT;
+                let body = content_height.max(STATUS_HEIGHT);
+                let natural = EFFORT_LIST_TOP + body + CARD_PADDING;
+                let height = natural.min(self.max_height);
+                let viewport = (height - EFFORT_LIST_TOP - CARD_PADDING).max(0.0);
+                let max_offset = (content_height - viewport).max(0.0);
+                state.effort_offset = state.effort_offset.clamp(0.0, max_offset);
+                if !levels.is_empty() {
+                    let selected_top = state.level.min(levels.len() - 1) as f32 * ROW_HEIGHT;
+                    let selected_bottom = selected_top + ROW_HEIGHT;
+                    if selected_top < state.effort_offset {
+                        state.effort_offset = selected_top;
+                    } else if selected_bottom > state.effort_offset + viewport {
+                        state.effort_offset = selected_bottom - viewport;
+                    }
+                    state.effort_offset = state.effort_offset.clamp(0.0, max_offset);
+                }
+                self.state.borrow_mut().effort_offset = state.effort_offset;
                 for index in 0..levels.len() {
-                    let y = 32.0 + index as f32 * 32.0 - state.effort_offset;
-                    if y + 32.0 < 32.0 || y > 420.0 {
+                    let y = EFFORT_LIST_TOP + index as f32 * ROW_HEIGHT
+                        - state.effort_offset;
+                    if y + ROW_HEIGHT <= EFFORT_LIST_TOP
+                        || y >= height - CARD_PADDING + 0.01
+                    {
                         continue;
                     }
                     rows.push(PanelRow {
                         kind: PanelRowKind::Level(index),
-                        rect: rectf(8.0, y, 304.0, 32.0),
+                        rect: rectf(CARD_PADDING, y, content_width, ROW_HEIGHT),
                     });
                 }
-                (320.0, (48.0 + levels.len() as f32 * 32.0).min(420.0))
+                height
             }
             ModelTrayPane::Model => {
                 rows.push(PanelRow {
                     kind: PanelRowKind::Search,
-                    rect: rectf(8.0, 32.0, 304.0, 30.0),
+                    rect: rectf(CARD_PADDING, PANE_HEADER_HEIGHT, content_width, ROW_HEIGHT),
                 });
-                let mut y = 66.0 - state.model_offset;
+                // Lay the whole list out first, so its natural height, the
+                // scroll range and the selected row's position are known
+                // before the viewport decides what to draw.
+                let mut laid_out: Vec<(PanelRowKind, f32, f32)> = Vec::new();
+                let mut y = 0.0;
                 let mut group: Option<usize> = None;
                 for (index, (owner, _model)) in flat.iter().enumerate() {
                     if group != Some(*owner) {
-                        group = Some(*owner);
-                        if y + 20.0 >= 66.0 && y <= 420.0 {
-                            rows.push(PanelRow {
-                                kind: PanelRowKind::Group(*owner),
-                                rect: rectf(8.0, y, 304.0, 20.0),
-                            });
+                        if group.is_some() {
+                            y += GROUP_GAP;
                         }
-                        y += 20.0;
+                        group = Some(*owner);
+                        laid_out.push((PanelRowKind::Group(*owner), y, GROUP_HEIGHT));
+                        y += GROUP_HEIGHT;
+                    } else {
+                        y += ROW_SPACING;
                     }
-                    if y + 32.0 >= 66.0 && y <= 420.0 {
-                        rows.push(PanelRow {
-                            kind: PanelRowKind::Model(index),
-                            rect: rectf(8.0, y, 304.0, 32.0),
-                        });
-                    }
-                    y += 32.0;
+                    laid_out.push((PanelRowKind::Model(index), y, ROW_HEIGHT));
+                    y += ROW_HEIGHT;
                 }
-                (320.0, 420.0)
+                let content_height = if flat.is_empty() {
+                    STATUS_HEIGHT
+                } else {
+                    y
+                };
+                let natural = MODEL_LIST_TOP + content_height + CARD_PADDING;
+                let height = natural.min(self.max_height);
+                let viewport = (height - MODEL_LIST_TOP - CARD_PADDING).max(0.0);
+                let max_offset = (content_height - viewport).max(0.0);
+                state.model_offset = state.model_offset.clamp(0.0, max_offset);
+                if !flat.is_empty() {
+                    let selected_index = state.row.min(flat.len() - 1);
+                    if let Some((_, selected_top, selected_height)) = laid_out
+                        .iter()
+                        .find(|(kind, _, _)| *kind == PanelRowKind::Model(selected_index))
+                    {
+                        let selected_bottom = *selected_top + *selected_height;
+                        if *selected_top < state.model_offset {
+                            state.model_offset = *selected_top;
+                        } else if selected_bottom > state.model_offset + viewport {
+                            state.model_offset = selected_bottom - viewport;
+                        }
+                        state.model_offset = state.model_offset.clamp(0.0, max_offset);
+                    }
+                }
+                self.state.borrow_mut().model_offset = state.model_offset;
+                for (kind, top, row_height) in laid_out {
+                    let y = MODEL_LIST_TOP + top - state.model_offset;
+                    if y + row_height <= MODEL_LIST_TOP
+                        || y >= height - CARD_PADDING + 0.01
+                    {
+                        continue;
+                    }
+                    rows.push(PanelRow {
+                        kind,
+                        rect: rectf(CARD_PADDING, y, content_width, row_height),
+                    });
+                }
+                height
             }
         };
         let origin = vec2f(
@@ -932,10 +1036,16 @@ impl ModelTray {
         };
         match kind {
             PanelRowKind::Cell(cell) => {
+                if cell == 1 && self.levels().is_empty() {
+                    // The model advertises no thinking levels: the Effort cell
+                    // is an honest disabled state, not a shortcut into the
+                    // model list.
+                    return true;
+                }
                 let mut state = self.state.borrow_mut();
                 state.cell = cell.min(1);
                 state.cell_active = true;
-                state.pane = if cell == 1 && !self.levels().is_empty() {
+                state.pane = if cell == 1 {
                     ModelTrayPane::Effort
                 } else {
                     ModelTrayPane::Model
@@ -944,8 +1054,14 @@ impl ModelTray {
             }
             PanelRowKind::Group(_) | PanelRowKind::Search => true,
             PanelRowKind::Teamwork => {
-                let mut state = self.state.borrow_mut();
-                state.teamwork = !state.teamwork;
+                let checked = {
+                    let mut state = self.state.borrow_mut();
+                    state.teamwork = !state.teamwork;
+                    state.teamwork
+                };
+                if let Some(cb) = self.on_toggle_teamwork.clone() {
+                    (cb.borrow_mut())(checked);
+                }
                 true
             }
             PanelRowKind::Provider(index) => {
@@ -1047,8 +1163,9 @@ impl Element for ModelTray {
         renderer.stroke_rect(card, app.theme.color(ColorToken::Border), 1.0, radius);
 
         if panel.rows.is_empty() {
-            // An empty list keeps its status row: the card does not collapse to
-            // a sliver (and never paints the message outside its casing).
+            // An empty list keeps its header and a status row inside the
+            // casing: the card does not collapse to a sliver, and a model with
+            // no levels honestly says so instead of showing an empty pane.
             let message = if state.pane() == ModelTrayPane::Effort {
                 NO_EFFORTS
             } else {
@@ -1061,11 +1178,28 @@ impl Element for ModelTray {
                 MODEL_LINE_HEIGHT / LABEL_FONT_SIZE,
                 message_max,
             );
+            let header = match state.pane {
+                ModelTrayPane::Root => None,
+                ModelTrayPane::Model => Some("Models"),
+                ModelTrayPane::Effort => Some("Effort"),
+            };
+            let mut message_top = CARD_PADDING;
+            if let Some(header) = header {
+                renderer.draw_text(
+                    Vector2F::new(card.min_x() + CARD_PADDING + ROW_PAD_X, card.min_y() + CARD_PADDING),
+                    header,
+                    GROUP_FONT_SIZE,
+                    app.theme.color(ColorToken::Muted),
+                    200.0,
+                    GROUP_LINE_HEIGHT / GROUP_FONT_SIZE,
+                );
+                message_top = EFFORT_LIST_TOP;
+            }
             renderer.draw_text(
                 Vector2F::new(
                     card.min_x() + CARD_PADDING + ROW_PAD_X,
                     card.min_y()
-                        + CARD_PADDING
+                        + message_top
                         + (STATUS_HEIGHT - MODEL_LINE_HEIGHT).max(0.0) / 2.0,
                 ),
                 message,
@@ -1087,7 +1221,10 @@ impl Element for ModelTray {
         };
         if let Some(header) = header {
             renderer.draw_text(
-                Vector2F::new(card.min_x() + 12.0, card.min_y() + 8.0),
+                Vector2F::new(
+                    card.min_x() + CARD_PADDING + ROW_PAD_X,
+                    card.min_y() + CARD_PADDING,
+                ),
                 header,
                 GROUP_FONT_SIZE,
                 app.theme.color(ColorToken::Muted),
@@ -1097,14 +1234,20 @@ impl Element for ModelTray {
         }
         if state.pane == ModelTrayPane::Model && flat.is_empty() {
             renderer.draw_text(
-                Vector2F::new(card.min_x() + 12.0, card.min_y() + 74.0),
+                Vector2F::new(
+                    card.min_x() + CARD_PADDING + ROW_PAD_X,
+                    card.min_y()
+                        + MODEL_LIST_TOP
+                        + (STATUS_HEIGHT - MODEL_LINE_HEIGHT).max(0.0) / 2.0,
+                ),
                 "No models reported",
                 LABEL_FONT_SIZE,
                 app.theme.color(ColorToken::Muted),
-                280.0,
+                (panel.size.x - (CARD_PADDING + ROW_PAD_X) * 2.0).max(0.0),
                 MODEL_LINE_HEIGHT / LABEL_FONT_SIZE,
             );
         }
+        let mut teamwork_switch_at: Option<Vector2F> = None;
         for row in &panel.rows {
             let bounds = rectf(
                 panel_origin.x + row.rect.min_x(),
@@ -1114,12 +1257,17 @@ impl Element for ModelTray {
             );
             match row.kind {
                 PanelRowKind::Cell(cell) => {
+                    // A model with no thinking levels has no Effort pane: the
+                    // cell says "Unsupported", keeps muted ink and drops the
+                    // chevron. It is disabled rather than opening a lie.
+                    let disabled = cell == 1 && levels.is_empty();
                     // DSH opens the root pane with focus on the trigger, so no
                     // cell is highlighted until an arrow lands on one; the
                     // keyboard's cell and the pointer's cell are the same.
                     if state.pane() == ModelTrayPane::Root
                         && state.cell_active
                         && state.cell == cell
+                        && !disabled
                     {
                         renderer.fill_rounded_rect(
                             bounds,
@@ -1156,7 +1304,11 @@ impl Element for ModelTray {
                         Vector2F::new(content_left, Self::line_y(bounds, CELL_LINE_HEIGHT)),
                         label,
                         LABEL_FONT_SIZE,
-                        app.theme.color(ColorToken::Text),
+                        app.theme.color(if disabled {
+                            ColorToken::Muted
+                        } else {
+                            ColorToken::Text
+                        }),
                         (chevron_x - ROW_GAP - content_left).max(0.0),
                         CELL_LINE_HEIGHT / LABEL_FONT_SIZE,
                     );
@@ -1173,15 +1325,17 @@ impl Element for ModelTray {
                             CELL_LINE_HEIGHT / LABEL_FONT_SIZE,
                         );
                     }
-                    renderer.draw_icon(
-                        Vector2F::new(
-                            chevron_x,
-                            bounds.min_y() + (ROW_HEIGHT - CHEVRON_SIZE).max(0.0) / 2.0,
-                        ),
-                        icon_atlas_name("chevron-right"),
-                        CHEVRON_SIZE,
-                        app.theme.color(ColorToken::Muted),
-                    );
+                    if !disabled {
+                        renderer.draw_icon(
+                            Vector2F::new(
+                                chevron_x,
+                                bounds.min_y() + (ROW_HEIGHT - CHEVRON_SIZE).max(0.0) / 2.0,
+                            ),
+                            icon_atlas_name("chevron-right"),
+                            CHEVRON_SIZE,
+                            app.theme.color(ColorToken::Muted),
+                        );
+                    }
                 }
                 PanelRowKind::Teamwork => {
                     if state.teamwork {
@@ -1191,6 +1345,10 @@ impl Element for ModelTray {
                             ROW_RADIUS,
                         );
                     }
+                    let switch_origin = vec2f(
+                        bounds.max_x() - ROW_PAD_X - TEAMWORK_SWITCH_WIDTH,
+                        bounds.min_y() + (ROW_HEIGHT - TEAMWORK_SWITCH_HEIGHT) / 2.0,
+                    );
                     renderer.draw_text(
                         Vector2F::new(
                             bounds.min_x() + ROW_PAD_X,
@@ -1199,32 +1357,10 @@ impl Element for ModelTray {
                         "Enable agent teamwork",
                         LABEL_FONT_SIZE,
                         app.theme.color(ColorToken::Text),
-                        bounds.width() - 44.0,
+                        (switch_origin.x - ROW_GAP - bounds.min_x() - ROW_PAD_X).max(0.0),
                         MODEL_LINE_HEIGHT / LABEL_FONT_SIZE,
                     );
-                    let box_rect = rectf(
-                        bounds.max_x() - ROW_PAD_X - 28.0,
-                        bounds.min_y() + (ROW_HEIGHT - 16.0) / 2.0,
-                        28.0,
-                        16.0,
-                    );
-                    renderer.fill_rounded_rect(
-                        box_rect,
-                        app.theme.color(if state.teamwork {
-                            ColorToken::Accent
-                        } else {
-                            ColorToken::SurfaceRaised
-                        }),
-                        8.0,
-                    );
-                    if state.teamwork {
-                        renderer.draw_icon(
-                            Vector2F::new(box_rect.min_x() + 8.0, box_rect.min_y() + 1.0),
-                            icon_atlas_name("check"),
-                            14.0,
-                            app.theme.color(ColorToken::Text),
-                        );
-                    }
+                    teamwork_switch_at = Some(switch_origin);
                 }
                 PanelRowKind::Provider(index) => {
                     let Some(harness) = self.harnesses.get(index) else {
@@ -1412,6 +1548,21 @@ impl Element for ModelTray {
                 }
             }
         }
+        // The first-level teamwork row is the same real `Switch` the Settings
+        // pages draw, not a hand-painted lookalike. It paints after the rows so
+        // its track and thumb sit above the row's band.
+        if let Some(at) = teamwork_switch_at {
+            let mut switch = Switch::new()
+                .with_checked(state.teamwork)
+                .with_size(vec2f(TEAMWORK_SWITCH_WIDTH, TEAMWORK_SWITCH_HEIGHT))
+                .finish();
+            let _ = switch.layout(
+                SizeConstraint::loose(vec2f(TEAMWORK_SWITCH_WIDTH, TEAMWORK_SWITCH_HEIGHT)),
+                &mut LayoutContext::default(),
+                app,
+            );
+            switch.paint(at, ctx, app);
+        }
         self.publish(ctx, app, card);
     }
 
@@ -1444,14 +1595,33 @@ impl Element for ModelTray {
                             if !contains(panel, position) {
                                 return self.trigger.dispatch_event(event, ctx, app);
                             }
+                            let effort_content = self.levels().len() as f32 * ROW_HEIGHT;
+                            let model_content = self.model_list_height();
                             let mut state = self.state.borrow_mut();
-                            let local_x = position.x - panel.min_x();
-                            if local_x < 214.0 {
-                                state.provider_offset = (state.provider_offset - delta.y).max(0.0);
-                            } else if local_x < 496.0 {
-                                state.model_offset = (state.model_offset - delta.y).max(0.0);
-                            } else {
-                                state.effort_offset = (state.effort_offset - delta.y).max(0.0);
+                            // The pane that is up owns the wheel: the model
+                            // list and the effort list scroll independently,
+                            // each inside its own viewport and only as far as
+                            // its content goes.
+                            match state.pane {
+                                ModelTrayPane::Root => {}
+                                ModelTrayPane::Model => {
+                                    let viewport = (panel.height()
+                                        - MODEL_LIST_TOP
+                                        - CARD_PADDING)
+                                        .max(0.0);
+                                    let max = (model_content - viewport).max(0.0);
+                                    state.model_offset =
+                                        (state.model_offset - delta.y).clamp(0.0, max);
+                                }
+                                ModelTrayPane::Effort => {
+                                    let viewport = (panel.height()
+                                        - EFFORT_LIST_TOP
+                                        - CARD_PADDING)
+                                        .max(0.0);
+                                    let max = (effort_content - viewport).max(0.0);
+                                    state.effort_offset =
+                                        (state.effort_offset - delta.y).clamp(0.0, max);
+                                }
                             }
                             return true;
                         }
@@ -1524,6 +1694,12 @@ pub struct ComposerModelTray {
     pub model: String,
     pub level: String,
     pub credential_source: Option<String>,
+    /// The persisted "Enable agent teamwork" value and the callback a toggle
+    /// reports to. The host updates its own state and the settings store.
+    pub teamwork: bool,
+    pub on_toggle_teamwork: Option<Rc<RefCell<dyn FnMut(bool) + 'static>>>,
+    /// The Overview height cap for the host window.
+    pub max_height: f32,
     /// A taken model: its flat index in the list the card drew.
     pub on_select_model: Option<Rc<RefCell<dyn FnMut(usize) + 'static>>>,
     /// A taken thinking level, named by the id its harness reports.
@@ -1547,6 +1723,9 @@ impl ComposerModelTray {
             model: String::new(),
             level: String::new(),
             credential_source: None,
+            teamwork: false,
+            on_toggle_teamwork: None,
+            max_height: popover::MAX_HEIGHT,
             on_select_model: None,
             on_select_level: None,
             bounds: None,
@@ -1562,6 +1741,25 @@ impl ComposerModelTray {
     /// 492: show where the key came from in the detail column.
     pub fn with_credential_source(mut self, source: Option<String>) -> Self {
         self.credential_source = source;
+        self
+    }
+
+    /// Seed the first-level teamwork switch from the app's persisted setting.
+    pub fn with_teamwork(mut self, teamwork: bool) -> Self {
+        self.teamwork = teamwork;
+        self
+    }
+
+    /// Report a teamwork toggle to the host. The host persists it and updates
+    /// the state the next frame draws, so the switch and the app agree at once.
+    pub fn with_on_toggle_teamwork<F: FnMut(bool) + 'static>(mut self, callback: F) -> Self {
+        self.on_toggle_teamwork = Some(Rc::new(RefCell::new(callback)));
+        self
+    }
+
+    /// Cap the card at the host window's Overview max height.
+    pub fn with_max_height(mut self, height: f32) -> Self {
+        self.max_height = height.max(popover::MIN_MAX_HEIGHT);
         self
     }
 
@@ -1594,8 +1792,11 @@ impl ComposerModelTray {
             self.model.clone(),
             self.level.clone(),
             self.credential_source.clone(),
+            self.teamwork,
+            self.on_toggle_teamwork.clone(),
             self.on_select_model.clone(),
             self.on_select_level.clone(),
+            self.max_height,
             self.bounds.clone(),
         )
     }
@@ -1856,16 +2057,16 @@ mod tests {
         painted(&mut menu, &app, vec2f(600.0, 300.0));
         let (origin, size) = menu.placed_panel().expect("an open card has a panel");
         assert!(
-            (size.x - 320.0).abs() < 0.5,
+            (size.x - popover::WIDTH).abs() < 0.5,
             "the nested model pane casing: {size:?}"
         );
         assert!(
-            (origin.x - (700.0 - 320.0)).abs() < 0.5,
+            (origin.x - (700.0 - popover::WIDTH)).abs() < 0.5,
             "the trailing edge is on the chip's right edge: {origin:?}"
         );
         assert!(
-            (origin.y - (300.0 - size.y - 8.0)).abs() < 0.5,
-            "the card hangs 8pt above the chip: {origin:?}"
+            (origin.y - (300.0 - size.y - popover::GAP)).abs() < 0.5,
+            "the card hangs the shared gap above the chip: {origin:?}"
         );
 
         // A narrower surface clamps the card inside its trailing edge.
@@ -1873,7 +2074,7 @@ mod tests {
         painted(&mut menu, &app, vec2f(600.0, 300.0));
         let (origin, _) = menu.placed_panel().expect("an open card has a panel");
         assert!(
-            (origin.x - 180.0).abs() < 0.5,
+            (origin.x - (500.0 - popover::WIDTH)).abs() < 0.5,
             "the card keeps its trailing edge inside the surface: {origin:?}"
         );
 
@@ -2048,9 +2249,10 @@ mod tests {
         assert!(state.borrow().teamwork);
     }
 
-    /// 516: each column scrolls independently under the wheel.
+    /// The model list scrolls under the wheel, independently of the effort
+    /// pane, and the offset is clamped to its own content.
     #[test]
-    fn the_three_columns_scroll_independently() {
+    fn the_model_list_scrolls_under_the_wheel_and_clamps() {
         let app = AppContext::default();
         let harnesses: Vec<ModelTrayHarness> = (0..20)
             .map(|index| {
@@ -2061,12 +2263,11 @@ mod tests {
             .collect();
         let state = Rc::new(RefCell::new(ModelTrayState::default()));
         state.borrow_mut().seeded = true;
-        state.borrow_mut().pane = ModelTrayPane::Root;
+        state.borrow_mut().pane = ModelTrayPane::Model;
         let tray = ComposerModelTray::new(harnesses, state.clone(), Rc::new(RefCell::new(true)))
             .with_current("m0", "");
         let mut menu = tray.popup(Box::new(crate::elements::Empty::new()));
-        let commands = painted(&mut menu, &app, vec2f(100.0, 300.0));
-        let _ = commands;
+        let _ = painted(&mut menu, &app, vec2f(100.0, 300.0));
         let panel = menu.panel_bounds().expect("the card is drawn");
         let pointer = vec2f(panel.min_x() + 80.0, panel.min_y() + 120.0);
         let mut ctx = EventContext::default();
@@ -2076,7 +2277,21 @@ mod tests {
             &app,
         );
         assert!(menu.dispatch_event(&DispatchedEvent::scroll(vec2f(0.0, -80.0)), &mut ctx, &app,));
-        assert!(state.borrow().provider_offset > 0.0);
+        assert!(state.borrow().model_offset > 0.0, "the model list moved");
+        assert_eq!(state.borrow().effort_offset, 0.0, "the effort pane did not");
+        // A much larger wheel cannot scroll the list past its end.
+        let _ = menu.dispatch_event(
+            &DispatchedEvent::scroll(vec2f(0.0, -10_000.0)),
+            &mut ctx,
+            &app,
+        );
+        let offset = state.borrow().model_offset;
+        let content = menu.model_list_height();
+        let viewport = panel.height() - MODEL_LIST_TOP - CARD_PADDING;
+        assert!(
+            (offset - (content - viewport).max(0.0)).abs() < 0.5,
+            "the model offset stops at the list's end: {offset} of {content}"
+        );
     }
 
     /// 477: the models column lists every model of the selected integration.
@@ -2251,6 +2466,89 @@ mod tests {
         assert!(
             *previous_closed.borrow(),
             "the menu that was open was closed by the card opening"
+        );
+    }
+
+    /// Reopening the card reads the persisted teamwork value, not the value the
+    /// transient cell held last time; a toggle reports the new value at once.
+    #[test]
+    fn the_teamwork_switch_reopens_on_the_persisted_value_and_reports_a_toggle() {
+        let app = AppContext::default();
+        let state = Rc::new(RefCell::new(ModelTrayState::default()));
+        state.borrow_mut().seeded = true;
+        state.borrow_mut().pane = ModelTrayPane::Root;
+        state.borrow_mut().teamwork = false;
+        let toggled = Rc::new(RefCell::new(None));
+        let report = Rc::clone(&toggled);
+        let tray = ComposerModelTray::new(harnesses(), state.clone(), Rc::new(RefCell::new(true)))
+            .with_current("deepseek-flash", "off")
+            .with_teamwork(true)
+            .with_on_toggle_teamwork(move |value| *report.borrow_mut() = Some(value));
+        let mut menu = tray.popup(Box::new(crate::elements::Empty::new()));
+        let commands = painted(&mut menu, &app, vec2f(100.0, 300.0));
+        assert!(state.borrow().teamwork, "the persisted value wins on reopen");
+        assert!(
+            drawn_texts(&commands).iter().any(|text| text == "On"),
+            "the real Switch draws its on state: {:?}",
+            drawn_texts(&commands)
+        );
+
+        let panel = menu.panel_bounds().expect("the card is drawn");
+        let point = vec2f(panel.min_x() + 40.0, panel.max_y() - 28.0);
+        assert!(menu.dispatch_event(
+            &DispatchedEvent::MouseDown {
+                position: point,
+                button: 0,
+            },
+            &mut EventContext::default(),
+            &app,
+        ));
+        assert!(!state.borrow().teamwork);
+        assert_eq!(*toggled.borrow(), Some(false), "the host hears the toggle");
+    }
+
+    /// The effort pane is the selected model's own metadata: two models list
+    /// different levels, and a model that advertises none gets an honest empty
+    /// pane instead of a made-up list.
+    #[test]
+    fn the_effort_pane_lists_each_models_own_levels_and_says_when_there_are_none() {
+        let app = AppContext::default();
+        let models = vec![
+            ModelTrayHarness::new("anthropic", "Anthropic").with_models(vec![
+                ModelTrayModel::new("claude", "Claude").with_thinking(vec![
+                    "low".to_string(),
+                    "medium".to_string(),
+                    "high".to_string(),
+                ]),
+                ModelTrayModel::new("plain", "Plain").with_thinking(Vec::new()),
+            ]),
+        ];
+
+        let state = Rc::new(RefCell::new(ModelTrayState::default()));
+        state.borrow_mut().seeded = true;
+        state.borrow_mut().pane = ModelTrayPane::Effort;
+        let tray = ComposerModelTray::new(models.clone(), state, Rc::new(RefCell::new(true)))
+            .with_current("claude", "medium");
+        let mut menu = tray.popup(Box::new(crate::elements::Empty::new()));
+        let texts = drawn_texts(&painted(&mut menu, &app, vec2f(100.0, 300.0)));
+        for level in ["Low", "Medium", "High"] {
+            assert!(texts.iter().any(|text| text == level), "{texts:?}");
+        }
+
+        let state = Rc::new(RefCell::new(ModelTrayState::default()));
+        state.borrow_mut().seeded = true;
+        state.borrow_mut().pane = ModelTrayPane::Effort;
+        let tray = ComposerModelTray::new(models, state, Rc::new(RefCell::new(true)))
+            .with_current("plain", "");
+        let mut menu = tray.popup(Box::new(crate::elements::Empty::new()));
+        let texts = drawn_texts(&painted(&mut menu, &app, vec2f(100.0, 300.0)));
+        assert!(
+            texts.iter().any(|text| text == NO_EFFORTS),
+            "a model with no levels says so: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|text| text == "Low" || text == "High"),
+            "no hardcoded levels stand in for the model's metadata: {texts:?}"
         );
     }
 }

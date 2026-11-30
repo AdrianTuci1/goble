@@ -29,12 +29,29 @@ const TAB_FONT_SIZE: f32 = 12.5;
 const TAB_PADDING_X: f32 = 8.0;
 const TAB_PADDING_Y: f32 = 5.0;
 const TAB_GAP: f32 = 6.0;
-const TAB_CORNER_RADIUS: f32 = 8.0;
-/// The close control's square and the quiet gap before it. The square is laid
-/// out on every chip that can close, so the chip does not change width when the
-/// pointer arrives and the "x" appears.
-const TAB_CLOSE_SIZE: f32 = 14.0;
-const TAB_CLOSE_GAP: f32 = 4.0;
+/// The close control's circular hover surface. The "x" overlays the trailing
+/// label: it is painted only on hover and reserves no width, so the chip is
+/// exactly as wide with or without a close control. The hit test is clipped at
+/// the chip's midpoint, so a click on the chip centre always selects.
+pub(crate) const TAB_CLOSE_SIZE: f32 = 14.0;
+/// The width of the gradient that masks the label under the close surface.
+/// It runs from bare label to the chip's own fill over a generous band, so the
+/// trailing glyphs disappear into the chip rather than meeting the x head-on.
+const TAB_CLOSE_FADE: f32 = 24.0;
+
+/// The natural width of a chip whose label measures `label_width`. The close
+/// control sits inside the trailing padding, so it never adds width. The chrome
+/// strip measures labels with this function too, so its geometry cannot drift
+/// from the element's.
+pub(crate) fn chip_natural_width(label_width: f32) -> f32 {
+    TAB_PADDING_X * 2.0 + TAB_ICON_SIZE + TAB_GAP + label_width
+}
+
+/// The distance from a chip's trailing edge to the close surface's leading
+/// edge. The close surface is inset by the chip's own trailing padding.
+pub(crate) fn close_inset_from_right() -> f32 {
+    TAB_PADDING_X + TAB_CLOSE_SIZE
+}
 /// How far a horizontal gesture must travel before it steps a tab. One wheel
 /// notch is 40 logical points (`PIXELS_PER_WHEEL_LINE`), so a single
 /// horizontal notch counts as a completed swipe; a trackpad's precise deltas
@@ -108,9 +125,9 @@ pub fn swipe_content(
 }
 
 /// One tab chip. The close "x" is painted only while the pointer is over the
-/// chip; it is laid out on every closeable chip so revealing it does not move
-/// the label under the pointer. The whole chip selects, the trailing square
-/// closes, and the "x" stays out of the way until hover.
+/// chip. It overlays the trailing end of the label inside a circular hover
+/// surface and reserves no width, so the chip is the same size at rest and on
+/// hover. The whole chip selects; only the trailing close surface closes.
 struct SideTabChip {
     icon: Box<dyn Element>,
     label: Box<dyn Element>,
@@ -173,8 +190,8 @@ impl SideTabChip {
         }
     }
 
-    /// The trailing close square for this chip, in window coordinates. It is
-    /// the chip's inner trailing edge, inset by the chip padding.
+    /// The close surface for this chip, in window coordinates. It sits at the
+    /// chip's inner trailing edge, over the end of the label.
     fn close_bounds(&self) -> Option<RectF> {
         if !self.closeable {
             return None;
@@ -182,10 +199,30 @@ impl SideTabChip {
         let origin = self.origin.map(|p| vec2f(p.x(), p.y()))?;
         let size = self.size?;
         Some(rectf(
-            origin.x + size.x - TAB_PADDING_X - TAB_CLOSE_SIZE,
+            origin.x + size.x - close_inset_from_right(),
             origin.y + (size.y - TAB_CLOSE_SIZE) / 2.0,
             TAB_CLOSE_SIZE,
             TAB_CLOSE_SIZE,
+        ))
+    }
+
+    /// The clickable part of the close surface. A short label puts the circle
+    /// close to the chip's middle, so the left edge is clipped at the midpoint:
+    /// the centre of every chip always selects instead of closing. The normal
+    /// case leaves the whole circle clickable.
+    fn close_hit_bounds(&self) -> Option<RectF> {
+        let close = self.close_bounds()?;
+        let origin = self.origin.map(|p| vec2f(p.x(), p.y()))?;
+        let size = self.size?;
+        let min_x = close.min_x().max(origin.x + size.x / 2.0 + 0.5);
+        if min_x >= close.max_x() {
+            return None;
+        }
+        Some(rectf(
+            min_x,
+            close.min_y(),
+            close.max_x() - min_x,
+            close.height(),
         ))
     }
 }
@@ -197,12 +234,10 @@ impl Element for SideTabChip {
         ctx: &mut LayoutContext,
         app: &AppContext,
     ) -> Vector2F {
-        let trailing = TAB_PADDING_X
-            + if self.closeable {
-                TAB_CLOSE_GAP + TAB_CLOSE_SIZE
-            } else {
-                0.0
-            };
+        // The close "x" overlays the trailing label; it reserves no width.
+        // The trailing padding is part of both the closeable and plain chip,
+        // so their only difference is whether a close surface is painted.
+        let trailing = TAB_PADDING_X;
         let leading = TAB_PADDING_X + TAB_ICON_SIZE + TAB_GAP;
         let max_label_width = (constraint.max.x - leading - trailing).max(0.0);
         self.icon_size = self.icon.layout(
@@ -227,7 +262,7 @@ impl Element for SideTabChip {
         } else {
             Vector2F::zero()
         };
-        let width = (leading + self.label_size.x + trailing).min(constraint.max.x.max(0.0));
+        let width = chip_natural_width(self.label_size.x).min(constraint.max.x.max(0.0));
         let height = self.label_size.y.max(TAB_ICON_SIZE).max(if self.closeable {
             TAB_CLOSE_SIZE
         } else {
@@ -276,20 +311,27 @@ impl Element for SideTabChip {
         if hovered {
             if let Some(close) = self.close_bounds() {
                 if let Some(renderer) = ctx.renderer.as_mut() {
-                    // 747: fade the label under the overlay x and give the x a
-                    // circular hover surface. The reserved trailing slot keeps
-                    // the chip width constant between rest and hover.
-                    let bg = background.unwrap_or(ColorToken::Surface);
-                    renderer.fill_rect_fade_right(
-                        rectf(close.min_x() - 16.0, origin.y, 16.0, size.y),
-                        app.theme.color(bg),
-                        0.0,
-                    );
-                    renderer.fill_rounded_rect(
-                        close,
-                        app.theme.color(ColorToken::SurfaceRaised),
-                        close.height() / 2.0,
-                    );
+                    // 747: the close surface overlays the trailing label. First
+                    // fade the label into the chip's own fill (transparent at
+                    // the label, opaque under the x), so the x never sits on a
+                    // hard-edged glyph. The fade stops at the label's leading
+                    // edge, which keeps a short chip's icon fully visible.
+                    let chip_fill = app.theme.color(background.unwrap_or(ColorToken::Surface));
+                    let label_start = origin.x + TAB_PADDING_X + TAB_ICON_SIZE + TAB_GAP;
+                    let fade_end = close.max_x().min(origin.x + size.x);
+                    let fade_start = (close.min_x() - TAB_CLOSE_FADE).max(label_start);
+                    if fade_end > fade_start {
+                        renderer.fill_rect_fade_left(
+                            rectf(fade_start, origin.y, fade_end - fade_start, size.y),
+                            chip_fill,
+                            0.0,
+                        );
+                    }
+                    // The circle is an ink overlay on the chip's own fill, not
+                    // `SurfaceRaised`: that token equals `Hover` in the light
+                    // theme and is invisible on an unselected hovered chip.
+                    let circle = chip_fill.mix(&app.theme.color(ColorToken::Text), 0.16);
+                    renderer.fill_rounded_rect(close, circle, close.height() / 2.0);
                 }
                 self.close.paint(
                     vec2f(close.min_x(), middle - self.close_size.y / 2.0),
@@ -320,11 +362,9 @@ impl Element for SideTabChip {
         match event {
             DispatchedEvent::MouseDown { position, button } if *button == BUTTON_PRIMARY => {
                 if contains(bounds, *position) {
-                    eprintln!("[tab-debug] DOWN at {:?} bounds {:?}", position, bounds);
                     self.pressed = true;
                     return true;
                 }
-                eprintln!("[tab-debug] down outside {:?} bounds {:?}", position, bounds);
                 false
             }
             DispatchedEvent::MouseUp { position, button } if *button == BUTTON_PRIMARY => {
@@ -335,9 +375,8 @@ impl Element for SideTabChip {
                 if !contains(bounds, *position) {
                     return false;
                 }
-                eprintln!("[tab-debug] UP at {:?} pressed=true", position);
                 let close = self
-                    .close_bounds()
+                    .close_hit_bounds()
                     .is_some_and(|close| contains(close, *position));
                 if close {
                     (self.on_close.borrow_mut())();
@@ -623,18 +662,21 @@ mod tests {
         assert_eq!(state.active_side_tab_kind(), SideTabKind::Overview);
     }
 
-    fn laid_out_chip(
+    fn laid_out_chip_of(
         app: &AppContext,
+        kind: SideTabKind,
+        label: Option<&str>,
         selected: bool,
+        closeable: bool,
         select: Rc<Cell<usize>>,
         close: Rc<Cell<usize>>,
     ) -> SideTabChip {
         let mut chip = SideTabChip::new(
             app,
-            SideTabKind::Agent,
-            None,
+            kind,
+            label.map(ToString::to_string),
             selected,
-            true,
+            closeable,
             move || select.set(select.get() + 1),
             move || close.set(close.get() + 1),
         );
@@ -648,6 +690,47 @@ mod tests {
             "chip laid out: {size:?}"
         );
         chip
+    }
+
+    fn laid_out_chip(
+        app: &AppContext,
+        selected: bool,
+        select: Rc<Cell<usize>>,
+        close: Rc<Cell<usize>>,
+    ) -> SideTabChip {
+        laid_out_chip_of(app, SideTabKind::Agent, None, selected, true, select, close)
+    }
+
+    fn paint_chip(
+        chip: &mut SideTabChip,
+        app: &AppContext,
+        cursor: Option<Vector2F>,
+    ) -> Vec<RenderCommand> {
+        let mut ctx = PaintContext::new(Renderer::new());
+        if let Some(position) = cursor {
+            ctx.cursor_inside = true;
+            ctx.cursor_position = position;
+        } else {
+            ctx.cursor_inside = false;
+        }
+        chip.paint(vec2f(0.0, 0.0), &mut ctx, app);
+        ctx.renderer
+            .take()
+            .map(|renderer| renderer.commands().to_vec())
+            .unwrap_or_default()
+    }
+
+    fn chip_pill(commands: &[RenderCommand], size: Vector2F) -> Option<(RectF, f32)> {
+        commands.iter().find_map(|command| match command {
+            RenderCommand::FillRect {
+                rect,
+                corner_radius,
+                ..
+            } if (rect.width() - size.x).abs() < 0.01 && (rect.height() - size.y).abs() < 0.01 => {
+                Some((*rect, *corner_radius))
+            }
+            _ => None,
+        })
     }
 
     /// Clicking a chip selects it; the trailing close square closes it instead.
@@ -702,6 +785,215 @@ mod tests {
         );
         assert_eq!(close.get(), 1, "the trailing x closes the tab");
         assert_eq!(select.get(), 1, "and does not also select it");
+    }
+
+    /// 747/750: the closeable and plain chips have exactly the same layout
+    /// width, and the chip's true centre selects rather than closing. The
+    /// previous overlay attempt shrank the chip but left the gesture tests
+    /// aiming at the label's centre, which the overlay x can cover on a short
+    /// label.
+    #[test]
+    fn a_closeable_chip_is_the_same_width_as_a_plain_one_and_its_centre_selects() {
+        let app = AppContext::default();
+        let mut plain = laid_out_chip_of(
+            &app,
+            SideTabKind::Files,
+            None,
+            false,
+            false,
+            Rc::new(Cell::new(0)),
+            Rc::new(Cell::new(0)),
+        );
+        let select = Rc::new(Cell::new(0));
+        let close = Rc::new(Cell::new(0));
+        let mut closeable = laid_out_chip_of(
+            &app,
+            SideTabKind::Files,
+            None,
+            false,
+            true,
+            select.clone(),
+            close.clone(),
+        );
+        assert_eq!(
+            plain.size.expect("plain chip"),
+            closeable.size.expect("closeable chip"),
+            "the close x reserves no width"
+        );
+
+        let size = closeable.size.unwrap();
+        let centre = vec2f(size.x / 2.0, size.y / 2.0);
+        // Hover first, so the close surface and its x are on screen exactly as
+        // they are when a person clicks the chip's middle.
+        let commands = paint_chip(&mut closeable, &app, Some(centre));
+        assert!(
+            commands
+                .iter()
+                .any(|command| matches!(command, RenderCommand::DrawIcon { name, .. } if *name == "x-close")),
+            "the hovered chip shows its x"
+        );
+        assert_eq!(closeable.size.expect("hovered chip"), size);
+
+        let mut ctx = EventContext::default();
+        closeable.dispatch_event(
+            &DispatchedEvent::MouseDown {
+                position: centre,
+                button: BUTTON_PRIMARY,
+            },
+            &mut ctx,
+            &app,
+        );
+        closeable.dispatch_event(
+            &DispatchedEvent::MouseUp {
+                position: centre,
+                button: BUTTON_PRIMARY,
+            },
+            &mut ctx,
+            &app,
+        );
+        assert_eq!(select.get(), 1, "a centre click selects the chip");
+        assert_eq!(close.get(), 0, "a centre click never closes the chip");
+    }
+
+    /// 747: the hover reveal is a pill chip, a circular close surface and a
+    /// left-to-right fade that masks the trailing label, with the chip's own
+    /// icon still drawn. Rest and hover are the same pill.
+    #[test]
+    fn a_hovered_chip_is_a_pill_with_a_circle_fade_and_its_icon() {
+        let app = AppContext::default();
+        let mut chip = laid_out_chip_of(
+            &app,
+            SideTabKind::Files,
+            None,
+            true,
+            true,
+            Rc::new(Cell::new(0)),
+            Rc::new(Cell::new(0)),
+        );
+        let size = chip.size.unwrap();
+        let rest = paint_chip(&mut chip, &app, None);
+        let close_centre = vec2f(size.x - TAB_PADDING_X - TAB_CLOSE_SIZE / 2.0, size.y / 2.0);
+        let hover = paint_chip(&mut chip, &app, Some(close_centre));
+
+        for (state, commands) in [("rest", &rest), ("hover", &hover)] {
+            let (pill, radius) = chip_pill(commands, size)
+                .unwrap_or_else(|| panic!("the {state} chip's pill background"));
+            assert_eq!(pill.width(), size.x, "{state} pill width");
+            assert_eq!(pill.height(), size.y, "{state} pill height");
+            assert!(
+                (radius - size.y / 2.0).abs() < 0.01,
+                "{state} chip is a full pill: radius {radius} for height {}",
+                size.y
+            );
+            assert!(
+                commands
+                    .iter()
+                    .any(|command| matches!(command, RenderCommand::DrawIcon { name, .. } if *name == SideTabKind::Files.icon())),
+                "{state} chip keeps its leading icon"
+            );
+            assert!(
+                commands
+                    .iter()
+                    .any(|command| matches!(command, RenderCommand::DrawText { text, .. } if text == "Files")),
+                "{state} chip keeps its label"
+            );
+        }
+        assert!(
+            !rest
+                .iter()
+                .any(|command| matches!(command, RenderCommand::DrawIcon { name, .. } if *name == "x-close")),
+            "no close x at rest"
+        );
+        assert!(
+            !rest
+                .iter()
+                .any(|command| matches!(command, RenderCommand::FillRectFadeLeft { .. })),
+            "no label fade at rest"
+        );
+
+        let close = chip.close_bounds().expect("the hovered close surface");
+        let fade = hover
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::FillRectFadeLeft { rect, .. } => Some(*rect),
+                _ => None,
+            })
+            .expect("the hovered label fade");
+        let label_start = TAB_PADDING_X + TAB_ICON_SIZE + TAB_GAP;
+        assert!(
+            fade.min_x() >= label_start,
+            "the fade starts at the label, not over the leading icon: {fade:?}"
+        );
+        assert!(
+            fade.max_x() >= close.min_x(),
+            "the fade reaches the close surface: fade {fade:?}, close {close:?}"
+        );
+        assert!(
+            (fade.height() - size.y).abs() < 0.01,
+            "the fade covers the chip's full height"
+        );
+
+        let (circle, radius) = hover
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::FillRect {
+                    rect,
+                    corner_radius,
+                    ..
+                } if (rect.width() - TAB_CLOSE_SIZE).abs() < 0.01
+                    && (rect.height() - TAB_CLOSE_SIZE).abs() < 0.01 =>
+                {
+                    Some((*rect, *corner_radius))
+                }
+                _ => None,
+            })
+            .expect("the circular close surface");
+        assert_eq!(circle, close, "the circle sits on the close bounds");
+        assert!(
+            (radius - TAB_CLOSE_SIZE / 2.0).abs() < 0.01,
+            "the close background is a circle: radius {radius}"
+        );
+        assert!(
+            hover
+                .iter()
+                .any(|command| matches!(command, RenderCommand::DrawIcon { name, .. } if *name == "x-close")),
+            "the hovered chip draws its x"
+        );
+    }
+
+    /// 750: every real tab kind still paints its own leading icon, even with
+    /// the hover overlay present.
+    #[test]
+    fn every_side_tab_chip_draws_its_icon() {
+        let app = AppContext::default();
+        for kind in [
+            SideTabKind::Agent,
+            SideTabKind::Files,
+            SideTabKind::Terminal,
+            SideTabKind::TaskOutput,
+            SideTabKind::Review,
+            SideTabKind::Browser,
+            SideTabKind::FileTab,
+        ] {
+            let mut chip = laid_out_chip_of(
+                &app,
+                kind,
+                None,
+                false,
+                true,
+                Rc::new(Cell::new(0)),
+                Rc::new(Cell::new(0)),
+            );
+            let size = chip.size.unwrap();
+            let commands = paint_chip(&mut chip, &app, Some(vec2f(size.x / 2.0, size.y / 2.0)));
+            assert!(
+                commands.iter().any(
+                    |command| matches!(command, RenderCommand::DrawIcon { name, .. } if *name == kind.icon())
+                ),
+                "{kind:?} keeps its {} icon",
+                kind.icon()
+            );
+        }
     }
 
     /// The close "x" is painted only while the pointer is over the chip.

@@ -2350,7 +2350,7 @@ mod tests {
     }
 
     /// The x a chip's label needs at its 12.5 pt medium font, so a test can
-    /// aim at the chip's own centre rather than at its left edge.
+    /// find the text origin it wants to click around.
     fn chip_label_width(label: &str) -> f32 {
         goble_ui::platform::text_atlas::advance_width(
             label,
@@ -2358,6 +2358,37 @@ mod tests {
             goble_ui::platform::text_atlas::FontWeight::Medium,
             goble_ui::theme::FontFamily::System,
             false,
+        )
+    }
+
+    /// The painted chip around `label_origin`, read from the hover frame's pill
+    /// fill. The close x overlays the trailing label, so the label's centre is
+    /// not the chip's centre; tests that mean "click the chip" must use this
+    /// rect, not the text origin.
+    fn side_chip_bounds(commands: &[RenderCommand], label_origin: Vector2F) -> RectF {
+        let probe = label_origin + vec2f(2.0, 2.0);
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::FillRect {
+                    rect,
+                    corner_radius,
+                    ..
+                } if rect.height() < crate::ui::chrome::CHROME_HEIGHT
+                    && (*corner_radius - rect.height() / 2.0).abs() < 0.01
+                    && contains(*rect, probe) =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the chip pill around the label at {label_origin:?}"))
+    }
+
+    fn rect_centre(rect: RectF) -> Vector2F {
+        vec2f(
+            rect.min_x() + rect.width() / 2.0,
+            rect.min_y() + rect.height() / 2.0,
         )
     }
 
@@ -2732,7 +2763,11 @@ mod tests {
                     state.borrow().active_side_tab
                 )
             });
-            let centre = origin + vec2f(chip_label_width(kind.title()) / 2.0, 7.0);
+            // Hover the chip so its pill fill gives the real geometry, then
+            // click the chip's centre (not the label's, which the overlay x can
+            // cover on a short label like Files).
+            let hovered = render_at(&mut root, &app, wide, origin + vec2f(6.0, 7.0));
+            let centre = rect_centre(side_chip_bounds(&hovered, origin));
             click(&mut root, &app, centre);
             assert_eq!(
                 state.borrow().active_side_tab,
@@ -2870,6 +2905,42 @@ mod tests {
             "closing an inactive tab does not select it"
         );
         assert_eq!(s.active_side_tab_kind(), SideTabKind::Terminal);
+    }
+
+    /// 747: a click on the closeable chip's real centre selects it; the
+    /// overlay x only occupies the trailing edge. This is the hit-testing case
+    /// the previous width-overlay attempt regressed for short labels.
+    #[test]
+    fn a_closeable_chip_centre_selects_and_does_not_close() {
+        let app = AppContext::default();
+        let (mut root, state, _dir) = app_root();
+        {
+            let mut s = state.borrow_mut();
+            s.right_sidebar_open = true;
+            s.side_tabs = vec![
+                SideTabKind::Terminal,
+                SideTabKind::Agent,
+                SideTabKind::Files,
+            ];
+            s.active_side_tab = 0;
+        }
+        let commands = render_element(&mut root, window(), &app);
+        let origin = topbar_text_origin(&commands, "Files").expect("the Files chip");
+        let hovered = render_at(&mut root, &app, window(), origin + vec2f(6.0, 7.0));
+        let chip = side_chip_bounds(&hovered, origin);
+        click(&mut root, &app, rect_centre(chip));
+        let s = state.borrow();
+        assert_eq!(s.active_side_tab, 2, "the chip centre selects Files");
+        assert_eq!(s.active_side_tab_kind(), SideTabKind::Files);
+        assert_eq!(
+            s.side_tabs,
+            vec![
+                SideTabKind::Terminal,
+                SideTabKind::Agent,
+                SideTabKind::Files
+            ],
+            "a centre click does not close the tab"
+        );
     }
 
     /// The sidebar auto-collapses below its responsive breakpoint and the

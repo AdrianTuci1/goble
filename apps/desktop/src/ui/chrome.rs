@@ -934,11 +934,6 @@ fn truncate_label(text: &str, max_chars: usize) -> String {
 const TAB_STRIP_GAP: f32 = 4.0;
 /// The chip row's height: the strip centres it on the bar's middle line.
 const TAB_STRIP_CHIP_HEIGHT: f32 = 30.0;
-const TAB_STRIP_ICON: f32 = 13.0;
-const TAB_STRIP_PADDING_X: f32 = 8.0;
-const TAB_STRIP_LABEL_GAP: f32 = 6.0;
-const TAB_STRIP_CLOSE: f32 = 14.0;
-const TAB_STRIP_CLOSE_GAP: f32 = 4.0;
 
 /// The panel-2 tab strip: the measured chip row inside a clipped, horizontally
 /// scrollable viewport. It reveals the selected chip when the selection or the
@@ -992,14 +987,10 @@ impl TabStripScroller {
                 false,
             );
             indices.push(index);
-            widths.push(
-                TAB_STRIP_PADDING_X * 2.0
-                    + TAB_STRIP_ICON
-                    + TAB_STRIP_LABEL_GAP
-                    + label
-                    + TAB_STRIP_CLOSE_GAP
-                    + TAB_STRIP_CLOSE,
-            );
+            // The same function the chip element lays itself out with: the
+            // close x overlays the label and adds no width, so the measuring
+            // pass and the painted chip cannot drift apart.
+            widths.push(side_tabs::chip_natural_width(label));
         }
         let tabs = widths.len();
         let scroll = side_tab_scroll();
@@ -1230,18 +1221,11 @@ impl Element for TabStripScroller {
                                 .unwrap_or(0.0);
                             let right = self.chip_left(from)
                                 + self.widths.get(from).copied().unwrap_or(0.0);
-                            let close_from = right
-                                - (TAB_STRIP_PADDING_X
-                                    + TAB_STRIP_CLOSE
-                                    + TAB_STRIP_CLOSE_GAP);
+                            let close_from = right - side_tabs::close_inset_from_right();
                             if x >= close_from {
-                                (self.on_reorder.borrow_mut())(SideTabAction::Close(
-                                    state_index,
-                                ));
+                                (self.on_reorder.borrow_mut())(SideTabAction::Close(state_index));
                             } else {
-                                (self.on_reorder.borrow_mut())(SideTabAction::Select(
-                                    state_index,
-                                ));
+                                (self.on_reorder.borrow_mut())(SideTabAction::Select(state_index));
                             }
                             return true;
                         }

@@ -196,5 +196,8 @@ mod tests {
         assert_eq!(icon_atlas_name("menu-01"), "menu-01");
         assert_eq!(icon_atlas_name("minimize-01"), "minimize-01");
         assert_eq!(icon_atlas_name("maximize-01"), "maximize-01");
+        // The Browser chip and browser surface ask for a canonical atlas
+        // entry; an unregistered name would be silently replaced by x-close.
+        assert_eq!(icon_atlas_name("globe"), "globe");
     }
 }

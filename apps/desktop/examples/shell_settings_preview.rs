@@ -77,7 +77,11 @@ fn seed(state: &mut UiState, desktop: &DesktopState) {
 }
 
 fn main() -> anyhow::Result<()> {
-    let dir = PathBuf::from("/tmp/goble-work/out");
+    // A private output root keeps another lane's concurrent preview run from
+    // overwriting this one's PNGs in the shared /tmp/goble-work/out.
+    let dir = PathBuf::from(
+        std::env::var_os("GOBLE_PREVIEW_OUT").unwrap_or_else(|| "/tmp/goble-work/out".into()),
+    );
     std::fs::create_dir_all(&dir)?;
     let assets_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../crates/goble-ui/assets")
@@ -187,7 +191,19 @@ fn main() -> anyhow::Result<()> {
                 SettingsCategory::General,
             ),
             (
+                "side-tabs-rest",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
                 "side-tabs-hover",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "side-tabs-icons",
                 vec2f(1600.0, 1000.0),
                 false,
                 SettingsCategory::General,
@@ -607,6 +623,12 @@ fn main() -> anyhow::Result<()> {
                 SettingsCategory::General,
             ),
         ] {
+            if let Some(only) = std::env::var_os("GOBLE_PREVIEW_SCENES") {
+                let only = only.to_string_lossy();
+                if !only.split(',').any(|scene| scene == name) {
+                    continue;
+                }
+            }
             let app = AppContext {
                 theme: theme.clone(),
                 ..AppContext::default()
@@ -823,14 +845,34 @@ fn main() -> anyhow::Result<()> {
                     ];
                     s.active_side_tab = 0;
                 }
-                if name == "side-tabs-hover" || name == "side-tabs-add" {
+                if matches!(
+                    name,
+                    "side-tabs-rest" | "side-tabs-hover" | "side-tabs-icons" | "side-tabs-add"
+                ) {
                     s.right_sidebar_open = true;
-                    s.side_tabs = vec![
-                        goble_app::state::SideTabKind::Terminal,
-                        goble_app::state::SideTabKind::Agent,
-                        goble_app::state::SideTabKind::Files,
-                    ];
-                    s.active_side_tab = 0;
+                    s.side_tabs = if name == "side-tabs-icons" {
+                        // One chip per real kind, so every leading glyph is in
+                        // the shot: Side Question, Files, Terminal, Task output,
+                        // Review and Browser.
+                        s.side_split_ratio = 0.55;
+                        vec![
+                            goble_app::state::SideTabKind::Terminal,
+                            goble_app::state::SideTabKind::Agent,
+                            goble_app::state::SideTabKind::Files,
+                            goble_app::state::SideTabKind::TaskOutput,
+                            goble_app::state::SideTabKind::Review,
+                            goble_app::state::SideTabKind::Browser,
+                        ]
+                    } else {
+                        vec![
+                            goble_app::state::SideTabKind::Terminal,
+                            goble_app::state::SideTabKind::Agent,
+                            goble_app::state::SideTabKind::Files,
+                        ]
+                    };
+                    // The rest frame selects Side Question, so its resting
+                    // pill is measurable against the same chip's hover pill.
+                    s.active_side_tab = usize::from(name == "side-tabs-rest");
                     if name == "side-tabs-add" {
                         *s.side_tab_add_menu_open.borrow_mut() = true;
                     }

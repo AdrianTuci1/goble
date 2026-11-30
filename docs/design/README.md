@@ -238,8 +238,14 @@ panel launcher follows `side_panel_launcher_target.webp`: capsule search with
 a blue focus ring, hover-card rows (Review/Open File/Terminal/Browser/Side
 Question/Plugins), a Background Tasks count pill with four rows and See all;
 `launcher-compare-*` is the same-scale comparison. The tab-strip
-evidence shows multiple chips, a hovered chip with its close X and the pinned
-`+` menu (`side-tabs-hover-*`, `side-tabs-add-*`). The shell material (topbar, sidebar) is the grey `Surface`; the content
+evidence shows multiple chips, a hovered chip with its fade-masked close X and
+the pinned `+` menu (`side-tabs-hover-*`, `side-tabs-add-*`). The close X
+reserves no width: `side-tabs-rest-*` and `side-tabs-hover-*` are the same
+chips at rest and under the pointer, with Side Question selected in the rest
+frame so its resting pill can be measured against the hover chip, and
+`side-tabs-icons-*` shows every kind's leading glyph (Side Question, Files,
+Terminal, Task output, Review, Browser) inside pill chips. The shell material
+(topbar, sidebar) is the grey `Surface`; the content
 material (`ContentBg`, the shell Bg pushed toward black) is shared by the
 panes, cards, workspace sheet, chat lane, spotlight and settings sheet. There
 is no border, rounded casing, shadow or 4 px band around content; the only

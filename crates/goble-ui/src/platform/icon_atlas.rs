@@ -32,6 +32,10 @@ const ICON_FILES: &[(&str, &[u8])] = &[
     icon_bytes!("upper-left-triangle", "upper-left-triangle.svg"),
     icon_bytes!("menu-01", "menu-01.svg"),
     icon_bytes!("search", "search.svg"),
+    // The Browser side-tab and browser surface: a meridian globe. Without the
+    // atlas entry `Icon::new("globe")` falls back to the close glyph, which made
+    // the Browser chip's leading icon the wrong mark.
+    icon_bytes!("globe", "globe.svg"),
     icon_bytes!("bell", "bell.svg"),
     icon_bytes!("user", "user.svg"),
     icon_bytes!("user-02", "user-02.svg"),

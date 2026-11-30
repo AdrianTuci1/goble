@@ -526,6 +526,74 @@ impl Store {
         Ok(())
     }
 
+    /// Dev-only synthetic fixture: write `turns` closed turns directly into a
+    /// temporary database. No model/network calls. Used by `seed-chat` and the
+    /// 5k-turn performance fixture; never called by the product path.
+    pub fn seed_synthetic_chat(
+        &self,
+        chat_id: &str,
+        title: &str,
+        turns: usize,
+    ) -> Result<()> {
+        use chrono::{SecondsFormat, TimeZone, Utc};
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        let base = Utc
+            .with_ymd_and_hms(2024, 1, 1, 0, 0, 0)
+            .single()
+            .expect("fixed base timestamp");
+        let stamp = |offset: usize| {
+            (base + chrono::Duration::seconds(offset as i64))
+                .to_rfc3339_opts(SecondsFormat::Secs, true)
+        };
+        tx.execute(
+            "INSERT INTO chats (id, title, provider, model, created_at, updated_at) VALUES (?1, ?2, NULL, NULL, ?3, ?4)",
+            params![chat_id, title, stamp(0), stamp(turns.saturating_mul(3))],
+        )?;
+        {
+            let mut insert = tx.prepare(
+                "INSERT INTO chat_messages (id, chat_id, role, content, tool_calls, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )?;
+            let mut seq = 0usize;
+            for turn in 0..turns {
+                let user_id = format!("seed-{chat_id}-{turn}-user");
+                let assistant_id = format!("seed-{chat_id}-{turn}-assistant");
+                insert.execute(params![
+                    user_id,
+                    chat_id,
+                    "user",
+                    format!("Prompt {turn}: unique-marker-{turn}"),
+                    Option::<String>::None,
+                    stamp(seq),
+                ])?;
+                seq += 1;
+                insert.execute(params![
+                    assistant_id,
+                    chat_id,
+                    "assistant",
+                    format!("Reply {turn}: completed synthetic turn {turn}."),
+                    Option::<String>::None,
+                    stamp(seq),
+                ])?;
+                seq += 1;
+                if turn % 3 == 0 {
+                    let tool_id = format!("seed-{chat_id}-{turn}-tool");
+                    insert.execute(params![
+                        tool_id,
+                        chat_id,
+                        "tool",
+                        format!("$ echo marker-{turn}\nmarker-{turn}"),
+                        Some(r#"{"name":"bash"}"#.to_string()),
+                        stamp(seq),
+                    ])?;
+                    seq += 1;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn list_chat_messages(
         &self,
         chat_id: &str,

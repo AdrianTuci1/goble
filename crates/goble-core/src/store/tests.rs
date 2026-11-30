@@ -1056,3 +1056,22 @@ fn paged_chat_history_walks_back_from_a_seq_cursor() {
         "the page query never scans the whole table: {plan:?}"
     );
 }
+
+/// 766: the dev fixture writes deterministic closed turns directly, and the
+/// paged reader walks them without loading the whole table.
+#[test]
+fn synthetic_fixture_seeds_closed_turns_for_paging() {
+    let store = Store::open_in_memory().unwrap();
+    store
+        .seed_synthetic_chat("seed", "Synthetic", 200)
+        .unwrap();
+    let page = store
+        .list_chat_messages_page("seed", None, 12)
+        .unwrap();
+    assert_eq!(page.messages.len(), 12);
+    assert!(page.has_more);
+    assert!(page
+        .messages
+        .iter()
+        .any(|row| row.2.contains("unique-marker-")));
+}

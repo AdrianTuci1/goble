@@ -21,6 +21,9 @@ use goble_ui::platform::run_with_root;
 const SHUTDOWN_DRAIN: Duration = Duration::from_secs(2);
 
 fn main() -> anyhow::Result<()> {
+    if std::env::args().nth(1).as_deref() == Some("seed-chat") {
+        return seed_chat_cli();
+    }
     let telemetry = start_telemetry();
 
     // Before any window is drawn: a build that was installed and never proved
@@ -125,6 +128,51 @@ fn main() -> anyhow::Result<()> {
 /// Returns `None` when telemetry could not start; the caller falls back to a
 /// plain logger. A telemetry layer that can prevent the app from starting is
 /// worse than no telemetry layer.
+/// 766: dev-only synthetic history seeder. Writes only to the explicit
+/// `--out` directory; it never touches the real app store.
+fn seed_chat_cli() -> anyhow::Result<()> {
+    use std::path::PathBuf;
+    let mut turns = 88usize;
+    let mut out: Option<PathBuf> = None;
+    let mut args = std::env::args().skip(2);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--turns" => {
+                turns = args
+                    .next()
+                    .ok_or_else(|| anyhow::anyhow!("--turns needs a value"))?
+                    .parse()?;
+            }
+            "--out" => {
+                out = Some(PathBuf::from(
+                    args.next()
+                        .ok_or_else(|| anyhow::anyhow!("--out needs a directory"))?,
+                ));
+            }
+            "--help" | "-h" => {
+                println!("usage: goble-app seed-chat --turns N --out <temp directory>");
+                return Ok(());
+            }
+            other => anyhow::bail!("unknown seed-chat argument {other:?}"),
+        }
+    }
+    let out = out.ok_or_else(|| {
+        anyhow::anyhow!("seed-chat requires --out <temp directory>; refusing the real store")
+    })?;
+    std::fs::create_dir_all(&out)?;
+    let db = out.join("goble.db");
+    let store = goble_core::store::Store::open(&db)?;
+    let chat_id = format!("synthetic-{turns}");
+    store.seed_synthetic_chat(
+        &chat_id,
+        &format!("Synthetic {turns}-turn history"),
+        turns,
+    )?;
+    println!("seeded {turns} turns into {}", db.display());
+    println!("chat id: {chat_id}");
+    Ok(())
+}
+
 fn start_telemetry() -> Option<Arc<Telemetry>> {
     match try_start_telemetry() {
         Ok(telemetry) => Some(telemetry),

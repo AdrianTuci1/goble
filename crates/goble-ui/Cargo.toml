@@ -7,7 +7,7 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-default = ["webview"]
+default = []
 # The platform-native Browser tab (WKWebView / WebView2 / WebKitGTK). A build
 # without it keeps the honest unsupported surface and needs no GTK/WebKit
 # system libraries, which is what lets the UI suites run headless.

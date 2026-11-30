@@ -175,7 +175,8 @@ Previews: `side-terminal-*`, `side-task-output-*`, `side-question-*`,
 
 `docs/design/previews/` holds the headless-rendered screenshots used to check
 parity with the reference photos in `.refs/t3-new/`: shell (wide/narrow, dark
-and light), topbar with More open (plain, Split flyout, Copy flyout) and
+and light), an expanded stored workspace with no sessions (`sidebar-empty-workspace-*`),
+topbar with More open (plain, Split flyout, Copy flyout) and
 Overview open, the empty side panel's Start surface with its `+`, the Terminal
 tab, the Side Question conversation, multiple tabs with `+` beside them and a
 reordered strip, the tight-width overflow strip, the split mid-resize state

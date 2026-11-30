@@ -182,6 +182,37 @@ impl ChatView {
         self
     }
 
+    /// Set the app-owned fold map for completed turns, keyed by the turn's
+    /// first message id. A folded turn is one compact batch row; the app owns
+    /// the map, so the user's fold survives the per-frame rebuild.
+    pub fn with_turn_fold(mut self, turn_fold: Rc<RefCell<HashMap<String, bool>>>) -> Self {
+        self.turn_fold = turn_fold;
+        self
+    }
+
+    /// Hand the transcript its paged-history status and the request that loads
+    /// the next older page. The top-edge sentinel draws `status`; `has_more`
+    /// keeps the affordance visible while older rows exist.
+    pub fn with_history(
+        mut self,
+        has_more: bool,
+        status: crate::elements::HistoryLoadStatus,
+        on_load_older: Rc<RefCell<dyn FnMut() + 'static>>,
+    ) -> Self {
+        self.history_has_more = has_more;
+        self.history_status = status;
+        self.on_load_older = Some(on_load_older);
+        self
+    }
+
+    /// Set the app-owned row cache. With it attached, a row whose message
+    /// revision and fold state did not change reuses the same element across
+    /// frames; only the streaming row rebuilds.
+    pub fn with_row_cache(mut self, row_cache: Rc<RefCell<crate::elements::ChatRowCache>>) -> Self {
+        self.row_cache = Some(row_cache);
+        self
+    }
+
     /// Set the app-owned three-state fold map for the transcript's tool calls,
     /// keyed by [`tool_fold_key`], so a fold survives the rebuild.
     pub fn with_tool_fold(

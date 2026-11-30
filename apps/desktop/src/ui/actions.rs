@@ -187,6 +187,10 @@ pub struct UiActions {
     /// [`crate::state::SIDE_AGENT_PANE_ID`] instead of the active pane.
     pub on_side_chat: Rc<RefCell<dyn FnMut(SideChatAction)>>,
     pub on_send_message: Rc<RefCell<dyn FnMut(String)>>,
+    /// Load the next older history page into a pane's transcript. The sentinel
+    /// row/retry calls this; the scroll-edge trigger reaches the same state via
+    /// `UiState::maybe_load_older_near_top`.
+    pub on_load_older: Rc<RefCell<dyn FnMut(u64)>>,
     /// Send a line to the CLI agent running in a pane's pty: `(pane, text)`.
     /// This is the rich input of a TUI harness — the prompt goes to the agent's
     /// own stdin, not to a model turn.

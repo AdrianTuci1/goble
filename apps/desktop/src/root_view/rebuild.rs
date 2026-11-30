@@ -119,6 +119,14 @@ impl RootView {
                 diff_menu_scroll: Default::default(),
             }
         };
+        // A reader whose transcript reached the loaded page's top edge gets
+        // the next older page before this frame is built. The state owns the
+        // debounce and the loading/error status the sentinel draws.
+        if let Some(desktop) = self.desktop.clone() {
+            self.state
+                .borrow_mut()
+                .maybe_load_older_for_visible_panes(&desktop);
+        }
         let snapshot = {
             let s = self.state.borrow();
             let pane_chat = s.pane_chat_snapshot();
@@ -502,6 +510,8 @@ impl RootView {
                 new_conversation_draft: s.new_conversation_draft.clone(),
                 create_focused: s.create_focused,
                 chat_messages: s.chat_messages.clone(),
+                turn_fold: s.turn_fold.clone(),
+                chat_row_cache: s.chat_row_cache.clone(),
                 pending_ask: s.pending_ask.clone(),
                 queued_prompt: s.queued_prompt.clone(),
                 composer_draft: s.composer_draft.clone(),

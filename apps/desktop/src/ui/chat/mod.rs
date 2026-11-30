@@ -76,6 +76,8 @@ pub(crate) fn pane_session_snapshot(state: &UiSnapshot, pane_id: u64) -> PaneCha
         .unwrap_or_else(|| PaneChatSnapshot {
             conversation_id: state.selected_id.clone().unwrap_or_default(),
             messages: state.chat_messages.clone(),
+            history_has_more: false,
+            history_status: goble_ui::elements::HistoryLoadStatus::Idle,
             composer_draft: state.composer_draft.clone(),
             composer_path: state.composer_path.clone(),
             composer_focused: state.composer_focused,

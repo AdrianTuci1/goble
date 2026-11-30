@@ -344,6 +344,8 @@ pub fn make_actions(
     let on_composer_insert = Rc::clone(&state);
     let on_composer_focus_change = Rc::clone(&state);
     let on_send_message = Rc::clone(&state);
+    let on_load_older_state = Rc::clone(&state);
+    let on_load_older_desktop = desktop.clone();
     let on_agent_prompt = Rc::clone(&state);
     let desktop_title = desktop.clone();
     let on_run_shell_command = Rc::clone(&state);
@@ -1364,6 +1366,12 @@ pub fn make_actions(
                     crate::state::deterministic_subject(&text),
                     desktop,
                 );
+            }
+        })),
+        on_load_older: Rc::new(RefCell::new(move |pane_id: u64| {
+            if let Some(desktop) = on_load_older_desktop.as_ref() {
+                let mut state = on_load_older_state.borrow_mut();
+                state.load_older_chat_page(pane_id, desktop);
             }
         })),
         on_send_message: Rc::new(RefCell::new(move |text: String| {

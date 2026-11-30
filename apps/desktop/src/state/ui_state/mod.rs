@@ -20,6 +20,7 @@ use goble_core::hosts::HostEntry;
 use crate::ui::settings::SettingsUiState;
 
 mod agents;
+mod chat_paging;
 mod close;
 mod file_menu;
 mod inbox;
@@ -361,6 +362,19 @@ pub struct UiState {
     /// thread), keyed by the card's own `key`. Shared with the UI so a card the
     /// user opened stays open across the per-frame rebuild.
     pub card_fold: Rc<RefCell<HashMap<String, bool>>>,
+    /// App-owned fold per completed turn, keyed by the turn's first store
+    /// message id. The transcript draws a folded turn as one batch row.
+    pub turn_fold: Rc<RefCell<HashMap<String, bool>>>,
+    /// App-owned per-message render cache: a streaming delta rebuilds only the
+    /// row whose revision changed, not every loaded message.
+    pub chat_row_cache: Rc<RefCell<goble_ui::elements::ChatRowCache>>,
+    /// Paged history per conversation: the loaded window's cursor, whether the
+    /// store has older rows, and the sentinel's idle/loading/error status.
+    pub chat_pages: HashMap<String, ChatPageState>,
+    /// Remembered reading position per conversation, so returning to a
+    /// conversation restores where the reader was rather than jumping to the
+    /// tail.
+    pub conversation_scroll: HashMap<String, ChatScrollMemory>,
     /// The tool row (a chain's header, keyed by its group key) the pointer is
     /// over, reported by the row's own paint. The next frame reads it to draw
     /// the row's arrow and its white label without a hover band behind it.

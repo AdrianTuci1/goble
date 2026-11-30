@@ -483,6 +483,14 @@ pub fn build_agent_chat(
         // the last message, as well as in the inbox.
         .with_turn_error(session.turn_error.clone())
         .with_messages(messages)
+        // Paged history: the top-edge sentinel and its load/retry, plus the
+        // app-owned completed-turn fold map and per-message render cache.
+        .with_history(session.history_has_more, session.history_status, {
+            let load = actions.on_load_older.clone();
+            Rc::new(RefCell::new(move || (load.borrow_mut())(pane_id))) as Rc<RefCell<dyn FnMut()>>
+        })
+        .with_turn_fold(state.turn_fold.clone())
+        .with_row_cache(state.chat_row_cache.clone())
         // The transcript scrolls and follows the stream; the state is
         // app-owned per pane so a chosen scrollback position is held.
         .with_scroll_state(session.scroll.clone())
@@ -691,9 +699,7 @@ pub fn build_agent_chat(
             .with_on_toggle_teamwork(move |enabled| {
                 (on_toggle_teamwork.borrow_mut())(enabled);
             })
-            .with_max_height(goble_ui::elements::popover::max_height(
-                state.window_size.y,
-            ))
+            .with_max_height(goble_ui::elements::popover::max_height(state.window_size.y))
             .with_on_select_model(move |row| {
                 if let Some(id) = tray_model_ids.get(row) {
                     if id.starts_with("__configure__:") {

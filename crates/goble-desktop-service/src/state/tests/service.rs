@@ -76,7 +76,10 @@ fn agent_workspaces_live_under_the_worktrees_root() {
     let workflow = state
         .agent_workspace("workflows", "Daily report")
         .expect("a state with a home has a worktrees root");
-    assert_eq!(workflow, dir.path().join("worktrees/workflows/daily-report"));
+    assert_eq!(
+        workflow,
+        dir.path().join("worktrees/workflows/daily-report")
+    );
     assert!(workflow.is_dir(), "the workspace is created on demand");
 
     let chat = state.agent_workspace("chats", "0dcb4f28-aaaa").unwrap();
@@ -301,4 +304,35 @@ fn setting_a_chat_title_reaches_the_store_the_list_and_the_bus() {
         store.get_chat_title(&chat_id).unwrap(),
         Some("Sidebar subjects".to_string())
     );
+}
+
+/// The desktop exposes the store's paged history without loading a whole
+/// conversation: the latest page reports its cursor and `has_more`, and the
+/// older page continues exactly where it stopped.
+#[test]
+fn paged_history_returns_latest_then_older_pages() {
+    let (_dir, state) = tmp_state();
+    let chat_id = state.create_chat("Paged", None, None).unwrap();
+    for index in 0..120 {
+        state
+            .add_chat_message(&chat_id, "user", &format!("row {index}"))
+            .unwrap();
+    }
+    let latest = state.list_chat_messages_page(&chat_id, None, 50).unwrap();
+    assert_eq!(latest.messages.len(), 50);
+    assert_eq!(latest.messages[0].content, "row 70");
+    assert_eq!(latest.messages[49].content, "row 119");
+    assert!(latest.has_more);
+    let older = state
+        .list_chat_messages_page(&chat_id, latest.before_cursor, 50)
+        .unwrap();
+    assert_eq!(older.messages[0].content, "row 20");
+    assert_eq!(older.messages[49].content, "row 69");
+    assert!(older.has_more);
+    let first = state
+        .list_chat_messages_page(&chat_id, older.before_cursor, 50)
+        .unwrap();
+    assert_eq!(first.messages.len(), 20);
+    assert_eq!(first.messages[0].content, "row 0");
+    assert!(!first.has_more);
 }

@@ -51,6 +51,18 @@ pub struct ChatMessage {
     pub created_at: String,
 }
 
+/// One page of a conversation's history, oldest row first.
+///
+/// `has_more` says whether older rows exist and `before_cursor` is the seq of
+/// the oldest row returned, which the caller passes back to load the next
+/// older page. A `None` cursor on the first request asks for the latest page.
+#[derive(Debug, Clone)]
+pub struct ChatMessagePage {
+    pub messages: Vec<ChatMessage>,
+    pub has_more: bool,
+    pub before_cursor: Option<i64>,
+}
+
 /// One live tool-call transition, emitted as `chat:tool` so the app can render
 /// a running call before the turn ends. Mirrors the daemon's
 /// `ToolCallStarted`/`ToolCallFinished`/`ToolCallError` events in the shape the
@@ -175,7 +187,8 @@ pub struct TokenUsageEvent {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AgentInfo {    pub id: String,
+pub struct AgentInfo {
+    pub id: String,
     pub name: String,
     pub spec: AgentSpec,
     pub created_at: String,

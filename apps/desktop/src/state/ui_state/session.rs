@@ -826,6 +826,16 @@ impl UiState {
                 PaneChatSnapshot {
                     conversation_id: session.conversation_id.clone(),
                     messages: rt.map(|r| r.messages.clone()).unwrap_or_default(),
+                    history_has_more: self
+                        .chat_pages
+                        .get(&session.conversation_id)
+                        .map(|page| page.has_more)
+                        .unwrap_or(false),
+                    history_status: self
+                        .chat_pages
+                        .get(&session.conversation_id)
+                        .map(|page| page.status)
+                        .unwrap_or_default(),
                     composer_draft: session.draft.clone(),
                     composer_path: session.path.clone(),
                     composer_focused: if *pane_id == super::SIDE_AGENT_PANE_ID {

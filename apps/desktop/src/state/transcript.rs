@@ -1,3 +1,5 @@
+use std::hash::{Hash, Hasher};
+
 use super::*;
 
 /// How long ago an RFC3339 timestamp was, when it parses. A row that cannot
@@ -485,6 +487,19 @@ pub(crate) fn reasoning_row_key(chat_id: &str, step: usize) -> String {
 /// by a build that stored results without their call. Its body is then the
 /// agent's own output, so it is drawn as the agent's prose surface and never as
 /// a terminal block: a block is what a command the user ran is drawn as.
+/// A cheap revision for one parsed row: every field the renderer reads is
+/// hashed once, when the row is parsed. The transcript's row cache compares it
+/// across frames, so a streaming delta invalidates exactly one message row.
+pub(crate) fn chat_row_revision(row: &goble_desktop_service::ChatMessage) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    row.id.hash(&mut hasher);
+    row.role.hash(&mut hasher);
+    row.content.hash(&mut hasher);
+    row.tool_calls.hash(&mut hasher);
+    row.created_at.hash(&mut hasher);
+    hasher.finish()
+}
+
 pub(crate) fn parse_chat_row(row: &goble_desktop_service::ChatMessage) -> ChatMessage {
     // A note from the harness itself — a compaction, say — is drawn as a quiet
     // line, never as prose either side wrote.
@@ -493,7 +508,8 @@ pub(crate) fn parse_chat_row(row: &goble_desktop_service::ChatMessage) -> ChatMe
             ChatRole::Assistant,
             vec![ChatFragment::notice(row.content.clone())],
         )
-        .with_timestamp(row.created_at.clone());
+        .with_timestamp(row.created_at.clone())
+        .with_identity(row.id.clone(), chat_row_revision(row));
         if let Some(tc) = row.tool_calls.as_deref() {
             message = message.with_tool_calls(ToolCall::from_llm_json(tc));
         }
@@ -518,7 +534,9 @@ pub(crate) fn parse_chat_row(row: &goble_desktop_service::ChatMessage) -> ChatMe
     // The row's creation time is kept on the message: a conversation's `!`
     // commands are placed among these rows by it, so the transcript keeps the
     // order the user saw the turn happen in.
-    message = message.with_timestamp(row.created_at.clone());
+    message = message
+        .with_timestamp(row.created_at.clone())
+        .with_identity(row.id.clone(), chat_row_revision(row));
     if let Some(tc) = row.tool_calls.as_deref() {
         message = message.with_tool_calls(ToolCall::from_llm_json(tc));
     }

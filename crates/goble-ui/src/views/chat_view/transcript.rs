@@ -1,4 +1,6 @@
 use std::cell::RefCell;
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use crate::elements::chat_content::{
@@ -13,9 +15,9 @@ use crate::elements::{
     command_approval_card, slash_menu_open, AppContext, AskUserCard, Axis, Border, Button,
     ButtonVariant, ChatComposer, ChatMessageBubble, CommandApprovalState, ConstrainedBox,
     Container, ContentLane, CrossAxisAlignment, Divider, EdgeInsets, Element, Empty, Expanded,
-    Fill, Flex, HoverRow, Icon, MainAxisAlignment, MainAxisSize, ModelMenu, Padding, Point,
-    QuickActionButton, ScrollState, Scrollable, SlashMenu, Spacer, Stack, Text, Tooltip,
-    TooltipPosition, TurnStatus, TurnStatusFooter,
+    Fill, Flex, HistoryLoadStatus, HoverRow, Icon, MainAxisAlignment, MainAxisSize,
+    MemoizedElement, ModelMenu, Padding, Point, QuickActionButton, ScrollState, Scrollable,
+    SlashMenu, Spacer, Stack, Text, Tooltip, TooltipPosition, TurnStatus, TurnStatusFooter,
 };
 use crate::geometry::{rectf, vec2f, Vector2F};
 use crate::platform::text_atlas::FontWeight;
@@ -33,6 +35,10 @@ const TRANSCRIPT_FILTER_PLACEHOLDER: &str = "Filter terminal output";
 /// Cap on the empty state's frame. A pane wider than this keeps the box
 /// readable instead of stretching it across the whole window.
 pub(super) const EMPTY_FRAME_MAX_WIDTH: f32 = 720.0;
+
+/// How close to the loaded page's top edge the wheel must bring the reader
+/// before the transcript asks for older history.
+pub(super) const HISTORY_EDGE_THRESHOLD: f32 = 96.0;
 
 /// How far the frame's border is mixed from the pane background toward the
 /// theme's border, so the box reads as a soft edge rather than a hard rule.
@@ -780,6 +786,185 @@ impl ScrollDotsRail {
     }
 }
 
+/// A stable hash of the fold maps a message row reads. A fold is a user
+/// action, so it must invalidate exactly the rows that consult it; the maps
+/// are small (the loaded page's folded rows), and an order-independent XOR
+/// keeps the hash stable across HashMap iteration order.
+fn fold_signature(
+    tool_fold: &HashMap<String, ToolDisplayMode>,
+    card_fold: &HashMap<String, bool>,
+    reasoning_expanded: &HashMap<String, bool>,
+) -> u64 {
+    let mut acc = 0u64;
+    for (key, mode) in tool_fold {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        key.hash(&mut hasher);
+        (*mode as u8).hash(&mut hasher);
+        acc ^= hasher.finish();
+    }
+    for (key, open) in card_fold.iter().chain(reasoning_expanded.iter()) {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        key.hash(&mut hasher);
+        open.hash(&mut hasher);
+        acc ^= hasher.finish().rotate_left(17);
+    }
+    acc
+}
+
+/// The row cache signature for one message: its parsed revision plus the fold
+/// maps. Streaming appends one delta, which changes only that row's revision.
+fn row_signature(message: &ChatMessage, fold: u64) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    message.role.hash(&mut hasher);
+    message.revision.hash(&mut hasher);
+    if let Some(id) = &message.id {
+        id.hash(&mut hasher);
+    }
+    message.timestamp.hash(&mut hasher);
+    fold.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// The groups of messages that belong to one turn: a new turn starts at every
+/// user message, with any rows before the first user message forming their own
+/// prelude batch. The key is the turn's first message id (or `prelude`), which
+/// is what the app's fold map stores.
+fn turn_batches(messages: &[ChatMessage]) -> Vec<(String, usize, usize)> {
+    let mut batches: Vec<(String, usize, usize)> = Vec::new();
+    for (index, message) in messages.iter().enumerate() {
+        if message.role == ChatRole::User {
+            let key = message
+                .id
+                .clone()
+                .unwrap_or_else(|| format!("turn-{index}-{}", message.revision));
+            batches.push((key, index, index));
+        } else if let Some(last) = batches.last_mut() {
+            last.2 = index;
+        } else {
+            batches.push(("prelude".to_string(), index, index));
+        }
+    }
+    batches
+}
+
+/// The transcript's top-edge history sentinel: the affordance that loads older
+/// pages, the in-flight spinner row, and the retry row after a failure. It is
+/// the first row of the scrolling content, so it only appears once the reader
+/// reaches the top of the loaded page.
+fn history_edge_row(
+    app: &AppContext,
+    status: HistoryLoadStatus,
+    has_more: bool,
+    on_load_older: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
+) -> Option<Box<dyn Element>> {
+    if !has_more && status == HistoryLoadStatus::Idle {
+        return None;
+    }
+    let family = chat_typography::chat_font(app);
+    let (label, caption) = match status {
+        HistoryLoadStatus::Loading => ("Loading earlier messages…", None),
+        HistoryLoadStatus::Error => (
+            "Couldn't load earlier messages",
+            Some("Check the connection and retry"),
+        ),
+        HistoryLoadStatus::Idle => ("Load earlier messages", None),
+    };
+    let mut column = Flex::column()
+        .with_main_axis_size(MainAxisSize::Min)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(app.theme.spacing_px(SpacingToken::Xs))
+        .with_child(
+            Text::new(label)
+                .with_color(chat_typography::chat_ink_quiet(app))
+                .with_font_family(family)
+                .with_font_size(chat_typography::SMALL_SIZE)
+                .with_line_height(chat_typography::ROW_LH)
+                .finish(),
+        );
+    if let Some(caption) = caption {
+        column = column.with_child(
+            Text::new(caption)
+                .with_color(chat_typography::chat_ink_quiet(app))
+                .with_font_family(family)
+                .with_font_size(chat_typography::SMALL_SIZE)
+                .finish(),
+        );
+    }
+    if status != HistoryLoadStatus::Loading {
+        if let Some(callback) = on_load_older {
+            column = column.with_child(
+                Button::new(
+                    Text::new(if status == HistoryLoadStatus::Error {
+                        "Retry"
+                    } else {
+                        "Load"
+                    })
+                    .with_theme_color(ColorToken::Accent, app)
+                    .with_font_family(family)
+                    .with_font_size(chat_typography::SMALL_SIZE)
+                    .finish(),
+                )
+                .with_variant(ButtonVariant::Ghost)
+                .with_on_click(move || (callback.borrow_mut())())
+                .finish(),
+            );
+        }
+    }
+    Some(
+        Container::new(column.finish())
+            .with_padding(EdgeInsets::new(0.0, 8.0, 0.0, 8.0))
+            .finish(),
+    )
+}
+
+/// One folded completed turn: a compact batch row that states how many
+/// messages it holds and offers to open them. The app owns the fold map, so
+/// the row only flips its entry; the next frame draws the full turn.
+fn folded_turn_row(
+    app: &AppContext,
+    key: &str,
+    messages: usize,
+    turn_fold: Rc<RefCell<HashMap<String, bool>>>,
+) -> Box<dyn Element> {
+    let family = chat_typography::chat_font(app);
+    let key = key.to_string();
+    let label = if messages == 1 {
+        "1 message in this completed turn".to_string()
+    } else {
+        format!("{messages} messages in this completed turn")
+    };
+    let open = Rc::clone(&turn_fold);
+    let button = Button::new(
+        Text::new("Show")
+            .with_theme_color(ColorToken::Accent, app)
+            .with_font_family(family)
+            .with_font_size(chat_typography::SMALL_SIZE)
+            .finish(),
+    )
+    .with_variant(ButtonVariant::Ghost)
+    .with_on_click(move || {
+        open.borrow_mut().insert(key.clone(), false);
+    })
+    .finish();
+    Container::new(
+        Flex::row()
+            .with_main_axis_alignment(MainAxisAlignment::SpaceBetween)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_child(
+                Text::new(label)
+                    .with_color(chat_typography::chat_ink_quiet(app))
+                    .with_font_family(family)
+                    .with_font_size(chat_typography::SMALL_SIZE)
+                    .finish(),
+            )
+            .with_child(button)
+            .finish(),
+    )
+    .with_background(Fill::Solid(app.theme.color(ColorToken::SurfaceRaised)))
+    .with_padding(EdgeInsets::new(12.0, 6.0, 12.0, 6.0))
+    .finish()
+}
+
 impl ChatView {
     /// The slash-command list, when the draft the composer holds is a command:
     /// the items the host filtered for that draft, anchored above the composer
@@ -1488,6 +1673,17 @@ impl ChatView {
             let mut message_column = Flex::column()
                 .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
                 .with_spacing(spacing);
+            // The top-edge sentinel scrolls with the content and is the first
+            // row of the loaded page, so it is reachable exactly by reaching
+            // the start of history.
+            if let Some(edge) = history_edge_row(
+                app,
+                self.history_status,
+                self.history_has_more,
+                self.on_load_older.clone(),
+            ) {
+                message_column = message_column.with_child(edge);
+            }
             // An inline notice (e.g. "No API key configured") leads the
             // transcript instead of floating over the app as a dialog.
             if let Some(notice) = self.notice.take() {
@@ -1496,8 +1692,12 @@ impl ChatView {
             // The rows the sticky turn header reads: the latest user message and
             // the next prompt after it, recorded as they paint.
             let sticky = StickyTurn::for_messages(&self.messages);
-            let mut turn_index = 0usize;
-            for (index, message) in self.messages.iter().enumerate() {
+            let forward = fold_signature(
+                &self.tool_fold.borrow(),
+                &self.card_fold.borrow(),
+                &self.reasoning_expanded.borrow(),
+            );
+            let build_bubble = |message: &ChatMessage| -> Box<dyn Element> {
                 let on_action = self.on_action.clone();
                 let fragments = message.fragments.clone();
                 let mut bubble = ChatMessageBubble::new(message.role, fragments)
@@ -1520,14 +1720,60 @@ impl ChatView {
                 if self.transcript_selection.is_some() {
                     bubble = bubble.with_text_selection(self.text_recording.clone());
                 }
-                let mut bubble = bubble.finish();
-                if message.role == ChatRole::User {
-                    if let Some(slot) = turn_slots.get(turn_index).cloned() {
-                        bubble = TurnProbe::new(bubble, slot).finish();
-                    }
-                    turn_index += 1;
+                bubble.finish()
+            };
+            // Batch completed turns: the fold map is app-owned, and a folded
+            // turn is one compact row instead of every message it holds. The
+            // newest turn is always drawn: it is the one being read or streamed.
+            let batches = turn_batches(&self.messages);
+            let last_batch = batches.len().saturating_sub(1);
+            let folds = self.turn_fold.borrow().clone();
+            let mut retained_keys = std::collections::HashSet::new();
+            let mut turn_index = 0usize;
+            for (batch_index, (key, start, end)) in batches.iter().enumerate() {
+                let folded = batch_index < last_batch && folds.get(key).copied().unwrap_or(false);
+                if folded {
+                    turn_index += self.messages[*start..=*end]
+                        .iter()
+                        .filter(|message| message.role == ChatRole::User)
+                        .count();
+                    message_column = message_column.with_child(folded_turn_row(
+                        app,
+                        key,
+                        end - start + 1,
+                        self.turn_fold.clone(),
+                    ));
+                    continue;
                 }
-                message_column = message_column.with_child(sticky.probe(index, bubble));
+                for index in *start..=*end {
+                    let message = &self.messages[index];
+                    let row_key = message
+                        .id
+                        .clone()
+                        .unwrap_or_else(|| format!("anon-{index}-{}", message.revision));
+                    retained_keys.insert(row_key.clone());
+                    let signature = row_signature(message, forward);
+                    let bubble: Box<dyn Element> = match &self.row_cache {
+                        Some(cache) => {
+                            let element = cache
+                                .borrow_mut()
+                                .element(&row_key, signature, || build_bubble(message));
+                            MemoizedElement::new(element).finish()
+                        }
+                        None => build_bubble(message),
+                    };
+                    let mut bubble = bubble;
+                    if message.role == ChatRole::User {
+                        if let Some(slot) = turn_slots.get(turn_index).cloned() {
+                            bubble = TurnProbe::new(bubble, slot).finish();
+                        }
+                        turn_index += 1;
+                    }
+                    message_column = message_column.with_child(sticky.probe(index, bubble));
+                }
+            }
+            if let Some(cache) = &self.row_cache {
+                cache.borrow_mut().retain(&retained_keys);
             }
             // DSH closes a completed assistant turn with its changed-files
             // card. The counts come from the turn's own recorded tool diffs, so
@@ -1685,7 +1931,20 @@ impl ChatView {
             // shorter than the pane is flushed to the end of it, so the last
             // message sits on the input (warp-new) instead of leaving the gap
             // between it and the input on screen.
-            let transcript = Scrollable::new(
+            // The reader reaching the loaded page's top edge asks the app for
+            // the next older page. The app owns the debounce and the request
+            // status; the view only says the wheel arrived at the edge.
+            let near_top: Option<Rc<RefCell<dyn FnMut(f32, f32)>>> =
+                self.on_load_older.clone().map(|load| {
+                    let status = self.history_status;
+                    let has_more = self.history_has_more;
+                    Rc::new(RefCell::new(move |offset: f32, _max: f32| {
+                        if has_more && status.can_request() && offset <= HISTORY_EDGE_THRESHOLD {
+                            (load.borrow_mut())();
+                        }
+                    })) as Rc<RefCell<dyn FnMut(f32, f32)>>
+                });
+            let mut transcript_view = Scrollable::new(
                 Padding::new(
                     message_column.finish(),
                     EdgeInsets::new(15.0, 0.0, 15.0, 0.0),
@@ -1694,8 +1953,11 @@ impl ChatView {
                 Axis::Vertical,
             )
             .with_state(self.scroll.clone())
-            .with_bottom_anchor(true)
-            .finish();
+            .with_bottom_anchor(true);
+            if let Some(callback) = near_top {
+                transcript_view = transcript_view.with_on_scroll(callback);
+            }
+            let transcript = transcript_view.finish();
             // The surface records what its text elements painted and draws the
             // selection over them; it is also the box the pointer is read
             // against, so a press outside the transcript clears the selection.

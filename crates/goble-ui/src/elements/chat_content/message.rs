@@ -41,6 +41,14 @@ pub struct ChatMessage {
     /// Tool invocations attached to an assistant message (the calls the agent
     /// made during this turn). Empty for user and tool-result rows.
     pub tool_calls: Vec<ToolCall>,
+    /// The store row this message was parsed from, when it has one. The
+    /// transcript's row cache keys by it; a live/synthetic block leaves it
+    /// `None` and is keyed by its position and revision instead.
+    pub id: Option<String>,
+    /// A cheap revision stamped by the parser when the row was parsed. The row
+    /// cache compares it instead of hashing the whole transcript: a streaming
+    /// delta changes exactly one row's revision, so only that row rebuilds.
+    pub revision: u64,
 }
 
 impl ChatMessage {
@@ -51,7 +59,24 @@ impl ChatMessage {
             author_name: None,
             timestamp: None,
             tool_calls: Vec::new(),
+            id: None,
+            revision: 0,
         }
+    }
+
+    /// Name the store row this message came from and the revision of its
+    /// parsed content. The app's parse cache stamps these once per change.
+    pub fn with_identity(mut self, id: impl Into<String>, revision: u64) -> Self {
+        self.id = Some(id.into());
+        self.revision = revision;
+        self
+    }
+
+    /// Stamp a revision without a store id: a synthetic block that still wants
+    /// its row cache invalidated when its text changes.
+    pub fn with_revision(mut self, revision: u64) -> Self {
+        self.revision = revision;
+        self
     }
 
     pub fn with_tool_calls(mut self, tool_calls: Vec<ToolCall>) -> Self {

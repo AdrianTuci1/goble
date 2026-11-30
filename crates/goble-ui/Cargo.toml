@@ -7,7 +7,11 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-default = []
+default = ["webview"]
+# The platform-native Browser tab (WKWebView / WebView2 / WebKitGTK). A build
+# without it keeps the honest unsupported surface and needs no GTK/WebKit
+# system libraries, which is what lets the UI suites run headless.
+webview = ["dep:wry", "dep:gtk"]
 # Enables platform-native font/rendering paths. Currently a no-op except on macOS where the
 # core-graphics/core-text/font-kit dependencies become available for future implementation.
 native-rendering = []
@@ -55,10 +59,10 @@ tokio = { version = "1.43", features = ["rt-multi-thread"] }
 # Cross-platform wgpu backends: Metal (macOS), Dx12 (Windows), Vulkan (Linux/Windows), GLES (Linux fallback).
 wgpu = { version = "25.0", default-features = false, features = ["wgsl", "metal", "dx12", "vulkan", "gles"] }
 winit = { version = "0.30", features = ["rwh_06"] }
-wry = "0.58"
+wry = { version = "0.58", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-gtk = "0.19"
+gtk = { version = "0.19", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "0.10"

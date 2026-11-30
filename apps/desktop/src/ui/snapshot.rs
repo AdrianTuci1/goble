@@ -111,6 +111,11 @@ impl WorkerPaneSnapshot {
 pub struct PaneChatSnapshot {
     pub conversation_id: String,
     pub messages: Vec<UiChatMessage>,
+    /// Whether the store has older rows beyond the loaded page. The transcript
+    /// draws its top-edge sentinel while this is true (or while loading/errored).
+    pub history_has_more: bool,
+    /// The older-history request status the sentinel draws.
+    pub history_status: goble_ui::elements::HistoryLoadStatus,
     pub composer_draft: String,
     pub composer_path: String,
     /// Whether this pane's composer owns the keyboard.
@@ -240,6 +245,11 @@ pub struct UiSnapshot {
     pub new_conversation_draft: String,
     pub create_focused: bool,
     pub chat_messages: Vec<UiChatMessage>,
+    /// App-owned fold per completed turn, keyed by its first message id.
+    pub turn_fold: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<String, bool>>>,
+    /// App-owned per-message element cache, so a streaming turn rebuilds only
+    /// the row that changed.
+    pub chat_row_cache: std::rc::Rc<std::cell::RefCell<goble_ui::elements::ChatRowCache>>,
     /// A suspended agent question shown inline at the end of the transcript.
     pub pending_ask: Option<goble_ui::AskUserUi>,
     /// A prompt the user sent while the agent was busy, shown as a pending block.

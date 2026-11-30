@@ -19,6 +19,19 @@ pub struct ChatCompaction {
     pub created_at: String,
 }
 
+/// One page of a conversation's history, oldest row first.
+///
+/// `before_cursor` is the `seq` of the oldest row in this page, so the next
+/// older page is read with it; `has_more` says whether another older page
+/// exists. A page is read newest-first from the `(chat_id, seq)` index and
+/// reversed here so callers append/prepend in transcript order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatMessagePage {
+    pub messages: Vec<(String, String, String, Option<String>, String)>,
+    pub has_more: bool,
+    pub before_cursor: Option<i64>,
+}
+
 /// One sub-agent conversation as a client's list card reads it: the child's own
 /// row, the title of the conversation that spawned it, and the facts of its
 /// last message. `parent_title` is `None` when the parent row is gone, and the
@@ -503,7 +516,7 @@ impl Store {
         created_at: &str,
     ) -> Result<()> {
         self.conn.lock().execute(
-            "INSERT INTO chat_messages (id, chat_id, role, content, tool_calls, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO chat_messages (id, chat_id, role, content, tool_calls, created_at, seq) VALUES (?1, ?2, ?3, ?4, ?5, ?6, (SELECT COALESCE(MAX(seq), 0) + 1 FROM chat_messages WHERE chat_id = ?2))",
             params![id, chat_id, role, content, tool_calls, created_at],
         )?;
         self.conn.lock().execute(
@@ -529,6 +542,57 @@ impl Store {
             ))
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    /// One page of `chat_id`'s history, read through the `(chat_id, seq)`
+    /// index. `before_seq` names the cursor of the oldest row the caller
+    /// already holds (load older); `None` reads the latest page. At most
+    /// `limit` rows come back, oldest first, and `has_more` reports whether
+    /// older rows remain. The query reads only this page: never the whole
+    /// transcript.
+    pub fn list_chat_messages_page(
+        &self,
+        chat_id: &str,
+        before_seq: Option<i64>,
+        limit: usize,
+    ) -> Result<ChatMessagePage> {
+        let limit = limit.max(1);
+        let conn = self.conn.lock();
+        // Ask for one extra row: its presence is `has_more`, and it is never
+        // returned.
+        let mut stmt = conn.prepare(
+            "SELECT id, role, content, tool_calls, created_at, seq \
+             FROM chat_messages \
+             WHERE chat_id = ?1 AND (?2 IS NULL OR seq < ?2) \
+             ORDER BY seq DESC LIMIT ?3",
+        )?;
+        let mut rows = stmt.query(params![chat_id, before_seq, (limit + 1) as i64])?;
+        let mut page: Vec<(String, String, String, Option<String>, String, i64)> = Vec::new();
+        while let Some(row) = rows.next()? {
+            page.push((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+            ));
+        }
+        drop(rows);
+        let has_more = page.len() > limit;
+        page.truncate(limit);
+        let before_cursor = page.last().map(|row| row.5);
+        page.reverse();
+        Ok(ChatMessagePage {
+            messages: page
+                .into_iter()
+                .map(|(id, role, content, tool_calls, created_at, _seq)| {
+                    (id, role, content, tool_calls, created_at)
+                })
+                .collect(),
+            has_more,
+            before_cursor,
+        })
     }
 
     /// Append `delta` to an existing chat message's content. Used by the harness

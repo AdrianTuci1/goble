@@ -19,6 +19,7 @@ mod chats;
 mod harness_resume;
 mod harness_sessions;
 mod live_events;
+mod paging;
 mod proposals;
 mod sessions;
 mod snapshots;

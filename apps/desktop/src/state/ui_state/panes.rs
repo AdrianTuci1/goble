@@ -459,30 +459,34 @@ impl UiState {
         let session_owns_transcript = self.pane_workers.get(&pane_id).is_some_and(|session| {
             matches!(session.session, Some(WorkerPaneSession::Attached { .. }))
         });
-        let rt = self.pane_runtime.entry(pane_id).or_default();
         // A suspended ask persists in the store, so the inline card survives a
         // refresh; answering clears it (status becomes `answered`).
-        rt.pending_ask = desktop.get_pending_ask(conv).ok().flatten().and_then(|v| {
-            let question = v.get("question")?.as_str()?.to_string();
-            let quick: Vec<String> = v
-                .get("quick_replies")
-                .and_then(|q| q.as_array())
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|x| x.as_str().map(|s| s.to_string()))
-                        .collect()
-                })
-                .unwrap_or_default();
-            Some(AskUserUi::new(question, quick))
-        });
+        let needs_input = {
+            let rt = self.pane_runtime.entry(pane_id).or_default();
+            rt.pending_ask = desktop.get_pending_ask(conv).ok().flatten().and_then(|v| {
+                let question = v.get("question")?.as_str()?.to_string();
+                let quick: Vec<String> = v
+                    .get("quick_replies")
+                    .and_then(|q| q.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                Some(AskUserUi::new(question, quick))
+            });
+            rt.pending_ask.is_some()
+        };
         // A suspended ask is a real report that the pane needs input, even when
         // this run did not observe the `chat:ask_user` event (a restored pane).
-        if rt.pending_ask.is_some() {
-            rt.agent_state = PaneAgentState::NeedsInput;
+        if needs_input {
+            self.pane_runtime.entry(pane_id).or_default().agent_state = PaneAgentState::NeedsInput;
         }
         if session_owns_transcript {
             // The session's own recording, replayed when the pane (re-)attached:
             // one row per turn's prompt and reply, in session order.
+            let rt = self.pane_runtime.entry(pane_id).or_default();
             let PaneRuntime {
                 messages,
                 parse_cache,
@@ -491,19 +495,12 @@ impl UiState {
             } = rt;
             *messages = parse_cache.resolve(session_rows);
         } else {
-            match desktop.list_chat_messages(conv) {
-                Ok(msgs) => {
-                    // Only the rows whose content changed are re-parsed; the rest
-                    // are reused from the cache, so a frame with no new delta (or a
-                    // handful of deltas on one streaming row) costs no parsing for
-                    // the unchanged tail of the transcript.
-                    rt.messages = rt.parse_cache.resolve(&msgs);
-                }
-                Err(e) => {
-                    log::warn!("list_chat_messages({conv}): {e}");
-                }
-            }
+            // Read only the latest page (plus whatever older pages this pane
+            // already loaded), not the whole conversation. The parse cache
+            // re-parses only the rows whose content changed.
+            self.refresh_pane_page(pane_id, conv, desktop);
         }
+        let rt = self.pane_runtime.entry(pane_id).or_default();
         // The live reasoning steps are overlaid first, so they sit ahead of the
         // assistant message's prose; a running tool call is then overlaid after
         // the store read, visible even if its persisted row has not landed.

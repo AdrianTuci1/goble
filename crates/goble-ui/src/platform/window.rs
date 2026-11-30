@@ -340,12 +340,27 @@ fn end_press(
     Some(DispatchedEvent::MouseDoubleClick { position, button })
 }
 
+#[cfg(feature = "webview")]
 #[derive(Default)]
 struct NativeBrowser {
     webview: Option<wry::WebView>,
     url: String,
 }
 
+/// Without the native webview feature the Browser tab keeps its honest
+/// unsupported surface: there is no child view to attach.
+#[cfg(not(feature = "webview"))]
+#[derive(Default)]
+struct NativeBrowser {
+    url: String,
+}
+
+#[cfg(not(feature = "webview"))]
+impl NativeBrowser {
+    fn sync(&mut self, _window: &Window, _request: &BrowserRequest) {}
+}
+
+#[cfg(feature = "webview")]
 impl NativeBrowser {
     fn sync(&mut self, window: &Window, request: &BrowserRequest) {
         let Some(rect) = request.rect.filter(|_| request.visible) else {
@@ -474,6 +489,7 @@ impl ApplicationHandler for App {
         }
         #[cfg(target_os = "linux")]
         {
+            #[cfg(feature = "webview")]
             let _ = gtk::init();
         }
         let mut window_attributes = winit::window::WindowAttributes::default()
@@ -855,6 +871,7 @@ impl ApplicationHandler for App {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         #[cfg(target_os = "linux")]
         {
+            #[cfg(feature = "webview")]
             while gtk::events_pending() {
                 gtk::main_iteration_do(false);
             }

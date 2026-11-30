@@ -275,6 +275,13 @@ impl PaneWorkKind {
 #[derive(Clone, Debug, Default)]
 pub struct PaneRuntime {
     pub messages: Vec<ChatMessage>,
+    /// The raw store rows behind `messages`: exactly the pages this pane has
+    /// loaded, oldest first. Paging prepends here, and a refresh merges the
+    /// newest page into it instead of replacing the reader's loaded window.
+    pub loaded_rows: Vec<goble_desktop_service::ChatMessage>,
+    /// The conversation `loaded_rows` belongs to. A pane rebound to another
+    /// conversation starts from that conversation's latest page.
+    pub loaded_for: String,
     /// A viewer pane's transcript as the session itself recorded it: the rows
     /// the pane replayed when it (re-)attached, in session order. Kept so the
     /// pane's transcript can be re-resolved from the session's own recording
@@ -875,4 +882,51 @@ impl Default for PaneControls {
     fn default() -> Self {
         Self::new(String::new(), ApprovalMode::Manual, String::new())
     }
+}
+
+/// How many messages one history page holds. A page is a screen or three of
+/// transcript, so older content arrives in a single read and the store query
+/// stays index-bounded.
+pub const CHAT_PAGE_LIMIT: usize = 60;
+
+/// The wheel must be this close to the loaded page's top before the transcript
+/// asks for the next older page.
+pub const CHAT_PAGE_EDGE: f32 = 96.0;
+
+/// How long after one automatic older-page request the next is refused. The
+/// wheel can fire several events at the top edge within one gesture; one page
+/// per gesture is enough, and a manual retry/row press bypasses this.
+pub const CHAT_PAGE_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// The paged-history state of one conversation: how far back the loaded window
+/// reaches, whether the store has more, and the request status the top-edge
+/// sentinel draws.
+#[derive(Clone, Debug, Default)]
+pub struct ChatPageState {
+    pub has_more: bool,
+    pub before_cursor: Option<i64>,
+    pub status: goble_ui::elements::HistoryLoadStatus,
+    pub last_request: Option<std::time::Instant>,
+}
+
+impl ChatPageState {
+    /// Whether the app may start another older-page request now: idle, with
+    /// older rows behind the cursor, and outside the debounce window.
+    pub fn can_load_older(&self, now: std::time::Instant) -> bool {
+        self.has_more
+            && self.status.can_request()
+            && self
+                .last_request
+                .map(|at| now.saturating_duration_since(at) >= CHAT_PAGE_DEBOUNCE)
+                .unwrap_or(true)
+    }
+}
+
+/// A remembered reading position for one conversation. Restoring it puts the
+/// pane's scroll state back where the reader left it — offset and follow flag —
+/// so switching conversations and returning does not jump to the tail.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ChatScrollMemory {
+    pub offset: f32,
+    pub pinned: bool,
 }

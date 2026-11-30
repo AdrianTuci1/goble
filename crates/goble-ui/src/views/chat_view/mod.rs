@@ -83,6 +83,20 @@ pub struct ChatView {
     /// thread), keyed by each card's own key, shared with the app so a card the
     /// user opened stays open across the rebuild.
     card_fold: Rc<RefCell<HashMap<String, bool>>>,
+    /// App-owned fold per completed turn, keyed by the turn's first message
+    /// id. A folded turn draws one compact batch row instead of every message
+    /// it holds; the app owns the map so the fold survives the rebuild.
+    turn_fold: Rc<RefCell<HashMap<String, bool>>>,
+    /// Whether older history exists beyond the loaded page.
+    history_has_more: bool,
+    /// The app's older-history request status: idle, loading or error.
+    history_status: crate::elements::HistoryLoadStatus,
+    /// Load the next older page (the sentinel's row, its retry, or the wheel
+    /// reaching the top edge).
+    on_load_older: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
+    /// App-owned per-message element cache, so unchanged rows are reused
+    /// across frames instead of rebuilt while a turn streams.
+    row_cache: Option<Rc<RefCell<crate::elements::ChatRowCache>>>,
     /// The live sub-agent records the tool-call rows read their status from,
     /// keyed by the id of the tool call that spawned each child; held by the
     /// app from S4's `chat:subagent_*` events and handed down every frame.
@@ -334,6 +348,11 @@ impl ChatView {
             tool_fold: Rc::new(RefCell::new(HashMap::new())),
             tool_hover: Rc::new(RefCell::new(None)),
             card_fold: Rc::new(RefCell::new(HashMap::new())),
+            turn_fold: Rc::new(RefCell::new(HashMap::new())),
+            history_has_more: false,
+            history_status: crate::elements::HistoryLoadStatus::Idle,
+            on_load_older: None,
+            row_cache: None,
             sub_agents: HashMap::new(),
             sub_agent_model: String::new(),
             spinner_phase: 0.0,

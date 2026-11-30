@@ -1,7 +1,8 @@
 use super::*;
 use crate::elements::chat_content::{ChatFragment, ChatRole};
-use crate::elements::{AppContext, LayoutContext, SizeConstraint};
+use crate::elements::{AppContext, HistoryLoadStatus, LayoutContext, PaintContext, SizeConstraint};
 use crate::geometry::vec2f;
+use crate::render::Renderer;
 use crate::theme::{ColorToken, SpacingToken};
 
 #[test]
@@ -4742,5 +4743,459 @@ fn a_single_file_card_shows_its_count_and_skips_zero_counts() {
     assert!(
         !texts.iter().any(|text| text == "-0"),
         "the empty side is omitted: {texts:?}"
+    );
+}
+
+/// 763: a reader who scrolled up keeps their place while the turn streams.
+/// Follow-tail applies only while the transcript is pinned to the end.
+#[test]
+fn follow_tail_respects_reader_scroll_up() {
+    let app = AppContext::default();
+    let scroll = Rc::new(RefCell::new(ScrollState::following()));
+    let mut messages: Vec<ChatMessage> = (0..30)
+        .map(|index| {
+            ChatMessage::new(
+                ChatRole::Assistant,
+                vec![ChatFragment::text(format!(
+                    "row {index} with enough text to wrap across a line in the transcript"
+                ))],
+            )
+            .with_identity(format!("m{index}"), index as u64 + 1)
+        })
+        .collect();
+    let size = vec2f(600.0, 420.0);
+    {
+        let mut view = ChatView::new()
+            .without_composer()
+            .with_messages(messages.clone())
+            .with_scroll_state(scroll.clone())
+            .finish();
+        let _ = view.layout(
+            SizeConstraint::loose(size),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        let mut ctx = PaintContext::new(Renderer::new());
+        view.paint(vec2f(0.0, 0.0), &mut ctx, &app);
+    }
+    let bottom = scroll.borrow().offset();
+    assert!(bottom > 0.0, "the fixture is taller than the viewport");
+    // The reader scrolls up: following is suspended and the offset is theirs.
+    scroll.borrow_mut().scroll_by(-180.0);
+    let reader_offset = scroll.borrow().offset();
+    assert!(!scroll.borrow().is_pinned());
+    // A streaming delta arrives and the tree is rebuilt.
+    messages.push(
+        ChatMessage::new(
+            ChatRole::Assistant,
+            vec![ChatFragment::text("streamed delta")],
+        )
+        .with_identity("stream", 99),
+    );
+    {
+        let mut view = ChatView::new()
+            .without_composer()
+            .with_messages(messages.clone())
+            .with_scroll_state(scroll.clone())
+            .finish();
+        let _ = view.layout(
+            SizeConstraint::loose(size),
+            &mut LayoutContext::default(),
+            &app,
+        );
+    }
+    assert_eq!(
+        scroll.borrow().offset(),
+        reader_offset,
+        "the reader's scrollback position is held while the turn streams"
+    );
+    // Returning to the end resumes following: the next delta lands at the tail.
+    scroll.borrow_mut().scroll_by(10_000.0);
+    assert!(scroll.borrow().is_pinned());
+    messages.push(
+        ChatMessage::new(
+            ChatRole::Assistant,
+            vec![ChatFragment::text("another delta")],
+        )
+        .with_identity("stream-2", 100),
+    );
+    {
+        let mut view = ChatView::new()
+            .without_composer()
+            .with_messages(messages)
+            .with_scroll_state(scroll.clone())
+            .finish();
+        let _ = view.layout(
+            SizeConstraint::loose(size),
+            &mut LayoutContext::default(),
+            &app,
+        );
+    }
+    assert!(
+        scroll.borrow().offset() >= scroll.borrow().max_offset() - 0.5,
+        "a reader at the tail follows new content"
+    );
+}
+
+/// 763: prepending an older page shifts the scroll range by exactly the height
+/// that arrived above, so the row the reader was on does not move.
+#[test]
+fn prepending_older_messages_preserves_the_reader_anchor() {
+    let app = AppContext::default();
+    let scroll = Rc::new(RefCell::new(ScrollState::following()));
+    let older: Vec<ChatMessage> = (0..30)
+        .map(|index| {
+            ChatMessage::new(
+                ChatRole::Assistant,
+                vec![ChatFragment::text(format!(
+                    "older row {index} {}",
+                    "x".repeat(180)
+                ))],
+            )
+            .with_identity(format!("old{index}"), index as u64 + 1)
+        })
+        .collect();
+    let latest: Vec<ChatMessage> = (0..30)
+        .map(|index| {
+            ChatMessage::new(
+                ChatRole::Assistant,
+                vec![ChatFragment::text(format!(
+                    "latest row {index} {}",
+                    "y".repeat(180)
+                ))],
+            )
+            .with_identity(format!("new{index}"), index as u64 + 100)
+        })
+        .collect();
+    let size = vec2f(600.0, 420.0);
+    let layout = |messages: Vec<ChatMessage>, scroll: Rc<RefCell<ScrollState>>| {
+        let mut view = ChatView::new()
+            .without_composer()
+            .with_messages(messages)
+            .with_scroll_state(scroll.clone())
+            .finish();
+        let _ = view.layout(
+            SizeConstraint::loose(size),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        let mut ctx = PaintContext::new(Renderer::new());
+        view.paint(vec2f(0.0, 0.0), &mut ctx, &app);
+    };
+    layout(latest.clone(), scroll.clone());
+    let old_max = scroll.borrow().max_offset();
+    assert!(old_max > 200.0);
+    scroll.borrow_mut().scroll_by(-(old_max - 160.0));
+    let anchor = scroll.borrow().offset();
+    assert!(anchor > 0.0 && anchor < old_max);
+    // The app loads the older page and marks the scroll state before the
+    // rebuild: the next layout adds the prepended height to the offset.
+    scroll.borrow_mut().begin_prepend();
+    let mut all = older.clone();
+    all.extend(latest.clone());
+    layout(all, scroll.clone());
+    let new_max = scroll.borrow().max_offset();
+    let grew = new_max - old_max;
+    assert!(grew > 0.0, "the older page made the content taller");
+    assert!(
+        (scroll.borrow().offset() - (anchor + grew)).abs() < 0.5,
+        "offset shifted by the prepended height: anchor {anchor}, grew {grew}, offset {}",
+        scroll.borrow().offset()
+    );
+}
+
+/// 763: the top-edge sentinel offers loading, shows the in-flight state and the
+/// retry after an error, and a wheel at the top asks for the next page.
+#[test]
+fn top_edge_sentinel_loads_older_pages_and_reports_status() {
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+
+    let app = AppContext::default();
+    let messages = vec![ChatMessage::new(
+        ChatRole::Assistant,
+        vec![ChatFragment::text("the loaded page")],
+    )];
+    let texts = |status: HistoryLoadStatus, has_more: bool| -> Vec<String> {
+        let mut view = ChatView::new()
+            .without_composer()
+            .with_messages(messages.clone())
+            .with_history(has_more, status, Rc::new(RefCell::new(|| {})))
+            .finish();
+        render_element(&mut view, vec2f(600.0, 420.0), &app)
+            .into_iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect()
+    };
+    let idle = texts(HistoryLoadStatus::Idle, true);
+    assert!(idle.iter().any(|text| text == "Load earlier messages"));
+    let loading = texts(HistoryLoadStatus::Loading, true);
+    assert!(loading
+        .iter()
+        .any(|text| text.contains("Loading earlier messages")));
+    let error = texts(HistoryLoadStatus::Error, true);
+    assert!(error
+        .iter()
+        .any(|text| text.contains("Couldn't load earlier messages")));
+    assert!(error.iter().any(|text| text == "Retry"));
+    let no_more = texts(HistoryLoadStatus::Idle, false);
+    assert!(
+        !no_more.iter().any(|text| text.contains("earlier messages")),
+        "no affordance when there is no older page: {no_more:?}"
+    );
+
+    // A wheel to the top edge fires the app's load callback.
+    let loads = Rc::new(RefCell::new(0usize));
+    let counter = loads.clone();
+    let scroll = Rc::new(RefCell::new(ScrollState::following()));
+    let messages: Vec<ChatMessage> = (0..30)
+        .map(|index| {
+            ChatMessage::new(
+                ChatRole::Assistant,
+                vec![ChatFragment::text(format!(
+                    "row {index} wraps across a couple of lines {}",
+                    "z".repeat(30)
+                ))],
+            )
+            .with_identity(format!("m{index}"), index as u64 + 1)
+        })
+        .collect();
+    let mut view = ChatView::new()
+        .without_composer()
+        .with_messages(messages)
+        .with_scroll_state(scroll.clone())
+        .with_history(
+            true,
+            HistoryLoadStatus::Idle,
+            Rc::new(RefCell::new(move || *counter.borrow_mut() += 1)),
+        )
+        .finish();
+    let _ = view.layout(
+        SizeConstraint::loose(vec2f(600.0, 420.0)),
+        &mut LayoutContext::default(),
+        &app,
+    );
+    let mut ctx = PaintContext::new(Renderer::new());
+    view.paint(vec2f(0.0, 0.0), &mut ctx, &app);
+    let mut event_ctx = crate::elements::EventContext;
+    view.dispatch_event(
+        &crate::event::DispatchedEvent::MouseMove {
+            position: vec2f(300.0, 200.0),
+        },
+        &mut event_ctx,
+        &app,
+    );
+    for _ in 0..8 {
+        view.dispatch_event(
+            &crate::event::DispatchedEvent::Scroll {
+                delta: vec2f(0.0, 2_000.0),
+                precise: false,
+            },
+            &mut event_ctx,
+            &app,
+        );
+    }
+    assert_eq!(
+        *loads.borrow(),
+        1,
+        "the wheel at the top edge asks exactly once"
+    );
+}
+
+/// 764: completed turns fold as one batch row; the fold map is app-owned, so
+/// the same map opens the turn again on the next frame.
+#[test]
+fn completed_turns_fold_into_an_app_owned_batch() {
+    use crate::render::RenderCommand;
+
+    let app = AppContext::default();
+    let messages = vec![
+        ChatMessage::new(ChatRole::User, vec![ChatFragment::text("first turn")])
+            .with_identity("u1", 1),
+        ChatMessage::new(
+            ChatRole::Assistant,
+            vec![ChatFragment::text("first answer")],
+        )
+        .with_identity("a1", 2),
+        ChatMessage::new(ChatRole::User, vec![ChatFragment::text("second turn")])
+            .with_identity("u2", 3),
+        ChatMessage::new(
+            ChatRole::Assistant,
+            vec![ChatFragment::text("second answer")],
+        )
+        .with_identity("a2", 4),
+    ];
+    let turn_fold = Rc::new(RefCell::new(HashMap::from([("u1".to_string(), true)])));
+    let texts = |fold: Rc<RefCell<HashMap<String, bool>>>| -> Vec<String> {
+        let mut view = ChatView::new()
+            .without_composer()
+            .with_messages(messages.clone())
+            .with_turn_fold(fold)
+            .finish();
+        let _ = view.layout(
+            SizeConstraint::loose(vec2f(600.0, 420.0)),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        let mut ctx = PaintContext::new(Renderer::new());
+        view.paint(vec2f(0.0, 0.0), &mut ctx, &app);
+        ctx.renderer
+            .take()
+            .map(|r| {
+                r.commands()
+                    .iter()
+                    .filter_map(|command| match command {
+                        RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let folded = texts(turn_fold.clone());
+    assert!(folded
+        .iter()
+        .any(|text| text.contains("messages in this completed turn")));
+    assert!(!folded.iter().any(|text| text == "first turn"));
+    assert!(folded.iter().any(|text| text == "second turn"));
+    turn_fold.borrow_mut().insert("u1".to_string(), false);
+    let open = texts(turn_fold);
+    assert!(open.iter().any(|text| text == "first turn"));
+    assert!(open.iter().any(|text| text == "first answer"));
+}
+
+/// 765: the row cache rebuilds only the row whose message revision or fold
+/// state changed; unchanged rows are reused across frames.
+#[test]
+fn message_rows_are_memoised_by_id_and_fold_state() {
+    let app = AppContext::default();
+    let cache = Rc::new(RefCell::new(crate::elements::ChatRowCache::default()));
+    let messages: Vec<ChatMessage> = (0..6)
+        .map(|index| {
+            ChatMessage::new(
+                ChatRole::Assistant,
+                vec![ChatFragment::text(format!("cached row {index}"))],
+            )
+            .with_identity(format!("m{index}"), 1)
+        })
+        .collect();
+    let render = |messages: Vec<ChatMessage>, cache: Rc<RefCell<crate::elements::ChatRowCache>>| {
+        let mut view = ChatView::new()
+            .without_composer()
+            .with_messages(messages)
+            .with_row_cache(cache)
+            .finish();
+        let _ = view.layout(
+            SizeConstraint::loose(vec2f(600.0, 420.0)),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        let mut ctx = PaintContext::new(Renderer::new());
+        view.paint(vec2f(0.0, 0.0), &mut ctx, &app);
+    };
+    render(messages.clone(), cache.clone());
+    let built = cache.borrow().build_count();
+    assert_eq!(built, messages.len() as u64, "each row is built once");
+    render(messages.clone(), cache.clone());
+    assert_eq!(
+        cache.borrow().build_count(),
+        built,
+        "an unchanged frame reuses every row"
+    );
+    assert_eq!(cache.borrow().len(), messages.len());
+    // One streaming delta: only that row's revision changes.
+    let mut streaming = messages.clone();
+    streaming[3] = streaming[3].clone().with_revision(2);
+    render(streaming, cache.clone());
+    assert_eq!(
+        cache.borrow().build_count(),
+        built + 1,
+        "only the streaming row rebuilds"
+    );
+}
+
+/// 765: the app can load a 5k-turn conversation through pages; the visible
+/// page's layout + paint stays inside the ~8ms frame budget because only the
+/// loaded page is drawn and its unchanged rows are memoised.
+#[test]
+fn five_thousand_turn_page_layout_and_paint_stay_within_budget() {
+    use std::time::Instant;
+
+    let app = AppContext::default();
+    // The whole fixture is 5k turns; only the latest page is ever built. The
+    // body is deliberately ordinary prose (what a real turn looks like) so the
+    // measurement is not a best case of empty rows.
+    let mut all: Vec<ChatMessage> = Vec::with_capacity(10_000);
+    for turn in 0..5_000 {
+        all.push(
+            ChatMessage::new(
+                ChatRole::User,
+                vec![ChatFragment::text(format!(
+                    "turn {turn}: please check the paging path and keep the anchor still"
+                ))],
+            )
+            .with_identity(format!("u{turn}"), turn as u64 * 2),
+        );
+        all.push(
+            ChatMessage::new(
+                ChatRole::Assistant,
+                vec![ChatFragment::text(format!(
+                    "turn {turn}: the page is read through the (chat_id, seq) index and the \
+                     reader's row is still under the pointer after the older page prepends."
+                ))],
+            )
+            .with_identity(format!("a{turn}"), turn as u64 * 2 + 1),
+        );
+    }
+    // The latest page: 16 turns = 32 rows, the unit the store returns.
+    let page: Vec<ChatMessage> = all[all.len() - 32..].to_vec();
+    assert_eq!(page.len(), 32);
+    let cache = Rc::new(RefCell::new(crate::elements::ChatRowCache::default()));
+    let scroll = Rc::new(RefCell::new(ScrollState::following()));
+    let size = vec2f(920.0, 900.0);
+    let mut samples = Vec::new();
+    for frame in 0..6 {
+        let mut view = ChatView::new()
+            .without_composer()
+            .with_messages(page.clone())
+            .with_scroll_state(scroll.clone())
+            .with_row_cache(cache.clone())
+            .finish();
+        let start = Instant::now();
+        let _ = view.layout(
+            SizeConstraint::loose(size),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        let mut ctx = PaintContext::new(Renderer::new());
+        view.paint(vec2f(0.0, 0.0), &mut ctx, &app);
+        let elapsed = start.elapsed();
+        // The first frame builds the page; the following frames are what a
+        // streaming turn costs. Both are inside the visible-page budget.
+        let _ = frame;
+        samples.push(elapsed);
+    }
+    samples.sort();
+    let median = samples[samples.len() / 2];
+    println!(
+        "5k-turn visible page: median layout+paint {:.2}ms (samples {:?})",
+        median.as_secs_f64() * 1_000.0,
+        samples
+            .iter()
+            .map(|sample| (sample.as_secs_f64() * 1_000.0 * 100.0).round() / 100.0)
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        median.as_secs_f64() * 1_000.0 < 8.0,
+        "visible-page layout+paint budget is ~8ms; median was {:.2}ms",
+        median.as_secs_f64() * 1_000.0
+    );
+    assert_eq!(
+        cache.borrow().len(),
+        32,
+        "the cache holds only the loaded page, not the 5k-turn fixture"
     );
 }

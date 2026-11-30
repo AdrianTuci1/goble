@@ -9,16 +9,19 @@ publish.workspace = true
 # The landed goble-ui `FileDiffView` is the default comparison painter. The
 # app's fallback (`ReviewDiff`) stays behind the feature's absence for a
 # checkout where goble-ui's diff element is not yet present.
-default = ["file-diff-view"]
+default = ["file-diff-view", "webview"]
 # Composes the remote WebSocket daemon-client codec. The daemon seam (local
 # embedded) is always available; this feature readies the remote transport.
 daemon = ["goble-daemon-client/remote"]
 # Draw review comparisons with goble-ui's FileDiffView (unified/split/wrap
 # prepared at read time) instead of the app's fallback painter.
 file-diff-view = []
+# The platform-native Browser tab; the UI suites can be built without it on a
+# machine with no GTK/WebKit development libraries.
+webview = ["goble-ui/webview"]
 
 [dependencies]
-goble-ui = { path = "../../crates/goble-ui" }
+goble-ui = { path = "../../crates/goble-ui", default-features = false }
 goble-core = { path = "../../crates/goble-core" }
 goble-desktop-service = { path = "../../crates/goble-desktop-service" }
 goble-daemon-client = { path = "../../crates/goble-daemon-client" }

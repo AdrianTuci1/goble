@@ -170,11 +170,11 @@ impl SideTabKind {
     pub fn icon(self) -> &'static str {
         match self {
             Self::Overview => "message-plus-square",
-            Self::Agent => "side-question",
+            Self::Agent => "message-plus-square",
             Self::Files => "file",
-            Self::Terminal => "terminal-square",
-            Self::TaskOutput => "terminal-2",
-            Self::Review => "review-file",
+            Self::Terminal => "terminal",
+            Self::TaskOutput => "terminal-input",
+            Self::Review => "file",
             Self::NewTab => "plus",
             Self::Browser => "globe",
             Self::FileTab => "file",

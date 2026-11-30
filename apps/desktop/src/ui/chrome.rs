@@ -996,7 +996,9 @@ impl TabStripScroller {
                 TAB_STRIP_PADDING_X * 2.0
                     + TAB_STRIP_ICON
                     + TAB_STRIP_LABEL_GAP
-                    + label,
+                    + label
+                    + TAB_STRIP_CLOSE_GAP
+                    + TAB_STRIP_CLOSE,
             );
         }
         let tabs = widths.len();

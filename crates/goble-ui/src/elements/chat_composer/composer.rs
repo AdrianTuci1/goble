@@ -61,6 +61,12 @@ pub const COMPOSER_CARD_INSET: f32 = 6.0;
 /// it keeps under itself. Every surface draws the same card, so the shell bar
 /// and the agent input sit the same distance from the pane's edges.
 pub const COMPOSER_CARD_GUTTER: f32 = 12.0;
+/// The empty space the floating card keeps under itself on an agent surface.
+/// The owner asked the main composer to sit a few pixels lower, so the chat
+/// view asks for this tighter bottom gutter while the shell band keeps the
+/// card's own height contract. It is 5 pt smaller than
+/// [`COMPOSER_CARD_GUTTER`].
+pub const AGENT_COMPOSER_BOTTOM_GUTTER: f32 = 7.0;
 /// The terminal band's bottom casing: the card's own 6pt inset plus the 12pt
 /// gutter the floating card kept under itself, folded into the band when the
 /// card stretches to the pane's bottom edge. The folded gutter is what keeps the
@@ -346,6 +352,10 @@ pub struct ChatComposer {
     /// terminal surface). `None` keeps the floating card: the surface gutter on
     /// every side and the card's own radius on all four corners.
     band_bottom_radius: Option<f32>,
+    /// The empty space under the floating card. The chat view tightens this
+    /// from [`COMPOSER_CARD_GUTTER`] so the main input sits a few pixels lower;
+    /// the bottom band ignores it, since it is already flush with the pane.
+    bottom_gutter: f32,
     /// The card's width from the last layout pass, so a value built before the
     /// layout (the model chip) can cap itself to the row it will sit in. The
     /// element is rebuilt inside `layout`, so the current pass's width is the
@@ -489,6 +499,7 @@ impl ChatComposer {
             attach_menu_items: Vec::new(),
             on_select_attach_item: None,
             band_bottom_radius: None,
+            bottom_gutter: COMPOSER_CARD_GUTTER,
             layout_width: None,
             model_tray_bounds: ModelTrayBounds::new(),
             model_index: Rc::new(RefCell::new(0)),
@@ -991,6 +1002,16 @@ impl ChatComposer {
     /// the floating card, which is what every agent surface draws.
     pub fn with_bottom_band(mut self, panel_radius: f32) -> Self {
         self.band_bottom_radius = Some(panel_radius.max(0.0));
+        self
+    }
+
+    /// Keep less empty space under the floating card, so the input sits lower
+    /// in its pane. The chat view asks for
+    /// [`AGENT_COMPOSER_BOTTOM_GUTTER`]; standalone hosts keep the standard
+    /// [`COMPOSER_CARD_GUTTER`]. The bottom band owns its own casing and
+    /// ignores this value.
+    pub fn with_bottom_gutter(mut self, gutter: f32) -> Self {
+        self.bottom_gutter = gutter.max(0.0);
         self
     }
 
@@ -2107,7 +2128,7 @@ impl ChatComposer {
                                     COMPOSER_CARD_GUTTER,
                                     COMPOSER_HINTS_GAP,
                                     COMPOSER_CARD_GUTTER,
-                                    COMPOSER_CARD_GUTTER,
+                                    self.bottom_gutter,
                                 ),
                             )
                             .finish(),
@@ -2149,10 +2170,11 @@ impl ChatComposer {
     ///
     /// The card sits in the surface's own gutter ([`COMPOSER_CARD_GUTTER`]) on
     /// every host, so the shell bar, the agent input and the thread input are
-    /// the same object in the same place. When the host ships the instruction
-    /// row, the bottom gutter moves into that row's padding, so the whole
-    /// element has one height ([`COMPOSER_BAR_RESERVED_HEIGHT`]) and the card
-    /// itself never changes.
+    /// the same object in the same place. The chat view may ask for a tighter
+    /// bottom gutter ([`Self::with_bottom_gutter`]) so its input sits lower;
+    /// the sides never change. When the host ships the instruction row, the
+    /// bottom gutter moves into that row's padding, so the whole element has
+    /// one height and the card itself never changes.
     fn into_card(&self, content: Box<dyn Element>, app: &AppContext) -> Box<dyn Element> {
         let card = Container::new(content)
             .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
@@ -2169,7 +2191,7 @@ impl ChatComposer {
         let bottom = if self.hints_enabled {
             0.0
         } else {
-            COMPOSER_CARD_GUTTER
+            self.bottom_gutter
         };
         Padding::new(
             card,

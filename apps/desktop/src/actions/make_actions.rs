@@ -577,6 +577,7 @@ pub fn make_actions(
     let desktop_select = desktop.clone();
     let desktop_send = desktop.clone();
     let desktop_side_chat = desktop.clone();
+    let desktop_side_tab = desktop.clone();
     let desktop_side_split_end = desktop.clone();
     let desktop_cmd_enter = desktop.clone();
     let desktop_send_to_cloud = desktop.clone();
@@ -3056,6 +3057,17 @@ pub fn make_actions(
                     state.side_rail_open = !state.side_rail_open;
                 }
                 SideTabAction::Reorder(from, to) => state.reorder_side_tab(from, to),
+                SideTabAction::ContinueSideQuestion => {
+                    if state
+                        .continue_side_question(desktop_side_tab.as_deref())
+                        .is_some()
+                    {
+                        state.sync_active_view();
+                    }
+                }
+                SideTabAction::DeleteSideQuestion => {
+                    state.delete_side_question(desktop_side_tab.as_deref());
+                }
             }
             // The Terminal tab mounts the live grid: make sure the active
             // pane's PTY exists before that surface reads it (the dock starts

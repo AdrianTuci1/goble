@@ -2554,6 +2554,48 @@ fn the_hint_row_sits_under_the_card_on_the_right() {
     );
 }
 
+/// The agent input keeps the chat view's tighter bottom gutter: the card's
+/// lower edge sits 7 pt above the pane's bottom, five points lower than the
+/// shared card's standard 12 pt gutter, while its lane and width are unchanged.
+#[test]
+fn the_chat_composer_sits_on_the_tight_bottom_gutter() {
+    use crate::elements::chat_composer::AGENT_COMPOSER_BOTTOM_GUTTER;
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+
+    let app = AppContext::default();
+    let width = 600.0;
+    let height = 520.0;
+    let mut view = ChatView::new().finish();
+    let commands = render_element(&mut view, vec2f(width, height), &app);
+    let card = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::FillRect {
+                rect,
+                color,
+                corner_radius,
+            } if *color == app.theme.color(ColorToken::Surface)
+                && (*corner_radius - crate::elements::COMPOSER_CARD_RADIUS).abs() < 0.01 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .expect("the composer draws its card");
+    assert!(
+        (card.max_y() - (height - AGENT_COMPOSER_BOTTOM_GUTTER)).abs() < 0.5,
+        "the card's bottom edge is the tight gutter: card {:?} in a {height} tall view",
+        card
+    );
+    assert!(
+        (card.min_x() - crate::elements::COMPOSER_CARD_GUTTER).abs() < 0.5
+            && (card.max_x() - (width - crate::elements::COMPOSER_CARD_GUTTER)).abs() < 0.5,
+        "the card keeps the standard side gutters (the lane is untouched): {:?}",
+        card
+    );
+}
+
 /// The composer card is the pane's bottom block and no rule sits between it
 /// and the content: the floating input is its own surface (the old separator
 /// over the rich input is gone), and it pins to the pane's bottom edge.

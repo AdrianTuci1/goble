@@ -200,6 +200,13 @@ pub enum SideTabAction {
     ToggleRail,
     /// Move the tab at the first index to the second index.
     Reorder(usize, usize),
+    /// Take the Side Question conversation's transcript into a new normal
+    /// conversation, open that conversation in the main panel and close the
+    /// side tab.
+    ContinueSideQuestion,
+    /// Delete the Side Question's conversation and close its tab, returning the
+    /// panel to the surface it had before.
+    DeleteSideQuestion,
 }
 
 /// 512: the side panel's per-conversation state. Tabs, the active tab, the

@@ -705,6 +705,89 @@ impl UiState {
             .collect()
     }
 
+    /// Continue a Side Question as a normal conversation.
+    ///
+    /// The side conversation's transcript is copied into a new ordinary
+    /// conversation (the same message-copy path the transcript's Fork uses),
+    /// that conversation opens in a main-panel tab, and the Side Question tab
+    /// closes. The side pane is then reset to a fresh question, so reopening it
+    /// does not show the transcript that just moved out. Returns the new
+    /// conversation's id, or `None` when there is no side conversation to
+    /// continue or no store to create it in.
+    pub fn continue_side_question(&mut self, desktop: Option<&DesktopState>) -> Option<String> {
+        let desktop = desktop?;
+        let source = self.pane_conversation_id(SIDE_AGENT_PANE_ID)?;
+        if self.side_questions().is_empty() {
+            return None;
+        }
+        let continued = self.fork_conversation(&source, Some(desktop))?;
+        // The fork is a new normal chat, so the sidebar and the main panel both
+        // have to see it before it is opened.
+        self.refresh_conversations(desktop);
+        self.open_conversation_tab(continued.clone(), Some(desktop));
+        self.close_side_question_tab();
+        self.reset_side_question();
+        Some(continued)
+    }
+
+    /// Delete the Side Question's conversation and its tab.
+    ///
+    /// The store row and its messages are removed when a desktop is present;
+    /// the side pane's session, runtime and transcript are cleared either way,
+    /// and the Agent tab closes (the panel falls back to its previous tab, or
+    /// Overview when it had no other tab). Returns whether the conversation
+    /// was deleted; a store failure leaves the side question in place rather
+    /// than claiming a delete that did not happen.
+    pub fn delete_side_question(&mut self, desktop: Option<&DesktopState>) -> bool {
+        let source = self
+            .pane_conversation_id(SIDE_AGENT_PANE_ID)
+            .filter(|id| !id.is_empty());
+        if let (Some(desktop), Some(id)) = (desktop, source.as_deref()) {
+            let _ = desktop.cancel_chat_turn(id);
+            if let Err(e) = desktop.store_clone().delete_chat(id) {
+                log::warn!("delete_side_question: delete_chat failed: {e}");
+                return false;
+            }
+        }
+        if let Some(id) = source.as_deref() {
+            self.conversations.retain(|entry| entry.id != id);
+            self.agent_cards.remove(id);
+            if self.selected_id.as_deref() == Some(id) {
+                self.selected_id = None;
+            }
+        }
+        self.close_side_question_tab();
+        self.reset_side_question();
+        self.refresh_space_labels();
+        true
+    }
+
+    /// Close the Side Question's tab when it is open, selecting its neighbour
+    /// the way every other tab close does. The panel keeps Overview as its
+    /// fallback when the Agent tab was the only one.
+    fn close_side_question_tab(&mut self) {
+        if let Some(index) = self
+            .side_tabs
+            .iter()
+            .position(|tab| *tab == SideTabKind::Agent)
+        {
+            self.close_side_tab(index);
+        }
+    }
+
+    /// Forget the side pane's conversation binding and transcript so the next
+    /// Side Question starts clean. The old conversation is left in the store
+    /// when it was continued (the new chat owns the copy).
+    fn reset_side_question(&mut self) {
+        if let Some(session) = self.pane_sessions.get_mut(&SIDE_AGENT_PANE_ID) {
+            session.conversation_id.clear();
+            session.draft.clear();
+        }
+        self.pane_runtime.remove(&SIDE_AGENT_PANE_ID);
+        self.clear_pane_transcript_selection(SIDE_AGENT_PANE_ID);
+        self.side_composer_focused = false;
+    }
+
     /// The background work `pane_id` alone can be charged with, one row per
     /// item: the tool calls its turn started and has not seen finish, and the
     /// sub-agent children it spawned that are still running. Empty for a pane

@@ -1816,6 +1816,11 @@ impl ChatView {
         if let Some(placeholder) = self.composer_placeholder.clone() {
             composer = composer.with_placeholder(placeholder);
         }
+        // The main input sits a few pixels lower than the shared card's
+        // standard gutter (owner: the chat composer should come down while the
+        // footer row and the lane stay exactly where they are). A caller that
+        // wants the standard card passes the shared gutter back.
+        composer = composer.with_bottom_gutter(self.composer_bottom_gutter);
         // The pane's instructions are the composer's own fixed row under the
         // card, aligned to its trailing edge: they can never change the card's
         // height, and the view no longer stacks a separate strip above it.

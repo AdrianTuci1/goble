@@ -1036,6 +1036,7 @@ mod tests {
     use crate::ui::{Pane, PaneKind, Space, SplitDir};
     use goble_core::harness::ToolCallStatus;
     use goble_ui::elements::{lane_column, resolve_content_width, LaneEdge};
+    use goble_ui::{ChatFragment, ChatMessage, ChatRole};
 
     fn window() -> Vector2F {
         vec2f(1024.0, 768.0)
@@ -1052,11 +1053,25 @@ mod tests {
     fn app_root_for(
         app: &AppContext,
     ) -> (Box<dyn Element>, Rc<RefCell<UiState>>, tempfile::TempDir) {
+        let (root, state, dir, _desktop) = app_root_for_with_desktop(app);
+        (root, state, dir)
+    }
+
+    /// The same tree plus the backend it is mounted over, so a test can seed a
+    /// real conversation the actions under test read and write.
+    fn app_root_for_with_desktop(
+        app: &AppContext,
+    ) -> (
+        Box<dyn Element>,
+        Rc<RefCell<UiState>>,
+        tempfile::TempDir,
+        Arc<DesktopState>,
+    ) {
         let dir = tempfile::tempdir().expect("temp thread-store dir");
-        let desktop = Arc::new(DesktopState::new(
+        let desktop = DesktopState::new(
             Store::open_in_memory().expect("in-memory store"),
             ThreadStore::new(dir.path()).expect("thread store"),
-        ));
+        );
         // A writable settings file, so a click that goes through B1/B2 really
         // persists (the interaction tests read the refreshed view).
         let config = dir.path().join("config.toml");
@@ -1072,7 +1087,16 @@ mod tests {
             s.right_sidebar_open = false;
             s.crons_open = false;
         }
-        (Box::new(view), state, dir)
+        (Box::new(view), state, dir, desktop)
+    }
+
+    fn app_root_with_desktop() -> (
+        Box<dyn Element>,
+        Rc<RefCell<UiState>>,
+        tempfile::TempDir,
+        Arc<DesktopState>,
+    ) {
+        app_root_for_with_desktop(&AppContext::default())
     }
 
     /// Every rule a frame draws in the window's own outline colour (the
@@ -5106,7 +5130,12 @@ mod tests {
                 _ => None,
             })
             .collect();
-        for label in ["Automation tasks", "Nightly audit", "+ New", "New conversation"] {
+        for label in [
+            "Automation tasks",
+            "Nightly audit",
+            "+ New",
+            "New conversation",
+        ] {
             assert!(
                 texts.contains(&label),
                 "the real automation popover lists {label:?}: {texts:?}"
@@ -5455,6 +5484,345 @@ mod tests {
         }
     }
 
+    /// 710: every side-tab content topbar is the same row. The divider under
+    /// Side Question, Terminal, Files and Review sits at the same y, so adding
+    /// the side-question actions can never make its header taller than its
+    /// neighbours and the content below never jumps on a tab switch.
+    #[test]
+    fn every_side_tab_topbar_has_the_same_height() {
+        let app = AppContext::default();
+        let mut rules = Vec::new();
+        for kind in [
+            SideTabKind::Agent,
+            SideTabKind::Terminal,
+            SideTabKind::Files,
+            SideTabKind::Review,
+        ] {
+            let (mut root, state, _dir) = app_root();
+            {
+                let mut s = state.borrow_mut();
+                s.right_sidebar_open = true;
+                s.side_tabs = vec![kind];
+                s.active_side_tab = 0;
+                let active = s.active_pane_id;
+                s.terminal.borrow_mut().sessions.insert(
+                    active,
+                    crate::terminal::TerminalSession::preview_screen("hi"),
+                );
+            }
+            let commands = render_element(&mut root, window(), &app);
+            let border = app.theme.color(ColorToken::Border);
+            let rule = commands
+                .iter()
+                .filter_map(|command| match command {
+                    RenderCommand::FillRect { rect, color, .. }
+                        if *color == border
+                            && rect.height() <= 1.5
+                            && rect.width() > 200.0
+                            && rect.min_x() > window().x * 0.5
+                            && rect.min_y() > crate::ui::chrome::CHROME_HEIGHT =>
+                    {
+                        Some(rect.min_y())
+                    }
+                    _ => None,
+                })
+                .next()
+                .unwrap_or_else(|| panic!("{kind:?} draws the topbar's 1 pt rule"));
+            rules.push((kind, rule));
+        }
+        let first = rules[0].1;
+        for (kind, y) in &rules {
+            assert!(
+                (*y - first).abs() < 0.5,
+                "the {kind:?} topbar rule is at {y}, not the shared {first}: {rules:?}"
+            );
+        }
+    }
+
+    /// 711/712: the side composer and the main composer end on the same
+    /// bottom edge, and the side one keeps the same lane gutter relative to
+    /// its panel. The main composer uses the view's tighter bottom gutter, so
+    /// both cards sit five points lower than the shared card's old 12 pt inset.
+    #[test]
+    fn the_side_and_main_composers_share_a_baseline() {
+        let app = AppContext::default();
+        let (mut root, state, _dir, desktop) = app_root_with_desktop();
+        seed_side_question(
+            &state,
+            &desktop,
+            &[("user", "What changed?"), ("assistant", "The diff panel.")],
+        );
+        let commands = render_element(&mut root, window(), &app);
+        let cards: Vec<RectF> = commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::FillRect {
+                    rect,
+                    color,
+                    corner_radius,
+                } if *color == app.theme.color(ColorToken::Surface)
+                    && (*corner_radius - goble_ui::elements::COMPOSER_CARD_RADIUS).abs() < 0.01 =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(cards.len(), 2, "one composer card per panel: {cards:?}");
+        let main = cards
+            .iter()
+            .find(|card| card.center().x < window().x * 0.5)
+            .expect("the main composer card");
+        let side = cards
+            .iter()
+            .find(|card| card.center().x > window().x * 0.5)
+            .expect("the side composer card");
+        assert!(
+            (main.max_y() - side.max_y()).abs() < 0.5,
+            "the two composers share the bottom edge: main {:?}, side {:?}",
+            main,
+            side
+        );
+        assert!(
+            main.height() - side.height() < 0.5 && side.height() - main.height() < 0.5,
+            "the cards keep the same height: main {:?}, side {:?}",
+            main,
+            side
+        );
+        let main_gutter =
+            main.min_x() - (crate::ui::SIDEBAR_WIDTH + crate::ui::panes::PANE_INSET) as f32;
+        let content_width = window().x - crate::ui::SIDEBAR_WIDTH;
+        let side_left = crate::ui::SIDEBAR_WIDTH + content_width * state.borrow().side_split_ratio;
+        let side_gutter = side.min_x()
+            - (side_left + crate::ui::panes::PANE_AREA_INSET + crate::ui::panes::PANE_INSET) as f32;
+        assert!(
+            (main_gutter - side_gutter).abs() < 0.5,
+            "the same lane gutter from each panel: main {main_gutter}, side {side_gutter}"
+        );
+    }
+
+    fn side_topbar_icon(commands: &[RenderCommand], name: &str) -> Option<Vector2F> {
+        commands.iter().find_map(|command| match command {
+            RenderCommand::DrawIcon {
+                name: drawn,
+                origin,
+                size,
+                ..
+            } if *drawn == name
+                && origin.x > 500.0
+                && origin.y > crate::ui::chrome::CHROME_HEIGHT =>
+            {
+                Some(*origin + vec2f(*size / 2.0, *size / 2.0))
+            }
+            _ => None,
+        })
+    }
+
+    fn seed_side_question(
+        state: &Rc<RefCell<UiState>>,
+        desktop: &Arc<DesktopState>,
+        messages: &[(&str, &str)],
+    ) -> String {
+        let source = desktop
+            .create_chat("Side question", None, None)
+            .expect("create side conversation");
+        for (role, body) in messages {
+            desktop
+                .add_chat_message(&source, role, body)
+                .expect("seed side message");
+        }
+        let mut s = state.borrow_mut();
+        s.right_sidebar_open = true;
+        s.show_workspace_choice = false;
+        s.show_llm_key_banner = false;
+        s.side_tabs = vec![SideTabKind::Agent];
+        s.active_side_tab = 0;
+        s.pane_sessions
+            .entry(crate::state::SIDE_AGENT_PANE_ID)
+            .or_default()
+            .conversation_id = source.clone();
+        s.pane_runtime
+            .entry(crate::state::SIDE_AGENT_PANE_ID)
+            .or_default()
+            .messages = messages
+            .iter()
+            .map(|(role, body)| {
+                ChatMessage::new(
+                    if *role == "user" {
+                        ChatRole::User
+                    } else {
+                        ChatRole::Assistant
+                    },
+                    vec![ChatFragment::text(*body)],
+                )
+            })
+            .collect();
+        source
+    }
+
+    /// 721/724: the two actions appear only once the side question has a turn,
+    /// and the topbar keeps its shared height when they do.
+    #[test]
+    fn side_question_actions_appear_only_after_the_first_turn() {
+        let app = AppContext::default();
+
+        let (mut root, state, _dir, _desktop) = app_root_with_desktop();
+        {
+            let mut s = state.borrow_mut();
+            s.right_sidebar_open = true;
+            s.side_tabs = vec![SideTabKind::Agent];
+            s.active_side_tab = 0;
+        }
+        let empty = render_element(&mut root, window(), &app);
+        assert!(
+            side_topbar_icon(&empty, "new-conversation").is_none()
+                && side_topbar_icon(&empty, "trash-02").is_none(),
+            "an empty side question draws neither action"
+        );
+
+        let (mut root, state, _dir, desktop) = app_root_with_desktop();
+        seed_side_question(
+            &state,
+            &desktop,
+            &[("user", "What changed?"), ("assistant", "The diff panel.")],
+        );
+        let one_turn = render_element(&mut root, window(), &app);
+        let continue_at = side_topbar_icon(&one_turn, "new-conversation")
+            .expect("a side question with a turn draws Continue");
+        let delete_at = side_topbar_icon(&one_turn, "trash-02")
+            .expect("a side question with a turn draws Delete");
+        assert!(
+            continue_at.x < delete_at.x,
+            "Continue leads Delete at the trailing edge: {continue_at:?} {delete_at:?}"
+        );
+        let continue_hover = render_at(&mut root, &app, window(), continue_at);
+        assert!(
+            continue_hover.iter().any(|command| matches!(
+                command,
+                RenderCommand::DrawText { text, .. } if text == "Continue as a New Conversation"
+            )),
+            "the Continue button's tooltip carries its exact label"
+        );
+        let delete_hover = render_at(&mut root, &app, window(), delete_at);
+        assert!(
+            delete_hover.iter().any(|command| matches!(
+                command,
+                RenderCommand::DrawText { text, .. } if text == "Delete side question"
+            )),
+            "the Delete button's tooltip carries its exact label"
+        );
+    }
+
+    /// 722/726: Continue copies the side transcript into a new normal
+    /// conversation, opens it in the main panel, and closes the side question.
+    #[test]
+    fn continuing_a_side_question_creates_a_normal_conversation() {
+        let app = AppContext::default();
+        let (mut root, state, _dir, desktop) = app_root_with_desktop();
+        let source = seed_side_question(
+            &state,
+            &desktop,
+            &[("user", "What changed?"), ("assistant", "The diff panel.")],
+        );
+        let before: Vec<String> = desktop
+            .list_chats()
+            .iter()
+            .map(|chat| chat.id.clone())
+            .collect();
+        let commands = render_element(&mut root, window(), &app);
+        let at =
+            side_topbar_icon(&commands, "new-conversation").expect("the Continue action is drawn");
+        click(&mut root, &app, at);
+
+        let chats = desktop.list_chats();
+        assert_eq!(
+            chats.len(),
+            before.len() + 1,
+            "one new conversation is created: {chats:?}"
+        );
+        let continued = chats
+            .iter()
+            .find(|chat| !before.contains(&chat.id))
+            .expect("the new conversation");
+        let copied = desktop
+            .list_chat_messages(&continued.id)
+            .expect("the copied transcript");
+        assert_eq!(
+            copied.len(),
+            2,
+            "the side transcript is copied into the new conversation"
+        );
+        assert_eq!(copied[0].content, "What changed?");
+        assert_eq!(copied[1].content, "The diff panel.");
+
+        let s = state.borrow();
+        assert!(
+            !s.side_tabs.contains(&SideTabKind::Agent),
+            "Continue closes the side question tab: {:?}",
+            s.side_tabs
+        );
+        assert!(
+            s.pane_sessions[&crate::state::SIDE_AGENT_PANE_ID]
+                .conversation_id
+                .is_empty(),
+            "the side pane is reset to a fresh question"
+        );
+        assert!(
+            !s.pane_runtime
+                .contains_key(&crate::state::SIDE_AGENT_PANE_ID),
+            "the old side transcript is no longer shown"
+        );
+    }
+
+    /// 723/726: Delete removes the side question's conversation, its messages
+    /// and its tab, leaving the panel on Overview when it had no other tab.
+    #[test]
+    fn deleting_a_side_question_removes_its_conversation_and_tab() {
+        let app = AppContext::default();
+        let (mut root, state, _dir, desktop) = app_root_with_desktop();
+        let source = seed_side_question(
+            &state,
+            &desktop,
+            &[("user", "What changed?"), ("assistant", "The diff panel.")],
+        );
+        let before = desktop.list_chats().len();
+        let commands = render_element(&mut root, window(), &app);
+        let at = side_topbar_icon(&commands, "trash-02").expect("the Delete action is drawn");
+        click(&mut root, &app, at);
+
+        assert_eq!(
+            desktop.list_chats().len(),
+            before - 1,
+            "only the side conversation is removed"
+        );
+        assert!(
+            desktop.list_chats().iter().all(|chat| chat.id != source),
+            "the conversation is gone from the store"
+        );
+        assert!(
+            desktop
+                .list_chat_messages(&source)
+                .expect("the deleted conversation's messages")
+                .is_empty(),
+            "its messages are gone with it"
+        );
+        let s = state.borrow();
+        assert!(
+            s.side_questions().is_empty(),
+            "the Overview no longer lists the deleted side question"
+        );
+        assert!(
+            !s.side_tabs.contains(&SideTabKind::Agent),
+            "the side question tab is closed: {:?}",
+            s.side_tabs
+        );
+        assert_eq!(
+            s.active_side_tab_kind(),
+            SideTabKind::Overview,
+            "with no other tab the panel returns to Overview"
+        );
+    }
+
     /// The Overview button opens the anchored popover with its real sections,
     /// and the popover paints after the body (the window's last paint layer).
     #[test]
@@ -5711,7 +6079,9 @@ mod tests {
         assert!(!texts.iter().any(|text| text == "Nightly audit"));
         state.borrow_mut().automations_filter.set(2);
         let (_, texts) = render(&mut root);
-        assert!(texts.iter().any(|text| text == "No active automation tasks"));
+        assert!(texts
+            .iter()
+            .any(|text| text == "No active automation tasks"));
         state.borrow_mut().automations_filter.set(3);
         *state.borrow().automations_search.borrow_mut() = "nightly".to_string();
         let (_, texts) = render(&mut root);

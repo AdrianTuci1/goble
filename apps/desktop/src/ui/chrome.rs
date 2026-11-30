@@ -30,6 +30,12 @@ mod side_tabs;
 
 /// The strip's height: the one row the window's chrome occupies.
 pub const CHROME_HEIGHT: f32 = 44.0;
+/// The height every side-panel tab's content topbar keeps under the general
+/// chrome row: Side Question, Terminal and Files draw it through
+/// [`side_tab_topbar`], and Review draws its richer row at the same height.
+/// One constant means a tab switch never moves the divider or the content
+/// below it.
+pub const SIDE_TAB_TOPBAR_HEIGHT: f32 = 36.0;
 /// The quiet band above the strip's content. The Surface covers the whole 42 pt,
 /// so the padding reads as one continuous material, not as a second bar.
 const CHROME_TOP_PADDING: f32 = 4.0;
@@ -2356,12 +2362,19 @@ pub fn build_side_panel(
             content
         } else {
             let topbar = side_tab_topbar(app, state, actions, kind);
-            let inner_pad = if kind == SideTabKind::Terminal {
-                EdgeInsets::new(0.0, 0.0, 0.0, 0.0)
-            } else {
-                EdgeInsets::uniform(
+            // The Agent tab shares the main chat's own pane frame: the outer
+            // area gauge plus the pane card's gutter, and nothing more. The
+            // old `+ 8` was an Agent-only inner inset, which pushed its
+            // composer up and in from the lane the main composer uses: the
+            // two inputs no longer met on the same bottom or side edges.
+            let inner_pad = match kind {
+                SideTabKind::Terminal => EdgeInsets::new(0.0, 0.0, 0.0, 0.0),
+                SideTabKind::Agent => EdgeInsets::uniform(
+                    crate::ui::panes::PANE_AREA_INSET + crate::ui::panes::PANE_INSET,
+                ),
+                _ => EdgeInsets::uniform(
                     crate::ui::panes::PANE_AREA_INSET + crate::ui::panes::PANE_INSET + 8.0,
-                )
+                ),
             };
             let mut column = Flex::column()
                 .with_main_axis_size(MainAxisSize::Max)
@@ -2850,6 +2863,24 @@ fn build_overview_content(
         .finish()
 }
 
+/// Frame one side-tab topbar row at the shared height and centre it on the
+/// row's cross axis. The row's own content height changes with its trailing
+/// controls (the empty Side Question has none, Terminal and Files have a 26 pt
+/// button); without this frame that difference showed as a different label
+/// baseline and a different rule position on each tab.
+pub(crate) fn side_tab_topbar_frame(row: Box<dyn Element>) -> Box<dyn Element> {
+    ConstrainedBox::new(
+        Flex::column()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_main_axis_alignment(goble_ui::elements::MainAxisAlignment::Center)
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_child(row)
+            .finish(),
+    )
+    .with_height(SIDE_TAB_TOPBAR_HEIGHT)
+    .finish()
+}
+
 /// AF: the per-tab content topbar. The Review tab owns a richer one inside
 /// `diff_panel`, so it is not wrapped here.
 fn side_tab_topbar(
@@ -2943,7 +2974,59 @@ fn side_tab_topbar(
                 ),
             )
         }
-        SideTabKind::Agent => ("New side question".to_string(), None),
+        SideTabKind::Agent => {
+            // The owner's two side-question actions exist only once the
+            // conversation has a turn: an empty side question pays no trailing
+            // control and keeps the one-line topbar. Both buttons are ordinary
+            // `TopbarButton`s, so their hover fill and their size are the same
+            // as every other tab's trailing control, and the row's height does
+            // not change when they appear.
+            let trailing = (!state.side_questions.is_empty()).then(|| {
+                let on_continue = on_side_tab.clone();
+                let on_delete = on_side_tab.clone();
+                let continue_button = Tooltip::new(
+                    TopbarButton::new(
+                        Icon::new("new-conversation")
+                            .with_size(14.0)
+                            .with_theme_color(ColorToken::Muted, app)
+                            .finish(),
+                    )
+                    .with_size(26.0)
+                    .with_corner_radius(7.0)
+                    .with_on_click(move || {
+                        (on_continue.borrow_mut())(SideTabAction::ContinueSideQuestion)
+                    })
+                    .finish(),
+                    "Continue as a New Conversation",
+                )
+                .with_position(TooltipPosition::Below)
+                .finish();
+                let delete_button = Tooltip::new(
+                    TopbarButton::new(
+                        Icon::new("trash-02")
+                            .with_size(14.0)
+                            .with_theme_color(ColorToken::Muted, app)
+                            .finish(),
+                    )
+                    .with_size(26.0)
+                    .with_corner_radius(7.0)
+                    .with_on_click(move || {
+                        (on_delete.borrow_mut())(SideTabAction::DeleteSideQuestion)
+                    })
+                    .finish(),
+                    "Delete side question",
+                )
+                .with_position(TooltipPosition::Below)
+                .finish();
+                Flex::row()
+                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                    .with_spacing(2.0)
+                    .with_child(continue_button)
+                    .with_child(delete_button)
+                    .finish()
+            });
+            ("New side question".to_string(), trailing)
+        }
         SideTabKind::Files => {
             let label = state
                 .side_file
@@ -3083,13 +3166,11 @@ fn side_tab_topbar(
     if let Some(trailing) = trailing {
         row = row.with_child(trailing);
     }
-    ConstrainedBox::new(
+    side_tab_topbar_frame(
         Container::new(row.finish())
             .with_padding(EdgeInsets::new(10.0, 2.0, 8.0, 2.0))
             .finish(),
     )
-    .with_height(36.0)
-    .finish()
 }
 
 fn task_output_text(state: &UiSnapshot) -> String {

@@ -432,6 +432,14 @@ impl ChatView {
         self
     }
 
+    /// Set the empty space under the composer card. The agent view ships the
+    /// tight bottom gutter by default; a host keeps the shared card's standard
+    /// gutter when it wants the input where the terminal band would put it.
+    pub fn with_composer_bottom_gutter(mut self, gutter: f32) -> Self {
+        self.composer_bottom_gutter = gutter.max(0.0);
+        self
+    }
+
     /// A host-built project picker above the composer.
     pub fn with_project_pill(mut self, pill: Box<dyn Element>) -> Self {
         self.project_pill = Some(pill);

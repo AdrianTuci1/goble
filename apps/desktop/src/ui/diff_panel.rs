@@ -465,7 +465,7 @@ fn build_review_topbar(
     let files = detail.map(|detail| detail.files.len()).unwrap_or(0);
     if files == 0 {
         // 595: empty review keeps only the magnifier and the sidebar toggle.
-        return ConstrainedBox::new(
+        return crate::ui::chrome::side_tab_topbar_frame(
             Flex::row()
                 .with_main_axis_size(MainAxisSize::Max)
                 .with_cross_axis_alignment(CrossAxisAlignment::Center)
@@ -474,9 +474,7 @@ fn build_review_topbar(
                 .with_child(search)
                 .with_child(sidebar)
                 .finish(),
-        )
-        .with_height(32.0)
-        .finish();
+        );
     }
     let added: u64 = detail.map(|detail| detail.added()).unwrap_or(0);
     let removed: u64 = detail.map(|detail| detail.removed()).unwrap_or(0);
@@ -609,9 +607,7 @@ fn build_review_topbar(
         .with_child(search)
         .with_child(sidebar)
         .finish();
-    ConstrainedBox::new(row)
-        .with_height(crate::ui::chrome::CHROME_HEIGHT)
-        .finish()
+    crate::ui::chrome::side_tab_topbar_frame(row)
 }
 
 /// The topbar's leading content: the directory this review covers, its branch

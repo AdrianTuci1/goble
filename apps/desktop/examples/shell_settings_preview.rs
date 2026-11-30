@@ -253,6 +253,12 @@ fn main() -> anyhow::Result<()> {
                 SettingsCategory::General,
             ),
             (
+                "side-question-empty",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
                 "side-add-tab",
                 vec2f(1600.0, 1000.0),
                 false,
@@ -839,7 +845,8 @@ fn main() -> anyhow::Result<()> {
                     s.right_sidebar_open = false;
                     s.sidebar_visible = true;
                 }
-                if name == "side-agent" || name == "side-question" {
+                if name == "side-agent" || name == "side-question" || name == "side-question-empty"
+                {
                     s.right_sidebar_open = true;
                     s.side_tabs = vec![
                         goble_app::state::SideTabKind::Overview,
@@ -848,24 +855,26 @@ fn main() -> anyhow::Result<()> {
                     ];
                     s.active_side_tab = 1;
                     s.ensure_pane_controls();
-                    s.pane_sessions
-                        .entry(goble_app::state::SIDE_AGENT_PANE_ID)
-                        .or_default()
-                        .draft = "Why did the wrap fix drop spaces?".to_string();
-                    s.pane_runtime
-                        .entry(goble_app::state::SIDE_AGENT_PANE_ID)
-                        .or_default()
-                        .messages = vec![
-                        ChatMessage::new(
-                            ChatRole::User,
-                            vec![ChatFragment::text("What changed in the diff panel?")],
-                        ),
-                        ChatMessage::from_markdown(
-                            ChatRole::Assistant,
-                            "The wrapped runs now come from source prefixes, so the \
-                             highlighted rows concatenate back to the source exactly.",
-                        ),
-                    ];
+                    if name != "side-question-empty" {
+                        s.pane_sessions
+                            .entry(goble_app::state::SIDE_AGENT_PANE_ID)
+                            .or_default()
+                            .draft = "Why did the wrap fix drop spaces?".to_string();
+                        s.pane_runtime
+                            .entry(goble_app::state::SIDE_AGENT_PANE_ID)
+                            .or_default()
+                            .messages = vec![
+                            ChatMessage::new(
+                                ChatRole::User,
+                                vec![ChatFragment::text("What changed in the diff panel?")],
+                            ),
+                            ChatMessage::from_markdown(
+                                ChatRole::Assistant,
+                                "The wrapped runs now come from source prefixes, so the \
+                                     highlighted rows concatenate back to the source exactly.",
+                            ),
+                        ];
+                    }
                 }
                 if name == "side-terminal" {
                     s.right_sidebar_open = true;

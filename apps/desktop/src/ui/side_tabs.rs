@@ -197,12 +197,8 @@ impl Element for SideTabChip {
         ctx: &mut LayoutContext,
         app: &AppContext,
     ) -> Vector2F {
-        let trailing = TAB_PADDING_X
-            + if self.closeable {
-                TAB_CLOSE_GAP + TAB_CLOSE_SIZE
-            } else {
-                0.0
-            };
+        // 747: the close x overlays the label; it reserves no width.
+        let trailing = 0.0;
         let leading = TAB_PADDING_X + TAB_ICON_SIZE + TAB_GAP;
         let max_label_width = (constraint.max.x - leading - trailing).max(0.0);
         self.icon_size = self.icon.layout(
@@ -252,7 +248,8 @@ impl Element for SideTabChip {
         };
         if let Some(renderer) = ctx.renderer.as_mut() {
             if let Some(token) = background {
-                renderer.fill_rounded_rect(bounds, app.theme.color(token), TAB_CORNER_RADIUS);
+                // 746: the chip is a full pill.
+                renderer.fill_rounded_rect(bounds, app.theme.color(token), size.y / 2.0);
             }
         }
         let middle = origin.y + size.y / 2.0;
@@ -274,6 +271,25 @@ impl Element for SideTabChip {
         // the pointer is on the chip it would close.
         if hovered {
             if let Some(close) = self.close_bounds() {
+                if let Some(renderer) = ctx.renderer.as_mut() {
+                    let bg = background.unwrap_or(ColorToken::Surface);
+                    // 747: fade the label into the chip before the overlay x.
+                    renderer.fill_rect_fade_right(
+                        rectf(
+                            close.min_x() - 18.0,
+                            origin.y,
+                            18.0 + close.width(),
+                            size.y,
+                        ),
+                        app.theme.color(bg),
+                        0.0,
+                    );
+                    renderer.fill_rounded_rect(
+                        close,
+                        app.theme.color(ColorToken::SurfaceRaised),
+                        close.height() / 2.0,
+                    );
+                }
                 self.close.paint(
                     vec2f(close.min_x(), middle - self.close_size.y / 2.0),
                     ctx,
@@ -303,11 +319,9 @@ impl Element for SideTabChip {
         match event {
             DispatchedEvent::MouseDown { position, button } if *button == BUTTON_PRIMARY => {
                 if contains(bounds, *position) {
-                    eprintln!("[tab-debug] DOWN at {:?} bounds {:?}", position, bounds);
                     self.pressed = true;
                     return true;
                 }
-                eprintln!("[tab-debug] down outside {:?} bounds {:?}", position, bounds);
                 false
             }
             DispatchedEvent::MouseUp { position, button } if *button == BUTTON_PRIMARY => {
@@ -318,7 +332,6 @@ impl Element for SideTabChip {
                 if !contains(bounds, *position) {
                     return false;
                 }
-                eprintln!("[tab-debug] UP at {:?} pressed=true", position);
                 let close = self
                     .close_bounds()
                     .is_some_and(|close| contains(close, *position));
@@ -914,5 +927,29 @@ mod tests {
             .collect();
         assert!(size.y > 0.0);
         assert!(texts.iter().any(|text| text == "Open a file from Explorer"));
+    }
+
+    /// 747: the hover close never widens the chip.
+    #[test]
+    fn a_closeable_chip_is_the_same_width_as_a_plain_one() {
+        let app = AppContext::default();
+        let layout = |closeable: bool| {
+            let mut chip = SideTabChip::new(
+                &app,
+                SideTabKind::Agent,
+                None,
+                false,
+                closeable,
+                || {},
+                || {},
+            );
+            chip.layout(
+                SizeConstraint::loose(vec2f(300.0, 40.0)),
+                &mut LayoutContext::default(),
+                &app,
+            )
+            .x
+        };
+        assert_eq!(layout(true), layout(false));
     }
 }

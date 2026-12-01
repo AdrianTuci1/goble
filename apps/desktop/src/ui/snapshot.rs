@@ -163,6 +163,9 @@ pub struct PaneChatSnapshot {
     /// call that spawned each child; the parent transcript's rows read their
     /// status, activity and elapsed time from these.
     pub sub_agents: HashMap<String, goble_ui::SubAgentRow>,
+    /// The live tasks and subagents the transcript's closing summary counts and
+    /// its hover popover lists. Empty when nothing runs.
+    pub running_work: Vec<goble_ui::RunningWorkItem>,
     /// The groups the pane's work dock lists: its in-flight workflows,
     /// sub-agents, tasks and watchers, each with its fold state. Empty when
     /// nothing is in flight, which draws no dock at all.

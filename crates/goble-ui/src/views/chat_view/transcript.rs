@@ -4,7 +4,7 @@ use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use crate::elements::chat_content::{
-    changed_files_for_message, ChatFragmentKind, ChatMessage, ChatRole,
+    changed_files_for_message, ChatFragmentKind, ChatMessage, ChatRole, RunningWorkSummary,
 };
 use crate::elements::chat_content::{tool_fold_key, ToolDisplayMode};
 use crate::elements::chat_message_bubble::{tool_fold_targets, ToolFoldTarget};
@@ -1243,23 +1243,35 @@ impl ChatView {
             return None;
         }
         // A turn that is still in flight — including one suspended on a
-        // command decision — has no closing row yet: forking the conversation
-        // and its spend are read after the agent has finished, not while it is
-        // still working.
-        if self.turn_status.is_in_flight() || self.composer_proposal.is_some() {
+        // command decision — has no closing fork/usage row yet: forking the
+        // conversation and its spend are read after the agent has finished, not
+        // while it is still working. The running-work summary is different: it
+        // reports live work, so it is drawn while that work runs, with or
+        // without the closing row under it.
+        let in_flight = self.turn_status.is_in_flight() || self.composer_proposal.is_some();
+        if in_flight {
             self.forget_usage_open();
-            return None;
         }
-        let has_usage = !self.usage.is_empty();
+        let has_usage = !in_flight && !self.usage.is_empty();
         // The empty slot is not a disclosure: a stale open flag from an earlier
         // conversation must not open a panel of invented figures (or re-open
         // one on the next completed turn).
         if !has_usage {
             self.forget_usage_open();
         }
-        let has_fork = self.on_fork.is_some();
+        let has_fork = !in_flight && self.on_fork.is_some();
         let has_insert = self.on_insert_into_main.is_some();
-        if !has_fork && !has_usage && !has_insert {
+        let summary = (!self.running_work.is_empty()).then(|| {
+            RunningWorkSummary::new(
+                self.running_work.clone(),
+                self.running_work_open.clone(),
+                self.running_work_overlay.clone(),
+                self.on_stop_running_work.clone(),
+                app,
+            )
+            .finish()
+        });
+        if summary.is_none() && !has_fork && !has_usage && !has_insert {
             return None;
         }
         let sm = app.theme.spacing_px(SpacingToken::Sm);
@@ -1309,7 +1321,7 @@ impl ChatView {
             );
         }
 
-        if let Some(cb) = self.on_fork.clone() {
+        if let Some(cb) = self.on_fork.clone().filter(|_| has_fork) {
             let fork = HoverRow::new(
                 Flex::row()
                     .with_spacing(4.0)
@@ -1377,7 +1389,7 @@ impl ChatView {
             // nothing for the details surface.
             let panel = (*open.borrow()).then(|| self.build_usage_panel(app));
             row = row.with_child(UsagePopover::new(pill, open, panel).finish());
-        } else {
+        } else if has_fork {
             // Nothing reported yet: the slot stays, saying so, so the footer of
             // a conversation that has run turns reads the same as one that has
             // not — with no number invented to fill it. It is a reading, not a
@@ -1421,13 +1433,21 @@ impl ChatView {
         // row, since it is what the anchored content ends on: without it the
         // affordances are pressed onto the input card, which reads as
         // the input's chrome rather than as the tail of the message above them.
+        let mut footer = Flex::column()
+            .with_main_axis_size(MainAxisSize::Min)
+            .with_cross_axis_alignment(CrossAxisAlignment::Start)
+            .with_spacing(2.0);
+        // The summary closes the agent's reply, just above the branch/fork and
+        // usage affordances.
+        if let Some(summary) = summary {
+            footer = footer.with_child(summary);
+        }
+        if has_fork || has_usage || has_insert {
+            footer = footer.with_child(row.finish());
+        }
         Some(
             Padding::new(
-                Flex::column()
-                    .with_main_axis_size(MainAxisSize::Min)
-                    .with_cross_axis_alignment(CrossAxisAlignment::Start)
-                    .with_child(row.finish())
-                    .finish(),
+                footer.finish(),
                 EdgeInsets::new(0.0, 0.0, 0.0, md),
             )
             .finish(),
@@ -1704,6 +1724,7 @@ impl ChatView {
         // Clear the previous frame's panel now, so a dismissed list can never
         // keep taking pointer events through the view's dispatch.
         *self.composer_slash_overlay.borrow_mut() = Default::default();
+        *self.running_work_overlay.borrow_mut() = Default::default();
 
         // The pane's chrome is its own full-width band, OUTSIDE the content
         // lane: the topbar (the height the floating bar takes) and the work

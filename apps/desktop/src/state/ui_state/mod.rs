@@ -941,6 +941,10 @@ pub struct UiState {
     /// pane id. Owned here for the same reason as the scroll offset: the element
     /// tree is rebuilt every frame.
     pub pane_usage_open: HashMap<u64, Rc<RefCell<bool>>>,
+    /// Per-pane open state of the transcript's running-work popover, keyed by
+    /// pane id. Owned here for the same reason as the usage disclosure: the
+    /// element tree is rebuilt every frame.
+    pub pane_running_work_open: HashMap<u64, Rc<RefCell<bool>>>,
     /// Files the pane's rich input carries, keyed by pane id: what the attach
     /// control picked and the chips over the editor draw. Owned here (the
     /// element is rebuilt every frame) and spent with the draft they belong to

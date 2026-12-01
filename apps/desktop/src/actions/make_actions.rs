@@ -366,6 +366,7 @@ pub fn make_actions(
     let on_stop = Rc::clone(&state);
     let on_open_sub_agent = Rc::clone(&state);
     let on_stop_sub_agent = Rc::clone(&state);
+    let on_stop_running_work = Rc::clone(&state);
     let on_close_sub_agent = Rc::clone(&state);
     let on_send_sub_agent_message = Rc::clone(&state);
     let desktop_send_sub_agent_message = desktop.clone();
@@ -377,6 +378,7 @@ pub fn make_actions(
     let on_close_workflow_view = Rc::clone(&state);
     let desktop_open_sub_agent = desktop.clone();
     let desktop_stop_sub_agent = desktop.clone();
+    let desktop_stop_running_work = desktop.clone();
     let on_answer_ask = Rc::clone(&state);
     let on_skip_ask = Rc::clone(&state);
     let on_command_decision = Rc::clone(&state);
@@ -1783,6 +1785,36 @@ pub fn make_actions(
                 .borrow_mut()
                 .cancel_sub_agent(pane_id, &child_id);
         })),
+        // The running-work popover's Stop. A child stops its own conversation
+        // and leaves the parent's turn alone; a task has no cancellation of its
+        // own, so the action cancels the turn that owns it and clears the
+        // pane's live work (the state method says why the siblings go too).
+        on_stop_running_work: Rc::new(RefCell::new(
+            move |pane_id: u64, kind: goble_ui::RunningWorkKind, id: String| {
+                match kind {
+                    goble_ui::RunningWorkKind::SubAgent => {
+                        if let Some(desktop) = desktop_stop_running_work.as_deref() {
+                            let _ = desktop.cancel_chat_turn(&id);
+                        }
+                        on_stop_running_work
+                            .borrow_mut()
+                            .cancel_sub_agent(pane_id, &id);
+                    }
+                    goble_ui::RunningWorkKind::Task => {
+                        let chat_id = on_stop_running_work
+                            .borrow()
+                            .pane_conversation_id(pane_id)
+                            .unwrap_or_default();
+                        if let (Some(desktop), false) =
+                            (desktop_stop_running_work.as_deref(), chat_id.is_empty())
+                        {
+                            let _ = desktop.cancel_chat_turn(&chat_id);
+                        }
+                        on_stop_running_work.borrow_mut().stop_task(pane_id, &id);
+                    }
+                }
+            },
+        )),
         // Esc from the child view puts the pane back on the conversation it came
         // from; the child's card stays in the block list.
         on_close_sub_agent: Rc::new(RefCell::new(move |pane_id: u64| {

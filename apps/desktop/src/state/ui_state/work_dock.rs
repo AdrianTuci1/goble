@@ -3,7 +3,9 @@ use super::*;
 
 use goble_core::harness::is_hidden_tool;
 use goble_ui::elements::chat_content::format_elapsed;
-use goble_ui::{WorkGroup, WorkRow, WorkSection};
+use goble_ui::{
+    RunningWorkItem, RunningWorkKind, WorkGroup, WorkRow, WorkSection,
+};
 
 /// The pane's work dock, as the groups an agent pane draws under its header.
 ///
@@ -70,6 +72,52 @@ impl UiState {
         .into_iter()
         .flatten()
         .collect()
+    }
+
+    /// The live tasks and subagents the transcript's closing summary counts,
+    /// in the order its popover lists them: the pane's in-flight tasks first,
+    /// then its running children. Empty when nothing runs, which draws no
+    /// summary row at all.
+    ///
+    /// The rows are the same ones the work dock's Tasks and Subagents groups
+    /// hold, so the count on the summary and the rows it opens can never name
+    /// different work. A watcher, a hidden lookup and a spawn call that a
+    /// running child already accounts for are not tasks (the dock's own
+    /// filters).
+    pub fn running_work_items(&self, pane_id: u64) -> Vec<RunningWorkItem> {
+        let mut items = Vec::new();
+        for group in self.work_dock_groups(pane_id) {
+            let kind = match group.section {
+                WorkSection::Tasks => RunningWorkKind::Task,
+                WorkSection::Subagents => RunningWorkKind::SubAgent,
+                // Workflows and watchers are not the transcript footer's
+                // tasks/subagents; they keep their own dock groups.
+                WorkSection::Workflows | WorkSection::Watchers => continue,
+            };
+            for row in group.rows {
+                let meta = row.meta.clone();
+                let activity = row.activity.clone().filter(|text| !text.trim().is_empty());
+                let status = match (activity, meta.is_empty()) {
+                    (Some(activity), false) => format!("{activity} · {meta}"),
+                    (Some(activity), true) => activity,
+                    (None, false) => format!("running · {meta}"),
+                    (None, true) => match kind {
+                        RunningWorkKind::Task => "running".to_string(),
+                        RunningWorkKind::SubAgent => "Waiting for response…".to_string(),
+                    },
+                };
+                items.push(RunningWorkItem::new(row.id, kind, row.description, status));
+            }
+        }
+        // The grammar names tasks before subagents (`1 task and 1 subagent`),
+        // and the popover lists them in that same order. A stable sort keeps
+        // each kind's own row order: tasks by their call id, children by child
+        // id, as the dock's groups already sorted them.
+        items.sort_by_key(|item| match item.kind {
+            RunningWorkKind::Task => 0,
+            RunningWorkKind::SubAgent => 1,
+        });
+        items
     }
 
     /// The dock's spinner phase for `pane_id`: the pane's first live work sets

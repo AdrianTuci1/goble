@@ -562,6 +562,41 @@ impl UiState {
         record.row.activity.clear();
     }
 
+    /// Stop the in-flight task `call_id` in `pane_id`, from the running-work
+    /// popover's Stop.
+    ///
+    /// A tool call has no cancellation of its own: the harness cancels the
+    /// turn that owns it (`cancel_chat_turn`, which the action also issues), and
+    /// that cancellation reaches the turn's tools and the children it spawned.
+    /// The pane's in-flight set is therefore cleared in one move, and a running
+    /// child the turn spawned is marked cancelled at once rather than waiting
+    /// for its finish event; the pane's turn settles to idle in the same frame,
+    /// so the summary the next frame counts is what is actually left running.
+    ///
+    /// Stopping one task in a turn with siblings therefore ends those siblings
+    /// too — that is the harness's cancellation, stated here rather than
+    /// pretending the row stopped alone. A subagent's own Stop is the other
+    /// path ([`Self::cancel_sub_agent`]): it cancels only that child's turn.
+    pub fn stop_task(&mut self, pane_id: u64, call_id: &str) {
+        let Some(rt) = self.pane_runtime.get_mut(&pane_id) else {
+            return;
+        };
+        if !rt.in_flight_tools.contains_key(call_id) {
+            return;
+        }
+        rt.in_flight_tools.clear();
+        rt.in_flight_since.clear();
+        overlay_in_flight(&mut rt.messages, &rt.in_flight_tools);
+        for record in rt.sub_agents.values_mut() {
+            if record.row.is_running() {
+                record.row.status = SubAgentRowStatus::Cancelled;
+                record.row.activity.clear();
+            }
+        }
+        self.stop_turn(pane_id);
+        self.agent_busy = false;
+    }
+
     /// How many of `pane_id`'s spawned sub-agent children are still running. A
     /// child that completed, failed or was cancelled has ended and is not
     /// counted, so the pane's still-running line names only live work.

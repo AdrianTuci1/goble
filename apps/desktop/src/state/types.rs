@@ -763,6 +763,10 @@ pub struct PaneControls {
     /// an agent one after its mode went off.
     pub view: BlockView,
     pub model_menu_open: Rc<RefCell<bool>>,
+    /// Whether the transcript's running-work summary has its hover popover
+    /// open. App-owned like the usage disclosure, so hovering the row keeps the
+    /// panel up across the per-frame rebuild.
+    pub running_work_open: Rc<RefCell<bool>>,
     /// Whether this pane's model tray — the column picker the model control
     /// opens — is up. App-owned like the flat menu's flag, so it survives the
     /// per-frame rebuild.
@@ -892,6 +896,7 @@ impl PaneControls {
             harness_refusal: None,
             view: BlockView::Terminal,
             model_menu_open: Rc::new(RefCell::new(false)),
+            running_work_open: Rc::new(RefCell::new(false)),
             model_tray_open: Rc::new(RefCell::new(false)),
             attach_menu_open: Rc::new(RefCell::new(false)),
             attach_menu_highlight: Rc::new(RefCell::new(None)),

@@ -100,6 +100,7 @@ pub(crate) fn pane_session_snapshot(state: &UiSnapshot, pane_id: u64) -> PaneCha
             agent_busy: state.agent_busy,
             turn_status: goble_ui::TurnStatus::Idle,
             sub_agents: std::collections::HashMap::new(),
+            running_work: Vec::new(),
             work_dock: Vec::new(),
             work_dock_phase: 0.0,
             turn_error: None,

@@ -849,6 +849,16 @@ impl UiState {
             .unwrap_or_else(|| Rc::new(RefCell::new(false)))
     }
 
+    /// This pane's running-work popover open state. `ensure_pane_controls`
+    /// seeds an entry for every pane, so this is the same cell across frames; a
+    /// pane that has none starts closed.
+    pub fn pane_running_work_open(&self, pane_id: u64) -> Rc<RefCell<bool>> {
+        self.pane_running_work_open
+            .get(&pane_id)
+            .cloned()
+            .unwrap_or_else(|| Rc::new(RefCell::new(false)))
+    }
+
     /// This pane's transcript drag selection. `ensure_pane_controls` seeds an
     /// entry for every pane, so this is the same cell across frames; a pane
     /// that has none gets a fresh, empty selection.
@@ -957,6 +967,7 @@ impl UiState {
                         self.running_sub_agent_count(*pane_id),
                     ),
                     sub_agents: self.sub_agent_rows(*pane_id),
+                    running_work: self.running_work_items(*pane_id),
                     work_dock: self.work_dock_groups(*pane_id),
                     work_dock_phase: self.pane_work_dock_phase(*pane_id),
                     turn_error: rt.and_then(|r| r.turn_error.clone()),
@@ -1140,6 +1151,9 @@ impl UiState {
                 .or_insert_with(|| Rc::new(RefCell::new(ScrollState::default())));
             // The usage disclosure starts collapsed and remembers its state.
             self.pane_usage_open
+                .entry(id)
+                .or_insert_with(|| Rc::new(RefCell::new(false)));
+            self.pane_running_work_open
                 .entry(id)
                 .or_insert_with(|| Rc::new(RefCell::new(false)));
         }

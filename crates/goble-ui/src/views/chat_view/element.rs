@@ -90,6 +90,14 @@ impl Element for ChatView {
             _ => None,
         };
         if let Some(position) = pointer {
+            // The running-work popover is painted by the frame's last layer,
+            // outside this tree; a press on one of its cards belongs to that
+            // card (its Stop), not to a transcript row the card covers.
+            let running_work = self.running_work_overlay.borrow().panel_at(position);
+            if let Some(panel) = running_work {
+                panel.borrow_mut().dispatch_event(event, ctx, app);
+                return true;
+            }
             let panel = self.composer_slash_overlay.borrow().panel_at(position);
             if let Some(panel) = panel {
                 // The card owns every pointer event on its surface, even one

@@ -15,6 +15,7 @@ mod changed_files;
 mod file_mention;
 mod fragment;
 mod message;
+mod running_work;
 mod sub_agent;
 mod sub_agent_panel;
 #[cfg(test)]
@@ -30,6 +31,9 @@ pub use changed_files::{changed_files_for_message, ChangedFile, ChangedFiles};
 pub use file_mention::inline_code_file_path;
 pub use fragment::{ChatFragment, ChatFragmentKind, ListItem};
 pub use message::{ChatAction, ChatMessage, ChatRole};
+pub use running_work::{
+    summary_label, RunningWorkItem, RunningWorkKind, RunningWorkPanelState, RunningWorkSummary,
+};
 pub use sub_agent::{format_elapsed, SubAgentRow, SubAgentRowStatus};
 pub use sub_agent_panel::SubAgentPanel;
 pub use tool_call::{tool_fold_key, ToolCall, ToolDisplayMode};

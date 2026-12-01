@@ -16,8 +16,9 @@ pub use chat_composer::{
 };
 pub use chat_content::{
     tool_fold_key, ChatAction, ChatFragment, ChatFragmentKind, ChatMessage, ChatRole,
-    SubAgentPanel, SubAgentRow, SubAgentRowStatus, ToolCall, ToolDisplayMode, WorkDock, WorkGroup,
-    WorkRow, WorkSection,
+    RunningWorkItem, RunningWorkKind, RunningWorkPanelState, RunningWorkSummary, SubAgentPanel,
+    SubAgentRow, SubAgentRowStatus, ToolCall, ToolDisplayMode, WorkDock, WorkGroup, WorkRow,
+    WorkSection,
 };
 pub use chat_header::ChatHeader;
 pub use chat_layout::{ChatLayout, CHAT_RIGHT_SIDEBAR_WIDTH};

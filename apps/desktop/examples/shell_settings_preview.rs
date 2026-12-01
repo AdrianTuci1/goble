@@ -544,6 +544,18 @@ fn main() -> anyhow::Result<()> {
                 SettingsCategory::General,
             ),
             (
+                "file-code",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "file-binary",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
                 "artifacts-open",
                 vec2f(1600.0, 1000.0),
                 false,
@@ -1193,6 +1205,24 @@ fn main() -> anyhow::Result<()> {
                 if name == "topbar-nav-back" {
                     s.nav_back.push("previous-conversation".to_string());
                     s.nav_forward.clear();
+                }
+                if name == "file-code" {
+                    let src = repo_path.join("src");
+                    std::fs::create_dir_all(&src)?;
+                    let file = src.join("main.rs");
+                    std::fs::write(&file, "fn main() {\n    println!(\"hello from the real code viewer\");\n}\n")?;
+                    let file = file.to_string_lossy().to_string();
+                    s.right_sidebar_open = true;
+                    s.open_artifact(file.clone());
+                    s.side_file_formatted = false;
+                }
+                if name == "file-binary" {
+                    let file = repo_path.join("data.bin");
+                    std::fs::write(&file, [0u8, 159, 146, 150, 0, 255, 1, 2, 3])?;
+                    let file = file.to_string_lossy().to_string();
+                    s.right_sidebar_open = true;
+                    s.open_artifact(file);
+                    s.side_file_formatted = false;
                 }
                 if name == "artifacts-open" {
                     let docs = repo_path.join("docs");

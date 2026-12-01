@@ -6374,6 +6374,52 @@ mod tests {
         source
     }
 
+    /// 842/845: the side file surface wears the window's one file topbar; the
+    /// viewer must not paint a second breadcrumb/title row.
+    #[test]
+    fn a_side_file_surface_paints_a_single_topbar() {
+        let app = AppContext::default();
+        let (mut root, state, _dir, _desktop) = app_root_with_desktop();
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("report.md");
+        std::fs::write(&path, "# Report\n\nBody.\n").expect("write");
+        let path = path.to_string_lossy().to_string();
+        {
+            let mut s = state.borrow_mut();
+            s.right_sidebar_open = true;
+            s.side_tabs = vec![SideTabKind::FileTab];
+            s.active_side_tab = 0;
+            s.side_file = Some(path.clone());
+            s.side_file_tab = Some(path);
+            s.side_file_formatted = true;
+        }
+        let commands = render_element(&mut root, window(), &app);
+        let texts: Vec<&str> = commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            texts.iter().filter(|text| text.starts_with('/')).count(),
+            1,
+            "one file topbar carries the full path: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|text| text.starts_with("… /")),
+            "no nested breadcrumb bar: {texts:?}"
+        );
+        let kebab = commands
+            .iter()
+            .filter(|command| matches!(
+                command,
+                RenderCommand::DrawIcon { name, .. } if *name == "dots-vertical"
+            ))
+            .count();
+        assert_eq!(kebab, 1, "one topbar menu control, got {kebab}");
+    }
+
     /// 721/724: the two actions appear only once the side question has a turn,
     /// and the topbar keeps its shared height when they do.
     #[test]

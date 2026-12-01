@@ -2242,66 +2242,26 @@ pub fn build_side_panel(
         match kind {
             SideTabKind::Browser => crate::ui::browser::build_browser_tab(app, state),
             SideTabKind::FileTab => match state.side_file_tab.as_ref() {
-                Some(path) => {
-                    let crumbs = path
-                        .split('/')
-                        .filter(|part| !part.is_empty())
-                        .collect::<Vec<_>>();
-                    let tail = crumbs
-                        .iter()
-                        .rev()
-                        .take(3)
-                        .rev()
-                        .copied()
-                        .collect::<Vec<_>>()
-                        .join(" / ");
-                    let bar = Flex::row()
-                        .with_main_axis_size(MainAxisSize::Max)
-                        .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                        .with_spacing(6.0)
-                        .with_child(
-                            Text::new(format!("… / {tail}"))
-                                .with_font_size(11.0)
-                                .with_theme_color(ColorToken::Muted, app)
-                                .with_max_lines(1)
-                                .finish(),
-                        )
-                        .with_child(Spacer::new().finish())
-                        .with_child(glyph(app, "dots-vertical"))
-                        .with_child(glyph(app, "file"))
-                        .with_child(glyph(app, "refresh"))
-                        .with_child(glyph(app, "panel-left-outline"))
-                        .finish();
-                    let bar = Container::new(bar)
-                        .with_padding(EdgeInsets::new(8.0, 5.0, 8.0, 5.0))
-                        .finish();
-                    Flex::column()
-                        .with_main_axis_size(MainAxisSize::Max)
-                        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-                        .with_child(bar)
-                        .with_child(Divider::horizontal().finish())
-                        .with_child(
-                            Expanded::new(if state.side_file_formatted {
-                                crate::ui::file_view::build_artifact_view(
-                                    app,
-                                    state,
-                                    actions,
-                                    crate::state::SIDE_FILE_PANE_ID,
-                                    path,
-                                )
-                            } else {
-                                crate::ui::file_view::build_file_view(
-                                    app,
-                                    state,
-                                    actions,
-                                    crate::state::SIDE_FILE_PANE_ID,
-                                    path,
-                                )
-                            })
-                            .finish(),
-                        )
-                        .finish()
-                }
+                Some(path) => Expanded::new(if state.side_file_formatted {
+                    crate::ui::file_view::build_artifact_view(
+                        app,
+                        state,
+                        actions,
+                        crate::state::SIDE_FILE_PANE_ID,
+                        path,
+                    )
+                } else {
+                    // The window's file-tab topbar is the one header: the side
+                    // surface must not wear a second breadcrumb/title row.
+                    crate::ui::file_view::build_file_view_without_header(
+                        app,
+                        state,
+                        actions,
+                        crate::state::SIDE_FILE_PANE_ID,
+                        path,
+                    )
+                })
+                .finish(),
                 None => side_tabs::no_file_message(app),
             },
             SideTabKind::Overview | SideTabKind::NewTab => {

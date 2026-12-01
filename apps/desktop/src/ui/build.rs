@@ -5908,6 +5908,228 @@ mod tests {
         );
     }
 
+    /// DC: the side question bubble leads with the main-conversation origin
+    /// and its Show action; Show reveals the main turn in the main tab.
+    #[test]
+    fn a_side_question_bubble_shows_its_origin_and_show_navigates_to_it() {
+        let app = AppContext::default();
+        let (mut root, state, _dir, desktop) = app_root_with_desktop();
+        let main = desktop
+            .create_chat("Main conversation", None, None)
+            .expect("create main conversation");
+        let main_message = desktop
+            .add_chat_message(&main, "user", "poti sterge podul. Deci ai cum sa il stergi?")
+            .expect("seed main turn");
+        {
+            let mut s = state.borrow_mut();
+            s.bind_active_pane_conversation(main.clone(), Some(&desktop));
+        }
+        let source = seed_side_question(
+            &state,
+            &desktop,
+            &[("user", "cat dureaza ppo?"), ("assistant", "Cateva minute.")],
+        );
+        let origin_id = desktop
+            .list_chat_messages(&main)
+            .expect("main messages")
+            .into_iter()
+            .find(|message| message.content.starts_with("poti sterge"))
+            .map(|message| message.id)
+            .expect("main turn id");
+        state.borrow_mut().side_question_origin = Some(crate::state::SideQuestionOrigin {
+            conversation_id: main.clone(),
+            message_id: origin_id.clone(),
+            text: "poti sterge podul. Deci ai cum sa il stergi?".to_string(),
+        });
+        let _ = source;
+        let commands = render_element(&mut root, window(), &app);
+        let texts: Vec<&str> = commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.iter().any(|text| text.starts_with("Started during “poti sterge")),
+            "the side bubble's header: {texts:?}"
+        );
+        let show = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == "Show" => Some(*origin),
+                _ => None,
+            })
+            .expect("the Show action in the side bubble");
+        click(&mut root, &app, show + vec2f(6.0, 6.0));
+
+        let s = state.borrow();
+        assert_eq!(
+            s.selected_id.as_deref(),
+            Some(main.as_str()),
+            "Show switches to the main conversation"
+        );
+        let reveal = s
+            .reveal_request
+            .as_ref()
+            .expect("Show requests a reveal of the origin row");
+        assert_eq!(reveal.reveal.message_id, origin_id, "the stored origin turn");
+        assert!(
+            s.side_questions()
+                .first()
+                .and_then(|question| question.origin.as_ref())
+                .is_some(),
+            "the side question stores its origin with it"
+        );
+        let _ = main_message;
+    }
+
+    /// DC: Insert into main conversation queues the side question into the
+    /// MAIN composer as the blue chip; sending or dismissing clears it.
+    #[test]
+    fn inserting_a_side_question_queues_the_main_composer_chip() {
+        let app = AppContext::default();
+        let (mut root, state, _dir, desktop) = app_root_with_desktop();
+        let main = desktop
+            .create_chat("Main conversation", None, None)
+            .expect("create main conversation");
+        {
+            let mut s = state.borrow_mut();
+            s.bind_active_pane_conversation(main.clone(), Some(&desktop));
+        }
+        seed_side_question(
+            &state,
+            &desktop,
+            &[
+                ("user", "Durata PPO Si Generare Video"),
+                ("assistant", "Analyzed train_v4_pipelin and the export path."),
+            ],
+        );
+        let commands = render_element(&mut root, window(), &app);
+        let insert = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. }
+                    if text == "Insert into main conversation" =>
+                {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the side footer's insert action");
+        click(&mut root, &app, insert + vec2f(8.0, 6.0));
+
+        {
+            let s = state.borrow();
+            let queued = s
+                .side_inserts
+                .get(&main)
+                .expect("the chip is queued on the main conversation");
+            assert_eq!(queued.title, "Durata PPO Si Generare Video");
+            assert!(
+                queued.prompt.starts_with("Durata PPO Si Generare Video"),
+                "the side question's words are the inserted prompt: {queued:?}"
+            );
+        }
+
+        // The very next frame draws the chip over the main composer.
+        let commands = render_element(&mut root, window(), &app);
+        let texts: Vec<&str> = commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.iter().any(|text| *text == "Durata PPO Si Generare Video"),
+            "the main composer's blue chip title: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|text| *text == "Analyzed train_v4_pipelin and the export path."),
+            "the chip's muted continuation: {texts:?}"
+        );
+
+        // Sending prepends the side question and clears the chip.
+        let sent = {
+            let mut s = state.borrow_mut();
+            let pane = s.active_pane_id;
+            s.take_side_insert_for_send(pane, "and then?")
+                .expect("the queued chip is taken by the send")
+        };
+        assert!(
+            sent.starts_with("Durata PPO Si Generare Video")
+                && sent.ends_with("and then?"),
+            "the send carries the side question before the draft: {sent:?}"
+        );
+        assert!(
+            !state.borrow().side_inserts.contains_key(&main),
+            "the chip clears on send"
+        );
+    }
+
+    /// DC: the chip is keyed by its main conversation, so an unrelated
+    /// conversation never draws it, and dismissing drops it.
+    #[test]
+    fn the_side_insert_chip_does_not_leak_across_conversations() {
+        let app = AppContext::default();
+        let (mut root, state, _dir, desktop) = app_root_with_desktop();
+        let main = desktop
+            .create_chat("Main", None, None)
+            .expect("create main conversation");
+        let other = desktop
+            .create_chat("Unrelated", None, None)
+            .expect("create other conversation");
+        {
+            let mut s = state.borrow_mut();
+            s.bind_active_pane_conversation(main.clone(), Some(&desktop));
+            s.side_inserts.insert(
+                main.clone(),
+                crate::state::SideInsert {
+                    conversation_id: main.clone(),
+                    title: "Side insert".to_string(),
+                    detail: "detail".to_string(),
+                    prompt: "prompt".to_string(),
+                },
+            );
+        }
+        // Dismiss drops the chip for the conversation that owns it.
+        assert!(state.borrow_mut().dismiss_side_insert());
+        assert!(!state.borrow().side_inserts.contains_key(&main));
+
+        // Requeue, then switch to the unrelated conversation: its composer
+        // never carries the chip, because the chip is not a draft.
+        {
+            let mut s = state.borrow_mut();
+            s.side_inserts.insert(
+                main.clone(),
+                crate::state::SideInsert {
+                    conversation_id: main.clone(),
+                    title: "Side insert".to_string(),
+                    detail: "detail".to_string(),
+                    prompt: "prompt".to_string(),
+                },
+            );
+            s.bind_active_pane_conversation(other.clone(), Some(&desktop));
+        }
+        let commands = render_element(&mut root, window(), &app);
+        let texts: Vec<&str> = commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            !texts.iter().any(|text| *text == "Side insert"),
+            "an unrelated conversation draws no queued side question: {texts:?}"
+        );
+        assert!(
+            state.borrow().side_inserts.contains_key(&main),
+            "the main conversation's chip is still there for its own composer"
+        );
+    }
+
     /// The Overview button opens the anchored popover with its real sections,
     /// and the popover paints after the body (the window's last paint layer).
     #[test]

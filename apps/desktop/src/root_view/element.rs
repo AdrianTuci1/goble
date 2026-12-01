@@ -126,6 +126,12 @@ impl Element for RootView {
         if state.toast.is_some() {
             return true;
         }
+        // A Show request needs the frame that paints the row and the frame
+        // that scrolls to it; keep the clock live until the view reports the
+        // reveal applied.
+        if state.reveal_request.is_some() {
+            return true;
+        }
         let live = state.live_work();
         if live.turn_busy
             || !live.executions.is_empty()

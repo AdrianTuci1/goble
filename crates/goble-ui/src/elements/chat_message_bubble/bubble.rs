@@ -222,6 +222,11 @@ pub struct ChatMessageBubble {
     /// The whole-transcript filter, applied to every terminal block.
     global_terminal_filter: Option<TerminalFilter>,
     on_copy_terminal: Option<Rc<RefCell<dyn FnMut(String) + 'static>>>,
+    /// A muted origin line the side-question bubble leads with: the main
+    /// conversation's text where this question started, plus a Show action
+    /// that reveals it.
+    origin_header: Option<String>,
+    on_show_origin: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
     root: Option<Box<dyn Element>>,
     size: Option<Vector2F>,
     origin: Option<Point>,
@@ -245,10 +250,24 @@ impl ChatMessageBubble {
             spinner_phase: 0.0,
             global_terminal_filter: None,
             on_copy_terminal: None,
+            origin_header: None,
+            on_show_origin: None,
             root: None,
             size: None,
             origin: None,
         }
+    }
+
+    /// Lead a user bubble with the Side Question origin: the muted
+    /// `Started during “…”` line and its Show action.
+    pub fn with_origin_header<F: FnMut() + 'static>(
+        mut self,
+        text: impl Into<String>,
+        on_show: F,
+    ) -> Self {
+        self.origin_header = Some(text.into());
+        self.on_show_origin = Some(Rc::new(RefCell::new(on_show)));
+        self
     }
 
     pub fn with_tool_calls(mut self, tool_calls: Vec<ToolCall>) -> Self {
@@ -428,6 +447,23 @@ impl ChatMessageBubble {
         // keep the tighter step rhythm. A heading carries its own DSH top
         // margin: 32 px over the blocks, i.e. the gap plus the rest of the
         // margin; h4's margin is the 16 px gap alone.
+        // A side-question bubble opens with where it started: the main
+        // conversation's text (truncated) behind a muted branch mark, and a
+        // Show action that takes the reader back to that turn. It is part of
+        // the bubble's own surface, so it reads as provenance of the words
+        // under it rather than as another message.
+        if user {
+            if let Some(origin) = self.origin_header.clone() {
+                if let Some(header) = self.build_origin_header(&origin, app) {
+                    column = column.with_child(header);
+                    column = column.with_child(
+                        Empty::new()
+                            .with_size(vec2f(0.0, chat_typography::block_gap(app)))
+                            .finish(),
+                    );
+                }
+            }
+        }
         let blocks = group_fragments_into_blocks(&self.fragments);
         let mut previous: Option<BlockFlow> = None;
         for block in &blocks {
@@ -523,6 +559,46 @@ impl ChatMessageBubble {
             // padding is the transcript's own inset, not a surface.
             ChatRole::Assistant | ChatRole::Tool => band.finish(),
         });
+    }
+
+    /// The muted Side Question origin row: branch mark, `Started during “…“`
+    /// and the Show action at the trailing edge.
+    fn build_origin_header(&self, text: &str, app: &crate::elements::AppContext) -> Option<Box<dyn Element>> {
+        let family = chat_typography::chat_font(app);
+        let mut row = Flex::row()
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(6.0)
+            .with_child(
+                Icon::new("branch")
+                    .with_size(13.0)
+                    .with_theme_color(ColorToken::Muted, app)
+                    .finish(),
+            )
+            .with_child(
+                Text::new(format!("Started during “{text}”"))
+                    .with_theme_color(ColorToken::Muted, app)
+                    .with_font_family(family)
+                    .with_font_size(chat_typography::ROW_SIZE)
+                    .with_line_height(chat_typography::PILL_LH)
+                    .with_max_lines(1)
+                    .finish(),
+            );
+        if let Some(callback) = self.on_show_origin.clone() {
+            let show = HoverRow::new(
+                Text::new("Show")
+                    .with_theme_color(ColorToken::Text, app)
+                    .with_font_family(family)
+                    .with_font_size(chat_typography::ROW_SIZE)
+                    .with_line_height(chat_typography::PILL_LH)
+                    .finish(),
+            )
+            .with_padding(EdgeInsets::new(5.0, 1.0, 5.0, 1.0))
+            .with_corner_radius(5.0)
+            .with_on_click(move || (callback.borrow_mut())())
+            .finish();
+            row = row.with_child(show);
+        }
+        Some(row.finish())
     }
 
     fn render_block(

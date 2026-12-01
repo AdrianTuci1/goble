@@ -246,6 +246,36 @@ pub struct SideQuestion {
     /// Whether this is the question the Side Question tab has open: the newest
     /// one, marked "Open" in the Overview list.
     pub active: bool,
+    /// The main-conversation turn this side question started from. Stored with
+    /// the side question so its bubbles can lead with that origin and Show can
+    /// return to it, even after the main conversation has moved on.
+    pub origin: Option<SideQuestionOrigin>,
+}
+
+/// The main-conversation turn a Side Question started from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SideQuestionOrigin {
+    /// The main conversation's id.
+    pub conversation_id: String,
+    /// The store message id of the turn's user row.
+    pub message_id: String,
+    /// That row's text, already truncated for the bubble header.
+    pub text: String,
+}
+
+/// A Side Question queued into the MAIN composer: the blue chip above the
+/// input. It is keyed by the conversation it was inserted into and is never a
+/// draft, so switching conversations cannot carry it along.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SideInsert {
+    /// The conversation the chip belongs to (the main one).
+    pub conversation_id: String,
+    /// The short side-question title drawn in the blue accent.
+    pub title: String,
+    /// The muted continuation/truncation under the title.
+    pub detail: String,
+    /// The text the next main send prepends (the side question's words).
+    pub prompt: String,
 }
 
 /// What a [`PaneWorkItem`] is, spelled in the chip's tooltip. Durable scheduled

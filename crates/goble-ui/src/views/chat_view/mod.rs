@@ -45,6 +45,29 @@ mod tests;
 /// reaching into a view; this module re-exports it beside the pane that uses it.
 pub use crate::elements::ComposerModelTray;
 
+/// A request to reveal one transcript message: the host stores it while the
+/// frame reveals the row's painted position, then reads `applied` back so the
+/// request is spent exactly once.
+#[derive(Clone, Debug, Default)]
+pub struct MessageReveal {
+    /// The store id of the message to bring into view.
+    pub message_id: String,
+    /// The row's painted top, recorded by the transcript's probe each frame.
+    pub geometry: Rc<RefCell<Option<f32>>>,
+    /// Set by the transcript once it has scrolled the row into view.
+    pub applied: Rc<RefCell<bool>>,
+}
+
+impl MessageReveal {
+    pub fn new(message_id: impl Into<String>) -> Self {
+        Self {
+            message_id: message_id.into(),
+            geometry: Rc::new(RefCell::new(None)),
+            applied: Rc::new(RefCell::new(false)),
+        }
+    }
+}
+
 pub struct ChatView {
     header: Option<Box<dyn Element>>,
     /// The pane's work dock, drawn directly under the header and above the
@@ -276,6 +299,20 @@ pub struct ChatView {
     queued_prompt: Option<String>,
     on_send_queued: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
     on_dismiss_queued: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
+    /// The Side Question origin's main-conversation text, drawn as the muted
+    /// header on each of that side conversation's user bubbles. `None` on a
+    /// normal conversation.
+    side_origin: Option<String>,
+    on_show_origin: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
+    /// Insert the side question into the main conversation: the extra footer
+    /// action at the end of the side transcript.
+    on_insert_into_main: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
+    /// A queued Side Question insertion over the MAIN composer: the tinted
+    /// blue chip above the input.
+    queued_insert: Option<crate::elements::chat_composer::QueuedInsertChip>,
+    on_dismiss_queued_insert: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
+    /// A message to bring into view after the transcript has painted it.
+    reveal: Option<MessageReveal>,
     /// The transcript's scroll offset. App-owned in practice (the view is
     /// rebuilt every frame); defaults to following the stream so a standalone
     /// view still clips and tails its content.
@@ -442,6 +479,12 @@ impl ChatView {
             queued_prompt: None,
             on_send_queued: None,
             on_dismiss_queued: None,
+            side_origin: None,
+            on_show_origin: None,
+            on_insert_into_main: None,
+            queued_insert: None,
+            on_dismiss_queued_insert: None,
+            reveal: None,
             scroll: Rc::new(RefCell::new(ScrollState::following())),
             transcript_selection: None,
             text_recording: Rc::new(RefCell::new(SelectableText::default())),

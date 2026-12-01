@@ -62,7 +62,7 @@ fn chat_action_relay(
                 (callback.borrow_mut())(child_id);
             }
         }
-        ChatAction::RunCommand(_) | ChatAction::Custom(_) => {}
+        ChatAction::ShowOrigin(_) | ChatAction::RunCommand(_) | ChatAction::Custom(_) => {}
     }
 }
 
@@ -86,6 +86,9 @@ pub(crate) fn pane_session_snapshot(state: &UiSnapshot, pane_id: u64) -> PaneCha
             // whose state went missing.
             worker: None,
             composer_attachments: Vec::new(),
+            side_origin: None,
+            queued_insert: None,
+            reveal: None,
             pending_ask: state.pending_ask.clone(),
             pending_command: None,
             command_selection: Rc::new(RefCell::new(0)),

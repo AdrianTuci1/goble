@@ -214,6 +214,26 @@ enum AttachAction {
     Voice,
 }
 
+/// A queued insertion from a Side Question, drawn as a tinted blue chip over
+/// the MAIN conversation's composer. The chip is information plus a dismiss:
+/// the prompt itself is carried by the host and merged into the next send.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QueuedInsertChip {
+    /// The short side-question title, drawn in the accent blue.
+    pub title: String,
+    /// The muted continuation or truncation under it.
+    pub detail: String,
+}
+
+impl QueuedInsertChip {
+    pub fn new(title: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            detail: detail.into(),
+        }
+    }
+}
+
 pub struct ChatComposer {
     pub(super) value: Rc<RefCell<String>>,
     /// Where the editor's insertion beam sits (a character index into `value`).
@@ -222,6 +242,11 @@ pub struct ChatComposer {
     caret: Rc<RefCell<usize>>,
     placeholder: String,
     attachments: Vec<String>,
+    /// A queued Side Question insertion over the editor: the tinted blue chip
+    /// the MAIN composer shows until it is sent or dismissed.
+    queued_insert: Option<QueuedInsertChip>,
+    /// Fires when the queued insertion's own dismiss is pressed.
+    on_dismiss_queued_insert: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
     model_label: Option<String>,
     /// The CLI harness the draft goes to, when this pane runs a custom harness:
     /// the footer draws its mark in place of the model and approval controls,
@@ -458,6 +483,8 @@ impl ChatComposer {
             caret: Rc::new(RefCell::new(0)),
             placeholder: String::from(AGENT_COMPOSER_PLACEHOLDER),
             attachments: Vec::new(),
+            queued_insert: None,
+            on_dismiss_queued_insert: None,
             model_label: None,
             agent_harness: None,
             focused: false,
@@ -536,6 +563,20 @@ impl ChatComposer {
 
     pub fn with_attachments(mut self, attachments: Vec<String>) -> Self {
         self.attachments = attachments;
+        self
+    }
+
+    /// Queue a Side Question insertion above the editor. The chip is the
+    /// MAIN conversation's own reminder that the next send carries the side
+    /// question; the footer below stays untouched.
+    pub fn with_queued_insert(mut self, chip: Option<QueuedInsertChip>) -> Self {
+        self.queued_insert = chip;
+        self
+    }
+
+    /// Dismiss the queued insertion without sending it.
+    pub fn with_on_dismiss_queued_insert<F: FnMut() + 'static>(mut self, callback: F) -> Self {
+        self.on_dismiss_queued_insert = Some(Rc::new(RefCell::new(callback)));
         self
     }
 
@@ -1927,6 +1968,74 @@ impl ChatComposer {
         .finish()
     }
 
+    /// The queued Side Question insertion: a tinted blue rounded chip with
+    /// the side-question glyph, the short title in the accent ink, the muted
+    /// continuation under it, and its own dismiss. It sits over the editor and
+    /// leaves the composer's footer exactly as it was.
+    fn queued_insert_row(&self, chip: &QueuedInsertChip, app: &AppContext) -> Box<dyn Element> {
+        let accent = app.theme.color(ColorToken::Accent);
+        let muted = app.theme.color(ColorToken::Muted);
+        // A tint of the accent, never a second surface: the chip reads as
+        // "queued context", not as another field.
+        let tint = app
+            .theme
+            .color(ColorToken::ContentBg)
+            .mix(&accent, 0.18);
+        let mut row = Flex::row()
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(6.0)
+            .with_child(
+                Icon::new("side-question")
+                    .with_size(14.0)
+                    .with_color(accent)
+                    .finish(),
+            )
+            .with_child(
+                ConstrainedBox::new(
+                    Flex::column()
+                        .with_main_axis_size(MainAxisSize::Min)
+                        .with_cross_axis_alignment(CrossAxisAlignment::Start)
+                        .with_child(
+                            Text::new(chip.title.clone())
+                                .with_color(accent)
+                                .with_font_size(CONTROL_TEXT_SIZE)
+                                .with_max_lines(1)
+                                .finish(),
+                        )
+                        .with_child(
+                            Text::new(chip.detail.clone())
+                                .with_color(muted)
+                                .with_font_size(CONTROL_TEXT_SIZE)
+                                .with_max_lines(1)
+                                .finish(),
+                        )
+                        .finish(),
+                )
+                .with_max_width(360.0)
+                .finish(),
+            );
+        if let Some(callback) = self.on_dismiss_queued_insert.clone() {
+            row = row.with_child(
+                ComposerButton::new(
+                    Icon::new("x-close")
+                        .with_size(12.0)
+                        .with_color(muted)
+                        .finish(),
+                )
+                .with_height(18.0)
+                .with_h_pad(3.0)
+                .with_radius(9.0)
+                .with_on_click(move || (callback.borrow_mut())())
+                .finish(),
+            );
+        }
+        Container::new(row.finish())
+            .with_background(Fill::Solid(tint))
+            .with_corner_radius(COMPOSER_CONTROL_RADIUS)
+            .with_padding(EdgeInsets::new(8.0, 5.0, 8.0, 5.0))
+            .finish()
+    }
+
     /// Rebuild the rich-input tree.
     ///
     /// One card, two segments, whichever surface this is: the **context band**
@@ -1981,6 +2090,9 @@ impl ChatComposer {
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
             .with_main_axis_size(MainAxisSize::Min)
             .with_spacing(COMPOSER_FOOTER_GAP);
+        if let Some(chip) = &self.queued_insert {
+            input = input.with_child(self.queued_insert_row(chip, app));
+        }
         if !self.attachments.is_empty() {
             let mut attachment_row = Wrap::row()
                 .with_cross_axis_alignment(CrossAxisAlignment::Center)

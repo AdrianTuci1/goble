@@ -208,6 +208,20 @@ pub enum SideTabAction {
     /// Delete the Side Question's conversation and close its tab, returning the
     /// panel to the surface it had before.
     DeleteSideQuestion,
+    /// Switch to the main conversation and reveal the turn this side question
+    /// started from.
+    ShowSideQuestionOrigin,
+    /// Queue the side question into the MAIN composer as the blue chip.
+    InsertSideQuestionIntoMain,
+}
+
+/// A request to bring one message row into view in a mounted pane. The app
+/// owns it so the transcript can paint the row first and scroll it into view
+/// on the next frame, then report the reveal as spent.
+#[derive(Clone, Debug)]
+pub struct PaneMessageReveal {
+    pub pane_id: u64,
+    pub reveal: goble_ui::MessageReveal,
 }
 
 /// 512: the side panel's per-conversation state. Tabs, the active tab, the
@@ -262,6 +276,17 @@ pub struct UiState {
     /// A prompt sent while the agent was busy, queued so it does not interrupt
     /// the running turn. Shown as a pending block with "Send now" / dismiss.
     pub queued_prompt: Option<String>,
+    /// The main-conversation turn the open Side Question started from. It is
+    /// captured on the side question's first send and reset with the side
+    /// conversation, so a later side question never inherits a stale origin.
+    pub side_question_origin: Option<SideQuestionOrigin>,
+    /// Side Questions queued into a MAIN composer, keyed by the conversation
+    /// they were inserted into. A chip is never a draft: it is dropped on send
+    /// or dismiss and never appears in an unrelated conversation.
+    pub side_inserts: HashMap<String, SideInsert>,
+    /// The message row a pane should reveal after it has painted it (Show).
+    /// The transcript reports `applied`, and the next rebuild clears it.
+    pub reveal_request: Option<PaneMessageReveal>,
     pub composer_draft: String,
     pub composer_focused: bool,
     /// AF: the Side Question composer's own focus, independent of the active

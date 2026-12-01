@@ -372,6 +372,48 @@ impl ChatView {
         self
     }
 
+    /// Lead every user bubble with the Side Question's origin: the main
+    /// conversation's text (already truncated) and the Show action that
+    /// reveals it. Wired only on the side panel's Agent transcript.
+    pub fn with_side_origin<F: FnMut() + 'static>(
+        mut self,
+        text: impl Into<String>,
+        on_show: F,
+    ) -> Self {
+        self.side_origin = Some(text.into());
+        self.on_show_origin = Some(Rc::new(RefCell::new(on_show)));
+        self
+    }
+
+    /// The extra footer action at the end of a Side Question transcript:
+    /// `Insert into main conversation`.
+    pub fn with_on_insert_into_main<F: FnMut() + 'static>(mut self, callback: F) -> Self {
+        self.on_insert_into_main = Some(Rc::new(RefCell::new(callback)));
+        self
+    }
+
+    /// The queued Side Question chip over the MAIN composer.
+    pub fn with_queued_insert(
+        mut self,
+        chip: Option<crate::elements::chat_composer::QueuedInsertChip>,
+    ) -> Self {
+        self.queued_insert = chip;
+        self
+    }
+
+    /// Dismiss the queued Side Question chip without sending it.
+    pub fn with_on_dismiss_queued_insert<F: FnMut() + 'static>(mut self, callback: F) -> Self {
+        self.on_dismiss_queued_insert = Some(Rc::new(RefCell::new(callback)));
+        self
+    }
+
+    /// Bring one message's row into view once the transcript has painted it.
+    /// The host reads `applied` back and drops the request.
+    pub fn with_reveal_message(mut self, reveal: Option<super::MessageReveal>) -> Self {
+        self.reveal = reveal;
+        self
+    }
+
     /// Turn on modal (vim) editing for the composer editor: the host's mode
     /// state and the system clipboard its `"+`/`"*` registers reach.
     pub fn with_composer_vim(

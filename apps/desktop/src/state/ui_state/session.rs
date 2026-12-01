@@ -580,6 +580,20 @@ impl UiState {
         *self.review_rail_width.borrow_mut() = state.review_rail_width;
     }
 
+    /// Drop a reveal request once the transcript reports it has scrolled the
+    /// row into view. Called at the top of the frame that follows the scroll,
+    /// so the request is spent exactly once.
+    pub fn clear_applied_reveal(&mut self) -> bool {
+        let applied = self
+            .reveal_request
+            .as_ref()
+            .is_some_and(|request| *request.reveal.applied.borrow());
+        if applied {
+            self.reveal_request = None;
+        }
+        applied
+    }
+
     /// 772: go back to the previously shown conversation.
     pub fn navigate_back(&mut self, desktop: Option<&DesktopState>) -> bool {
         let Some(previous) = self.nav_back.pop() else {
@@ -902,6 +916,22 @@ impl UiState {
                             session: worker.session.clone(),
                         }),
                     composer_attachments: self.pane_attachments(*pane_id),
+                    side_origin: (*pane_id == super::SIDE_AGENT_PANE_ID)
+                        .then(|| self.side_question_origin.clone())
+                        .flatten(),
+                    queued_insert: self.side_inserts.get(&session.conversation_id).map(
+                        |insert| {
+                            goble_ui::elements::QueuedInsertChip::new(
+                                insert.title.clone(),
+                                insert.detail.clone(),
+                            )
+                        },
+                    ),
+                    reveal: self
+                        .reveal_request
+                        .as_ref()
+                        .filter(|request| request.pane_id == *pane_id)
+                        .map(|request| request.reveal.clone()),
                     pending_ask: rt.and_then(|r| r.pending_ask.clone()),
                     pending_command: rt.and_then(|r| r.pending_command.clone()),
                     command_selection: rt

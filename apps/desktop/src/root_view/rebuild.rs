@@ -84,6 +84,9 @@ impl RootView {
                 self.state.borrow().save_panes(desktop);
             }
         }
+        // A reveal request the transcript has already scrolled is spent: drop
+        // it before this frame's snapshot so the view stops asking.
+        self.state.borrow_mut().clear_applied_reveal();
         // The Connections page's `~/.ssh` read is cached in app state, like the
         // picker and explorer caches beside it: it is refilled when the page is
         // shown (or by its reload row) and never while the page draws.

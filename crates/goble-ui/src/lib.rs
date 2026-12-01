@@ -57,7 +57,7 @@ pub use geometry::{rectf, size2f, vec2f, PointF, RectF, Size2F, Vector2F};
 pub use elements::{ModelTray, ModelTrayHarness, ModelTrayModel, ModelTrayState};
 pub use elements::diff::{ReviewTab as ReviewTabElement, ReviewTabState as ReviewTabOptions};
 pub use syntax::highlight;
-pub use views::chat_view::ChatView;
+pub use views::chat_view::{ChatView, MessageReveal};
 pub use views::chat_view::ComposerModelTray;
 pub use views::settings_view::{SettingsPage, SettingsView};
 pub use views::thread_list_view::{ThreadKind, ThreadListEntry, ThreadListView};

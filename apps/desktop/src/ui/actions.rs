@@ -306,6 +306,8 @@ pub struct UiActions {
     pub on_send_queued: Rc<RefCell<dyn FnMut()>>,
     /// Dismiss a queued prompt.
     pub on_dismiss_queued: Rc<RefCell<dyn FnMut()>>,
+    /// Dismiss the queued Side Question chip in the MAIN composer.
+    pub on_dismiss_side_insert: Rc<RefCell<dyn FnMut()>>,
     pub on_menu: Rc<RefCell<dyn FnMut()>>,
     /// Toggle the global inbox overlay (the topbar control and Cmd+Shift+I).
     pub on_inbox: Rc<RefCell<dyn FnMut()>>,

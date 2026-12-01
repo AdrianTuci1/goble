@@ -129,6 +129,15 @@ pub struct PaneChatSnapshot {
     /// The files this pane's rich input carries (the attach control added
     /// them), drawn as chips over the editor.
     pub composer_attachments: Vec<String>,
+    /// The Side Question origin, when this pane is the side panel's Agent
+    /// transcript: the user bubbles lead with its main-conversation text and
+    /// Show action.
+    pub side_origin: Option<crate::state::SideQuestionOrigin>,
+    /// A Side Question queued into this pane's MAIN conversation: the tinted
+    /// blue chip above the composer.
+    pub queued_insert: Option<goble_ui::elements::QueuedInsertChip>,
+    /// A message row this pane should reveal after painting it (Show).
+    pub reveal: Option<goble_ui::MessageReveal>,
     pub pending_ask: Option<goble_ui::AskUserUi>,
     /// A command the harness suspended on for approval, rendered by the
     /// composer's proposal card (A5).

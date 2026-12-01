@@ -280,6 +280,18 @@ fn main() -> anyhow::Result<()> {
                 SettingsCategory::General,
             ),
             (
+                "side-origin",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "side-insert-chip",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
                 "side-add-tab",
                 vec2f(1600.0, 1000.0),
                 false,
@@ -904,7 +916,11 @@ fn main() -> anyhow::Result<()> {
                     s.right_sidebar_open = false;
                     s.sidebar_visible = true;
                 }
-                if name == "side-agent" || name == "side-question" || name == "side-question-empty"
+                if name == "side-agent"
+                    || name == "side-question"
+                    || name == "side-question-empty"
+                    || name == "side-origin"
+                    || name == "side-insert-chip"
                 {
                     s.right_sidebar_open = true;
                     s.side_tabs = vec![
@@ -933,6 +949,41 @@ fn main() -> anyhow::Result<()> {
                                      highlighted rows concatenate back to the source exactly.",
                             ),
                         ];
+                        if name == "side-origin" || name == "side-insert-chip" {
+                            let pane = s.active_pane_id;
+                            s.pane_sessions.entry(pane).or_default().conversation_id =
+                                "preview-main".to_string();
+                            s.side_question_origin =
+                                Some(goble_app::state::SideQuestionOrigin {
+                                    conversation_id: "preview-main".to_string(),
+                                    message_id: "preview-main-turn".to_string(),
+                                    text: "poti sterge podul. Deci ai cum sa il stergi?".to_string(),
+                                });
+                            s.pane_runtime.entry(goble_app::state::SIDE_AGENT_PANE_ID).or_default().messages =
+                                vec![
+                                    ChatMessage::new(
+                                        ChatRole::User,
+                                        vec![ChatFragment::text(
+                                            "cat dureaza ppo si generarea videoclipului?",
+                                        )],
+                                    ),
+                                    ChatMessage::from_markdown(
+                                        ChatRole::Assistant,
+                                        "PPO durează câteva minute; randarea videoclipului depinde de rezoluție.",
+                                    ),
+                                ];
+                        }
+                        if name == "side-insert-chip" {
+                            s.side_inserts.insert(
+                                "preview-main".to_string(),
+                                goble_app::state::SideInsert {
+                                    conversation_id: "preview-main".to_string(),
+                                    title: "Durata PPO Și Generare Video".to_string(),
+                                    detail: "Analyzed train_v4_pipelin…".to_string(),
+                                    prompt: "cat dureaza ppo si generarea videoclipului?".to_string(),
+                                },
+                            );
+                        }
                     }
                 }
                 if name == "side-terminal" {

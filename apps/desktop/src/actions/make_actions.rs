@@ -393,6 +393,7 @@ pub fn make_actions(
     let on_open_agent_view = Rc::clone(&state);
     let on_send_queued = Rc::clone(&state);
     let on_dismiss_queued = Rc::clone(&state);
+    let on_dismiss_side_insert = Rc::clone(&state);
     let on_settings = Rc::clone(&state);
     let on_close_settings_overlay = Rc::clone(&state);
     let on_toggle_side_panel_maximized = Rc::clone(&state);
@@ -1304,6 +1305,12 @@ pub fn make_actions(
                     // send creates it, and later sends keep appending to it.
                     // It never adopts the sidebar's selection the way an
                     // unbound pane's fallback does.
+                    if !state.pane_owns_conversation(pane_id) {
+                        // The side question is about the main turn on screen:
+                        // capture it before the side conversation starts, so
+                        // the bubble header and Show have a stable origin.
+                        state.capture_side_question_origin();
+                    }
                     if state.can_run_agent_turn(pane_id) && !state.pane_owns_conversation(pane_id) {
                         state.bind_pane_new_conversation_titled(
                             pane_id,
@@ -1382,6 +1389,14 @@ pub fn make_actions(
             // The files the composer carries: they are part of this submission,
             // not decoration, so every agent path below hands them to the turn.
             let attachments = state.pane_attachments(pane_id);
+            // A queued Side Question is part of this submission too: the next
+            // send into its own conversation carries the side question's words
+            // in front of the draft. Taking it here clears the chip on send;
+            // switching conversations could never have shown it in the first
+            // place, because it is keyed by the conversation id.
+            let text = state
+                .take_side_insert_for_send(pane_id, &text)
+                .unwrap_or(text);
             // An empty submit with nothing attached is the second Enter: the
             // prompt the first one queued is sent now instead of waiting for the
             // turn to finish. With files attached it is a real submission (an
@@ -1988,6 +2003,12 @@ pub fn make_actions(
                 rt.queued_prompt = None;
             }
             state.queued_prompt = None;
+        })),
+        // The MAIN composer's blue Side Question chip: dismissing it drops the
+        // queued insertion for the conversation it belongs to.
+        on_dismiss_side_insert: Rc::new(RefCell::new(move || {
+            let mut state = on_dismiss_side_insert.borrow_mut();
+            state.dismiss_side_insert();
         })),
         on_menu: Rc::new(RefCell::new(move || {
             log::info!("menu pressed");
@@ -3111,6 +3132,12 @@ pub fn make_actions(
                 }
                 SideTabAction::DeleteSideQuestion => {
                     state.delete_side_question(desktop_side_tab.as_deref());
+                }
+                SideTabAction::ShowSideQuestionOrigin => {
+                    state.show_side_question_origin(desktop_side_tab.as_deref());
+                }
+                SideTabAction::InsertSideQuestionIntoMain => {
+                    state.insert_side_question_into_main();
                 }
             }
             // The Terminal tab mounts the live grid: make sure the active

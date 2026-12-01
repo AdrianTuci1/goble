@@ -342,6 +342,7 @@ pub fn build_agent_chat(
     let on_command_decision = actions.on_command_decision.clone();
     let on_send_queued = actions.on_send_queued.clone();
     let on_dismiss_queued = actions.on_dismiss_queued.clone();
+    let on_dismiss_side_insert = actions.on_dismiss_side_insert.clone();
     let on_open_url = actions.on_open_url.clone();
     // The row is drawn in this pane, so the child view (S6) opens in this pane:
     // the pane id is baked into the handler here rather than carried by the
@@ -601,6 +602,13 @@ pub fn build_agent_chat(
             (on_command_decision.borrow_mut())(pane_id, id, decision)
         })
         .with_queued_prompt(session.queued_prompt.clone())
+        // A Side Question queued into this MAIN conversation rides above the
+        // input as the tinted blue chip; its own dismiss drops it without
+        // sending. The composer footer is untouched.
+        .with_queued_insert(session.queued_insert.clone())
+        .with_on_dismiss_queued_insert(move || (on_dismiss_side_insert.borrow_mut())())
+        // A Show request brings the origin row into view once it has painted.
+        .with_reveal_message(session.reveal.clone())
         .with_on_send_queued(in_pane(&on_pane_activate, pane_id, move || {
             (on_send_queued.borrow_mut())()
         }))
@@ -748,6 +756,21 @@ pub fn build_agent_chat(
             )
             .with_usage_open(session.usage_open.clone())
             .with_on_fork(move || (on_fork.borrow_mut())(pane_id));
+    }
+    if pane_id == crate::state::SIDE_AGENT_PANE_ID {
+        // The side question's provenance: each user bubble leads with the main
+        // turn it started from, and the footer carries the queue-into-main
+        // action beside Fork and Usage.
+        if let Some(origin) = session.side_origin.clone() {
+            let show = actions.on_side_tab.clone();
+            chat = chat.with_side_origin(origin.text, move || {
+                (show.borrow_mut())(crate::state::SideTabAction::ShowSideQuestionOrigin)
+            });
+        }
+        let insert = actions.on_side_tab.clone();
+        chat = chat.with_on_insert_into_main(move || {
+            (insert.borrow_mut())(crate::state::SideTabAction::InsertSideQuestionIntoMain)
+        });
     }
 
     // warp-new context pills: harness (the selected medium), working directory

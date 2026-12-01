@@ -373,6 +373,68 @@ struct TurnGeometry {
 
 type TurnSlot = Rc<RefCell<Option<TurnGeometry>>>;
 
+/// Records one message row's painted top so the host's reveal request can
+/// scroll that row into view on the next frame. The host owns the cell, so the
+/// geometry survives the per-frame element rebuild.
+struct RevealProbe {
+    child: Box<dyn Element>,
+    top: Rc<RefCell<Option<f32>>>,
+    size: Option<Vector2F>,
+    origin: Option<Point>,
+}
+
+impl RevealProbe {
+    fn new(child: Box<dyn Element>, top: Rc<RefCell<Option<f32>>>) -> Self {
+        Self {
+            child,
+            top,
+            size: None,
+            origin: None,
+        }
+    }
+}
+
+impl Element for RevealProbe {
+    fn layout(
+        &mut self,
+        constraint: crate::elements::SizeConstraint,
+        ctx: &mut crate::elements::LayoutContext,
+        app: &AppContext,
+    ) -> Vector2F {
+        let size = self.child.layout(constraint, ctx, app);
+        self.size = Some(size);
+        size
+    }
+
+    fn paint(
+        &mut self,
+        origin: Vector2F,
+        ctx: &mut crate::elements::PaintContext,
+        app: &AppContext,
+    ) {
+        self.origin = Some(Point::from_vec2f(origin, Default::default()));
+        *self.top.borrow_mut() = Some(origin.y);
+        self.child.paint(origin, ctx, app);
+    }
+
+    fn size(&self) -> Option<Vector2F> {
+        self.size
+    }
+
+    fn origin(&self) -> Option<Point> {
+        self.origin
+    }
+
+    fn dispatch_event(
+        &mut self,
+        event: &crate::event::DispatchedEvent,
+        ctx: &mut crate::elements::EventContext,
+        app: &AppContext,
+    ) -> bool {
+        self.child.dispatch_event(event, ctx, app)
+    }
+}
+
 /// 448: records a turn row's real painted bounds for the rail.
 struct TurnProbe {
     child: Box<dyn Element>,
@@ -1196,7 +1258,8 @@ impl ChatView {
             self.forget_usage_open();
         }
         let has_fork = self.on_fork.is_some();
-        if !has_fork && !has_usage {
+        let has_insert = self.on_insert_into_main.is_some();
+        if !has_fork && !has_usage && !has_insert {
             return None;
         }
         let sm = app.theme.spacing_px(SpacingToken::Sm);
@@ -1210,6 +1273,41 @@ impl ChatView {
             .with_main_axis_size(MainAxisSize::Min)
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
             .with_spacing(sm);
+
+        if let Some(cb) = self.on_insert_into_main.clone() {
+            // The side question's way into the main thread: a footer action in
+            // the same muted pill family as Fork, at the end of the side
+            // transcript.
+            let insert = HoverRow::new(
+                Flex::row()
+                    .with_spacing(4.0)
+                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                    .with_child(
+                        Icon::new("side-question")
+                            .with_size(chat_typography::PILL_ICON)
+                            .with_theme_color(ColorToken::Muted, app)
+                            .finish(),
+                    )
+                    .with_child(
+                        Text::new("Insert into main conversation")
+                            .with_theme_color(ColorToken::Muted, app)
+                            .with_font_family(chat_typography::chat_font(app))
+                            .with_font_size(chat_typography::ROW_SIZE)
+                            .with_line_height(chat_typography::ROW_TIGHT_LH)
+                            .finish(),
+                    )
+                    .finish(),
+            )
+            .with_padding(pill_padding)
+            .with_corner_radius(pill_radius)
+            .with_on_click(move || (cb.borrow_mut())())
+            .finish();
+            row = row.with_child(
+                Tooltip::new(insert, "Insert this side question into the main conversation")
+                    .with_position(TooltipPosition::Above)
+                    .finish(),
+            );
+        }
 
         if let Some(cb) = self.on_fork.clone() {
             let fork = HoverRow::new(
@@ -1720,6 +1818,15 @@ impl ChatView {
                 if self.transcript_selection.is_some() {
                     bubble = bubble.with_text_selection(self.text_recording.clone());
                 }
+                if message.role == ChatRole::User {
+                    if let (Some(origin), Some(callback)) =
+                        (self.side_origin.clone(), self.on_show_origin.clone())
+                    {
+                        bubble = bubble.with_origin_header(origin, move || {
+                            (callback.borrow_mut())()
+                        });
+                    }
+                }
                 bubble.finish()
             };
             // Batch completed turns: the fold map is app-owned, and a folded
@@ -1763,6 +1870,14 @@ impl ChatView {
                         None => build_bubble(message),
                     };
                     let mut bubble = bubble;
+                    // The reveal sits outside the row cache: the target can
+                    // change between frames, and its probe must be mounted on
+                    // the frame that is about to paint the row.
+                    if let Some(reveal) = self.reveal.as_ref() {
+                        if message.id.as_deref() == Some(reveal.message_id.as_str()) {
+                            bubble = RevealProbe::new(bubble, reveal.geometry.clone()).finish();
+                        }
+                    }
                     if message.role == ChatRole::User {
                         if let Some(slot) = turn_slots.get(turn_index).cloned() {
                             bubble = TurnProbe::new(bubble, slot).finish();
@@ -2032,6 +2147,9 @@ impl ChatView {
             // The files the attach control picked: one chip per file, over the
             // editor they belong to.
             .with_attachments(self.composer_attachments.clone())
+            // A queued Side Question rides above the input as the tinted blue
+            // chip; the composer's footer below is left exactly as it was.
+            .with_queued_insert(self.queued_insert.clone())
             // A waiting command hides the input below, so this focus state
             // only describes the composer while the pane is free to type.
             .with_focused(self.composer_focused)
@@ -2077,6 +2195,10 @@ impl ChatView {
             });
         if let Some(placeholder) = self.composer_placeholder.clone() {
             composer = composer.with_placeholder(placeholder);
+        }
+        if let Some(callback) = self.on_dismiss_queued_insert.clone() {
+            composer =
+                composer.with_on_dismiss_queued_insert(move || (callback.borrow_mut())());
         }
         // The main input sits a few pixels lower than the shared card's
         // standard gutter (owner: the chat composer should come down while the

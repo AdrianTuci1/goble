@@ -28,6 +28,9 @@ pub enum ChatAction {
     /// Open a workspace file named by an inline code mention. The payload is
     /// the path the mention drew, with any line suffix removed.
     OpenFile(String),
+    /// Reveal the turn a side question started from in its main conversation.
+    /// The payload is the origin message's store id.
+    ShowOrigin(String),
     Custom(String),
 }
 

@@ -22,6 +22,29 @@ impl Element for ChatView {
         self.rebuild(app, header_height);
         let size = self.root.as_mut().unwrap().layout(constraint, ctx, app);
         self.size = Some(size);
+        // A reveal request is applied after the tree is measured: the target
+        // row's painted top (from the last frame) and the transcript's painted
+        // viewport give the offset that puts it near the top. The frame then
+        // paints at the new offset on the next pass; the host reads `applied`
+        // back and drops the request.
+        if let Some(reveal) = self.reveal.as_ref() {
+            if !*reveal.applied.borrow() {
+                if let Some(top) = *reveal.geometry.borrow() {
+                    let mut scroll = self.scroll.borrow_mut();
+                    if let Some(viewport) = scroll.painted_viewport() {
+                        let margin = 24.0;
+                        let max = scroll.max_offset();
+                        let target = (scroll.offset() + (top - viewport.min_y() - margin))
+                            .clamp(0.0, max);
+                        let delta = target - scroll.offset();
+                        if delta.abs() > 0.5 {
+                            scroll.scroll_by(delta);
+                        }
+                        *reveal.applied.borrow_mut() = true;
+                    }
+                }
+            }
+        }
         size
     }
 
@@ -43,6 +66,10 @@ impl Element for ChatView {
     /// frames itself while a child is still working.
     fn wants_animation(&self) -> bool {
         self.sub_agents.values().any(|row| row.is_running())
+            || self
+                .reveal
+                .as_ref()
+                .is_some_and(|reveal| !*reveal.applied.borrow())
     }
 
     fn dispatch_event(

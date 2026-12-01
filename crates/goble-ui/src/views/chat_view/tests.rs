@@ -1,6 +1,7 @@
 use super::*;
 use crate::elements::chat_content::{ChatFragment, ChatRole};
 use crate::elements::{AppContext, HistoryLoadStatus, LayoutContext, PaintContext, SizeConstraint};
+use crate::event::DispatchedEvent;
 use crate::geometry::vec2f;
 use crate::render::Renderer;
 use crate::theme::{ColorToken, SpacingToken};
@@ -5198,4 +5199,229 @@ fn five_thousand_turn_page_layout_and_paint_stay_within_budget() {
         32,
         "the cache holds only the loaded page, not the 5k-turn fixture"
     );
+}
+
+/// DC: a side-question user bubble opens with the muted origin line, the
+/// branch mark and a Show action; Show fires the host's reveal callback.
+#[test]
+fn a_side_question_bubble_leads_with_its_origin_and_show() {
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let app = AppContext::default();
+    let shown = Rc::new(RefCell::new(0usize));
+    let shown_at = shown.clone();
+    let mut view = ChatView::new()
+        .with_messages(vec![ChatMessage::new(
+            ChatRole::User,
+            vec![ChatFragment::text("cat dureaza ppo?")],
+        )])
+        .with_side_origin("poti sterge podul. Deci ai cum sa…", move || {
+            *shown_at.borrow_mut() += 1;
+        })
+        .finish();
+    let commands = render_element(&mut view, vec2f(620.0, 420.0), &app);
+    let texts: Vec<&str> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts
+            .iter()
+            .any(|text| text.starts_with("Started during “poti sterge podul")),
+        "the bubble leads with the main turn it started from: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|text| *text == "Show"),
+        "the origin row carries its Show action: {texts:?}"
+    );
+    assert!(
+        commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawIcon { name, .. } if *name == "branch"
+        )),
+        "the origin row carries the branch mark"
+    );
+    let show = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. } if text == "Show" => Some(*origin),
+            _ => None,
+        })
+        .expect("the Show label");
+    let mut ctx = crate::elements::EventContext;
+    for event in [
+        DispatchedEvent::MouseDown {
+            position: show + vec2f(6.0, 6.0),
+            button: 0,
+        },
+        DispatchedEvent::MouseUp {
+            position: show + vec2f(6.0, 6.0),
+            button: 0,
+        },
+    ] {
+        let _ = view.dispatch_event(&event, &mut ctx, &app);
+    }
+    assert_eq!(*shown.borrow(), 1, "Show fires the reveal callback");
+}
+
+/// DC: the Side Question transcript's footer carries
+/// `Insert into main conversation` beside Fork and Usage.
+#[test]
+fn the_side_transcript_footer_inserts_into_the_main_conversation() {
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let app = AppContext::default();
+    let inserted = Rc::new(RefCell::new(0usize));
+    let inserted_at = inserted.clone();
+    let mut view = ChatView::new()
+        .with_messages(vec![
+            ChatMessage::new(ChatRole::User, vec![ChatFragment::text("What changed?")]),
+            ChatMessage::new(ChatRole::Assistant, vec![ChatFragment::text("The diff.")]),
+        ])
+        .with_usage(TokenUsage {
+            input: 100,
+            cached: None,
+            output: 20,
+        })
+        .with_on_fork(|| {})
+        .with_on_insert_into_main(move || *inserted_at.borrow_mut() += 1)
+        .finish();
+    let commands = render_element(&mut view, vec2f(620.0, 480.0), &app);
+    let texts: Vec<&str> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(texts.iter().any(|text| *text == "Fork"), "{texts:?}");
+    assert!(
+        texts.iter().any(|text| *text == "Insert into main conversation"),
+        "the footer's side-question action: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|text| text.starts_with("Usage")),
+        "the usage pill keeps its place beside the new action: {texts:?}"
+    );
+    let insert = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. }
+                if text == "Insert into main conversation" =>
+            {
+                Some(*origin)
+            }
+            _ => None,
+        })
+        .expect("the insert label");
+    let mut ctx = crate::elements::EventContext;
+    for event in [
+        DispatchedEvent::MouseDown {
+            position: insert + vec2f(8.0, 6.0),
+            button: 0,
+        },
+        DispatchedEvent::MouseUp {
+            position: insert + vec2f(8.0, 6.0),
+            button: 0,
+        },
+    ] {
+        let _ = view.dispatch_event(&event, &mut ctx, &app);
+    }
+    assert_eq!(*inserted.borrow(), 1, "the insert action fires");
+}
+
+/// DC: the MAIN composer draws the queued Side Question as a tinted blue chip
+/// above the input: the side-question glyph, the blue title, the muted
+/// continuation and its own dismiss. The footer around it is unchanged.
+#[test]
+fn the_main_composer_draws_the_blue_side_insert_chip() {
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let app = AppContext::default();
+    let dismissed = Rc::new(RefCell::new(0usize));
+    let dismissed_at = dismissed.clone();
+    let mut view = ChatView::new()
+        .with_messages(vec![
+            ChatMessage::new(ChatRole::User, vec![ChatFragment::text("main draft")]),
+            ChatMessage::new(ChatRole::Assistant, vec![ChatFragment::text("reply")]),
+        ])
+        .with_queued_insert(Some(crate::elements::chat_composer::QueuedInsertChip::new(
+            "Durata PPO Și Generare Video",
+            "Analyzed train_v4_pipelin…",
+        )))
+        .with_on_dismiss_queued_insert(move || *dismissed_at.borrow_mut() += 1)
+        .finish();
+    let commands = render_element(&mut view, vec2f(720.0, 560.0), &app);
+    let texts: Vec<&str> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts
+            .iter()
+            .any(|text| *text == "Durata PPO Și Generare Video"),
+        "the chip's blue title: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|text| *text == "Analyzed train_v4_pipelin…"),
+        "the chip's muted continuation: {texts:?}"
+    );
+    assert!(
+        commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawIcon { name, .. } if *name == "side-question"
+        )),
+        "the chip carries the side-question glyph"
+    );
+    let accent = app.theme.color(ColorToken::Accent);
+    let tint = app
+        .theme
+        .color(ColorToken::ContentBg)
+        .mix(&accent, 0.18);
+    assert!(
+        commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::FillRect { color, corner_radius, .. }
+                if *color == tint && *corner_radius > 0.0
+        )),
+        "the chip is a tinted blue rounded fill"
+    );
+    let close = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawIcon {
+                name, origin, size, ..
+            } if *name == "x-close" => Some(*origin + vec2f(*size * 0.5, *size * 0.5)),
+            _ => None,
+        })
+        .expect("the chip's dismiss");
+    let mut ctx = crate::elements::EventContext;
+    for event in [
+        DispatchedEvent::MouseDown {
+            position: close,
+            button: 0,
+        },
+        DispatchedEvent::MouseUp {
+            position: close,
+            button: 0,
+        },
+    ] {
+        let _ = view.dispatch_event(&event, &mut ctx, &app);
+    }
+    assert_eq!(*dismissed.borrow(), 1, "the chip's dismiss fires");
 }

@@ -2541,19 +2541,30 @@ mod sidebar_action_tests {
         );
     }
 
-    /// Y: the "Open File" launcher shows the Files side tab without touching a
-    /// pane.
+    /// 849: the "Open File" launcher opens the recent-file spotlight, not a
+    /// tree-only side tab and not a pane.
     #[test]
-    fn open_file_launcher_shows_the_side_files_tab() {
-        let (state, actions, _dir) = harness();
+    fn open_file_launcher_opens_the_recent_file_spotlight() {
+        let (state, actions, dir) = harness();
         let pane = state.borrow().active_pane_id;
         let max = state.borrow().spaces[0].root.max_id();
+        let tabs = state.borrow().side_tabs.clone();
+        state
+            .borrow_mut()
+            .set_active_pane_path(dir.path().to_string_lossy().to_string());
+        std::fs::write(dir.path().join("notes.md"), "hi").unwrap();
+
         (actions.on_open_files_tab.borrow_mut())();
         let s = state.borrow();
-        assert_eq!(s.active_side_tab_kind(), crate::state::SideTabKind::Files);
-        assert!(s.right_sidebar_open);
+        assert!(s.file_spotlight_open, "the spotlight is the launcher surface");
+        assert_eq!(s.side_tabs, tabs, "the side tab list is untouched");
         assert_eq!(s.active_pane_id, pane);
         assert_eq!(s.spaces[0].root.max_id(), max);
+        assert!(
+            s.recent_files.iter().any(|file| file.name == "notes.md"),
+            "the spotlight lists the workspace's real file: {:?}",
+            s.recent_files
+        );
     }
 
     /// The query runs the search off the UI thread, and clearing it abandons the

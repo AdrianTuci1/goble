@@ -703,6 +703,16 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
             state.window_size,
         ))
         .finish(),
+        // 849: the Files launcher's recent-file spotlight paints above the
+        // shell and the Q spotlight; choosing a row closes it and opens the
+        // file in the side panel.
+        chrome::TopLayer::new(crate::ui::file_spotlight::build_file_spotlight(
+            app,
+            state,
+            actions,
+            state.window_size,
+        ))
+        .finish(),
     ]);
     let mut stack = Stack::new().with_children(children);
 
@@ -6392,6 +6402,9 @@ mod tests {
             s.side_file = Some(path.clone());
             s.side_file_tab = Some(path);
             s.side_file_formatted = true;
+            // This test is about the one topbar; the tree beside the file is
+            // covered by the file-tab tree tests.
+            s.side_file_tree_open = false;
         }
         let commands = render_element(&mut root, window(), &app);
         let texts: Vec<&str> = commands
@@ -7194,4 +7207,225 @@ mod tests {
             .expect("the Review row glyph");
         assert!((icon - popover::ICON_SIZE).abs() < 0.01);
     }
+
+    /// 849–852: the Files launcher opens the recent-file spotlight, not a tree
+    /// surface; it lists the first four real files, its muted "Show N more…"
+    /// row expands the list, and choosing a row opens the file in a side tab
+    /// with the tree beside it. Rendered in both themes.
+    #[test]
+    fn the_file_spotlight_folds_recent_files_and_opens_the_chosen_file() {
+        for theme in [goble_ui::theme::Theme::dark(), goble_ui::theme::Theme::light()] {
+            let mut app = AppContext::default();
+            app.theme = theme.clone();
+            let (mut root, state, _dir) = app_root_for(&app);
+            let workspace = tempfile::tempdir().expect("temp workspace");
+            let root_path = workspace.path().to_path_buf();
+            std::fs::create_dir_all(root_path.join("src")).unwrap();
+            let base = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+            for (index, name) in ["one.rs", "two.rs", "three.rs", "four.rs", "five.rs"]
+                .iter()
+                .enumerate()
+            {
+                let path = root_path.join(name);
+                std::fs::write(&path, format!("// {name}\n")).unwrap();
+                std::fs::File::options()
+                    .write(true)
+                    .open(&path)
+                    .unwrap()
+                    .set_modified(base + std::time::Duration::from_secs(index as u64))
+                    .unwrap();
+            }
+            let deep = root_path.join("src/deep.rs");
+            std::fs::write(&deep, "// deep marker\n").unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&deep)
+                .unwrap()
+                .set_modified(base + std::time::Duration::from_secs(60))
+                .unwrap();
+            {
+                let mut s = state.borrow_mut();
+                s.set_active_pane_path(root_path.to_string_lossy().to_string());
+                s.right_sidebar_open = true;
+                s.side_tabs = vec![SideTabKind::Overview];
+                s.active_side_tab = 0;
+            }
+
+            let commands = render_element(&mut root, window(), &app);
+            let open = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. } if text == "Open File" => {
+                        Some(*origin)
+                    }
+                    _ => None,
+                })
+                .expect("the Overview launcher draws Open File");
+            click(&mut root, &app, open + vec2f(6.0, 4.0));
+            let commands = render_element(&mut root, window(), &app);
+            let texts = drawn_texts(&commands);
+            assert!(state.borrow().file_spotlight_open, "{theme:?}");
+            assert!(
+                texts.iter().any(|text| text == "No recent files in this workspace yet.") == false,
+                "the workspace has files: {texts:?}"
+            );
+            for drawn in ["deep.rs", "five.rs", "four.rs", "three.rs"] {
+                assert!(
+                    texts.iter().any(|text| text == drawn),
+                    "the first four newest files are drawn in {theme:?}: {drawn} missing from {texts:?}"
+                );
+            }
+            for folded in ["two.rs", "one.rs"] {
+                assert!(
+                    !texts.iter().any(|text| text == folded),
+                    "the fifth and sixth rows are folded in {theme:?}: {folded} in {texts:?}"
+                );
+            }
+            assert!(
+                texts.iter().any(|text| text == "Show 2 more…"),
+                "the muted fold row names the hidden count in {theme:?}: {texts:?}"
+            );
+
+            // The fold row expands the same list and collapses it again.
+            let more = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. }
+                        if text == "Show 2 more…" =>
+                    {
+                        Some(*origin)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            click(&mut root, &app, more + vec2f(6.0, 4.0));
+            let texts = drawn_texts(&render_element(&mut root, window(), &app));
+            for expanded in ["two.rs", "one.rs", "Show less"] {
+                assert!(
+                    texts.iter().any(|text| text == expanded),
+                    "expanding draws {expanded} in {theme:?}: {texts:?}"
+                );
+            }
+            assert!(!texts.iter().any(|text| text == "Show 2 more…"));
+            let less = render_element(&mut root, window(), &app)
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. } if text == "Show less" => {
+                        Some(*origin)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            click(&mut root, &app, less + vec2f(6.0, 4.0));
+            let texts = drawn_texts(&render_element(&mut root, window(), &app));
+            assert!(texts.iter().any(|text| text == "Show 2 more…"), "{texts:?}");
+            assert!(!texts.iter().any(|text| text == "one.rs"), "{texts:?}");
+
+            // A row opens the file in the side panel, with the tree beside it,
+            // and dismisses the spotlight.
+            let deep_row = render_element(&mut root, window(), &app)
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. } if text == "deep.rs" => {
+                        Some(*origin)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            click(&mut root, &app, deep_row + vec2f(6.0, 4.0));
+            let commands = render_element(&mut root, window(), &app);
+            let texts = drawn_texts(&commands);
+            let s = state.borrow();
+            assert!(!s.file_spotlight_open, "choosing closes the spotlight");
+            assert_eq!(s.active_side_tab_kind(), SideTabKind::Files);
+            assert!(s.right_sidebar_open);
+            assert!(s.side_file_tree_open, "the file opens with its tree");
+            assert!(
+                s.side_file.as_deref().is_some_and(|path| path.ends_with("src/deep.rs")),
+                "the chosen file is the tab's file: {:?}",
+                s.side_file
+            );
+            assert!(
+                texts.iter().any(|text| text == "src"),
+                "the tree column draws the file's directory in {theme:?}: {texts:?}"
+            );
+            assert!(
+                texts.iter().any(|text| text.contains("deep marker")),
+                "the viewer draws the chosen file's text in {theme:?}: {texts:?}"
+            );
+        }
+    }
+
+    /// 851: the spotlight's search filters the recents and an empty workspace
+    /// says so rather than inventing a row. Both themes are rendered.
+    #[test]
+    fn the_file_spotlight_filters_and_says_when_there_are_no_recent_files() {
+        for theme in [goble_ui::theme::Theme::dark(), goble_ui::theme::Theme::light()] {
+            let mut app = AppContext::default();
+            app.theme = theme.clone();
+            let (mut root, state, _dir) = app_root_for(&app);
+            let empty = tempfile::tempdir().expect("empty workspace");
+            {
+                let mut s = state.borrow_mut();
+                s.set_active_pane_path(empty.path().to_string_lossy().to_string());
+                s.open_file_spotlight();
+            }
+            let texts = drawn_texts(&render_element(&mut root, window(), &app));
+            assert!(
+                texts.iter().any(|text| text == "No recent files in this workspace yet."),
+                "an empty workspace is honest in {theme:?}: {texts:?}"
+            );
+            assert!(!texts.iter().any(|text| text.starts_with("Show ")));
+
+            let workspace = tempfile::tempdir().expect("workspace");
+            std::fs::write(workspace.path().join("alpha.rs"), "a").unwrap();
+            std::fs::write(workspace.path().join("beta.md"), "b").unwrap();
+            std::fs::write(workspace.path().join("gamma.txt"), "c").unwrap();
+            {
+                let mut s = state.borrow_mut();
+                s.set_active_pane_path(workspace.path().to_string_lossy().to_string());
+                s.open_file_spotlight();
+            }
+            let _ = render_element(&mut root, window(), &app);
+            let mut ctx = EventContext;
+            for key in ["b", "e", "t", "a"] {
+                root.dispatch_event(
+                    &DispatchedEvent::KeyDown {
+                        key: key.to_string(),
+                        modifiers: ModifiersState::none(),
+                    },
+                    &mut ctx,
+                    &app,
+                );
+            }
+            let texts = drawn_texts(&render_element(&mut root, window(), &app));
+            assert_eq!(state.borrow().file_spotlight_query, "beta");
+            assert!(
+                texts.iter().any(|text| text == "beta.md"),
+                "the query keeps the matching file in {theme:?}: {texts:?}"
+            );
+            for filtered in ["alpha.rs", "gamma.txt"] {
+                assert!(
+                    !texts.iter().any(|text| text == filtered),
+                    "the query hides {filtered} in {theme:?}: {texts:?}"
+                );
+            }
+
+            // A query that matches nothing says so, and never claims the
+            // workspace is empty.
+            {
+                let mut s = state.borrow_mut();
+                s.set_file_spotlight_query("zzz".to_string());
+            }
+            let texts = drawn_texts(&render_element(&mut root, window(), &app));
+            assert!(
+                texts.iter().any(|text| text == "No recent files match “zzz”."),
+                "a filtered empty list says which query: {texts:?}"
+            );
+            assert!(!texts
+                .iter()
+                .any(|text| text == "No recent files in this workspace yet."));
+        }
+    }
+
 }

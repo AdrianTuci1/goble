@@ -449,8 +449,13 @@ pub struct UiActions {
     pub on_open_file_side: Rc<RefCell<dyn FnMut(String)>>,
     /// Open a Markdown artifact in the side panel's file tab, formatted.
     pub on_open_artifact: Rc<RefCell<dyn FnMut(String)>>,
-    /// Y: show the Files tab without naming a new file.
+    /// Y/849: the "Open File" launcher opens the recent-file spotlight.
     pub on_open_files_tab: Rc<RefCell<dyn FnMut()>>,
+    /// 849: one dispatch for the recent-file spotlight (open, query, choose).
+    pub on_file_spotlight:
+        Rc<RefCell<dyn FnMut(crate::ui::file_spotlight::FileSpotlightAction)>>,
+    /// 848: show or hide the tree column beside a side-panel file.
+    pub on_toggle_side_file_tree: Rc<RefCell<dyn FnMut()>>,
     /// 285: open the workspace file explorer from the Files side tab.
     pub on_open_explorer: Rc<RefCell<dyn FnMut()>>,
     /// Open a file in a file pane and arrange the active space as floating

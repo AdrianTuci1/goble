@@ -20,6 +20,7 @@ pub mod crons;
 pub mod diff_panel;
 pub mod explorer;
 pub mod file_menu;
+pub mod file_spotlight;
 pub mod file_view;
 pub mod global_search;
 pub mod harness;
@@ -37,6 +38,7 @@ pub mod reviewer;
 pub mod session_menu;
 pub mod shell;
 pub mod shortcuts_help;
+mod side_file;
 pub mod sidebar;
 pub mod space_bar;
 pub mod spotlight;
@@ -61,6 +63,7 @@ pub use actions::{
 };
 pub use build::{build_ui, BuildContext};
 pub use file_menu::FileMenuAction;
+pub use file_spotlight::FileSpotlightAction;
 pub use pane::{
     default_floating_rect, DropSide, FloatingDrag, FloatingDragMode, FloatingPane, LayoutKind,
     NavDir, Pane, PaneDropTarget, PaneKind, PaneRect, Space, SplitDir,

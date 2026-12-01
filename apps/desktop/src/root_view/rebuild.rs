@@ -349,7 +349,15 @@ impl RootView {
             // 322: an Explorer pane in the workspace reads the same tree as the
             // old sidebar explorer, so the cache is live when either surface is
             // on screen.
+            let side_file_tree_visible = s.right_sidebar_open
+                && s.side_file_tree_open
+                && matches!(
+                    s.active_side_tab_kind(),
+                    crate::state::SideTabKind::Files | crate::state::SideTabKind::FileTab
+                )
+                && (s.side_file.is_some() || s.side_file_tab.is_some());
             let explorer_visible = s.sidebar_view == SidebarView::Explorer
+                || side_file_tree_visible
                 || s.spaces.iter().any(|space| {
                     let mut leaves = Vec::new();
                     space.root.leaves(&mut leaves);
@@ -703,6 +711,15 @@ impl RootView {
                 side_file_tab: s.side_file_tab.clone(),
                 side_file_formatted: s.side_file_formatted,
                 side_files_show_explorer: s.side_files_show_explorer,
+                side_file_tree_open: s.side_file_tree_open,
+                side_file_tree_width: s.side_file_tree_width.clone(),
+                side_file_tree_resizing: s.side_file_tree_resizing.clone(),
+                recent_files: s.recent_files.clone(),
+                file_spotlight_open: s.file_spotlight_open,
+                file_spotlight_query: s.file_spotlight_query.clone(),
+                file_spotlight_expanded: s.file_spotlight_expanded,
+                file_spotlight_selected: s.file_spotlight_selected,
+                file_spotlight_scroll: s.file_spotlight_scroll.clone(),
                 spotlight: s.spotlight.clone(),
                 side_tab_add_menu_open: s.side_tab_add_menu_open.clone(),
                 side_swipe_accum: s.side_swipe_accum.clone(),

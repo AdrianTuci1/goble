@@ -58,14 +58,28 @@ impl UiState {
             .unwrap_or(SideTabKind::Overview)
     }
 
-    /// Y: open `path` in the side panel's Files tab. No pane is split or
-    /// retargeted: the tab reads the file under `SIDE_FILE_PANE_ID`.
+    /// Y/848: open `path` in the side panel's file tab. No pane is split or
+    /// retargeted: the tab reads the file under `SIDE_FILE_PANE_ID`, with the
+    /// workspace tree beside it. A file opened from inside the hover file tab
+    /// stays in that tab instead of adding a second Files tab.
     pub fn open_file_side(&mut self, path: String) {
+        let keep_file_tab = self.active_side_tab_kind() == super::SideTabKind::FileTab;
         self.last_opened_file = Some(path.clone());
         self.side_files_show_explorer = false;
-        self.side_file = Some(path);
+        self.side_file = Some(path.clone());
         self.side_file_formatted = false;
-        self.add_side_tab(super::SideTabKind::Files);
+        self.side_file_tree_open = true;
+        self.file_spotlight_open = false;
+        if keep_file_tab {
+            self.side_file_tab = Some(path);
+            self.active_side_tab = self
+                .side_tabs
+                .iter()
+                .position(|tab| *tab == super::SideTabKind::FileTab)
+                .unwrap_or(self.active_side_tab);
+        } else {
+            self.add_side_tab(super::SideTabKind::Files);
+        }
         self.right_sidebar_open = true;
     }
 
@@ -78,42 +92,16 @@ impl UiState {
         self.side_file = Some(path.clone());
         self.side_file_tab = Some(path);
         self.side_file_formatted = true;
-        match self
-            .side_tabs
-            .iter()
-            .position(|tab| *tab == super::SideTabKind::FileTab)
-        {
-            Some(index) => self.active_side_tab = index,
-            None => {
-                self.side_tabs.push(super::SideTabKind::FileTab);
-                self.active_side_tab = self.side_tabs.len() - 1;
-            }
-        }
+        self.side_file_tree_open = true;
+        self.file_spotlight_open = false;
+        self.add_side_tab(super::SideTabKind::FileTab);
         self.right_sidebar_open = true;
     }
 
-    /// Open the Files tab without naming a file (the "Open File" action keeps
-    /// whatever the tab was showing, or its honest empty state).
+    /// 849: the side panel's "Open File" action opens the recent-file
+    /// spotlight, not a tree-only Files surface.
     pub fn open_files_tab(&mut self) {
-        // The Files control opens the panel's own tree, not a pane beside the
-        // conversation: any main-pane Explorer left from the old flow is
-        // closed first, so the tree lives in exactly one place.
-        let mut leaves = Vec::new();
-        if let Some(space) = self.spaces.get(self.active_space) {
-            space.root.leaves(&mut leaves);
-        }
-        let explorers: Vec<u64> = leaves
-            .into_iter()
-            .filter(|(_, kind)| matches!(kind, crate::state::PaneKind::Explorer))
-            .map(|(id, _)| id)
-            .collect();
-        for id in explorers {
-            self.close_pane(id, None);
-        }
-        self.side_files_show_explorer = true;
-        self.side_file_formatted = false;
-        self.add_side_tab(super::SideTabKind::Files);
-        self.right_sidebar_open = true;
+        self.open_file_spotlight();
     }
 
     /// The Files tab always opens onto the file the user last touched or the
@@ -606,6 +594,15 @@ impl UiState {
             side_file_tab: None,
             last_opened_file: None,
             side_files_show_explorer: false,
+            side_file_tree_open: true,
+            side_file_tree_width: std::rc::Rc::new(std::cell::RefCell::new(240.0)),
+            side_file_tree_resizing: std::rc::Rc::new(std::cell::RefCell::new(false)),
+            recent_files: Vec::new(),
+            file_spotlight_open: false,
+            file_spotlight_query: String::new(),
+            file_spotlight_expanded: false,
+            file_spotlight_selected: 0,
+            file_spotlight_scroll: std::rc::Rc::new(std::cell::RefCell::new(ScrollState::default())),
             active_side_tab: 0,
             side_rail_open: true,
             side_tab_add_menu_open: Rc::new(RefCell::new(false)),

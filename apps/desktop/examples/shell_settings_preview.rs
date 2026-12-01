@@ -122,6 +122,23 @@ fn main() -> anyhow::Result<()> {
         "pub fn build() -> usize {\n    let panes = 2;\n    panes + 1\n}\n\npub fn layout() {\n    // new\n    render();\n}\n",
     )?;
     std::fs::write(repo_path.join("README.md"), "# Preview repo\n")?;
+    // A second, smaller workspace for the file-tab tree and the recent-file
+    // spotlight: six real files, so the spotlight has a "Show 2 more…" row and
+    // the tree has both a nested directory and root files.
+    let file_workspace = tempfile::tempdir()?;
+    let file_root = file_workspace.path();
+    std::fs::create_dir_all(file_root.join("src"))?;
+    std::fs::create_dir_all(file_root.join("docs"))?;
+    for (relative, body) in [
+        ("src/main.rs", "fn main() {\n    println!(\"hello\");\n}\n"),
+        ("src/app.rs", "pub struct App {\n    pub panes: usize,\n}\n"),
+        ("src/layout.rs", "pub fn layout() {}\n"),
+        ("README.md", "# File workspace\n\nA real preview directory.\n"),
+        ("Cargo.toml", "[package]\nname = \"preview\"\nversion = \"0.1.0\"\n"),
+        ("docs/design.md", "# Design notes\n"),
+    ] {
+        std::fs::write(file_root.join(relative), body)?;
+    }
     // A filtered run is how the settings pass is regenerated without paying
     // for every unrelated scene: `GOBLE_PREVIEW_FILTER=settings cargo run …`.
     let filter = std::env::var("GOBLE_PREVIEW_FILTER")
@@ -258,6 +275,24 @@ fn main() -> anyhow::Result<()> {
             (
                 "side-files",
                 vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "side-file-tree",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "file-spotlight",
+                vec2f(1182.0, 667.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "file-spotlight-expanded",
+                vec2f(1182.0, 667.0),
                 false,
                 SettingsCategory::General,
             ),
@@ -941,6 +976,27 @@ fn main() -> anyhow::Result<()> {
                     s.side_tabs = vec![goble_app::state::SideTabKind::Files];
                     s.active_side_tab = 0;
                     s.side_file = Some(repo_path.join("src/lib.rs").to_string_lossy().to_string());
+                }
+                if name == "side-file-tree" {
+                    // 848: a file opened from the Review rail/diff lands in the
+                    // dedicated file tab with the workspace tree beside it.
+                    s.right_sidebar_open = true;
+                    s.side_split_ratio = 0.54;
+                    s.set_active_pane_path(file_root.to_string_lossy().to_string());
+                    s.open_file_tab(
+                        file_root.join("src/main.rs").to_string_lossy().to_string(),
+                    );
+                    *s.side_file_tree_width.borrow_mut() = 232.0;
+                    s.side_file_tree_open = true;
+                }
+                if name == "file-spotlight" || name == "file-spotlight-expanded" {
+                    // 849–851: the launcher opens the real recent-file list,
+                    // not a tree. The workspace has six files, so the folded
+                    // list draws four rows and the muted "Show 2 more…".
+                    s.set_active_pane_path(file_root.to_string_lossy().to_string());
+                    s.open_file_spotlight();
+                    s.file_spotlight_expanded = name.ends_with("expanded");
+                    s.file_spotlight_selected = 0;
                 }
                 if name == "sidebar-no-files" {
                     s.right_sidebar_open = false;

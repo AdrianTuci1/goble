@@ -232,9 +232,19 @@ sideways.
 The topbar Search opens the centered spotlight (`spotlight-*`): scope pill,
 query field, sort/filter menu and real conversation rows. `spotlight-compare-*`
 puts the supplied reference and the Goble render side by side at the same full
-window scale. Files open in the right panel's Files tab (`side-files-*`), not a
+window scale. Files open in the right panel's file tab (`side-files-*`), not a
 main pane; the left sidebar carries Projects/Conversations only and no file
-tree (`sidebar-no-files-*`). The review surface follows `review_target.webp`:
+tree (`sidebar-no-files-*`). A file tab draws the workspace tree beside the
+file under the tab's one topbar (`side-file-tree-*`): the tree is opened from
+the Review rail/diff, from the tree itself and from a link, its divider is
+dragged to resize the column, and the topbar's panel control folds it away.
+The side panel's "Open File" action opens the recent-file spotlight
+(`file-spotlight-*`), not a tree surface: the real workspace files, newest
+first, the first four rows and a muted "Show N more…" row that expands to the
+whole list, and a query field that filters them. `file-spotlight-expanded-*`
+is the expanded list. Choosing a row opens that file in a file tab with the
+tree beside it and closes the spotlight; an empty workspace says so. The
+review surface follows `review_target.webp`:
 full-width file cards with a 1 px rounded Border, the real per-extension file
 icon, bold name, left-truncated path, counts and a trailing chevron; the
 expanded file shows its inline diff inside the card with line numbers,

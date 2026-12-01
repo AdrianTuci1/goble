@@ -522,6 +522,8 @@ impl UiState {
                 maximized: self.side_panel_maximized,
                 browser_url: self.browser_url.borrow().clone(),
                 review_rail_width: *self.review_rail_width.borrow(),
+                file_tree_open: self.side_file_tree_open,
+                file_tree_width: *self.side_file_tree_width.borrow(),
             },
         );
     }
@@ -578,6 +580,8 @@ impl UiState {
             state.browser_url
         };
         *self.review_rail_width.borrow_mut() = state.review_rail_width;
+        self.side_file_tree_open = state.file_tree_open;
+        *self.side_file_tree_width.borrow_mut() = state.file_tree_width;
     }
 
     /// Drop a reveal request once the transcript reports it has scrolled the

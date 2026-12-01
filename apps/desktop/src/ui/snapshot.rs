@@ -595,6 +595,17 @@ pub struct UiSnapshot {
     /// Whether the side panel's file tab draws its file as formatted Markdown.
     pub side_file_formatted: bool,
     pub side_files_show_explorer: bool,
+    /// 848: the side file tab's tree column.
+    pub side_file_tree_open: bool,
+    pub side_file_tree_width: std::rc::Rc<std::cell::RefCell<f32>>,
+    pub side_file_tree_resizing: std::rc::Rc<std::cell::RefCell<bool>>,
+    /// 849: the "Open File" spotlight's real recent files and its controls.
+    pub recent_files: Vec<crate::state::RecentFile>,
+    pub file_spotlight_open: bool,
+    pub file_spotlight_query: String,
+    pub file_spotlight_expanded: bool,
+    pub file_spotlight_selected: usize,
+    pub file_spotlight_scroll: std::rc::Rc<std::cell::RefCell<goble_ui::ScrollState>>,
     /// Q: the topbar spotlight window.
     pub spotlight: crate::ui::spotlight::SpotlightState,
     pub side_tab_add_menu_open: Rc<RefCell<bool>>,

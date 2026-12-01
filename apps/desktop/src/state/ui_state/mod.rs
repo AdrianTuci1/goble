@@ -24,11 +24,13 @@ mod artifacts;
 mod chat_paging;
 mod close;
 mod file_menu;
+mod file_spotlight;
 mod inbox;
 mod mock;
 mod onboarding;
 mod pane_move;
 mod panes;
+mod recent;
 mod refresh;
 mod responsive;
 mod reviewer;
@@ -46,6 +48,7 @@ pub use file_menu::{FileMenu, FileRevertTarget};
 pub use inbox::{InboxItem, InboxKind};
 pub use onboarding::{ONBOARDING_STEPS, ONBOARDING_USAGE};
 pub use pane_move::{PaneDrag, PaneDrop, PaneMove};
+pub(crate) use recent::filter_recent_files;
 pub use responsive::{
     pane_slot_min_width, Responsive, PANE_MIN_WIDTH, RESPONSIVE_HYSTERESIS,
     SECONDARY_PANEL_BREAKPOINT, SIDEBAR_AUTO_COLLAPSE,
@@ -237,6 +240,9 @@ pub struct SidePanelConversationState {
     pub maximized: bool,
     pub browser_url: String,
     pub review_rail_width: f32,
+    /// 848: the side file tab's tree column, per conversation.
+    pub file_tree_open: bool,
+    pub file_tree_width: f32,
 }
 
 impl Default for SidePanelConversationState {
@@ -249,6 +255,8 @@ impl Default for SidePanelConversationState {
             maximized: false,
             browser_url: String::new(),
             review_rail_width: 280.0,
+            file_tree_open: true,
+            file_tree_width: 240.0,
         }
     }
 }
@@ -937,6 +945,28 @@ pub struct UiState {
     /// The Files tab's explorer view: true shows the workspace tree inside the
     /// side panel, false shows the file the tab opened.
     pub side_files_show_explorer: bool,
+    /// 848: whether a side-panel file tab draws the workspace tree beside its
+    /// file. Every file opens with the tree shown; the tab's topbar toggles it.
+    pub side_file_tree_open: bool,
+    /// 848: the tree column's width in logical points, dragged from the divider
+    /// between the tree and the file. Shared with the split element so a drag
+    /// survives the per-frame tree rebuild.
+    pub side_file_tree_width: Rc<RefCell<f32>>,
+    /// 848: whether the tree's divider is being dragged.
+    pub side_file_tree_resizing: Rc<RefCell<bool>>,
+    /// 849: the workspace files the "Open File" spotlight lists, newest first.
+    /// Read from the workspace when the spotlight opens, never per frame.
+    pub recent_files: Vec<RecentFile>,
+    /// 849: the "Open File" spotlight's open flag and query. It overlays the
+    /// shell and is dismissed by Escape or an outside press.
+    pub file_spotlight_open: bool,
+    pub file_spotlight_query: String,
+    /// 849: whether the list shows every row or the first four and the muted
+    /// "Show N more…" row.
+    pub file_spotlight_expanded: bool,
+    /// The keyboard selection in the filtered recent-file list.
+    pub file_spotlight_selected: usize,
+    pub file_spotlight_scroll: Rc<RefCell<ScrollState>>,
     /// The index in [`Self::side_tabs`] the panel is showing. Kept in range by
     /// the side-tab methods; a stale value falls back to Overview.
     pub active_side_tab: usize,

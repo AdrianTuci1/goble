@@ -2242,25 +2242,13 @@ pub fn build_side_panel(
         match kind {
             SideTabKind::Browser => crate::ui::browser::build_browser_tab(app, state),
             SideTabKind::FileTab => match state.side_file_tab.as_ref() {
-                Some(path) => Expanded::new(if state.side_file_formatted {
-                    crate::ui::file_view::build_artifact_view(
-                        app,
-                        state,
-                        actions,
-                        crate::state::SIDE_FILE_PANE_ID,
-                        path,
-                    )
-                } else {
-                    // The window's file-tab topbar is the one header: the side
-                    // surface must not wear a second breadcrumb/title row.
-                    crate::ui::file_view::build_file_view_without_header(
-                        app,
-                        state,
-                        actions,
-                        crate::state::SIDE_FILE_PANE_ID,
-                        path,
-                    )
-                })
+                Some(path) => Expanded::new(super::side_file::build_side_file_surface(
+                    app,
+                    state,
+                    actions,
+                    crate::state::SIDE_FILE_PANE_ID,
+                    path,
+                ))
                 .finish(),
                 None => side_tabs::no_file_message(app),
             },
@@ -2342,17 +2330,13 @@ pub fn build_side_panel(
                         });
                     (active, path)
                 };
-                if state.side_files_show_explorer {
-                    // The workspace tree is drawn INSIDE the side panel; its
-                    // file rows open the file in this same tab.
-                    crate::ui::explorer::build_explorer(app, state, actions)
-                } else {
-                    match (state.pane_files.contains_key(&pane_id), path) {
-                        (true, Some(path)) => crate::ui::file_view::build_file_view(
-                            app, state, actions, pane_id, &path,
-                        ),
-                        _ => side_tabs::no_file_message(app),
-                    }
+                match (state.pane_files.contains_key(&pane_id), path) {
+                    // 848: every file opened in the panel is the tree beside
+                    // the viewer, in this one tab under this one topbar.
+                    (true, Some(path)) => super::side_file::build_side_file_surface(
+                        app, state, actions, pane_id, &path,
+                    ),
+                    _ => side_tabs::no_file_message(app),
                 }
             }
             SideTabKind::TaskOutput => {
@@ -3098,21 +3082,28 @@ fn side_tab_topbar(
             (
                 label,
                 Some(
-                    Tooltip::new(
-                        TopbarButton::new(
-                            Icon::new("folder")
-                                .with_size(14.0)
-                                .with_theme_color(ColorToken::Muted, app)
+                    Flex::row()
+                        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                        .with_spacing(2.0)
+                        .with_child(side_file_tree_toggle(app, state, actions))
+                        .with_child(
+                            Tooltip::new(
+                                TopbarButton::new(
+                                    Icon::new("folder")
+                                        .with_size(14.0)
+                                        .with_theme_color(ColorToken::Muted, app)
+                                        .finish(),
+                                )
+                                .with_size(26.0)
+                                .with_corner_radius(6.0)
+                                .with_on_click(move || (on_open.borrow_mut())())
                                 .finish(),
+                                "Browse files",
+                            )
+                            .with_position(TooltipPosition::Below)
+                            .finish(),
                         )
-                        .with_size(26.0)
-                        .with_corner_radius(6.0)
-                        .with_on_click(move || (on_open.borrow_mut())())
                         .finish(),
-                        "Browse files",
-                    )
-                    .with_position(TooltipPosition::Below)
-                    .finish(),
                 ),
             )
         }
@@ -3194,6 +3185,7 @@ fn side_tab_topbar(
                     Flex::row()
                         .with_cross_axis_alignment(CrossAxisAlignment::Center)
                         .with_spacing(2.0)
+                        .with_child(side_file_tree_toggle(app, state, actions))
                         .with_child(kebab)
                         .with_child(diff)
                         .with_child(refresh)
@@ -3223,6 +3215,35 @@ fn side_tab_topbar(
             .with_padding(EdgeInsets::new(10.0, 2.0, 8.0, 2.0))
             .finish(),
     )
+}
+
+/// 848: the file tab's tree control. One press folds the tree column away or
+/// brings it back; the same state survives the frame rebuild.
+fn side_file_tree_toggle(
+    app: &AppContext,
+    state: &UiSnapshot,
+    actions: &UiActions,
+) -> Box<dyn Element> {
+    let toggle = actions.on_toggle_side_file_tree.clone();
+    Tooltip::new(
+        TopbarButton::new(
+            Icon::new("panel-left-outline")
+                .with_size(14.0)
+                .with_theme_color(ColorToken::Muted, app)
+                .finish(),
+        )
+        .with_size(24.0)
+        .with_corner_radius(6.0)
+        .with_on_click(move || (toggle.borrow_mut())())
+        .finish(),
+        if state.side_file_tree_open {
+            "Hide file tree"
+        } else {
+            "Show file tree"
+        },
+    )
+    .with_position(TooltipPosition::Below)
+    .finish()
 }
 
 fn task_output_text(state: &UiSnapshot) -> String {

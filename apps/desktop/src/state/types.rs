@@ -325,6 +325,24 @@ impl ArtifactSource {
     }
 }
 
+/// One workspace file the "Open File" spotlight lists: a real file on disk,
+/// newest modification first, read by [`crate::state::UiState::open_file_spotlight`].
+///
+/// Nothing here is invented: a path that no longer exists is dropped when the
+/// spotlight opens, and the time is the file's own modification time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecentFile {
+    /// The absolute path of the file on disk.
+    pub path: String,
+    /// The path as the row draws it: relative to the workspace when it lives
+    /// there, otherwise the usual collapsed home path.
+    pub display_path: String,
+    /// The file's own name, for the row's bold first column.
+    pub name: String,
+    /// The file's modification time (RFC3339), the list's sort key.
+    pub modified_at: String,
+}
+
 /// What a [`PaneWorkItem`] is, spelled in the chip's tooltip. Durable scheduled
 /// tasks and workflows have no kind here because nothing attributes them to a
 /// pane: they are registered app-wide, so they stay on the app-level cue.

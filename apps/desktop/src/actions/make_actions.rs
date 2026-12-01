@@ -314,6 +314,8 @@ pub fn make_actions(
     let on_open_file_side = Rc::clone(&state);
     let on_open_artifact = Rc::clone(&state);
     let on_open_files_tab = Rc::clone(&state);
+    let on_file_spotlight = Rc::clone(&state);
+    let on_toggle_side_file_tree = Rc::clone(&state);
     let on_open_explorer = Rc::clone(&state);
     let desktop_explorer = desktop.clone();
     let on_open_file_floating = Rc::clone(&state);
@@ -2950,6 +2952,31 @@ pub fn make_actions(
         })),
         on_open_files_tab: Rc::new(RefCell::new(move || {
             on_open_files_tab.borrow_mut().open_files_tab();
+        })),
+        on_file_spotlight: Rc::new(RefCell::new(
+            move |action: crate::ui::file_spotlight::FileSpotlightAction| {
+                use crate::ui::file_spotlight::FileSpotlightAction;
+                let mut state = on_file_spotlight.borrow_mut();
+                match action {
+                    FileSpotlightAction::Open => state.open_file_spotlight(),
+                    FileSpotlightAction::Close => state.close_file_spotlight(),
+                    FileSpotlightAction::Query(query) => {
+                        state.set_file_spotlight_query(query)
+                    }
+                    FileSpotlightAction::Move(step) => state.move_file_spotlight(step),
+                    FileSpotlightAction::Activate(index) => {
+                        state.activate_file_spotlight(index)
+                    }
+                    FileSpotlightAction::ToggleExpanded => {
+                        state.toggle_file_spotlight_expanded()
+                    }
+                }
+            },
+        )),
+        on_toggle_side_file_tree: Rc::new(RefCell::new(move || {
+            on_toggle_side_file_tree
+                .borrow_mut()
+                .toggle_side_file_tree();
         })),
         on_open_explorer: Rc::new(RefCell::new(move || {
             let mut state = on_open_explorer.borrow_mut();

@@ -5951,7 +5951,7 @@ mod tests {
             })
             .collect();
         assert!(
-            texts.iter().any(|text| text.starts_with("Started during “poti sterge")),
+            texts.iter().any(|text| text.starts_with("Started during “poti")),
             "the side bubble's header: {texts:?}"
         );
         let show = commands
@@ -5960,7 +5960,7 @@ mod tests {
                 RenderCommand::DrawText { text, origin, .. } if text == "Show" => Some(*origin),
                 _ => None,
             })
-            .expect("the Show action in the side bubble");
+            .unwrap_or_else(|| panic!("the Show action in the side bubble: {texts:?}"));
         click(&mut root, &app, show + vec2f(6.0, 6.0));
 
         let s = state.borrow();

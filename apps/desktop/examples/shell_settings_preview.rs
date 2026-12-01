@@ -966,11 +966,13 @@ fn main() -> anyhow::Result<()> {
                                         vec![ChatFragment::text(
                                             "cat dureaza ppo si generarea videoclipului?",
                                         )],
-                                    ),
+                                    )
+                                    .with_identity("preview-side-q", 11),
                                     ChatMessage::from_markdown(
                                         ChatRole::Assistant,
                                         "PPO durează câteva minute; randarea videoclipului depinde de rezoluție.",
-                                    ),
+                                    )
+                                    .with_identity("preview-side-a", 12),
                                 ];
                         }
                         if name == "side-insert-chip" {

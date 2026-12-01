@@ -803,6 +803,10 @@ impl UiState {
         if !mounted {
             return false;
         }
+        // The origin is a user row, so it is a completed turn's key: a page
+        // loaded with older turns folds them by default. Unfold it so the row
+        // the reader asked for is actually mounted and can be scrolled to.
+        self.turn_fold.borrow_mut().remove(&origin.message_id);
         self.reveal_request = Some(PaneMessageReveal {
             pane_id,
             reveal: goble_ui::MessageReveal::new(origin.message_id),
@@ -831,12 +835,18 @@ impl UiState {
         let Some(first) = user_texts.first().cloned() else {
             return false;
         };
+        // The chip belongs to the MAIN composer the user is looking at. In
+        // normal use that is also the origin conversation; the stored origin
+        // is the fallback when the pane has no binding of its own.
         let target = self
-            .side_question_origin
-            .as_ref()
-            .map(|origin| origin.conversation_id.clone())
+            .pane_chat_id(self.active_pane_id)
             .filter(|id| !id.is_empty())
-            .or_else(|| self.pane_chat_id(self.active_pane_id))
+            .or_else(|| {
+                self.side_question_origin
+                    .as_ref()
+                    .map(|origin| origin.conversation_id.clone())
+                    .filter(|id| !id.is_empty())
+            })
             .unwrap_or_default();
         if target.is_empty() {
             return false;
@@ -1111,9 +1121,6 @@ impl UiState {
     }
 }
 
-/// The one line the Overview uses to name a side question: the first non-empty
-/// line of the user row, with runs joined the way the transcript reads them.
-/// Anything longer is clipped by the drawing row, never by the model here.
 /// The origin header's text: one line, collapsed whitespace, cut at a
 /// readable width with an ellipsis. The bubble header draws it inside curly
 /// quotes, so this never adds its own quotation marks.
@@ -1148,6 +1155,9 @@ fn insert_detail(text: &str) -> String {
     out
 }
 
+/// The one line the Overview uses to name a side question: the first non-empty
+/// line of the user row, with runs joined the way the transcript reads them.
+/// Anything longer is clipped by the drawing row, never by the model here.
 fn side_question_title(message: &ChatMessage) -> String {
     let text = fragment_plain_text(&message.fragments);
     text.lines()

@@ -171,7 +171,7 @@ Terminal and Task Output share the inner Terminals/Background Tasks rail with a
 full-height 1 px separator. The floating file panel is movable by its titlebar,
 resizes from the bottom-right grip, raises on click, and keeps its dock toggle.
 Previews: `side-terminal-*`, `side-task-output-*`, `side-question-*`,
-`floating-file-*`, `floating-file-small-*`.
+`side-origin-*`, `side-insert-chip-*`, `floating-file-*`, `floating-file-small-*`.
 
 `docs/design/previews/` holds the headless-rendered screenshots used to check
 parity with the reference photos in `.refs/t3-new/`: shell (wide/narrow, dark
@@ -244,7 +244,12 @@ reserves no width: `side-tabs-rest-*` and `side-tabs-hover-*` are the same
 chips at rest and under the pointer, with Side Question selected in the rest
 frame so its resting pill can be measured against the hover chip, and
 `side-tabs-icons-*` shows every kind's leading glyph (Side Question, Files,
-Terminal, Task output, Review, Browser) inside pill chips. The shell material
+Terminal, Task output, Review, Browser) inside pill chips. The Side
+Question's origin and insert pass adds `side-origin-*`: the muted branch header
+(`Started during “…”` + Show) on the side bubble and the
+`Insert into main conversation` footer action; `side-insert-chip-*` shows the
+tinted blue queued chip (side-question glyph, blue title, muted continuation,
+dismiss) above the MAIN composer with the footer unchanged. The shell material
 (topbar, sidebar) is the grey `Surface`; the content
 material (`ContentBg`, the shell Bg pushed toward black) is shared by the
 panes, cards, workspace sheet, chat lane, spotlight and settings sheet. There

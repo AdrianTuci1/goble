@@ -12,6 +12,7 @@ use crate::elements::chat_content::{
     WorkStepStatus, WorkThread,
 };
 use crate::elements::chat_typography;
+use crate::elements::conversation_list_item::truncate_with_ellipsis;
 use crate::elements::table_grid::{TableCell, TableGrid};
 use crate::elements::terminal_block::TerminalBlockPlumbing;
 use crate::elements::{
@@ -454,7 +455,7 @@ impl ChatMessageBubble {
         // under it rather than as another message.
         if user {
             if let Some(origin) = self.origin_header.clone() {
-                if let Some(header) = self.build_origin_header(&origin, app) {
+                if let Some(header) = self.build_origin_header(&origin, app, content_max) {
                     column = column.with_child(header);
                     column = column.with_child(
                         Empty::new()
@@ -563,8 +564,24 @@ impl ChatMessageBubble {
 
     /// The muted Side Question origin row: branch mark, `Started during “…“`
     /// and the Show action at the trailing edge.
-    fn build_origin_header(&self, text: &str, app: &crate::elements::AppContext) -> Option<Box<dyn Element>> {
+    fn build_origin_header(
+        &self,
+        text: &str,
+        app: &crate::elements::AppContext,
+        content_max: f32,
+    ) -> Option<Box<dyn Element>> {
         let family = chat_typography::chat_font(app);
+        // The header is one line: the provenance is measured against the space
+        // the bubble leaves once the branch mark and the Show action have their
+        // slots, then cut with an ellipsis there. It is never wrapped into a
+        // second row, and Show is never starved of its width.
+        let text_budget = (content_max - 92.0).max(80.0);
+        let preview = truncate_with_ellipsis(
+            &format!("Started during “{text}”"),
+            chat_typography::ROW_SIZE,
+            chat_typography::PILL_LH,
+            text_budget,
+        );
         let mut row = Flex::row()
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
             .with_spacing(6.0)
@@ -575,13 +592,19 @@ impl ChatMessageBubble {
                     .finish(),
             )
             .with_child(
-                Text::new(format!("Started during “{text}”"))
-                    .with_theme_color(ColorToken::Muted, app)
-                    .with_font_family(family)
-                    .with_font_size(chat_typography::ROW_SIZE)
-                    .with_line_height(chat_typography::PILL_LH)
-                    .with_max_lines(1)
-                    .finish(),
+                // Cap the provenance text so it can never starve the Show
+                // action of its slot, even in a narrow side panel.
+                ConstrainedBox::new(
+                    Text::new(preview)
+                        .with_theme_color(ColorToken::Muted, app)
+                        .with_font_family(family)
+                        .with_font_size(chat_typography::ROW_SIZE)
+                        .with_line_height(chat_typography::PILL_LH)
+                        .with_max_lines(1)
+                        .finish(),
+                )
+                .with_max_width(text_budget)
+                .finish(),
             );
         if let Some(callback) = self.on_show_origin.clone() {
             let show = HoverRow::new(

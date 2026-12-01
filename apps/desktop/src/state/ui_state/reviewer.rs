@@ -229,6 +229,7 @@ impl UiState {
     pub fn open_file_tab(&mut self, path: String) {
         self.open_file_side(path.clone());
         self.side_file_tab = Some(path);
+        self.side_file_formatted = false;
         if let Some(index) = self
             .side_tabs
             .iter()

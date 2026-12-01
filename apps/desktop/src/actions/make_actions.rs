@@ -312,6 +312,7 @@ pub fn make_actions(
     let on_toggle_explorer_dir = Rc::clone(&state);
     let on_explorer_file_click = Rc::clone(&state);
     let on_open_file_side = Rc::clone(&state);
+    let on_open_artifact = Rc::clone(&state);
     let on_open_files_tab = Rc::clone(&state);
     let on_open_explorer = Rc::clone(&state);
     let desktop_explorer = desktop.clone();
@@ -2909,6 +2910,9 @@ pub fn make_actions(
         })),
         on_open_file_side: Rc::new(RefCell::new(move |path: String| {
             on_open_file_side.borrow_mut().open_file_side(path);
+        })),
+        on_open_artifact: Rc::new(RefCell::new(move |path: String| {
+            on_open_artifact.borrow_mut().open_artifact(path);
         })),
         on_open_files_tab: Rc::new(RefCell::new(move || {
             on_open_files_tab.borrow_mut().open_files_tab();

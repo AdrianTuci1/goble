@@ -20,6 +20,7 @@ use goble_core::hosts::HostEntry;
 use crate::ui::settings::SettingsUiState;
 
 mod agents;
+mod artifacts;
 mod chat_paging;
 mod close;
 mod file_menu;
@@ -699,6 +700,10 @@ pub struct UiState {
     /// The Overview launcher's list scroll offset. The section list is rebuilt
     /// every frame; this keeps the user's place below the pinned search field.
     pub overview_scroll: Rc<RefCell<ScrollState>>,
+    /// The Markdown documents each conversation produced, keyed by conversation
+    /// id and kept oldest first. Refreshed from real files on conversation load
+    /// and after an agent write, never synthesized.
+    pub conversation_artifacts: HashMap<String, Vec<crate::state::Artifact>>,
     /// Q: the centered spotlight window opened by the topbar Search.
     pub spotlight: crate::ui::spotlight::SpotlightState,
     /// Whether the topbar workspace frame is in inline-rename mode (entered by
@@ -880,6 +885,9 @@ pub struct UiState {
     /// pane's kind. A click anywhere that names a file sets this and activates
     /// the Files tab.
     pub side_file: Option<String>,
+    /// Whether the side panel's file tab draws its file as formatted Markdown
+    /// (an artifact) instead of the ordinary text editor.
+    pub side_file_formatted: bool,
     /// 616: the path the hover-opened file tab shows.
     pub side_file_tab: Option<String>,
     /// The most recently opened file anywhere (a chat link, the explorer, the

@@ -582,6 +582,8 @@ pub struct UiSnapshot {
     /// pane's kind.
     pub side_file: Option<String>,
     pub side_file_tab: Option<String>,
+    /// Whether the side panel's file tab draws its file as formatted Markdown.
+    pub side_file_formatted: bool,
     pub side_files_show_explorer: bool,
     /// Q: the topbar spotlight window.
     pub spotlight: crate::ui::spotlight::SpotlightState,
@@ -613,6 +615,9 @@ pub struct UiSnapshot {
     /// newest last. Read from that conversation's own runtime rows, so the
     /// Overview's count and rows are real.
     pub side_questions: Vec<crate::state::SideQuestion>,
+    /// The active conversation's real Markdown artifacts, oldest first. Empty
+    /// is the honest empty state: no `.md` file was produced for it.
+    pub artifacts: Vec<crate::state::Artifact>,
     /// 640: the Overview sections expanded with "See all", by key, and the
     /// scroll offset of the section list under the pinned search header.
     pub overview_expanded_sections: Vec<String>,

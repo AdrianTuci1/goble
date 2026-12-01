@@ -694,6 +694,7 @@ impl RootView {
                 side_rail_open: s.side_rail_open,
                 side_file: s.side_file.clone(),
                 side_file_tab: s.side_file_tab.clone(),
+                side_file_formatted: s.side_file_formatted,
                 side_files_show_explorer: s.side_files_show_explorer,
                 spotlight: s.spotlight.clone(),
                 side_tab_add_menu_open: s.side_tab_add_menu_open.clone(),
@@ -720,6 +721,7 @@ impl RootView {
                 explorer_scroll: s.explorer_scroll.clone(),
                 global_search_scroll: s.global_search_scroll.clone(),
                 side_questions: s.side_questions(),
+                artifacts: s.artifacts(),
                 overview_expanded_sections: {
                     let mut keys: Vec<String> =
                         s.overview_expanded_sections.iter().cloned().collect();

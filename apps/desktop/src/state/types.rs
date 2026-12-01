@@ -278,6 +278,53 @@ pub struct SideInsert {
     pub prompt: String,
 }
 
+/// One Markdown document an agent produced for a conversation.
+///
+/// An artifact is a real `.md` file on disk, tied to the conversation whose
+/// workspace or tool calls named it. The app keeps no synthetic rows: a path
+/// that no longer exists is absent, and every field below is read from the
+/// file's own heading and metadata (or the tool call that wrote it).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Artifact {
+    /// The absolute path of the file on disk.
+    pub path: String,
+    /// The path as the row draws it: relative to the conversation's workspace
+    /// when it lives there, otherwise the usual collapsed home path.
+    pub display_path: String,
+    /// The conversation this document belongs to.
+    pub conversation_id: String,
+    /// The first Markdown heading, or the file name when the document has none.
+    pub title: String,
+    /// The file's creation time (RFC3339), or its modification time when the
+    /// filesystem does not record a separate creation time.
+    pub created_at: String,
+    /// The file's modification time (RFC3339).
+    pub updated_at: String,
+    /// How the app found it: an agent's write tool call, or a Markdown file
+    /// created/updated in the conversation's workspace.
+    pub source: ArtifactSource,
+}
+
+/// How an [`Artifact`] was discovered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArtifactSource {
+    /// A tool call that wrote or edited the document.
+    AgentWrite,
+    /// A Markdown file in the conversation's workspace whose mtime falls in
+    /// the conversation's lifetime.
+    Workspace,
+}
+
+impl ArtifactSource {
+    /// The short word the row can show beside the path.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::AgentWrite => "agent",
+            Self::Workspace => "workspace",
+        }
+    }
+}
+
 /// What a [`PaneWorkItem`] is, spelled in the chip's tooltip. Durable scheduled
 /// tasks and workflows have no kind here because nothing attributes them to a
 /// pane: they are registered app-wide, so they stay on the app-level cue.

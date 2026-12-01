@@ -2575,6 +2575,292 @@ mod tests {
         );
     }
 
+    /// Seed a conversation over a real workspace of Markdown files. The files
+    /// exist on disk before the state refreshes, which is the only way an
+    /// artifact can enter the list.
+    fn seed_artifact_conversation(
+        state: &Rc<RefCell<UiState>>,
+        desktop: &DesktopState,
+        dir: &Path,
+        files: &[(&str, &str)],
+    ) -> (String, std::path::PathBuf) {
+        let workspace = dir.join("workspace");
+        std::fs::create_dir_all(&workspace).expect("workspace dir");
+        for (name, body) in files {
+            std::fs::write(workspace.join(name), body).expect("seed markdown");
+        }
+        let chat_id = desktop
+            .create_chat("Artifacts", None, None)
+            .expect("create chat");
+        desktop
+            .set_chat_working_dir(&chat_id, workspace.to_str().expect("workspace path"))
+            .expect("set workspace");
+        let now = chrono::Utc::now().to_rfc3339();
+        let store = desktop.store_clone();
+        store
+            .insert_chat_message(
+                "artifact-user",
+                &chat_id,
+                "user",
+                "write the docs",
+                None,
+                &now,
+            )
+            .expect("seed user row");
+        {
+            let mut s = state.borrow_mut();
+            s.selected_id = Some(chat_id.clone());
+            let active = s.active_pane_id;
+            let session = s.pane_sessions.entry(active).or_default();
+            session.conversation_id = chat_id.clone();
+            session.path = workspace.to_string_lossy().into_owned();
+            s.refresh_messages(desktop);
+            s.right_sidebar_open = true;
+            s.side_tabs = vec![SideTabKind::Overview];
+            s.active_side_tab = 0;
+            s.overview_expanded_sections.clear();
+        }
+        (chat_id, workspace)
+    }
+
+    /// The Overview and the tasks rail both count the real files, show the
+    /// last four, and expand through See all. Both themes draw the same rows.
+    #[test]
+    fn artifacts_list_real_markdown_last_four_in_overview_and_rail() {
+        for light in [false, true] {
+            let mut app = AppContext::default();
+            if light {
+                app.theme = goble_ui::theme::Theme::light();
+            }
+            let (mut root, state, dir, desktop) = app_root_for_with_desktop(&app);
+            let files: Vec<(String, String)> = (1..=6)
+                .map(|index| {
+                    (
+                        format!("artifact-{index:02}.md"),
+                        format!("# Artifact {index:02}\n\nBody of document {index:02}.\n"),
+                    )
+                })
+                .collect();
+            let files: Vec<(&str, &str)> = files
+                .iter()
+                .map(|(name, body)| (name.as_str(), body.as_str()))
+                .collect();
+            let (_chat_id, workspace) =
+                seed_artifact_conversation(&state, &desktop, dir.path(), &files);
+            assert_eq!(
+                state.borrow().artifacts().len(),
+                6,
+                "all six real files are discovered"
+            );
+            assert_eq!(
+                state.borrow().artifacts()[0].display_path,
+                "artifact-01.md",
+                "the row keeps the workspace-relative path"
+            );
+
+            let commands = render_element(&mut root, window(), &app);
+            let texts = drawn_texts(&commands);
+            for expected in [
+                "Artifacts",
+                "6",
+                "Artifact 03",
+                "Artifact 04",
+                "Artifact 05",
+                "Artifact 06",
+            ] {
+                assert!(
+                    texts.iter().any(|text| text == expected),
+                    "the Overview draws {expected:?}: {texts:?}"
+                );
+            }
+            for folded in ["Artifact 01", "Artifact 02"] {
+                assert!(
+                    !texts.iter().any(|text| text == folded),
+                    "the Overview folds {folded:?} away: {texts:?}"
+                );
+            }
+            assert!(
+                texts.iter().any(|text| text == "See all"),
+                "the folded Overview offers See all: {texts:?}"
+            );
+
+            let see_all = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. } if text == "See all" => {
+                        Some(*origin + vec2f(10.0, 5.0))
+                    }
+                    _ => None,
+                })
+                .expect("the Artifacts See all control");
+            click(&mut root, &app, see_all);
+            let commands = render_element(&mut root, window(), &app);
+            let texts = drawn_texts(&commands);
+            for expected in ["Artifact 01", "Artifact 02", "Artifact 03", "See less"] {
+                assert!(
+                    texts.iter().any(|text| text == expected),
+                    "the expanded Overview draws {expected:?}: {texts:?}"
+                );
+            }
+
+            // The tasks rail is the third surface: same count and last-four
+            // rule, independent of the Overview's own expansion.
+            {
+                let mut s = state.borrow_mut();
+                s.overview_expanded_sections.clear();
+                s.side_tabs = vec![SideTabKind::TaskOutput];
+                s.active_side_tab = 0;
+                s.side_rail_open = true;
+                let active = s.active_pane_id;
+                s.terminal.borrow_mut().sessions.insert(
+                    active,
+                    crate::terminal::TerminalSession::preview_screen("hi"),
+                );
+            }
+            let commands = render_element(&mut root, window(), &app);
+            let texts = drawn_texts(&commands);
+            for expected in ["Artifacts", "6", "Artifact 03", "Artifact 06", "See all"] {
+                assert!(
+                    texts.iter().any(|text| text == expected),
+                    "the tasks rail draws {expected:?}: {texts:?}"
+                );
+            }
+            for folded in ["Artifact 01", "Artifact 02"] {
+                assert!(
+                    !texts.iter().any(|text| text == folded),
+                    "the tasks rail keeps the last four only, without {folded:?}: {texts:?}"
+                );
+            }
+            let rail_see_all = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. } if text == "See all" => {
+                        Some(*origin + vec2f(10.0, 5.0))
+                    }
+                    _ => None,
+                })
+                .expect("the rail's Artifacts See all control");
+            click(&mut root, &app, rail_see_all);
+            let commands = render_element(&mut root, window(), &app);
+            let texts = drawn_texts(&commands);
+            for expected in ["Artifact 01", "Artifact 02", "See less"] {
+                assert!(
+                    texts.iter().any(|text| text == expected),
+                    "the tasks rail expands through See all and draws {expected:?}: {texts:?}"
+                );
+            }
+            let _ = workspace;
+        }
+    }
+
+    /// Clicking an artifact opens the side panel's file tab and draws the file
+    /// through the Markdown renderer: headings, lists, code, tables, links and
+    /// blockquotes keep their shape instead of the source text.
+    #[test]
+    fn opening_an_artifact_renders_formatted_markdown() {
+        for light in [false, true] {
+            let mut app = AppContext::default();
+            if light {
+                app.theme = goble_ui::theme::Theme::light();
+            }
+            let (mut root, state, dir, desktop) = app_root_for_with_desktop(&app);
+            let markdown = "# Formatted Guide\n\n\
+                Intro paragraph with **bold** text.\n\n\
+                ## Checklist\n\n- alpha\n- beta\n\n\
+                ```rust\nfn main() {}\n```\n\n\
+                | Name | Value |\n| --- | --- |\n| rows | 2 |\n\n\
+                > quoted line\n\n\
+                [Goble](https://goble.dev)\n";
+            let (_chat_id, workspace) =
+                seed_artifact_conversation(&state, &desktop, dir.path(), &[("guide.md", markdown)]);
+            let path = workspace.join("guide.md");
+            state
+                .borrow_mut()
+                .open_artifact(path.to_string_lossy().into_owned());
+            {
+                let s = state.borrow();
+                assert!(
+                    s.side_file_formatted,
+                    "the tab is the formatted artifact view"
+                );
+                assert!(
+                    s.side_tabs.contains(&SideTabKind::FileTab),
+                    "the artifact opens in the side panel's file tab"
+                );
+            }
+            let commands = render_element(&mut root, window(), &app);
+            let texts = drawn_texts(&commands);
+            // Highlighted code arrives as syntax runs, so the formatter's
+            // own tokens are the evidence that the block was parsed rather
+            // than printed as source.
+            for expected in [
+                "Formatted Guide",
+                "Checklist",
+                "alpha",
+                "rust",
+                "fn",
+                "main",
+                "{}",
+                "rows",
+                "quoted line",
+                "Goble",
+            ] {
+                assert!(
+                    texts.iter().any(|text| text == expected),
+                    "the formatted artifact draws {expected:?}: {texts:?}"
+                );
+            }
+            for raw in ["# Formatted Guide", "## Checklist", "- alpha"] {
+                assert!(
+                    !texts.iter().any(|text| text == raw),
+                    "the artifact is not drawn as raw Markdown ({raw:?}): {texts:?}"
+                );
+            }
+        }
+    }
+
+    /// No Markdown file means no artifacts: both surfaces say so with a zero
+    /// count instead of hiding the section or inventing a row.
+    #[test]
+    fn artifacts_empty_state_is_explicit_in_overview_and_rail() {
+        for light in [false, true] {
+            let mut app = AppContext::default();
+            if light {
+                app.theme = goble_ui::theme::Theme::light();
+            }
+            let (mut root, state, dir, desktop) = app_root_for_with_desktop(&app);
+            seed_artifact_conversation(&state, &desktop, dir.path(), &[]);
+            assert!(state.borrow().artifacts().is_empty());
+            let commands = render_element(&mut root, window(), &app);
+            let texts = drawn_texts(&commands);
+            for expected in ["Artifacts", "0", "No artifacts yet"] {
+                assert!(
+                    texts.iter().any(|text| text == expected),
+                    "the empty Overview draws {expected:?}: {texts:?}"
+                );
+            }
+            {
+                let mut s = state.borrow_mut();
+                s.side_tabs = vec![SideTabKind::TaskOutput];
+                s.active_side_tab = 0;
+                s.side_rail_open = true;
+                let active = s.active_pane_id;
+                s.terminal.borrow_mut().sessions.insert(
+                    active,
+                    crate::terminal::TerminalSession::preview_screen("hi"),
+                );
+            }
+            let commands = render_element(&mut root, window(), &app);
+            let texts = drawn_texts(&commands);
+            for expected in ["Artifacts", "0", "No artifacts yet"] {
+                assert!(
+                    texts.iter().any(|text| text == expected),
+                    "the empty tasks rail draws {expected:?}: {texts:?}"
+                );
+            }
+        }
+    }
+
     /// 640: See all is text only — muted at rest, normal ink under the pointer,
     /// with no background band added.
     #[test]

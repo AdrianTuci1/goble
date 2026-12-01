@@ -442,6 +442,8 @@ pub struct UiActions {
     pub on_explorer_file_click: Rc<RefCell<dyn FnMut(String)>>,
     /// Y: open a file in the side panel's Files tab (no pane split).
     pub on_open_file_side: Rc<RefCell<dyn FnMut(String)>>,
+    /// Open a Markdown artifact in the side panel's file tab, formatted.
+    pub on_open_artifact: Rc<RefCell<dyn FnMut(String)>>,
     /// Y: show the Files tab without naming a new file.
     pub on_open_files_tab: Rc<RefCell<dyn FnMut()>>,
     /// 285: open the workspace file explorer from the Files side tab.

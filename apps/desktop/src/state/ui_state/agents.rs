@@ -85,6 +85,17 @@ impl UiState {
             }
             overlay_in_flight(&mut rt.messages, &rt.in_flight_tools);
         }
+        // A finished write is the moment a document appears or changes, so
+        // the artifact list is refreshed from that tool call immediately: the
+        // next frame draws it without waiting for the store's turn re-read.
+        if call.status != ToolCallStatus::Running {
+            let workspace = self
+                .pane_sessions
+                .get(&pane_id)
+                .map(|session| session.path.clone())
+                .unwrap_or_default();
+            self.record_artifact_write(&call.chat_id, &call.arguments, &workspace);
+        }
         if pane_id == self.active_pane_id {
             self.sync_active_view();
         }

@@ -32,15 +32,17 @@ use std::time::SystemTime;
 use goble_ui::elements::diff::{DiffHighlightJob, PreparedDiff};
 use goble_ui::elements::interactive::{contains, handle_mouse_event, InteractiveState};
 use goble_ui::elements::{
-    file_icon_name, AppContext, Axis, Button, ButtonVariant, Code, ConstrainedBox, Container,
-    CrossAxisAlignment, Dialog, EdgeInsets, Element, Empty, EventContext, Expanded, Fill, Flex,
-    Icon, KeyHandler, LayoutContext, LineRuns, MainAxisSize, PaintContext, Point, Scrollable,
-    SizeConstraint, Spacer, Stack, Text, TextArea, Tooltip, TooltipPosition, TopbarButton,
+    file_icon_name, AppContext, Axis, Button, ButtonVariant, ChatMessageBubble, Code,
+    ConstrainedBox, Container, CrossAxisAlignment, Dialog, EdgeInsets, Element, Empty,
+    EventContext, Expanded, Fill, Flex, Icon, KeyHandler, LayoutContext, LineRuns, MainAxisSize,
+    PaintContext, Point, Scrollable, SizeConstraint, Spacer, Stack, Text, TextArea, Tooltip,
+    TooltipPosition, TopbarButton,
 };
 use goble_ui::event::DispatchedEvent;
 use goble_ui::geometry::{rectf, Vector2F};
 use goble_ui::syntax::{HighlightedLine, HighlightedSpans};
 use goble_ui::theme::{ColorToken, FontFamily, SpacingToken};
+use goble_ui::{ChatAction, ChatMessage, ChatRole};
 
 use super::chat;
 use super::{UiActions, UiSnapshot};
@@ -160,6 +162,13 @@ impl std::fmt::Debug for FileContent {
 }
 
 impl FileContent {
+    /// The file's whole text, when the read took it whole. `None` for a file
+    /// that was too large or not text, which is also the case a Markdown
+    /// artifact cannot be rendered from.
+    pub(crate) fn text(&self) -> Option<&str> {
+        self.text.as_deref().map(String::as_str)
+    }
+
     /// The file's lines as the highlighted runs of its own type, one entry per
     /// line the body shows.
     pub(crate) fn runs(&self) -> Option<&Rc<Vec<HighlightedLine>>> {
@@ -1166,6 +1175,62 @@ pub(crate) fn build_file_view_without_header(
     path: &str,
 ) -> Box<dyn Element> {
     build_file_view_impl(app, state, actions, pane_id, path, false)
+}
+
+/// The side panel's formatted Markdown artifact view.
+///
+/// The file's real text is parsed by the same `goble-ui` Markdown renderer the
+/// chat transcript uses, so headings, paragraphs, lists, fenced code, tables,
+/// links and blockquotes keep their shape. It is read here from the snapshot's
+/// file cache (the side file was read once this frame), not per paint.
+pub(crate) fn build_artifact_view(
+    app: &AppContext,
+    state: &UiSnapshot,
+    actions: &UiActions,
+    pane_id: u64,
+    path: &str,
+) -> Box<dyn Element> {
+    let text = state
+        .pane_files
+        .get(&pane_id)
+        .and_then(|content| content.text())
+        .map(str::to_string)
+        .filter(|text| !text.trim().is_empty());
+    let body: Box<dyn Element> = match text {
+        Some(text) => {
+            let message = ChatMessage::from_markdown(ChatRole::Assistant, text);
+            let on_url = actions.on_open_url.clone();
+            let on_copy = actions.on_copy_terminal.clone();
+            let on_file = actions.on_explorer_file_click.clone();
+            let bubble = ChatMessageBubble::new(message.role, message.fragments).with_on_action(
+                move |action: ChatAction| match action {
+                    ChatAction::OpenUrl(url) => (on_url.borrow_mut())(url),
+                    ChatAction::CopyText(text) => (on_copy.borrow_mut())(text),
+                    ChatAction::OpenFile(path) => (on_file.borrow_mut())(path),
+                    _ => {}
+                },
+            );
+            Flex::row()
+                .with_main_axis_size(MainAxisSize::Max)
+                .with_cross_axis_alignment(CrossAxisAlignment::Start)
+                .with_child(Expanded::new(Box::new(bubble)).finish())
+                .finish()
+        }
+        None => Text::new(format!(
+            "This Markdown document cannot be read as text: {}",
+            crate::state::display_path(path)
+        ))
+        .with_font_size(12.0)
+        .with_theme_color(ColorToken::Muted, app)
+        .finish(),
+    };
+    let body = Container::new(body)
+        .with_padding(EdgeInsets::new(16.0, 18.0, 20.0, 18.0))
+        .finish();
+    let scroll = state.file_scroll.get(&pane_id).cloned().unwrap_or_default();
+    Scrollable::new(body, Axis::Vertical)
+        .with_state(scroll)
+        .finish()
 }
 
 fn build_file_view_impl(

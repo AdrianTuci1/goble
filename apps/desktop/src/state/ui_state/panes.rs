@@ -536,5 +536,9 @@ impl UiState {
         // conversation and chosen in its composer, so a viewer pane draws the
         // control beside the send affordance and the submit carries it (A3).
         self.adopt_environment(pane_id, conv, routing, desktop);
+        // The conversation's artifacts are files, so they are re-read with the
+        // transcript: a load, a tool write, or a re-read after a turn all land
+        // here. Nothing is drawn until a real `.md` file exists.
+        self.refresh_artifacts(conv, desktop);
     }
 }

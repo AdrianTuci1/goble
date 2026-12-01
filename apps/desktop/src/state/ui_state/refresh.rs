@@ -64,7 +64,31 @@ impl UiState {
         self.last_opened_file = Some(path.clone());
         self.side_files_show_explorer = false;
         self.side_file = Some(path);
+        self.side_file_formatted = false;
         self.add_side_tab(super::SideTabKind::Files);
+        self.right_sidebar_open = true;
+    }
+
+    /// Open a Markdown artifact in the side panel's file tab, rendered as
+    /// formatted Markdown rather than the ordinary text editor. The tab still
+    /// names the real file, so every other file control keeps working.
+    pub fn open_artifact(&mut self, path: String) {
+        self.last_opened_file = Some(path.clone());
+        self.side_files_show_explorer = false;
+        self.side_file = Some(path.clone());
+        self.side_file_tab = Some(path);
+        self.side_file_formatted = true;
+        match self
+            .side_tabs
+            .iter()
+            .position(|tab| *tab == super::SideTabKind::FileTab)
+        {
+            Some(index) => self.active_side_tab = index,
+            None => {
+                self.side_tabs.push(super::SideTabKind::FileTab);
+                self.active_side_tab = self.side_tabs.len() - 1;
+            }
+        }
         self.right_sidebar_open = true;
     }
 
@@ -87,6 +111,7 @@ impl UiState {
             self.close_pane(id, None);
         }
         self.side_files_show_explorer = true;
+        self.side_file_formatted = false;
         self.add_side_tab(super::SideTabKind::Files);
         self.right_sidebar_open = true;
     }
@@ -472,6 +497,8 @@ impl UiState {
             review_commit_open: std::rc::Rc::new(std::cell::RefCell::new(false)),
             side_review: None,
             side_file: None,
+            side_file_formatted: false,
+            conversation_artifacts: HashMap::new(),
             side_file_tab: None,
             last_opened_file: None,
             side_files_show_explorer: false,

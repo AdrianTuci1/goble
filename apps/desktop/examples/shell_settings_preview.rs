@@ -538,6 +538,24 @@ fn main() -> anyhow::Result<()> {
                 SettingsCategory::Shortcuts,
             ),
             (
+                "artifacts-overview",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "artifacts-open",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "artifacts-rail",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
                 "new-conversation-hover",
                 vec2f(1600.0, 1000.0),
                 false,
@@ -1175,6 +1193,66 @@ fn main() -> anyhow::Result<()> {
                 if name == "topbar-nav-back" {
                     s.nav_back.push("previous-conversation".to_string());
                     s.nav_forward.clear();
+                }
+                if name == "artifacts-open" {
+                    let docs = repo_path.join("docs");
+                    std::fs::create_dir_all(&docs)?;
+                    let file = docs.join("report.md");
+                    std::fs::write(
+                        &file,
+                        "# PPO training report\n\n## Results\n\n- Reward rose 32%\n- KL stayed under target\n\n```bash\ncargo test -p goble-core\n```\n\n| run | reward |\n| --- | --- |\n| 1 | 0.42 |\n| 2 | 0.55 |\n",
+                    )?;
+                    let file = file.to_string_lossy().to_string();
+                    s.right_sidebar_open = true;
+                    if let Some(conversation) = s.selected_id.clone() {
+                        s.conversation_artifacts.insert(
+                            conversation.clone(),
+                            vec![goble_app::state::Artifact {
+                                path: file.clone(),
+                                display_path: "docs/report.md".to_string(),
+                                conversation_id: conversation,
+                                title: "PPO training report".to_string(),
+                                created_at: "2026-12-01T10:00:00Z".to_string(),
+                                updated_at: "2026-12-01T10:30:00Z".to_string(),
+                                source: goble_app::state::ArtifactSource::Workspace,
+                            }],
+                        );
+                    }
+                    s.open_artifact(file);
+                }
+                if name == "artifacts-overview" || name == "artifacts-rail" {
+                    s.right_sidebar_open = true;
+                    s.side_tabs = vec![if name == "artifacts-overview" {
+                        goble_app::state::SideTabKind::Overview
+                    } else {
+                        goble_app::state::SideTabKind::TaskOutput
+                    }];
+                    s.active_side_tab = 0;
+                    if let Some(conversation) = s.selected_id.clone() {
+                        let titles = [
+                            "PPO training report",
+                            "CARLA evaluation notes",
+                            "Deployment checklist",
+                            "Reward ablation",
+                            "Dataset audit",
+                        ];
+                        s.conversation_artifacts.insert(
+                            conversation.clone(),
+                            titles
+                                .iter()
+                                .enumerate()
+                                .map(|(index, title)| goble_app::state::Artifact {
+                                    path: format!("/tmp/artifacts/{index}.md"),
+                                    display_path: format!("docs/{index}.md"),
+                                    conversation_id: conversation.clone(),
+                                    title: (*title).to_string(),
+                                    created_at: "2026-12-01T10:00:00Z".to_string(),
+                                    updated_at: "2026-12-01T10:30:00Z".to_string(),
+                                    source: goble_app::state::ArtifactSource::Workspace,
+                                })
+                                .collect(),
+                        );
+                    }
                 }
                 if name == "side-automations"
                     || name == "automations-wide"

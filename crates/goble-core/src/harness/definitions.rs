@@ -51,7 +51,7 @@ fn shell_guidance() -> &'static str {
 pub(crate) const SPAWN_SUBAGENT_TOOL: &str = "spawn_subagent";
 
 pub(crate) fn harness_tool_definitions() -> Vec<ToolDefinition> {
-    vec![
+    let mut tools = vec![
         ToolDefinition {
             name: "create_agent".to_string(),
             description: "Create a new agent.".to_string(),
@@ -515,5 +515,17 @@ pub(crate) fn harness_tool_definitions() -> Vec<ToolDefinition> {
                 "required": ["agent_id"]
             }),
         },
-    ]
+    ];
+    // Fixture runs against small-context hosted models need the same harness
+    // behaviour without the whole tool catalog. Opt-in only; the product sends
+    // the complete catalog.
+    if std::env::var("GOBLE_MINIMAL_TOOLS").is_ok() {
+        tools.retain(|tool| {
+            matches!(
+                tool.name.as_str(),
+                "run_command" | "read_file" | "write_file" | "search_files"
+            )
+        });
+    }
+    tools
 }

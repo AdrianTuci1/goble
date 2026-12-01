@@ -206,6 +206,11 @@ pub fn harness_sandbox_profile() -> SandboxProfile {
 /// harness/app process — so model calls stay unconfined. Callers can pass the
 /// result straight to [`SandboxedCommandRunner::with_sandbox`].
 pub fn harness_sandbox() -> Option<Box<dyn Sandbox>> {
+    // Containers without user namespaces cannot start bwrap; an explicit opt-out
+    // keeps the harness usable there with the runner's own gates.
+    if std::env::var("GOBLE_NO_SANDBOX").is_ok() {
+        return None;
+    }
     let sb = sandbox_for(harness_sandbox_profile());
     match sb.prepare(&goble_sandbox::PreparedCommand::new("echo")) {
         Ok(()) => Some(sb),

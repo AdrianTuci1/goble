@@ -485,7 +485,11 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
             .with_corner_radius(12.0)
             .finish()
     } else if state.side_panel_maximized && state.right_sidebar_open {
-        shell::build_workspace_surface(app, chrome::build_side_panel(app, state, actions))
+        shell::build_workspace_surface(
+            app,
+            chrome::build_side_panel(app, state, actions),
+            state.responsive.sidebar_shown(state.sidebar_visible),
+        )
     } else {
         let row: Box<dyn Element> = if side_split {
             let panel = chrome::build_side_panel(app, state, actions);
@@ -502,7 +506,11 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
         } else {
             main
         };
-        shell::build_workspace_surface(app, row)
+        shell::build_workspace_surface(
+            app,
+            row,
+            state.responsive.sidebar_shown(state.sidebar_visible),
+        )
     };
     // 682-685: Automations replaces the workspace + side panel as a full
     // content page; the sidebar stays visible and usable.

@@ -139,11 +139,15 @@ impl Element for WorkspaceSurface {
 /// Wrap `content` in the shell's workspace sheet. The sheet is flush at the
 /// leading/top edges; the shell's grey `Surface` shows only in the equal
 /// [`WORKSPACE_MARGIN`] strip on the right/bottom and in the rounded corners.
-pub fn build_workspace_surface(app: &AppContext, content: Box<dyn Element>) -> Box<dyn Element> {
+pub fn build_workspace_surface(
+    app: &AppContext,
+    content: Box<dyn Element>,
+    sidebar_shown: bool,
+) -> Box<dyn Element> {
     let sheet = WorkspaceSurface::new(content, app).finish();
     Container::new(sheet)
         .with_padding(EdgeInsets::new(
-            0.0,
+            if sidebar_shown { 0.0 } else { WORKSPACE_MARGIN },
             0.0,
             WORKSPACE_MARGIN,
             WORKSPACE_MARGIN,

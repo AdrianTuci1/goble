@@ -63,16 +63,20 @@ enum Scene {
     AnimMid,
     SplitDownSideOpen,
     SplitDownClosed,
+    CollapsedClosed,
+    CollapsedOpen,
 }
 
 impl Scene {
-    fn all() -> [Self; 5] {
+    fn all() -> [Self; 7] {
         [
             Self::Closed,
             Self::Open,
             Self::AnimMid,
             Self::SplitDownSideOpen,
             Self::SplitDownClosed,
+            Self::CollapsedClosed,
+            Self::CollapsedOpen,
         ]
     }
 
@@ -83,6 +87,8 @@ impl Scene {
             Self::AnimMid => "sheet-layout-anim-mid",
             Self::SplitDownSideOpen => "sheet-layout-split-down-side-open",
             Self::SplitDownClosed => "sheet-layout-split-down-closed",
+            Self::CollapsedClosed => "sheet-layout-sidebar-collapsed-closed",
+            Self::CollapsedOpen => "sheet-layout-sidebar-collapsed-open",
         }
     }
 
@@ -97,6 +103,12 @@ impl Scene {
                 "split-down + side panel: individually rounded panes, leftover gap with the X"
             }
             Self::SplitDownClosed => "after the gap X: content-down closed, the gap is gone",
+            Self::CollapsedClosed => {
+                "sidebar retracted: the sheet gains the 6 pt left inset and a visible left radius"
+            }
+            Self::CollapsedOpen => {
+                "sidebar retracted + side panel open: 6 pt inset on left/right/bottom"
+            }
         }
     }
 
@@ -159,8 +171,8 @@ fn build_scene(
         s.show_llm_key_banner = false;
         s.show_onboarding_tip = false;
         s.crons_open = false;
-        s.right_sidebar_open = false;
-        s.sidebar_visible = true;
+        s.right_sidebar_open = matches!(scene, Scene::Open | Scene::CollapsedOpen);
+        s.sidebar_visible = !matches!(scene, Scene::CollapsedClosed | Scene::CollapsedOpen);
         s.chat_messages = vec![
             ChatMessage::new(
                 ChatRole::User,
@@ -190,8 +202,8 @@ fn build_scene(
         let pane_id = s.active_pane_id;
         s.pane_sessions.entry(pane_id).or_insert_with(chat_session);
         match scene {
-            Scene::Closed => {}
-            Scene::Open => {
+            Scene::Closed | Scene::CollapsedClosed => {}
+            Scene::Open | Scene::CollapsedOpen => {
                 s.right_sidebar_open = true;
             }
             Scene::AnimMid => {
@@ -273,9 +285,16 @@ fn print_sheet(scene: Scene, commands: &[RenderCommand], app: &AppContext, size:
         right,
         bottom
     );
+    let collapsed = matches!(scene, Scene::CollapsedClosed | Scene::CollapsedOpen);
+    let left = if collapsed {
+        sheet.min_x()
+    } else {
+        sheet.min_x() - SIDEBAR_WIDTH
+    };
+    let expected_left = if collapsed { WORKSPACE_MARGIN } else { 0.0 };
     assert!(
-        (sheet.min_x() - SIDEBAR_WIDTH).abs() < 1.0,
-        "{scene:?}: flush to the sidebar: {:?}",
+        (left - expected_left).abs() < 1.0,
+        "{scene:?}: left inset {left}, expected {expected_left} (sheet x {})",
         sheet.min_x()
     );
     assert!(

@@ -6282,8 +6282,8 @@ mod tests {
         let main_gutter = main.min_x() - crate::ui::SIDEBAR_WIDTH;
         let content_width = window().x - crate::ui::SIDEBAR_WIDTH;
         let sheet_width = content_width - shell::WORKSPACE_MARGIN;
-        let side_width = sheet_width
-            * resolved_side_split_ratio(state.borrow().side_split_ratio, sheet_width);
+        let side_width =
+            sheet_width * resolved_side_split_ratio(state.borrow().side_split_ratio, sheet_width);
         let side_left = crate::ui::SIDEBAR_WIDTH + sheet_width - side_width;
         let side_gutter = side.min_x() - side_left;
         assert!(

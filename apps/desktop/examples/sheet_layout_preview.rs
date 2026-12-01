@@ -38,7 +38,8 @@ use std::time::{Duration, Instant};
 
 use goble_app::root_view::RootView;
 use goble_app::state::{PaneSession, SidePanelAnimation, UiState};
-use goble_app::ui::shell::{TOPBAR_HEIGHT, WORKSPACE_MARGIN, WORKSPACE_RADIUS};
+use goble_app::ui::chrome::CHROME_HEIGHT;
+use goble_app::ui::shell::{WORKSPACE_MARGIN, WORKSPACE_RADIUS};
 use goble_app::ui::{Pane, PaneKind, Space, SplitDir, SIDEBAR_WIDTH};
 use goble_core::store::Store;
 use goble_desktop_service::{DesktopState, ThreadStore};
@@ -159,6 +160,7 @@ fn build_scene(
         s.show_onboarding_tip = false;
         s.crons_open = false;
         s.right_sidebar_open = false;
+        s.sidebar_visible = true;
         s.chat_messages = vec![
             ChatMessage::new(
                 ChatRole::User,
@@ -267,7 +269,7 @@ fn print_sheet(scene: Scene, commands: &[RenderCommand], app: &AppContext, size:
         sheet.height(),
         WORKSPACE_RADIUS,
         sheet.min_x() - SIDEBAR_WIDTH,
-        sheet.min_y() - TOPBAR_HEIGHT,
+        sheet.min_y() - CHROME_HEIGHT,
         right,
         bottom
     );
@@ -277,7 +279,7 @@ fn print_sheet(scene: Scene, commands: &[RenderCommand], app: &AppContext, size:
         sheet.min_x()
     );
     assert!(
-        (sheet.min_y() - TOPBAR_HEIGHT).abs() < 1.0,
+        (sheet.min_y() - CHROME_HEIGHT).abs() < 1.0,
         "{scene:?}: flush under the topbar: {:?}",
         sheet.min_y()
     );
@@ -301,7 +303,7 @@ fn print_panes(
             .total_cmp(&b.1.min_y())
             .then(a.1.min_x().total_cmp(&b.1.min_x()))
     });
-    for (id, frame) in &frames {
+    for (index, (id, frame)) in frames.iter().enumerate() {
         println!(
             "   pane {id}: {:.1},{:.1} {:.1}x{:.1} | sheet left {:.1} top {:.1} right {:.1} bottom {:.1}",
             frame.min_x(),
@@ -313,10 +315,24 @@ fn print_panes(
             sheet.max_x() - frame.max_x(),
             sheet.max_y() - frame.max_y()
         );
+        // Every pane is flush with the sheet's leading edge; the first pane is
+        // flush under the topbar and the last pane flush with the bottom, while
+        // the panes between them only leave the split gap.
         assert!(
-            (frame.min_x() - sheet.min_x()).abs() < 0.5
-                && (frame.min_y() - sheet.min_y()).abs() < 0.5,
-            "{scene:?}: pane {id} has no leading/top sheet padding: {frame:?} vs {sheet:?}"
+            (frame.min_x() - sheet.min_x()).abs() < 0.5,
+            "{scene:?}: pane {id} has no leading sheet padding: {frame:?} vs {sheet:?}"
+        );
+        if index == 0 {
+            assert!(
+                (frame.min_y() - sheet.min_y()).abs() < 0.5,
+                "{scene:?}: pane {id} has no top sheet padding: {frame:?} vs {sheet:?}"
+            );
+        }
+    }
+    if let Some((id, frame)) = frames.last() {
+        assert!(
+            (frame.max_y() - sheet.max_y()).abs() < 0.5,
+            "{scene:?}: pane {id} is flush with the sheet bottom: {frame:?} vs {sheet:?}"
         );
     }
     if frames.len() == 2 {

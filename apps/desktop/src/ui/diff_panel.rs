@@ -228,8 +228,7 @@ pub(crate) fn build_diff_pane(
         } else {
             0.0
         };
-        let content_width =
-            (pane_width - rail_width - if sidebar { 1.0 } else { 0.0 }).max(200.0);
+        let content_width = (pane_width - rail_width - if sidebar { 1.0 } else { 0.0 }).max(200.0);
         if commit_open {
             column = column.with_child(commit_bar(
                 app,

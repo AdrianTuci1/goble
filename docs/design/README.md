@@ -208,6 +208,14 @@ card on the chat background, "N files changed" + counts + chevron and a
 Review button, expanding to full-path rows with counts flush right; on narrow
 widths only the path shrinks, with a leading ellipsis.
 
+The transcript closes a reply that still has work in flight with its running-work
+summary (`running-summary-*`): a muted tool-row line just above the fork/usage
+row in the exact forms `1 task running`, `2 tasks and 3 subagents running`,
+`1 task and 1 subagent running` and `1 subagent running`, with no row when
+nothing runs. Hovering it opens the card list with one icon/name/status row per
+live task or subagent and a Stop at each card's trailing edge; the set covers
+every form plus the open popover, dark and light.
+
 The transcript also carries the expandable 1 px-border cards (`chat-questions-*`,
 `chat-steps-*`, `chat-command-*`): the questions card has an "N questions"
 header with the side-question glyph, bold questions and muted recommended

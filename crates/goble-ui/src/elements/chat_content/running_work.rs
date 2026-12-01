@@ -35,6 +35,10 @@ use crate::theme::{ColorToken, SpacingToken};
 const PANEL_GAP: f32 = popover::GAP;
 /// The popover's label in the window's shared open-menu state.
 const MENU_ID: MenuId = "chat.running-work";
+/// The widest the card list grows: the shared popover scale's ceiling. The
+/// cards carry a name, a status, an icon and a Stop on one line, so they take
+/// the full band rather than the narrower stat-dialog minimum.
+const PANEL_MAX_WIDTH: f32 = 440.0;
 /// One card's own padding.
 const CARD_PADDING: EdgeInsets = EdgeInsets {
     left: 8.0,
@@ -380,9 +384,11 @@ impl Element for RunningWorkSummary {
             let available = if constraint.max.x.is_finite() {
                 constraint.max.x
             } else {
-                popover::WIDTH
+                PANEL_MAX_WIDTH
             };
-            let width = popover::width(available);
+            let width = available
+                .min(PANEL_MAX_WIDTH)
+                .max(popover::MIN_WIDTH.min(available));
             let height = if constraint.max.y.is_finite() {
                 constraint.max.y.min(popover::MAX_HEIGHT)
             } else {

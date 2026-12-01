@@ -953,12 +953,11 @@ fn main() -> anyhow::Result<()> {
                             let pane = s.active_pane_id;
                             s.pane_sessions.entry(pane).or_default().conversation_id =
                                 "preview-main".to_string();
-                            s.side_question_origin =
-                                Some(goble_app::state::SideQuestionOrigin {
-                                    conversation_id: "preview-main".to_string(),
-                                    message_id: "preview-main-turn".to_string(),
-                                    text: "poti sterge podul. Deci ai cum sa il stergi?".to_string(),
-                                });
+                            s.side_question_origin = Some(goble_app::state::SideQuestionOrigin {
+                                conversation_id: "preview-main".to_string(),
+                                message_id: "preview-main-turn".to_string(),
+                                text: "poti sterge podul. Deci ai cum sa il stergi?".to_string(),
+                            });
                             s.pane_runtime.entry(goble_app::state::SIDE_AGENT_PANE_ID).or_default().messages =
                                 vec![
                                     ChatMessage::new(
@@ -982,7 +981,8 @@ fn main() -> anyhow::Result<()> {
                                     conversation_id: "preview-main".to_string(),
                                     title: "Durata PPO Și Generare Video".to_string(),
                                     detail: "Analyzed train_v4_pipelin…".to_string(),
-                                    prompt: "cat dureaza ppo si generarea videoclipului?".to_string(),
+                                    prompt: "cat dureaza ppo si generarea videoclipului?"
+                                        .to_string(),
                                 },
                             );
                         }

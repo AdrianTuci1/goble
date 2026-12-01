@@ -6204,7 +6204,11 @@ mod tests {
             .create_chat("Main conversation", None, None)
             .expect("create main conversation");
         let main_message = desktop
-            .add_chat_message(&main, "user", "poti sterge podul. Deci ai cum sa il stergi?")
+            .add_chat_message(
+                &main,
+                "user",
+                "poti sterge podul. Deci ai cum sa il stergi?",
+            )
             .expect("seed main turn");
         {
             let mut s = state.borrow_mut();
@@ -6213,7 +6217,10 @@ mod tests {
         let source = seed_side_question(
             &state,
             &desktop,
-            &[("user", "cat dureaza ppo?"), ("assistant", "Cateva minute.")],
+            &[
+                ("user", "cat dureaza ppo?"),
+                ("assistant", "Cateva minute."),
+            ],
         );
         let origin_id = desktop
             .list_chat_messages(&main)
@@ -6237,7 +6244,9 @@ mod tests {
             })
             .collect();
         assert!(
-            texts.iter().any(|text| text.starts_with("Started during “poti")),
+            texts
+                .iter()
+                .any(|text| text.starts_with("Started during “poti")),
             "the side bubble's header: {texts:?}"
         );
         let show = commands
@@ -6259,7 +6268,10 @@ mod tests {
             .reveal_request
             .as_ref()
             .expect("Show requests a reveal of the origin row");
-        assert_eq!(reveal.reveal.message_id, origin_id, "the stored origin turn");
+        assert_eq!(
+            reveal.reveal.message_id, origin_id,
+            "the stored origin turn"
+        );
         assert!(
             s.side_questions()
                 .first()
@@ -6288,7 +6300,10 @@ mod tests {
             &desktop,
             &[
                 ("user", "Durata PPO Si Generare Video"),
-                ("assistant", "Analyzed train_v4_pipelin and the export path."),
+                (
+                    "assistant",
+                    "Analyzed train_v4_pipelin and the export path.",
+                ),
             ],
         );
         let commands = render_element(&mut root, window(), &app);
@@ -6328,11 +6343,15 @@ mod tests {
             })
             .collect();
         assert!(
-            texts.iter().any(|text| *text == "Durata PPO Si Generare Video"),
+            texts
+                .iter()
+                .any(|text| *text == "Durata PPO Si Generare Video"),
             "the main composer's blue chip title: {texts:?}"
         );
         assert!(
-            texts.iter().any(|text| *text == "Analyzed train_v4_pipelin and the export path."),
+            texts
+                .iter()
+                .any(|text| *text == "Analyzed train_v4_pipelin and the export path."),
             "the chip's muted continuation: {texts:?}"
         );
 
@@ -6344,8 +6363,7 @@ mod tests {
                 .expect("the queued chip is taken by the send")
         };
         assert!(
-            sent.starts_with("Durata PPO Si Generare Video")
-                && sent.ends_with("and then?"),
+            sent.starts_with("Durata PPO Si Generare Video") && sent.ends_with("and then?"),
             "the send carries the side question before the draft: {sent:?}"
         );
         assert!(
@@ -6704,9 +6722,7 @@ mod tests {
                     rect,
                     corner_radius,
                     ..
-                } if (*corner_radius - popover::RADIUS).abs() < 0.01
-                    && rect.width() > 300.0 =>
-                {
+                } if (*corner_radius - popover::RADIUS).abs() < 0.01 && rect.width() > 300.0 => {
                     Some(*rect)
                 }
                 _ => None,
@@ -6772,10 +6788,7 @@ mod tests {
             .iter()
             .find_map(|command| match command {
                 RenderCommand::DrawIcon {
-                    name,
-                    size,
-                    origin,
-                    ..
+                    name, size, origin, ..
                 } if name == "review-file"
                     && origin.x >= panel.min_x()
                     && origin.x <= panel.max_x()

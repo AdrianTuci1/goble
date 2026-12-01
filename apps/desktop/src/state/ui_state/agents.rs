@@ -820,16 +820,12 @@ impl UiState {
         // large history costs one page per round, never an unbounded read.
         if let Some(desktop) = desktop {
             let mut rounds = 0;
-            while !self
-                .pane_runtime
-                .get(&pane_id)
-                .is_some_and(|runtime| {
-                    runtime
-                        .messages
-                        .iter()
-                        .any(|message| message.id.as_deref() == Some(origin.message_id.as_str()))
-                })
-                && rounds < 64
+            while !self.pane_runtime.get(&pane_id).is_some_and(|runtime| {
+                runtime
+                    .messages
+                    .iter()
+                    .any(|message| message.id.as_deref() == Some(origin.message_id.as_str()))
+            }) && rounds < 64
             {
                 if !self.load_older_chat_page(pane_id, desktop) {
                     break;
@@ -837,15 +833,12 @@ impl UiState {
                 rounds += 1;
             }
         }
-        let mounted = self
-            .pane_runtime
-            .get(&pane_id)
-            .is_some_and(|runtime| {
-                runtime
-                    .messages
-                    .iter()
-                    .any(|message| message.id.as_deref() == Some(origin.message_id.as_str()))
-            });
+        let mounted = self.pane_runtime.get(&pane_id).is_some_and(|runtime| {
+            runtime
+                .messages
+                .iter()
+                .any(|message| message.id.as_deref() == Some(origin.message_id.as_str()))
+        });
         if !mounted {
             return false;
         }
@@ -1182,7 +1175,11 @@ fn origin_preview(text: &str) -> String {
 /// The blue chip's short title: the side question's first line, cut to fit the
 /// chip's leading run.
 fn insert_title(text: &str) -> String {
-    let line = text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("");
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("");
     let mut out: String = line.chars().take(42).collect();
     if line.chars().count() > 42 {
         out.push('…');

@@ -5,7 +5,8 @@ use futures::{Stream, StreamExt};
 use serde::{Deserialize, Serialize};
 
 use crate::llm::{
-    CompletionRequest, CompletionResponse, CompletionStreamEvent, LlmProvider, Message, Role,
+    CompletionRequest, CompletionResponse, CompletionStreamEvent, LlmProvider, LlmToolCall, Message,
+    Role, ToolDefinition,
 };
 
 use super::openai::provider_content;
@@ -38,7 +39,42 @@ struct OllamaRequest {
     model: String,
     messages: Vec<OllamaMessage>,
     stream: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tools: Option<Vec<OllamaTool>>,
     options: Option<serde_json::Map<String, serde_json::Value>>,
+}
+
+#[derive(Debug, Serialize)]
+struct OllamaTool {
+    #[serde(rename = "type")]
+    kind: String,
+    function: OllamaFunction,
+}
+
+#[derive(Debug, Serialize)]
+struct OllamaFunction {
+    name: String,
+    description: String,
+    parameters: serde_json::Value,
+}
+
+fn ollama_tools(tools: Vec<ToolDefinition>) -> Option<Vec<OllamaTool>> {
+    if tools.is_empty() {
+        return None;
+    }
+    Some(
+        tools
+            .into_iter()
+            .map(|tool| OllamaTool {
+                kind: "function".to_string(),
+                function: OllamaFunction {
+                    name: tool.name,
+                    description: tool.description,
+                    parameters: tool.parameters,
+                },
+            })
+            .collect(),
+    )
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -47,6 +83,23 @@ struct OllamaMessage {
     role: String,
     #[serde(default)]
     content: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tool_calls: Option<Vec<OllamaToolCall>>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct OllamaToolCall {
+    #[serde(default)]
+    id: String,
+    function: OllamaToolFunction,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct OllamaToolFunction {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    arguments: serde_json::Value,
 }
 
 #[derive(Debug, Deserialize)]
@@ -75,6 +128,18 @@ fn into_ollama_messages(messages: Vec<Message>) -> Vec<OllamaMessage> {
             }
             .to_string(),
             content: provider_content(&m),
+            tool_calls: m.tool_calls.map(|calls| {
+                calls
+                    .into_iter()
+                    .map(|call| OllamaToolCall {
+                        id: call.id,
+                        function: OllamaToolFunction {
+                            name: call.name,
+                            arguments: call.arguments,
+                        },
+                    })
+                    .collect()
+            }),
         })
         .collect()
 }
@@ -89,19 +154,20 @@ impl LlmProvider for OllamaProvider {
         let mut stream = self.complete_stream(request).await?;
         let mut content = String::new();
         let mut usage = None;
+        let mut tool_calls = Vec::new();
         while let Some(event) = stream.next().await {
             match event {
                 CompletionStreamEvent::AssistantDelta(delta) => content.push_str(&delta),
                 CompletionStreamEvent::ReasoningDelta(_) => {}
+                CompletionStreamEvent::ToolCalls(calls) => tool_calls.extend(calls),
                 CompletionStreamEvent::Usage(reported) => usage = Some(reported),
                 CompletionStreamEvent::Done => {}
                 CompletionStreamEvent::Error(message) => anyhow::bail!(message),
-                _ => {}
             }
         }
         Ok(CompletionResponse {
             content,
-            tool_calls: Vec::new(),
+            tool_calls,
             usage,
         })
     }
@@ -119,10 +185,12 @@ impl LlmProvider for OllamaProvider {
         if let Some(max) = request.max_tokens {
             options.insert("num_predict".to_string(), serde_json::json!(max));
         }
+        let tools = ollama_tools(request.tools);
         let body = OllamaRequest {
             model: request.model,
             messages: into_ollama_messages(request.messages),
             stream: true,
+            tools,
             options: if options.is_empty() {
                 None
             } else {
@@ -176,7 +244,24 @@ impl LlmProvider for OllamaProvider {
                             continue;
                         }
                     };
-                    yield CompletionStreamEvent::AssistantDelta(parsed.message.content);
+                    if !parsed.message.content.is_empty() {
+                        yield CompletionStreamEvent::AssistantDelta(parsed.message.content);
+                    }
+                    if let Some(calls) = parsed.message.tool_calls {
+                        let calls = calls
+                            .into_iter()
+                            .map(|call| LlmToolCall {
+                                id: if call.id.is_empty() {
+                                    format!("ollama-{}", call.function.name)
+                                } else {
+                                    call.id
+                                },
+                                name: call.function.name,
+                                arguments: call.function.arguments,
+                            })
+                            .collect();
+                        yield CompletionStreamEvent::ToolCalls(calls);
+                    }
                     if parsed.done {
                         if parsed.prompt_eval_count.is_some() || parsed.eval_count.is_some() {
                             yield CompletionStreamEvent::Usage(crate::llm::TokenUsage {

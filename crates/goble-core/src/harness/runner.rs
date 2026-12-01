@@ -102,7 +102,7 @@ impl SandboxedCommandRunner {
         )
         .await
         .context("command timed out")?
-        .context("failed to execute command")?;
+        .map_err(|error| anyhow::anyhow!("failed to execute command: {error}"))?;
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
         let body = format!("{stdout}{stderr}").trim().to_string();
@@ -156,7 +156,13 @@ impl SandboxedCommandRunner {
             .to_tokio_command()
             .output()
             .await
-            .map_err(Into::into)
+            .map_err(|error| {
+                anyhow::anyhow!(
+                    "failed to execute command `{}` in `{}`: {error}",
+                    command.program,
+                    command.cwd.display()
+                )
+            })
     }
 }
 

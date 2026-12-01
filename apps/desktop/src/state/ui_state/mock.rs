@@ -224,6 +224,7 @@ impl UiState {
             content_lane_drag_start_pref: None,
             content_lane_drag_moved: false,
             sidebar_visible: true,
+            sidebar_anim: None,
             responsive: Responsive::default(),
             responsive_narrow: false,
             sidebar_narrow_expanded: false,

@@ -118,7 +118,7 @@ impl Element for RootView {
         let state = self.state.borrow();
         // The side panel's opening/closing transition is a short width
         // animation; it needs the active frame rate until it lands.
-        if state.side_panel_animating() {
+        if state.side_panel_animating() || state.sidebar_animating() {
             return true;
         }
         // A finished turn's banner is put away by its own deadline, which is

@@ -50,6 +50,7 @@ impl RootView {
         // snapshot reads the eased fraction, so the clock stops exactly when
         // the panel has reached its final width.
         self.state.borrow_mut().advance_side_panel_animation();
+        self.state.borrow_mut().advance_sidebar_animation();
         // Follow what every pane's own shell reports as its working directory
         // before anything reads a path: the rich input's directory pill, the tab
         // label that derives from it and the explorer all draw from the pane's
@@ -660,6 +661,7 @@ impl RootView {
                 content_lane_dragging: s.content_lane_dragging,
                 content_lane_drag_edge: s.content_lane_drag_edge,
                 sidebar_visible: s.sidebar_visible,
+                sidebar_fraction: s.sidebar_fraction(),
                 responsive: s.responsive,
                 conversations_expanded: s.conversations_expanded,
                 sidebar_view: s.sidebar_view,

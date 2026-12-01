@@ -142,6 +142,56 @@ impl UiState {
     /// is running. With no transition it simply follows the open flag, so a
     /// state set directly (a restore, a test, a preview) draws its final width
     /// on the first frame.
+    /// 832: the sidebar's eased width fraction (`1` expanded, `0` retracted).
+    /// A direct restore/test set draws its final width on the first frame.
+    pub fn sidebar_fraction(&self) -> f32 {
+        match &self.sidebar_anim {
+            Some(animation) => animation
+                .fraction_at(std::time::Instant::now())
+                .clamp(0.0, 1.0),
+            None if self.sidebar_visible => 1.0,
+            None => 0.0,
+        }
+    }
+
+    /// Start the sidebar transition toward its current visibility. The sheet's
+    /// left inset is derived from the same fraction, so the content and the
+    /// side panel move with the column.
+    pub fn start_sidebar_animation(&mut self) {
+        let from = self.sidebar_fraction();
+        self.start_sidebar_animation_from(from);
+    }
+
+    /// Start from a fraction captured before a toggle changed `sidebar_visible`,
+    /// so a collapse always has the previous width as its starting point.
+    pub fn start_sidebar_animation_from(&mut self, from: f32) {
+        let to = if self.sidebar_visible { 1.0 } else { 0.0 };
+        if (from - to).abs() < 0.0001 {
+            self.sidebar_anim = None;
+            return;
+        }
+        self.sidebar_anim = Some(super::SidePanelAnimation {
+            started: std::time::Instant::now(),
+            from,
+            to,
+        });
+    }
+
+    pub fn advance_sidebar_animation(&mut self) {
+        let Some(animation) = self.sidebar_anim else {
+            return;
+        };
+        if std::time::Instant::now().saturating_duration_since(animation.started)
+            >= super::SIDE_PANEL_ANIMATION
+        {
+            self.sidebar_anim = None;
+        }
+    }
+
+    pub fn sidebar_animating(&self) -> bool {
+        self.sidebar_anim.is_some()
+    }
+
     pub fn side_panel_fraction(&self) -> f32 {
         match &self.side_panel_anim {
             Some(animation) => animation
@@ -441,6 +491,7 @@ impl UiState {
             content_lane_drag_start_pref: None,
             content_lane_drag_moved: false,
             sidebar_visible: initial_sidebar_visible(desktop),
+            sidebar_anim: None,
             responsive: Responsive::default(),
             responsive_narrow: false,
             sidebar_narrow_expanded: false,
@@ -1528,6 +1579,25 @@ fn sessions_for_chats(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 832: collapsing the sidebar starts one app-owned transition and the
+    /// sheet inset is derived from the same eased fraction, while the side
+    /// panel keeps its own width.
+    #[test]
+    fn collapsing_the_sidebar_animates_the_sheet_inset_without_moving_the_side_panel() {
+        let mut state = UiState::mock();
+        state.right_sidebar_open = true;
+        state.sidebar_visible = false;
+        state.start_sidebar_animation_from(1.0);
+        let mut animation = state.sidebar_anim.expect("a collapse transition");
+        animation.started = std::time::Instant::now() - super::super::SIDE_PANEL_ANIMATION / 2;
+        state.sidebar_anim = Some(animation);
+        let fraction = state.sidebar_fraction();
+        assert!(fraction > 0.0 && fraction < 1.0, "mid collapse: {fraction}");
+        let inset = crate::ui::shell::WORKSPACE_MARGIN * (1.0 - fraction);
+        assert!(inset > 0.0 && inset < crate::ui::shell::WORKSPACE_MARGIN);
+        assert_eq!(state.side_panel_fraction(), 1.0, "the side panel is untouched");
+    }
 
     /// The card's status is the owning pane's own state: a running turn (and a
     /// turn held on an approval or a question) is `Waiting`, the failure it

@@ -618,6 +618,10 @@ pub struct UiState {
     /// Whether the left conversation sidebar is shown. Toggled by the topbar's
     /// sidebar button; the main area fills the window when it is hidden.
     pub sidebar_visible: bool,
+    /// 832: the app-owned width transition for the sidebar. `Some` while the
+    /// sidebar is collapsing/expanding, so the sheet's left inset and the
+    /// sidebar column move together instead of jumping.
+    pub sidebar_anim: Option<SidePanelAnimation>,
     /// The responsive layout's decisions for the frame being built (see
     /// [`responsive`]): the sidebar auto-collapse, the secondary panels leaving
     /// the view, and the focused-pane fallback. Recomputed every frame from the

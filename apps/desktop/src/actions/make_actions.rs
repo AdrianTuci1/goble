@@ -2659,7 +2659,9 @@ pub fn make_actions(
             // auto-collapsed sidebar over the squeezed panes and leaves the
             // visibility preference for the wide layout (DSH's
             // `narrowExpanded`); above it, it is the ordinary toggle.
+            let sidebar_from = state.sidebar_fraction();
             state.toggle_sidebar_responsive();
+            state.start_sidebar_animation_from(sidebar_from);
             if let Some(desktop) = desktop_toggle_sidebar.as_deref() {
                 if let Err(error) = desktop.set_ui_sidebar_visible(state.sidebar_visible) {
                     log::warn!("set_ui_sidebar_visible failed: {error}");

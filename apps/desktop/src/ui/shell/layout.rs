@@ -54,6 +54,13 @@ impl SidebarLayout {
 
     /// Whether a drag is in progress (carried from app state so it survives
     /// the per-frame rebuild).
+    /// 832: the width this frame, so a collapse can shrink the column while
+    /// the sheet's left inset grows from 0 to 6 px.
+    pub fn with_width(mut self, width: f32) -> Self {
+        self.width = width.max(0.0);
+        self
+    }
+
     pub fn with_dragging(mut self, dragging: bool) -> Self {
         self.dragging = dragging;
         self

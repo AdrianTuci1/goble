@@ -531,6 +531,8 @@ pub struct UiSnapshot {
     pub content_lane_drag_edge: Option<LaneEdge>,
     /// Whether the left conversation sidebar is shown (the user's preference).
     pub sidebar_visible: bool,
+    /// 832: eased sidebar width (1 expanded, 0 retracted) for this frame.
+    pub sidebar_fraction: f32,
     /// The responsive layout's decisions for this frame: whether the sidebar is
     /// auto-collapsed, the secondary panels leave the view and only the active
     /// pane is drawn (see `state::ui_state::responsive`).

@@ -142,12 +142,12 @@ impl Element for WorkspaceSurface {
 pub fn build_workspace_surface(
     app: &AppContext,
     content: Box<dyn Element>,
-    sidebar_shown: bool,
+    sidebar_left_inset: f32,
 ) -> Box<dyn Element> {
     let sheet = WorkspaceSurface::new(content, app).finish();
     Container::new(sheet)
         .with_padding(EdgeInsets::new(
-            if sidebar_shown { 0.0 } else { WORKSPACE_MARGIN },
+            sidebar_left_inset,
             0.0,
             WORKSPACE_MARGIN,
             WORKSPACE_MARGIN,

@@ -478,6 +478,18 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
     // the whole sheet. The two panels paint the same flat `Surface` (see
     // `chrome::build_side_panel`), so the sheet reads as one material. Pages
     // that are not the chat workspace keep the older single-card casing.
+    // 832: one fraction drives both the sidebar column width and the sheet's
+    // left inset, so the collapse moves the content smoothly into the 6 px
+    // inset instead of jumping.
+    let sidebar_fraction = if !state.responsive.sidebar_collapsed
+        && (state.sidebar_visible || state.sidebar_fraction > 0.0)
+    {
+        state.sidebar_fraction
+    } else {
+        0.0
+    };
+    let sidebar_shown = sidebar_fraction > 0.001;
+    let sidebar_left_inset = crate::ui::shell::WORKSPACE_MARGIN * (1.0 - sidebar_fraction);
     let panel_surface = state.current_tab == AppTab::Chat && !dashboard_shown;
     let main: Box<dyn Element> = if !panel_surface {
         Container::new(main)
@@ -488,7 +500,7 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
         shell::build_workspace_surface(
             app,
             chrome::build_side_panel(app, state, actions),
-            state.responsive.sidebar_shown(state.sidebar_visible),
+            sidebar_left_inset,
         )
     } else {
         let row: Box<dyn Element> = if side_split {
@@ -509,7 +521,7 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
         shell::build_workspace_surface(
             app,
             row,
-            state.responsive.sidebar_shown(state.sidebar_visible),
+            sidebar_left_inset,
         )
     };
     // 682-685: Automations replaces the workspace + side panel as a full
@@ -519,12 +531,15 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
     } else {
         main
     };
-    let sidebar_shown = state.responsive.sidebar_shown(state.sidebar_visible);
     let body: Box<dyn Element> = if sidebar_shown {
         let on_drag_start = actions.on_sidebar_drag_start.clone();
         let on_drag_move = actions.on_sidebar_drag_move.clone();
         let on_drag_end = actions.on_sidebar_drag_end.clone();
-        shell::SidebarLayout::new(sidebar, main, state.sidebar_width)
+        shell::SidebarLayout::new(
+            sidebar,
+            main,
+            state.sidebar_width * sidebar_fraction,
+        )
             .with_dragging(state.sidebar_dragging)
             .with_on_drag_start(move |x| (on_drag_start.borrow_mut())(x))
             .with_on_drag_move(move |x| (on_drag_move.borrow_mut())(x))

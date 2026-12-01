@@ -1153,6 +1153,29 @@ pub(crate) fn build_file_view(
     pane_id: u64,
     path: &str,
 ) -> Box<dyn Element> {
+    build_file_view_impl(app, state, actions, pane_id, path, true)
+}
+
+/// 770: the same file surface without its own header, for the floating window
+/// that already draws the single title/breadcrumb bar.
+pub(crate) fn build_file_view_without_header(
+    app: &AppContext,
+    state: &UiSnapshot,
+    actions: &UiActions,
+    pane_id: u64,
+    path: &str,
+) -> Box<dyn Element> {
+    build_file_view_impl(app, state, actions, pane_id, path, false)
+}
+
+fn build_file_view_impl(
+    app: &AppContext,
+    state: &UiSnapshot,
+    actions: &UiActions,
+    pane_id: u64,
+    path: &str,
+    show_header: bool,
+) -> Box<dyn Element> {
     let sm = app.theme.spacing_px(SpacingToken::Sm);
     let file = state.pane_files.get(&pane_id);
     let editor = state
@@ -1216,13 +1239,15 @@ pub(crate) fn build_file_view(
     let mut column = Flex::column()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .with_spacing(sm)
+        .with_spacing(sm);
+    if show_header {
         // The topbar floats over the content, so the body starts under it.
-        .with_child(
+        column = column.with_child(
             Empty::new()
                 .with_size(Vector2F::new(0.0, super::shell::TOPBAR_HEIGHT))
                 .finish(),
         );
+    }
     for (message, color) in marks {
         column = column.with_child(band(app, &message, color));
     }
@@ -1256,10 +1281,14 @@ pub(crate) fn build_file_view(
             ..chat::HeaderSlots::default()
         },
     );
-    let pane = Stack::new()
-        .with_children(vec![content])
-        .with_overlay(header, Vector2F::zero())
-        .finish();
+    let pane: Box<dyn Element> = if show_header {
+        Stack::new()
+            .with_children(vec![content])
+            .with_overlay(header, Vector2F::zero())
+            .finish()
+    } else {
+        content
+    };
     match editor {
         // Cmd/Ctrl+S belongs to the pane rather than to the text field in it,
         // so the shortcut is answered above the body.

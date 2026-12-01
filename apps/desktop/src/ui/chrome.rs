@@ -262,10 +262,35 @@ pub fn build_chrome_row(
     .with_position(TooltipPosition::Below)
     .finish();
     controls = controls.with_child(sidebar_button);
-    // Back/forward are visual navigation controls until the pane history lands;
-    // they render disabled rather than pretending to navigate.
-    controls = controls.with_child(disabled_button(app, "arrow-left", "Back"));
-    controls = controls.with_child(disabled_button(app, "arrow-right", "Forward"));
+    // 772: per-window conversation/view history.
+    let back = actions.on_nav_back.clone();
+    controls = controls.with_child(
+        Tooltip::new(
+            TopbarButton::new(glyph(app, "arrow-left"))
+                .with_size(CONTROL_BUTTON_SIZE)
+                .with_corner_radius(8.0)
+                .with_disabled(!state.can_nav_back)
+                .with_on_click(move || (back.borrow_mut())())
+                .finish(),
+            "Back",
+        )
+        .with_position(TooltipPosition::Below)
+        .finish(),
+    );
+    let forward = actions.on_nav_forward.clone();
+    controls = controls.with_child(
+        Tooltip::new(
+            TopbarButton::new(glyph(app, "arrow-right"))
+                .with_size(CONTROL_BUTTON_SIZE)
+                .with_corner_radius(8.0)
+                .with_disabled(!state.can_nav_forward)
+                .with_on_click(move || (forward.borrow_mut())())
+                .finish(),
+            "Forward",
+        )
+        .with_position(TooltipPosition::Below)
+        .finish(),
+    );
     let on_search = actions.on_spotlight.clone();
     controls = controls.with_child(
         Tooltip::new(
@@ -591,6 +616,35 @@ pub fn build_chrome_row(
     if sidebar_shown {
         // 289: the sidebar column ends on the body's own sidebar edge.
         strip = strip.with_child(vertical_separator(app));
+    }
+    // 771: Automations only hides the CONTENT topbar. The sidebar column's own
+    // strip (traffic lights, nav, search) stays.
+    if state.automations_open {
+        // 771: only the sidebar-width strip is chrome. The rest of the row is
+        // the page's own background, so the content reads as owning the area.
+        let sidebar_bar = ConstrainedBox::new(
+            Container::new(strip.finish())
+                .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
+                .finish(),
+        )
+        .with_width(sidebar_width)
+        .finish();
+        let row = Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_child(sidebar_bar)
+            .with_child(
+                Expanded::new(
+                    Container::new(Empty::new().finish())
+                        .with_background(Fill::Solid(app.theme.color(ColorToken::Bg)))
+                        .finish(),
+                )
+                .finish(),
+            )
+            .finish();
+        return ConstrainedBox::new(row)
+            .with_height(CHROME_HEIGHT)
+            .finish();
     }
     if panel_open {
         let maximized = panel_maximized;

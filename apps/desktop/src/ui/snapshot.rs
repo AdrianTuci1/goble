@@ -237,6 +237,8 @@ pub struct UiSnapshot {
     pub current_tab: AppTab,
     pub conversations: Vec<ConversationEntry>,
     pub selected_id: Option<String>,
+    pub can_nav_back: bool,
+    pub can_nav_forward: bool,
     pub search_query: String,
     pub search_focused: bool,
     /// The search field's insertion point, shared with the element so the beam

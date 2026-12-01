@@ -504,6 +504,8 @@ impl RootView {
                 current_tab: s.current_tab,
                 conversations: s.conversations.clone(),
                 selected_id: s.selected_id.clone(),
+                can_nav_back: s.can_navigate_back(),
+                can_nav_forward: s.can_navigate_forward(),
                 search_query: s.search_query.clone(),
                 search_focused: s.search_focused,
                 sidebar_search_caret: s.sidebar_search_caret.clone(),

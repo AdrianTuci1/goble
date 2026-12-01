@@ -29,6 +29,26 @@ fn opening_a_file_tab_activates_it() {
     );
 }
 
+/// 772: back/forward moves through per-window conversation history.
+#[test]
+fn conversation_history_back_and_forward_round_trips() {
+    let mut state = UiState::mock();
+    state.selected_id = None;
+    state.bind_active_pane_conversation("a".to_string(), None);
+    state.bind_active_pane_conversation("b".to_string(), None);
+    state.bind_active_pane_conversation("c".to_string(), None);
+    assert!(state.can_navigate_back());
+    assert!(!state.can_navigate_forward());
+    assert!(state.navigate_back(None));
+    assert_eq!(state.selected_id.as_deref(), Some("b"));
+    assert!(state.navigate_back(None));
+    assert_eq!(state.selected_id.as_deref(), Some("a"));
+    assert!(!state.navigate_back(None));
+    assert!(state.can_navigate_forward());
+    assert!(state.navigate_forward(None));
+    assert_eq!(state.selected_id.as_deref(), Some("b"));
+}
+
 /// 537: the browser URL travels with the conversation.
 #[test]
 fn switching_conversations_restores_their_own_browser_url() {

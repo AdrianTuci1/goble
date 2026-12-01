@@ -526,6 +526,18 @@ fn main() -> anyhow::Result<()> {
                 SettingsCategory::Shortcuts,
             ),
             (
+                "new-conversation-hover",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "topbar-nav-back",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
                 "side-automations",
                 vec2f(1600.0, 1000.0),
                 false,
@@ -631,9 +643,6 @@ fn main() -> anyhow::Result<()> {
             if let Some(only) = std::env::var_os("GOBLE_PREVIEW_SCENES") {
                 let only = only.to_string_lossy();
                 if !only.split(',').any(|scene| scene == name) {
-                    continue;
-                }
-            }
                     continue;
                 }
             }
@@ -1110,6 +1119,10 @@ fn main() -> anyhow::Result<()> {
                     s.right_sidebar_open = false;
                     s.crons.clear();
                 }
+                if name == "topbar-nav-back" {
+                    s.nav_back.push("previous-conversation".to_string());
+                    s.nav_forward.clear();
+                }
                 if name == "side-automations"
                     || name == "automations-wide"
                     || name == "automations-narrow"
@@ -1554,6 +1567,29 @@ fn main() -> anyhow::Result<()> {
                     &path,
                 );
             }
+            if name == "new-conversation-hover" {
+                let commands = raster::render_commands(&mut root, size, &app);
+                if let Some(origin) = commands.iter().find_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. }
+                        if text == "New conversation" && origin.x < 220.0 =>
+                    {
+                        Some(*origin)
+                    }
+                    _ => None,
+                }) {
+                    let _ = raster::render_element_to_png_at(
+                        &assets,
+                        &app,
+                        &mut root,
+                        size.x,
+                        size.y,
+                        1.0,
+                        origin + vec2f(24.0, 8.0),
+                        None,
+                        &path,
+                    );
+                }
+            }
             if name == "side-tabs-hover" {
                 // Paint once with the pointer on the Side Question chip, so the
                 // hover close X is in the shot.
@@ -1794,7 +1830,10 @@ fn main() -> anyhow::Result<()> {
                 // the open panel is after every pane and overlay.
                 let commands = raster::render_commands(&mut root, size, &app);
                 raster::rasterize_to_png(&assets, &app, &commands, size, 2.0, None, &path)?;
-            } else if name != "side-tabs-hover" && name != "conversation-title-hover" {
+            } else if name != "side-tabs-hover"
+                && name != "conversation-title-hover"
+                && name != "new-conversation-hover"
+            {
                 // The hover shot already carries its pointer; a final
                 // pointer-free pass would overwrite the revealed X.
                 raster::render_element_to_png(

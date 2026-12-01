@@ -336,6 +336,7 @@ fn new_conversation_row(state: &UiSnapshot, actions: &UiActions) -> Box<dyn Elem
     let on_create = actions.on_create_submit.clone();
     SidebarActionRow::new(SIDEBAR_ICON_NEW_CHAT, "New conversation")
         .with_label_color(ColorToken::Text)
+        .with_selected(true)
         .with_paint_inset(0.0)
         .with_hovered(is_hovered(state, KEY_NEW_CONVERSATION))
         .with_hover_cell(state.sidebar_hover_row.clone(), KEY_NEW_CONVERSATION)

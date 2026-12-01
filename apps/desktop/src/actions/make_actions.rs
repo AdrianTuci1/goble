@@ -2581,6 +2581,24 @@ pub fn make_actions(
                 }
             }
         })),
+        on_nav_back: {
+            let state = Rc::clone(&state);
+            let desktop = desktop.clone();
+            Rc::new(RefCell::new(move || {
+                let _ = state
+                    .borrow_mut()
+                    .navigate_back(desktop.as_deref());
+            }))
+        },
+        on_nav_forward: {
+            let state = Rc::clone(&state);
+            let desktop = desktop.clone();
+            Rc::new(RefCell::new(move || {
+                let _ = state
+                    .borrow_mut()
+                    .navigate_forward(desktop.as_deref());
+            }))
+        },
         on_toggle_sidebar: Rc::new(RefCell::new(move || {
             let mut state = on_toggle_sidebar.borrow_mut();
             // Below the responsive breakpoint the toggle re-expands the

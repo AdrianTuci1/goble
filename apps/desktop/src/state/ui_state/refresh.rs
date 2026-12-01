@@ -232,6 +232,9 @@ impl UiState {
         let mut state = Self {
             current_tab: AppTab::Chat,
             selected_id: None,
+            nav_back: Vec::new(),
+            nav_forward: Vec::new(),
+            nav_navigating: false,
             conversations: Vec::new(),
             search_query: String::new(),
             search_focused: false,

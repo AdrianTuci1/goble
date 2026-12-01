@@ -64,6 +64,9 @@ impl UiState {
         Self {
             current_tab: AppTab::Chat,
             selected_id: conversations.first().map(|c| c.id.clone()),
+            nav_back: Vec::new(),
+            nav_forward: Vec::new(),
+            nav_navigating: false,
             conversations,
             search_query: String::new(),
             search_focused: false,

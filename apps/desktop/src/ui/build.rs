@@ -557,9 +557,7 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
     // the bottom edge of the window.
     // 689: while Automations owns the content area, the general topbar to the
     // right of the sidebar is hidden; only the sidebar column remains.
-    if !state.automations_open {
-        shell_col = shell_col.with_child(chrome::build_chrome_row(app, state, actions));
-    }
+    shell_col = shell_col.with_child(chrome::build_chrome_row(app, state, actions));
     shell_col = shell_col.with_child(Expanded::new(body).finish());
 
     let on_close_crons = actions.on_close_crons.clone();
@@ -5446,7 +5444,18 @@ mod tests {
             s.active_pane_id
         };
         assert!(state.borrow().spaces[0].is_floating_overlay(pane));
-        let _ = render_element(&mut root, vec2f(1600.0, 1000.0), &app);
+        let commands = render_element(&mut root, vec2f(1600.0, 1000.0), &app);
+        assert_eq!(
+            commands
+                .iter()
+                .filter(|command| matches!(
+                    command,
+                    RenderCommand::DrawText { text, .. } if text == "float.rs"
+                ))
+                .count(),
+            1,
+            "the floating file window has exactly one title/breadcrumb bar"
+        );
         let mut ctx = EventContext;
         let handled = root.dispatch_event(
             &DispatchedEvent::KeyDown {

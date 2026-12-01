@@ -1323,7 +1323,16 @@ fn build_window(
     let active = state.active_pane_id == id;
     let surface = pane_surface(app);
     let titlebar = build_window_titlebar(app, actions, id, &kind, active, minimize, overlay);
-    let body = build_leaf_column(app, state, actions, id, kind, false);
+    let body = if overlay {
+        match &kind {
+            PaneKind::File { path } => crate::ui::file_view::build_file_view_without_header(
+                app, state, actions, id, path,
+            ),
+            _ => build_leaf_column(app, state, actions, id, kind, false),
+        }
+    } else {
+        build_leaf_column(app, state, actions, id, kind, false)
+    };
     let column = Flex::column()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)

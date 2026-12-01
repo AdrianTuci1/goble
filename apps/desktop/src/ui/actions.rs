@@ -344,6 +344,9 @@ pub struct UiActions {
     pub settings: crate::ui::settings::SettingsActions,
     /// Toggle the left conversation sidebar (topbar sidebar button).
     pub on_toggle_sidebar: Rc<RefCell<dyn FnMut()>>,
+    /// 772: per-window back/forward through the conversation/view history.
+    pub on_nav_back: Rc<RefCell<dyn FnMut()>>,
+    pub on_nav_forward: Rc<RefCell<dyn FnMut()>>,
     /// One interaction in the diff review pane, naming the pane it happened in.
     pub on_diff_panel: Rc<RefCell<dyn FnMut(u64, DiffPanelAction)>>,
     /// A file row/card was right-clicked: `(path, copy_path, at)`. The app

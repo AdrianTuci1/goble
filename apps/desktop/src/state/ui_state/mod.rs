@@ -242,6 +242,10 @@ pub struct UiState {
     pub current_tab: AppTab,
     pub conversations: Vec<ConversationEntry>,
     pub selected_id: Option<String>,
+    /// 772: per-window conversation/view history for the topbar arrows.
+    pub nav_back: Vec<String>,
+    pub nav_forward: Vec<String>,
+    nav_navigating: bool,
     pub search_query: String,
     pub search_focused: bool,
     /// The sidebar search field's insertion point. The element tree is rebuilt

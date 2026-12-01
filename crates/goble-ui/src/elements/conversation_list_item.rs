@@ -3631,6 +3631,7 @@ pub struct SidebarActionRow {
     icon: &'static str,
     label: String,
     label_token: ColorToken,
+    selected: bool,
     /// How far the painted card is inset from the row's own box on each side.
     paint_inset: f32,
     hovered: bool,
@@ -3648,6 +3649,7 @@ impl SidebarActionRow {
             icon,
             label: label.into(),
             label_token: ColorToken::Text,
+            selected: false,
             paint_inset: SIDEBAR_PAINT_INSET,
             hovered: false,
             hover_key: None,
@@ -3673,6 +3675,12 @@ impl SidebarActionRow {
 
     pub fn with_hovered(mut self, hovered: bool) -> Self {
         self.hovered = hovered;
+        self
+    }
+
+    /// 773: draw the row as a selected chip rather than a plain action row.
+    pub fn with_selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
         self
     }
 
@@ -3771,12 +3779,18 @@ impl Element for SidebarActionRow {
             size.y,
         );
         if let Some(renderer) = ctx.renderer.as_mut() {
-            if self.hovered {
-                renderer.fill_rounded_rect(
-                    card,
-                    app.theme.color(ColorToken::Hover),
-                    SIDEBAR_ROW_RADIUS,
-                );
+            let fill = if self.selected && self.hovered {
+                // 773: the selected chip lightens a touch under the pointer.
+                Some(ColorToken::Hover)
+            } else if self.selected {
+                Some(ColorToken::Selected)
+            } else if self.hovered {
+                Some(ColorToken::Hover)
+            } else {
+                None
+            };
+            if let Some(token) = fill {
+                renderer.fill_rounded_rect(card, app.theme.color(token), SIDEBAR_ROW_RADIUS);
             }
             renderer.clip_rect(card);
         }

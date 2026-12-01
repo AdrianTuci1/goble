@@ -580,11 +580,55 @@ impl UiState {
         *self.review_rail_width.borrow_mut() = state.review_rail_width;
     }
 
+    /// 772: go back to the previously shown conversation.
+    pub fn navigate_back(&mut self, desktop: Option<&DesktopState>) -> bool {
+        let Some(previous) = self.nav_back.pop() else {
+            return false;
+        };
+        if let Some(current) = self.selected_id.clone() {
+            self.nav_forward.push(current);
+        }
+        self.nav_navigating = true;
+        self.bind_active_pane_conversation(previous, desktop);
+        self.nav_navigating = false;
+        true
+    }
+
+    /// 772: re-advance after a back navigation.
+    pub fn navigate_forward(&mut self, desktop: Option<&DesktopState>) -> bool {
+        let Some(next) = self.nav_forward.pop() else {
+            return false;
+        };
+        if let Some(current) = self.selected_id.clone() {
+            self.nav_back.push(current);
+        }
+        self.nav_navigating = true;
+        self.bind_active_pane_conversation(next, desktop);
+        self.nav_navigating = false;
+        true
+    }
+
+    pub fn can_navigate_back(&self) -> bool {
+        !self.nav_back.is_empty()
+    }
+
+    pub fn can_navigate_forward(&self) -> bool {
+        !self.nav_forward.is_empty()
+    }
+
     pub fn bind_active_pane_conversation(
         &mut self,
         conversation_id: String,
         desktop: Option<&DesktopState>,
     ) {
+        if !self.nav_navigating
+            && self.selected_id.as_deref() != Some(conversation_id.as_str())
+        {
+            if let Some(previous) = self.selected_id.clone() {
+                self.nav_back.push(previous);
+                self.nav_forward.clear();
+            }
+        }
         // A child view shows a conversation reached from the pane's own
         // transcript (S6). Once the pane binds elsewhere that transcript is
         // stale and its composer-less body would hide the newly-selected

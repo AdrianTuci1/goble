@@ -529,8 +529,11 @@ pub fn build_chrome_row(
         .finish();
     // The panel must not be covered by the panes painted after the chrome.
     let mut more = Some(TopLayer::new(more).finish());
-    let panel_open = state.right_sidebar_open;
-    let panel_maximized = panel_open && state.side_panel_maximized;
+    // The panel section stays while the width transition is still landing, so
+    // an opening/closing panel does not pop its own topbar before the sheet
+    // has finished travelling.
+    let panel_open = state.right_sidebar_open || state.side_panel_fraction > 0.0001;
+    let panel_maximized = state.right_sidebar_open && state.side_panel_maximized;
 
     // Panel 1's trailing controls are the More menu and the Overview popover
     // only. Maximize/collapse and the side-panel toggle moved into panel 2's
@@ -750,13 +753,20 @@ pub fn build_chrome_row(
             0.0
         };
         let content_width = (window_width - body_sidebar_width - SEPARATOR_WIDTH).max(0.0);
+        // The sheet is flush to the topbar and the sidebar and keeps
+        // `WORKSPACE_MARGIN` on its right, so the panel section's boundary
+        // follows the sheet, not the window edge. The width still animates
+        // with the body's own `side_panel_fraction`; the three-section
+        // segmentation itself is unchanged.
+        let sheet_width = (content_width - crate::ui::shell::WORKSPACE_MARGIN).max(0.0);
         let side_width = if maximized {
-            content_width
+            sheet_width
         } else {
-            content_width
-                * crate::ui::build::resolved_side_split_ratio(state.side_split_ratio, content_width)
+            sheet_width
+                * crate::ui::build::resolved_side_split_ratio(state.side_split_ratio, sheet_width)
+                * state.side_panel_fraction.clamp(0.0, 1.0)
         };
-        let boundary_x = body_sidebar_width + SEPARATOR_WIDTH + (content_width - side_width);
+        let boundary_x = body_sidebar_width + SEPARATOR_WIDTH + (sheet_width - side_width);
         let side_section_width = if maximized {
             content_width
         } else {
@@ -2412,9 +2422,11 @@ pub fn build_side_panel(
             // two inputs no longer met on the same bottom or side edges.
             let inner_pad = match kind {
                 SideTabKind::Terminal => EdgeInsets::new(0.0, 0.0, 0.0, 0.0),
-                SideTabKind::Agent => EdgeInsets::uniform(
-                    crate::ui::panes::PANE_AREA_INSET + crate::ui::panes::PANE_INSET,
-                ),
+                // The Agent tab is the main chat surface in the panel: the
+                // pane content is flush to the panel edges, exactly like a
+                // main pane, so its composer shares the main composer's
+                // baseline. No second inner frame.
+                SideTabKind::Agent => EdgeInsets::new(0.0, 0.0, 0.0, 0.0),
                 _ => EdgeInsets::uniform(
                     crate::ui::panes::PANE_AREA_INSET + crate::ui::panes::PANE_INSET + 8.0,
                 ),

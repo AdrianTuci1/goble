@@ -253,6 +253,37 @@ impl Default for SidePanelConversationState {
     }
 }
 
+/// One opening/closing transition of the side panel.
+///
+/// The width is not animated in place: the panel's committed share
+/// (`side_split_ratio`) stays what the user dragged it to, and this transition
+/// carries a `0..=1` fraction of it. `0` is fully closed, `1` fully open, and
+/// the frame's eased value in between is what the sheet and the topbar's panel
+/// section lay the panel out at. The transition is app-owned so it survives the
+/// per-frame rebuild and the frame clock can run it out.
+#[derive(Clone, Copy, Debug)]
+pub struct SidePanelAnimation {
+    pub started: std::time::Instant,
+    pub from: f32,
+    pub to: f32,
+}
+
+/// How long the side panel takes to open or close: inside the owner's
+/// 180–240 ms window, ease-out.
+pub const SIDE_PANEL_ANIMATION: std::time::Duration = std::time::Duration::from_millis(210);
+
+impl SidePanelAnimation {
+    /// The eased fraction of the transition at `now`: ease-out cubic, so the
+    /// panel moves quickly at first and settles into its final width.
+    pub fn fraction_at(&self, now: std::time::Instant) -> f32 {
+        let elapsed = now.saturating_duration_since(self.started).as_secs_f32();
+        let total = SIDE_PANEL_ANIMATION.as_secs_f32().max(f32::EPSILON);
+        let t = (elapsed / total).clamp(0.0, 1.0);
+        let eased = 1.0 - (1.0 - t) * (1.0 - t) * (1.0 - t);
+        self.from + (self.to - self.from) * eased
+    }
+}
+
 pub struct UiState {
     pub current_tab: AppTab,
     pub conversations: Vec<ConversationEntry>,
@@ -547,6 +578,11 @@ pub struct UiState {
     /// drag survives the per-frame element rebuild, and it is restored across
     /// per-frame rebuilds and pane/space switches in one run.
     pub side_split_ratio: f32,
+    /// The live opening/closing animation of the side panel, if one is running.
+    /// The panel's width is the resolved split share scaled by the eased
+    /// `0..=1` fraction this animation carries; it lives in app state so the
+    /// per-frame element rebuild can keep the width travelling.
+    pub side_panel_anim: Option<SidePanelAnimation>,
     /// Whether the shared main/side-panel boundary is being dragged. Carried in
     /// app state so the per-frame element rebuild keeps the drag alive.
     pub side_split_dragging: bool,

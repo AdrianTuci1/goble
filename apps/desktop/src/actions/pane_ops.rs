@@ -221,6 +221,7 @@ pub(super) fn open_diff_pane(
     state.side_review = Some((source, cwd));
     state.add_side_tab(crate::state::SideTabKind::Review);
     state.right_sidebar_open = true;
+    state.start_side_panel_animation();
     if let Some(desktop) = desktop {
         state.save_panes(desktop);
     }

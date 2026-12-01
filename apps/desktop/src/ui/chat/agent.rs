@@ -1093,14 +1093,10 @@ mod chat_geometry_tests {
 
         // The pane's content column starts and ends past the shell, sidebar and
         // frame insets.
-        let pane_left = crate::ui::shell::WORKSPACE_MARGIN
-            + crate::ui::SIDEBAR_WIDTH
-            + crate::ui::panes::PANE_AREA_INSET
-            + crate::ui::panes::PANE_INSET;
-        let pane_right = 1024.0
-            - crate::ui::shell::WORKSPACE_MARGIN
-            - crate::ui::panes::PANE_AREA_INSET
-            - crate::ui::panes::PANE_INSET;
+        // The pane is flush with the sheet's leading edge; the sheet keeps
+        // the 6 pt margin only on the right (and bottom).
+        let pane_left = crate::ui::SIDEBAR_WIDTH;
+        let pane_right = 1024.0 - crate::ui::shell::WORKSPACE_MARGIN;
 
         // The user's own message: the rounded bubble behind its text, anchored
         // to the pane's trailing edge and narrower than the row.
@@ -1145,7 +1141,7 @@ mod chat_geometry_tests {
 
         let padded = reply_x - pane_left;
         assert!(
-            (26.0..=29.0).contains(&padded),
+            (30.0..=33.0).contains(&padded),
             "the agent's row keeps its band inset after the top/left pane band was removed, got {padded}"
         );
 

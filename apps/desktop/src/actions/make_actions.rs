@@ -3326,6 +3326,7 @@ pub fn make_actions(
             if state.right_sidebar_open {
                 state.open_side_panel();
             }
+            state.start_side_panel_animation();
         })),
         // Toggle the agent/window borderless fullscreen. The fullscreen flag is
         // app-owned so it survives the per-frame rebuild; the platform window

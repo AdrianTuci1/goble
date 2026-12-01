@@ -46,6 +46,10 @@ impl RootView {
         // The session menu's notice is timed the same way: its deadline is
         // honoured here, before the snapshot the toast is drawn from.
         self.state.borrow_mut().expire_toast();
+        // Retire a finished side-panel width transition before the frame's
+        // snapshot reads the eased fraction, so the clock stops exactly when
+        // the panel has reached its final width.
+        self.state.borrow_mut().advance_side_panel_animation();
         // Follow what every pane's own shell reports as its working directory
         // before anything reads a path: the rich input's directory pill, the tab
         // label that derives from it and the explorer all draw from the pane's
@@ -649,6 +653,7 @@ impl RootView {
                 sidebar_width: s.sidebar_width,
                 sidebar_dragging: s.sidebar_dragging,
                 side_split_ratio: s.side_split_ratio,
+                side_panel_fraction: s.side_panel_fraction(),
                 side_split_dragging: s.side_split_dragging,
                 content_lane_prefs: s.content_lane_prefs.clone(),
                 content_lane_drag_pane: s.content_lane_drag_pane,

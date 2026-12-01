@@ -509,6 +509,11 @@ pub struct UiSnapshot {
     /// `0.25..=0.75`. Persisted in the pane layout and restored on startup
     /// (see `UiState::side_split_ratio`).
     pub side_split_ratio: f32,
+    /// The live `0..=1` width fraction of the side panel: `0` closed, `1`
+    /// fully open, or the eased midpoint while it is opening/closing. The
+    /// committed split share is `side_split_ratio`; this only scales it for the
+    /// transition.
+    pub side_panel_fraction: f32,
     /// Whether the shared main/side-panel boundary is being dragged.
     pub side_split_dragging: bool,
     /// The user's committed content-lane width PER PANE: a pane with an entry

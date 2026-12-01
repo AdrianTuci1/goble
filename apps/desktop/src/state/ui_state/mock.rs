@@ -212,6 +212,7 @@ impl UiState {
             sidebar_drag_origin_x: 0.0,
             sidebar_drag_start_width: SIDEBAR_WIDTH,
             side_split_ratio: 0.5,
+            side_panel_anim: None,
             side_split_dragging: false,
             content_lane_prefs: std::collections::HashMap::new(),
             content_lane_drag_pane: None,

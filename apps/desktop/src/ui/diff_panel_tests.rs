@@ -598,14 +598,14 @@ fn a_large_file_starts_folded_and_its_header_opens_it() {
         "a long diff starts folded: {drawn:?}"
     );
 
-    click(&mut root, &app, vec2f(948.0, 135.0));
+    click(&mut root, &app, vec2f(540.0, 135.0));
     let drawn = texts(&frame(&mut root, &app));
     assert!(
         drawn.iter().any(|text| text == "line-1"),
         "one click on the folded header opens the diff"
     );
 
-    click(&mut root, &app, vec2f(948.0, 135.0));
+    click(&mut root, &app, vec2f(540.0, 135.0));
     let drawn = texts(&frame(&mut root, &app));
     assert!(
         !drawn.iter().any(|text| text == "line-1"),

@@ -157,6 +157,9 @@ struct SideSplitLayout {
     main: Box<dyn Element>,
     panel: Box<dyn Element>,
     ratio: f32,
+    /// The live `0..=1` fraction of the committed split share, used by the
+    /// side panel's opening/closing animation. `1` is the settled open width.
+    side_fraction: f32,
     dragging: bool,
     on_drag_start: Option<Rc<RefCell<dyn FnMut()>>>,
     on_drag_move: SideSplitMoveHandler,
@@ -172,6 +175,7 @@ impl SideSplitLayout {
             main,
             panel,
             ratio,
+            side_fraction: 1.0,
             dragging: false,
             on_drag_start: None,
             on_drag_move: None,
@@ -180,6 +184,13 @@ impl SideSplitLayout {
             origin: None,
             main_width: 0.0,
         }
+    }
+
+    /// Scale the side panel's committed share by the live animation fraction:
+    /// `0` is fully closed, `1` is the width the split ratio gives it.
+    fn with_side_fraction(mut self, fraction: f32) -> Self {
+        self.side_fraction = fraction.clamp(0.0, 1.0);
+        self
     }
 
     fn with_dragging(mut self, dragging: bool) -> Self {
@@ -259,7 +270,7 @@ impl Element for SideSplitLayout {
     ) -> Vector2F {
         let width = constraint.max.x.max(0.0);
         let height = constraint.max.y.max(0.0);
-        let side_width = width * resolved_side_split_ratio(self.ratio, width);
+        let side_width = width * resolved_side_split_ratio(self.ratio, width) * self.side_fraction;
         let main_width = (width - side_width).max(0.0);
         // Tight constraints on both axes: the two cards share one top and one
         // bottom edge and fill the row, so neither casing has vertical padding
@@ -391,7 +402,10 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
     // dashboard leaves the view and the active pane stays visible — the
     // DeepSeek Harness rule that the centre column never gives up its minimum.
     let dashboard_shown = state.agent_dashboard.open && !state.responsive.secondary_hidden;
-    let side_split = state.right_sidebar_open
+    let side_panel_fraction = state.side_panel_fraction.clamp(0.0, 1.0);
+    // A closing panel still owns its share until the animation lands: build the
+    // split while the fraction is above zero, not only while the flag is open.
+    let side_split = (state.right_sidebar_open || side_panel_fraction > 0.0001)
         && !state.side_panel_maximized
         && !state.responsive.secondary_hidden;
     let main: Box<dyn Element> = if dashboard_shown {
@@ -412,23 +426,14 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
             // container, so no dark strip is left anywhere around the panes.
             // The tab slots tile the padded area, so every pane keeps its own
             // gutter geometry relative to its slot.
-            let insets = if side_split {
-                // The side panel shares this half's right edge, so the pane
-                // area spends no `PANE_AREA_INSET` there. The pane card inside
-                // also spends its own `PANE_INSET` on every side; pulling the
-                // right inset negative by that gutter and one border width
-                // cancels it and carries the card's right border just under the
-                // panel's left border. The two borders are then one shared line
-                // with no gutter, while the card's left gutter
-                // (`PANE_AREA_INSET + PANE_INSET`) stays unchanged.
-                EdgeInsets::new(0.0, 0.0, -(panes::PANE_INSET + 1.0), panes::PANE_AREA_INSET)
-            } else {
-                // No band on the left and top: the panels own those edges and
-                // the shell surface already provides the margin. The free
-                // space is kept on the bottom and the right.
-                EdgeInsets::new(0.0, 0.0, panes::PANE_AREA_INSET, panes::PANE_AREA_INSET)
-            };
-            let panels = Padding::new(main, insets).finish();
+            // The panes sit FLUSH against the sheet on the left, top and
+            // bottom (and against the side panel on the right): the negative
+            // outer inset cancels the pane card's own `PANE_INSET` gutter on
+            // every sheet edge, so only the gutters BETWEEN panes remain. The
+            // sheet clips the overflow to its rounded rectangle (see
+            // `shell::surface`), so the leading/top edges never paint over the
+            // sidebar or topbar and the corners follow the sheet's radius.
+            let panels = Padding::new(main, EdgeInsets::uniform(-panes::PANE_INSET)).finish();
             Container::new(panels)
                 .with_background(Fill::Solid(app.theme.color(ColorToken::ContentBg)))
                 .finish()
@@ -488,6 +493,7 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
             let on_drag_move = actions.on_side_split_drag_move.clone();
             let on_drag_end = actions.on_side_split_drag_end.clone();
             SideSplitLayout::new(main, panel, state.side_split_ratio)
+                .with_side_fraction(side_panel_fraction)
                 .with_dragging(state.side_split_dragging)
                 .with_on_drag_start(move || (on_drag_start.borrow_mut())())
                 .with_on_drag_move(move |ratio| (on_drag_move.borrow_mut())(ratio))
@@ -1115,32 +1121,29 @@ mod tests {
             .collect()
     }
 
-    /// The flat workspace surface: the full pane-area `Bg` fill that both
-    /// panels live on. It has no radius, margin or border; the largest
-    /// content-sized fill is the sheet.
+    /// The one rounded workspace sheet: the content-material fill carrying the
+    /// owner's 12 pt radius. It is flush at the sidebar and the topbar and
+    /// keeps the equal 6 pt shell margin only on the right and bottom.
     fn workspace_sheet(commands: &[RenderCommand], app: &AppContext, size: Vector2F) -> RectF {
-        let bg = app.theme.color(ColorToken::Bg);
-        let surface = app.theme.color(ColorToken::Surface);
         let content = app.theme.color(ColorToken::ContentBg);
-        let sheets: Vec<RectF> = commands
+        commands
             .iter()
             .filter_map(|command| match command {
-                RenderCommand::FillRect { rect, color, .. }
-                    if (*color == bg || *color == surface || *color == content)
-                        && rect.height() > size.y / 2.0
-                        && rect.width() > size.x / 2.0
-                        && rect.min_x() >= crate::ui::SIDEBAR_WIDTH - 1.0
-                        && rect.min_y() >= crate::ui::chrome::CHROME_HEIGHT - 1.0 =>
+                RenderCommand::FillRect {
+                    rect,
+                    color,
+                    corner_radius,
+                } if *color == content
+                    && (*corner_radius - shell::WORKSPACE_RADIUS).abs() < 0.01
+                    && rect.height() > size.y / 2.0
+                    && rect.width() > size.x / 2.0 =>
                 {
                     Some(*rect)
                 }
                 _ => None,
             })
-            .collect();
-        sheets
-            .into_iter()
             .max_by(|a, b| (a.width() * a.height()).total_cmp(&(b.width() * b.height())))
-            .expect("the workspace surface")
+            .expect("the rounded workspace sheet")
     }
 
     /// The rule that spans the window, when the frame drew one.
@@ -1291,7 +1294,12 @@ mod tests {
                         rect,
                         color,
                         corner_radius,
-                    } if *rect == *card && *color == bg => Some(*corner_radius),
+                    } if *rect == *card
+                        && *color == bg
+                        && (*corner_radius - radius).abs() < 0.01 =>
+                    {
+                        Some(*corner_radius)
+                    }
                     _ => None,
                 });
                 assert_eq!(
@@ -1400,8 +1408,21 @@ mod tests {
                 let (pixels, frames) = raster_frame(app, two_panes);
                 assert_eq!(frames.len(), if two_panes { 2 } else { 1 });
                 let surface = app.theme.color(ColorToken::ContentBg);
+                let shell = app.theme.color(ColorToken::Surface);
                 let bg = app.theme.color(ColorToken::ContentBg);
                 let accent = app.theme.color(ColorToken::Accent);
+                // The sheet's rounded corners own the outermost corner pixels;
+                // a pane flush there is clipped by the sheet radius. Union of
+                // the flush pane frames is the sheet.
+                let sheet = frames.iter().copied().reduce(|a, b| {
+                    rectf(
+                        a.min_x().min(b.min_x()),
+                        a.min_y().min(b.min_y()),
+                        a.max_x().max(b.max_x()) - a.min_x().min(b.min_x()),
+                        a.max_y().max(b.max_y()) - a.min_y().min(b.min_y()),
+                    )
+                });
+                let sheet = sheet.expect("the frame draws its sheet");
 
                 for (index, card) in frames.iter().enumerate() {
                     let radius = crate::ui::panes::card_radius(vec2f(card.width(), card.height()));
@@ -1412,17 +1433,42 @@ mod tests {
                     // The four corner spandrels — outside the rounded path,
                     // inside the card's rectangle — are the panel surface the
                     // card sits on, whatever the card's content paints there.
-                    for (what, x, y) in [
-                        ("top-left", card.min_x(), card.min_y()),
-                        ("top-right", card.max_x() - 1.0, card.min_y()),
-                        ("bottom-left", card.min_x(), card.max_y() - 1.0),
-                        ("bottom-right", card.max_x() - 1.0, card.max_y() - 1.0),
+                    for (what, x, y, sheet_corner) in [
+                        (
+                            "top-left",
+                            card.min_x() + 1.0,
+                            card.min_y(),
+                            (card.min_x() - sheet.min_x()).abs() < 0.5
+                                && (card.min_y() - sheet.min_y()).abs() < 0.5,
+                        ),
+                        (
+                            "top-right",
+                            card.max_x() - 2.0,
+                            card.min_y(),
+                            (card.max_x() - sheet.max_x()).abs() < 0.5
+                                && (card.min_y() - sheet.min_y()).abs() < 0.5,
+                        ),
+                        (
+                            "bottom-left",
+                            card.min_x() + 1.0,
+                            card.max_y() - 1.0,
+                            (card.min_x() - sheet.min_x()).abs() < 0.5
+                                && (card.max_y() - sheet.max_y()).abs() < 0.5,
+                        ),
+                        (
+                            "bottom-right",
+                            card.max_x() - 2.0,
+                            card.max_y() - 1.0,
+                            (card.max_x() - sheet.max_x()).abs() < 0.5
+                                && (card.max_y() - sheet.max_y()).abs() < 0.5,
+                        ),
                     ] {
                         let at = corner(x, y);
+                        let expected = if sheet_corner { shell } else { surface };
                         assert!(
-                            near(at, surface),
-                            "the {what} spandrel of a pane card is the panel surface, \
-                             not a square card pixel: {at:?} against {surface:?}"
+                            near(at, expected),
+                            "the {what} spandrel of a pane card is the surface it sits \
+                             on, not a square card pixel: {at:?} against {expected:?}"
                         );
                     }
 
@@ -2291,9 +2337,10 @@ mod tests {
     /// The left edge of the first pane card: the panel surface's inset plus the
     /// card's own gutter from the body's left edge.
     fn first_card_left() -> f32 {
-        // The pane area's inset inside the one workspace sheet, plus the free
-        // margin the sheet keeps from the window/sidebar edge.
-        shell::WORKSPACE_MARGIN + crate::ui::panes::PANE_INSET
+        // The pane card is flush with the sheet's leading edge: the pane area
+        // pulls the card's own gutter under the sheet, and the sheet is flush
+        // to the sidebar (or the window edge when the sidebar is collapsed).
+        0.0
     }
 
     /// The dashboard's roster search field names it; the dashboard is the
@@ -3970,9 +4017,10 @@ mod tests {
         assert_eq!(rules, 0, "settings draw no separator rules between rows");
     }
 
-    /// The two panels live inside one rounded workspace sheet: the main pane
-    /// reaches the shared boundary (the old right gutter and its casing are
-    /// canceled under the panel) and the free margin sits outside the sheet.
+    /// The two panels live inside one rounded workspace sheet, flush to the
+    /// sidebar and topbar: the main pane reaches the shared boundary (its edge
+    /// continues under the panel, which paints over it) and the free margin
+    /// sits only outside the sheet's right/bottom edges.
     #[test]
     fn the_open_side_panel_shares_the_main_cards_right_edge() {
         let app = AppContext::default();
@@ -3992,24 +4040,21 @@ mod tests {
             "the chat pane stays visible beside the panel"
         );
 
-        // The left edge keeps the normal sidebar↔content inset while the right
-        // edge reaches the shared boundary inside the one sheet.
+        let sheet = workspace_sheet(&commands, &app, size);
+        assert!(
+            (open[0].min_x() - sheet.min_x()).abs() < 0.5,
+            "the pane is flush with the sheet's leading edge: {:?} vs {sheet:?}",
+            open[0]
+        );
         assert!(
             (open[0].min_x() - closed[0].min_x()).abs() < 0.01,
-            "the left inset is unchanged: {:?} -> {:?}",
+            "the leading edge is unchanged by the panel: {:?} -> {:?}",
             closed[0],
             open[0]
         );
-        let sheet = workspace_sheet(&commands, &app, size);
         assert!(
-            sheet.min_x() < open[0].min_x() && sheet.max_x() > open[0].max_x(),
-            "the sheet wraps both panels with the free margin outside it: {sheet:?} vs {:?}",
-            open[0]
-        );
-        // R: no band on the top edge; the card's own 4 pt gutter is the inset.
-        assert!(
-            (open[0].min_y() - sheet.min_y() - 4.0).abs() < 0.5,
-            "the pane keeps its card gutter inside the sheet: {:?} vs {sheet:?}",
+            (open[0].min_y() - sheet.min_y()).abs() < 0.5,
+            "the pane is flush under the topbar: {:?} vs {sheet:?}",
             open[0]
         );
         let boundary = sheet.min_x() + sheet.width() * 0.5;
@@ -4020,7 +4065,7 @@ mod tests {
         );
         assert!(
             open[0].max_x() <= boundary + 6.0,
-            "only the canceled gutter crosses under the panel: {:?}",
+            "only the canceled pane gutter crosses under the panel: {:?}",
             open[0]
         );
     }
@@ -4098,7 +4143,9 @@ mod tests {
         let commands = render_element(&mut root, narrow, &app);
         let sheet = workspace_sheet(&commands, &app, narrow);
         let main = pane_frames(&state)[0];
-        let boundary = main.max_x() - 5.0;
+        // The invisible grab band is centred on the shared boundary; keep
+        // the press inside its 4 pt half-width.
+        let boundary = main.max_x() - 1.0;
         let mid_y = main.min_y() + main.height() / 2.0;
         assert!(root.dispatch_event(
             &DispatchedEvent::MouseDown {
@@ -4135,7 +4182,7 @@ mod tests {
     }
 
     /// Both panels fill the same sheet height: one top edge, one bottom edge,
-    /// and the same inset inside the workspace surface.
+    /// flush inside the workspace sheet.
     #[test]
     fn the_side_split_cards_share_one_top_and_bottom() {
         let app = AppContext::default();
@@ -4147,13 +4194,10 @@ mod tests {
         let main = pane_frames(&state)[0];
         let top = main.min_y() - sheet.min_y();
         let bottom = sheet.max_y() - main.max_y();
+        assert!(top.abs() < 0.5, "the pane is flush under the topbar: {top}");
         assert!(
-            (top - 4.0).abs() < 0.5,
-            "the pane keeps its card gutter on the top edge: {top}"
-        );
-        assert!(
-            (bottom - 8.0).abs() < 0.5,
-            "the bottom keeps the area and card gutters: {bottom}"
+            bottom.abs() < 0.5,
+            "the pane is flush with the sheet's bottom edge: {bottom}"
         );
     }
 
@@ -4188,9 +4232,9 @@ mod tests {
         );
     }
 
-    /// The workspace surface is flush to the chrome/sidebar/window edges (the
-    /// sheet has no margin or radius), and the side panel shares the content
-    /// material.
+    /// The workspace sheet is flush to the sidebar and topbar, keeps the equal
+    /// 6 pt shell margin only on the right/bottom and carries the 12 pt radius;
+    /// the side panel shares the sheet's content material.
     #[test]
     fn the_workspace_surface_is_flush_and_both_panels_share_its_material() {
         let app = AppContext::default();
@@ -4202,27 +4246,41 @@ mod tests {
         let commands = render_element(&mut root, size, &app);
         let sheet = workspace_sheet(&commands, &app, size);
 
-        // Flush content surface: it reaches the chrome, the sidebar and the
-        // window's right/bottom edges; no margin or radius.
         assert!(
             (sheet.min_x() - crate::ui::SIDEBAR_WIDTH).abs() < 1.0,
-            "the surface starts at the sidebar: {sheet:?}"
+            "the sheet is flush to the sidebar: {sheet:?}"
         );
         assert!(
             (sheet.min_y() - crate::ui::chrome::CHROME_HEIGHT).abs() < 1.0,
-            "the surface starts under the chrome: {sheet:?}"
+            "the sheet is flush under the topbar: {sheet:?}"
         );
+        let right = size.x - sheet.max_x();
+        let bottom = size.y - sheet.max_y();
         assert!(
-            (size.x - sheet.max_x()).abs() < 1.0 && (size.y - sheet.max_y()).abs() < 1.0,
-            "the surface reaches the window's right/bottom edges: {sheet:?}"
+            (right - shell::WORKSPACE_MARGIN).abs() < 1.0
+                && (bottom - shell::WORKSPACE_MARGIN).abs() < 1.0,
+            "the right/bottom margins are the equal 6 pt card inset: {right} / {bottom}"
         );
         assert!(
             commands.iter().any(|command| matches!(
                 command,
                 RenderCommand::FillRect { rect, corner_radius, .. }
-                    if *rect == sheet && *corner_radius == 0.0
+                    if *rect == sheet && (*corner_radius - shell::WORKSPACE_RADIUS).abs() < 0.01
             )),
-            "the surface is square, not a rounded sheet"
+            "the sheet is the 12 pt rounded surface"
+        );
+        // The free margins are the shell's grey `Surface`, continuous with the
+        // sidebar and topbar.
+        let surface = app.theme.color(ColorToken::Surface);
+        assert_eq!(
+            topmost_fill(&commands, vec2f(size.x - 3.0, sheet.min_y() + 40.0)),
+            Some(surface),
+            "the right margin is shell Surface"
+        );
+        assert_eq!(
+            topmost_fill(&commands, vec2f(sheet.min_x() + 40.0, size.y - 3.0)),
+            Some(surface),
+            "the bottom margin is shell Surface"
         );
 
         // The side panel body paints the content material across the boundary,
@@ -4325,6 +4383,267 @@ mod tests {
         assert_eq!(
             pane_edges, 0,
             "no pane card adds a Border edge beside the shell surface"
+        );
+    }
+
+    /// The owner's sheet metrics hold in both themes: the one sheet is flush
+    /// to the sidebar and topbar, the painted right/bottom margins are the
+    /// equal 6 pt, the radius is 12, and the leading/top pane padding is zero.
+    #[test]
+    fn the_sheet_metrics_hold_in_both_themes() {
+        for theme in [
+            goble_ui::theme::Theme::dark(),
+            goble_ui::theme::Theme::light(),
+        ] {
+            let mut app = AppContext::default();
+            app.theme = theme;
+            let (mut root, state, _dir) = app_root_for(&app);
+            let size = vec2f(1200.0, 800.0);
+            {
+                let mut s = state.borrow_mut();
+                s.right_sidebar_open = true;
+                s.side_tabs = vec![SideTabKind::Overview];
+                s.active_side_tab = 0;
+            }
+            let commands = render_element(&mut root, size, &app);
+            let sheet = workspace_sheet(&commands, &app, size);
+            let frame = pane_frames(&state)[0];
+            assert!(
+                (sheet.min_x() - crate::ui::SIDEBAR_WIDTH).abs() < 1.0,
+                "{}: flush to the sidebar: {sheet:?}",
+                app.theme.name
+            );
+            assert!(
+                (sheet.min_y() - crate::ui::chrome::CHROME_HEIGHT).abs() < 1.0,
+                "{}: flush under the topbar: {sheet:?}",
+                app.theme.name
+            );
+            let right = size.x - sheet.max_x();
+            let bottom = size.y - sheet.max_y();
+            assert!(
+                (right - 6.0).abs() <= 1.0 && (bottom - 6.0).abs() <= 1.0,
+                "{}: painted right/bottom margins are 6 px: {right} / {bottom}",
+                app.theme.name
+            );
+            assert!(
+                commands.iter().any(|command| matches!(
+                    command,
+                    RenderCommand::FillRect { rect, corner_radius, .. }
+                        if *rect == sheet
+                            && (*corner_radius - shell::WORKSPACE_RADIUS).abs() < 0.01
+                )),
+                "{}: the sheet radius is 12",
+                app.theme.name
+            );
+            assert!(
+                (frame.min_x() - sheet.min_x()).abs() < 0.5
+                    && (frame.min_y() - sheet.min_y()).abs() < 0.5,
+                "{}: the pane has no leading/top sheet padding: {frame:?} vs {sheet:?}",
+                app.theme.name
+            );
+        }
+    }
+
+    fn install_vertical_split(state: &Rc<RefCell<UiState>>, ratio: f32) {
+        state.borrow_mut().spaces = vec![Space::new(
+            "Sheet split",
+            Pane::Split {
+                id: 9,
+                dir: SplitDir::Vertical,
+                ratio,
+                first: chat_leaf(7),
+                second: chat_leaf(8),
+            },
+        )];
+        let mut s = state.borrow_mut();
+        s.active_space = 0;
+        s.active_pane_id = 7;
+        for id in [7u64, 8] {
+            s.pane_sessions.insert(id, chat_pane_session());
+        }
+    }
+
+    /// Split down: each pane is its own rounded panel, the leftover background
+    /// between them is the gap (no drawn band or rule), the close X sits at its
+    /// trailing end, and there is no gap to the side panel — only the 1 px
+    /// divider. Clicking the X closes content-down and the gap disappears.
+    #[test]
+    fn split_down_panes_are_individually_rounded_with_a_gap_and_close_x() {
+        let app = AppContext::default();
+        let (mut root, state, _dir) = app_root();
+        install_vertical_split(&state, 0.5);
+        {
+            let mut s = state.borrow_mut();
+            s.right_sidebar_open = true;
+            s.side_tabs = vec![SideTabKind::Overview];
+            s.active_side_tab = 0;
+        }
+        let size = vec2f(1200.0, 800.0);
+        let commands = render_element(&mut root, size, &app);
+        let sheet = workspace_sheet(&commands, &app, size);
+        let mut frames = pane_frames(&state);
+        frames.sort_by(|a, b| a.min_y().total_cmp(&b.min_y()));
+        assert_eq!(frames.len(), 2, "the split draws both panes: {frames:?}");
+        let (top, bottom) = (frames[0], frames[1]);
+
+        // Flush on the leading and top sheet edges, and flush with the side
+        // panel on the trailing edge (only the 1 pt divider separates them).
+        for frame in [top, bottom] {
+            assert!(
+                (frame.min_x() - sheet.min_x()).abs() < 0.5,
+                "the pane is flush with the sheet's left edge: {frame:?} vs {sheet:?}"
+            );
+        }
+        assert!(
+            (top.min_y() - sheet.min_y()).abs() < 0.5,
+            "content is flush under the topbar: {top:?} vs {sheet:?}"
+        );
+        assert!(
+            top.max_y() < bottom.min_y() - 1.0,
+            "the panes leave a vertical gap between them: {top:?} / {bottom:?}"
+        );
+        // Each pane's own rounded card fill is present: the corner radius is
+        // the pane radius, not a band's.
+        let content = app.theme.color(ColorToken::ContentBg);
+        for frame in [top, bottom] {
+            assert!(
+                commands.iter().any(|command| matches!(
+                    command,
+                    RenderCommand::FillRect { rect, color, corner_radius }
+                        if *color == content
+                            && (*corner_radius - crate::ui::panes::WINDOW_CORNER_RADIUS).abs() < 0.01
+                            && (rect.min_x() - frame.min_x()).abs() < 0.6
+                            && (rect.min_y() - frame.min_y()).abs() < 0.6
+                            && (rect.width() - frame.width()).abs() < 0.6
+                            && (rect.height() - frame.height()).abs() < 0.6
+                )),
+                "the pane is an individually rounded panel: {frame:?}"
+            );
+        }
+        // No drawn gap band or rule: the gutter is the empty sheet material.
+        let border = app.theme.color(ColorToken::Border);
+        let band_rules: Vec<RectF> = commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::FillRect { rect, color, .. }
+                    if *color == border
+                        && rect.min_y() >= top.max_y() - 0.5
+                        && rect.max_y() <= bottom.min_y() + 0.5
+                        && rect.width() > 100.0 =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(
+            band_rules.is_empty(),
+            "the gap draws no rounded band or rule: {band_rules:?}"
+        );
+
+        let (x_origin, x_size) = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawIcon {
+                    name, origin, size, ..
+                } if name == "x-close"
+                    && origin.y >= top.max_y() - 0.5
+                    && origin.y + *size <= bottom.min_y() + 0.5 =>
+                {
+                    Some((*origin, *size))
+                }
+                _ => None,
+            })
+            .expect("the gap carries the close X");
+        let x_center = x_origin + vec2f(x_size / 2.0, x_size / 2.0);
+        assert!(
+            x_center.y > top.max_y() && x_center.y < bottom.min_y(),
+            "the X sits in the leftover gap: {x_center:?} between {top:?} and {bottom:?}"
+        );
+        assert!(
+            x_center.x > top.max_x() - 40.0 && x_center.x <= top.max_x() + 0.5,
+            "the X is at the gap's trailing end before the side panel: {x_center:?} vs {:?}",
+            top.max_x()
+        );
+
+        click(&mut root, &app, x_center);
+        let after = render_element(&mut root, size, &app);
+        let frames = pane_frames(&state);
+        assert_eq!(
+            frames.len(),
+            1,
+            "closing content-down leaves the top pane: {frames:?}"
+        );
+        let remaining = frames[0];
+        assert!(
+            (remaining.max_y() - workspace_sheet(&after, &app, size).max_y()).abs() < 0.5,
+            "the remaining pane fills the sheet and the gap disappears: {remaining:?}"
+        );
+        assert!(
+            state.borrow().right_sidebar_open,
+            "closing the pane leaves the side panel open"
+        );
+    }
+
+    /// Side panel open/close animates its width inside the sheet: the sheet's
+    /// inset and radius stay fixed while the content shrinks/grows, and the
+    /// frame clock keeps running until the transition lands.
+    #[test]
+    fn the_side_panel_animates_its_width_inside_a_fixed_sheet() {
+        let app = AppContext::default();
+        let (mut root, state, _dir) = app_root();
+        let size = vec2f(1200.0, 800.0);
+
+        // Closed: the pane owns the sheet's whole width.
+        let commands = render_element(&mut root, size, &app);
+        let closed_sheet = workspace_sheet(&commands, &app, size);
+        let closed = pane_frames(&state)[0];
+
+        // Mid-transition: a real elapsed time inside the 210 ms ease-out.
+        {
+            let mut s = state.borrow_mut();
+            s.right_sidebar_open = true;
+            s.side_panel_anim = Some(crate::state::SidePanelAnimation {
+                started: std::time::Instant::now() - std::time::Duration::from_millis(105),
+                from: 0.0,
+                to: 1.0,
+            });
+        }
+        assert!(
+            root.wants_animation(),
+            "the transition keeps the clock alive"
+        );
+        let commands = render_element(&mut root, size, &app);
+        let mid_sheet = workspace_sheet(&commands, &app, size);
+        let mid = pane_frames(&state)[0];
+
+        // Fully open.
+        state.borrow_mut().side_panel_anim = None;
+        let commands = render_element(&mut root, size, &app);
+        let open_sheet = workspace_sheet(&commands, &app, size);
+        let open = pane_frames(&state)[0];
+
+        assert!(
+            mid_sheet == closed_sheet && open_sheet == closed_sheet,
+            "the sheet inset/radius is fixed across the animation: {closed_sheet:?} / {mid_sheet:?} / {open_sheet:?}"
+        );
+        assert!(
+            mid.width() > open.width() + 1.0 && mid.width() < closed.width() - 1.0,
+            "the content shrinks through the transition: closed {} mid {} open {}",
+            closed.width(),
+            mid.width(),
+            open.width()
+        );
+        assert!(
+            (closed.min_x() - open.min_x()).abs() < 0.5
+                && (closed.max_x() - mid_sheet.max_x()).abs() < 0.5,
+            "the sheet/leading edge stays put while the panel width travels"
+        );
+        assert!(
+            open.max_x() < mid_sheet.max_x() - 1.0,
+            "the open panel takes its share from the content's trailing edge: {} vs {}",
+            open.max_x(),
+            mid_sheet.max_x()
         );
     }
 
@@ -5960,12 +6279,13 @@ mod tests {
             main,
             side
         );
-        let main_gutter =
-            main.min_x() - (crate::ui::SIDEBAR_WIDTH + crate::ui::panes::PANE_INSET) as f32;
+        let main_gutter = main.min_x() - crate::ui::SIDEBAR_WIDTH;
         let content_width = window().x - crate::ui::SIDEBAR_WIDTH;
-        let side_left = crate::ui::SIDEBAR_WIDTH + content_width * state.borrow().side_split_ratio;
-        let side_gutter = side.min_x()
-            - (side_left + crate::ui::panes::PANE_AREA_INSET + crate::ui::panes::PANE_INSET) as f32;
+        let sheet_width = content_width - shell::WORKSPACE_MARGIN;
+        let side_width = sheet_width
+            * resolved_side_split_ratio(state.borrow().side_split_ratio, sheet_width);
+        let side_left = crate::ui::SIDEBAR_WIDTH + sheet_width - side_width;
+        let side_gutter = side.min_x() - side_left;
         assert!(
             (main_gutter - side_gutter).abs() < 0.5,
             "the same lane gutter from each panel: main {main_gutter}, side {side_gutter}"
@@ -6722,7 +7042,10 @@ mod tests {
                     rect,
                     corner_radius,
                     ..
-                } if (*corner_radius - popover::RADIUS).abs() < 0.01 && rect.width() > 300.0 => {
+                } if (*corner_radius - popover::RADIUS).abs() < 0.01
+                    && rect.width() > 300.0
+                    && rect.width() <= popover::WIDTH + 0.5 =>
+                {
                     Some(*rect)
                 }
                 _ => None,

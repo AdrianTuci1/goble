@@ -137,6 +137,58 @@ impl UiState {
         }
     }
 
+    /// The eased width fraction the side panel is drawn at: `0` closed, `1`
+    /// fully open, and a value in between while an opening/closing transition
+    /// is running. With no transition it simply follows the open flag, so a
+    /// state set directly (a restore, a test, a preview) draws its final width
+    /// on the first frame.
+    pub fn side_panel_fraction(&self) -> f32 {
+        match &self.side_panel_anim {
+            Some(animation) => animation
+                .fraction_at(std::time::Instant::now())
+                .clamp(0.0, 1.0),
+            None if self.right_sidebar_open => 1.0,
+            None => 0.0,
+        }
+    }
+
+    /// Start the side panel's width transition toward its current open flag.
+    /// Called by the toggle and by the paths that open the panel from a pane
+    /// action, after they have set `right_sidebar_open`.
+    pub fn start_side_panel_animation(&mut self) {
+        let from = self.side_panel_fraction();
+        let to = if self.right_sidebar_open { 1.0 } else { 0.0 };
+        if (from - to).abs() < 0.0001 {
+            self.side_panel_anim = None;
+            return;
+        }
+        self.side_panel_anim = Some(super::SidePanelAnimation {
+            started: std::time::Instant::now(),
+            from,
+            to,
+        });
+    }
+
+    /// Run the frame clock's part of the transition: once its duration has
+    /// elapsed the animation is retired, so the idle window stops asking for
+    /// frames. The width itself is read through [`Self::side_panel_fraction`],
+    /// which takes the elapsed time at the frame that paints it.
+    pub fn advance_side_panel_animation(&mut self) {
+        let Some(animation) = self.side_panel_anim else {
+            return;
+        };
+        let now = std::time::Instant::now();
+        if now.saturating_duration_since(animation.started) >= super::SIDE_PANEL_ANIMATION {
+            self.side_panel_anim = None;
+        }
+    }
+
+    /// Whether the side panel is mid-transition and the frame clock should
+    /// keep running.
+    pub fn side_panel_animating(&self) -> bool {
+        self.side_panel_anim.is_some()
+    }
+
     /// The side panel was opened: keep the tabs and land on the one that was
     /// active. The Overview surface is the body's home when there is no tab,
     /// but it is not a chip and opening the panel must not add one.
@@ -377,6 +429,7 @@ impl UiState {
             sidebar_drag_origin_x: 0.0,
             sidebar_drag_start_width: SIDEBAR_WIDTH,
             side_split_ratio: 0.5,
+            side_panel_anim: None,
             side_split_dragging: false,
             content_lane_prefs: std::collections::HashMap::new(),
             content_lane_drag_pane: None,
@@ -1926,5 +1979,45 @@ pub fn conversation_group(directory: Option<&str>) -> String {
     match path.file_name().and_then(|name| name.to_str()) {
         Some(name) if !name.is_empty() => name.to_string(),
         _ => "General".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod animation_tests {
+    use super::*;
+
+    /// The width transition is a 210 ms ease-out inside the owner's 180–240 ms
+    /// window: it starts at the closed fraction, lands on the open one, and
+    /// moves fastest at the beginning.
+    #[test]
+    fn the_side_panel_transition_is_a_short_ease_out() {
+        let started = std::time::Instant::now();
+        let animation = super::super::SidePanelAnimation {
+            started,
+            from: 0.0,
+            to: 1.0,
+        };
+        assert_eq!(animation.fraction_at(started), 0.0);
+        let quarter = animation.fraction_at(started + std::time::Duration::from_millis(52));
+        let half = animation.fraction_at(started + std::time::Duration::from_millis(105));
+        let landed = animation.fraction_at(started + super::super::SIDE_PANEL_ANIMATION);
+        assert!(
+            (landed - 1.0).abs() < 1e-5,
+            "the transition lands on the open width: {landed}"
+        );
+        assert!(
+            half > quarter && quarter > 0.0,
+            "the panel keeps growing through the transition: {quarter} -> {half}"
+        );
+        // Ease-out: the first quarter of the time covers more than a quarter of
+        // the distance.
+        assert!(
+            quarter > 0.25,
+            "the transition eases out, got {quarter} after a quarter of the time"
+        );
+        assert!(
+            (super::super::SIDE_PANEL_ANIMATION.as_millis() as i64 - 210).abs() <= 30,
+            "the duration stays inside the owner's 180–240 ms window"
+        );
     }
 }

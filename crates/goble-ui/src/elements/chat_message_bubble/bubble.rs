@@ -1505,6 +1505,26 @@ fn question_row(
             .finish(),
         );
     }
+    if !question.options.is_empty() {
+        column = column.with_child(Empty::new().with_size(vec2f(0.0, 8.0)).finish());
+        for (index, option) in question.options.iter().enumerate() {
+            if index > 0 {
+                column = column.with_child(Divider::horizontal().with_thickness(1.0).finish());
+            }
+            column = column.with_child(
+                Padding::new(
+                    Text::new(format!("{}. {}", index + 1, option))
+                        .with_font_family(family)
+                        .with_font_size(12.0)
+                        .with_line_height(18.0 / 12.0)
+                        .with_color(chat_typography::chat_ink_quiet(app))
+                        .finish(),
+                    EdgeInsets::new(0.0, 6.0, 0.0, 6.0),
+                )
+                .finish(),
+            );
+        }
+    }
     Padding::new(
         column.finish(),
         EdgeInsets::new(CARD_PAD_X, 12.0, CARD_PAD_X, 12.0),

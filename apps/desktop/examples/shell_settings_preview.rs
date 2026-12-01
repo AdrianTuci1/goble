@@ -1475,11 +1475,21 @@ fn main() -> anyhow::Result<()> {
                                         Question::new(
                                             "Unde vrei să rulăm simulatorul CARLA live pentru closed-loop?",
                                             "(Recommended) Direct pe Modal GPU (L4 / L40S) cu container headless carlasim/carla:0.9.15 Vulkan co-locat cu policy_best.pt",
-                                        ),
+                                        )
+                                        .with_options(vec![
+                                            "Direct pe Modal GPU (L4 / L40S)".to_string(),
+                                            "Local, cu Vulkan headless".to_string(),
+                                            "Amânăm evaluarea live".to_string(),
+                                        ]),
                                         Question::new(
                                             "Ce strategie de closed-loop vrei să implementăm pornind de la Perception V2?",
                                             "(Recommended) Pipeline complet: CarlaLiveBackend + Eval live (baseline video) -> DAgger -> PPO RL cu penalizare KL",
-                                        ),
+                                        )
+                                        .with_options(vec![
+                                            "Pipeline complet (baseline video -> DAgger -> PPO RL)".to_string(),
+                                            "Doar DAgger, fără RL".to_string(),
+                                            "Doar baseline video".to_string(),
+                                        ]),
                                     ],
                                 )),
                                 ChatFragment::terminal_command(TerminalCommandCard::new(
@@ -1503,6 +1513,15 @@ fn main() -> anyhow::Result<()> {
                     s.chat_messages = messages.clone();
                     let pane = s.active_pane_id;
                     s.pane_runtime.entry(pane).or_default().messages = messages;
+                    s.pane_runtime.entry(pane).or_default().pending_command =
+                        Some(goble_ui::CommandProposalUi::new(
+                            "shell-approval",
+                            vec![
+                                "cargo test -p goble-ui --lib -- --nocapture --test-threads=1 the_command_block_and_actions_keep_the_card_inner_padding".to_string(),
+                                "cargo test -p goble-ui --lib -- --test-threads=1".to_string(),
+                            ],
+                            "/tmp/goble-work",
+                        ));
                     s.card_fold
                         .borrow_mut()
                         .insert("shell-command".to_string(), true);

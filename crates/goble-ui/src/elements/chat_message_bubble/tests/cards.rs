@@ -321,3 +321,36 @@ fn every_question_constructor_keeps_the_bold_and_muted_rows() {
     );
     assert_eq!(Question::plain("Q").description, "");
 }
+
+#[test]
+fn a_two_question_card_keeps_padding_for_each_option_block() {
+    let app = AppContext::default();
+    let card = QuestionsCard::new(
+        "questions-options",
+        vec![
+            Question::new("Which runtime?", "(Recommended) Local.")
+                .with_options(vec!["Local".to_string(), "Cloud".to_string()]),
+            Question::new("Which database?", "(Recommended) Postgres.")
+                .with_options(vec!["Postgres".to_string(), "SQLite".to_string()]),
+        ],
+    );
+    let mut bubble =
+        ChatMessageBubble::new(ChatRole::Assistant, vec![ChatFragment::questions(card)]);
+    let commands = paint_bubble(&mut bubble, &app);
+    let texts = drawn_texts(&commands);
+    for expected in ["Which runtime?", "Which database?", "1. Local", "2. SQLite"] {
+        assert!(texts.iter().any(|text| text == expected), "{expected:?}: {texts:?}");
+    }
+    let x = |needle: &str| {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == needle => Some(origin.x),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{needle:?} is drawn"))
+    };
+    for text in ["Which runtime?", "1. Local", "Which database?", "2. SQLite"] {
+        assert!(x(text) >= 12.0, "{text:?} keeps the card inner padding: {}", x(text));
+    }
+}

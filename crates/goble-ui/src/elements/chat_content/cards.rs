@@ -17,6 +17,9 @@
 pub struct Question {
     pub question: String,
     pub description: String,
+    /// The options the question offers, when the tool supplied a list. The
+    /// description remains the recommended option's own words.
+    pub options: Vec<String>,
 }
 
 impl Question {
@@ -24,7 +27,14 @@ impl Question {
         Self {
             question: question.into(),
             description: description.into(),
+            options: Vec::new(),
         }
+    }
+
+    /// Attach the question's option rows.
+    pub fn with_options(mut self, options: Vec<String>) -> Self {
+        self.options = options;
+        self
     }
 
     /// A question with no description row.
@@ -95,6 +105,23 @@ impl QuestionsCard {
                 if question.is_empty() {
                     return None;
                 }
+                let options: Vec<String> = item
+                    .get("options")
+                    .and_then(|value| value.as_array())
+                    .map(|options| {
+                        options
+                            .iter()
+                            .filter_map(|option| {
+                                option
+                                    .get("label")
+                                    .and_then(|value| value.as_str())
+                                    .map(str::trim)
+                                    .filter(|label| !label.is_empty())
+                                    .map(str::to_string)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 let description = item
                     .get("description")
                     .and_then(|value| value.as_str())
@@ -103,7 +130,7 @@ impl QuestionsCard {
                     .map(str::to_string)
                     .or_else(|| recommended_option(item))
                     .unwrap_or_default();
-                Some(Question::new(question, description))
+                Some(Question::new(question, description).with_options(options))
             })
             .collect();
         (!questions.is_empty()).then(|| Self::new(key, questions))

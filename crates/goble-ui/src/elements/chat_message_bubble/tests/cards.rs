@@ -379,7 +379,7 @@ fn a_two_question_card_keeps_padding_for_each_option_block() {
 }
 
 #[test]
-fn an_answered_question_shows_only_header_and_muted_answer_by_default() {
+fn an_answered_question_shows_the_question_then_its_answer() {
     let app = AppContext::default();
     let fold = Rc::new(RefCell::new(HashMap::new()));
     let card = QuestionsCard::new(
@@ -399,39 +399,31 @@ fn an_answered_question_shows_only_header_and_muted_answer_by_default() {
             .with_card_fold(fold.clone());
     let commands = paint_bubble(&mut bubble, &app);
     let texts = drawn_texts(&commands);
-    let summary = "Cloud · Postgres, SQLite · keep it small";
-    assert_eq!(
-        texts.iter().filter(|text| text.as_str() == summary).count(),
-        1,
-        "the answer appears exactly once, muted: {texts:?}"
-    );
-    for absent in [
+    for expected in [
         "Which runtime?",
+        "Cloud",
         "Which databases?",
+        "Postgres, SQLite",
         "Anything else?",
-        "Local",
-        "Postgres",
-        "SQLite",
-        "Choose a runtime.",
+        "keep it small",
     ] {
-        assert!(
-            !texts.iter().any(|text| text == absent),
-            "the default answered card draws no body/unselected text: {absent:?}: {texts:?}"
+        assert_eq!(
+            texts.iter().filter(|text| text.as_str() == expected).count(),
+            1,
+            "the chain draws {expected:?} exactly once: {texts:?}"
         );
     }
-    // An answered card has no body to open: clicking its header cannot bring
-    // the old prompt, the recommended description or an unselected option back.
+    for absent in ["Local", "Redis", "Choose a runtime.", "Choose databases.", "Type a note."] {
+        assert!(
+            !texts.iter().any(|text| text == absent),
+            "an answered chain draws no unselected option/prompt: {absent:?}: {texts:?}"
+        );
+    }
     let header = run_origin(&commands, "3 questions");
     click_at(&mut bubble, &app, header + vec2f(12.0, 8.0));
-    let reopened = paint_bubble(&mut bubble, &app);
     assert_eq!(
-        drawn_texts(&reopened),
+        drawn_texts(&paint_bubble(&mut bubble, &app)),
         texts,
-        "an answered card draws the same header + answer line after a click"
-    );
-    assert_eq!(
-        fold.borrow().get("questions-answered"),
-        None,
-        "an answered card records no fold state"
+        "an answered card has no body to toggle"
     );
 }

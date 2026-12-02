@@ -295,6 +295,9 @@ pub struct Artifact {
     pub conversation_id: String,
     /// The first Markdown heading, or the file name when the document has none.
     pub title: String,
+    /// The document's opening prose with Markdown syntax removed, at most the
+    /// first three body lines. Empty when the document has no body text.
+    pub preview: String,
     /// The file's creation time (RFC3339), or its modification time when the
     /// filesystem does not record a separate creation time.
     pub created_at: String,

@@ -540,5 +540,8 @@ impl UiState {
         // transcript: a load, a tool write, or a re-read after a turn all land
         // here. Nothing is drawn until a real `.md` file exists.
         self.refresh_artifacts(conv, desktop);
+        // A turn's closing card is per turn: attach the artifacts each turn's
+        // own write calls named, after the records have been re-read.
+        self.attach_turn_artifacts(pane_id, conv);
     }
 }

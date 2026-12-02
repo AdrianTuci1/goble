@@ -22,7 +22,7 @@ use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use goble_desktop_service::DesktopState;
-use goble_ui::ToolCall;
+use goble_ui::{ChatArtifact, ChatRole, ToolCall};
 
 use super::UiState;
 use crate::state::{Artifact, ArtifactSource};
@@ -33,13 +33,25 @@ use crate::state::{Artifact, ArtifactSource};
 const MAX_SCAN_DEPTH: usize = 5;
 /// How many files one scan may visit, so a huge tree cannot stall a refresh.
 const MAX_SCAN_ENTRIES: usize = 4_000;
-/// The largest file whose heading the artifact list reads. A Markdown document
-/// past this is listed by its file name instead of loading the whole file.
-const MAX_HEADING_BYTES: u64 = 4 * 1024 * 1024;
+/// The largest file whose heading and opening the artifact list reads. A
+/// Markdown document past this is listed by its file name and a card with no
+/// preview instead of loading the whole file.
+const MAX_DOCUMENT_BYTES: u64 = 4 * 1024 * 1024;
 /// A file written just before the conversation's first prompt belongs to it:
 /// timestamps have sub-second ordering and a tool may prepare a file before the
 /// row that names it is stored.
 const CONVERSATION_START_SLACK: Duration = Duration::from_secs(5);
+/// The argument keys different harnesses use for a write's target path.
+const ARTIFACT_PATH_KEYS: [&str; 8] = [
+    "path",
+    "file_path",
+    "filePath",
+    "target_file",
+    "notebook_path",
+    "file",
+    "filename",
+    "destination",
+];
 
 impl UiState {
     /// Rebuild the artifact list for `conversation_id` from the files that
@@ -193,6 +205,48 @@ impl UiState {
             .unwrap_or_default()
     }
 
+    /// Attach each pane message's own turn artifacts to it: the `.goble`
+    /// documents the turn's write calls named, newest first. The transcript
+    /// closes the latest turn with these cards, so an artifact written in an
+    /// earlier turn is never drawn again, and a turn that wrote none leaves the
+    /// list empty. Matching is against the app's real artifact records: a tool
+    /// call names a path, and that path must be one of the discovered files.
+    pub(crate) fn attach_turn_artifacts(&mut self, pane_id: u64, conversation_id: &str) {
+        let records = self
+            .conversation_artifacts
+            .get(conversation_id)
+            .cloned()
+            .unwrap_or_default();
+        let Some(rt) = self.pane_runtime.get_mut(&pane_id) else {
+            return;
+        };
+        let mut turn: Vec<ChatArtifact> = Vec::new();
+        for message in rt.messages.iter_mut() {
+            if message.role == ChatRole::User {
+                turn.clear();
+            }
+            if message.role != ChatRole::Assistant {
+                continue;
+            }
+            let mut matched = vec![false; records.len()];
+            for call in &message.tool_calls {
+                if let Some(index) = artifact_index_for_call(&records, call) {
+                    matched[index] = true;
+                }
+            }
+            for (index, record) in records.iter().enumerate() {
+                if matched[index] && !turn.iter().any(|item| item.path == record.path) {
+                    turn.push(ChatArtifact::new(
+                        record.path.clone(),
+                        record.title.clone(),
+                        record.preview.clone(),
+                    ));
+                }
+            }
+            message.artifacts = turn.clone();
+        }
+    }
+
     /// The count the section header draws.
     pub fn artifact_count(&self) -> usize {
         self.artifacts().len()
@@ -259,6 +313,24 @@ fn is_markdown(path: &Path) -> bool {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
 }
 
+/// The record one write call names, when its argument path is one of the
+/// discovered artifacts. A raw relative path is matched against the artifact's
+/// workspace-relative display path as well as its absolute path.
+fn artifact_index_for_call(records: &[Artifact], call: &ToolCall) -> Option<usize> {
+    if !is_write_call(call) {
+        return None;
+    }
+    let arguments: serde_json::Value = serde_json::from_str(&call.arguments).ok()?;
+    let raw = path_string_in(&arguments, &ARTIFACT_PATH_KEYS)?;
+    let raw = raw.strip_prefix("file://").unwrap_or(raw).trim();
+    let raw = raw.trim_start_matches("./");
+    records.iter().position(|record| {
+        record.path.trim_start_matches("./") == raw
+            || record.display_path.trim_start_matches("./") == raw
+            || record.path.ends_with(&format!("/{raw}"))
+    })
+}
+
 /// Whether a tool call is a write/edit rather than a read. The harness's
 /// write-family names are matched case-insensitively; a call that recorded a
 /// diff is a mutation whatever it was named.
@@ -285,17 +357,7 @@ fn artifact_path_from_arguments(
     arguments: &serde_json::Value,
     workspace: Option<&Path>,
 ) -> Option<PathBuf> {
-    const KEYS: [&str; 8] = [
-        "path",
-        "file_path",
-        "filePath",
-        "target_file",
-        "notebook_path",
-        "file",
-        "filename",
-        "destination",
-    ];
-    let raw = path_string_in(arguments, &KEYS)?;
+    let raw = path_string_in(arguments, &ARTIFACT_PATH_KEYS)?;
     let raw = raw.trim();
     if raw.is_empty() {
         return None;
@@ -407,29 +469,179 @@ fn read_artifact(
         Some(relative) => relative.to_string_lossy().into_owned(),
         None => crate::state::display_path(&path_string),
     };
-    let title = read_heading(path, metadata.len()).unwrap_or_else(|| {
-        path.file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| path_string.clone())
-    });
+    let document = read_document_text(path, metadata.len());
+    let title = document
+        .as_deref()
+        .and_then(first_heading)
+        .unwrap_or_else(|| {
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path_string.clone())
+        });
+    let preview = document
+        .as_deref()
+        .map(opening_text)
+        .unwrap_or_default();
     Some(Artifact {
         path: path_string,
         display_path,
         conversation_id: conversation_id.to_string(),
         title,
+        preview,
         created_at: rfc3339(created),
         updated_at: rfc3339(modified),
         source,
     })
 }
 
-fn read_heading(path: &Path, length: u64) -> Option<String> {
-    if length > MAX_HEADING_BYTES {
+fn read_document_text(path: &Path, length: u64) -> Option<String> {
+    if length > MAX_DOCUMENT_BYTES {
         return None;
     }
     let bytes = std::fs::read(path).ok()?;
-    let text = String::from_utf8_lossy(&bytes);
-    first_heading(&text)
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The document's opening prose, stripped of Markdown syntax and cut to its
+/// first three non-empty body lines. A title heading, front matter, fenced
+/// code, tables and rules open the document structurally, not as prose, so they
+/// contribute no preview line; the card draws the text the reader would meet
+/// after them.
+pub(crate) fn opening_text(text: &str) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    let mut in_fence = false;
+    let mut in_front_matter = false;
+    for (index, raw) in text.lines().enumerate() {
+        let trimmed = raw.trim();
+        if index == 0 && trimmed == "---" {
+            in_front_matter = true;
+            continue;
+        }
+        if in_front_matter {
+            if trimmed == "---" {
+                in_front_matter = false;
+            }
+            continue;
+        }
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence || trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.starts_with('#')
+            || trimmed.starts_with('|')
+            || trimmed.starts_with("---")
+            || trimmed.starts_with("***")
+            || trimmed.starts_with("___")
+        {
+            continue;
+        }
+        let mut line = trimmed;
+        // A quote, list item or task marker belongs to the structure; the
+        // words after it are prose.
+        while let Some(rest) = line.strip_prefix('>') {
+            line = rest.trim_start();
+        }
+        if let Some(rest) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
+            line = rest.trim_start();
+        }
+        if let Some(rest) = line
+            .strip_prefix("+ ")
+            .or_else(|| line.strip_prefix("[ ] "))
+            .or_else(|| line.strip_prefix("[x] "))
+            .or_else(|| line.strip_prefix("[X] "))
+        {
+            line = rest.trim_start();
+        }
+        if let Some((marker, rest)) = line.split_once(". ") {
+            if !marker.is_empty() && marker.chars().all(|c| c.is_ascii_digit()) {
+                line = rest.trim_start();
+            }
+        }
+        let plain = strip_inline_markdown(line);
+        if plain.trim().is_empty() {
+            continue;
+        }
+        lines.push(plain.trim().to_string());
+        if lines.len() == 3 {
+            break;
+        }
+    }
+    lines.join(" ")
+}
+
+/// Strip the inline Markdown the opening text can carry: emphasis markers,
+/// inline-code backticks, link/image destinations, HTML tags and escapes. The
+/// words the document actually shows are kept; the syntax around them is not.
+fn strip_inline_markdown(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let chars: Vec<char> = text.chars().collect();
+    let mut index = 0usize;
+    while index < chars.len() {
+        let character = chars[index];
+        match character {
+            '`' => index += 1,
+            '*' | '_' | '~' => index += 1,
+            '\\' if index + 1 < chars.len() => {
+                out.push(chars[index + 1]);
+                index += 2;
+            }
+            '<' => {
+                // An HTML tag is markup; a bare comparison is text. Only a tag
+                // with a close is dropped.
+                if let Some(close) = chars[index + 1..].iter().position(|c| *c == '>') {
+                    let tag: String = chars[index + 1..index + 1 + close].iter().collect();
+                    if tag.starts_with('/')
+                        || tag
+                            .chars()
+                            .next()
+                            .is_some_and(|c| c.is_ascii_alphabetic())
+                    {
+                        index += close + 2;
+                        continue;
+                    }
+                }
+                out.push(character);
+                index += 1;
+            }
+            '!' if chars.get(index + 1) == Some(&'[') => {
+                if let Some((label, next)) = markdown_label(&chars, index + 1) {
+                    out.push_str(&strip_inline_markdown(&label));
+                    index = next;
+                } else {
+                    out.push(character);
+                    index += 1;
+                }
+            }
+            '[' => {
+                if let Some((label, next)) = markdown_label(&chars, index) {
+                    out.push_str(&strip_inline_markdown(&label));
+                    index = next;
+                } else {
+                    out.push(character);
+                    index += 1;
+                }
+            }
+            _ => {
+                out.push(character);
+                index += 1;
+            }
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The label and the index past `[label](destination)` when `[` starts one.
+fn markdown_label(chars: &[char], open: usize) -> Option<(String, usize)> {
+    let close = chars[open + 1..].iter().position(|c| *c == ']')? + open + 1;
+    if chars.get(close + 1) != Some(&'(') {
+        return None;
+    }
+    let destination_end = chars[close + 2..].iter().position(|c| *c == ')')? + close + 2;
+    let label: String = chars[open + 1..close].iter().collect();
+    Some((label, destination_end + 1))
 }
 
 /// The document's first heading: an ATX `#` heading (outside a fenced code
@@ -573,6 +785,146 @@ mod tests {
                 .get(&chat)
                 .is_none_or(|records| records.is_empty()),
             "a deleted file is no longer an artifact"
+        );
+    }
+
+    /// The opening text is the document's prose, not its Markdown: headings,
+    /// fences and markers are skipped, inline syntax is stripped, and only the
+    /// first three body lines are kept.
+    #[test]
+    fn the_opening_text_is_plain_prose_from_the_first_three_lines() {
+        let document = "# Title\n\n**Bold** and `code`, a [link](https://example.com).\n- second *line*\n> third [one](/x)\nfourth body line.\n";
+        assert_eq!(
+            opening_text(document),
+            "Bold and code, a link. second line third one"
+        );
+        assert_eq!(opening_text("# Only a title\n"), "");
+        assert_eq!(
+            opening_text("---\ntitle: hidden\n---\n\nReal &#39;text&#39;."),
+            "Real &#39;text&#39;."
+        );
+    }
+
+    /// An artifact card is per turn: the write call of an earlier turn never
+    /// lights the current turn's card, and a turn with no write leaves the
+    /// message's artifact list empty even though the conversation has records.
+    #[test]
+    fn turn_artifacts_attach_only_to_the_turn_that_wrote_them() {
+        use goble_core::store::Store;
+        use goble_desktop_service::{DesktopState, ThreadStore};
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let desktop = DesktopState::new(
+            Store::open_in_memory().expect("store"),
+            ThreadStore::new(dir.path()).expect("thread store"),
+        );
+        let workspace = dir.path().join("workspace");
+        let goble_dir = workspace.join(".goble");
+        std::fs::create_dir_all(&goble_dir).expect("workspace");
+        let earlier = goble_dir.join("earlier.md");
+        let later = goble_dir.join("later.md");
+        std::fs::write(
+            &earlier,
+            "# Earlier note\n\nThe earlier turn's opening text.\n",
+        )
+        .expect("earlier document");
+        std::fs::write(&later, "# Later note\n\nThe later turn's opening text.\n")
+            .expect("later document");
+        let chat = desktop.create_chat("Docs", None, None).expect("chat");
+        desktop
+            .set_chat_working_dir(&chat, workspace.to_str().expect("workspace"))
+            .expect("working dir");
+        let store = desktop.store_clone();
+        let call = |path: &Path| {
+            serde_json::json!([{
+                "id": "w1",
+                "name": "write_file",
+                "arguments": { "path": path.to_string_lossy() },
+                "status": "finished"
+            }])
+            .to_string()
+        };
+        for (id, role, content, calls, at) in [
+            (
+                "u1",
+                "user",
+                "write the first note",
+                None,
+                "2026-01-01T00:00:00Z",
+            ),
+            (
+                "a1",
+                "assistant",
+                "first done",
+                Some(call(&earlier)),
+                "2026-01-01T00:00:01Z",
+            ),
+            (
+                "u2",
+                "user",
+                "now the second note",
+                None,
+                "2026-01-01T00:00:02Z",
+            ),
+            (
+                "a2",
+                "assistant",
+                "second done",
+                Some(call(&later)),
+                "2026-01-01T00:00:03Z",
+            ),
+            (
+                "u3",
+                "user",
+                "just answer this one",
+                None,
+                "2026-01-01T00:00:04Z",
+            ),
+            (
+                "a3",
+                "assistant",
+                "answered",
+                None,
+                "2026-01-01T00:00:05Z",
+            ),
+        ] {
+            store
+                .insert_chat_message(id, &chat, role, content, calls.as_deref(), at)
+                .expect("store row");
+        }
+
+        let mut state = UiState::mock();
+        state.selected_id = Some(chat.clone());
+        let active = state.active_pane_id;
+        state
+            .pane_sessions
+            .entry(active)
+            .or_default()
+            .conversation_id = chat.clone();
+        state.pane_sessions.entry(active).or_default().path =
+            workspace.to_string_lossy().into_owned();
+        state.refresh_pane(active, &chat, &desktop);
+        let messages = &state.pane_runtime.get(&active).expect("pane").messages;
+        let message = |id: &str| {
+            messages
+                .iter()
+                .find(|message| message.id.as_deref() == Some(id))
+                .unwrap_or_else(|| panic!("{id} is in the transcript"))
+        };
+        let first = &message("a1").artifacts;
+        assert_eq!(
+            first.len(),
+            1,
+            "the first turn's write attaches its one document"
+        );
+        assert_eq!(first[0].title, "Earlier note");
+        assert_eq!(first[0].preview, "The earlier turn's opening text.");
+        let second = &message("a2").artifacts;
+        assert_eq!(second.len(), 1, "the second turn's own document");
+        assert_eq!(second[0].title, "Later note");
+        assert!(
+            message("a3").artifacts.is_empty(),
+            "a turn that wrote nothing draws no card, even though the conversation has artifacts"
         );
     }
 

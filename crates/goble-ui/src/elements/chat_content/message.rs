@@ -1,3 +1,4 @@
+use super::artifact::ChatArtifact;
 use super::fragment::ChatFragment;
 use super::tool_call::ToolCall;
 
@@ -44,6 +45,10 @@ pub struct ChatMessage {
     /// Tool invocations attached to an assistant message (the calls the agent
     /// made during this turn). Empty for user and tool-result rows.
     pub tool_calls: Vec<ToolCall>,
+    /// The `.goble` documents this turn created, newest first. Empty on a turn
+    /// that wrote none, and on every message before the turn that did: the
+    /// closing artifact card is per turn, never a conversation-wide list.
+    pub artifacts: Vec<ChatArtifact>,
     /// The store row this message was parsed from, when it has one. The
     /// transcript's row cache keys by it; a live/synthetic block leaves it
     /// `None` and is keyed by its position and revision instead.
@@ -62,6 +67,7 @@ impl ChatMessage {
             author_name: None,
             timestamp: None,
             tool_calls: Vec::new(),
+            artifacts: Vec::new(),
             id: None,
             revision: 0,
         }
@@ -84,6 +90,12 @@ impl ChatMessage {
 
     pub fn with_tool_calls(mut self, tool_calls: Vec<ToolCall>) -> Self {
         self.tool_calls = tool_calls;
+        self
+    }
+
+    /// The `.goble` documents this turn created, newest first.
+    pub fn with_artifacts(mut self, artifacts: Vec<ChatArtifact>) -> Self {
+        self.artifacts = artifacts;
         self
     }
 

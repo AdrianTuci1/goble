@@ -2909,7 +2909,7 @@ mod tests {
     /// No Markdown file means no artifacts. The Overview says so with a zero
     /// count; the side rail hides the whole section (owner request).
     #[test]
-    fn artifacts_empty_state_is_explicit_in_overview_and_hidden_in_rail() {
+    fn artifacts_are_hidden_everywhere_when_there_are_none() {
         for light in [false, true] {
             let mut app = AppContext::default();
             if light {
@@ -2920,12 +2920,14 @@ mod tests {
             assert!(state.borrow().artifacts().is_empty());
             let commands = render_element(&mut root, window(), &app);
             let texts = drawn_texts(&commands);
-            for expected in ["Artifacts", "0", "No artifacts yet"] {
-                assert!(
-                    texts.iter().any(|text| text == expected),
-                    "the empty Overview draws {expected:?}: {texts:?}"
-                );
-            }
+            assert!(
+                !texts.iter().any(|text| text == "Artifacts"),
+                "the empty Overview hides the Artifacts section: {texts:?}"
+            );
+            assert!(
+                !texts.iter().any(|text| text == "No artifacts yet"),
+                "the empty Overview has no Artifacts placeholder: {texts:?}"
+            );
             {
                 let mut s = state.borrow_mut();
                 s.side_tabs = vec![SideTabKind::TaskOutput];

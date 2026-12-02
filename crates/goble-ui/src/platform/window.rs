@@ -84,6 +84,9 @@ pub struct WindowControl {
     /// built without one (tests, preview tools), where requests are recorded
     /// but not applied.
     cursor_handler: Rc<RefCell<Option<Box<dyn FnMut(CursorKind)>>>>,
+    /// Applies `isMovableByWindowBackground` to the real window: a split drag
+    /// must not move the whole window under the pointer.
+    movable_handler: Rc<RefCell<Option<Box<dyn FnMut(bool)>>>>,
     /// Registered app commands (name -> callback). Rebuilt by the app layer each
     /// frame (the closures are fresh per frame); the native menu bar and the
     /// command palette dispatch into this table by name.
@@ -128,6 +131,20 @@ impl WindowControl {
     /// by the platform event loop once the window exists.
     pub fn install<F: FnMut(bool) + 'static>(&self, handler: F) {
         *self.inner.borrow_mut() = Some(Box::new(handler));
+    }
+
+    /// Ask the window whether dragging its background moves it. A split handle
+    /// turns this off for the duration of the drag so the gesture resizes the
+    /// split instead of repositioning the window.
+    pub fn set_window_movable(&self, movable: bool) {
+        if let Some(handler) = self.movable_handler.borrow_mut().as_mut() {
+            handler(movable);
+        }
+    }
+
+    /// Install the handler that applies background-movability to the window.
+    pub fn install_movable<F: FnMut(bool) + 'static>(&self, handler: F) {
+        *self.movable_handler.borrow_mut() = Some(Box::new(handler));
     }
 
     /// Ask the window to show `kind`. Repeated requests for the cursor it is
@@ -542,6 +559,13 @@ impl ApplicationHandler for App {
         // now on; the frame loop keeps the record current. Recording it here
         // means the first frame reads a real answer instead of "no window".
         window_control.note_window_fullscreen(window.fullscreen().is_some());
+        #[cfg(target_os = "macos")]
+        {
+            let movable_window = Arc::clone(&window);
+            window_control.install_movable(move |movable| {
+                crate::platform::mac::set_window_movable(&movable_window, movable);
+            });
+        }
 
         // Expose the cursor hook the same way: an element that owns a resize
         // handle asks for a cursor, and the window applies it when it changes

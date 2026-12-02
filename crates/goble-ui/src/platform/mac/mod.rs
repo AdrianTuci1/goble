@@ -122,6 +122,30 @@ mod tests {
 
 /// Clip the window's content view to the native rounded-window shape.
 ///
+/// Allow/forbid dragging the window by its background. While a split handle is
+/// being dragged the background must not move the window; restore it on release.
+#[cfg(target_os = "macos")]
+pub fn set_window_movable(window: &winit::window::Window, movable: bool) {
+    use objc2::msg_send;
+    use objc2::runtime::AnyObject;
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
+        return;
+    };
+    // SAFETY: live NSWindow from winit; the setter is a plain AppKit property.
+    unsafe {
+        let ns_view = &*(appkit.ns_view.as_ptr() as *const AnyObject);
+        let ns_window: *mut AnyObject = msg_send![ns_view, window];
+        if !ns_window.is_null() {
+            let _: () = msg_send![ns_window, setMovableByWindowBackground: movable];
+        }
+    }
+}
+
 /// The standard macOS traffic lights, positioned like the reference desktop:
 /// Electron's `trafficLightPosition: { x: 16, y: 18 }` (top-left of the button
 /// group, 12 pt buttons with 20 pt spacing). AppKit places them from the

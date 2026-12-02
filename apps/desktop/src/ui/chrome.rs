@@ -804,7 +804,7 @@ pub fn build_chrome_row(
         let side_section_width = if maximized {
             content_width
         } else {
-            (window_width - boundary_x - SEPARATOR_WIDTH).max(0.0)
+            (window_width - boundary_x - (TOPBAR_SPLIT_HIT - 4.0)).max(0.0)
         };
         // The first frame (and a headless test) can build before the window
         // measures itself: fall back to the flexible section until the width is
@@ -1033,6 +1033,7 @@ impl Element for TopbarSplitSeparator {
                     self.dragging = true;
                     self.start_x = position.x;
                     self.start_ratio = self.ratio;
+                    app.window_control.set_window_movable(false);
                     (self.on_start.borrow_mut())();
                     return true;
                 }
@@ -1055,6 +1056,7 @@ impl Element for TopbarSplitSeparator {
             }
             DispatchedEvent::MouseUp { button, .. } if *button == BUTTON_PRIMARY && self.dragging => {
                 self.dragging = false;
+                app.window_control.set_window_movable(true);
                 (self.on_end.borrow_mut())();
                 return true;
             }
@@ -2990,18 +2992,13 @@ fn build_overview_content(
         .overview_expanded_sections
         .iter()
         .any(|key| key == OVERVIEW_ARTIFACTS_SEE_ALL);
+    // No artifacts means no section in the Overview either (owner).
+    if total > 0 {
     sections = sections.with_child(
         Container::new(section_header(app, "Artifacts", total))
             .with_padding(EdgeInsets::new(0.0, 12.0, 0.0, 0.0))
             .finish(),
     );
-    if total == 0 {
-        sections = sections.with_child(
-            Container::new(muted_line(app, "No artifacts yet"))
-                .with_padding(EdgeInsets::new(4.0, 16.0, 4.0, 16.0))
-                .finish(),
-        );
-    } else {
         let shown = if expanded || total <= 4 { total } else { 4 };
         for artifact in state.artifacts.iter().take(shown) {
             let on_open = actions.on_open_artifact.clone();

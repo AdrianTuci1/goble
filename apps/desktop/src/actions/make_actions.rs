@@ -1200,6 +1200,14 @@ pub fn make_actions(
         // the only surface that can explain it.
         on_create_submit: Rc::new(RefCell::new(move || {
             let mut state = on_create_submit.borrow_mut();
+            // Navigating out of Automations closes its page: the sidebar stays
+            // usable while it is open, so New conversation must leave it.
+            if state.automations_open {
+                state.automations_open = false;
+                if let Some(open) = state.automations_restore_sidebar.take() {
+                    state.right_sidebar_open = open;
+                }
+            }
             // The subject the row was given names the conversation from the
             // start; a blank one means the user clicked the row directly, so the
             // conversation opens on the placeholder, which the agent replaces
@@ -1220,6 +1228,14 @@ pub fn make_actions(
         })),
         on_select_conversation: Rc::new(RefCell::new(move |id: String| {
             let mut state = on_select_conversation.borrow_mut();
+            // Picking a conversation from the sidebar leaves the Automations
+            // page: the page is content, the sidebar is navigation.
+            if state.automations_open {
+                state.automations_open = false;
+                if let Some(open) = state.automations_restore_sidebar.take() {
+                    state.right_sidebar_open = open;
+                }
+            }
             // An archived row is not openable: it raises the notice instead of
             // navigating. Every other row opens a tab of its own in the top bar
             // (or brings the one already showing it forward).

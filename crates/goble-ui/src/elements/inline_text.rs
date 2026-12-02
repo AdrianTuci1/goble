@@ -659,9 +659,6 @@ impl Element for InlineText {
     }
 }
 
-/// Resolve an inline span's style to a renderable [`TextSpan`] using theme colors.
-/// `italic` selects the oblique face; `is_link` is true when the span is a
-/// hyperlink (rendered in the accent color).
 /// The fill a code chip draws on `background`: the theme accent pulled heavily
 /// toward the surface the chip sits on. The result keeps the accent's hue while
 /// losing most of its saturation, which is what makes the chip read as a tint
@@ -672,6 +669,9 @@ pub fn code_chip_background(app: &AppContext, background: ColorU) -> ColorU {
         .mix(&background, CODE_CHIP_BG_MIX)
 }
 
+/// Resolve an inline span's style to a renderable [`TextSpan`] using theme colors.
+/// `italic` selects the oblique face; `is_link` is true when the span is a
+/// hyperlink (rendered in the accent color).
 pub fn resolve_span(
     text: String,
     bold: bool,

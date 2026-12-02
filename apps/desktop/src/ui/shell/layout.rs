@@ -138,14 +138,8 @@ impl Element for SidebarLayout {
         // the conversation list never blinks while a long pane streams.
         self.main.paint(origin + vec2f(self.width, 0.0), ctx, app);
         self.sidebar.paint(origin, ctx, app);
-        // 527: exactly one full-height 1px rule on the sidebar boundary.
-        if let (Some(size), Some(renderer)) = (self.size, ctx.renderer.as_mut()) {
-            renderer.fill_rounded_rect(
-                rectf(origin.x + self.width - 0.5, origin.y, 1.0, size.y),
-                app.theme.color(ColorToken::Border),
-                0.0,
-            );
-        }
+        // No rule on the sidebar boundary (owner): the sidebar and the sheet
+        // are separated by material only.
         self.request_cursor(ctx, app);
     }
 

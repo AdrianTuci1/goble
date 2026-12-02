@@ -26,6 +26,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use crate::elements::interactive::contains;
+use crate::elements::popover;
 use crate::elements::{
     AppContext, Element, EventContext, LayoutContext, PaintContext, Point, SizeConstraint,
 };
@@ -153,11 +154,17 @@ impl Element for ComposerOverlay {
             // the band's width, so the card lines up with the input card under
             // it instead of reading as a different surface.
             let width = size.x.max(0.0);
-            let max_height = if constraint.max.y.is_finite() {
+            let mut max_height = if constraint.max.y.is_finite() {
                 constraint.max.y.max(0.0)
             } else {
                 f32::INFINITY
             };
+            if let Some(window) = app.window_size() {
+                // The panel is a last-layer surface, but it still has to fit
+                // between the window's edges: cap its measured height here so
+                // a resize re-windows the command list instead of clipping it.
+                max_height = max_height.min((window.y - WINDOW_INSET * 2.0).max(0.0));
+            }
             let panel_size = panel.borrow_mut().layout(
                 SizeConstraint::new(vec2f(width, 0.0), vec2f(width, max_height)),
                 ctx,
@@ -181,17 +188,37 @@ impl Element for ComposerOverlay {
             return;
         };
 
+        let trigger_size = self.size.unwrap_or(panel_size);
         // Above the trigger, with the gap the view asks for. The x is the
         // trigger's own edge (the band already carries the card's inset), and a
         // pane narrower than the band pulls it back so it never spills past the
-        // trailing edge.
-        let mut at = vec2f(origin.x, origin.y - panel_size.y - self.gap);
-        if at.y < WINDOW_INSET {
-            at.y = WINDOW_INSET;
-        }
-        if let Some(available) = self.available_width {
-            at.x = at.x.clamp(0.0, (available - panel_size.x).max(0.0));
-        }
+        // trailing edge. With a real window the shared rule chooses the roomier
+        // side and clamps the whole panel inside it; without one, the historical
+        // top clamp stands.
+        let at = match app.window_size() {
+            Some(window) => {
+                let placed = popover::place_with_margin(
+                    rectf(origin.x, origin.y, trigger_size.x, trigger_size.y),
+                    panel_size,
+                    rectf(0.0, 0.0, window.x, window.y),
+                    popover::PlacementSide::Above,
+                    popover::PlacementAlign::Start,
+                    self.gap,
+                    WINDOW_INSET,
+                );
+                vec2f(placed.rect.min_x(), placed.rect.min_y())
+            }
+            None => {
+                let mut at = vec2f(origin.x, origin.y - panel_size.y - self.gap);
+                if at.y < WINDOW_INSET {
+                    at.y = WINDOW_INSET;
+                }
+                if let Some(available) = self.available_width {
+                    at.x = at.x.clamp(0.0, (available - panel_size.x).max(0.0));
+                }
+                at
+            }
+        };
         let panel_rect = rectf(at.x, at.y, panel_size.x, panel_size.y);
         self.panel_rect = Some(panel_rect);
         if let Some(shared) = self.shared.as_ref() {

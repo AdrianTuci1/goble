@@ -9,10 +9,9 @@ pub use caption::Caption;
 pub use caret::{caret_beam, CaretShape, CARET_HEIGHT};
 pub use chat_composer::{
     ChatComposer, CommandProposalUi, DiffFileStat, DiffSummary, QueuedInsertChip,
-    AGENT_COMPOSER_BOTTOM_GUTTER,
-    COMPOSER_CARD_GUTTER, COMPOSER_CARD_INSET, COMPOSER_CARD_RADIUS, COMPOSER_EDITOR_MAX_HEIGHT,
-    COMPOSER_EDITOR_MIN_HEIGHT, COMPOSER_FOOTER_GAP, COMPOSER_FOOTER_HEIGHT,
-    COMPOSER_INPUT_MIN_HEIGHT, COMPOSER_INPUT_RADIUS, COMPOSER_SEND_SIZE,
+    AGENT_COMPOSER_BOTTOM_GUTTER, COMPOSER_CARD_GUTTER, COMPOSER_CARD_INSET, COMPOSER_CARD_RADIUS,
+    COMPOSER_EDITOR_MAX_HEIGHT, COMPOSER_EDITOR_MIN_HEIGHT, COMPOSER_FOOTER_GAP,
+    COMPOSER_FOOTER_HEIGHT, COMPOSER_INPUT_MIN_HEIGHT, COMPOSER_INPUT_RADIUS, COMPOSER_SEND_SIZE,
 };
 pub use chat_content::{
     tool_fold_key, ChatAction, ChatFragment, ChatFragmentKind, ChatMessage, ChatRole,
@@ -322,6 +321,12 @@ pub struct AppContext {
     /// and the app state that mirrors it see the same state. See
     /// [`OpenMenus`](crate::elements::OpenMenus).
     pub open_menus: OpenMenus,
+    /// The window's logical size in points, published by the root view before
+    /// the tree lays out and by the platform before a frame. Shared (`Rc`) so a
+    /// menu rebuilt deep in the tree can re-measure, flip and clamp against the
+    /// real window on a resize instead of the local box a pane gave it. A zero
+    /// size means "not known yet" (an element laid out loose in a test).
+    pub window_size: Rc<Cell<Vector2F>>,
 }
 
 impl Default for AppContext {
@@ -334,6 +339,7 @@ impl Default for AppContext {
             scroll_moves: Rc::new(Cell::new(0)),
             pointer_down: Rc::new(Cell::new(false)),
             open_menus: OpenMenus::default(),
+            window_size: Rc::new(Cell::new(Vector2F::zero())),
         }
     }
 }
@@ -342,6 +348,21 @@ impl AppContext {
     /// The window's one open-menu state.
     pub fn menus(&self) -> &OpenMenus {
         &self.open_menus
+    }
+
+    /// The window's logical size, when the host has measured one. A zero axis
+    /// means the frame has not published a size yet.
+    pub fn window_size(&self) -> Option<Vector2F> {
+        let size = self.window_size.get();
+        (size.x > 0.0 && size.y > 0.0).then_some(size)
+    }
+
+    /// Publish the window's logical size for the menus and hover cards that
+    /// flip and clamp against it.
+    pub fn set_window_size(&self, size: Vector2F) {
+        if size.x.is_finite() && size.y.is_finite() && size.x > 0.0 && size.y > 0.0 {
+            self.window_size.set(size);
+        }
     }
 }
 

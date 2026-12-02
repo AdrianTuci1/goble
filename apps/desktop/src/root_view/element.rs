@@ -27,6 +27,13 @@ impl Element for RootView {
         if frame_width.is_finite() && frame_width > 0.0 {
             self.state.borrow_mut().update_responsive(frame_width);
         }
+        // Publish the window the frame is actually laying out into. Every
+        // floating surface (menus, the model card, tooltips) reads this to
+        // flip above/below and clamp inside the window; on a resize the same
+        // value changes and the open surface re-measures in this frame.
+        if constraint.max.x.is_finite() && constraint.max.y.is_finite() {
+            app.set_window_size(constraint.max);
+        }
         self.rebuild(app);
         // The frame being laid out is the one the request asked for.
         self.redraw_requested = false;
@@ -45,7 +52,8 @@ impl Element for RootView {
         // The cursor is re-decided from scratch every frame: without this reset
         // a resize cursor set by a split/lane over its handle would stick after
         // the pointer moved away (nothing else requests Default).
-        app.window_control.set_cursor(goble_ui::platform::window::CursorKind::Default);
+        app.window_control
+            .set_cursor(goble_ui::platform::window::CursorKind::Default);
         ctx.open_menu_surfaces = app.open_menus.surfaces();
         app.open_menus.begin_paint();
         // Paint-time hover is gated by the context, but a few cells are written

@@ -9,7 +9,7 @@ use crate::elements::conversation_list_item::truncate_with_ellipsis;
 use crate::elements::model_tray::MODEL_MENU_VIEWPORT_INSET;
 use crate::elements::text::measure_text;
 use crate::elements::{
-    popover, harness_bar_mark, AppContext, ApprovalMode, Border, ComposerButton, ComposerModelTray,
+    harness_bar_mark, popover, AppContext, ApprovalMode, Border, ComposerButton, ComposerModelTray,
     ConstrainedBox, Container, ContextPill, CrossAxisAlignment, DiffSummary, EdgeInsets, Element,
     Empty, Expanded, Fill, Flex, Icon, LayoutContext, MainAxisSize, ModelTrayBounds, ModelTrayKey,
     Padding, PaintContext, PanelScroll, PillTraySide, Point, PopupMenu, PopupMenuItem,
@@ -801,6 +801,14 @@ impl ChatComposer {
                 *self.model_index.borrow_mut() = target;
                 true
             }
+            "Home" | "End" => {
+                let len = self.model_menu_items.len();
+                if len == 0 {
+                    return true;
+                }
+                *self.model_index.borrow_mut() = if key == "Home" { 0 } else { len - 1 };
+                true
+            }
             // Cmd/Ctrl+Enter is the host's own gesture (a new conversation), so
             // it falls through to the editor even with the band up.
             "Enter" | "Tab" if !modifiers.command && !modifiers.ctrl && !modifiers.shift => {
@@ -853,6 +861,7 @@ impl ChatComposer {
         ) {
             ModelTrayKey::Ignored => false,
             ModelTrayKey::Moved
+            | ModelTrayKey::Filtered
             | ModelTrayKey::DrillModel
             | ModelTrayKey::DrillEffort
             | ModelTrayKey::Back => true,
@@ -912,6 +921,18 @@ impl ChatComposer {
                 } else {
                     selected.saturating_sub(1)
                 };
+                *self.slash_index.borrow_mut() = target;
+                if let Some(cb) = self.on_slash_move.clone() {
+                    (cb.borrow_mut())(target);
+                }
+                true
+            }
+            "Home" | "End" => {
+                let len = self.slash_items.len();
+                if len == 0 {
+                    return true;
+                }
+                let target = if key == "Home" { 0 } else { len - 1 };
                 *self.slash_index.borrow_mut() = target;
                 if let Some(cb) = self.on_slash_move.clone() {
                     (cb.borrow_mut())(target);
@@ -1977,10 +1998,7 @@ impl ChatComposer {
         let muted = app.theme.color(ColorToken::Muted);
         // A tint of the accent, never a second surface: the chip reads as
         // "queued context", not as another field.
-        let tint = app
-            .theme
-            .color(ColorToken::ContentBg)
-            .mix(&accent, 0.18);
+        let tint = app.theme.color(ColorToken::ContentBg).mix(&accent, 0.18);
         let mut row = Flex::row()
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
             .with_spacing(6.0)

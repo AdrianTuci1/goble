@@ -1080,8 +1080,8 @@ fn the_model_control_opens_the_models_the_host_draws() {
             _ => None,
         })
         .expect("the band is a panel of its own");
-    let expected_width = crate::elements::popover::WIDTH
-        .min(size.x - crate::elements::COMPOSER_CARD_GUTTER * 2.0);
+    let expected_width =
+        crate::elements::popover::WIDTH.min(size.x - crate::elements::COMPOSER_CARD_GUTTER * 2.0);
     assert!(
         (panel.width() - expected_width).abs() < 0.5
             && panel.min_x() >= crate::elements::COMPOSER_CARD_GUTTER - 0.5
@@ -3746,4 +3746,123 @@ fn the_model_chip_opens_the_dsh_card_above_it() {
         )),
         "the open chip points up: {commands:?}"
     );
+    /// 890: Home/End jump the slash card's selection to the first/last row, and
+    /// the composer keeps the keys (the draft is the filter field, not a text area
+    /// that would receive them).
+    #[test]
+    fn home_and_end_move_the_slash_cards_selection() {
+        use crate::elements::{EventContext, SlashMenuItem};
+        use crate::event::ModifiersState;
+
+        let app = AppContext::default();
+        let index = Rc::new(RefCell::new(0));
+        let dismissed = Rc::new(RefCell::new(false));
+        let mut composer = ChatComposer::new()
+            .with_value("/")
+            .with_focused(true)
+            .with_slash_menu(
+                vec![
+                    SlashMenuItem::new("help", "List the commands"),
+                    SlashMenuItem::new("clear", "Clear the transcript"),
+                    SlashMenuItem::new("new", "Start a conversation"),
+                ],
+                index.clone(),
+                dismissed,
+            )
+            .with_on_slash_move(|_| {})
+            .with_on_slash_accept(|_| {})
+            .with_on_slash_dismiss(|| {});
+        let _ = composer.layout(
+            SizeConstraint::loose(vec2f(600.0, 400.0)),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        let key = |name: &str| DispatchedEvent::KeyDown {
+            key: name.to_string(),
+            modifiers: ModifiersState::none(),
+        };
+        assert!(composer.dispatch_event(&key("End"), &mut EventContext::default(), &app));
+        assert_eq!(*index.borrow(), 2, "End takes the last command");
+        assert!(composer.dispatch_event(&key("Home"), &mut EventContext::default(), &app));
+        assert_eq!(*index.borrow(), 0, "Home takes the first command");
+        assert_eq!(composer.value(), "/", "the keys never became draft text");
+    }
+
+    /// 890: typing in the open model card's search field filters its list and does
+    /// not leak into the editor; Enter takes the filtered row through the host.
+    #[test]
+    fn typing_in_the_model_card_filters_without_reaching_the_editor() {
+        use crate::elements::{
+            ComposerModelTray, EventContext, ModelTrayHarness, ModelTrayModel, ModelTrayPane,
+            ModelTrayState,
+        };
+        use crate::event::ModifiersState;
+
+        let app = AppContext::default();
+        let tray_state = Rc::new(RefCell::new(ModelTrayState::default()));
+        let open = Rc::new(RefCell::new(true));
+        let chosen: Rc<RefCell<Vec<usize>>> = Rc::new(RefCell::new(Vec::new()));
+        let log = chosen.clone();
+        let tray = ComposerModelTray::new(
+            vec![ModelTrayHarness::new("goble", "Goble").with_models(vec![
+                ModelTrayModel::new("m1", "Model One"),
+                ModelTrayModel::new("m2", "Model Two"),
+            ])],
+            tray_state.clone(),
+            open.clone(),
+        )
+        .with_current("m1", "")
+        .with_on_select_model(move |row| log.borrow_mut().push(row));
+        let mut composer = ChatComposer::new()
+            .with_value("a draft")
+            .with_focused(true)
+            .with_model_tray(tray);
+        let _ = composer.layout(
+            SizeConstraint::loose(vec2f(600.0, 500.0)),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        let mut ctx = EventContext::default();
+        let key = |name: &str| DispatchedEvent::KeyDown {
+            key: name.to_string(),
+            modifiers: ModifiersState::none(),
+        };
+        assert!(composer.dispatch_event(&key("Enter"), &mut ctx, &app));
+        assert_eq!(tray_state.borrow().pane(), ModelTrayPane::Model);
+
+        // "2" is a search character, not editor text: it filters to Model Two.
+        assert!(
+            composer.dispatch_event(&key("2"), &mut ctx, &app),
+            "the open card takes the typed filter character"
+        );
+        assert_eq!(tray_state.borrow().search, "2");
+        assert_eq!(tray_state.borrow().row, 1, "the filtered row is Model Two");
+        assert_eq!(composer.value(), "a draft", "the editor never saw the key");
+
+        assert!(composer.dispatch_event(&key("Enter"), &mut ctx, &app));
+        assert_eq!(
+            chosen.borrow().as_slice(),
+            &[1],
+            "Enter takes the filtered catalogue row"
+        );
+        assert!(!*open.borrow(), "the pick closes the card");
+
+        // Backspace edits the search, not the draft; Escape still closes.
+        *open.borrow_mut() = true;
+        let _ = composer.layout(
+            SizeConstraint::loose(vec2f(600.0, 500.0)),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        assert!(composer.dispatch_event(&key("Backspace"), &mut ctx, &app));
+        assert_eq!(composer.value(), "a draft");
+        assert!(composer.dispatch_event(&key("Escape"), &mut ctx, &app));
+        assert_eq!(
+            tray_state.borrow().pane(),
+            ModelTrayPane::Root,
+            "Escape leaves the filtered model pane first"
+        );
+        assert!(composer.dispatch_event(&key("Escape"), &mut ctx, &app));
+        assert!(!*open.borrow(), "a second Escape puts the card away");
+    }
 }

@@ -643,6 +643,11 @@ impl ApplicationHandler for App {
                     logical_dim(width, scale, zoom),
                     logical_dim(height, scale, zoom),
                 ));
+                // Publish the logical window for the floating surfaces that
+                // flip and clamp inside it (a menu deep in the tree cannot see
+                // the root's constraint). The root view repeats this for hosts
+                // that lay a tree out without the platform.
+                self.app_context.borrow().set_window_size(constraint.max);
                 let mut layout_ctx = LayoutContext::default();
                 let app_context = self.app_context.borrow().clone();
                 let _ = self.root.layout(constraint, &mut layout_ctx, &app_context);

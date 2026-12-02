@@ -320,6 +320,15 @@ pub struct PopupMenu {
     /// Overview popover's own measured cap is the default; an app that knows
     /// the window height passes [`popover::max_height`].
     max_height: f32,
+    /// The effective panel cap for the current frame: `max_height`, further
+    /// reduced by the real window so the whole panel fits between the edges and
+    /// the trigger. Recomputed on every layout, which is what makes an open
+    /// menu re-measure on a resize.
+    panel_max_height: f32,
+    /// The panel's measured limits (width, height) when it was last built. A
+    /// resize changes them and retires the old panel so its rows re-wrap and
+    /// its viewport re-windows.
+    panel_limits: Option<(f32, f32)>,
     /// Whether the last-built panel scrolls its rows: set when the row cap or
     /// the height cap actually bites.
     scrollable: bool,
@@ -371,6 +380,8 @@ impl PopupMenu {
             panel_scroll: PanelScroll::default(),
             max_width: POPUP_MAX_WIDTH,
             max_height: popover::MAX_HEIGHT,
+            panel_max_height: popover::MAX_HEIGHT,
+            panel_limits: None,
             scrollable: false,
             window_width: None,
             corner_radius: POPUP_PANEL_RADIUS,
@@ -599,6 +610,61 @@ impl PopupMenu {
             menus.open(id, close.clone());
             *open.borrow_mut() = true;
         }))
+    }
+
+    /// Place the already-measured panel against its trigger in the real
+    /// window: flip it above when the preferred side has no room, flip it left
+    /// when its leading edge would run past the trailing one, and clamp it
+    /// wholly inside the window. The tray is shifted by the same delta so a
+    /// nested pane stays attached to the row that opened it.
+    ///
+    /// Called from `paint`, which is the first point in the frame where both the
+    /// trigger's absolute position and the window are known. With no window
+    /// published (a loose test, an offline host) the relative layout stands.
+    fn place_panel_in_window(&mut self, origin: Vector2F, app: &AppContext) -> Vector2F {
+        let (Some(window), Some(panel_size), Some(trigger_size)) =
+            (app.window_size(), self.panel_size, self.size)
+        else {
+            return Vector2F::zero();
+        };
+        let (preferred_side, preferred_align) = match self.position {
+            PopupMenuPosition::Below => (
+                popover::PlacementSide::Below,
+                popover::PlacementAlign::Start,
+            ),
+            PopupMenuPosition::BelowEnd => {
+                (popover::PlacementSide::Below, popover::PlacementAlign::End)
+            }
+            PopupMenuPosition::Above => (
+                popover::PlacementSide::Above,
+                popover::PlacementAlign::Start,
+            ),
+            PopupMenuPosition::AboveEnd => {
+                (popover::PlacementSide::Above, popover::PlacementAlign::End)
+            }
+        };
+        let anchor = rectf(
+            origin.x + self.panel_offset.x,
+            origin.y + self.panel_offset.y,
+            trigger_size.x,
+            trigger_size.y,
+        );
+        let placed = popover::place(
+            anchor,
+            panel_size,
+            rectf(0.0, 0.0, window.x, window.y),
+            preferred_side,
+            preferred_align,
+            POPUP_GAP,
+        );
+        let new_origin = vec2f(
+            placed.rect.min_x() - origin.x,
+            placed.rect.min_y() - origin.y,
+        );
+        let delta = new_origin - self.panel_origin;
+        self.panel_origin = new_origin;
+        self.tray_origin += delta;
+        delta
     }
 
     fn panel_bounds(&self) -> Option<RectF> {
@@ -931,6 +997,21 @@ impl PopupMenu {
                     }
                     true
                 }
+                "Home" | "End" => {
+                    if len == 0 {
+                        return true;
+                    }
+                    let range: Vec<usize> = if key == "Home" {
+                        (0..len).collect()
+                    } else {
+                        (0..len).rev().collect()
+                    };
+                    if let Some(index) = range.into_iter().find(|index| !children[*index].disabled)
+                    {
+                        *self.submenu_highlight.borrow_mut() = index;
+                    }
+                    true
+                }
                 "ArrowRight" => true,
                 "ArrowLeft" | "Escape" => {
                     *self.submenu_index.borrow_mut() = None;
@@ -975,6 +1056,23 @@ impl PopupMenu {
                             *self.highlight_index.borrow_mut() = Some(index);
                             break;
                         }
+                    }
+                    true
+                }
+                "Home" | "End" => {
+                    let len = self.items.len();
+                    if len == 0 {
+                        return true;
+                    }
+                    let range: Vec<usize> = if key == "Home" {
+                        (0..len).collect()
+                    } else {
+                        (0..len).rev().collect()
+                    };
+                    if let Some(index) =
+                        range.into_iter().find(|index| !self.items[*index].disabled)
+                    {
+                        *self.highlight_index.borrow_mut() = Some(index);
                     }
                     true
                 }
@@ -1137,7 +1235,7 @@ impl PopupMenu {
         // tray. The viewport is the same mechanism in every case, which is what
         // keeps the wheel and the keyboard's reveal working on every menu.
         let natural = self.rows_height();
-        let max_body = (self.max_height - POPUP_PANEL_PADDING * 2.0).max(0.0);
+        let max_body = (self.panel_max_height - POPUP_PANEL_PADDING * 2.0).max(0.0);
         let row_cap_height = self.max_visible_rows.map(|max_rows| {
             let visible = max_rows.max(1).min(self.items.len().max(1));
             if self.items.is_empty() {
@@ -1234,22 +1332,43 @@ impl Element for PopupMenu {
         ctx: &mut LayoutContext,
         app: &AppContext,
     ) -> Vector2F {
-        self.rebuild(app);
         let trigger_size = self.trigger.layout(constraint, ctx, app);
         self.size = Some(trigger_size);
 
+        // The width the panel may take: the box this menu was given, never more
+        // than its own design width, and never past the real window's edges.
+        let mut available_width = if constraint.max.x.is_finite() {
+            constraint.max.x
+        } else {
+            self.max_width
+        };
+        let mut panel_max_height = self.max_height;
+        if let Some(window) = app.window_size() {
+            available_width = available_width.min((window.x - popover::EDGE_MARGIN * 2.0).max(0.0));
+            // The whole casing has to fit on one side of the trigger: keep the
+            // gap and the trigger's height out of the window's height. A short
+            // window then scrolls the rows instead of painting past the edge.
+            panel_max_height = panel_max_height.min(
+                (window.y - popover::EDGE_MARGIN * 2.0 - POPUP_GAP - trigger_size.y)
+                    .max(POPUP_PANEL_PADDING * 2.0),
+            );
+        }
+        available_width = available_width.min(self.max_width).max(0.0);
+        self.panel_max_height = panel_max_height;
+
+        // A resize can change either cap; retire the old panel so its rows
+        // re-wrap and its viewport re-windows on this very frame.
+        let limits = (available_width, panel_max_height);
+        if self.panel_limits != Some(limits) {
+            self.panel = None;
+            self.panel_limits = Some(limits);
+        }
+        self.rebuild(app);
+
         self.panel_origin = Vector2F::zero();
         if let Some(panel) = self.panel.as_mut() {
-            // Keep the panel within the horizontal space actually available so
-            // it re-anchors under its trigger and is never clipped/cut off when
-            // the window or composer is resized (narrower than the max width).
-            let available_width = if constraint.max.x.is_finite() {
-                constraint.max.x
-            } else {
-                POPUP_MAX_WIDTH
-            };
             let panel_size = panel.layout(
-                SizeConstraint::loose(vec2f(available_width.min(self.max_width), 400.0)),
+                SizeConstraint::loose(vec2f(available_width.min(self.max_width), panel_max_height)),
                 ctx,
                 app,
             );
@@ -1270,7 +1389,7 @@ impl Element for PopupMenu {
             };
             // Clamp so the whole panel stays within the available width (no
             // spill past the composer/window edge on a narrow or resized layout).
-            let max_x = (constraint.max.x - panel_size.x).max(0.0);
+            let max_x = (available_width - panel_size.x).max(0.0);
             x = x.min(max_x);
             let y = match self.position {
                 PopupMenuPosition::Below | PopupMenuPosition::BelowEnd => {
@@ -1280,7 +1399,9 @@ impl Element for PopupMenu {
                     -(panel_size.y + POPUP_GAP)
                 }
             };
-            self.panel_origin = vec2f(x + self.panel_offset.x, y + self.panel_offset.y);
+            // The offset is applied when the panel is placed at paint time, so
+            // it takes part in the same edge clamp as the trigger.
+            self.panel_origin = vec2f(x, y);
             self.reveal_highlighted_row();
         }
         self.build_tray(constraint, ctx, app);
@@ -1300,27 +1421,36 @@ impl Element for PopupMenu {
             // The pointer on the panel belongs to the menu: behind it, nothing
             // hovers while the menu paints over it (see `PaintContext::hovered`).
             ctx.enter_menu_surface();
+            self.place_panel_in_window(origin, app);
             if let Some(panel) = self.panel.as_mut() {
                 panel.paint(origin + self.panel_origin, ctx, app);
             }
             if let Some(tray) = self.tray.as_mut() {
-                // The flyout's left/right placement needs the window position,
-                // which only paint has: layout sees a freshly rebuilt element
-                // with no origin yet. With the app-supplied window width, flip
-                // or clamp the already-laid-out tray against the window edge
-                // here so even the first frame stays inside it.
+                // The tray's absolute placement also needs the window, which
+                // only paint has. Flip it left of the panel when it would run
+                // past the window's right edge, then move it up/down until its
+                // whole height is inside: a nested pane is never clipped.
+                let window = app.window_size();
+                let limit = self.window_width.or_else(|| window.map(|window| window.x));
                 if let (Some(limit), Some(tray_size), Some(panel_size)) =
-                    (self.window_width, self.tray_size, self.panel_size)
+                    (limit, self.tray_size, self.panel_size)
                 {
+                    let margin = popover::EDGE_MARGIN;
                     let right = origin.x + self.panel_origin.x + panel_size.x + TRAY_GAP;
                     let left = origin.x + self.panel_origin.x - TRAY_GAP - tray_size.x;
-                    let x = if right + tray_size.x <= limit {
+                    let x = if right + tray_size.x <= limit - margin {
                         right
                     } else {
                         left
                     }
-                    .clamp(0.0, (limit - tray_size.x).max(0.0));
+                    .clamp(margin, (limit - tray_size.x - margin).max(margin));
                     self.tray_origin.x = x - origin.x;
+                }
+                if let (Some(window), Some(tray_size)) = (window, self.tray_size) {
+                    let margin = popover::EDGE_MARGIN;
+                    let y = (origin.y + self.tray_origin.y)
+                        .clamp(margin, (window.y - tray_size.y - margin).max(margin));
+                    self.tray_origin.y = y - origin.y;
                 }
                 tray.paint(origin + self.tray_origin, ctx, app);
             }
@@ -3088,6 +3218,158 @@ mod tests {
         assert!(!menu.is_open(), "Escape closed the menu");
         frame(&mut menu, &app, None);
         assert!(!app.open_menus.is_open(), "the shared state let go of it");
+    }
+
+    /// 887/891: a menu opened by a control at the window's bottom-right corner
+    /// flips above the trigger and left of its leading edge, and the whole
+    /// casing stays inside the window in both themes.
+    #[test]
+    fn a_menu_near_the_bottom_right_flips_above_and_left_in_both_themes() {
+        for theme in [crate::theme::Theme::dark(), crate::theme::Theme::light()] {
+            let app = AppContext {
+                theme,
+                ..AppContext::default()
+            };
+            app.set_window_size(vec2f(800.0, 600.0));
+            let mut menu = PopupMenu::new(
+                trigger(),
+                vec![
+                    PopupMenuItem::new("Uncommitted").with_icon("git-branch"),
+                    PopupMenuItem::new("Branch").with_description("Changes on this branch"),
+                ],
+            )
+            .with_open(Rc::new(RefCell::new(true)))
+            .with_position(PopupMenuPosition::Below);
+            // The trigger is the window's bottom-right control.
+            menu.layout(
+                SizeConstraint::loose(vec2f(800.0, 600.0)),
+                &mut LayoutContext::default(),
+                &app,
+            );
+            menu.paint(vec2f(740.0, 540.0), &mut PaintContext::default(), &app);
+
+            let panel = menu.panel_bounds().expect("the open panel has bounds");
+            let trigger_top = 540.0;
+            assert!(
+                panel.max_y() <= trigger_top - POPUP_GAP + 0.01,
+                "the panel opened above the trigger: {panel:?}"
+            );
+            assert!(
+                panel.max_x() <= 800.0 - popover::EDGE_MARGIN + 0.01,
+                "the panel stayed inside the window's trailing edge: {panel:?}"
+            );
+            assert!(
+                panel.min_x() >= popover::EDGE_MARGIN - 0.01,
+                "and inside its leading edge: {panel:?}"
+            );
+            assert_eq!(
+                panel.width(),
+                menu.panel_size.expect("measured").x,
+                "it is drawn whole, not cropped"
+            );
+        }
+    }
+
+    /// 888: an open menu re-measures and re-places when the window shrinks:
+    /// the panel narrows to the new width, its body windows shorter, and it
+    /// still sits wholly inside the new window.
+    #[test]
+    fn an_open_menu_re_measures_and_fits_after_a_window_resize() {
+        let app = AppContext::default();
+        app.set_window_size(vec2f(1000.0, 800.0));
+        let items = (0..18)
+            .map(|index| PopupMenuItem::new(format!("A menu row with a long label {index}")))
+            .collect();
+        let scroll = PanelScroll::new();
+        let mut menu = PopupMenu::new(trigger(), items)
+            .with_open(Rc::new(RefCell::new(true)))
+            .with_panel_scroll(scroll.clone())
+            .with_position(PopupMenuPosition::AboveEnd);
+        menu.layout(
+            SizeConstraint::loose(vec2f(1000.0, 800.0)),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        menu.paint(vec2f(940.0, 740.0), &mut PaintContext::default(), &app);
+        let wide = menu.panel_bounds().expect("panel");
+        assert!(wide.max_x() <= 1000.0 - popover::EDGE_MARGIN + 0.01);
+        assert!(wide.max_y() <= 740.0 - POPUP_GAP + 0.01);
+
+        // The same open menu, next frame in a much smaller window at a new
+        // trigger position. The panel is rebuilt against the new caps.
+        app.set_window_size(vec2f(520.0, 360.0));
+        menu.layout(
+            SizeConstraint::loose(vec2f(520.0, 360.0)),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        menu.paint(vec2f(460.0, 300.0), &mut PaintContext::default(), &app);
+        let narrow = menu.panel_bounds().expect("panel after resize");
+        assert!(
+            narrow.width() <= 520.0 - popover::EDGE_MARGIN * 2.0 + 0.01,
+            "the width adapted to the smaller window: {narrow:?}"
+        );
+        assert!(
+            narrow.height() <= 360.0 - popover::EDGE_MARGIN * 2.0 + 0.01,
+            "the height adapted and its rows scroll: {narrow:?}"
+        );
+        assert!(narrow.min_x() >= popover::EDGE_MARGIN - 0.01);
+        assert!(narrow.min_y() >= popover::EDGE_MARGIN - 0.01);
+        assert!(narrow.max_x() <= 520.0 - popover::EDGE_MARGIN + 0.01);
+        assert!(narrow.max_y() <= 360.0 - popover::EDGE_MARGIN + 0.01);
+        assert!(
+            scroll.state().borrow().viewport() > 0.0,
+            "the rebuilt body still has a scrolling viewport"
+        );
+    }
+
+    /// 889/890: End walks the highlight to the last row of a long list and the
+    /// panel scrolls it into view; Home brings the first row back; the wheel
+    /// keeps its own offset until the highlight moves again.
+    #[test]
+    fn home_and_end_keep_a_long_lists_highlight_visible() {
+        let app = AppContext::default();
+        let size = vec2f(600.0, 700.0);
+        let scroll = PanelScroll::new();
+        let state = scroll.state();
+        let mut menu = directory_menu(20, Some(0), &scroll);
+        lay_out_open(&mut menu, &app, size.x, vec2f(0.0, 0.0));
+
+        assert!(press(&mut menu, "End", &app));
+        lay_out_open(&mut menu, &app, size.x, vec2f(0.0, 0.0));
+        assert_eq!(*menu.highlight_index.borrow(), Some(19));
+        let last = menu.row_bounds(19, &app).expect("the last row is in view");
+        let panel = menu.panel_bounds().expect("panel");
+        assert!(
+            last.min_y() >= panel.min_y() && last.max_y() <= panel.max_y(),
+            "End scrolled the last row into the panel: {last:?} in {panel:?}"
+        );
+        assert!(state.borrow().offset() > 0.0);
+
+        assert!(press(&mut menu, "Home", &app));
+        lay_out_open(&mut menu, &app, size.x, vec2f(0.0, 0.0));
+        assert_eq!(*menu.highlight_index.borrow(), Some(0));
+        let first = menu.row_bounds(0, &app).expect("the first row is in view");
+        let panel = menu.panel_bounds().expect("panel");
+        assert!(
+            first.min_y() >= panel.min_y() && first.max_y() <= panel.max_y(),
+            "Home scrolled the first row back into the panel: {first:?} in {panel:?}"
+        );
+
+        // The wheel still scrolls independently, and moving the highlight after
+        // it reveals the new row without snapping back to row zero.
+        let mut ctx = EventContext::default();
+        let panel = menu.panel_bounds().expect("panel");
+        let mut paint_ctx = PaintContext::default();
+        paint_ctx.cursor_position = vec2f(panel.min_x() + 8.0, panel.min_y() + 8.0);
+        paint_ctx.cursor_inside = true;
+        menu.paint(vec2f(0.0, 0.0), &mut paint_ctx, &app);
+        assert!(menu.dispatch_event(&DispatchedEvent::scroll(vec2f(0.0, -48.0)), &mut ctx, &app));
+        assert!(state.borrow().offset() > 0.0);
+        assert!(press(&mut menu, "ArrowDown", &app));
+        lay_out_open(&mut menu, &app, size.x, vec2f(0.0, 0.0));
+        assert_eq!(*menu.highlight_index.borrow(), Some(1));
+        assert!(menu.row_bounds(1, &app).is_some());
     }
 
     #[test]

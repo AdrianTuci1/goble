@@ -1529,22 +1529,62 @@ fn question_row(
     }
     if !question.options.is_empty() {
         column = column.with_child(Empty::new().with_size(vec2f(0.0, 8.0)).finish());
-        for (index, option) in question.options.iter().enumerate() {
-            if index > 0 {
-                column = column.with_child(Divider::horizontal().with_thickness(1.0).finish());
+        // Once answered, only the chosen option rows survive: the unselected
+        // choices are not drawn at all, so the card does not grow with them.
+        // A custom typed answer has no matching option and is already the muted
+        // line above, so it draws no body row.
+        let answered = question.answer.as_deref().filter(|a| !a.trim().is_empty());
+        let chosen: Vec<&str> = match answered {
+            Some(answer) => question
+                .options
+                .iter()
+                .filter(|option| {
+                    answer
+                        .split(',')
+                        .map(str::trim)
+                        .any(|part| part.eq_ignore_ascii_case(option.trim()))
+                })
+                .map(String::as_str)
+                .collect(),
+            None => Vec::new(),
+        };
+        if let Some(answer) = answered {
+            for (index, option) in chosen.iter().enumerate() {
+                if index > 0 {
+                    column = column.with_child(Divider::horizontal().with_thickness(1.0).finish());
+                }
+                column = column.with_child(
+                    Padding::new(
+                        Text::new((*option).to_string())
+                            .with_font_family(family)
+                            .with_font_size(12.0)
+                            .with_line_height(18.0 / 12.0)
+                            .with_color(app.theme.color(ColorToken::Text))
+                            .finish(),
+                        EdgeInsets::new(0.0, 6.0, 0.0, 6.0),
+                    )
+                    .finish(),
+                );
             }
-            column = column.with_child(
-                Padding::new(
-                    Text::new(format!("{}. {}", index + 1, option))
-                        .with_font_family(family)
-                        .with_font_size(12.0)
-                        .with_line_height(18.0 / 12.0)
-                        .with_color(chat_typography::chat_ink_quiet(app))
-                        .finish(),
-                    EdgeInsets::new(0.0, 6.0, 0.0, 6.0),
-                )
-                .finish(),
-            );
+            let _ = answer;
+        } else {
+            for (index, option) in question.options.iter().enumerate() {
+                if index > 0 {
+                    column = column.with_child(Divider::horizontal().with_thickness(1.0).finish());
+                }
+                column = column.with_child(
+                    Padding::new(
+                        Text::new(format!("{}. {}", index + 1, option))
+                            .with_font_family(family)
+                            .with_font_size(12.0)
+                            .with_line_height(18.0 / 12.0)
+                            .with_color(chat_typography::chat_ink_quiet(app))
+                            .finish(),
+                        EdgeInsets::new(0.0, 6.0, 0.0, 6.0),
+                    )
+                    .finish(),
+                );
+            }
         }
     }
     Padding::new(

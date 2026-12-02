@@ -386,6 +386,12 @@ fn an_answered_question_replaces_its_muted_prompt_with_the_choice() {
             "the answered card drops its prompt line: {generic:?}"
         );
     }
+    for unselected in ["Local", "Redis"] {
+        assert!(
+            !texts.iter().any(|text| text == unselected),
+            "an answered card draws no unselected option row: {unselected:?}: {texts:?}"
+        );
+    }
     let x = |needle: &str| {
         commands
             .iter()

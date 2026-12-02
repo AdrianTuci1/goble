@@ -1658,6 +1658,11 @@ fn main() -> anyhow::Result<()> {
                                         "Redis".into(),
                                     ])
                                     .with_answer("Postgres, SQLite"),
+                                    Question::new(
+                                        "Orice altă cerință?",
+                                        "Scrie un răspuns liber.",
+                                    )
+                                    .with_answer("keep it small"),
                                 ],
                             ))],
                         ),

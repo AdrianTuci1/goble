@@ -356,8 +356,9 @@ fn a_two_question_card_keeps_padding_for_each_option_block() {
 }
 
 #[test]
-fn an_answered_question_replaces_its_muted_prompt_with_the_choice() {
+fn an_answered_question_shows_only_header_and_muted_answer_by_default() {
     let app = AppContext::default();
+    let fold = Rc::new(RefCell::new(HashMap::new()));
     let card = QuestionsCard::new(
         "questions-answered",
         vec![
@@ -371,35 +372,46 @@ fn an_answered_question_replaces_its_muted_prompt_with_the_choice() {
         ],
     );
     let mut bubble =
-        ChatMessageBubble::new(ChatRole::Assistant, vec![ChatFragment::questions(card)]);
+        ChatMessageBubble::new(ChatRole::Assistant, vec![ChatFragment::questions(card)])
+            .with_card_fold(fold.clone());
     let commands = paint_bubble(&mut bubble, &app);
     let texts = drawn_texts(&commands);
-    for expected in ["Cloud", "Postgres, SQLite", "keep it small"] {
+    let summary = "Cloud · Postgres, SQLite · keep it small";
+    assert_eq!(
+        texts.iter().filter(|text| text.as_str() == summary).count(),
+        1,
+        "the answer appears exactly once, muted: {texts:?}"
+    );
+    for absent in [
+        "Which runtime?",
+        "Which databases?",
+        "Anything else?",
+        "Local",
+        "Postgres",
+        "SQLite",
+        "Choose a runtime.",
+    ] {
         assert!(
-            texts.iter().any(|text| text == expected),
-            "the chosen answer is the muted line: {expected:?}: {texts:?}"
+            !texts.iter().any(|text| text == absent),
+            "the default answered card draws no body/unselected text: {absent:?}: {texts:?}"
         );
     }
-    for generic in ["Choose a runtime.", "Choose databases.", "Type a note."] {
+    let header = run_origin(&commands, "3 questions");
+    click_at(&mut bubble, &app, header + vec2f(12.0, 8.0));
+    let expanded = paint_bubble(&mut bubble, &app);
+    let expanded_texts = drawn_texts(&expanded);
+    for shown in ["Which runtime?", "1. Local", "1. Postgres", "2. SQLite"] {
         assert!(
-            !texts.iter().any(|text| text == generic),
-            "the answered card drops its prompt line: {generic:?}"
+            expanded_texts.iter().any(|text| text == shown),
+            "expanding reveals the full question and options: {shown:?}"
         );
     }
-    for unselected in ["Local", "Redis"] {
-        assert!(
-            !texts.iter().any(|text| text == unselected),
-            "an answered card draws no unselected option row: {unselected:?}: {texts:?}"
-        );
-    }
-    let x = |needle: &str| {
-        commands
+    assert_eq!(
+        expanded_texts
             .iter()
-            .find_map(|command| match command {
-                RenderCommand::DrawText { text, origin, .. } if text == needle => Some(origin.x),
-                _ => None,
-            })
-            .unwrap_or_else(|| panic!("{needle:?} is drawn"))
-    };
-    assert!(x("Cloud") >= 12.0 && x("keep it small") >= 12.0);
+            .filter(|text| text.as_str() == summary)
+            .count(),
+        1,
+        "the muted answer still appears once when expanded"
+    );
 }

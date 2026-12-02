@@ -1143,7 +1143,14 @@ impl ChatMessageBubble {
         card: &QuestionsCard,
         app: &crate::elements::AppContext,
     ) -> Box<dyn Element> {
-        let open = self.card_open(&card.key, true);
+        // Pending cards open on their options; an answered card defaults to
+        // its header + the one muted answer line, with the reference options
+        // available by expanding it.
+        let answered = card
+            .questions
+            .iter()
+            .any(|question| question.answer.as_deref().is_some_and(|a| !a.trim().is_empty()));
+        let open = self.card_open(&card.key, !answered);
         let count = card.len();
         let title = if count == 1 {
             "1 question".to_string()
@@ -1176,8 +1183,36 @@ impl ChatMessageBubble {
                 .finish(),
         )
         .with_padding(EdgeInsets::new(CARD_PAD_X, 10.0, CARD_PAD_X, 10.0))
-        .with_on_click(card_toggle(self.card_fold.clone(), card.key.clone(), true))
+        .with_on_click(card_toggle(
+            self.card_fold.clone(),
+            card.key.clone(),
+            !answered,
+        ))
         .finish();
+
+        // The chosen answer is the card's one muted line, outside the body:
+        // a default answered card is header + this line, so it takes no empty
+        // body space and the answer is never repeated in normal ink.
+        let answer_line = answered.then(|| {
+            let answers: Vec<&str> = card
+                .questions
+                .iter()
+                .filter_map(|question| question.answer.as_deref())
+                .map(str::trim)
+                .filter(|answer| !answer.is_empty())
+                .collect();
+            Padding::new(
+                Text::new(answers.join(" · "))
+                    .with_font_family(chat_typography::chat_font(app))
+                    .with_font_size(12.0)
+                    .with_line_height(18.0 / 12.0)
+                    .with_theme_color(ColorToken::Muted, app)
+                    .with_max_lines(1)
+                    .finish(),
+                EdgeInsets::new(CARD_PAD_X, 6.0, CARD_PAD_X, 10.0),
+            )
+            .finish()
+        });
 
         let mut body = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
         if open {
@@ -1190,6 +1225,9 @@ impl ChatMessageBubble {
         }
         let mut card_column = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
         card_column = card_column.with_child(header);
+        if let Some(answer_line) = answer_line {
+            card_column = card_column.with_child(answer_line);
+        }
         if open {
             card_column =
                 card_column.with_child(Divider::horizontal().with_thickness(1.0).finish());
@@ -1505,18 +1543,7 @@ fn question_row(
         .with_line_height(22.0 / 14.0)
         .finish(),
     );
-    if let Some(answer) = question.answer.as_deref().filter(|a| !a.trim().is_empty()) {
-        column = column.with_child(Empty::new().with_size(vec2f(0.0, 4.0)).finish());
-        column = column.with_child(
-            Text::new(answer.to_string())
-                .with_font_family(family)
-                .with_font_size(12.0)
-                .with_line_height(18.0 / 12.0)
-                .with_theme_color(ColorToken::Muted, app)
-                .with_max_lines(1)
-                .finish(),
-        );
-    } else if !question.description.trim().is_empty() {
+    if !question.description.trim().is_empty() {
         column = column.with_child(Empty::new().with_size(vec2f(0.0, 4.0)).finish());
         column = column.with_child(
             InlineText::new(vec![TextSpan::plain(question.description.clone())
@@ -1529,62 +1556,25 @@ fn question_row(
     }
     if !question.options.is_empty() {
         column = column.with_child(Empty::new().with_size(vec2f(0.0, 8.0)).finish());
-        // Once answered, only the chosen option rows survive: the unselected
-        // choices are not drawn at all, so the card does not grow with them.
-        // A custom typed answer has no matching option and is already the muted
-        // line above, so it draws no body row.
-        let answered = question.answer.as_deref().filter(|a| !a.trim().is_empty());
-        let chosen: Vec<&str> = match answered {
-            Some(answer) => question
-                .options
-                .iter()
-                .filter(|option| {
-                    answer
-                        .split(',')
-                        .map(str::trim)
-                        .any(|part| part.eq_ignore_ascii_case(option.trim()))
-                })
-                .map(String::as_str)
-                .collect(),
-            None => Vec::new(),
-        };
-        if let Some(answer) = answered {
-            for (index, option) in chosen.iter().enumerate() {
-                if index > 0 {
-                    column = column.with_child(Divider::horizontal().with_thickness(1.0).finish());
-                }
-                column = column.with_child(
-                    Padding::new(
-                        Text::new((*option).to_string())
-                            .with_font_family(family)
-                            .with_font_size(12.0)
-                            .with_line_height(18.0 / 12.0)
-                            .with_color(app.theme.color(ColorToken::Text))
-                            .finish(),
-                        EdgeInsets::new(0.0, 6.0, 0.0, 6.0),
-                    )
-                    .finish(),
-                );
+        // The expanded reference view keeps every option: it is the full
+        // question the user can review, while the default answered card shows
+        // only the header and the muted answer line.
+        for (index, option) in question.options.iter().enumerate() {
+            if index > 0 {
+                column = column.with_child(Divider::horizontal().with_thickness(1.0).finish());
             }
-            let _ = answer;
-        } else {
-            for (index, option) in question.options.iter().enumerate() {
-                if index > 0 {
-                    column = column.with_child(Divider::horizontal().with_thickness(1.0).finish());
-                }
-                column = column.with_child(
-                    Padding::new(
-                        Text::new(format!("{}. {}", index + 1, option))
-                            .with_font_family(family)
-                            .with_font_size(12.0)
-                            .with_line_height(18.0 / 12.0)
-                            .with_color(chat_typography::chat_ink_quiet(app))
-                            .finish(),
-                        EdgeInsets::new(0.0, 6.0, 0.0, 6.0),
-                    )
-                    .finish(),
-                );
-            }
+            column = column.with_child(
+                Padding::new(
+                    Text::new(format!("{}. {}", index + 1, option))
+                        .with_font_family(family)
+                        .with_font_size(12.0)
+                        .with_line_height(18.0 / 12.0)
+                        .with_color(chat_typography::chat_ink_quiet(app))
+                        .finish(),
+                    EdgeInsets::new(0.0, 6.0, 0.0, 6.0),
+                )
+                .finish(),
+            );
         }
     }
     Padding::new(

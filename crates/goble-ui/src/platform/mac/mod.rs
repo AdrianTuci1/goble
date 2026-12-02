@@ -166,7 +166,8 @@ pub fn position_traffic_lights(window: &winit::window::Window) {
             let host: NSRect = msg_send![superview, frame];
             let mut frame: NSRect = msg_send![button, frame];
             frame.origin.x = X + PITCH * index as f64;
-            frame.origin.y = host.size.height - TOP - frame.size.height;
+            // Owner: the button CENTRE sits 18 px below the window top.
+            frame.origin.y = host.size.height - TOP - frame.size.height / 2.0;
             let origin = NSPoint::new(frame.origin.x, frame.origin.y);
             let _: () = msg_send![button, setFrameOrigin: origin];
         }

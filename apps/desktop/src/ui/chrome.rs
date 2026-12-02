@@ -48,7 +48,11 @@ pub const OVERVIEW_WIDTH: f32 = 320.0;
 
 /// A top-row control's glyph. 15.5 pt reads clearly inside the strip without
 /// filling its hit box edge to edge.
-const CONTROL_ICON_SIZE: f32 = 15.5;
+const CONTROL_ICON_SIZE: f32 = 14.0;
+/// The nav arrows keep the previous optical size (everything else shrank 10%).
+const ARROW_ICON_SIZE: f32 = 15.5;
+/// More and Overview are 15% below the previous 15.5 px glyph.
+const SMALL_ICON_SIZE: f32 = 13.2;
 /// A top-row control's square hit box. The 30 pt box is the compact end of the
 /// 29–30 pt range and still lets the four leading controls share the 200 pt
 /// sidebar section.
@@ -176,8 +180,25 @@ fn button(app: &AppContext, name: &'static str, tip: &'static str) -> Box<dyn El
     Tooltip::new(
         TopbarButton::new(glyph(app, name))
             .with_size(CONTROL_BUTTON_SIZE)
-            .with_corner_radius(8.0)
+            .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
             .finish(),
+        tip,
+    )
+    .with_position(TooltipPosition::Below)
+    .finish()
+}
+
+fn button_small(app: &AppContext, name: &'static str, tip: &'static str) -> Box<dyn Element> {
+    Tooltip::new(
+        TopbarButton::new(
+            Icon::new(name)
+                .with_size(SMALL_ICON_SIZE)
+                .with_theme_color(ColorToken::Text, app)
+                .finish(),
+        )
+        .with_size(CONTROL_BUTTON_SIZE)
+        .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
+        .finish(),
         tip,
     )
     .with_position(TooltipPosition::Below)
@@ -193,7 +214,7 @@ fn button_click<F: FnMut() + 'static>(
     Tooltip::new(
         TopbarButton::new(glyph(app, name))
             .with_size(CONTROL_BUTTON_SIZE)
-            .with_corner_radius(8.0)
+            .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
             .with_on_click(action)
             .finish(),
         tip,
@@ -237,7 +258,11 @@ pub fn build_chrome_row(
     // while closed (the same glyph carries both states).
     let sidebar_button = Tooltip::new(
         TopbarButton::new(
-            Icon::new("panel-left-outline")
+            Icon::new(if sidebar_open {
+                "panel-left-filled"
+            } else {
+                "panel-left-outline"
+            })
                 .with_size(CONTROL_ICON_SIZE)
                 .with_theme_color(
                     if sidebar_open {
@@ -250,7 +275,7 @@ pub fn build_chrome_row(
                 .finish(),
         )
         .with_size(CONTROL_BUTTON_SIZE)
-        .with_corner_radius(8.0)
+        .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
         .with_active(sidebar_open)
         .with_on_click(move || (on_sidebar.borrow_mut())())
         .finish(),
@@ -265,11 +290,18 @@ pub fn build_chrome_row(
     controls = controls.with_child(sidebar_button);
     // 772: per-window conversation/view history.
     let back = actions.on_nav_back.clone();
+    let back_glyph = Icon::new("arrow-left")
+        .with_size(ARROW_ICON_SIZE)
+        .with_theme_color(
+            if state.can_nav_back { ColorToken::Text } else { ColorToken::Muted },
+            app,
+        )
+        .finish();
     controls = controls.with_child(
         Tooltip::new(
-            TopbarButton::new(glyph(app, "arrow-left"))
+            TopbarButton::new(back_glyph)
                 .with_size(CONTROL_BUTTON_SIZE)
-                .with_corner_radius(8.0)
+                .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
                 .with_disabled(!state.can_nav_back)
                 .with_on_click(move || (back.borrow_mut())())
                 .finish(),
@@ -279,11 +311,18 @@ pub fn build_chrome_row(
         .finish(),
     );
     let forward = actions.on_nav_forward.clone();
+    let forward_glyph = Icon::new("arrow-right")
+        .with_size(ARROW_ICON_SIZE)
+        .with_theme_color(
+            if state.can_nav_forward { ColorToken::Text } else { ColorToken::Muted },
+            app,
+        )
+        .finish();
     controls = controls.with_child(
         Tooltip::new(
-            TopbarButton::new(glyph(app, "arrow-right"))
+            TopbarButton::new(forward_glyph)
                 .with_size(CONTROL_BUTTON_SIZE)
-                .with_corner_radius(8.0)
+                .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
                 .with_disabled(!state.can_nav_forward)
                 .with_on_click(move || (forward.borrow_mut())())
                 .finish(),
@@ -297,7 +336,7 @@ pub fn build_chrome_row(
         Tooltip::new(
             TopbarButton::new(glyph(app, "search"))
                 .with_size(CONTROL_BUTTON_SIZE)
-                .with_corner_radius(8.0)
+                .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
                 .with_on_click(move || {
                     (on_search.borrow_mut())(crate::ui::spotlight::SpotlightAction::Open)
                 })
@@ -402,7 +441,7 @@ pub fn build_chrome_row(
         // appears under the pointer (where the tooltip names the action).
         let pill = HoverRow::new(label)
             .with_padding(EdgeInsets::new(10.0, 6.0, 10.0, 6.0))
-            .with_corner_radius(8.0)
+            .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
             .with_on_click(move || (on_start.borrow_mut())(id.clone()))
             .finish();
         let pill = ConstrainedBox::new(pill).with_height(26.0).finish();
@@ -543,9 +582,14 @@ pub fn build_chrome_row(
     let overview_active = *overview_open.borrow();
     let toggle_overview = overview_open.clone();
     let overview_button = Tooltip::new(
-        TopbarButton::new(glyph(app, "overview"))
+        TopbarButton::new(
+            Icon::new("overview")
+                .with_size(SMALL_ICON_SIZE)
+                .with_theme_color(ColorToken::Text, app)
+                .finish(),
+        )
             .with_size(CONTROL_BUTTON_SIZE)
-            .with_corner_radius(8.0)
+            .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
             .with_active(overview_active)
             .with_on_click(move || {
                 let mut open = toggle_overview.borrow_mut();
@@ -586,13 +630,13 @@ pub fn build_chrome_row(
         let on_open = actions.on_toggle_right_sidebar.clone();
         let open_button = Tooltip::new(
             TopbarButton::new(
-                Icon::new("panel-right-outline")
+                Icon::new("panel-right-filled")
                     .with_size(CONTROL_ICON_SIZE)
                     .with_theme_color(ColorToken::Text, app)
                     .finish(),
             )
             .with_size(CONTROL_BUTTON_SIZE)
-            .with_corner_radius(8.0)
+            .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
             .with_on_click(move || (on_open.borrow_mut())())
             .finish(),
             "Open side panel",
@@ -697,7 +741,7 @@ pub fn build_chrome_row(
                 .finish(),
             )
             .with_size(CONTROL_BUTTON_SIZE)
-            .with_corner_radius(8.0)
+            .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
             .with_on_click(move || (on_max.borrow_mut())())
             .finish(),
             if maximized {
@@ -710,13 +754,13 @@ pub fn build_chrome_row(
         .finish();
         let close_button = Tooltip::new(
             TopbarButton::new(
-                Icon::new("panel-right-outline")
+                Icon::new("panel-right-filled")
                     .with_size(CONTROL_ICON_SIZE)
                     .with_theme_color(ColorToken::Text, app)
                     .finish(),
             )
             .with_size(CONTROL_BUTTON_SIZE)
-            .with_corner_radius(8.0)
+            .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
             .with_active(true)
             .with_on_click(move || (on_close.borrow_mut())())
             .finish(),
@@ -925,7 +969,7 @@ fn disabled_button(app: &AppContext, name: &'static str, tip: &'static str) -> B
                 .finish(),
         )
         .with_size(CONTROL_BUTTON_SIZE)
-        .with_corner_radius(8.0)
+        .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
         .finish(),
         tip,
     )
@@ -2448,7 +2492,7 @@ fn build_overview_content(
     let on_close = actions.on_toggle_right_sidebar.clone();
     let maximized = state.side_panel_maximized;
     let kebab = PopupMenu::new(
-        button(app, "dots-vertical", "Side panel actions"),
+        button_small(app, "dots-vertical", "Side panel actions"),
         vec![
             PopupMenuItem::new(if maximized {
                 "Restore side panel"
@@ -2629,7 +2673,7 @@ fn build_overview_content(
         let row = if disabled {
             HoverRow::new(panel_row(app, icon, label, true, trailing))
                 .with_padding(EdgeInsets::new(6.0, 4.0, 6.0, 4.0))
-                .with_corner_radius(8.0)
+                .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
                 .finish()
         } else {
             let on_diff = on_diff.clone();
@@ -2638,7 +2682,7 @@ fn build_overview_content(
             let on_plugins = on_plugins.clone();
             HoverRow::new(panel_row(app, icon, label, false, trailing))
                 .with_padding(EdgeInsets::new(6.0, 4.0, 6.0, 4.0))
-                .with_corner_radius(8.0)
+                .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
                 .with_on_click(move || match action {
                     0 => (on_diff.borrow_mut())(active, DiffPanelAction::Open(None)),
                     1 => (on_files_tab.borrow_mut())(),
@@ -2706,7 +2750,7 @@ fn build_overview_content(
             sections = sections.with_child(
                 HoverRow::new(line.finish())
                     .with_padding(EdgeInsets::new(6.0, 4.0, 6.0, 4.0))
-                    .with_corner_radius(8.0)
+                    .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
                     .with_on_click(move || {
                         (on_side_tab.borrow_mut())(SideTabAction::Add(SideTabKind::Agent))
                     })
@@ -2809,7 +2853,7 @@ fn build_overview_content(
             sections = sections.with_child(
                 HoverRow::new(panel_row(app, icon, &task.description, false, trailing))
                     .with_padding(EdgeInsets::new(6.0, 4.0, 6.0, 4.0))
-                    .with_corner_radius(8.0)
+                    .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
                     .with_on_click(move || {
                         (on_side_tab.borrow_mut())(SideTabAction::Add(SideTabKind::TaskOutput))
                     })
@@ -3529,18 +3573,14 @@ fn side_tasks_rail(app: &AppContext, state: &UiSnapshot, actions: &UiActions) ->
     // The same count and last-four rule the Overview applies.
     let artifacts = &state.artifacts;
     let total = artifacts.len();
+    // The rail only shows Artifacts when there is at least one: no empty
+    // heading/placeholder in the side panel (the Overview keeps its hint).
+    if total > 0 {
     column = column.with_child(
         Container::new(section_header(app, "Artifacts", total))
             .with_padding(EdgeInsets::new(12.0, 8.0, 4.0, 8.0))
             .finish(),
     );
-    if total == 0 {
-        column = column.with_child(
-            Container::new(muted_line(app, "No artifacts yet"))
-                .with_padding(EdgeInsets::new(4.0, 8.0, 4.0, 8.0))
-                .finish(),
-        );
-    } else {
         let expanded = state
             .overview_expanded_sections
             .iter()
@@ -3664,7 +3704,7 @@ fn artifact_row(
         .finish();
     HoverRow::new(line)
         .with_padding(EdgeInsets::new(6.0, 4.0, 6.0, 4.0))
-        .with_corner_radius(8.0)
+        .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
         .with_on_click(move || (on_open.borrow_mut())(path.clone()))
         .finish()
 }

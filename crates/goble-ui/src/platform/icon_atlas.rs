@@ -98,6 +98,8 @@ const ICON_FILES: &[(&str, &[u8])] = &[
     // custom look-alike.
     icon_bytes!("panel-left-outline", "panel-left-outline.svg"),
     icon_bytes!("panel-right-outline", "panel-right-outline.svg"),
+    icon_bytes!("panel-left-filled", "panel-left-filled.svg"),
+    icon_bytes!("panel-right-filled", "panel-right-filled.svg"),
     icon_bytes!("dots-horizontal", "dots-horizontal.svg"),
     // The vertical kebab (side panel's own actions) and the older horizontal
     // ellipsis name the topbar's More control asks for. Both files exist; the

@@ -2908,10 +2908,10 @@ mod tests {
         }
     }
 
-    /// No Markdown file means no artifacts: both surfaces say so with a zero
-    /// count instead of hiding the section or inventing a row.
+    /// No Markdown file means no artifacts. The Overview says so with a zero
+    /// count; the side rail hides the whole section (owner request).
     #[test]
-    fn artifacts_empty_state_is_explicit_in_overview_and_rail() {
+    fn artifacts_empty_state_is_explicit_in_overview_and_hidden_in_rail() {
         for light in [false, true] {
             let mut app = AppContext::default();
             if light {
@@ -2941,12 +2941,14 @@ mod tests {
             }
             let commands = render_element(&mut root, window(), &app);
             let texts = drawn_texts(&commands);
-            for expected in ["Artifacts", "0", "No artifacts yet"] {
-                assert!(
-                    texts.iter().any(|text| text == expected),
-                    "the empty tasks rail draws {expected:?}: {texts:?}"
-                );
-            }
+            assert!(
+                !texts.iter().any(|text| text == "Artifacts"),
+                "the empty tasks rail hides the whole Artifacts section: {texts:?}"
+            );
+            assert!(
+                !texts.iter().any(|text| text == "No artifacts yet"),
+                "the empty tasks rail has no Artifacts placeholder: {texts:?}"
+            );
         }
     }
 

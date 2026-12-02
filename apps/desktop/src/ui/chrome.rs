@@ -993,8 +993,13 @@ impl Element for TopbarSplitSeparator {
         let bounds = rectf(origin.x, origin.y, size.x, size.y);
         let hovered = ctx.hovered(bounds);
         if hovered || self.dragging {
+            // Disable NSWindow's background drag BEFORE the press: macOS starts
+            // moving the window on mouseDown, before the event reaches us.
+            app.window_control.set_window_movable(false);
             app.window_control
                 .set_cursor(goble_ui::platform::window::CursorKind::EwResize);
+        } else if !self.dragging {
+            app.window_control.set_window_movable(true);
         }
         if let Some(renderer) = ctx.renderer.as_mut() {
             let inset = 7.0;

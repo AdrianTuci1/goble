@@ -17,7 +17,7 @@ const DEFAULT_LINE_HEIGHT: f32 = 1.2;
 /// The room the code chip keeps on each side of its run. Both sides take the
 /// same amount: the chip is measured from the run's advances, not from the ink,
 /// so a glyph's own side bearing cannot push the box off centre.
-const CODE_BG_PAD: f32 = 2.0;
+const CODE_BG_PAD: f32 = 1.5;
 /// The code chip's corner radius. Small enough to read as a highlight rather
 /// than a control, rounded enough to match the reference's pill.
 const CODE_BG_RADIUS: f32 = 4.0;
@@ -533,11 +533,16 @@ impl Element for InlineText {
                     // vertical centre is the line's centre and it can never
                     // drop below the line the words beside it sit on. The two
                     // sides take the same inset from the run's advance.
-                    let height = self.font_size * self.line_height;
+                    // A snug chip, not the whole line box: the text's own
+                    // height (with a small optical margin) centred on the
+                    // line, so it neither wraps past the glyphs nor drops
+                    // below them.
+                    let line_box = self.font_size * self.line_height;
+                    let height = (self.font_size * 1.2).min(line_box);
                     renderer.fill_rounded_rect(
                         rectf(
                             base.x - CODE_BG_PAD,
-                            base.y,
+                            base.y + (line_box - height) / 2.0,
                             placed.width + CODE_BG_PAD * 2.0,
                             height,
                         ),
@@ -988,6 +993,10 @@ mod tests {
                 rect.min_y() >= line_y - 0.01 && rect.max_y() <= line_y + line_h + 0.01,
                 "the chip never drops below its line: {rect:?} against {line_y}..{}",
                 line_y + line_h
+            );
+            assert!(
+                rect.height() < line_h,
+                "the chip is snug around the text, not the whole line box: {rect:?}"
             );
             assert_eq!(
                 rect.center().x,

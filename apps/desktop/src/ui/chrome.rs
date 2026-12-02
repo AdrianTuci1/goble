@@ -71,7 +71,7 @@ const SECTION_TOP_PADDING: f32 = (CHROME_HEIGHT - CONTROL_BUTTON_SIZE) / 2.0;
 const SEPARATOR_WIDTH: f32 = 1.0;
 /// The main section's leading padding: the title starts where the pane area's
 /// own left edge does, not at the rule.
-const MAIN_SECTION_LEFT_PADDING: f32 = 16.0;
+const MAIN_SECTION_LEFT_PADDING: f32 = 6.0;
 /// The main section's trailing padding, before the More control.
 const MAIN_SECTION_RIGHT_PADDING: f32 = 12.0;
 /// The side-panel section's inset on both sides.
@@ -653,10 +653,9 @@ pub fn build_chrome_row(
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
         .with_child(leading);
-    if sidebar_shown {
-        // 289: the sidebar column ends on the body's own sidebar edge.
-        strip = strip.with_child(vertical_separator(app));
-    }
+    // No rule between the sidebar and the conversation title (owner): the
+    // sheet and the title's own gap do the separating.
+    let _ = sidebar_shown;
     // 771: Automations only hides the CONTENT topbar. The sidebar column's own
     // strip (traffic lights, nav, search) stays.
     if state.automations_open {
@@ -2390,7 +2389,11 @@ pub fn build_side_panel(
     // AF: every tab except Review (which already owns its row) gets its own
     // 1 pt-separated topbar inside the panel content.
     let content: Box<dyn Element> =
-        if kind == SideTabKind::Review || kind == SideTabKind::Browser || start_surface {
+        if kind == SideTabKind::Review
+            || kind == SideTabKind::Browser
+            || kind == SideTabKind::Overview
+            || start_surface
+        {
             content
         } else {
             let topbar = side_tab_topbar(app, state, actions, kind);

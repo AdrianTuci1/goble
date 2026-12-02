@@ -492,10 +492,8 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
     let sidebar_left_inset = crate::ui::shell::WORKSPACE_MARGIN * (1.0 - sidebar_fraction);
     let panel_surface = state.current_tab == AppTab::Chat && !dashboard_shown;
     let main: Box<dyn Element> = if !panel_surface {
-        Container::new(main)
-            .with_border(Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)))
-            .with_corner_radius(12.0)
-            .finish()
+        // Flat: the workspace sheet carries the only edge; no 1 px outline.
+        main
     } else if state.side_panel_maximized && state.right_sidebar_open {
         shell::build_workspace_surface(
             app,

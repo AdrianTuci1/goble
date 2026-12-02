@@ -276,7 +276,6 @@ pub fn build_chrome_row(
         )
         .with_size(CONTROL_BUTTON_SIZE)
         .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
-        .with_active(sidebar_open)
         .with_on_click(move || (on_sidebar.borrow_mut())())
         .finish(),
         if sidebar_open {
@@ -761,7 +760,6 @@ pub fn build_chrome_row(
             )
             .with_size(CONTROL_BUTTON_SIZE)
             .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
-            .with_active(true)
             .with_on_click(move || (on_close.borrow_mut())())
             .finish(),
             "Toggle side panel",

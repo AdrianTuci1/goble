@@ -615,6 +615,11 @@ impl ApplicationHandler for App {
                 window.request_redraw();
             }
             winit::event::WindowEvent::RedrawRequested => {
+                // AppKit lays the standard buttons out again when the window is
+                // ordered in, so enforce the reference position every frame
+                // (three frame writes, cheap) instead of only at creation.
+                #[cfg(target_os = "macos")]
+                crate::platform::mac::position_traffic_lights(window);
                 // The window's real fullscreen state is read before the tree is
                 // laid out, so this frame already draws the padding that state
                 // asks for.

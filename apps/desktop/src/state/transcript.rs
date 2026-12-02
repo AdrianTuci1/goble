@@ -282,7 +282,7 @@ impl MessageParseCache {
             messages.push(message);
         }
         self.entries = next;
-        hide_internal_tools(merge_tool_chains(messages))
+        promote_answered_questions(hide_internal_tools(merge_tool_chains(messages)))
     }
 
     /// How many rows this cache has parsed. Test observability for the
@@ -333,6 +333,54 @@ fn hide_internal_tools(messages: Vec<ChatMessage>) -> Vec<ChatMessage> {
             message
                 .tool_calls
                 .retain(|call| !is_hidden_tool(&call.name));
+            let empty = message.role == ChatRole::Assistant
+                && message.fragments.is_empty()
+                && message.tool_calls.is_empty();
+            (!empty).then_some(message)
+        })
+        .collect()
+}
+
+/// Rebuild an answered `ask_user` call as the transcript's questions card.
+///
+/// The question is a card while it waits and stays a card once it is answered:
+/// the answer is the `ask_user` call's result, so the app reads it back out of
+/// the stored row and hands the card the chosen label(s) or the user's own
+/// text. The call itself is removed from the tool rows, or the same prompt
+/// would still be drawn as a tool row beside the card. A call with no recorded
+/// answer stays a row: only an answer the store actually carries is promoted.
+fn promote_answered_questions(messages: Vec<ChatMessage>) -> Vec<ChatMessage> {
+    messages
+        .into_iter()
+        .filter_map(|mut message| {
+            let mut cards = Vec::new();
+            message.tool_calls.retain(|call| {
+                if call.name != "ask_user" {
+                    return true;
+                }
+                let Some(result) = call
+                    .result
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|result| !result.is_empty())
+                else {
+                    return true;
+                };
+                match goble_ui::elements::chat_content::QuestionsCard::from_answered_ask(
+                    format!("ask-user:{}", call.id),
+                    &call.arguments,
+                    result,
+                ) {
+                    Some(card) => {
+                        cards.push(card);
+                        false
+                    }
+                    None => true,
+                }
+            });
+            for card in cards {
+                message.fragments.push(ChatFragment::questions(card));
+            }
             let empty = message.role == ChatRole::Assistant
                 && message.fragments.is_empty()
                 && message.tool_calls.is_empty();

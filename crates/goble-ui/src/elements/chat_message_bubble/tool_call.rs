@@ -11,8 +11,8 @@ use crate::elements::chat_content::{
 };
 use crate::elements::chat_typography;
 use crate::elements::{
-    resolve_inline_span, Chip, CrossAxisAlignment, Element, Empty, Expanded, Flex, HoverRow, Icon,
-    InlineText, MainAxisSize, TextSpan,
+    resolve_inline_span, Chip, CrossAxisAlignment, EdgeInsets, Element, Empty, Expanded, Flex,
+    HoverRow, Icon, InlineText, MainAxisSize, Padding, TextSpan,
 };
 use crate::geometry::vec2f;
 use crate::theme::{ColorToken, FontFamily, SpacingToken};
@@ -22,11 +22,13 @@ use goble_core::harness::{subagent_subject, tool_row, ToolCallStatus, ToolKind};
 /// state never collides with the call that anchors the run.
 const VERB_GROUP_KEY_PREFIX: &str = "verb-group:";
 
-/// The row's own text size: DSH's 13 px process-row tier, from the shared chat
-/// type sheet. A sub-agent's card reads at the same size; only its controls are
-/// a step smaller.
-#[allow(dead_code)] // kept as the module's public statement of the row size
-pub(super) const TOOL_ROW_FONT_SIZE: f32 = chat_typography::ROW_SIZE;
+/// A tool row's text size: the body text's 14 px, one step up from DSH's 13 px
+/// process-row tier, and its 24 px line. A sub-agent's card reads at the same
+/// size; only its controls are a step smaller.
+pub(super) const TOOL_ROW_FONT_SIZE: f32 = chat_typography::BODY_SIZE;
+/// The line height of a tool row's words, so the row keeps the body's 24 px
+/// rhythm at the larger size.
+pub(super) const TOOL_ROW_LINE_HEIGHT: f32 = chat_typography::BODY_LH;
 
 /// A sub-agent card's controls. grok-build draws a sub-agent as a single small
 /// status line with an animated bullet and its control targets at the row's far
@@ -131,6 +133,13 @@ fn tool_subject_color(
         _ => app.theme.color(ColorToken::Text),
     };
     chat_typography::chat_ink_quiet(app)
+}
+
+/// The room a tool row's hover card takes around its words. The row's layout
+/// does not move: only the painted band grows, so the text stays on the prose
+/// column and the highlight reads as a small card around it.
+fn tool_row_hover_inset() -> EdgeInsets {
+    EdgeInsets::new(6.0, 2.0, 6.0, 2.0)
 }
 
 /// A process-row run: the Settings family, so both a row's words and its
@@ -540,8 +549,8 @@ fn verb_group_header(
         ));
     }
     let words = InlineText::new(spans)
-        .with_font_size(chat_typography::ROW_SIZE)
-        .with_line_height(chat_typography::ROW_LH)
+        .with_font_size(TOOL_ROW_FONT_SIZE)
+        .with_line_height(TOOL_ROW_LINE_HEIGHT)
         .with_fit_content(true)
         .finish();
     // DSH's disclosure: the aggregated run is the one tool row with a small
@@ -573,7 +582,8 @@ fn verb_group_header(
     let key = key.to_string();
     let close_key = key.clone();
     HoverRow::new(row)
-        .with_quiet_hover()
+        .with_corner_radius(chat_typography::card_radius(app))
+        .with_hover_inset(tool_row_hover_inset())
         .with_hover_key(hover.clone(), key.clone())
         .with_on_click(move || {
             let mut folds = toggle.borrow_mut();
@@ -649,13 +659,24 @@ fn single_call_column(
     if record.is_none() {
         let rows = build_tool_call_body(call, mode, record, app);
         if !rows.is_empty() {
-            // DSH draws an expanded body as one quiet card under the row, its
-            // left edge on the row's text origin, with the body capped and
-            // scrollable past the cap.
+            // The body card starts on the row's own text origin. A call inside
+            // an opened cluster is indented with its row by the wrapper below.
             call_column = call_column.with_child(super::tool_body::tool_body_card(&key, rows, app));
         }
     }
-    (call_column.finish(), mode == ToolDisplayMode::Collapsed)
+    let call_column = call_column.finish();
+    // Only a call drawn inside an opened cluster sits under the cluster's row;
+    // a standalone call and its body share the prose column.
+    let call_column = if chain_open {
+        Padding::new(
+            call_column,
+            EdgeInsets::new(chat_typography::BODY_INDENT, 0.0, 0.0, 0.0),
+        )
+        .finish()
+    } else {
+        call_column
+    };
+    (call_column, mode == ToolDisplayMode::Collapsed)
 }
 
 /// Tool invocations drawn as inline rows in the pager idiom: a status mark and
@@ -987,13 +1008,13 @@ pub(super) fn tool_call_header(
         spans.push(row_span(format!(" {detail}"), color, app));
     }
     let name_words = InlineText::new(name_spans)
-        .with_font_size(chat_typography::ROW_SIZE)
-        .with_line_height(chat_typography::ROW_LH)
+        .with_font_size(TOOL_ROW_FONT_SIZE)
+        .with_line_height(TOOL_ROW_LINE_HEIGHT)
         .with_fit_content(true)
         .finish();
     let detail_words = InlineText::new(spans)
-        .with_font_size(chat_typography::ROW_SIZE)
-        .with_line_height(chat_typography::ROW_LH)
+        .with_font_size(TOOL_ROW_FONT_SIZE)
+        .with_line_height(TOOL_ROW_LINE_HEIGHT)
         .finish();
     // 311: the disclosure chevron sits immediately after the tool name, not at
     // the row's trailing edge; the detail follows it and wraps in the rest.
@@ -1007,7 +1028,7 @@ pub(super) fn tool_call_header(
     .finish();
     let mut row = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
-        .with_cross_axis_alignment(CrossAxisAlignment::Start)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(6.0)
         .with_child(name_words)
         .with_child(chevron);
@@ -1020,7 +1041,8 @@ pub(super) fn tool_call_header(
     let hover_key = key.to_string();
     let toggle_key = key.to_string();
     HoverRow::new(row)
-        .with_quiet_hover()
+        .with_corner_radius(chat_typography::card_radius(app))
+        .with_hover_inset(tool_row_hover_inset())
         .with_hover_key(hover.clone(), hover_key)
         .with_on_click(move || {
             let mut folds = toggle.borrow_mut();

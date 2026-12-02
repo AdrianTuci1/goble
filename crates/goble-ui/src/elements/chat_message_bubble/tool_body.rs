@@ -7,9 +7,9 @@ use super::tool_call::{argument_str, tool_body_row, tool_body_span_row};
 use crate::elements::chat_content::{SubAgentRow, SubAgentRowStatus, ToolCall, ToolDisplayMode};
 use crate::elements::chat_typography;
 use crate::elements::{
-    parse_unified_diff, Axis, ConstrainedBox, Container, CrossAxisAlignment, Diff, DiffLine,
-    DiffLineKind, EdgeInsets, Element, Flex, Hunk, InlineText, Padding, ScrollState, Scrollable,
-    TerminalData, TerminalLine, TerminalStatus, Text, TextSpan,
+    parse_unified_diff, Axis, Border, ConstrainedBox, Container, CrossAxisAlignment, Diff,
+    DiffLine, DiffLineKind, EdgeInsets, Element, Flex, Hunk, InlineText, Padding, ScrollState,
+    Scrollable, TerminalData, TerminalLine, TerminalStatus, Text, TextSpan,
 };
 use crate::platform::text_atlas::FontWeight;
 use crate::theme::{ColorToken, FontFamily};
@@ -64,10 +64,11 @@ fn body_scroll_state(key: &str) -> Rc<RefCell<ScrollState>> {
     })
 }
 
-/// An expanded tool body as the one card DSH draws it in: the quiet code-block
-/// surface, a 0.5 px hairline, the card radius, DSH's own inset, indented to
-/// the row's text origin ([`chat_typography::BODY_INDENT`]) and capped with a
-/// nested scroll past [`chat_typography::CARD_MAX_INNER_HEIGHT`].
+/// An expanded tool body as one flat card: a 1 px border and the card radius on
+/// the chat background, no raised fill. It starts on the row's own text origin
+/// (only a call inside an opened cluster is indented, by the column that holds
+/// it) and is capped with a nested scroll past
+/// [`chat_typography::CARD_MAX_INNER_HEIGHT`].
 pub(super) fn tool_body_card(
     key: &str,
     rows: Vec<Box<dyn Element>>,
@@ -86,17 +87,13 @@ pub(super) fn tool_body_card(
             .with_max_height(chat_typography::CARD_MAX_INNER_HEIGHT)
             .finish(),
     )
-    .with_background(chat_typography::card_surface(app))
-    .with_border(chat_typography::card_border(app))
+    .with_border(
+        Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)),
+    )
     .with_corner_radius(chat_typography::card_radius(app))
     .with_padding(chat_typography::CARD_PADDING)
     .finish();
-    // The body sits under the row's text origin, not under its glyph box.
-    Padding::new(
-        card,
-        EdgeInsets::new(chat_typography::BODY_INDENT, 0.0, 0.0, 0.0),
-    )
-    .finish()
+    card
 }
 
 /// `line` cut to [`MAX_LINE_CHARS`] characters, with `…` where it was cut.

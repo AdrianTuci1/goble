@@ -53,12 +53,17 @@ fn a_persisted_tool_result_folds_into_the_call_it_belongs_to() {
     );
 }
 
-/// An answered question is the `ask_user` call's result: the pane draws the
-/// tool the agent ran, with the answer in its row. The question lives in the
-/// card while it waits, so the reply never reaches the transcript as a message
-/// the user sent.
+/// An answered question is the `ask_user` call's result, rebuilt as the
+/// questions card the pane draws: the stored answer becomes the card's one
+/// muted line and the ask call leaves the tool rows. The real render is the
+/// assertion here, because the row and the card are different elements: the
+/// old prompt and the unselected choices must not survive anywhere.
 #[test]
-fn an_answered_question_draws_as_the_agents_tool_call() {
+fn an_answered_question_rebuilds_as_the_question_card() {
+    use goble_ui::elements::chat_content::ChatFragmentKind;
+    use goble_ui::elements::{AppContext, Element};
+    use goble_ui::geometry::vec2f;
+
     let answer = "Answer to question 'Which environment?': staging";
     let assistant = goble_desktop_service::ChatMessage {
         id: "m1".into(),
@@ -91,11 +96,71 @@ fn an_answered_question_draws_as_the_agents_tool_call() {
             .any(|message| message.role == ChatRole::User),
         "the reply is not a message the user sent"
     );
-    let calls = &messages[0].tool_calls;
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].name, "ask_user");
-    assert_eq!(calls[0].status, ToolCallStatus::Finished);
-    assert_eq!(calls[0].result.as_deref(), Some(answer));
+    let message = &messages[0];
+    assert!(
+        message.tool_calls.is_empty(),
+        "the answered ask call leaves the tool rows, got {:?}",
+        message.tool_calls
+    );
+    let card = message
+        .fragments
+        .iter()
+        .find_map(|fragment| match &fragment.kind {
+            ChatFragmentKind::Questions(card) => Some(card),
+            _ => None,
+        })
+        .expect("the stored answer rebuilds as a questions card");
+    assert_eq!(card.key, "ask-user:ask_1");
+    assert_eq!(card.questions.len(), 1);
+    assert_eq!(card.questions[0].question, "Which environment?");
+    assert_eq!(card.questions[0].answer.as_deref(), Some("staging"));
+
+    // The app's real render: header + exactly one muted answer line, with no
+    // old prompt and no unselected quick reply.
+    let mut bubble = goble_ui::elements::ChatMessageBubble::new(
+        message.role,
+        message.fragments.clone(),
+    )
+    .with_tool_calls(message.tool_calls.clone());
+    let mut element: Box<dyn Element> = Box::new(bubble);
+    let commands = goble_ui::test_util::render_element(
+        &mut element,
+        vec2f(520.0, 260.0),
+        &AppContext::default(),
+    );
+    let texts: Vec<&str> = commands
+        .iter()
+        .filter_map(|command| match command {
+            goble_ui::render::RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts.contains(&"1 question"),
+        "the answered card keeps its header, got {texts:?}"
+    );
+    assert_eq!(
+        texts.iter().filter(|text| **text == "staging").count(),
+        1,
+        "the answer is drawn exactly once, got {texts:?}"
+    );
+    for absent in ["Which environment?", "production"] {
+        assert!(
+            !texts.contains(&absent),
+            "the answered card draws no old prompt or unchosen option: {absent:?}: {texts:?}"
+        );
+    }
+    let answer_color = commands.iter().find_map(|command| match command {
+        goble_ui::render::RenderCommand::DrawText { text, color, .. } if text == "staging" => {
+            Some(*color)
+        }
+        _ => None,
+    });
+    assert_eq!(
+        answer_color,
+        Some(AppContext::default().theme.color(goble_ui::theme::ColorToken::Muted)),
+        "the answer line is the muted ink"
+    );
 }
 
 /// A result row whose call the transcript does not carry still becomes a

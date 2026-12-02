@@ -7,7 +7,7 @@ use crate::elements::{
     SizeConstraint,
 };
 use crate::event::DispatchedEvent;
-use crate::geometry::{vec2f, Vector2F};
+use crate::geometry::{rectf, vec2f, RectF, Vector2F};
 use crate::theme::ColorToken;
 
 /// A row of a list or a tree: it highlights under the pointer, marks itself
@@ -34,6 +34,11 @@ pub struct HoverRow {
     /// raised surface resolve to the same colour there (DSH's menu rows fill
     /// with their interactive-hover step, which is visible on the card).
     hover_token: ColorToken,
+    /// The room the hover band takes around the row's own bounds, without
+    /// changing what the row measures or where its content sits. A tool row
+    /// uses it so its hover reads as a card around the words rather than a
+    /// band clipped to the text's box.
+    hover_inset: EdgeInsets,
     /// Whether the row paints its hover band. A row whose own content changes
     /// under the pointer (a tool row that shows its arrow, say) turns the band
     /// off and carries the hover in its content instead.
@@ -58,6 +63,7 @@ impl HoverRow {
             padding: EdgeInsets::uniform(0.0),
             corner_radius: 0.0,
             hover_token: ColorToken::Hover,
+            hover_inset: EdgeInsets::uniform(0.0),
             hover_highlight: true,
             hover_key: None,
             on_click: None,
@@ -95,6 +101,14 @@ impl HoverRow {
     /// rows fill with their visible interactive-hover step).
     pub fn with_hover_token(mut self, token: ColorToken) -> Self {
         self.hover_token = token;
+        self
+    }
+
+    /// Grow the hover band `inset` beyond the row's own bounds without moving
+    /// its content. The radius rounds the grown band, so the highlight reads as
+    /// the card the row becomes under the pointer.
+    pub fn with_hover_inset(mut self, inset: EdgeInsets) -> Self {
+        self.hover_inset = inset;
         self
     }
 
@@ -142,6 +156,16 @@ impl HoverRow {
     }
 }
 
+/// The row's bounds grown by `inset` on each side, for the hover band only.
+fn hover_bounds(bounds: RectF, inset: EdgeInsets) -> RectF {
+    rectf(
+        bounds.min_x() - inset.left,
+        bounds.min_y() - inset.top,
+        bounds.width() + inset.left + inset.right,
+        bounds.height() + inset.top + inset.bottom,
+    )
+}
+
 impl Element for HoverRow {
     fn layout(
         &mut self,
@@ -169,7 +193,7 @@ impl Element for HoverRow {
 
     fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, app: &AppContext) {
         self.origin = Some(Point::from_vec2f(origin, Default::default()));
-        let bounds = self.bounds();
+        let bounds = self.bounds().map(|bounds| hover_bounds(bounds, self.hover_inset));
         let hovered = bounds.is_some_and(|bounds| ctx.hovered(bounds));
         if let Some((cell, key)) = &self.hover_key {
             let mut cell = cell.borrow_mut();

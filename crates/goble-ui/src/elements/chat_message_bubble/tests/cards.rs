@@ -312,6 +312,29 @@ fn a_questions_card_can_be_built_from_a_tool_call_payload() {
     assert_eq!(command.output, "nothing to commit");
 }
 
+/// A stored answer rebuilds the card: the harness's `Answer to question '…':`
+/// prefix and any credential note are not part of the line, and a multi-line
+/// answer (a quick reply plus typed text) stays on the card's one muted line.
+#[test]
+fn an_answered_ask_call_rebuilds_as_one_muted_answer_line() {
+    let card = QuestionsCard::from_answered_ask(
+        "ask-card",
+        r#"{"question":"Which environment?","quick_replies":["staging","production"]}"#,
+        "Answer to question 'Which environment?': staging\nkeep it small\nCredential stored as deploy_key. Reference it in run_command as {{credential:deploy_key}}.",
+    )
+    .expect("the stored answer rebuilds a card");
+    assert_eq!(card.len(), 1);
+    assert_eq!(card.questions[0].question, "Which environment?");
+    assert_eq!(
+        card.questions[0].answer.as_deref(),
+        Some("staging, keep it small"),
+        "the chosen reply and the typed text share the one line; the credential note is not the answer"
+    );
+
+    // A call with no recorded answer is the live ask panel's, not a card.
+    assert!(QuestionsCard::from_answered_ask("ask-card", r#"{"question":"Q?"}"#, "").is_none());
+}
+
 #[test]
 fn every_question_constructor_keeps_the_bold_and_muted_rows() {
     let question = Question::new("Q", "D");
@@ -396,22 +419,19 @@ fn an_answered_question_shows_only_header_and_muted_answer_by_default() {
             "the default answered card draws no body/unselected text: {absent:?}: {texts:?}"
         );
     }
+    // An answered card has no body to open: clicking its header cannot bring
+    // the old prompt, the recommended description or an unselected option back.
     let header = run_origin(&commands, "3 questions");
     click_at(&mut bubble, &app, header + vec2f(12.0, 8.0));
-    let expanded = paint_bubble(&mut bubble, &app);
-    let expanded_texts = drawn_texts(&expanded);
-    for shown in ["Which runtime?", "1. Local", "1. Postgres", "2. SQLite"] {
-        assert!(
-            expanded_texts.iter().any(|text| text == shown),
-            "expanding reveals the full question and options: {shown:?}"
-        );
-    }
+    let reopened = paint_bubble(&mut bubble, &app);
     assert_eq!(
-        expanded_texts
-            .iter()
-            .filter(|text| text.as_str() == summary)
-            .count(),
-        1,
-        "the muted answer still appears once when expanded"
+        drawn_texts(&reopened),
+        texts,
+        "an answered card draws the same header + answer line after a click"
+    );
+    assert_eq!(
+        fold.borrow().get("questions-answered"),
+        None,
+        "an answered card records no fold state"
     );
 }

@@ -85,10 +85,10 @@ fn a_tool_row_reads_in_one_quiet_ink_at_regular_weight() {
         crate::theme::FontFamily::System,
         "the row is prose, not mono"
     );
-    assert_eq!(size, 13.0, "DSH's process row is 13 px");
+    assert_eq!(size, 14.0, "the tool row is the body text's 14 px");
     assert!(
-        (line_height - 24.0 / 13.0).abs() < 1e-5,
-        "the row sits on a 24 px line, got {line_height}"
+        (line_height - 24.0 / 14.0).abs() < 1e-5,
+        "the row sits on the body's 24 px line, got {line_height}"
     );
     // No run in the row takes grok-build's per-kind colours any more.
     for per_kind in [ColorToken::Path, ColorToken::Command, ColorToken::Success] {
@@ -342,13 +342,13 @@ fn an_agents_command_is_not_a_terminal_block() {
         runs.iter().any(|(text, _, _, _)| text == output),
         "the output is drawn continuously under it, got {runs:?}"
     );
-    // DSH's tool row is 13 px; the body is the 11 px code tier.
+    // The tool row is the body text's 14 px; the body is the 11 px code tier.
     let row_size = runs
         .iter()
         .find(|(text, _, _, _)| text.contains(command))
         .map(|(_, _, _, size)| *size)
         .expect("the row's size");
-    assert_eq!(row_size, 13.0, "the row is DSH's 13 px process tier");
+    assert_eq!(row_size, 14.0, "the row is the body text's 14 px");
     assert!(
         runs.iter()
             .filter(|(text, _, _, _)| text == output)
@@ -659,28 +659,27 @@ fn expanded_read_draws_a_gutter_and_highlighted_lines_on_a_band() {
         "the read's lines are highlighted, got {body_colours:?}"
     );
 
-    // The body's lines sit on the one card DSH draws them in, so the excerpt
-    // no longer bands each line separately: a rounded card fill and its 0.5 px
-    // hairline are what the body is drawn on.
+    // The body's lines sit in one flat card: a 1 px border and the card radius
+    // on the chat background, never a raised fill and never a band per line.
     let card = crate::elements::chat_typography::card_radius(&app);
-    let card_fills = commands
+    let card_borders = commands
         .iter()
         .filter(|c| {
-            matches!(c, RenderCommand::FillRect { color, corner_radius, .. }
-                if *color == app.theme.color(ColorToken::SurfaceRaised)
-                    && (*corner_radius - card).abs() < 0.01)
+            matches!(c, RenderCommand::StrokeRect { width, corner_radius, .. }
+                if (*width - 1.0).abs() < 1e-5 && (*corner_radius - card).abs() < 0.01)
         })
         .count();
     assert_eq!(
-        card_fills, 1,
-        "the excerpt sits on one card, got {card_fills}"
+        card_borders, 1,
+        "the excerpt sits in one bordered card, got {card_borders}"
     );
     assert!(
-        commands.iter().any(|c| matches!(
+        !commands.iter().any(|c| matches!(
             c,
-            RenderCommand::StrokeRect { width, .. } if (*width - 0.5).abs() < 1e-5
+            RenderCommand::FillRect { color, .. }
+                if *color == app.theme.color(ColorToken::SurfaceRaised)
         )),
-        "the card carries DSH's hairline, got {commands:?}"
+        "the tool body has no raised fill, got {commands:?}"
     );
     let per_line_bands = commands
         .iter()
@@ -723,11 +722,12 @@ fn an_expanded_read_is_capped_by_its_body_card() {
     let card = commands
         .iter()
         .find_map(|c| match c {
-            RenderCommand::FillRect {
+            RenderCommand::StrokeRect {
                 rect,
-                color,
+                width,
                 corner_radius,
-            } if *color == app.theme.color(ColorToken::SurfaceRaised)
+                ..
+            } if (*width - 1.0).abs() < 1e-5
                 && (*corner_radius - crate::elements::chat_typography::card_radius(&app)).abs()
                     < 0.01 =>
             {
@@ -735,7 +735,7 @@ fn an_expanded_read_is_capped_by_its_body_card() {
             }
             _ => None,
         })
-        .expect("the excerpt is drawn on its card");
+        .expect("the excerpt is drawn in its bordered card");
     assert!(
         card.height()
             <= crate::elements::chat_typography::CARD_MAX_INNER_HEIGHT
@@ -1992,14 +1992,14 @@ fn an_opened_member_inside_an_open_run_draws_no_rail() {
     let member_body = commands
         .iter()
         .find_map(|command| match command {
-            RenderCommand::FillRect {
+            RenderCommand::StrokeRect {
                 rect,
                 corner_radius,
                 ..
             } if *corner_radius > 0.0 && rect.size.height > 8.0 => Some(*rect),
             _ => None,
         })
-        .expect("the opened member's body is drawn as a card");
+        .expect("the opened member's body is drawn as a bordered card");
     assert!(
         header.y < folded_row.y,
         "the run's header stands above its members, got {header:?} against {folded_row:?}"
@@ -2042,14 +2042,14 @@ fn a_double_click_on_an_opened_section_collapses_it() {
     let body = commands
         .iter()
         .find_map(|command| match command {
-            RenderCommand::FillRect {
+            RenderCommand::StrokeRect {
                 rect,
                 corner_radius,
                 ..
             } if *corner_radius > 0.0 && rect.size.height > 8.0 => Some(*rect),
             _ => None,
         })
-        .expect("the opened body is drawn as a card");
+        .expect("the opened body is drawn as a bordered card");
     double_click_at(
         &mut bubble,
         &app,
@@ -2180,14 +2180,14 @@ fn a_double_click_inside_an_opened_member_closes_that_member() {
     let body = commands
         .iter()
         .find_map(|command| match command {
-            RenderCommand::FillRect {
+            RenderCommand::StrokeRect {
                 rect,
                 corner_radius,
                 ..
             } if *corner_radius > 0.0 && rect.size.height > 8.0 => Some(*rect),
             _ => None,
         })
-        .expect("the opened member's body is drawn as a card");
+        .expect("the opened member's body is drawn as a bordered card");
     double_click_at(
         &mut bubble,
         &app,
@@ -2252,4 +2252,263 @@ fn tool_rows_draw_neither_icon_nor_glyph() {
             "a {mode:?} tool row draws the icon {icon:?}"
         );
     }
+}
+
+/// The expanded body is one flat card: a 1 px border and the card radius on the
+/// chat background, with no raised fill, and its left edge on the row's own
+/// text origin — a standalone call is not indented.
+#[test]
+fn an_expanded_tool_body_is_a_flat_bordered_card_on_the_rows_origin() {
+    let app = AppContext::default();
+    let (commands, _) = paint_tool_calls_with_fold(
+        vec![call(
+            "read_file",
+            r#"{"path":"src/lib.rs"}"#,
+            ToolCallStatus::Finished,
+            Some("fn main() {}"),
+        )],
+        Some(ToolDisplayMode::Expanded),
+    );
+    let row_x = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. } if text.starts_with("Read") => {
+                Some(origin.x)
+            }
+            _ => None,
+        })
+        .expect("the row is drawn");
+    let card = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::StrokeRect {
+                rect,
+                width,
+                corner_radius,
+                ..
+            } if (*width - 1.0).abs() < 1e-5 => Some((*rect, *corner_radius)),
+            _ => None,
+        })
+        .expect("the body card's 1 px border is drawn");
+    assert_eq!(
+        card.1,
+        crate::elements::chat_typography::card_radius(&app),
+        "the flat card keeps the theme's card radius"
+    );
+    assert!(
+        (card.0.min_x() - row_x).abs() < 0.5,
+        "the body card starts on the row's text origin, got {} against {row_x}",
+        card.0.min_x()
+    );
+    assert!(
+        !commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::FillRect { color, .. }
+                if *color == app.theme.color(ColorToken::SurfaceRaised)
+        )),
+        "the flat tool card paints no raised fill"
+    );
+}
+
+/// Only a call drawn inside an opened cluster is indented under the cluster's
+/// row. Its row and its body card take the same indent, so the body is never
+/// indented relative to the call it belongs to.
+#[test]
+fn a_cluster_member_and_its_body_indent_under_the_cluster_row() {
+    let app = AppContext::default();
+    let mut calls = vec![
+        call(
+            "read_file",
+            r#"{"path":"src/a.rs"}"#,
+            ToolCallStatus::Finished,
+            Some("fn a() {}"),
+        ),
+        call(
+            "read_file",
+            r#"{"path":"src/b.rs"}"#,
+            ToolCallStatus::Finished,
+            Some("fn b() {}"),
+        ),
+        call(
+            "read_file",
+            r#"{"path":"src/c.rs"}"#,
+            ToolCallStatus::Finished,
+            Some("fn c() {}"),
+        ),
+    ];
+    for (index, call) in calls.iter_mut().enumerate() {
+        call.id = format!("cluster-{index}");
+    }
+    // The opened member sits inside the run only when a folded member follows
+    // it: a trailing opened call is a block of its own, not a cluster member.
+    let fold = HashMap::from([
+        (run_key(&calls, 0), ToolDisplayMode::Expanded),
+        (tool_fold_key(&calls[1], 1), ToolDisplayMode::Expanded),
+    ]);
+    let (commands, _) = paint_tool_calls_with_fold_map(calls, fold);
+    let x_of = |needle: &str| {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text.starts_with(needle) => {
+                    Some(origin.x)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{needle:?} is drawn"))
+    };
+    let header = x_of("Read 2 files");
+    let member = x_of("Read src/b.rs");
+    assert!(
+        (member - header - crate::elements::chat_typography::BODY_INDENT).abs() < 0.5,
+        "the cluster member indents under its header, got {member} against {header}"
+    );
+    let card = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::StrokeRect { rect, width, .. } if (*width - 1.0).abs() < 1e-5 => {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .expect("the opened member's body card is drawn");
+    assert!(
+        (card.min_x() - member).abs() < 0.5,
+        "the member's body card starts on its own row, got {} against {member}",
+        card.min_x()
+    );
+}
+
+/// The pointer turns a tool row into a rounded card: the hover band is painted
+/// with the card radius and grows past the words' box, so it reads as a surface
+/// rather than a text underline.
+#[test]
+fn a_hovered_tool_row_paints_a_rounded_card_hover() {
+    let app = AppContext::default();
+    let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, Vec::new())
+        .with_tool_calls(vec![call(
+            "read_file",
+            r#"{"path":"src/lib.rs"}"#,
+            ToolCallStatus::Finished,
+            Some("fn main() {}"),
+        )])
+        .with_tool_fold(Rc::new(RefCell::new(HashMap::new())))
+        .with_tool_hover(Rc::new(RefCell::new(None)));
+    let commands = paint_with_pointer_over(&mut bubble, &app, "Read");
+    let text_x = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. } if text.starts_with("Read") => {
+                Some(origin.x)
+            }
+            _ => None,
+        })
+        .expect("the row is drawn");
+    let hover = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::FillRect {
+                rect,
+                color,
+                corner_radius,
+            } if *color == app.theme.color(ColorToken::Hover) => Some((*rect, *corner_radius)),
+            _ => None,
+        })
+        .expect("the pointer paints the row's hover card");
+    assert_eq!(
+        hover.1,
+        crate::elements::chat_typography::card_radius(&app),
+        "the hover card carries the card radius"
+    );
+    assert!(
+        hover.0.min_x() < text_x,
+        "the hover card grows past the words, got {} against {text_x}",
+        hover.0.min_x()
+    );
+}
+
+/// The disclosure arrow is vertically centred on the row's text, for a call row,
+/// an opened cluster's row and the "Worked for …" row.
+#[test]
+fn disclosure_arrows_are_centred_on_their_row_text() {
+    let app = AppContext::default();
+    let icon_centre = |commands: &[RenderCommand], name: &str| {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawIcon {
+                    origin,
+                    name: drawn,
+                    size,
+                    ..
+                } if drawn == name => Some(origin.y + size / 2.0),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the {name} arrow is drawn"))
+    };
+    let text_centre = |commands: &[RenderCommand], needle: &str| {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText {
+                    text,
+                    origin,
+                    font_size,
+                    line_height,
+                    ..
+                } if text.starts_with(needle) => {
+                    Some(origin.y + font_size * line_height / 2.0)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{needle:?} is drawn"))
+    };
+
+    let (call_commands, _) = paint_tool_calls(vec![call(
+        "read_file",
+        r#"{"path":"src/lib.rs"}"#,
+        ToolCallStatus::Finished,
+        Some("fn main() {}"),
+    )]);
+    assert!(
+        (icon_centre(&call_commands, "chevron-right") - text_centre(&call_commands, "Read")).abs()
+            < 1.0,
+        "the call's arrow sits on its text's centre"
+    );
+
+    let calls = vec![
+        call(
+            "read_file",
+            r#"{"path":"src/a.rs"}"#,
+            ToolCallStatus::Finished,
+            Some("fn a() {}"),
+        ),
+        call(
+            "read_file",
+            r#"{"path":"src/b.rs"}"#,
+            ToolCallStatus::Finished,
+            Some("fn b() {}"),
+        ),
+    ];
+    let (cluster_commands, _) = paint_tool_calls_with_run_open(calls, 0);
+    assert!(
+        (icon_centre(&cluster_commands, "chevron-down")
+            - text_centre(&cluster_commands, "Read 2 files"))
+        .abs()
+            < 1.0,
+        "the cluster's arrow sits on its text's centre"
+    );
+
+    let thread = ChatFragment::work_thread(crate::elements::chat_content::WorkThread::new(
+        "worked-arrow",
+        "10m",
+        vec![crate::elements::chat_content::WorkStep::done("Read")],
+    ));
+    let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, vec![thread]);
+    let worked = paint_bubble(&mut bubble, &app);
+    assert!(
+        (icon_centre(&worked, "chevron-right") - text_centre(&worked, "Worked for 10m")).abs()
+            < 1.0,
+        "the Worked row's arrow sits on its text's centre"
+    );
 }

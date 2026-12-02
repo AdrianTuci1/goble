@@ -507,6 +507,12 @@ fn main() -> anyhow::Result<()> {
                 SettingsCategory::General,
             ),
             (
+                "question-answered-real",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
                 "chat-tables",
                 vec2f(1600.0, 1000.0),
                 false,
@@ -1330,6 +1336,7 @@ fn main() -> anyhow::Result<()> {
                                 display_path: ".goble/report.md".to_string(),
                                 conversation_id: conversation,
                                 title: "PPO training report".to_string(),
+                                preview: "Reward rose 32% and KL stayed under target.".to_string(),
                                 created_at: "2026-12-01T10:00:00Z".to_string(),
                                 updated_at: "2026-12-01T10:30:00Z".to_string(),
                                 source: goble_app::state::ArtifactSource::Workspace,
@@ -1384,6 +1391,7 @@ fn main() -> anyhow::Result<()> {
                                     display_path: format!(".goble/{index}.md"),
                                     conversation_id: conversation.clone(),
                                     title: (*title).to_string(),
+                                    preview: format!("Preview for {title}."),
                                     created_at: "2026-12-01T10:00:00Z".to_string(),
                                     updated_at: format!("2026-12-01T10:3{index}:00Z"),
                                     source: goble_app::state::ArtifactSource::Workspace,
@@ -1692,6 +1700,53 @@ fn main() -> anyhow::Result<()> {
                     s.card_fold
                         .borrow_mut()
                         .insert("shell-work".to_string(), true);
+                }
+                if name == "question-answered-real" {
+                    // The real chain: rows in the store, parsed through the
+                    // pane's MessageParseCache, drawn by the app's transcript.
+                    // The answer is the ask_user call's result, exactly as the
+                    // harness writes it after the user replies.
+                    let chat = desktop.create_chat("Staging deploy", None, None)?;
+                    let store = desktop.store_clone();
+                    store.insert_chat_message(
+                        "qa-user",
+                        &chat,
+                        "user",
+                        "Which environment should the release use?",
+                        None,
+                        "2026-01-01T00:00:00Z",
+                    )?;
+                    store.insert_chat_message(
+                        "qa-ask",
+                        &chat,
+                        "assistant",
+                        "",
+                        Some(
+                            r#"[{"id":"ask_1","name":"ask_user","arguments":{"question":"Which environment should the release use?","quick_replies":["staging","production"]},"status":"finished","result":"Answer to question 'Which environment should the release use?': staging"}]"#,
+                        ),
+                        "2026-01-01T00:00:01Z",
+                    )?;
+                    store.insert_chat_message(
+                        "qa-result",
+                        &chat,
+                        "tool",
+                        "ask_1\nAnswer to question 'Which environment should the release use?': staging",
+                        None,
+                        "2026-01-01T00:00:02Z",
+                    )?;
+                    store.insert_chat_message(
+                        "qa-reply",
+                        &chat,
+                        "assistant",
+                        "Staging it is. I will deploy from the staging pipeline.",
+                        None,
+                        "2026-01-01T00:00:03Z",
+                    )?;
+                    let pane = s.active_pane_id;
+                    s.selected_id = Some(chat.clone());
+                    s.pane_sessions.entry(pane).or_default().conversation_id = chat.clone();
+                    s.refresh_conversations(&desktop);
+                    s.refresh_messages(&desktop);
                 }
                 if name == "question-answers" {
                     let messages = vec![

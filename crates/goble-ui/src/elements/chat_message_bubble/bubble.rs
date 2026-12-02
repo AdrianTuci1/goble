@@ -1160,52 +1160,57 @@ impl ChatMessageBubble {
         card: &QuestionsCard,
         app: &crate::elements::AppContext,
     ) -> Box<dyn Element> {
-        // Pending cards open on their options; an answered card defaults to
-        // its header + the one muted answer line, with the reference options
-        // available by expanding it.
+        // Pending cards open on their options. An answered card is its header
+        // plus the one muted answer line: it has no body to open, so the old
+        // prompt, the recommended description and the unchosen options are never
+        // drawn again.
         let answered = card
             .questions
             .iter()
             .any(|question| question.answer.as_deref().is_some_and(|a| !a.trim().is_empty()));
-        let open = self.card_open(&card.key, !answered);
+        let open = !answered && self.card_open(&card.key, true);
         let count = card.len();
         let title = if count == 1 {
             "1 question".to_string()
         } else {
             format!("{count} questions")
         };
-        let header = HoverRow::new(
-            Flex::row()
-                .with_main_axis_size(MainAxisSize::Max)
-                .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                .with_spacing(8.0)
-                .with_child(
-                    Icon::new("side-question")
-                        .with_size(15.0)
-                        .with_theme_color(ColorToken::Muted, app)
-                        .finish(),
-                )
-                .with_child(
-                    Text::new(title)
-                        .with_font_family(chat_typography::chat_font(app))
-                        .with_font_size(13.0)
-                        .with_line_height(20.0 / 13.0)
-                        .with_weight(FontWeight::Medium)
-                        .with_theme_color(ColorToken::Text, app)
-                        .with_max_lines(1)
-                        .finish(),
-                )
-                .with_child(Expanded::new(Empty::new().finish()).finish())
-                .with_child(chevron(open, 13.0, app))
-                .finish(),
-        )
-        .with_padding(EdgeInsets::new(CARD_PAD_X, 10.0, CARD_PAD_X, 10.0))
-        .with_on_click(card_toggle(
-            self.card_fold.clone(),
-            card.key.clone(),
-            !answered,
-        ))
-        .finish();
+        let mut header_row = Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(8.0)
+            .with_child(
+                Icon::new("side-question")
+                    .with_size(15.0)
+                    .with_theme_color(ColorToken::Muted, app)
+                    .finish(),
+            )
+            .with_child(
+                Text::new(title)
+                    .with_font_family(chat_typography::chat_font(app))
+                    .with_font_size(13.0)
+                    .with_line_height(20.0 / 13.0)
+                    .with_weight(FontWeight::Medium)
+                    .with_theme_color(ColorToken::Text, app)
+                    .with_max_lines(1)
+                    .finish(),
+            )
+            .with_child(Expanded::new(Empty::new().finish()).finish());
+        // An answered card has no body, so the disclosure chevron would promise
+        // one. A pending card keeps it and opens on its options.
+        if !answered {
+            header_row = header_row.with_child(chevron(open, 13.0, app));
+        }
+        let mut header = HoverRow::new(header_row.finish())
+            .with_padding(EdgeInsets::new(CARD_PAD_X, 10.0, CARD_PAD_X, 10.0));
+        if !answered {
+            header = header.with_on_click(card_toggle(
+                self.card_fold.clone(),
+                card.key.clone(),
+                true,
+            ));
+        }
+        let header = header.finish();
 
         // The chosen answer is the card's one muted line, outside the body:
         // a default answered card is header + this line, so it takes no empty

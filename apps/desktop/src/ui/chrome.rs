@@ -935,16 +935,21 @@ fn sidebar_controls_width() -> f32 {
 /// height is the full content band, starting under the 2 pt quiet band, so the
 /// partitions meet the content sheet with one continuous line.
 fn vertical_separator(app: &AppContext) -> Box<dyn Element> {
+    // A short rule centred on the bar's own height: a few pixels shorter than
+    // the content band at both ends, not a full-height partition.
+    const INSET: f32 = 7.0;
+    let height = (CHROME_CONTENT_HEIGHT - INSET * 2.0).max(1.0);
+    let top = ((CHROME_HEIGHT - height) / 2.0).max(0.0);
     Container::new(
         Container::new(
             Empty::new()
-                .with_size(vec2f(SEPARATOR_WIDTH, CHROME_CONTENT_HEIGHT))
+                .with_size(vec2f(SEPARATOR_WIDTH, height))
                 .finish(),
         )
         .with_background(Fill::Solid(app.theme.color(ColorToken::Border)))
         .finish(),
     )
-    .with_padding(EdgeInsets::new(0.0, CHROME_TOP_PADDING, 0.0, 0.0))
+    .with_padding(EdgeInsets::new(0.0, top, 0.0, 0.0))
     .finish()
 }
 

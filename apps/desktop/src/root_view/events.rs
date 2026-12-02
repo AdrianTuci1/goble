@@ -185,9 +185,21 @@ impl RootView {
                                     .cloned()
                                     .map(goble_core::harness::CommandDecision::Approve),
                                 goble_ui::ApprovalMode::Plan => {
-                                    Some(goble_core::harness::CommandDecision::Reject(
-                                        "Plan mode: command execution is disabled.".to_string(),
-                                    ))
+                                    // Plan mode is READ-ONLY, not "no shell": a
+                                    // listing (`ls`), grep/rg or a git read must
+                                    // go through, while a mutating command is
+                                    // still refused.
+                                    match proposal.candidates.first() {
+                                        Some(command) if plan_mode_allows(command) => {
+                                            Some(goble_core::harness::CommandDecision::Approve(
+                                                command.clone(),
+                                            ))
+                                        }
+                                        _ => Some(goble_core::harness::CommandDecision::Reject(
+                                            "Plan mode: only read-only commands are allowed."
+                                                .to_string(),
+                                        )),
+                                    }
                                 }
                                 goble_ui::ApprovalMode::Manual
                                 | goble_ui::ApprovalMode::AutoReview => None,
@@ -390,3 +402,43 @@ fn worker_status_serving(status: &str) -> bool {
         Ok(WorkerStatus::Online | WorkerStatus::Idle)
     )
 }
+
+/// Whether Plan mode may run `command`: a conservative allow-list of read-only
+/// binaries, with shell composition and find's mutating flags refused.
+fn plan_mode_allows(command: &str) -> bool {
+    let command = command.trim();
+    if command.is_empty() {
+        return false;
+    }
+    // No pipelines, redirects, command substitution or chained commands.
+    if ["|", ";", ">", "<", "`", "$("]
+        .iter()
+        .any(|meta| command.contains(meta))
+    {
+        return false;
+    }
+    let mut words = command.split_whitespace();
+    let Some(program) = words.next() else {
+        return false;
+    };
+    let program = program.rsplit('/').next().unwrap_or(program);
+    let args: Vec<&str> = words.collect();
+    match program {
+        "ls" | "pwd" | "cat" | "head" | "tail" | "wc" | "stat" | "file" | "du" | "df"
+        | "which" | "whereis" | "tree" | "rg" | "grep" | "date" | "uname" | "hostname"
+        | "whoami" | "id" | "echo" | "printf" => true,
+        "find" => !args.iter().any(|arg| {
+            matches!(
+                *arg,
+                "-delete" | "-exec" | "-execdir" | "-ok" | "-okdir" | "-fprint" | "-fprintf"
+                    | "-fls"
+            )
+        }),
+        "git" => matches!(
+            args.first().copied(),
+            Some("status" | "diff" | "log" | "show" | "rev-parse" | "describe" | "ls-files")
+        ),
+        _ => false,
+    }
+}
+

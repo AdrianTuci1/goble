@@ -1293,8 +1293,10 @@ fn main() -> anyhow::Result<()> {
                     s.side_file_formatted = false;
                 }
                 if name == "artifacts-open" {
-                    let docs = repo_path.join("docs");
+                    let docs = repo_path.join(".goble");
                     std::fs::create_dir_all(&docs)?;
+                    // A normal workspace Markdown file that must NOT be listed.
+                    std::fs::write(repo_path.join("notes.md"), "# Project notes\n")?;
                     let file = docs.join("report.md");
                     std::fs::write(
                         &file,
@@ -1307,7 +1309,7 @@ fn main() -> anyhow::Result<()> {
                             conversation.clone(),
                             vec![goble_app::state::Artifact {
                                 path: file.clone(),
-                                display_path: "docs/report.md".to_string(),
+                                display_path: ".goble/report.md".to_string(),
                                 conversation_id: conversation,
                                 title: "PPO training report".to_string(),
                                 created_at: "2026-12-01T10:00:00Z".to_string(),
@@ -1327,6 +1329,10 @@ fn main() -> anyhow::Result<()> {
                     }];
                     s.active_side_tab = 0;
                     if let Some(conversation) = s.selected_id.clone() {
+                        let goble_dir = repo_path.join(".goble");
+                        std::fs::create_dir_all(&goble_dir)?;
+                        // A normal workspace document that must NOT appear.
+                        std::fs::write(repo_path.join("notes.md"), "# Project notes\n")?;
                         let titles = [
                             "PPO training report",
                             "CARLA evaluation notes",
@@ -1334,22 +1340,24 @@ fn main() -> anyhow::Result<()> {
                             "Reward ablation",
                             "Dataset audit",
                         ];
-                        s.conversation_artifacts.insert(
-                            conversation.clone(),
-                            titles
-                                .iter()
-                                .enumerate()
-                                .map(|(index, title)| goble_app::state::Artifact {
-                                    path: format!("/tmp/artifacts/{index}.md"),
-                                    display_path: format!("docs/{index}.md"),
+                        let records = titles
+                            .iter()
+                            .enumerate()
+                            .map(|(index, title)| {
+                                let path = goble_dir.join(format!("{index}.md"));
+                                std::fs::write(&path, format!("# {title}\n")).expect("seed doc");
+                                goble_app::state::Artifact {
+                                    path: path.to_string_lossy().to_string(),
+                                    display_path: format!(".goble/{index}.md"),
                                     conversation_id: conversation.clone(),
                                     title: (*title).to_string(),
                                     created_at: "2026-12-01T10:00:00Z".to_string(),
-                                    updated_at: "2026-12-01T10:30:00Z".to_string(),
+                                    updated_at: format!("2026-12-01T10:3{index}:00Z"),
                                     source: goble_app::state::ArtifactSource::Workspace,
-                                })
-                                .collect(),
-                        );
+                                }
+                            })
+                            .collect();
+                        s.conversation_artifacts.insert(conversation, records);
                     }
                 }
                 if name == "side-automations"

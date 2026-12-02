@@ -903,6 +903,16 @@ impl Element for PaneCard {
             // workspace surface owns the casing. Only the rounded cut and the
             // card's own border shape the corner.
             paint_card_corner_cut(renderer, card, radius, self.backdrop);
+            // 894: each pane is visibly its own rounded panel. The split no
+            // longer paints a band between panes, so the card's own 1 px
+            // rounded edge is what makes the two panels (and the empty gutter
+            // between them) legible.
+            renderer.stroke_rect(
+                card,
+                app.theme.color(ColorToken::Border),
+                1.0,
+                radius,
+            );
         }
     }
 

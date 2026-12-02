@@ -2848,8 +2848,8 @@ fn build_overview_content(
                 .finish(),
         );
     } else {
-        let first = if expanded || total <= 4 { 0 } else { total - 4 };
-        for artifact in &state.artifacts[first..] {
+        let shown = if expanded || total <= 4 { total } else { 4 };
+        for artifact in state.artifacts.iter().take(shown) {
             let on_open = actions.on_open_artifact.clone();
             sections = sections.with_child(artifact_row(app, artifact, on_open));
         }
@@ -3545,8 +3545,8 @@ fn side_tasks_rail(app: &AppContext, state: &UiSnapshot, actions: &UiActions) ->
             .overview_expanded_sections
             .iter()
             .any(|key| key == OVERVIEW_ARTIFACTS_SEE_ALL);
-        let first = if expanded || total <= 4 { 0 } else { total - 4 };
-        for artifact in &artifacts[first..] {
+        let shown = if expanded || total <= 4 { total } else { 4 };
+        for artifact in artifacts.iter().take(shown) {
             column = column.with_child(artifact_row(
                 app,
                 artifact,
@@ -3632,53 +3632,38 @@ fn panel_row(
     row.finish()
 }
 
-/// One artifact row: its title on the first line, then the real file path (or
-/// its workspace-relative form) and the file's age. The whole row is the open
-/// target and follows the same muted/hover rules as the other Overview rows.
+/// One artifact row: the same anatomy as a Side Question row — a muted file
+/// mark and the document's title, no path and no timestamp. The whole row is
+/// the open target and follows the same hover rules.
 fn artifact_row(
     app: &AppContext,
     artifact: &crate::state::Artifact,
     on_open: Rc<RefCell<dyn FnMut(String)>>,
 ) -> Box<dyn Element> {
     let path = artifact.path.clone();
-    let line = Flex::column()
-        .with_main_axis_size(MainAxisSize::Min)
-        .with_cross_axis_alignment(CrossAxisAlignment::Start)
-        .with_spacing(2.0)
+    let line = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(10.0)
         .with_child(
-            Text::new(artifact.title.clone())
-                .with_font_size(12.5)
-                .with_theme_color(ColorToken::Text, app)
-                .with_max_lines(1)
+            Icon::new("file")
+                .with_size(15.0)
+                .with_theme_color(ColorToken::Muted, app)
                 .finish(),
         )
         .with_child(
-            Flex::row()
-                .with_main_axis_size(MainAxisSize::Max)
-                .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                .with_spacing(6.0)
-                .with_child(
-                    Expanded::new(
-                        Text::new(artifact.display_path.clone())
-                            .with_font_size(10.5)
-                            .with_theme_color(ColorToken::Muted, app)
-                            .with_max_lines(1)
-                            .finish(),
-                    )
+            Expanded::new(
+                Text::new(artifact.title.clone())
+                    .with_font_size(13.0)
+                    .with_theme_color(ColorToken::Text, app)
+                    .with_max_lines(1)
                     .finish(),
-                )
-                .with_child(
-                    Text::new(crate::state::time_ago(&artifact.updated_at))
-                        .with_font_size(10.5)
-                        .with_theme_color(ColorToken::Muted, app)
-                        .with_max_lines(1)
-                        .finish(),
-                )
-                .finish(),
+            )
+            .finish(),
         )
         .finish();
     HoverRow::new(line)
-        .with_padding(EdgeInsets::new(6.0, 8.0, 6.0, 8.0))
+        .with_padding(EdgeInsets::new(6.0, 4.0, 6.0, 4.0))
         .with_corner_radius(8.0)
         .with_on_click(move || (on_open.borrow_mut())(path.clone()))
         .finish()

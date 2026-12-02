@@ -80,12 +80,14 @@ impl UiState {
                     continue;
                 };
                 if let Some(path) = artifact_path_from_arguments(&arguments, workspace) {
-                    candidates.push((path, ArtifactSource::AgentWrite));
+                    if workspace.is_some_and(|root| is_goble_document(root, &path)) {
+                        candidates.push((path, ArtifactSource::AgentWrite));
+                    }
                 }
             }
         }
         if let Some(workspace) = workspace {
-            for path in markdown_files_in(workspace) {
+            for path in markdown_files_in(&workspace.join(".goble")) {
                 let Some(modified) = modified_at(&path) else {
                     continue;
                 };
@@ -114,8 +116,9 @@ impl UiState {
             }
         }
         records.sort_by(|left, right| {
-            left.updated_at
-                .cmp(&right.updated_at)
+            right
+                .updated_at
+                .cmp(&left.updated_at)
                 .then_with(|| left.path.cmp(&right.path))
         });
         self.conversation_artifacts
@@ -140,6 +143,9 @@ impl UiState {
         let Some(path) = artifact_path_from_arguments(arguments, workspace) else {
             return;
         };
+        if !workspace.is_some_and(|root| is_goble_document(root, &path)) {
+            return;
+        }
         let Some(path) = existing_markdown_path(&path) else {
             return;
         };
@@ -174,8 +180,9 @@ impl UiState {
             None => records.push(record),
         }
         records.sort_by(|left, right| {
-            left.updated_at
-                .cmp(&right.updated_at)
+            right
+                .updated_at
+                .cmp(&left.updated_at)
                 .then_with(|| left.path.cmp(&right.path))
         });
     }
@@ -225,6 +232,18 @@ fn conversation_start(messages: &[goble_desktop_service::ChatMessage]) -> Option
 
 fn modified_at(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).ok()?.modified().ok()
+}
+
+/// Whether `path` is a harness-created document under `<workspace>/.goble`.
+/// Ordinary project Markdown is not an artifact.
+fn is_goble_document(workspace: &Path, path: &Path) -> bool {
+    let root = std::fs::canonicalize(workspace.join(".goble"))
+        .unwrap_or_else(|_| workspace.join(".goble"));
+    let root = root.canonicalize().unwrap_or(root);
+    let Ok(path) = path.canonicalize() else {
+        return false;
+    };
+    path.starts_with(&root)
 }
 
 /// Resolve and verify one candidate path: it must exist, be a regular file, and
@@ -484,7 +503,7 @@ mod tests {
         assert_eq!(first_heading("```\n# fenced\n```\nbody"), None);
     }
 
-    /// A document an agent wrote outside the workspace is still tied to the
+    /// A harness document under `<workspace>/.goble` is tied to the
     /// conversation by its write call. Removing the file removes the artifact:
     /// the list never keeps a path the disk no longer has.
     #[test]
@@ -499,8 +518,12 @@ mod tests {
         );
         let workspace = dir.path().join("workspace");
         std::fs::create_dir_all(&workspace).expect("workspace");
-        let document = dir.path().join("outside.md");
+        let goble_dir = workspace.join(".goble");
+        std::fs::create_dir_all(&goble_dir).expect(".goble dir");
+        let document = goble_dir.join("outside.md");
         std::fs::write(&document, "# Outside Report\n\nDetails.\n").expect("seed document");
+        // An ordinary workspace Markdown file must never become an artifact.
+        std::fs::write(workspace.join("notes.md"), "# Project Notes\n").expect("root note");
         let chat = desktop.create_chat("Docs", None, None).expect("chat");
         desktop
             .set_chat_working_dir(&chat, workspace.to_str().expect("workspace"))
@@ -540,6 +563,10 @@ mod tests {
         assert_eq!(records.len(), 1, "only the written document is listed");
         assert_eq!(records[0].title, "Outside Report");
         assert_eq!(records[0].source, ArtifactSource::AgentWrite);
+        assert!(
+            records.iter().all(|record| record.title != "Project Notes"),
+            "ordinary workspace Markdown is not an artifact"
+        );
         assert!(!records[0].created_at.is_empty());
         assert!(!records[0].updated_at.is_empty());
 

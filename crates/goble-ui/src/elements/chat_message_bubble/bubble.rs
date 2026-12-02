@@ -1494,7 +1494,18 @@ fn question_row(
         .with_line_height(22.0 / 14.0)
         .finish(),
     );
-    if !question.description.trim().is_empty() {
+    if let Some(answer) = question.answer.as_deref().filter(|a| !a.trim().is_empty()) {
+        column = column.with_child(Empty::new().with_size(vec2f(0.0, 4.0)).finish());
+        column = column.with_child(
+            Text::new(answer.to_string())
+                .with_font_family(family)
+                .with_font_size(12.0)
+                .with_line_height(18.0 / 12.0)
+                .with_theme_color(ColorToken::Muted, app)
+                .with_max_lines(1)
+                .finish(),
+        );
+    } else if !question.description.trim().is_empty() {
         column = column.with_child(Empty::new().with_size(vec2f(0.0, 4.0)).finish());
         column = column.with_child(
             InlineText::new(vec![TextSpan::plain(question.description.clone())

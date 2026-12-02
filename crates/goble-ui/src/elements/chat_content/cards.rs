@@ -20,6 +20,9 @@ pub struct Question {
     /// The options the question offers, when the tool supplied a list. The
     /// description remains the recommended option's own words.
     pub options: Vec<String>,
+    /// The answer the user chose, once the question is answered. It replaces
+    /// the muted prompt/recommended line under the question.
+    pub answer: Option<String>,
 }
 
 impl Question {
@@ -28,7 +31,15 @@ impl Question {
             question: question.into(),
             description: description.into(),
             options: Vec::new(),
+            answer: None,
         }
+    }
+
+    /// Record the chosen answer (one label, a comma-joined multi-selection, or
+    /// the user's own text) in the question's muted line.
+    pub fn with_answer(mut self, answer: impl Into<String>) -> Self {
+        self.answer = Some(answer.into());
+        self
     }
 
     /// Attach the question's option rows.

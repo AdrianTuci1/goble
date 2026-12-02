@@ -354,3 +354,46 @@ fn a_two_question_card_keeps_padding_for_each_option_block() {
         assert!(x(text) >= 12.0, "{text:?} keeps the card inner padding: {}", x(text));
     }
 }
+
+#[test]
+fn an_answered_question_replaces_its_muted_prompt_with_the_choice() {
+    let app = AppContext::default();
+    let card = QuestionsCard::new(
+        "questions-answered",
+        vec![
+            Question::new("Which runtime?", "Choose a runtime.")
+                .with_options(vec!["Local".into(), "Cloud".into()])
+                .with_answer("Cloud"),
+            Question::new("Which databases?", "Choose databases.")
+                .with_options(vec!["Postgres".into(), "SQLite".into()])
+                .with_answer("Postgres, SQLite"),
+            Question::new("Anything else?", "Type a note.").with_answer("keep it small"),
+        ],
+    );
+    let mut bubble =
+        ChatMessageBubble::new(ChatRole::Assistant, vec![ChatFragment::questions(card)]);
+    let commands = paint_bubble(&mut bubble, &app);
+    let texts = drawn_texts(&commands);
+    for expected in ["Cloud", "Postgres, SQLite", "keep it small"] {
+        assert!(
+            texts.iter().any(|text| text == expected),
+            "the chosen answer is the muted line: {expected:?}: {texts:?}"
+        );
+    }
+    for generic in ["Choose a runtime.", "Choose databases.", "Type a note."] {
+        assert!(
+            !texts.iter().any(|text| text == generic),
+            "the answered card drops its prompt line: {generic:?}"
+        );
+    }
+    let x = |needle: &str| {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == needle => Some(origin.x),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{needle:?} is drawn"))
+    };
+    assert!(x("Cloud") >= 12.0 && x("keep it small") >= 12.0);
+}

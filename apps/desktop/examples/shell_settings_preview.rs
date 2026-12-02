@@ -495,6 +495,12 @@ fn main() -> anyhow::Result<()> {
                 SettingsCategory::General,
             ),
             (
+                "question-answers",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
                 "chat-tables",
                 vec2f(1600.0, 1000.0),
                 false,
@@ -1614,6 +1620,45 @@ fn main() -> anyhow::Result<()> {
                     s.card_fold
                         .borrow_mut()
                         .insert("shell-work".to_string(), true);
+                }
+                if name == "question-answers" {
+                    let messages = vec![
+                        ChatMessage::new(
+                            ChatRole::User,
+                            vec![ChatFragment::text("Which runtime and databases did we pick?")],
+                        ),
+                        ChatMessage::new(
+                            ChatRole::Assistant,
+                            vec![ChatFragment::questions(QuestionsCard::new(
+                                "question-answers",
+                                vec![
+                                    Question::new(
+                                        "Unde vrei să rulăm simulatorul CARLA live?",
+                                        "Alege mediul de evaluare.",
+                                    )
+                                    .with_options(vec![
+                                        "Modal GPU".into(),
+                                        "Local".into(),
+                                        "Amânăm".into(),
+                                    ])
+                                    .with_answer("Modal GPU"),
+                                    Question::new(
+                                        "Ce baze de date folosim?",
+                                        "Alege una sau mai multe.",
+                                    )
+                                    .with_options(vec![
+                                        "Postgres".into(),
+                                        "SQLite".into(),
+                                        "Redis".into(),
+                                    ])
+                                    .with_answer("Postgres, SQLite"),
+                                ],
+                            ))],
+                        ),
+                    ];
+                    s.chat_messages = messages.clone();
+                    let pane = s.active_pane_id;
+                    s.pane_runtime.entry(pane).or_default().messages = messages;
                 }
                 if name == "chat-tables" {
                     let messages = vec![ChatMessage::from_markdown(

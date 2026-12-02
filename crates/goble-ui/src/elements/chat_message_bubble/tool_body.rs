@@ -9,7 +9,7 @@ use crate::elements::chat_typography;
 use crate::elements::{
     parse_unified_diff, Axis, ConstrainedBox, Container, CrossAxisAlignment, Diff, DiffLine,
     DiffLineKind, EdgeInsets, Element, Flex, Hunk, InlineText, Padding, ScrollState, Scrollable,
-    TerminalData, TerminalLine, TerminalStatus, TextSpan,
+    TerminalData, TerminalLine, TerminalStatus, Text, TextSpan,
 };
 use crate::platform::text_atlas::FontWeight;
 use crate::theme::{ColorToken, FontFamily};
@@ -279,20 +279,19 @@ fn ask_body(
     if answer.trim().is_empty() {
         return Vec::new();
     }
-    let lines: Vec<String> = answer
-        .lines()
-        .map(|line| elide_line(line).into_owned())
-        .collect();
-    let (first, last) = READ_TRUNCATION;
-    let elided = mode == ToolDisplayMode::Truncated && lines.len() > first + last;
-    let mut rows: Vec<Box<dyn Element>> = Vec::new();
-    for (index, line) in lines.iter().enumerate() {
-        if elided && index >= first && index < lines.len() - last {
-            continue;
-        }
-        rows.push(tool_body_row(line.clone(), ColorToken::Text, app));
-    }
-    rows
+    // The chosen answer is one muted line under the question, not an
+    // expanding body: a long label or a multi-selection is elided at the row
+    // edge and the card stays the height it was.
+    let _ = mode;
+    vec![
+        Text::new(answer.replace('\n', " "))
+            .with_font_family(chat_typography::chat_font(app))
+            .with_font_size(12.0)
+            .with_line_height(18.0 / 12.0)
+            .with_theme_color(ColorToken::Muted, app)
+            .with_max_lines(1)
+            .finish(),
+    ]
 }
 
 /// The answer carried by an `ask_user` result: a plain string is the answer

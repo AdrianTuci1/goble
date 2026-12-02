@@ -2371,6 +2371,9 @@ pub fn build_side_panel(
                 // main pane, so its composer shares the main composer's
                 // baseline. No second inner frame.
                 SideTabKind::Agent => EdgeInsets::new(0.0, 0.0, 0.0, 0.0),
+                // The file tab owns its own 6 px markdown inset and a flush
+                // tree column; the tab wrapper must not add a second frame.
+                SideTabKind::FileTab => EdgeInsets::new(0.0, 0.0, 0.0, 0.0),
                 _ => EdgeInsets::uniform(
                     crate::ui::panes::PANE_AREA_INSET + crate::ui::panes::PANE_INSET + 8.0,
                 ),

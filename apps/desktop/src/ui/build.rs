@@ -6384,6 +6384,48 @@ mod tests {
         source
     }
 
+    /// 861/864: the markdown viewer adds one 6 px inset, not the old outer +
+    /// inner double pad. The file topbar's path starts at 8 px, so a heading
+    /// starting 6 px from the same edge can differ from it by at most a couple
+    /// of points; a doubled pad would put it ~14 px farther in.
+    #[test]
+    fn a_markdown_file_view_has_one_six_pixel_inset() {
+        let app = AppContext::default();
+        let (mut root, state, _dir, _desktop) = app_root_with_desktop();
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("report.md");
+        std::fs::write(&path, "# PPO training report\n\nBody.\n").expect("write");
+        let path = path.to_string_lossy().to_string();
+        {
+            let mut s = state.borrow_mut();
+            s.right_sidebar_open = true;
+            s.side_tabs = vec![SideTabKind::FileTab];
+            s.active_side_tab = 0;
+            s.side_file = Some(path.clone());
+            s.side_file_tab = Some(path);
+            s.side_file_formatted = true;
+        }
+        let commands = render_element(&mut root, window(), &app);
+        let x = |predicate: &dyn Fn(&str) -> bool| {
+            commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. } if predicate(text) => {
+                        Some(origin.x)
+                    }
+                    _ => None,
+                })
+                .expect("text is drawn")
+        };
+        let heading = x(&|text| text == "PPO training report");
+        let path_x = x(&|text| text.starts_with('/'));
+        let delta = heading - path_x;
+        assert!(
+            (-2.0..=6.0).contains(&delta),
+            "one 6 px inset (topbar path at 8 px): heading {heading}, path {path_x}, delta {delta}"
+        );
+    }
+
     /// 842/845: the side file surface wears the window's one file topbar; the
     /// viewer must not paint a second breadcrumb/title row.
     #[test]

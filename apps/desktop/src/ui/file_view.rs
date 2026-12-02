@@ -1202,8 +1202,9 @@ pub(crate) fn build_artifact_view(
             let on_url = actions.on_open_url.clone();
             let on_copy = actions.on_copy_terminal.clone();
             let on_file = actions.on_explorer_file_click.clone();
-            let bubble = ChatMessageBubble::new(message.role, message.fragments).with_on_action(
-                move |action: ChatAction| match action {
+            let bubble = ChatMessageBubble::new(message.role, message.fragments)
+                .with_band_padding(EdgeInsets::new(0.0, 0.0, 0.0, 0.0))
+                .with_on_action(move |action: ChatAction| match action {
                     ChatAction::OpenUrl(url) => (on_url.borrow_mut())(url),
                     ChatAction::CopyText(text) => (on_copy.borrow_mut())(text),
                     ChatAction::OpenFile(path) => (on_file.borrow_mut())(path),
@@ -1225,7 +1226,9 @@ pub(crate) fn build_artifact_view(
         .finish(),
     };
     let body = Container::new(body)
-        .with_padding(EdgeInsets::new(16.0, 18.0, 20.0, 18.0))
+        // The one markdown inset: the tab/viewer contributes no second pad, so
+        // headings, lists, code and tables all start ~6 px from the edge.
+        .with_padding(EdgeInsets::new(8.0, 8.0, 8.0, 8.0))
         .finish();
     let scroll = state.file_scroll.get(&pane_id).cloned().unwrap_or_default();
     Scrollable::new(body, Axis::Vertical)

@@ -53,7 +53,6 @@ pub(crate) fn build_side_file_surface(
 
     let tree = Container::new(super::explorer::build_explorer(app, state, actions))
         .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
-        .with_padding(EdgeInsets::new(8.0, 8.0, 8.0, 8.0))
         .finish();
     FileTreeSplit {
         tree,
@@ -103,7 +102,7 @@ impl FileTreeSplit {
         let origin = self.origin?;
         let size = self.size?;
         Some(rectf(
-            origin.x() + self.tree_width - HANDLE_HALF,
+            origin.x() + (size.x - self.tree_width) - HANDLE_HALF,
             origin.y(),
             HANDLE_HALF * 2.0,
             size.y,
@@ -132,18 +131,17 @@ impl Element for FileTreeSplit {
         let height = constraint.max.y.max(0.0);
         self.available_width = width;
         self.tree_width = self.resolved_width();
-        let tree_width = self.tree_width;
-        let viewer_width = (width - tree_width).max(0.0);
-        let _ = self.tree.layout(
-            SizeConstraint::new(vec2f(tree_width, height), vec2f(tree_width, height)),
+        // The tree is the RIGHT column: the viewer gets the left width, then
+        // the 1 px divider and the tree span the remainder.
+        let divider_x = (width - self.tree_width).max(0.0);
+        let tree_span = (self.tree_width - 1.0).max(0.0);
+        let _ = self.viewer.layout(
+            SizeConstraint::new(vec2f(divider_x, height), vec2f(divider_x, height)),
             ctx,
             app,
         );
-        let _ = self.viewer.layout(
-            SizeConstraint::new(
-                vec2f(viewer_width, height),
-                vec2f(viewer_width, height),
-            ),
+        let _ = self.tree.layout(
+            SizeConstraint::new(vec2f(tree_span, height), vec2f(tree_span, height)),
             ctx,
             app,
         );
@@ -153,20 +151,15 @@ impl Element for FileTreeSplit {
 
     fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, app: &AppContext) {
         self.origin = Some(Point::from_vec2f(origin, Default::default()));
-        self.tree.paint(origin, ctx, app);
-        let inner = origin + vec2f(self.tree_width, 0.0);
-        self.viewer.paint(inner, ctx, app);
+        self.viewer.paint(origin, ctx, app);
+        let divider_x = self.size.map(|size| size.x - self.tree_width).unwrap_or(0.0);
         if let (Some(renderer), Some(size)) = (ctx.renderer.as_mut(), self.size) {
             renderer.fill_rect(
-                rectf(
-                    origin.x + self.tree_width,
-                    origin.y,
-                    1.0,
-                    size.y,
-                ),
+                rectf(origin.x + divider_x, origin.y, 1.0, size.y),
                 app.theme.color(ColorToken::Border),
             );
         }
+        self.tree.paint(origin + vec2f(divider_x + 1.0, 0.0), ctx, app);
         // Requested after the children paint, so the resize cursor wins over a
         // cursor a child asked for inside the band.
         self.request_cursor(ctx, app);
@@ -190,8 +183,9 @@ impl Element for FileTreeSplit {
             match event {
                 DispatchedEvent::MouseMove { position } => {
                     if let Some(origin) = self.origin {
-                        let next = (position.x - origin.x())
-                            .clamp(TREE_MIN_WIDTH, self.max_tree_width());
+                        let next = (self.size.map(|size| size.x).unwrap_or(0.0)
+                            - (position.x - origin.x()))
+                        .clamp(TREE_MIN_WIDTH, self.max_tree_width());
                         *self.width.borrow_mut() = next;
                         self.tree_width = next;
                     }
@@ -213,10 +207,10 @@ impl Element for FileTreeSplit {
                 return true;
             }
         }
-        if self.tree.dispatch_event(event, ctx, app) {
+        if self.viewer.dispatch_event(event, ctx, app) {
             return true;
         }
-        self.viewer.dispatch_event(event, ctx, app)
+        self.tree.dispatch_event(event, ctx, app)
     }
 }
 
@@ -267,10 +261,15 @@ mod tests {
             &app,
         );
 
-        // The divider sits at the tree's right edge.
+        let tree_x = element.tree.origin().expect("tree painted").x();
+        assert!(
+            (tree_x - 401.0).abs() < 0.5,
+            "the tree is the flush right column after the 1 px divider: {tree_x}"
+        );
+        // The divider sits at the right column's left edge.
         assert!(element.dispatch_event(
             &DispatchedEvent::MouseDown {
-                position: vec2f(200.0, 100.0),
+                position: vec2f(400.0, 100.0),
                 button: 0,
             },
             &mut EventContext::default(),
@@ -288,7 +287,7 @@ mod tests {
         // 600 - VIEWER_MIN_WIDTH is the widest the tree may be.
         let _ = element.dispatch_event(
             &DispatchedEvent::MouseMove {
-                position: vec2f(9999.0, 100.0),
+                position: vec2f(-9999.0, 100.0),
             },
             &mut EventContext::default(),
             &app,
@@ -300,7 +299,7 @@ mod tests {
         );
         let _ = element.dispatch_event(
             &DispatchedEvent::MouseUp {
-                position: vec2f(9999.0, 100.0),
+                position: vec2f(-9999.0, 100.0),
                 button: 0,
             },
             &mut EventContext::default(),

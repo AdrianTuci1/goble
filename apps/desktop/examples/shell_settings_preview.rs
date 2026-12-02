@@ -285,6 +285,12 @@ fn main() -> anyhow::Result<()> {
                 SettingsCategory::General,
             ),
             (
+                "side-file-tree-collapsed",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
                 "file-spotlight",
                 vec2f(1182.0, 667.0),
                 false,
@@ -983,7 +989,7 @@ fn main() -> anyhow::Result<()> {
                     s.active_side_tab = 0;
                     s.side_file = Some(repo_path.join("src/lib.rs").to_string_lossy().to_string());
                 }
-                if name == "side-file-tree" {
+                if name == "side-file-tree" || name == "side-file-tree-collapsed" {
                     // 848: a file opened from the Review rail/diff lands in the
                     // dedicated file tab with the workspace tree beside it.
                     s.right_sidebar_open = true;
@@ -993,7 +999,7 @@ fn main() -> anyhow::Result<()> {
                         file_root.join("src/main.rs").to_string_lossy().to_string(),
                     );
                     *s.side_file_tree_width.borrow_mut() = 232.0;
-                    s.side_file_tree_open = true;
+                    s.side_file_tree_open = name == "side-file-tree";
                 }
                 if name == "file-spotlight" || name == "file-spotlight-expanded" {
                     // 849–851: the launcher opens the real recent-file list,

@@ -43,8 +43,9 @@ fn a_coloured_run_is_painted_in_its_colour() {
     );
 }
 
-/// Inline code is a raised chip: mono glyphs in the text colour on a quiet
-/// band, so a path reads as a highlight instead of as a coloured link.
+/// Inline code is a chip: mono glyphs in the accent ink on an accent tint
+/// pulled heavily toward the content background, so a path reads as a chip
+/// instead of as a plain link.
 #[test]
 fn inline_code_is_a_raised_chip() {
     use crate::theme::FontFamily;
@@ -64,20 +65,25 @@ fn inline_code_is_a_raised_chip() {
             .unwrap_or_else(|| panic!("{word:?} is drawn, got {commands:?}"));
         assert_eq!(
             run.1,
-            app.theme.color(ColorToken::Text),
-            "{word:?} takes the text colour"
+            app.theme.color(ColorToken::Accent),
+            "{word:?} takes the accent ink"
         );
         assert_eq!(run.2, FontFamily::Mono, "{word:?} stays code-shaped");
         assert_eq!(run.3, 14.0, "{word:?} sits at the message's size");
     }
-    let chip = app.theme.color(ColorToken::Hover);
+    let chip = crate::elements::code_chip_background(&app, app.theme.color(ColorToken::ContentBg));
+    assert_ne!(
+        chip,
+        app.theme.color(ColorToken::Hover),
+        "the chip is an accent tint, not the grey hover band"
+    );
     assert!(
         commands.iter().any(|command| matches!(
             command,
             RenderCommand::FillRect { color, corner_radius, .. }
                 if *color == chip && *corner_radius > 0.0
         )),
-        "inline code draws a raised chip, got {commands:?}"
+        "inline code draws an accent-tinted chip, got {commands:?}"
     );
 }
 

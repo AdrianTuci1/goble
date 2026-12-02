@@ -1934,15 +1934,19 @@ impl ChatView {
                 let mut closing =
                     Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
                 let mut has_closing = false;
-                if let Some(on_open) = self.on_open_artifact.clone() {
-                    for artifact in &turn_artifacts {
-                        closing = closing.with_child(build_artifact_card(
-                            app,
-                            artifact,
-                            Rc::clone(&on_open),
-                        ));
-                        has_closing = true;
-                    }
+                // The card is drawn even on a host that has not wired an
+                // opener (a standalone transcript); its click is then inert
+                // rather than the card silently disappearing.
+                let on_open = self.on_open_artifact.clone().unwrap_or_else(|| {
+                    Rc::new(RefCell::new(|_: String| {})) as Rc<RefCell<dyn FnMut(String)>>
+                });
+                for artifact in &turn_artifacts {
+                    closing = closing.with_child(build_artifact_card(
+                        app,
+                        artifact,
+                        Rc::clone(&on_open),
+                    ));
+                    has_closing = true;
                 }
                 if let (Some(summary), Some(on_review)) =
                     (summary, self.on_review_changes.clone())

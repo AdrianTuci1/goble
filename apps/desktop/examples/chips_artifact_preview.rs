@@ -14,7 +14,7 @@ use goble_ui::elements::chat_content::{ChatArtifact, ToolCall};
 use goble_ui::elements::{AppContext, Element};
 use goble_ui::theme::Theme;
 use goble_ui::ColorU;
-use goble_ui::{ChatFragment, ChatMessage, ChatRole, ChatView};
+use goble_ui::{ChatMessage, ChatRole, ChatView};
 
 fn call(id: &str, name: &str, arguments: &str, diff: Option<&str>) -> ToolCall {
     ToolCall {
@@ -35,11 +35,9 @@ fn artifact(path: &str, title: &str, preview: &str) -> ChatArtifact {
 /// assistant reply and a user bubble.
 fn chip_messages() -> Vec<ChatMessage> {
     vec![
-        ChatMessage::new(
+        ChatMessage::from_markdown(
             ChatRole::User,
-            vec![ChatFragment::text(
-                "Run `cargo test -p goble-ui` and open `src/main.rs:42`, please.",
-            )],
+            "Run `cargo test -p goble-ui` and open `src/main.rs:42`, please.",
         ),
         ChatMessage::from_markdown(
             ChatRole::Assistant,
@@ -79,10 +77,7 @@ fn artifact_turn(artifacts: Vec<ChatArtifact>) -> Vec<ChatMessage> {
     .with_tool_calls(vec![write, edit])
     .with_artifacts(artifacts);
     vec![
-        ChatMessage::new(
-            ChatRole::User,
-            vec![ChatFragment::text("Ship the release notes.")],
-        ),
+        ChatMessage::from_markdown(ChatRole::User, "Ship the release notes."),
         assistant,
     ]
 }

@@ -229,6 +229,16 @@ when their content fits and otherwise get one horizontal viewport with a
 visible track/thumb and edge fades; the transcript itself never scrolls
 sideways.
 
+Inline code and file/command tags (`chat-inline-chips-*`) are chips on the
+text's own line box: accent ink over a heavily desaturated accent tint mixed
+against the message surface, the same inset on both sides, and a rounded fill
+that never drops below the line. Links keep the accent ink and no chip. The
+end-of-turn artifact card (`chat-artifact-card-*`, `chat-artifact-cards-*`,
+`chat-artifact-none-*`) sits directly above "N files changed": a 1 px-border
+rounded card with the document mark, the bold title and the Markdown-stripped
+opening clamped to three lines; several artifacts stack newest first, and a
+turn that wrote no `.goble` document draws no card at all.
+
 The topbar Search opens the centered spotlight (`spotlight-*`): scope pill,
 query field, sort/filter menu and real conversation rows. `spotlight-compare-*`
 puts the supplied reference and the Goble render side by side at the same full

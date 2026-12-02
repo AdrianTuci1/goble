@@ -542,7 +542,7 @@ impl Element for InlineText {
                     renderer.fill_rounded_rect(
                         rectf(
                             base.x - CODE_BG_PAD,
-                            base.y + (line_box - height) / 2.0,
+                            base.y,
                             placed.width + CODE_BG_PAD * 2.0,
                             height,
                         ),
@@ -985,9 +985,9 @@ mod tests {
                 .expect("the chip paints its tinted fill");
             assert_eq!(radius, CODE_BG_RADIUS, "the chip is rounded");
             assert_eq!(
-                rect.center().y,
-                line_y + line_h / 2.0,
-                "the chip's vertical centre is the text line's centre"
+                rect.min_y(),
+                line_y,
+                "the chip starts on the text line's own top edge"
             );
             assert!(
                 rect.min_y() >= line_y - 0.01 && rect.max_y() <= line_y + line_h + 0.01,

@@ -446,8 +446,16 @@ impl Element for FileImageView {
         _app: &AppContext,
     ) -> Vector2F {
         let viewport = vec2f(
-            if constraint.max.x.is_finite() { constraint.max.x.max(0.0) } else { 0.0 },
-            if constraint.max.y.is_finite() { constraint.max.y.max(0.0) } else { 0.0 },
+            if constraint.max.x.is_finite() {
+                constraint.max.x.max(0.0)
+            } else {
+                0.0
+            },
+            if constraint.max.y.is_finite() {
+                constraint.max.y.max(0.0)
+            } else {
+                0.0
+            },
         );
         self.image_size = self.fitted_size(viewport);
         self.size = Some(viewport);

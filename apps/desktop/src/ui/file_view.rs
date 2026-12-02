@@ -916,7 +916,10 @@ fn is_image_path(path: &str) -> bool {
 /// formats. `None` for a corrupt file, an unsupported codec, or any file the
 /// extension gate let through but the decoder cannot read.
 fn image_size(path: &str) -> Option<(u32, u32)> {
-    let reader = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?;
+    let reader = image::ImageReader::open(path)
+        .ok()?
+        .with_guessed_format()
+        .ok()?;
     reader.into_dimensions().ok()
 }
 
@@ -1329,12 +1332,10 @@ fn build_file_view_impl(
             Some(FileContent {
                 body: FileBody::Image { .. },
                 ..
-            }) => {
-                match goble_ui::elements::FileImageView::new(path, app) {
-                    Some(image) => Box::new(image),
-                    None => note(app, "This image cannot be shown."),
-                }
-            }
+            }) => match goble_ui::elements::FileImageView::new(path, app) {
+                Some(image) => Box::new(image),
+                None => note(app, "This image cannot be shown."),
+            },
             Some(content) => note(app, &content.body.message()),
             // The body is read while the snapshot is built, so a pane with no
             // body yet is a frame old at most.
@@ -2470,11 +2471,13 @@ mod tests {
             "the read measures a real image instead of calling it binary"
         );
         assert_eq!(content.body.detail(), "4 × 2");
-        assert_eq!(read_only_reason(&content), Some("an image, so not editable"));
+        assert_eq!(
+            read_only_reason(&content),
+            Some("an image, so not editable")
+        );
 
         let app = AppContext::default();
-        let mut view 
-            = FileImageView::new(&path, &app).expect("the image decodes for the viewer");
+        let mut view = FileImageView::new(&path, &app).expect("the image decodes for the viewer");
         let size = view.layout(
             SizeConstraint::loose(vec2f(200.0, 100.0)),
             &mut LayoutContext,
@@ -2483,7 +2486,11 @@ mod tests {
         assert_eq!(size, vec2f(200.0, 100.0), "the view fills its pane");
         let mut ctx = PaintContext::new(Renderer::new());
         view.paint(vec2f(0.0, 0.0), &mut ctx, &app);
-        let commands = ctx.renderer.take().map(|r| r.commands().to_vec()).unwrap_or_default();
+        let commands = ctx
+            .renderer
+            .take()
+            .map(|r| r.commands().to_vec())
+            .unwrap_or_default();
         let drawn = commands.iter().find_map(|command| match command {
             RenderCommand::DrawImage {
                 rect,

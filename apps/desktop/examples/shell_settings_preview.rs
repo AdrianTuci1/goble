@@ -513,6 +513,12 @@ fn main() -> anyhow::Result<()> {
                 SettingsCategory::General,
             ),
             (
+                "table-basic",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
                 "chat-tables",
                 vec2f(1600.0, 1000.0),
                 false,
@@ -1788,6 +1794,15 @@ fn main() -> anyhow::Result<()> {
                             ))],
                         ),
                     ];
+                    s.chat_messages = messages.clone();
+                    let pane = s.active_pane_id;
+                    s.pane_runtime.entry(pane).or_default().messages = messages;
+                }
+                if name == "table-basic" {
+                    let messages = vec![ChatMessage::from_markdown(
+                        ChatRole::Assistant,
+                        "| Name | Value | Status |\n| --- | --- | --- |\n| alpha | 1 | ready |\n| beta | 2 | running |\n",
+                    )];
                     s.chat_messages = messages.clone();
                     let pane = s.active_pane_id;
                     s.pane_runtime.entry(pane).or_default().messages = messages;

@@ -248,6 +248,14 @@ tree (`sidebar-no-files-*`). A file tab draws the workspace tree beside the
 file under the tab's one topbar (`side-file-tree-*`): the tree is opened from
 the Review rail/diff, from the tree itself and from a link, its divider is
 dragged to resize the column, and the topbar's panel control folds it away.
+The viewer fills that tab flush to its edges (`side-file-tab-flush-*`): a code
+body keeps only its own line-number gutter, Markdown keeps its one documented
+5–7 px text inset (`side-file-tab-markdown-*`), and an image is fitted and
+centred (`side-file-tab-image-*`). The file scrolls under a fixed topbar and
+tree with the wheel/trackpad — vertically to the end of the file
+(`side-file-tab-scroll-middle-*`, `side-file-tab-scroll-end-*`) and
+horizontally for a long line — under a thin 3 px scrollbar; the tree scrolls
+independently.
 The side panel's "Open File" action opens the recent-file spotlight
 (`file-spotlight-*`), not a tree surface: the real workspace files, newest
 first, the first four rows and a muted "Show N more…" row that expands to the

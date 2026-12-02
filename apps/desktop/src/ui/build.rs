@@ -6650,9 +6650,7 @@ mod tests {
         let gutter_x = commands
             .iter()
             .find_map(|command| match command {
-                RenderCommand::DrawText { text, origin, .. } if text == "    1 " => {
-                    Some(origin.x)
-                }
+                RenderCommand::DrawText { text, origin, .. } if text == "    1 " => Some(origin.x),
                 _ => None,
             })
             .expect("the first line's gutter is drawn");
@@ -6784,8 +6782,7 @@ mod tests {
         let (mut root, state, _dir, _desktop) = app_root_with_desktop();
         let dir = tempfile::tempdir().expect("temp dir");
         for i in 0..140 {
-            std::fs::write(dir.path().join(format!("file_{i:03}.txt")), "x\n")
-                .expect("write");
+            std::fs::write(dir.path().join(format!("file_{i:03}.txt")), "x\n").expect("write");
         }
         let path = dir.path().join("file_000.txt");
         let path = path.to_string_lossy().to_string();

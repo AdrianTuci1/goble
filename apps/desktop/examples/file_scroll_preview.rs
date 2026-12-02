@@ -119,16 +119,7 @@ fn render(
     element: &mut Box<dyn Element>,
     out: &Path,
 ) -> anyhow::Result<()> {
-    raster::render_element_to_png(
-        assets,
-        app,
-        element,
-        window().x,
-        window().y,
-        2.0,
-        None,
-        out,
-    )?;
+    raster::render_element_to_png(assets, app, element, window().x, window().y, 2.0, None, out)?;
     println!("wrote {}", out.display());
     Ok(())
 }

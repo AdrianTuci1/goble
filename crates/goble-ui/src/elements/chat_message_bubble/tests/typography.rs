@@ -162,8 +162,8 @@ fn every_chat_surface_draws_dsh_type() {
     assert_eq!(weight, FontWeight::Regular);
     assert_eq!(run_family, family);
 
-    // A tool row: 13 / 24, regular, quiet ink, prose family, and no leading
-    // glyph at all — DSH's plain nested text row.
+    // A tool row: the body's 14 / 24, regular, quiet ink, prose family, and no
+    // leading glyph at all — DSH's plain nested text row.
     let (commands, _) = paint_tool_calls(vec![call(
         "credentials",
         r#"{"agent_id":"researcher"}"#,
@@ -179,8 +179,8 @@ fn every_chat_surface_draws_dsh_type() {
         "the tool row draws no glyph, got {commands:?}"
     );
     let (size, line, color, weight, run_family) = runmatching(&commands, "credentials");
-    approx("tool row size", size, 13.0);
-    approx("tool row line", line, chat_typography::ROW_LH);
+    approx("tool row size", size, 14.0);
+    approx("tool row line", line, chat_typography::BODY_LH);
     assert_eq!(
         color,
         app.theme.color(ColorToken::Muted),
@@ -672,7 +672,7 @@ fn a_tool_row_is_twenty_four_high_with_no_leading_mark() {
     );
 
     let (words_origin, words_size, words_lh) = run_containing(&commands, "credentials");
-    approx("the words' font size", words_size, 13.0);
+    approx("the words' font size", words_size, 14.0);
     approx(
         "the words' line box is DSH's 24 px",
         words_size * words_lh,
@@ -762,18 +762,17 @@ fn the_tool_body_card_sits_four_px_under_its_row() {
     let card = commands
         .iter()
         .find_map(|command| match command {
-            RenderCommand::FillRect {
+            RenderCommand::StrokeRect {
                 rect,
-                color,
+                width,
                 corner_radius,
-            } if *color == app.theme.color(ColorToken::SurfaceRaised)
-                && (*corner_radius - card_radius).abs() < 0.01 =>
-            {
+                ..
+            } if (*width - 1.0).abs() < 1e-5 && (*corner_radius - card_radius).abs() < 0.01 => {
                 Some(*rect)
             }
             _ => None,
         })
-        .expect("the expanded body is drawn on a card");
+        .expect("the expanded body is drawn in a flat card");
     approx(
         "the card starts 4 px under the row's 24 px line",
         card.min_y() - words_y,

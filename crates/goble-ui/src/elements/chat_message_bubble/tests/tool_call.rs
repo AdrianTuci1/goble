@@ -2363,6 +2363,11 @@ fn a_cluster_member_and_its_body_indent_under_the_cluster_row() {
         (member - header - crate::elements::chat_typography::BODY_INDENT).abs() < 0.5,
         "the cluster member indents under its header, got {member} against {header}"
     );
+    let folded = x_of("Read src/c.rs");
+    assert!(
+        (folded - header - crate::elements::chat_typography::BODY_INDENT).abs() < 0.5,
+        "an opened member's following folded member stays in the cluster, got {folded} against {header}"
+    );
     let card = commands
         .iter()
         .find_map(|command| match command {

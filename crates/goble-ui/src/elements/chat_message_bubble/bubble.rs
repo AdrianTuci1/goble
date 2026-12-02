@@ -1053,10 +1053,16 @@ impl ChatMessageBubble {
         let widths = table_column_widths(header, rows, spacing, lane, app);
         let grid = TableGrid::new(spacing);
         let mut column = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
-        column = column.with_child(grid.row(
-            self.render_table_row(header, true, &widths, &grid, app),
-            !rows.is_empty(),
-        ));
+        // 944: the header row carries its own raised fill; the body rows keep
+        // the normal background.
+        column = column.with_child(
+            Container::new(grid.row(
+                self.render_table_row(header, true, &widths, &grid, app),
+                !rows.is_empty(),
+            ))
+            .with_background(Fill::Solid(app.theme.color(ColorToken::SurfaceRaised)))
+            .finish(),
+        );
         for (index, row) in rows.iter().enumerate() {
             column = column.with_child(grid.row(
                 self.render_table_row(row, false, &widths, &grid, app),
@@ -1143,8 +1149,8 @@ impl ChatMessageBubble {
                 let cell = self
                     .recorded(
                         InlineText::new(vec![span])
-                            .with_font_size(chat_typography::TABLE_SIZE)
-                            .with_line_height(chat_typography::TABLE_LH),
+                            .with_font_size(chat_typography::BODY_SIZE)
+                            .with_line_height(chat_typography::BODY_LH),
                     )
                     .finish();
                 grid.cell(cell, *width)
@@ -1425,7 +1431,9 @@ fn table_column_widths(
         .len()
         .max(rows.iter().map(Vec::len).max().unwrap_or(0));
     let family = chat_typography::chat_font(app);
-    let padding = spacing + TABLE_COLUMN_SLACK;
+    // The cell's own 12 px sides (24 total) plus a little slack.
+    let _ = spacing;
+    let padding = 24.0 + TABLE_COLUMN_SLACK;
     let mut widths: Vec<f32> = (0..columns)
         .map(|index| {
             let header_width = header
@@ -1433,7 +1441,7 @@ fn table_column_widths(
                 .map(|text| {
                     crate::platform::text_atlas::advance_width(
                         text,
-                        chat_typography::TABLE_SIZE,
+                        chat_typography::BODY_SIZE,
                         FontWeight::Medium,
                         family,
                         false,
@@ -1446,7 +1454,7 @@ fn table_column_widths(
                 .map(|text| {
                     crate::platform::text_atlas::advance_width(
                         text,
-                        chat_typography::TABLE_SIZE,
+                        chat_typography::BODY_SIZE,
                         FontWeight::Regular,
                         family,
                         false,

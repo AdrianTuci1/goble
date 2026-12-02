@@ -44,8 +44,9 @@ pub(crate) fn build_side_file_surface(
         super::file_view::build_artifact_view(app, state, actions, pane_id, path)
     } else {
         // The tab's topbar is the one header; the file surface must not draw a
-        // second breadcrumb row under it.
-        super::file_view::build_file_view_without_header(app, state, actions, pane_id, path)
+        // second breadcrumb row under it, and 937 removes its wrapper inset so
+        // the viewer fills the tab flush to the edges.
+        super::file_view::build_side_file_view(app, state, actions, pane_id, path)
     };
     if !state.side_file_tree_open {
         return viewer;

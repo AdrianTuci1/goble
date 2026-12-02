@@ -64,6 +64,12 @@ impl UiState {
     /// stays in that tab instead of adding a second Files tab.
     pub fn open_file_side(&mut self, path: String) {
         let keep_file_tab = self.active_side_tab_kind() == super::SideTabKind::FileTab;
+        // 938: a different file opens at its first line; the same one keeps its
+        // place. The side panel shows every file in this one viewport, so a
+        // change of path is what resets it.
+        if self.side_file.as_deref() != Some(path.as_str()) {
+            self.reset_file_scroll(super::SIDE_FILE_PANE_ID);
+        }
         self.last_opened_file = Some(path.clone());
         self.side_files_show_explorer = false;
         self.side_file = Some(path.clone());
@@ -87,6 +93,9 @@ impl UiState {
     /// formatted Markdown rather than the ordinary text editor. The tab still
     /// names the real file, so every other file control keeps working.
     pub fn open_artifact(&mut self, path: String) {
+        if self.side_file_tab.as_deref() != Some(path.as_str()) {
+            self.reset_file_scroll(super::SIDE_FILE_PANE_ID);
+        }
         self.last_opened_file = Some(path.clone());
         self.side_files_show_explorer = false;
         self.side_file = Some(path.clone());
@@ -112,16 +121,22 @@ impl UiState {
             return;
         }
         if let Some(path) = self.last_opened_file.clone() {
+            self.reset_file_scroll(super::SIDE_FILE_PANE_ID);
             self.side_file = Some(path);
             return;
         }
         let active = self.active_pane_id;
-        if let Some(crate::state::PaneKind::File { path }) = self
+        let pane_file = self
             .spaces
             .get(self.active_space)
             .and_then(|space| space.leaf_kind(active))
-        {
-            self.side_file = Some(path.clone());
+            .and_then(|kind| match kind {
+                crate::state::PaneKind::File { path } => Some(path.clone()),
+                _ => None,
+            });
+        if let Some(path) = pane_file {
+            self.reset_file_scroll(super::SIDE_FILE_PANE_ID);
+            self.side_file = Some(path);
         }
     }
 

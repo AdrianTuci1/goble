@@ -36,7 +36,7 @@ pub use diff::{
     ReviewTabFile, ReviewTabHeader, ReviewTabState, SplitDiffRow, SplitRow,
 };
 pub mod markdown;
-pub use chat_message_bubble::ChatMessageBubble;
+pub use chat_message_bubble::{ChatMessageBubble, FileImageView};
 pub use checkbox::Checkbox;
 pub use chip::Chip;
 pub use clipped::Clipped;

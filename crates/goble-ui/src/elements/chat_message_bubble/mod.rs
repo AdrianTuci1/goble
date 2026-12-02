@@ -17,6 +17,7 @@ mod tool_body;
 mod tool_call;
 
 pub use bubble::ChatMessageBubble;
+pub use image::FileImageView;
 pub(crate) use quote_rail::QuoteRail;
 pub(crate) use tool_call::{tool_fold_targets, ToolFoldTarget};
 

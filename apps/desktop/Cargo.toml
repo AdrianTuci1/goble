@@ -58,6 +58,10 @@ async-trait = { workspace = true }
 pollster = "0.4"
 log = "0.4"
 env_logger = "0.11"
+# Image files open in the file viewer fitted to the tab; the decoder is the
+# same `image` crate the Markdown renderer uses, with the formats a workspace
+# screenshot is likely to be in.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
 
 [dev-dependencies]
 # Integration tests spin up an in-memory sqlite store + a temp thread-store dir.
@@ -66,7 +70,6 @@ tempfile = "3"
 # element tree to a PNG through crates/goble-ui/examples/composer_preview/raster.rs.
 fontdue = "0.9"
 resvg = "0.47"
-image = { version = "0.25", default-features = false, features = ["png"] }
 # The work-overlay kill test registers a recording harness whose `cancel` the
 # test observes, so the cancel path is proven rather than assumed.
 futures = { workspace = true }

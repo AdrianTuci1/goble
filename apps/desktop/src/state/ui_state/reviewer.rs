@@ -230,6 +230,9 @@ impl UiState {
     /// and the diff's hover already name, so the file opens there rather than
     /// adding a second Files tab beside it.
     pub fn open_file_tab(&mut self, path: String) {
+        if self.side_file_tab.as_deref() != Some(path.as_str()) {
+            self.reset_file_scroll(crate::state::SIDE_FILE_PANE_ID);
+        }
         self.last_opened_file = Some(path.clone());
         self.side_files_show_explorer = false;
         self.side_file = Some(path.clone());

@@ -1100,6 +1100,17 @@ impl UiState {
         out
     }
 
+    /// 938: put a file view's scroll handles back at the top. Opening a
+    /// different file in the same tab starts at its first line; the side panel
+    /// reuses one pane id for every file it shows, so without this a new file
+    /// would open at the previous file's offset.
+    pub(crate) fn reset_file_scroll(&mut self, pane_id: u64) {
+        self.file_scroll
+            .insert(pane_id, Rc::new(RefCell::new(ScrollState::default())));
+        self.file_hscroll
+            .insert(pane_id, Rc::new(RefCell::new(ScrollState::default())));
+    }
+
     /// Ensure every rendered leaf pane has a controls entry, so the composer
     /// always reads a stable per-pane value rather than the window globals.
     pub fn ensure_pane_controls(&mut self) {
@@ -1115,6 +1126,16 @@ impl UiState {
                 ..PaneSession::default()
             });
         self.pane_runtime.entry(SIDE_AGENT_PANE_ID).or_default();
+        // 938: the side panel's file viewer is not a leaf in any pane tree, so
+        // it is not among the ids below. Its scroll handles still have to be
+        // the same ones across the per-frame rebuild, or the wheel moves a
+        // fresh default state every frame and the file does not scroll at all.
+        self.file_scroll
+            .entry(SIDE_FILE_PANE_ID)
+            .or_insert_with(|| Rc::new(RefCell::new(ScrollState::default())));
+        self.file_hscroll
+            .entry(SIDE_FILE_PANE_ID)
+            .or_insert_with(|| Rc::new(RefCell::new(ScrollState::default())));
         let mut ids = Vec::new();
         for space in &self.spaces {
             collect_leaf_pane_ids(&space.root, &mut ids);

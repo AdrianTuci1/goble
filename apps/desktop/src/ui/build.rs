@@ -6616,11 +6616,255 @@ mod tests {
         };
         let heading = x(&|text| text == "PPO training report");
         let path_x = x(&|text| text.starts_with('/'));
-        let delta = heading - path_x;
+        let panel_left = side_panel_content_left(&commands, &app, vec2f(1200.0, 1400.0));
+        let inset = heading - panel_left;
         assert!(
-            (-2.0..=6.0).contains(&delta),
-            "one 6 px inset (topbar path at 8 px): heading {heading}, path {path_x}, delta {delta}"
+            (5.0..=7.0).contains(&inset),
+            "one 6 px inset from the tab edge: heading {heading}, tab {panel_left}, \n             inset {inset} (path at {path_x})"
         );
+    }
+
+    /// 937/940: the side-panel file tab draws its viewer flush to the tab. The
+    /// content background's left edge is the tab's content edge; the line
+    /// number gutter starts on that same edge (it used to start 8 pt in, on the
+    /// wrapper's inset).
+    #[test]
+    fn a_side_file_tab_draws_its_viewer_flush_to_the_tab() {
+        let app = AppContext::default();
+        let (mut root, state, _dir, _desktop) = app_root_with_desktop();
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("flush.rs");
+        let text: String = (0..80)
+            .map(|i| format!("fn line_{i:03}() {{}}\n"))
+            .collect();
+        std::fs::write(&path, text).expect("write");
+        let path = path.to_string_lossy().to_string();
+        {
+            let mut s = state.borrow_mut();
+            s.open_file_tab(path);
+            s.side_file_tree_open = false;
+        }
+        let size = vec2f(1200.0, 1000.0);
+        let commands = render_element(&mut root, size, &app);
+        let panel_left = side_panel_content_left(&commands, &app, size);
+        let gutter_x = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == "    1 " => {
+                    Some(origin.x)
+                }
+                _ => None,
+            })
+            .expect("the first line's gutter is drawn");
+        assert!(
+            (gutter_x - panel_left).abs() < 0.6,
+            "the file viewer is flush with the tab: gutter {gutter_x}, tab {panel_left}"
+        );
+    }
+
+    /// 938/940: the side file tab scrolls its own content, not the tab or the
+    /// tree: the wheel moves the viewer through a long file to its last line,
+    /// the offset survives the next frame, and opening another file starts the
+    /// new view at its first line.
+    #[test]
+    fn a_side_file_tab_scrolls_to_the_end_and_resets_for_a_new_file() {
+        use goble_ui::elements::PaintContext;
+        use goble_ui::render::Renderer;
+
+        let app = AppContext::default();
+        let (mut root, state, _dir, _desktop) = app_root_with_desktop();
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("long.txt");
+        let lines = 600;
+        let text: String = (0..lines)
+            .map(|i| format!("let value_{i:03} = compute({i});\n"))
+            .collect();
+        std::fs::write(&path, text).expect("write");
+        let path = path.to_string_lossy().to_string();
+        {
+            let mut s = state.borrow_mut();
+            s.open_file_tab(path.clone());
+            s.side_file_tree_open = false;
+        }
+        let size = vec2f(1200.0, 1000.0);
+        let commands = render_element(&mut root, size, &app);
+        let panel_left = side_panel_content_left(&commands, &app, size);
+        let scroll = state
+            .borrow()
+            .file_scroll
+            .get(&crate::state::SIDE_FILE_PANE_ID)
+            .cloned()
+            .expect("the side file viewer has a persistent scroll state");
+        assert!(
+            scroll.borrow().max_offset() > 0.0,
+            "a {lines}-line file runs past the tab's viewport"
+        );
+
+        // Wheel over the viewer, after a paint that tells it where the pointer
+        // is (wheel events carry no position).
+        let at = vec2f(panel_left + 120.0, 500.0);
+        let mut paint = PaintContext::new(Renderer::new());
+        paint.cursor_position = at;
+        paint.cursor_inside = true;
+        root.paint(Vector2F::zero(), &mut paint, &app);
+        let mut ctx = EventContext;
+        root.dispatch_event(&DispatchedEvent::MouseMove { position: at }, &mut ctx, &app);
+        assert!(root.dispatch_event(
+            &DispatchedEvent::Scroll {
+                delta: Vector2F::new(0.0, -240.0),
+                precise: true,
+            },
+            &mut ctx,
+            &app,
+        ));
+        assert!(
+            scroll.borrow().offset() > 0.0,
+            "the wheel moves the side file viewer"
+        );
+        assert!(root.dispatch_event(
+            &DispatchedEvent::Scroll {
+                delta: Vector2F::new(0.0, -1_000_000.0),
+                precise: true,
+            },
+            &mut ctx,
+            &app,
+        ));
+        assert_eq!(
+            scroll.borrow().offset(),
+            scroll.borrow().max_offset(),
+            "the wheel reaches the end of the file"
+        );
+
+        // The next frame rebuilds the element tree; the same handle and offset
+        // must survive it, and the last line must be what the window draws.
+        let commands = render_element(&mut root, size, &app);
+        let last_line = lines - 1;
+        assert!(
+            commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::DrawText { text, .. }
+                    if text.contains(&format!("let value_{last_line:03}"))
+            )),
+            "the end of the file is drawn: line {last_line}"
+        );
+        assert!(
+            scroll.borrow().offset() > 0.0,
+            "the offset persists across the per-frame rebuild"
+        );
+
+        // A different file in the same tab starts at its first line rather
+        // than inheriting the previous file's offset.
+        let other = dir.path().join("other.txt");
+        std::fs::write(&other, "one\ntwo\nthree\n").expect("write");
+        state
+            .borrow_mut()
+            .open_file_tab(other.to_string_lossy().to_string());
+        let reset = state
+            .borrow()
+            .file_scroll
+            .get(&crate::state::SIDE_FILE_PANE_ID)
+            .cloned()
+            .expect("the viewer keeps a state for the new file");
+        assert_eq!(
+            reset.borrow().offset(),
+            0.0,
+            "a new file opens at its first line"
+        );
+    }
+
+    /// 938/939: the right-hand tree keeps its own scroll. A wheel over the tree
+    /// moves the tree's list; it neither scrolls the file behind it nor moves
+    /// under a file-wheel gesture.
+    #[test]
+    fn a_side_file_tab_scrolls_the_tree_independently() {
+        use goble_ui::elements::PaintContext;
+        use goble_ui::render::Renderer;
+
+        let app = AppContext::default();
+        let (mut root, state, _dir, _desktop) = app_root_with_desktop();
+        let dir = tempfile::tempdir().expect("temp dir");
+        for i in 0..140 {
+            std::fs::write(dir.path().join(format!("file_{i:03}.txt")), "x\n")
+                .expect("write");
+        }
+        let path = dir.path().join("file_000.txt");
+        let path = path.to_string_lossy().to_string();
+        {
+            let mut s = state.borrow_mut();
+            s.set_active_pane_path(dir.path().to_string_lossy().to_string());
+            s.open_file_tab(path);
+            s.side_file_tree_open = true;
+            *s.side_file_tree_width.borrow_mut() = 232.0;
+        }
+        let size = vec2f(1200.0, 1000.0);
+        let commands = render_element(&mut root, size, &app);
+        let panel_left = side_panel_content_left(&commands, &app, size);
+        let file_scroll = state
+            .borrow()
+            .file_scroll
+            .get(&crate::state::SIDE_FILE_PANE_ID)
+            .cloned()
+            .expect("the file viewer has a scroll state");
+        let tree_scroll = state.borrow().explorer_scroll.clone();
+        assert!(
+            tree_scroll.borrow().max_offset() > 0.0,
+            "140 rows run past the tree column"
+        );
+        assert!(
+            file_scroll.borrow().offset() == 0.0,
+            "the file starts at its first line"
+        );
+
+        // The tree is the right column; a pointer deep in it is over the tree,
+        // not the viewer.
+        let at = vec2f((size.x - 60.0).max(panel_left + 300.0), 500.0);
+        let mut paint = PaintContext::new(Renderer::new());
+        paint.cursor_position = at;
+        paint.cursor_inside = true;
+        root.paint(Vector2F::zero(), &mut paint, &app);
+        let mut ctx = EventContext;
+        root.dispatch_event(&DispatchedEvent::MouseMove { position: at }, &mut ctx, &app);
+        assert!(root.dispatch_event(
+            &DispatchedEvent::Scroll {
+                delta: Vector2F::new(0.0, -200.0),
+                precise: true,
+            },
+            &mut ctx,
+            &app,
+        ));
+        assert!(
+            tree_scroll.borrow().offset() > 0.0,
+            "the wheel over the tree scrolls the tree"
+        );
+        assert_eq!(
+            file_scroll.borrow().offset(),
+            0.0,
+            "and leaves the file where it was"
+        );
+    }
+
+    /// The side panel's content left edge: the full-height `ContentBg` fill on
+    /// the right half of the window.
+    fn side_panel_content_left(
+        commands: &[RenderCommand],
+        app: &AppContext,
+        size: Vector2F,
+    ) -> f32 {
+        let content = app.theme.color(ColorToken::ContentBg);
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::FillRect { rect, color, .. }
+                    if *color == content
+                        && rect.min_x() > size.x * 0.45
+                        && rect.height() > size.y * 0.5 =>
+                {
+                    Some(rect.min_x())
+                }
+                _ => None,
+            })
+            .min_by(|a, b| a.total_cmp(b))
+            .expect("the side panel paints its content surface")
     }
 
     /// 842/845: the side file surface wears the window's one file topbar; the

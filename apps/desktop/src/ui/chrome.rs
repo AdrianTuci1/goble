@@ -861,7 +861,7 @@ pub fn build_chrome_row(
     )
     .finish();
     Stack::new()
-        .with_children(vec![row])
+        .with_children(vec![TopbarDragSurface::new(row).finish()])
         .with_overlay(popover, vec2f(0.0, 0.0))
         .finish()
 }
@@ -931,6 +931,76 @@ fn sidebar_controls_width() -> f32 {
     TRAFFIC_INSET + traffic_preview_width() + CONTROL_SPACING * 4.0 + CONTROL_BUTTON_SIZE * 4.0
 }
 
+/// The bar's empty surface starts the native window drag. Interactive children
+/// get the press first; only an unconsumed press moves the window, so the split
+/// handle and every control keep their gesture.
+struct TopbarDragSurface {
+    child: Box<dyn Element>,
+    size: Option<Vector2F>,
+    origin: Option<Point>,
+}
+
+impl TopbarDragSurface {
+    fn new(child: Box<dyn Element>) -> Self {
+        Self {
+            child,
+            size: None,
+            origin: None,
+        }
+    }
+    fn finish(self) -> Box<dyn Element> {
+        Box::new(self)
+    }
+}
+
+impl Element for TopbarDragSurface {
+    fn layout(
+        &mut self,
+        constraint: SizeConstraint,
+        ctx: &mut LayoutContext,
+        app: &AppContext,
+    ) -> Vector2F {
+        let size = self.child.layout(constraint, ctx, app);
+        self.size = Some(size);
+        size
+    }
+    fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, app: &AppContext) {
+        self.origin = Some(Point::from_vec2f(origin, Default::default()));
+        self.child.paint(origin, ctx, app);
+    }
+    fn size(&self) -> Option<Vector2F> {
+        self.size
+    }
+    fn origin(&self) -> Option<Point> {
+        self.origin
+    }
+    fn dispatch_event(
+        &mut self,
+        event: &DispatchedEvent,
+        ctx: &mut EventContext,
+        app: &AppContext,
+    ) -> bool {
+        if let DispatchedEvent::MouseDown { position, button } = event {
+            if *button == BUTTON_PRIMARY {
+                if let (Some(size), Some(origin)) = (self.size, self.origin) {
+                    let inside = position.x >= origin.x()
+                        && position.x <= origin.x() + size.x
+                        && position.y >= origin.y()
+                        && position.y <= origin.y() + size.y;
+                    if inside {
+                        if self.child.dispatch_event(event, ctx, app) {
+                            return true;
+                        }
+                        app.window_control.start_window_drag();
+                        return true;
+                    }
+                }
+            }
+        }
+        self.child.dispatch_event(event, ctx, app)
+    }
+}
+
 /// A 1 px section rule that is also the side split's drag handle: hovering it
 /// shows the east-west resize cursor and dragging changes `side_split_ratio`,
 /// exactly like the hairline in the body. The rule itself is a short, centred
@@ -993,13 +1063,8 @@ impl Element for TopbarSplitSeparator {
         let bounds = rectf(origin.x, origin.y, size.x, size.y);
         let hovered = ctx.hovered(bounds);
         if hovered || self.dragging {
-            // Disable NSWindow's background drag BEFORE the press: macOS starts
-            // moving the window on mouseDown, before the event reaches us.
-            app.window_control.set_window_movable(false);
             app.window_control
                 .set_cursor(goble_ui::platform::window::CursorKind::EwResize);
-        } else if !self.dragging {
-            app.window_control.set_window_movable(true);
         }
         if let Some(renderer) = ctx.renderer.as_mut() {
             let inset = 7.0;
@@ -1038,7 +1103,6 @@ impl Element for TopbarSplitSeparator {
                     self.dragging = true;
                     self.start_x = position.x;
                     self.start_ratio = self.ratio;
-                    app.window_control.set_window_movable(false);
                     (self.on_start.borrow_mut())();
                     return true;
                 }
@@ -1061,7 +1125,6 @@ impl Element for TopbarSplitSeparator {
             }
             DispatchedEvent::MouseUp { button, .. } if *button == BUTTON_PRIMARY && self.dragging => {
                 self.dragging = false;
-                app.window_control.set_window_movable(true);
                 (self.on_end.borrow_mut())();
                 return true;
             }

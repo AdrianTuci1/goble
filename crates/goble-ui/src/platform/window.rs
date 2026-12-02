@@ -87,6 +87,9 @@ pub struct WindowControl {
     /// Applies `isMovableByWindowBackground` to the real window: a split drag
     /// must not move the whole window under the pointer.
     movable_handler: Rc<RefCell<Option<Box<dyn FnMut(bool)>>>>,
+    /// Starts an OS window drag (the titlebar gesture the app implements on
+    /// the bar's empty surfaces, since background movability is off).
+    drag_handler: Rc<RefCell<Option<Box<dyn FnMut()>>>>,
     /// Registered app commands (name -> callback). Rebuilt by the app layer each
     /// frame (the closures are fresh per frame); the native menu bar and the
     /// command palette dispatch into this table by name.
@@ -145,6 +148,18 @@ impl WindowControl {
     /// Install the handler that applies background-movability to the window.
     pub fn install_movable<F: FnMut(bool) + 'static>(&self, handler: F) {
         *self.movable_handler.borrow_mut() = Some(Box::new(handler));
+    }
+
+    /// Begin the native window-drag gesture from the bar's empty surface.
+    pub fn start_window_drag(&self) {
+        if let Some(handler) = self.drag_handler.borrow_mut().as_mut() {
+            handler();
+        }
+    }
+
+    /// Install the handler that performs the native window drag.
+    pub fn install_drag<F: FnMut() + 'static>(&self, handler: F) {
+        *self.drag_handler.borrow_mut() = Some(Box::new(handler));
     }
 
     /// Ask the window to show `kind`. Repeated requests for the cursor it is
@@ -564,6 +579,16 @@ impl ApplicationHandler for App {
             let movable_window = Arc::clone(&window);
             window_control.install_movable(move |movable| {
                 crate::platform::mac::set_window_movable(&movable_window, movable);
+            });
+            // Background movability stays off: the bar's empty surfaces start
+            // the drag themselves, so interactive handles can never move the
+            // window out from under a gesture.
+            crate::platform::mac::set_window_movable(window.as_ref(), false);
+        }
+        {
+            let drag_window = Arc::clone(&window);
+            window_control.install_drag(move || {
+                let _ = drag_window.drag_window();
             });
         }
 

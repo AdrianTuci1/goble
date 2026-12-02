@@ -822,9 +822,10 @@ pub fn build_chrome_row(
             strip = strip.with_child(side_section);
         } else {
             strip = strip.with_child(Expanded::new(main_section).finish());
-            // 206/289: one 1 px rule separates panel 1 from panel 2.
+            // The panel-1/panel-2 rule is also the split's drag handle: the
+            // same resize the body's hairline performs, in the topbar.
             strip = strip
-                .with_child(vertical_separator(app))
+                .with_child(split_separator(app, state, actions, sheet_width))
                 .with_child(side_section);
         }
     } else {
@@ -930,27 +931,137 @@ fn sidebar_controls_width() -> f32 {
     TRAFFIC_INSET + traffic_preview_width() + CONTROL_SPACING * 4.0 + CONTROL_BUTTON_SIZE * 4.0
 }
 
-/// A 1 px section rule. `Border` only strokes a whole rectangle, so the strip
-/// splits sections with an empty 1 pt column painted in the border token. Its
-/// height is the full content band, starting under the 2 pt quiet band, so the
-/// partitions meet the content sheet with one continuous line.
-fn vertical_separator(app: &AppContext) -> Box<dyn Element> {
-    // A short rule centred on the bar's own height: a few pixels shorter than
-    // the content band at both ends, not a full-height partition.
-    const INSET: f32 = 7.0;
-    let height = (CHROME_CONTENT_HEIGHT - INSET * 2.0).max(1.0);
-    let top = ((CHROME_HEIGHT - height) / 2.0).max(0.0);
-    Container::new(
-        Container::new(
-            Empty::new()
-                .with_size(vec2f(SEPARATOR_WIDTH, height))
-                .finish(),
-        )
-        .with_background(Fill::Solid(app.theme.color(ColorToken::Border)))
-        .finish(),
-    )
-    .with_padding(EdgeInsets::new(0.0, top, 0.0, 0.0))
-    .finish()
+/// A 1 px section rule that is also the side split's drag handle: hovering it
+/// shows the east-west resize cursor and dragging changes `side_split_ratio`,
+/// exactly like the hairline in the body. The rule itself is a short, centred
+/// line; the hit area is a few pixels wider so the handle is grabbable.
+struct TopbarSplitSeparator {
+    app_rule: goble_ui::ColorU,
+    ratio: f32,
+    span: f32,
+    on_start: Rc<RefCell<dyn FnMut()>>,
+    on_move: Rc<RefCell<dyn FnMut(f32)>>,
+    on_end: Rc<RefCell<dyn FnMut()>>,
+    dragging: bool,
+    start_x: f32,
+    start_ratio: f32,
+    size: Option<Vector2F>,
+    origin: Option<Point>,
+}
+
+const TOPBAR_SPLIT_HIT: f32 = 9.0;
+
+fn split_separator(
+    app: &AppContext,
+    state: &UiSnapshot,
+    actions: &UiActions,
+    span: f32,
+) -> Box<dyn Element> {
+    Box::new(TopbarSplitSeparator {
+        app_rule: app.theme.color(ColorToken::Border),
+        ratio: state.side_split_ratio,
+        span: span.max(1.0),
+        on_start: actions.on_side_split_drag_start.clone(),
+        on_move: actions.on_side_split_drag_move.clone(),
+        on_end: actions.on_side_split_drag_end.clone(),
+        dragging: false,
+        start_x: 0.0,
+        start_ratio: state.side_split_ratio,
+        size: None,
+        origin: None,
+    })
+}
+
+impl Element for TopbarSplitSeparator {
+    fn layout(
+        &mut self,
+        constraint: SizeConstraint,
+        _ctx: &mut LayoutContext,
+        _app: &AppContext,
+    ) -> Vector2F {
+        let size = vec2f(
+            TOPBAR_SPLIT_HIT.min(constraint.max.x.max(0.0)),
+            CHROME_HEIGHT.min(constraint.max.y.max(0.0)),
+        );
+        self.size = Some(size);
+        size
+    }
+
+    fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, app: &AppContext) {
+        self.origin = Some(Point::from_vec2f(origin, Default::default()));
+        let Some(size) = self.size else { return };
+        let bounds = rectf(origin.x, origin.y, size.x, size.y);
+        let hovered = ctx.hovered(bounds);
+        if hovered || self.dragging {
+            app.window_control
+                .set_cursor(goble_ui::platform::window::CursorKind::EwResize);
+        }
+        if let Some(renderer) = ctx.renderer.as_mut() {
+            let inset = 7.0;
+            let height = (CHROME_CONTENT_HEIGHT - inset * 2.0).max(1.0);
+            let top = origin.y + (CHROME_HEIGHT - height) / 2.0;
+            renderer.fill_rounded_rect(
+                rectf(origin.x + (size.x - SEPARATOR_WIDTH) / 2.0, top, SEPARATOR_WIDTH, height),
+                self.app_rule,
+                0.0,
+            );
+        }
+    }
+
+    fn size(&self) -> Option<Vector2F> {
+        self.size
+    }
+    fn origin(&self) -> Option<Point> {
+        self.origin
+    }
+    fn dispatch_event(
+        &mut self,
+        event: &DispatchedEvent,
+        _ctx: &mut EventContext,
+        app: &AppContext,
+    ) -> bool {
+        let (Some(size), Some(origin)) = (self.size, self.origin) else {
+            return false;
+        };
+        let bounds = rectf(origin.x(), origin.y(), size.x, size.y);
+        let inside = |x: f32, y: f32| {
+            x >= bounds.min_x() && x <= bounds.max_x() && y >= bounds.min_y() && y <= bounds.max_y()
+        };
+        match event {
+            DispatchedEvent::MouseDown { position, button } if *button == BUTTON_PRIMARY => {
+                if inside(position.x, position.y) {
+                    self.dragging = true;
+                    self.start_x = position.x;
+                    self.start_ratio = self.ratio;
+                    (self.on_start.borrow_mut())();
+                    return true;
+                }
+            }
+            DispatchedEvent::MouseMove { position }
+                if app.pointer_down.get()
+                    && (position.x - origin.x()).abs() <= 32.0
+                    && position.y >= origin.y()
+                    && position.y <= origin.y() + CHROME_HEIGHT =>
+            {
+                // The tree is rebuilt every frame, so the drag is derived from
+                // the global pointer state and the live boundary, not from a
+                // field that a repaint would reset.
+                let ratio = (self.ratio + (origin.x() - position.x) / self.span)
+                    .clamp(0.25, 0.75);
+                self.ratio = ratio;
+                self.dragging = true;
+                (self.on_move.borrow_mut())(ratio);
+                return true;
+            }
+            DispatchedEvent::MouseUp { button, .. } if *button == BUTTON_PRIMARY && self.dragging => {
+                self.dragging = false;
+                (self.on_end.borrow_mut())();
+                return true;
+            }
+            _ => {}
+        }
+        false
+    }
 }
 
 /// A nav control whose action is not available yet: the muted glyph reads as

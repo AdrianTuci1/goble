@@ -63,8 +63,6 @@ impl UiState {
         let messages = desktop
             .list_chat_messages(conversation_id)
             .unwrap_or_default();
-        let started_at = conversation_start(&messages);
-
         let mut candidates: Vec<(PathBuf, ArtifactSource)> = Vec::new();
         for message in &messages {
             let Some(tool_calls) = message.tool_calls.as_deref() else {
@@ -88,10 +86,7 @@ impl UiState {
         }
         if let Some(workspace) = workspace {
             for path in markdown_files_in(&workspace.join(".goble")) {
-                let Some(modified) = modified_at(&path) else {
-                    continue;
-                };
-                if started_at.is_none_or(|start| modified + CONVERSATION_START_SLACK >= start) {
+                if modified_at(&path).is_some() {
                     candidates.push((path, ArtifactSource::Workspace));
                 }
             }

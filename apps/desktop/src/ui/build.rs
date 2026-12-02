@@ -2665,9 +2665,18 @@ mod tests {
         files: &[(&str, &str)],
     ) -> (String, std::path::PathBuf) {
         let workspace = dir.join("workspace");
-        std::fs::create_dir_all(&workspace).expect("workspace dir");
-        for (name, body) in files {
-            std::fs::write(workspace.join(name), body).expect("seed markdown");
+        std::fs::create_dir_all(workspace.join(".goble")).expect("workspace dir");
+        for (index, (name, body)) in files.iter().enumerate() {
+            let path = workspace.join(".goble").join(name);
+            std::fs::write(&path, body).expect("seed markdown");
+            // Distinct mtimes make "newest first" deterministic even though the
+            // stored artifact timestamp has second precision.
+            if let Ok(file) = std::fs::OpenOptions::new().write(true).open(&path) {
+                let _ = file.set_modified(
+                    std::time::SystemTime::now()
+                        - std::time::Duration::from_secs((files.len() - index) as u64),
+                );
+            }
         }
         let chat_id = desktop
             .create_chat("Artifacts", None, None)
@@ -2734,8 +2743,8 @@ mod tests {
             );
             assert_eq!(
                 state.borrow().artifacts()[0].display_path,
-                "artifact-01.md",
-                "the row keeps the workspace-relative path"
+                ".goble/artifact-06.md",
+                "the newest row keeps the .goble-relative path"
             );
 
             let commands = render_element(&mut root, window(), &app);
@@ -2853,7 +2862,7 @@ mod tests {
                 [Goble](https://goble.dev)\n";
             let (_chat_id, workspace) =
                 seed_artifact_conversation(&state, &desktop, dir.path(), &[("guide.md", markdown)]);
-            let path = workspace.join("guide.md");
+            let path = workspace.join(".goble").join("guide.md");
             state
                 .borrow_mut()
                 .open_artifact(path.to_string_lossy().into_owned());

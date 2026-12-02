@@ -264,14 +264,7 @@ pub fn build_chrome_row(
                 "panel-left-outline"
             })
                 .with_size(CONTROL_ICON_SIZE)
-                .with_theme_color(
-                    if sidebar_open {
-                        ColorToken::Text
-                    } else {
-                        ColorToken::Muted
-                    },
-                    app,
-                )
+                .with_theme_color(ColorToken::Text, app)
                 .finish(),
         )
         .with_size(CONTROL_BUTTON_SIZE)
@@ -629,7 +622,7 @@ pub fn build_chrome_row(
         let on_open = actions.on_toggle_right_sidebar.clone();
         let open_button = Tooltip::new(
             TopbarButton::new(
-                Icon::new("panel-right-filled")
+                Icon::new("panel-right-outline")
                     .with_size(CONTROL_ICON_SIZE)
                     .with_theme_color(ColorToken::Text, app)
                     .finish(),

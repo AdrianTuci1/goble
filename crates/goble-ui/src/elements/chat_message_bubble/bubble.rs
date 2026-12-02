@@ -228,6 +228,7 @@ pub struct ChatMessageBubble {
     /// that reveals it.
     origin_header: Option<String>,
     on_show_origin: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
+    band_padding: Option<EdgeInsets>,
     root: Option<Box<dyn Element>>,
     size: Option<Vector2F>,
     origin: Option<Point>,
@@ -253,10 +254,18 @@ impl ChatMessageBubble {
             on_copy_terminal: None,
             origin_header: None,
             on_show_origin: None,
+            band_padding: None,
             root: None,
             size: None,
             origin: None,
         }
+    }
+
+    /// Use an explicit band inset instead of the transcript's default. The
+    /// formatted Markdown viewer owns its one 6 px edge.
+    pub fn with_band_padding(mut self, padding: EdgeInsets) -> Self {
+        self.band_padding = Some(padding);
+        self
     }
 
     /// Lead a user bubble with the Side Question origin: the muted
@@ -537,12 +546,14 @@ impl ChatMessageBubble {
         // no fill, no border, no radius, at the transcript's full width.
         let content = column.finish();
 
-        let band_padding = EdgeInsets::new(
-            chat_typography::BAND_PADDING_X,
-            chat_typography::BAND_PADDING_Y,
-            chat_typography::BAND_PADDING_X,
-            chat_typography::BAND_PADDING_Y,
-        );
+        let band_padding = self.band_padding.unwrap_or_else(|| {
+            EdgeInsets::new(
+                chat_typography::BAND_PADDING_X,
+                chat_typography::BAND_PADDING_Y,
+                chat_typography::BAND_PADDING_X,
+                chat_typography::BAND_PADDING_Y,
+            )
+        });
         let band = Container::new(content).with_padding(band_padding);
         self.root = Some(match self.role {
             ChatRole::User => {

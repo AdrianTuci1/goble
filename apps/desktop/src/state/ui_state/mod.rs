@@ -745,6 +745,9 @@ pub struct UiState {
     /// only the list under it scrolls, so a fold must not reset when the list
     /// moves.
     pub overview_expanded_sections: HashSet<String>,
+    /// 908: Overview sections the user unchecked in Customize Sections.
+    /// Only these names are hidden; the default is every section visible.
+    pub overview_hidden_sections: HashSet<String>,
     /// The Overview launcher's list scroll offset. The section list is rebuilt
     /// every frame; this keeps the user's place below the pinned search field.
     pub overview_scroll: Rc<RefCell<ScrollState>>,
@@ -1127,5 +1130,35 @@ impl UiState {
         if let Some(open) = self.automations_restore_sidebar.take() {
             self.right_sidebar_open = open;
         }
+    }
+}
+
+impl UiState {
+    /// 908/909: whether an Overview/search section is enabled in Customize
+    /// Sections.
+    pub fn overview_section_enabled(&self, title: &str) -> bool {
+        !self.overview_hidden_sections.contains(title)
+    }
+
+    /// Toggle one section from the Customize Sections checklist.
+    pub fn toggle_overview_section(&mut self, title: &str) {
+        if !self.overview_hidden_sections.remove(title) {
+            self.overview_hidden_sections.insert(title.to_string());
+        }
+    }
+}
+
+#[cfg(test)]
+mod overview_section_tests {
+    use super::*;
+
+    #[test]
+    fn overview_sections_toggle_and_default_to_visible() {
+        let mut state = UiState::mock();
+        assert!(state.overview_section_enabled("Artifacts"));
+        state.toggle_overview_section("Artifacts");
+        assert!(!state.overview_section_enabled("Artifacts"));
+        state.toggle_overview_section("Artifacts");
+        assert!(state.overview_section_enabled("Artifacts"));
     }
 }

@@ -5,7 +5,7 @@ use crate::elements::interactive::{contains, handle_mouse_event, InteractiveStat
 use crate::elements::{
     AppContext, Axis, Clipped, ConstrainedBox, Container, CrossAxisAlignment, Divider, EdgeInsets,
     Element, EventContext, Expanded, Fill, Flex, Icon, LayoutContext, MainAxisSize, MenuClose,
-    MenuId, MenuPointer, PaintContext, Point, ScrollState, Scrollable, SizeConstraint, Text,
+    MenuId, MenuPointer, Padding, PaintContext, Point, ScrollState, Scrollable, SizeConstraint, Text,
     DEFAULT_MENU_ID,
 };
 use crate::event::{DispatchedEvent, BUTTON_PRIMARY};
@@ -262,9 +262,15 @@ impl PanelScroll {
 pub struct PopupMenu {
     trigger: Box<dyn Element>,
     items: Vec<PopupMenuItem>,
+    /// A small header drawn above the rows, used by the Overview's section
+    /// checklist. `None` keeps every existing menu headerless.
+    title: Option<String>,
     open: Rc<RefCell<bool>>,
     position: PopupMenuPosition,
     on_select: Option<Rc<RefCell<dyn FnMut(usize) + 'static>>>,
+    /// Keep the panel open after a row action (the section checklist toggles
+    /// several rows in a row).
+    keep_open_on_select: bool,
     hover_tray: Option<HoverTray>,
     /// The item the pointer is over, shared with the app. The tree is rebuilt
     /// every frame, so this cannot live in the element: it is written by
@@ -360,9 +366,11 @@ impl PopupMenu {
         Self {
             trigger,
             items,
+            title: None,
             open: Rc::new(RefCell::new(false)),
             position: PopupMenuPosition::default(),
             on_select: None,
+            keep_open_on_select: false,
             hover_tray: None,
             hover_index: Rc::new(RefCell::new(None)),
             highlight_index: Rc::new(RefCell::new(None)),
@@ -395,6 +403,18 @@ impl PopupMenu {
             size: None,
             origin: None,
         }
+    }
+
+    /// A header row above the items.
+    pub fn with_title(mut self, title: impl Into<String>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    /// Leave the panel open after selecting a row.
+    pub fn with_keep_open(mut self) -> Self {
+        self.keep_open_on_select = true;
+        self
     }
 
     pub fn with_open(mut self, open: Rc<RefCell<bool>>) -> Self {
@@ -865,6 +885,7 @@ impl PopupMenu {
             Rc::new(RefCell::new(Some(*self.submenu_highlight.borrow())));
         let open = self.open.clone();
         let row_radius = self.corner_radius.min(POPUP_ITEM_RADIUS);
+        let keep_open = self.keep_open_on_select;
         let mut column = Flex::column()
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
             .with_spacing(POPUP_ITEM_SPACING);
@@ -902,7 +923,9 @@ impl PopupMenu {
                     if let Some(action) = action.as_ref() {
                         (action.borrow_mut())();
                     }
-                    *is_open.borrow_mut() = false;
+                    if !keep_open {
+                        *is_open.borrow_mut() = false;
+                    }
                 },
             )
             .finish();
@@ -1161,6 +1184,18 @@ impl PopupMenu {
         let mut column = Flex::column()
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
             .with_spacing(POPUP_ITEM_SPACING);
+        if let Some(title) = self.title.clone() {
+            column = column.with_child(
+                Padding::new(
+                    Text::new(title)
+                        .with_font_size(11.0)
+                        .with_theme_color(ColorToken::Muted, app)
+                        .finish(),
+                    EdgeInsets::new(8.0, 6.0, 8.0, 6.0),
+                )
+                .finish(),
+            );
+        }
         // A row inside a rounded casing is a control of its own: it is as round
         // as the reference's menu rows, never as round as the panel (whose
         // curve holds it), and never square (the diff menu's old look is gone).

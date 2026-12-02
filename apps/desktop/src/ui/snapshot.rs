@@ -642,6 +642,7 @@ pub struct UiSnapshot {
     /// 640: the Overview sections expanded with "See all", by key, and the
     /// scroll offset of the section list under the pinned search header.
     pub overview_expanded_sections: Vec<String>,
+    pub overview_hidden_sections: Vec<String>,
     pub overview_scroll: Rc<RefCell<ScrollState>>,
     /// Whether the topbar workspace frame is in inline-rename mode.
     pub space_rename_editing: bool,
@@ -937,4 +938,14 @@ pub struct MediaSnapshot {
     pub selected_session: String,
     /// Keys of the tree branches currently expanded (medium / project nodes).
     pub expanded: Vec<String>,
+}
+
+impl UiSnapshot {
+    /// 908/909: whether an Overview/search section is enabled.
+    pub fn overview_section_enabled(&self, title: &str) -> bool {
+        !self
+            .overview_hidden_sections
+            .iter()
+            .any(|hidden| hidden == title)
+    }
 }

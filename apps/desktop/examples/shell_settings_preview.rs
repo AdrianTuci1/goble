@@ -585,6 +585,24 @@ fn main() -> anyhow::Result<()> {
                 SettingsCategory::Shortcuts,
             ),
             (
+                "search-groups",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "overview-sections-hidden",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "customize-sections",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
                 "artifacts-overview",
                 vec2f(1600.0, 1000.0),
                 false,
@@ -1320,12 +1338,27 @@ fn main() -> anyhow::Result<()> {
                     }
                     s.open_artifact(file);
                 }
-                if name == "artifacts-overview" || name == "artifacts-rail" {
+                goble_app::ui::chrome::set_overview_customize_menu_open(
+                    name == "customize-sections",
+                );
+                if name == "customize-sections" {
                     s.right_sidebar_open = true;
-                    s.side_tabs = vec![if name == "artifacts-overview" {
-                        goble_app::state::SideTabKind::Overview
-                    } else {
+                    s.side_tabs = vec![goble_app::state::SideTabKind::Overview];
+                    s.active_side_tab = 0;
+                    s.overview_hidden_sections
+                        .insert("Artifacts".to_string());
+                    s.overview_hidden_sections
+                        .insert("Links".to_string());
+                }
+                if name == "artifacts-overview"
+                    || name == "artifacts-rail"
+                    || name == "overview-sections-hidden"
+                {
+                    s.right_sidebar_open = true;
+                    s.side_tabs = vec![if name == "artifacts-rail" {
                         goble_app::state::SideTabKind::TaskOutput
+                    } else {
+                        goble_app::state::SideTabKind::Overview
                     }];
                     s.active_side_tab = 0;
                     if let Some(conversation) = s.selected_id.clone() {
@@ -1358,6 +1391,31 @@ fn main() -> anyhow::Result<()> {
                             })
                             .collect();
                         s.conversation_artifacts.insert(conversation, records);
+                    }
+                    if name == "search-groups" {
+                    s.right_sidebar_open = true;
+                    s.side_tabs = vec![goble_app::state::SideTabKind::Overview];
+                    s.active_side_tab = 0;
+                    s.global_search_query = "report".to_string();
+                    s.global_search_searched = true;
+                    s.global_search_rows = vec![
+                        goble_app::ui::SearchRow {
+                            path: "/workspace/.goble/report.md".to_string(),
+                            name: "report.md".to_string(),
+                            line: None,
+                            text: "report.md".to_string(),
+                        },
+                        goble_app::ui::SearchRow {
+                            path: "/workspace/.goble/audit.md".to_string(),
+                            name: "audit.md".to_string(),
+                            line: None,
+                            text: "audit.md".to_string(),
+                        },
+                    ];
+                }
+                if name == "overview-sections-hidden" {
+                        s.overview_hidden_sections
+                            .insert("Artifacts".to_string());
                     }
                 }
                 if name == "side-automations"

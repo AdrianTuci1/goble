@@ -262,6 +262,7 @@ impl UiState {
             explorer_scroll: Rc::new(RefCell::new(ScrollState::default())),
             global_search_scroll: Rc::new(RefCell::new(ScrollState::default())),
             overview_expanded_sections: HashSet::new(),
+            overview_hidden_sections: HashSet::new(),
             overview_scroll: Rc::new(RefCell::new(ScrollState::default())),
             spotlight: crate::ui::spotlight::SpotlightState::default(),
             space_rename_editing: false,

@@ -1199,7 +1199,7 @@ mod tests {
     fn the_window_wears_one_rule_around_all_of_it() {
         let app = AppContext::default();
         let (mut root, _state, _dir) = app_root();
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
 
         let (rect, width, radius) = window_rule(&commands, &app).expect("the window's rule");
         assert_eq!(
@@ -1239,7 +1239,7 @@ mod tests {
         // One pane: the window rule is neutral, no accent stroke anywhere, and
         // one accent corner marker on the focused pane's card.
         let (mut root, state, _dir) = app_root();
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let (_, width, _) = window_rule(&commands, &app).expect("the window's neutral rule");
         assert_eq!(width, WINDOW_BORDER_WIDTH);
         assert!(
@@ -1271,7 +1271,7 @@ mod tests {
         // edges and only the focused (left) pane wears the accent corner.
         let (mut root, state, _dir) = app_root();
         install_two_panes(&state, 0.5);
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         assert!(
             !commands
                 .iter()
@@ -1382,7 +1382,7 @@ mod tests {
             if two_panes {
                 install_two_panes(&state, 0.5);
             }
-            let commands = render_element(&mut root, window(), &app);
+            let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
             let frames = pane_frames(&state);
             assert_eq!(frames.len(), if two_panes { 2 } else { 1 }, "{frames:?}");
             assert!(
@@ -2150,7 +2150,7 @@ mod tests {
         let (mut root, state, _dir) = app_root();
 
         state.borrow_mut().open_settings_tab(None);
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         assert!(
             window_rule(&commands, &app).is_some(),
             "the settings page wears the window's rule"
@@ -2171,7 +2171,7 @@ mod tests {
         let app = AppContext::default();
         app.window_control.note_window_fullscreen(true);
         let (mut root, _state, _dir) = app_root();
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
 
         let (_, width, radius) = window_rule(&commands, &app).expect("the window's rule");
         assert_eq!(width, WINDOW_BORDER_WIDTH);
@@ -2550,7 +2550,7 @@ mod tests {
         let (mut root, state, _dir) = app_root();
         let tasks = seed_overview_live(&state);
         assert_eq!(tasks.len(), 50, "the pane holds fifty running tasks");
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let texts = drawn_texts(&commands);
         for expected in [
             "Side Questions",
@@ -2599,7 +2599,7 @@ mod tests {
         let app = AppContext::default();
         let (mut root, state, _dir) = app_root();
         seed_overview_live(&state);
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let see_all = commands
             .iter()
             .find_map(|command| match command {
@@ -2610,7 +2610,7 @@ mod tests {
             })
             .expect("the side-questions See all");
         click(&mut root, &app, see_all);
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let texts = drawn_texts(&commands);
         assert!(
             texts.iter().any(|text| text == "See less"),
@@ -2623,7 +2623,7 @@ mod tests {
             "every side question is drawn once expanded: {texts:?}"
         );
         // A second frame with no new click keeps the expanded state.
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let texts = drawn_texts(&commands);
         assert!(
             texts.iter().any(|text| text == "See less"),
@@ -2639,7 +2639,7 @@ mod tests {
             })
             .expect("the See less control");
         click(&mut root, &app, see_less);
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let texts = drawn_texts(&commands);
         assert!(
             texts.iter().any(|text| text == "See all"),
@@ -2745,7 +2745,7 @@ mod tests {
                 "the newest row keeps the .goble-relative path"
             );
 
-            let commands = render_element(&mut root, window(), &app);
+            let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
             let texts = drawn_texts(&commands);
             for expected in [
                 "Artifacts",
@@ -2781,7 +2781,7 @@ mod tests {
                 })
                 .expect("the Artifacts See all control");
             click(&mut root, &app, see_all);
-            let commands = render_element(&mut root, window(), &app);
+            let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
             let texts = drawn_texts(&commands);
             for expected in ["Artifact 01", "Artifact 02", "Artifact 03", "See less"] {
                 assert!(
@@ -2804,7 +2804,7 @@ mod tests {
                     crate::terminal::TerminalSession::preview_screen("hi"),
                 );
             }
-            let commands = render_element(&mut root, window(), &app);
+            let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
             let texts = drawn_texts(&commands);
             for expected in ["Artifacts", "6", "Artifact 03", "Artifact 06", "See all"] {
                 assert!(
@@ -2828,7 +2828,7 @@ mod tests {
                 })
                 .expect("the rail's Artifacts See all control");
             click(&mut root, &app, rail_see_all);
-            let commands = render_element(&mut root, window(), &app);
+            let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
             let texts = drawn_texts(&commands);
             for expected in ["Artifact 01", "Artifact 02", "See less"] {
                 assert!(
@@ -2875,7 +2875,7 @@ mod tests {
                     "the artifact opens in the side panel's file tab"
                 );
             }
-            let commands = render_element(&mut root, window(), &app);
+            let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
             let texts = drawn_texts(&commands);
             // Highlighted code arrives as syntax runs, so the formatter's
             // own tokens are the evidence that the block was parsed rather
@@ -2906,8 +2906,95 @@ mod tests {
         }
     }
 
-    /// No Markdown file means no artifacts. The Overview says so with a zero
-    /// count; the side rail hides the whole section (owner request).
+    /// 910/911: search groups by section titles only, with no Commands or
+    /// Actions section, and a section-name query keeps its heading.
+    #[test]
+    fn overview_search_has_section_groups_and_no_commands() {
+        let app = AppContext::default();
+        let (mut root, state, _dir) = app_root();
+        {
+            let mut s = state.borrow_mut();
+            s.show_workspace_choice = false;
+            s.show_llm_key_banner = false;
+            s.right_sidebar_open = true;
+            s.side_tabs = vec![SideTabKind::Overview];
+            s.active_side_tab = 0;
+            s.global_search_query = "report".to_string();
+            s.global_search_searched = true;
+            s.global_search_rows = vec![crate::ui::SearchRow {
+                path: "/tmp/work/report.md".to_string(),
+                name: "report.md".to_string(),
+                line: None,
+                text: "report.md".to_string(),
+            }];
+        }
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+        let texts = drawn_texts(&commands);
+        for expected in ["Documents", "report.md", "/tmp/work/report.md"] {
+            assert!(
+                texts.iter().any(|text| text == expected),
+                "search draws {expected:?}: {texts:?}"
+            );
+        }
+        for absent in ["Commands", "Actions"] {
+            assert!(
+                !texts.iter().any(|text| text == absent),
+                "search has no {absent:?} section: {texts:?}"
+            );
+        }
+
+        state.borrow_mut().global_search_query = "documents".to_string();
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+        let texts = drawn_texts(&commands);
+        assert!(texts.iter().any(|text| text == "Documents"));
+        assert!(texts.iter().any(|text| text == "report.md"));
+
+        state.borrow_mut().toggle_overview_section("Documents");
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+        let texts = drawn_texts(&commands);
+        assert!(!texts.iter().any(|text| text == "Documents"));
+        assert!(!texts.iter().any(|text| text == "report.md"));
+    }
+
+    /// 908/912: the Overview's trailing control opens the ten-row Customize
+    /// Sections checklist with a header and checked marks.
+    #[test]
+    fn customize_sections_lists_every_section_with_a_check() {
+        let app = AppContext::default();
+        let (mut root, state, _dir) = app_root();
+        {
+            let mut s = state.borrow_mut();
+            s.show_workspace_choice = false;
+            s.show_llm_key_banner = false;
+            s.right_sidebar_open = true;
+            s.side_tabs = vec![SideTabKind::Overview];
+            s.active_side_tab = 0;
+        }
+        crate::ui::chrome::set_overview_customize_menu_open(true);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+        let texts = drawn_texts(&commands);
+        for expected in [
+            "Customize Sections",
+            "Pull Requests",
+            "Subagents",
+            "Side Questions",
+            "Background Tasks",
+            "Goals",
+        ] {
+            assert!(
+                texts.iter().any(|text| text == expected),
+                "the checklist draws {expected:?}: {texts:?}"
+            );
+        }
+        assert!(
+            texts.iter().filter(|text| text.as_str() == "✓").count() >= 5,
+            "every section starts checked: {texts:?}"
+        );
+        crate::ui::chrome::set_overview_customize_menu_open(false);
+    }
+
+    /// No Markdown file means no artifacts: a zero-item section is hidden in
+    /// both the Overview and the side rail (owner request).
     #[test]
     fn artifacts_are_hidden_everywhere_when_there_are_none() {
         for light in [false, true] {
@@ -2918,16 +3005,14 @@ mod tests {
             let (mut root, state, dir, desktop) = app_root_for_with_desktop(&app);
             seed_artifact_conversation(&state, &desktop, dir.path(), &[]);
             assert!(state.borrow().artifacts().is_empty());
-            let commands = render_element(&mut root, window(), &app);
+            let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
             let texts = drawn_texts(&commands);
-            assert!(
-                !texts.iter().any(|text| text == "Artifacts"),
-                "the empty Overview hides the Artifacts section: {texts:?}"
-            );
-            assert!(
-                !texts.iter().any(|text| text == "No artifacts yet"),
-                "the empty Overview has no Artifacts placeholder: {texts:?}"
-            );
+            for absent in ["Artifacts", "No artifacts yet"] {
+                assert!(
+                    !texts.iter().any(|text| text == absent),
+                    "the empty Overview hides the whole section: {absent:?}: {texts:?}"
+                );
+            }
             {
                 let mut s = state.borrow_mut();
                 s.side_tabs = vec![SideTabKind::TaskOutput];
@@ -2939,7 +3024,7 @@ mod tests {
                     crate::terminal::TerminalSession::preview_screen("hi"),
                 );
             }
-            let commands = render_element(&mut root, window(), &app);
+            let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
             let texts = drawn_texts(&commands);
             assert!(
                 !texts.iter().any(|text| text == "Artifacts"),
@@ -2959,7 +3044,7 @@ mod tests {
         let app = AppContext::default();
         let (mut root, state, _dir) = app_root();
         seed_overview_live(&state);
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let (origin, rest_color) = commands
             .iter()
             .find_map(|command| match command {
@@ -3028,7 +3113,7 @@ mod tests {
             s.overview_expanded_sections
                 .insert("background-tasks".to_string());
         }
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let search_y = commands
             .iter()
             .find_map(|command| match command {
@@ -3071,7 +3156,7 @@ mod tests {
             state.borrow().overview_scroll.borrow().offset() > 0.0,
             "the list really scrolled"
         );
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let search_after = commands
             .iter()
             .find_map(|command| match command {
@@ -3242,7 +3327,7 @@ mod tests {
             ];
             s.active_side_tab = 0;
         }
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let origin = topbar_text_origin(&commands, "Side Question").expect("the middle chip");
         let chip_centre = origin + vec2f(chip_label_width("Side Question") / 2.0, 7.0);
         let commands = render_at(&mut root, &app, window(), chip_centre);
@@ -3299,7 +3384,7 @@ mod tests {
             ];
             s.active_side_tab = 0;
         }
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let origin = topbar_text_origin(&commands, "Files").expect("the Files chip");
         let hovered = render_at(&mut root, &app, window(), origin + vec2f(6.0, 7.0));
         let chip = side_chip_bounds(&hovered, origin);
@@ -3546,7 +3631,7 @@ mod tests {
     fn the_general_topbar_is_gone_and_the_panel_owns_the_top_edge() {
         let app = AppContext::default();
         let (mut root, state, _dir) = app_root();
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let new_conversation = commands
             .iter()
             .find_map(|command| match command {
@@ -3594,7 +3679,7 @@ mod tests {
     fn the_panel_header_toggles_the_sidebar() {
         let app = AppContext::default();
         let (mut root, state, _dir) = app_root();
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let toggle = commands
             .iter()
             .find_map(|command| match command {
@@ -3631,11 +3716,11 @@ mod tests {
     fn the_overview_control_opens_the_side_tab() {
         let app = AppContext::default();
         let (mut root, _state, _dir) = app_root();
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         _state.borrow_mut().right_sidebar_open = true;
         _state.borrow_mut().side_tabs = vec![SideTabKind::Overview];
         _state.borrow_mut().active_side_tab = 0;
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let texts: Vec<&str> = commands
             .iter()
             .filter_map(|command| match command {
@@ -3676,7 +3761,7 @@ mod tests {
     fn the_chrome_row_owns_the_title_and_the_overview_panel_lists_real_rows() {
         let app = AppContext::default();
         let (mut root, state, _dir) = app_root();
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let y = |needle: &str| {
             commands
                 .iter()
@@ -3703,7 +3788,7 @@ mod tests {
         state.borrow_mut().right_sidebar_open = true;
         state.borrow_mut().side_tabs = vec![SideTabKind::Overview];
         state.borrow_mut().active_side_tab = 0;
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let texts: Vec<&str> = commands
             .iter()
             .filter_map(|command| match command {
@@ -3758,7 +3843,7 @@ mod tests {
             );
         };
 
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let more = commands
             .iter()
             .find_map(|command| match command {
@@ -3780,7 +3865,7 @@ mod tests {
         ] {
             let _ = root.dispatch_event(&event, &mut ctx, &app);
         }
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let texts = |commands: &[RenderCommand]| -> Vec<String> {
             commands
                 .iter()
@@ -3807,7 +3892,7 @@ mod tests {
             key(&mut root, &mut ctx, "ArrowDown");
         }
         key(&mut root, &mut ctx, "ArrowRight");
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let flyout = texts(&commands);
         for expected in [
             "Split right",
@@ -3852,7 +3937,7 @@ mod tests {
         assert_eq!(after, before + 1, "Split right splits the focused pane");
 
         // Copy opens its own flyout with the three copyable values.
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let more = commands
             .iter()
             .find_map(|command| match command {
@@ -3879,7 +3964,7 @@ mod tests {
             key(&mut root, &mut ctx, "ArrowDown");
         }
         key(&mut root, &mut ctx, "ArrowRight");
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let copy_flyout = texts(&commands);
         for expected in ["Conversation name", "Conversation id", "Project name"] {
             assert!(
@@ -4723,7 +4808,7 @@ mod tests {
                 },
             );
         }
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let texts: Vec<&str> = commands
             .iter()
             .filter_map(|command| match command {
@@ -4745,7 +4830,7 @@ mod tests {
             s.side_tabs.push(SideTabKind::Files);
             s.active_side_tab = 2;
         }
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let texts: Vec<&str> = commands
             .iter()
             .filter_map(|command| match command {
@@ -4766,7 +4851,7 @@ mod tests {
             s.side_tabs.push(SideTabKind::Agent);
             s.active_side_tab = 3;
         }
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let texts: Vec<&str> = commands
             .iter()
             .filter_map(|command| match command {
@@ -4807,7 +4892,7 @@ mod tests {
             SideTabKind::Files,
             "Files is active after the two adds"
         );
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let chip = commands
             .iter()
             .find_map(|command| match command {
@@ -4826,7 +4911,7 @@ mod tests {
             "the chip click selects Side Question"
         );
         // Overview is the panel-1 launcher, not a strip chip.
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         assert!(
             !commands.iter().any(|command| matches!(
                 command,
@@ -4849,7 +4934,7 @@ mod tests {
             vec![SideTabKind::Overview],
             "a fresh panel holds only the Overview home surface"
         );
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let texts: Vec<&str> = commands
             .iter()
             .filter_map(|command| match command {
@@ -4891,7 +4976,7 @@ mod tests {
             s.add_side_tab(SideTabKind::Terminal);
             s.add_side_tab(SideTabKind::Agent);
         }
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let icon_x = |name: &str| -> Option<f32> {
             commands.iter().find_map(|command| match command {
                 RenderCommand::DrawIcon {
@@ -4952,7 +5037,7 @@ mod tests {
             s.settings_overlay_wide = true;
             s.settings.page = crate::ui::SettingsCategory::General;
         }
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let find = |text: &str| {
             commands.iter().find_map(|command| match command {
                 RenderCommand::DrawText {
@@ -4972,7 +5057,7 @@ mod tests {
         );
 
         // A toggle: Application's Auto-approve row at the top of the page.
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let application = commands
             .iter()
             .find_map(|command| match command {
@@ -4983,7 +5068,7 @@ mod tests {
             })
             .expect("the Application rail item");
         click(&mut root, &app, application + vec2f(6.0, 4.0));
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let label = commands
             .iter()
             .find_map(|command| match command {
@@ -5129,7 +5214,7 @@ mod tests {
             )];
             s.selected_id = Some("title-id".to_string());
         }
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let title = commands
             .iter()
             .find_map(|command| match command {
@@ -5148,7 +5233,7 @@ mod tests {
             assert!(rename.inline, "the pill starts the inline editor");
             assert_eq!(rename.draft, "Alpha title");
         }
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let texts: Vec<&str> = commands
             .iter()
             .filter_map(|command| match command {
@@ -5182,7 +5267,7 @@ mod tests {
         }
 
         // Escape cancels without keeping the draft.
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let title = commands
             .iter()
             .find_map(|command| match command {
@@ -5523,7 +5608,7 @@ mod tests {
             ];
             s.active_side_tab = 1;
         }
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let chip = commands
             .iter()
             .find_map(|command| match command {
@@ -5580,7 +5665,7 @@ mod tests {
             ];
             s.active_side_tab = 0;
         }
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let origin = |label: &str| {
             commands
                 .iter()
@@ -6008,7 +6093,7 @@ mod tests {
             s.show_llm_key_banner = false;
             s.conversations.clear();
         }
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let texts: Vec<&str> = commands
             .iter()
             .filter_map(|command| match command {
@@ -6032,7 +6117,7 @@ mod tests {
             "10:42",
         )
         .with_folder("Conversations")];
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let heading = commands
             .iter()
             .find_map(|command| match command {
@@ -6059,7 +6144,7 @@ mod tests {
             })
             .expect("the Conversations heading draws its plus");
         click(&mut root, &app, plus);
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let texts: Vec<&str> = commands
             .iter()
             .filter_map(|command| match command {
@@ -6345,7 +6430,7 @@ mod tests {
                     crate::terminal::TerminalSession::preview_screen("hi"),
                 );
             }
-            let commands = render_element(&mut root, window(), &app);
+            let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
             let border = app.theme.color(ColorToken::Border);
             let rule = commands
                 .iter()
@@ -6387,7 +6472,7 @@ mod tests {
             &desktop,
             &[("user", "What changed?"), ("assistant", "The diff panel.")],
         );
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let cards: Vec<RectF> = commands
             .iter()
             .filter_map(|command| match command {
@@ -6517,7 +6602,7 @@ mod tests {
             s.side_file_tab = Some(path);
             s.side_file_formatted = true;
         }
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let x = |predicate: &dyn Fn(&str) -> bool| {
             commands
                 .iter()
@@ -6560,7 +6645,7 @@ mod tests {
             // covered by the file-tab tree tests.
             s.side_file_tree_open = false;
         }
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let texts: Vec<&str> = commands
             .iter()
             .filter_map(|command| match command {
@@ -6656,7 +6741,7 @@ mod tests {
             .iter()
             .map(|chat| chat.id.clone())
             .collect();
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let at =
             side_topbar_icon(&commands, "new-conversation").expect("the Continue action is drawn");
         click(&mut root, &app, at);
@@ -6713,7 +6798,7 @@ mod tests {
             &[("user", "What changed?"), ("assistant", "The diff panel.")],
         );
         let before = desktop.list_chats().len();
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let at = side_topbar_icon(&commands, "trash-02").expect("the Delete action is drawn");
         click(&mut root, &app, at);
 
@@ -6791,7 +6876,7 @@ mod tests {
             text: "poti sterge podul. Deci ai cum sa il stergi?".to_string(),
         });
         let _ = source;
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let texts: Vec<&str> = commands
             .iter()
             .filter_map(|command| match command {
@@ -6862,7 +6947,7 @@ mod tests {
                 ),
             ],
         );
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let insert = commands
             .iter()
             .find_map(|command| match command {
@@ -6890,7 +6975,7 @@ mod tests {
         }
 
         // The very next frame draws the chip over the main composer.
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let texts: Vec<&str> = commands
             .iter()
             .filter_map(|command| match command {
@@ -6972,7 +7057,7 @@ mod tests {
             );
             s.bind_active_pane_conversation(other.clone(), Some(&desktop));
         }
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let texts: Vec<&str> = commands
             .iter()
             .filter_map(|command| match command {
@@ -7003,7 +7088,7 @@ mod tests {
         }
         state.borrow_mut().side_tabs = vec![SideTabKind::Overview];
         state.borrow_mut().active_side_tab = 0;
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let texts: Vec<&str> = commands
             .iter()
             .filter_map(|command| match command {
@@ -7048,7 +7133,7 @@ mod tests {
     fn the_overview_icon_toggles_and_its_groups_fold() {
         let app = AppContext::default();
         let (mut root, state, _dir) = app_root();
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let overview = commands
             .iter()
             .find_map(|command| match command {
@@ -7073,7 +7158,7 @@ mod tests {
             s.collapsed_sections
                 .insert("chrome.overview.workflows".to_string());
         }
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let texts: Vec<&str> = commands
             .iter()
             .filter_map(|command| match command {
@@ -7113,7 +7198,7 @@ mod tests {
             s.side_tabs = vec![SideTabKind::Agent; 12];
             s.active_side_tab = 0;
         }
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         assert!(
             commands
                 .iter()
@@ -7156,7 +7241,7 @@ mod tests {
             &app,
         );
         assert!(consumed, "the horizontal notch belongs to the chip strip");
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let after = agent_xs(&commands);
         // The leading chip can scroll out of the clip, so compare every drawn
         // chip: at least one previously visible chip must have moved left.
@@ -7269,7 +7354,7 @@ mod tests {
         }
         state.borrow_mut().side_tabs = vec![SideTabKind::Overview];
         state.borrow_mut().active_side_tab = 0;
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
 
         let panel = commands
             .iter()
@@ -7405,7 +7490,7 @@ mod tests {
                 s.active_side_tab = 0;
             }
 
-            let commands = render_element(&mut root, window(), &app);
+            let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
             let open = commands
                 .iter()
                 .find_map(|command| match command {
@@ -7416,7 +7501,7 @@ mod tests {
                 })
                 .expect("the Overview launcher draws Open File");
             click(&mut root, &app, open + vec2f(6.0, 4.0));
-            let commands = render_element(&mut root, window(), &app);
+            let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
             let texts = drawn_texts(&commands);
             assert!(state.borrow().file_spotlight_open, "{theme:?}");
             assert!(
@@ -7487,7 +7572,7 @@ mod tests {
                 })
                 .unwrap();
             click(&mut root, &app, deep_row + vec2f(6.0, 4.0));
-            let commands = render_element(&mut root, window(), &app);
+            let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
             let texts = drawn_texts(&commands);
             let s = state.borrow();
             assert!(!s.file_spotlight_open, "choosing closes the spotlight");

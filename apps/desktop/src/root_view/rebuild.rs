@@ -746,6 +746,11 @@ impl RootView {
                 global_search_scroll: s.global_search_scroll.clone(),
                 side_questions: s.side_questions(),
                 artifacts: s.artifacts(),
+                overview_hidden_sections: s
+                    .overview_hidden_sections
+                    .iter()
+                    .cloned()
+                    .collect(),
                 overview_expanded_sections: {
                     let mut keys: Vec<String> =
                         s.overview_expanded_sections.iter().cloned().collect();

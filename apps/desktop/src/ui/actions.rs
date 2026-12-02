@@ -374,6 +374,7 @@ pub struct UiActions {
     /// 640: expand or fold one Overview section ("See all"/"See less"), by its
     /// key. The state is app-owned so the choice survives the frame rebuild.
     pub on_toggle_overview_see_all: Rc<RefCell<dyn FnMut(String)>>,
+    pub on_toggle_overview_section: Rc<RefCell<dyn FnMut(String)>>,
     /// Star or unstar a conversation, from its card's menu.
     pub on_toggle_star: Rc<RefCell<dyn FnMut(String)>>,
     /// Open the sidebar's "Rename conversation" dialog for a conversation.

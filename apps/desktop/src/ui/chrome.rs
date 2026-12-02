@@ -142,6 +142,10 @@ fn more_submenu_state() -> (
 
 /// The side panel's kebab menu open flag. The panel is rebuilt every frame, so
 /// the flag lives with the other session-only strip state.
+pub fn set_overview_customize_menu_open(open: bool) {
+    *side_panel_menu_open().borrow_mut() = open;
+}
+
 fn side_panel_menu_open() -> Rc<RefCell<bool>> {
     thread_local! {
         static SIDE_PANEL_MENU_OPEN: Rc<RefCell<bool>> =
@@ -2338,7 +2342,7 @@ fn build_overview_popover_content(
             .cmp(&right.description)
             .then_with(|| left.child_id.cmp(&right.child_id))
     });
-    if !subagents.is_empty() {
+    if state.overview_section_enabled("Subagents") && !subagents.is_empty() {
         let subagents_collapsed = section_collapsed(state, OVERVIEW_SUBAGENTS_KEY);
         let (header, action) = overview_section_header(
             app,
@@ -2668,33 +2672,49 @@ fn build_overview_content(
     // The reference keeps one kebab at the search row's trailing edge: the
     // side panel's own actions (maximize/restore, close), painted above the
     // panel content through the window's last layer.
-    let on_max = actions.on_toggle_side_panel_maximized.clone();
-    let on_close = actions.on_toggle_right_sidebar.clone();
-    let maximized = state.side_panel_maximized;
-    let kebab = PopupMenu::new(
-        button_small(app, "dots-vertical", "Side panel actions"),
-        vec![
-            PopupMenuItem::new(if maximized {
-                "Restore side panel"
+    // 908: the search row's trailing control is the section checklist, not
+    // the panel kebab. Its rows toggle live and stay open so several sections
+    // can be changed in one visit.
+    const SECTION_TITLES: [&str; 10] = [
+        "Pull Requests",
+        "Subagents",
+        "Side Questions",
+        "Background Tasks",
+        "Goals",
+        "Documents",
+        "Artifacts",
+        "Links",
+        "Modified Files",
+        "Uploads",
+    ];
+    let hidden = &state.overview_hidden_sections;
+    let items: Vec<PopupMenuItem> = SECTION_TITLES
+        .iter()
+        .map(|title| {
+            let checked = !hidden.iter().any(|hidden| hidden == title);
+            let item = PopupMenuItem::new((*title).to_string());
+            if checked {
+                item.with_shortcut("✓")
             } else {
-                "Maximize side panel"
-            })
-            .with_icon(if maximized {
-                "fullscreen-exit"
-            } else {
-                "fullscreen-enter"
-            }),
-            PopupMenuItem::new("Close side panel").with_icon("left-panel-close"),
-        ],
+                item
+            }
+        })
+        .collect();
+    let on_toggle_section = actions.on_toggle_overview_section.clone();
+    let customize = PopupMenu::new(
+        button_small(app, "sliders", "Customize Sections"),
+        items,
     )
+    .with_title("Customize Sections")
+    .with_keep_open()
     .with_open(side_panel_menu_open())
-    .with_menu_id("chrome.side-panel")
+    .with_menu_id("chrome.overview-sections")
     .with_position(PopupMenuPosition::BelowEnd)
     .with_max_height(popover::max_height(state.window_size.y))
-    .with_on_select(move |index| match index {
-        0 => (on_max.borrow_mut())(),
-        1 => (on_close.borrow_mut())(),
-        _ => {}
+    .with_on_select(move |index| {
+        if let Some(title) = SECTION_TITLES.get(index) {
+            (on_toggle_section.borrow_mut())((*title).to_string());
+        }
     })
     .finish();
     let search_row = Flex::row()
@@ -2702,7 +2722,7 @@ fn build_overview_content(
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(6.0)
         .with_child(Expanded::new(search).finish())
-        .with_child(TopLayer::new(kebab).finish())
+        .with_child(TopLayer::new(customize).finish())
         .finish();
     let mut results = Flex::column()
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
@@ -2743,35 +2763,59 @@ fn build_overview_content(
                     );
                 }
             }
-            let commands: Vec<_> = crate::ui::palette::slash_commands(state, actions)
-                .into_iter()
-                .filter(|command| {
-                    command.name.to_lowercase().contains(&lower)
-                        || command.description.to_lowercase().contains(&lower)
-                })
-                .take(6)
-                .collect();
-            if !commands.is_empty() {
-                found = true;
-                results = results.with_child(section_header(app, "Commands", commands.len()));
-                let insert = actions.on_composer_insert.clone();
-                for command in commands {
-                    let token = format!("/{} ", command.name);
-                    let label = format!("/{}  {}", command.name, command.description);
-                    let insert = insert.clone();
-                    results = results.with_child(
-                        HoverRow::new(
-                            Text::new(label)
-                                .with_font_size(12.0)
-                                .with_theme_color(ColorToken::Text, app)
-                                .with_max_lines(1)
-                                .finish(),
-                        )
-                        .with_padding(EdgeInsets::new(3.0, 4.0, 3.0, 4.0))
-                        .with_corner_radius(6.0)
-                        .with_on_click(move || (insert.borrow_mut())(token.clone()))
-                        .finish(),
-                    );
+            // 910/911: section groups only; the old Commands/Actions list is
+            // gone. Typing a section's own name keeps its heading.
+            let side_title = "Side Questions";
+            let side_section_match = side_title.to_lowercase().contains(&lower);
+            if state.overview_section_enabled(side_title) {
+                let questions: Vec<_> = state
+                    .side_questions
+                    .iter()
+                    .filter(|question| {
+                        side_section_match || question.title.to_lowercase().contains(&lower)
+                    })
+                    .take(6)
+                    .collect();
+                if !questions.is_empty() {
+                    found = true;
+                    results = results
+                        .with_child(section_header(app, side_title, questions.len()));
+                    let on_side = actions.on_side_tab.clone();
+                    for question in questions {
+                        let title = question.title.clone();
+                        let on_side = on_side.clone();
+                        results = results.with_child(
+                            HoverRow::new(
+                                Flex::row()
+                                    .with_main_axis_size(MainAxisSize::Max)
+                                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                                    .with_spacing(8.0)
+                                    .with_child(
+                                        Icon::new("side-question")
+                                            .with_size(13.0)
+                                            .with_theme_color(ColorToken::Muted, app)
+                                            .finish(),
+                                    )
+                                    .with_child(
+                                        Expanded::new(
+                                            Text::new(title)
+                                                .with_font_size(12.0)
+                                                .with_theme_color(ColorToken::Text, app)
+                                                .with_max_lines(1)
+                                                .finish(),
+                                        )
+                                        .finish(),
+                                    )
+                                    .finish(),
+                            )
+                            .with_padding(EdgeInsets::new(3.0, 4.0, 3.0, 4.0))
+                            .with_corner_radius(6.0)
+                            .with_on_click(move || {
+                                (on_side.borrow_mut())(SideTabAction::Add(SideTabKind::Agent))
+                            })
+                            .finish(),
+                        );
+                    }
                 }
             }
             let files: Vec<_> = state
@@ -2784,9 +2828,26 @@ fn build_overview_content(
                 })
                 .take(12)
                 .collect();
+            let document_title = "Documents";
+            let document_match = document_title.to_lowercase().contains(&lower);
+            let files: Vec<_> = if state.overview_section_enabled(document_title) {
+                state
+                    .global_search_rows
+                    .iter()
+                    .filter(|row| {
+                        document_match
+                            || row.name.is_empty()
+                            || row.name.to_lowercase().contains(&lower)
+                            || row.text.to_lowercase().contains(&lower)
+                    })
+                    .take(12)
+                    .collect()
+            } else {
+                Vec::new()
+            };
             if !files.is_empty() {
                 found = true;
-                results = results.with_child(section_header(app, "Files", files.len()));
+                results = results.with_child(section_header(app, document_title, files.len()));
                 let open = actions.on_explorer_file_click.clone();
                 for row in files {
                     let label = if row.name.is_empty() {
@@ -2796,19 +2857,43 @@ fn build_overview_content(
                     };
                     let path = row.path.clone();
                     let open = open.clone();
+                    let secondary = row.path.clone();
                     results = results.with_child(
                         HoverRow::new(
-                            Text::new(label)
-                                .with_font_size(12.0)
-                                .with_theme_color(
-                                    if row.line.is_some() {
-                                        ColorToken::Muted
-                                    } else {
-                                        ColorToken::Text
-                                    },
-                                    app,
+                            Flex::row()
+                                .with_main_axis_size(MainAxisSize::Max)
+                                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                                .with_spacing(8.0)
+                                .with_child(
+                                    Icon::new("file")
+                                        .with_size(13.0)
+                                        .with_theme_color(ColorToken::Muted, app)
+                                        .finish(),
                                 )
-                                .with_max_lines(1)
+                                .with_child(
+                                    Expanded::new(
+                                        Flex::column()
+                                            .with_cross_axis_alignment(
+                                                CrossAxisAlignment::Stretch,
+                                            )
+                                            .with_child(
+                                                Text::new(label)
+                                                    .with_font_size(12.0)
+                                                    .with_theme_color(ColorToken::Text, app)
+                                                    .with_max_lines(1)
+                                                    .finish(),
+                                            )
+                                            .with_child(
+                                                Text::new(secondary)
+                                                    .with_font_size(10.5)
+                                                    .with_theme_color(ColorToken::Muted, app)
+                                                    .with_max_lines(1)
+                                                    .finish(),
+                                            )
+                                            .finish(),
+                                    )
+                                    .finish(),
+                                )
                                 .finish(),
                         )
                         .with_padding(EdgeInsets::new(3.0, 4.0, 3.0, 4.0))
@@ -2884,7 +2969,7 @@ fn build_overview_content(
     // 639/640: the side-panel Agent conversation's real questions, newest
     // last. The newest one is the question the side tab has open, marked
     // "Open"; the section shows its last four rows until "See all" expands it.
-    if !state.side_questions.is_empty() {
+    if state.overview_section_enabled("Side Questions") && !state.side_questions.is_empty() {
         let expanded = state
             .overview_expanded_sections
             .iter()
@@ -3005,7 +3090,7 @@ fn build_overview_content(
                 .collect()
         })
         .unwrap_or_default();
-    if !tasks.is_empty() {
+    if state.overview_section_enabled("Background Tasks") && !tasks.is_empty() {
         let expanded = state
             .overview_expanded_sections
             .iter()
@@ -3052,21 +3137,19 @@ fn build_overview_content(
         }
     }
 
-    // The conversation's real Markdown documents. Every row is a file on disk;
-    // the count is the file count, and the empty state says there is none yet
-    // instead of hiding the section.
+    // The conversation's real Markdown documents. A zero-item section is
+    // hidden entirely (909), and Customize Sections can switch it off.
     let total = state.artifacts.len();
     let expanded = state
         .overview_expanded_sections
         .iter()
         .any(|key| key == OVERVIEW_ARTIFACTS_SEE_ALL);
-    // No artifacts means no section in the Overview either (owner).
-    if total > 0 {
-    sections = sections.with_child(
-        Container::new(section_header(app, "Artifacts", total))
-            .with_padding(EdgeInsets::new(0.0, 12.0, 0.0, 0.0))
-            .finish(),
-    );
+    if state.overview_section_enabled("Artifacts") && total > 0 {
+        sections = sections.with_child(
+            Container::new(section_header(app, "Artifacts", total))
+                .with_padding(EdgeInsets::new(0.0, 12.0, 0.0, 0.0))
+                .finish(),
+        );
         let shown = if expanded || total <= 4 { total } else { 4 };
         for artifact in state.artifacts.iter().take(shown) {
             let on_open = actions.on_open_artifact.clone();

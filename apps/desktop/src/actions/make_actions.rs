@@ -268,6 +268,7 @@ pub fn make_actions(
     let on_select_sidebar_view = Rc::clone(&state);
     let on_toggle_section = Rc::clone(&state);
     let on_toggle_overview_see_all = Rc::clone(&state);
+    let on_toggle_overview_section = Rc::clone(&state);
     let on_toggle_star = Rc::clone(&state);
     let desktop_toggle_star = desktop.clone();
     let on_session_rename_start = Rc::clone(&state);
@@ -2714,6 +2715,11 @@ pub fn make_actions(
             if !state.collapsed_sections.remove(&key) {
                 state.collapsed_sections.insert(key);
             }
+        })),
+        on_toggle_overview_section: Rc::new(RefCell::new(move |title: String| {
+            on_toggle_overview_section
+                .borrow_mut()
+                .toggle_overview_section(&title);
         })),
         on_toggle_overview_see_all: Rc::new(RefCell::new(move |key: String| {
             let mut state = on_toggle_overview_see_all.borrow_mut();

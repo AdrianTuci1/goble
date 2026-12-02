@@ -992,7 +992,8 @@ impl Element for TopbarDragSurface {
                         && position.y >= origin.y()
                         && position.y <= origin.y() + size.y;
                     if inside {
-                        if self.child.dispatch_event(event, ctx, app) {
+                        let consumed = self.child.dispatch_event(event, ctx, app);
+                        if consumed {
                             return true;
                         }
                         app.window_control.start_window_drag();

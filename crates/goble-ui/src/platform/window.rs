@@ -660,7 +660,13 @@ impl ApplicationHandler for App {
                     surface_state.resize(new_size.width, new_size.height);
                 }
                 #[cfg(target_os = "macos")]
-                crate::platform::mac::position_traffic_lights(window);
+                {
+                    crate::platform::mac::position_traffic_lights(window);
+                    // AppKit can re-enable background movement when the window
+                    // is ordered/resized; keep it off every frame so a split
+                    // drag can never turn into a window drag.
+                    crate::platform::mac::set_window_movable(window, false);
+                }
                 window.request_redraw();
             }
             winit::event::WindowEvent::RedrawRequested => {
@@ -668,7 +674,13 @@ impl ApplicationHandler for App {
                 // ordered in, so enforce the reference position every frame
                 // (three frame writes, cheap) instead of only at creation.
                 #[cfg(target_os = "macos")]
-                crate::platform::mac::position_traffic_lights(window);
+                {
+                    crate::platform::mac::position_traffic_lights(window);
+                    // AppKit can re-enable background movement when the window
+                    // is ordered/resized; keep it off every frame so a split
+                    // drag can never turn into a window drag.
+                    crate::platform::mac::set_window_movable(window, false);
+                }
                 // The window's real fullscreen state is read before the tree is
                 // laid out, so this frame already draws the padding that state
                 // asks for.

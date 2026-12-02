@@ -519,7 +519,10 @@ impl ApplicationHandler for App {
         // macOS keeps the native window shape: clip the content view to the
         // rounded frame so the app ends at its border radius.
         #[cfg(target_os = "macos")]
-        crate::platform::mac::round_window_corners(window.as_ref());
+        {
+            crate::platform::mac::round_window_corners(window.as_ref());
+            crate::platform::mac::position_traffic_lights(window.as_ref());
+        }
         let surface_state = pollster::block_on(SurfaceState::new(Arc::clone(&window))).unwrap();
         // Expose a fullscreen control to the UI: the app layer requests the real
         // window to enter/leave borderless fullscreen through
@@ -607,6 +610,8 @@ impl ApplicationHandler for App {
                 if let Some(surface_state) = self.surface_state.as_mut() {
                     surface_state.resize(new_size.width, new_size.height);
                 }
+                #[cfg(target_os = "macos")]
+                crate::platform::mac::position_traffic_lights(window);
                 window.request_redraw();
             }
             winit::event::WindowEvent::RedrawRequested => {

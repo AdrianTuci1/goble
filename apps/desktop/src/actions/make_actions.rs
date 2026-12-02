@@ -1242,7 +1242,14 @@ pub fn make_actions(
             state.open_conversation_from_sidebar(id.clone(), desktop_select.as_deref());
         })),
         on_select_tab: Rc::new(RefCell::new(move |tab: AppTab| {
-            on_select_tab.borrow_mut().current_tab = tab;
+            let mut state = on_select_tab.borrow_mut();
+            if state.automations_open {
+                state.automations_open = false;
+                if let Some(open) = state.automations_restore_sidebar.take() {
+                    state.right_sidebar_open = open;
+                }
+            }
+            state.current_tab = tab;
         })),
         on_composer_change: Rc::new(RefCell::new(move |value: String| {
             let mut state = on_composer_change.borrow_mut();
@@ -3168,6 +3175,15 @@ pub fn make_actions(
         // workspace without taking a tab.
         on_settings: Rc::new(RefCell::new(move || {
             let mut state = on_settings.borrow_mut();
+            // Opening Settings (or Customizations, which shares this action)
+            // leaves the Automations page first: the two surfaces must never
+            // overlap, and the sidebar stays navigation.
+            if state.automations_open {
+                state.automations_open = false;
+                if let Some(open) = state.automations_restore_sidebar.take() {
+                    state.right_sidebar_open = open;
+                }
+            }
             state.settings_overlay_open = true;
             if let Some(desktop) = desktop_settings.as_deref() {
                 state.refresh_settings(desktop);
@@ -3175,6 +3191,12 @@ pub fn make_actions(
         })),
         on_open_models_settings: Rc::new(RefCell::new(move || {
             let mut state = on_open_models_settings.borrow_mut();
+            if state.automations_open {
+                state.automations_open = false;
+                if let Some(open) = state.automations_restore_sidebar.take() {
+                    state.right_sidebar_open = open;
+                }
+            }
             state.settings.page = crate::ui::SettingsCategory::Providers;
             state.settings_overlay_open = true;
             if let Some(desktop) = desktop_open_models_settings.as_deref() {

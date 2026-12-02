@@ -195,7 +195,9 @@ impl UiState {
         // the first load: a page write (and the colour wheel drags through
         // them) must not re-scan 39 harness commands every event; the Refresh
         // action and the harness writes re-scan explicitly.
-        if self.settings.harnesses.is_empty() {
+        if matches!(self.settings.page, crate::ui::SettingsCategory::Providers)
+            && self.settings.harnesses.is_empty()
+        {
             self.settings.harnesses = desktop.list_harnesses();
         }
         // 479: never probe PATH/integrations on the settings draw/open path.
@@ -204,18 +206,28 @@ impl UiState {
         if self.settings.integrations.is_empty() && !self.integrations.is_empty() {
             self.settings.integrations = self.integrations.clone();
         }
-        self.settings_workers = desktop
-            .list_workers()
-            .into_iter()
-            .map(|w| (w.id.clone(), w.name.clone(), w.url.clone(), w.paired))
-            .collect();
-        self.settings.vault.unlocked = desktop.is_vault_unlocked();
-        if self.settings.vault.unlocked {
-            self.settings.vault.secrets = desktop
-                .list_vault_secrets()
+        // Heavy/permissioned reads are page-scoped: opening Settings on
+        // General must not scan harnesses, enumerate workers or touch the
+        // keychain-backed vault. Each page pays for its own data only.
+        if matches!(
+            self.settings.page,
+            crate::ui::SettingsCategory::Hosts | crate::ui::SettingsCategory::Agent
+        ) {
+            self.settings_workers = desktop
+                .list_workers()
                 .into_iter()
-                .map(|secret| (secret.key, secret.updated_at))
+                .map(|w| (w.id.clone(), w.name.clone(), w.url.clone(), w.paired))
                 .collect();
+        }
+        if matches!(self.settings.page, crate::ui::SettingsCategory::Secrets) {
+            self.settings.vault.unlocked = desktop.is_vault_unlocked();
+            if self.settings.vault.unlocked {
+                self.settings.vault.secrets = desktop
+                    .list_vault_secrets()
+                    .into_iter()
+                    .map(|secret| (secret.key, secret.updated_at))
+                    .collect();
+            }
         }
         self.settings.update_view = self.update_view.clone();
         if self.settings.shortcuts.is_empty() {

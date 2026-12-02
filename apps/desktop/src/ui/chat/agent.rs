@@ -538,6 +538,12 @@ pub fn build_agent_chat(
                 }
             }
         })
+        // The end-of-turn artifact card opens through the Artifacts list's own
+        // action: one opener for every surface that shows a `.goble` document.
+        .with_on_open_artifact({
+            let open = actions.on_open_artifact.clone();
+            move |path| (open.borrow_mut())(path)
+        })
         // This pane's own filter bar state (seeded per pane before the
         // snapshot), so opening it in one pane leaves the siblings alone.
         .with_global_terminal_filter(state.terminal_global_filters.get(&pane_id).cloned())

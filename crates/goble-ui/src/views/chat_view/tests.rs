@@ -4592,6 +4592,164 @@ fn a_completed_turn_shows_its_changed_files_and_review_action() {
     );
 }
 
+/// DX: an artifact card closes the turn directly above "N files changed",
+/// and the order is artifact (or newest-first stack) -> changed files -> the
+/// footer. A turn that wrote no artifact draws only the changed-files card.
+#[test]
+fn the_artifact_card_sits_above_the_changed_files_card() {
+    use crate::elements::chat_content::{ChatArtifact, ToolCall};
+    use crate::event::DispatchedEvent;
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+    use goble_core::harness::ToolCallStatus;
+
+    fn artifact(path: &str, title: &str, preview: &str) -> ChatArtifact {
+        ChatArtifact::new(path, title, preview)
+    }
+
+    fn written_turn(artifacts: Vec<ChatArtifact>) -> ChatMessage {
+        let diff = "--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1,2 @@\n old\n+new\n";
+        ChatMessage::new(ChatRole::Assistant, vec![ChatFragment::text("done")])
+            .with_tool_calls(vec![ToolCall {
+                id: "c1".to_string(),
+                name: "write_file".to_string(),
+                arguments: r#"{"path":"src/a.rs"}"#.to_string(),
+                status: ToolCallStatus::Finished,
+                result: None,
+                diff: Some(diff.to_string()),
+            }])
+            .with_artifacts(artifacts)
+    }
+
+    fn origins(commands: &[RenderCommand]) -> Vec<(String, crate::geometry::Vector2F)> {
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } => Some((text.clone(), *origin)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn y_of(origins: &[(String, crate::geometry::Vector2F)], needle: &str) -> f32 {
+        origins
+            .iter()
+            .find(|(text, _)| text == needle)
+            .map(|(_, origin)| origin.y)
+            .unwrap_or_else(|| panic!("{needle:?} is drawn: {origins:?}"))
+    }
+
+    let app = AppContext::default();
+    let opened = Rc::new(RefCell::new(Vec::<String>::new()));
+    let opener = opened.clone();
+    let mut view = ChatView::new()
+        .with_messages(vec![written_turn(vec![artifact(
+            "/workspace/.goble/release-notes.md",
+            "Release notes",
+            "The release adds inline chips and a per-turn artifact card.",
+        )])])
+        .with_on_review_changes(|| {})
+        .with_on_open_artifact(move |path| opener.borrow_mut().push(path))
+        .finish();
+    let commands = render_element(&mut view, vec2f(760.0, 900.0), &app);
+    let drawn = origins(&commands);
+    let title = y_of(&drawn, "Release notes");
+    let preview = drawn
+        .iter()
+        .find(|(text, _)| text.contains("inline chips"))
+        .map(|(_, origin)| origin.y)
+        .expect("the markdown-stripped opening draws");
+    let files = y_of(&drawn, "1 file changed");
+    assert!(
+        title < preview,
+        "the title leads the card, then the opening text: {drawn:?}"
+    );
+    assert!(
+        preview < files,
+        "the artifact card is above the changed-files card: {drawn:?}"
+    );
+    assert!(
+        !drawn
+            .iter()
+            .any(|(text, _)| text.contains("goble/release-notes.md")),
+        "the card names the document, not its path"
+    );
+
+    // The whole card is the open target, through the same action the Artifacts
+    // list uses.
+    let mut ctx = crate::elements::EventContext::default();
+    for event in [
+        DispatchedEvent::MouseDown {
+            position: vec2f(40.0, title + 8.0),
+            button: 0,
+        },
+        DispatchedEvent::MouseUp {
+            position: vec2f(40.0, title + 8.0),
+            button: 0,
+        },
+    ] {
+        view.dispatch_event(&event, &mut ctx, &app);
+    }
+    assert_eq!(
+        opened.borrow().as_slice(),
+        ["/workspace/.goble/release-notes.md"],
+        "clicking the card opens its document"
+    );
+
+    // Several artifacts stack newest first, all above the changed-files card.
+    let mut stacked = ChatView::new()
+        .with_messages(vec![written_turn(vec![
+            artifact(
+                "/workspace/.goble/newer.md",
+                "Newer note",
+                "The newer document opens with this sentence.",
+            ),
+            artifact(
+                "/workspace/.goble/older.md",
+                "Older note",
+                "The older document opens with this sentence.",
+            ),
+        ])])
+        .with_on_review_changes(|| {})
+        .with_on_open_artifact(|_| {})
+        .finish();
+    let commands = render_element(&mut stacked, vec2f(760.0, 1000.0), &app);
+    let drawn = origins(&commands);
+    let newer = y_of(&drawn, "Newer note");
+    let older = y_of(&drawn, "Older note");
+    let files = y_of(&drawn, "1 file changed");
+    assert!(
+        newer < older && older < files,
+        "multiple cards stack newest first above files-changed: {drawn:?}"
+    );
+
+    // No artifact on the turn: no card, even though the changed-files card is
+    // still there.
+    let mut plain = ChatView::new()
+        .with_messages(vec![written_turn(Vec::new())])
+        .with_on_review_changes(|| {})
+        .with_on_open_artifact(|_| {})
+        .finish();
+    let commands = render_element(&mut plain, vec2f(760.0, 700.0), &app);
+    let texts: Vec<&str> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts.iter().any(|text| *text == "1 file changed"),
+        "the turn still closes with its changed files: {texts:?}"
+    );
+    assert!(
+        !texts
+            .iter()
+            .any(|text| *text == "Release notes" || *text == "Newer note"),
+        "a turn that wrote no .goble document draws no artifact card: {texts:?}"
+    );
+}
+
 /// S: the changed-files card is one collapsible header; expanding it reveals
 /// every row (no four-row fold, no 60 pt tile) with the path and counts.
 #[test]

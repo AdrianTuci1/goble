@@ -9,6 +9,7 @@
 //! unchanged.
 
 pub mod ansi;
+mod artifact;
 mod block;
 mod cards;
 mod changed_files;
@@ -23,6 +24,7 @@ mod tests;
 mod tool_call;
 mod work_dock;
 
+pub use artifact::ChatArtifact;
 pub use block::{group_fragments_into_blocks, ChatBlock, InlineSpan, InlineStyle};
 pub use cards::{
     Question, QuestionsCard, TerminalCommandCard, WorkStep, WorkStepStatus, WorkThread,

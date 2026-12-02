@@ -41,6 +41,7 @@ pub(super) fn to_text_span(
     span: &ModelSpan,
     app: &crate::elements::AppContext,
     on_action: &Option<Rc<RefCell<dyn FnMut(ChatAction) + 'static>>>,
+    code_chip_background_color: crate::color::ColorU,
 ) -> TextSpan {
     let text = span.text.clone();
     let (bold, italic) = match &span.style {
@@ -53,6 +54,12 @@ pub(super) fn to_text_span(
     let is_code = matches!(span.style, InlineStyle::Code);
     let is_link = matches!(span.style, InlineStyle::Link(_));
     let mut resolved = resolve_inline_span(text.clone(), bold, italic, is_code, is_link, app);
+    if is_code {
+        // The tint belongs to the surface the bubble is drawn on: the user's
+        // raised bubble or the assistant's content background. The resolver
+        // supplies the assistant default; the caller hands in the real one.
+        resolved = resolved.with_background(code_chip_background_color);
+    }
     // A run that named its own colour keeps it in every style: the marker is
     // the source's statement, so it overrides the theme's text, accent or code
     // colour.

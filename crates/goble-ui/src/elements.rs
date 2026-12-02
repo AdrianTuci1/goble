@@ -14,7 +14,7 @@ pub use chat_composer::{
     COMPOSER_FOOTER_HEIGHT, COMPOSER_INPUT_MIN_HEIGHT, COMPOSER_INPUT_RADIUS, COMPOSER_SEND_SIZE,
 };
 pub use chat_content::{
-    tool_fold_key, ChatAction, ChatFragment, ChatFragmentKind, ChatMessage, ChatRole,
+    tool_fold_key, ChatAction, ChatArtifact, ChatFragment, ChatFragmentKind, ChatMessage, ChatRole,
     RunningWorkItem, RunningWorkKind, RunningWorkPanelState, RunningWorkSummary, SubAgentPanel,
     SubAgentRow, SubAgentRowStatus, ToolCall, ToolDisplayMode, WorkDock, WorkGroup, WorkRow,
     WorkSection,
@@ -73,7 +73,9 @@ pub use hover_row::HoverRow;
 pub(crate) use icon::icon_atlas_name;
 pub use icon::{Icon, IconName};
 pub use icon_button::IconButton;
-pub use inline_text::{resolve_span as resolve_inline_span, InlineText, TextSpan};
+pub use inline_text::{
+    code_chip_background, resolve_span as resolve_inline_span, InlineText, TextSpan,
+};
 pub use key_handler::KeyHandler;
 pub use label::{Label, LabelSize};
 pub use markdown::parse_markdown;

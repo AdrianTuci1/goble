@@ -23,6 +23,7 @@ use crate::geometry::{rectf, vec2f, Vector2F};
 use crate::platform::text_atlas::FontWeight;
 use crate::theme::{ColorToken, FontFamily, SpacingToken};
 
+use super::artifact_card::build_artifact_card;
 use super::changed_files_card::build_changed_files_card;
 use super::composer_overlay::ComposerOverlay;
 use super::sticky::StickyTurn;
@@ -1911,34 +1912,62 @@ impl ChatView {
             if let Some(cache) = &self.row_cache {
                 cache.borrow_mut().retain(&retained_keys);
             }
-            // DSH closes a completed assistant turn with its changed-files
-            // card. The counts come from the turn's own recorded tool diffs, so
-            // a turn that changed nothing draws no card; a running turn has no
-            // closing card yet.
+            // DSH closes a completed assistant turn with its artifact card
+            // (when this turn wrote a `.goble` document) directly above its
+            // changed-files card. Both read only the last assistant turn: an
+            // artifact or diff from an earlier turn is never redrawn here, and
+            // a running turn has no closing cards yet.
             if !matches!(self.turn_status, TurnStatus::Busy { .. }) {
                 let last_assistant = self
                     .messages
                     .iter()
                     .rev()
                     .find(|message| message.role == ChatRole::Assistant);
-                if let Some(summary) = last_assistant
+                // Newest first: the app records the turn's artifacts in the
+                // same newest-first order the Artifacts list uses.
+                let turn_artifacts = last_assistant
+                    .map(|message| message.artifacts.clone())
+                    .unwrap_or_default();
+                let summary = last_assistant
                     .and_then(changed_files_for_message)
-                    .filter(|summary| !summary.is_empty())
+                    .filter(|summary| !summary.is_empty());
+                let mut closing =
+                    Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
+                let mut has_closing = false;
+                // The card is drawn even on a host that has not wired an
+                // opener (a standalone transcript); its click is then inert
+                // rather than the card silently disappearing.
+                let on_open = self.on_open_artifact.clone().unwrap_or_else(|| {
+                    Rc::new(RefCell::new(|_: String| {})) as Rc<RefCell<dyn FnMut(String)>>
+                });
+                for artifact in &turn_artifacts {
+                    closing = closing.with_child(build_artifact_card(
+                        app,
+                        artifact,
+                        Rc::clone(&on_open),
+                    ));
+                    has_closing = true;
+                }
+                if let (Some(summary), Some(on_review)) =
+                    (summary, self.on_review_changes.clone())
                 {
-                    if let Some(on_review) = self.on_review_changes.clone() {
-                        message_column = message_column.with_child(
-                            Padding::new(
-                                build_changed_files_card(
-                                    app,
-                                    &summary,
-                                    self.changed_files_open.clone(),
-                                    on_review,
-                                ),
-                                EdgeInsets::new(20.0, 0.0, 20.0, 0.0),
-                            )
-                            .finish(),
-                        );
-                    }
+                    closing = closing.with_child(build_changed_files_card(
+                        app,
+                        &summary,
+                        self.changed_files_open.clone(),
+                        on_review,
+                    ));
+                    has_closing = true;
+                }
+                if has_closing {
+                    closing = closing.with_spacing(8.0);
+                    message_column = message_column.with_child(
+                        Padding::new(
+                            closing.finish(),
+                            EdgeInsets::new(20.0, 0.0, 20.0, 0.0),
+                        )
+                        .finish(),
+                    );
                 }
             }
             // A failed turn says why under the messages it belongs to. The

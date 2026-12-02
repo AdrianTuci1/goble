@@ -654,10 +654,27 @@ impl ChatMessageBubble {
                     MESSAGE_LINE_HEIGHT
                 };
                 let family = chat_typography::chat_font(app);
+                // A code chip's tint is mixed over the surface the message is
+                // painted on, so the user's raised bubble and the assistant's
+                // flat content need different bases for the same accent.
+                let code_chip_background_color = crate::elements::code_chip_background(
+                    app,
+                    match self.role {
+                        ChatRole::User => app.theme.color(ColorToken::SurfaceRaised),
+                        ChatRole::Assistant | ChatRole::Tool => {
+                            app.theme.color(ColorToken::ContentBg)
+                        }
+                    },
+                );
                 let text_spans = spans
                     .iter()
                     .map(|s| {
-                        let span = to_text_span(s, app, &self.on_action);
+                        let span = to_text_span(
+                            s,
+                            app,
+                            &self.on_action,
+                            code_chip_background_color,
+                        );
                         if matches!(s.style, InlineStyle::Code) {
                             span
                         } else {

@@ -5029,7 +5029,7 @@ const HOVER_CARD_PADDING: f32 = 16.0;
 /// the cut is made here in the builder: the line count comes from the same
 /// wrapper the renderer draws with ([`wrapped_lines`]), and the longest prefix
 /// whose wrapped form *plus* the ellipsis still fits the line budget is kept.
-fn clamp_to_lines(
+pub(crate) fn clamp_to_lines(
     text: &str,
     font_size: f32,
     line_height: f32,

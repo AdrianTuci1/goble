@@ -286,8 +286,9 @@ pub struct PopupMenu {
     submenu_keyboard: Rc<Cell<bool>>,
     /// A row drawn after every item, in the panel's own flow — the tab menu's
     /// colour dots, which are a row of controls rather than a labelled item.
-    /// `None` leaves the panel exactly the items it was given.
-    footer_row: Option<Box<dyn Element>>,
+    /// `None` leaves the panel exactly the items it was given. Shared so the
+    /// footer survives a resize, where the panel is rebuilt around new caps.
+    footer_row: Option<Rc<RefCell<Box<dyn Element>>>>,
     /// Told when the menu closes *itself* — a press outside the panel — so the
     /// app's own open state hears about it. Without this the app would not know
     /// the menu had closed and would open it again on the next frame.
@@ -556,7 +557,7 @@ impl PopupMenu {
     /// a strip of dots, each its own click target — rather than as a labelled
     /// item (see `app/src/tab.rs::dot_color_option_menu_items`).
     pub fn with_footer_row(mut self, row: Box<dyn Element>) -> Self {
-        self.footer_row = Some(row);
+        self.footer_row = Some(Rc::new(RefCell::new(row)));
         self
     }
 
@@ -1260,12 +1261,12 @@ impl PopupMenu {
         // A footer row hangs below the list at its own height and outside the
         // list's viewport: the cap is a window over the *items*, and a row that
         // is not an item is neither scrolled away with them nor counted in.
-        let content: Box<dyn Element> = match self.footer_row.take() {
+        let content: Box<dyn Element> = match self.footer_row.clone() {
             Some(row) => Flex::column()
                 .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
                 .with_spacing(POPUP_ITEM_SPACING)
                 .with_child(list)
-                .with_child(row)
+                .with_child(crate::elements::MemoizedElement::new(row).finish())
                 .finish(),
             None => list,
         };
@@ -3320,6 +3321,35 @@ mod tests {
         assert!(
             scroll.state().borrow().viewport() > 0.0,
             "the rebuilt body still has a scrolling viewport"
+        );
+    }
+
+    /// A footer row is not lost when a resize retires and rebuilds the panel:
+    /// the shared footer is laid out into the new casing on the same frame.
+    #[test]
+    fn a_footer_row_survives_a_panel_rebuild_on_resize() {
+        let app = AppContext::default();
+        app.set_window_size(vec2f(800.0, 600.0));
+        let mut menu = PopupMenu::new(
+            trigger(),
+            vec![PopupMenuItem::new("One"), PopupMenuItem::new("Two")],
+        )
+        .with_open(Rc::new(RefCell::new(true)))
+        .with_footer_row(Text::new("Footer").finish());
+        let mut element = menu.finish();
+        let has_footer = |commands: &[RenderCommand]| {
+            commands
+                .iter()
+                .any(|command| matches!(command, RenderCommand::DrawText { text, .. } if text == "Footer"))
+        };
+        let wide = render_element(&mut element, vec2f(800.0, 600.0), &app);
+        assert!(has_footer(&wide), "the footer is drawn in the wide frame");
+
+        app.set_window_size(vec2f(520.0, 360.0));
+        let narrow = render_element(&mut element, vec2f(520.0, 360.0), &app);
+        assert!(
+            has_footer(&narrow),
+            "the footer survives the resize rebuild: {narrow:?}"
         );
     }
 

@@ -91,7 +91,18 @@ fn frame(
     app: &AppContext,
     cursor: Option<Vector2F>,
 ) -> Vec<RenderCommand> {
-    let constraint = SizeConstraint::loose(window());
+    frame_at(root, app, window(), cursor)
+}
+
+/// The same frame in a window of an explicit size: the resize test drives the
+/// whole app through the smaller frame the way the platform does.
+fn frame_at(
+    root: &mut Box<dyn Element>,
+    app: &AppContext,
+    size: Vector2F,
+    cursor: Option<Vector2F>,
+) -> Vec<RenderCommand> {
+    let constraint = SizeConstraint::loose(size);
     let _ = root.layout(constraint, &mut LayoutContext::default(), app);
     let mut ctx = PaintContext::new(Renderer::new());
     if let Some(point) = cursor {
@@ -394,5 +405,58 @@ fn the_composer_model_card_registers_and_closes_from_outside() {
             .model_tray_open
             .borrow(),
         "the outside press closed the model card"
+    );
+}
+
+/// 888: an open app menu stays inside the window after a resize. The root
+/// publishes the new frame size, the model card re-measures, and the surface it
+/// reports to the shared registry is wholly inside the smaller window.
+#[test]
+fn an_open_app_menu_re_measures_inside_a_resized_window() {
+    let app = AppContext::default();
+    let (mut root, state, _desktop, _dir) = seeded(&app);
+    let _ = frame(&mut root, &app, None);
+    let pane_id = state.borrow().active_pane_id;
+    *state
+        .borrow_mut()
+        .pane_controls_mut(pane_id)
+        .model_tray_open
+        .borrow_mut() = true;
+    let commands = frame(&mut root, &app, None);
+    assert_eq!(
+        state.borrow().open_menu,
+        Some("composer.model"),
+        "the model card is the open menu"
+    );
+    assert!(text_origin(&commands, "Model").is_some());
+
+    let small = vec2f(520.0, 360.0);
+    let commands = frame_at(&mut root, &app, small, None);
+    assert!(
+        *state
+            .borrow()
+            .pane_controls(pane_id)
+            .model_tray_open
+            .borrow(),
+        "the card stays open through the resize"
+    );
+    let surfaces = app.open_menus.surfaces();
+    assert!(
+        !surfaces.is_empty(),
+        "the open card still reports a surface"
+    );
+    for surface in surfaces {
+        assert!(
+            surface.min_x() >= 0.0 && surface.min_y() >= 0.0,
+            "the card starts inside the smaller window: {surface:?}"
+        );
+        assert!(
+            surface.max_x() <= small.x + 0.01 && surface.max_y() <= small.y + 0.01,
+            "the card ends inside the smaller window: {surface:?} in {small:?}"
+        );
+    }
+    assert!(
+        text_origin(&commands, "Model").is_some(),
+        "its first level is still drawn after the resize"
     );
 }

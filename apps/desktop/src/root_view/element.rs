@@ -17,6 +17,10 @@ impl Element for RootView {
         ctx: &mut LayoutContext,
         app: &AppContext,
     ) -> Vector2F {
+        // 901: instrument the frame's UI-thread work. A frame over one 60 Hz
+        // budget is logged with what the frame was doing; navigation must not
+        // sit in that path doing keychain/worker/config IO.
+        let frame_started = std::time::Instant::now();
         // Apply the live theme (base dark/light + custom primary/secondary/
         // accent from the color wheel) before the tree is rebuilt this frame.
         self.apply_theme();
@@ -40,6 +44,15 @@ impl Element for RootView {
         let size = self.element.layout(constraint, ctx, app);
         let _ = self.hover_chips.layout(constraint, ctx, app);
         self.size = Some(size);
+        let elapsed = frame_started.elapsed();
+        if elapsed > std::time::Duration::from_millis(16) {
+            log::debug!(
+                target: "goble::frame",
+                "frame layout took {elapsed:?} at {:.0}x{:.0}",
+                size.x,
+                size.y
+            );
+        }
         size
     }
 
@@ -257,10 +270,7 @@ impl Element for RootView {
                     return true;
                 }
                 if state.automations_open {
-                    state.automations_open = false;
-                    if let Some(open) = state.automations_restore_sidebar.take() {
-                        state.right_sidebar_open = open;
-                    }
+                    state.leave_automations();
                     self.redraw_requested = true;
                     return true;
                 }

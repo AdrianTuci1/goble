@@ -1113,7 +1113,9 @@ pub fn make_actions(
                             state.spotlight.selected = next;
                         }
                     }
-                    SpotlightAction::Activate => match state.spotlight.scope {
+                    SpotlightAction::Activate => {
+                        state.leave_automations();
+                        match state.spotlight.scope {
                         crate::ui::spotlight::SpotlightScope::Conversations => {
                             let rows =
                                 filtered_conversations(&state.conversations, &state.spotlight);
@@ -1170,6 +1172,7 @@ pub fn make_actions(
                             state.spotlight.open = false;
                             state.spotlight.focused = false;
                         }
+                        }
                     },
                 }
             },
@@ -1202,12 +1205,7 @@ pub fn make_actions(
             let mut state = on_create_submit.borrow_mut();
             // Navigating out of Automations closes its page: the sidebar stays
             // usable while it is open, so New conversation must leave it.
-            if state.automations_open {
-                state.automations_open = false;
-                if let Some(open) = state.automations_restore_sidebar.take() {
-                    state.right_sidebar_open = open;
-                }
-            }
+            state.leave_automations();
             // The subject the row was given names the conversation from the
             // start; a blank one means the user clicked the row directly, so the
             // conversation opens on the placeholder, which the agent replaces
@@ -1230,12 +1228,7 @@ pub fn make_actions(
             let mut state = on_select_conversation.borrow_mut();
             // Picking a conversation from the sidebar leaves the Automations
             // page: the page is content, the sidebar is navigation.
-            if state.automations_open {
-                state.automations_open = false;
-                if let Some(open) = state.automations_restore_sidebar.take() {
-                    state.right_sidebar_open = open;
-                }
-            }
+            state.leave_automations();
             // An archived row is not openable: it raises the notice instead of
             // navigating. Every other row opens a tab of its own in the top bar
             // (or brings the one already showing it forward).
@@ -1243,12 +1236,7 @@ pub fn make_actions(
         })),
         on_select_tab: Rc::new(RefCell::new(move |tab: AppTab| {
             let mut state = on_select_tab.borrow_mut();
-            if state.automations_open {
-                state.automations_open = false;
-                if let Some(open) = state.automations_restore_sidebar.take() {
-                    state.right_sidebar_open = open;
-                }
-            }
+            state.leave_automations();
             state.current_tab = tab;
         })),
         on_composer_change: Rc::new(RefCell::new(move |value: String| {
@@ -2830,6 +2818,7 @@ pub fn make_actions(
                 return;
             };
             let mut state = on_bind_project.borrow_mut();
+            state.leave_automations();
             state.set_active_pane_path(path.clone());
             if let Some(chat) = state.pane_conversation_id(state.active_pane_id) {
                 if let Some(desktop) = desktop_bind_project.as_ref() {
@@ -2844,6 +2833,7 @@ pub fn make_actions(
                 return;
             };
             let mut state = on_new_project_conversation.borrow_mut();
+            state.leave_automations();
             create_conversation_space(
                 &mut state,
                 &create_medium_new_project,
@@ -2863,6 +2853,7 @@ pub fn make_actions(
         })),
         on_clear_project: Rc::new(RefCell::new(move || {
             let mut state = on_clear_project.borrow_mut();
+            state.leave_automations();
             state.set_active_pane_path(String::new());
             if let Some(chat) = state.pane_conversation_id(state.active_pane_id) {
                 if let Some(desktop) = desktop_clear_project.as_ref() {
@@ -2878,6 +2869,7 @@ pub fn make_actions(
         on_sidebar_workspace_new_session: Rc::new(RefCell::new(
             move |path: String, target: String| {
                 let mut state = on_sidebar_workspace_new_session.borrow_mut();
+                state.leave_automations();
                 if target.starts_with("ssh:") {
                     let Some(host) = state.ssh_workspace_host(&target) else {
                         state.show_toast(crate::state::ToastKind::RemoteUnavailable);
@@ -3030,6 +3022,7 @@ pub fn make_actions(
         })),
         on_workspace_click: Rc::new(RefCell::new(move |index: usize| {
             let mut state = on_workspace_click.borrow_mut();
+            state.leave_automations();
             if index >= state.spaces.len() {
                 return;
             }
@@ -3178,12 +3171,7 @@ pub fn make_actions(
             // Opening Settings (or Customizations, which shares this action)
             // leaves the Automations page first: the two surfaces must never
             // overlap, and the sidebar stays navigation.
-            if state.automations_open {
-                state.automations_open = false;
-                if let Some(open) = state.automations_restore_sidebar.take() {
-                    state.right_sidebar_open = open;
-                }
-            }
+            state.leave_automations();
             state.settings_overlay_open = true;
             if let Some(desktop) = desktop_settings.as_deref() {
                 state.refresh_settings(desktop);
@@ -3191,12 +3179,7 @@ pub fn make_actions(
         })),
         on_open_models_settings: Rc::new(RefCell::new(move || {
             let mut state = on_open_models_settings.borrow_mut();
-            if state.automations_open {
-                state.automations_open = false;
-                if let Some(open) = state.automations_restore_sidebar.take() {
-                    state.right_sidebar_open = open;
-                }
-            }
+            state.leave_automations();
             state.settings.page = crate::ui::SettingsCategory::Providers;
             state.settings_overlay_open = true;
             if let Some(desktop) = desktop_open_models_settings.as_deref() {

@@ -1114,3 +1114,18 @@ pub struct UiState {
     /// and the getting-started tip.
     pub onboarding_done: bool,
 }
+
+impl UiState {
+    /// 902: any navigation leaves the full Automations surface first and
+    /// restores the side-panel state the page hid. Call this at the start of
+    /// every navigation handler so no two full surfaces can overlap.
+    pub fn leave_automations(&mut self) {
+        if !self.automations_open {
+            return;
+        }
+        self.automations_open = false;
+        if let Some(open) = self.automations_restore_sidebar.take() {
+            self.right_sidebar_open = open;
+        }
+    }
+}

@@ -525,6 +525,26 @@ fn _preset(_: ThemePreset) {}
 mod overlay_page_tests {
     use super::*;
 
+    /// 901/904: the General page opens from cache in under one frame; it does
+    /// not enumerate workers, scan harnesses or touch the vault.
+    #[test]
+    fn opening_settings_on_general_stays_under_one_frame() {
+        let dir = tempfile::tempdir().expect("temp thread-store dir");
+        let desktop = std::sync::Arc::new(DesktopState::new(
+            goble_core::store::Store::open_in_memory().expect("in-memory store"),
+            goble_desktop_service::ThreadStore::new(dir.path()).expect("thread store"),
+        ));
+        let mut state = UiState::mock();
+        state.settings.page = crate::ui::SettingsCategory::General;
+        let started = std::time::Instant::now();
+        state.refresh_settings(&desktop);
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_millis(16),
+            "General settings refresh took {elapsed:?}"
+        );
+    }
+
     /// 320: the settings sheet is an overlay with no settings leaf; a settings
     /// write/reload must keep the page and row it was showing instead of
     /// falling back to General.

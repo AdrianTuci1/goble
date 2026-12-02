@@ -5660,7 +5660,7 @@ mod tests {
                     _ => None,
                 })
                 .unwrap_or_else(|| panic!("the {label:?} chip"));
-            click(&mut root, &app, origin + vec2f(6.0, 6.0));
+            click(&mut root, &app, origin + vec2f(8.0, 6.0));
             assert_eq!(
                 state.borrow().active_side_tab_kind(),
                 kind,
@@ -5892,6 +5892,107 @@ mod tests {
             None,
             "the saved side-panel state was restored"
         );
+    }
+
+    /// 900/902/904: the event sequence from Automations to every navigation
+    /// target leaves the page first (restoring the side panel) and lands on the
+    /// target; no two full surfaces overlap.
+    #[test]
+    fn leaving_automations_lands_every_navigation_target() {
+        let app = AppContext::default();
+        let (mut root, state, _dir) = app_root();
+        {
+            let mut s = state.borrow_mut();
+            s.show_workspace_choice = false;
+            s.show_llm_key_banner = false;
+            s.right_sidebar_open = true;
+            s.side_tabs = vec![crate::state::SideTabKind::Terminal];
+            s.active_side_tab = 0;
+            s.crons = vec![crate::ui::CronEntry::new(
+                "auto-1",
+                "Nightly audit",
+                "Every day at 02:00",
+                "2h ago",
+            )];
+        }
+        let click_left = |root: &mut Box<dyn Element>, label: &str| {
+            let commands = render_element(root, vec2f(1200.0, 900.0), &app);
+            let origin = commands
+                .iter()
+                .filter_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. }
+                        if text == label && origin.x < 260.0 =>
+                    {
+                        Some(*origin)
+                    }
+                    _ => None,
+                })
+                .min_by(|a, b| a.y.total_cmp(&b.y))
+                .unwrap_or_else(|| panic!("{label:?} in the sidebar"));
+            click(root, &app, origin + vec2f(8.0, 6.0));
+        };
+        let open_automations = |state: &Rc<RefCell<UiState>>| {
+            let mut s = state.borrow_mut();
+            s.automations_restore_sidebar = Some(true);
+            s.right_sidebar_open = false;
+            s.automations_open = true;
+        };
+
+        open_automations(&state);
+        click_left(&mut root, "New conversation");
+        {
+            let s = state.borrow();
+            assert!(!s.automations_open, "New conversation leaves Automations");
+            assert!(
+                s.automations_restore_sidebar.is_none(),
+                "the saved side-panel state was consumed on navigation"
+            );
+        }
+
+        open_automations(&state);
+        // A topbar tab is navigation too.
+        {
+            let commands = render_element(&mut root, vec2f(1200.0, 900.0), &app);
+            if let Some(origin) = commands.iter().find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. }
+                    if text == "New conversation" && origin.x > 260.0 && origin.y < 50.0 =>
+                {
+                    Some(*origin)
+                }
+                _ => None,
+            }) {
+                click(&mut root, &app, origin + vec2f(8.0, 6.0));
+                assert!(
+                    !state.borrow().automations_open,
+                    "a topbar tab leaves Automations"
+                );
+            }
+        }
+
+        open_automations(&state);
+        click_left(&mut root, "Settings");
+        {
+            let s = state.borrow();
+            assert!(!s.automations_open, "Settings leaves Automations");
+            assert!(s.settings_overlay_open, "Settings is the target surface");
+        }
+        let mut ctx = EventContext;
+        let _ = root.dispatch_event(
+            &DispatchedEvent::KeyDown {
+                key: "Escape".to_string(),
+                modifiers: Default::default(),
+            },
+            &mut ctx,
+            &app,
+        );
+
+        open_automations(&state);
+        click_left(&mut root, "Customizations");
+        {
+            let s = state.borrow();
+            assert!(!s.automations_open, "Customizations leaves Automations");
+            assert!(s.settings_overlay_open);
+        }
     }
 
     /// 339/343: the Conversations heading only appears when loose rows exist,

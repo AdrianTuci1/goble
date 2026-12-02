@@ -6,7 +6,7 @@ use crate::llm::ToolDefinition;
 pub(crate) fn ask_user_tool() -> ToolDefinition {
     ToolDefinition {
         name: "ask_user".to_string(),
-        description: "Ask the user a question before continuing. Put the choices in quick_replies so they are drawn as numbered options; the turn suspends until the user answers.".to_string(),
+        description: "Ask the user only when a real either/or decision blocks progress: supply 2-5 concrete, mutually exclusive options in quick_replies (they render as a picker). Ordinary clarifications belong in a normal prose reply, not here.".to_string(),
         parameters: serde_json::json!({
             "type": "object",
             "properties": {

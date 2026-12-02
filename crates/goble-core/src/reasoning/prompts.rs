@@ -18,7 +18,7 @@ pub(super) fn build_reasoning_prompt(
     // capability and answers that it has no delegation tool at all.
     prompt.push_str("The reasoning tools are the planning phase only: execute hands the turn to the harness tools - create_agent, update_agent, create_workflow, create_team, run_command, read_file, write_file, edit_file, codebase_search, search_store, deploy_agent, deploy_workflow, schedule_workflow, memory_read, memory_write, install_mcp_server, discover_mcp_tools, web_search, run_agent and spawn_subagent. A capability that is not in the reasoning list is therefore not missing from the turn: plan the call and make it after execute instead of reporting that you cannot do it.\n");
     prompt.push_str("Rules:\n");
-    prompt.push_str("- If you need more information, call ask_user.\n");
+    prompt.push_str("- If you need more information, ask in prose in your reply. Call ask_user only when offering two or more concrete, mutually exclusive choices that block progress.\n");
     prompt.push_str(
         "- If you need to keep reasoning, call continue_thinking or set_thinking_mode.\n",
     );
@@ -55,6 +55,6 @@ pub(super) fn build_execution_prompt(goal: &str, reasoning_steps: &[ReasoningSte
     prompt.push_str("\nUse available tools to create agents, workflows, discover MCPs, install/connect MCPs, deploy to workers, schedule workflows, and delegate work to sub-agents with spawn_subagent (run_in_background: false awaits the child and returns its output as the result; run_in_background: true returns its id at once and the child keeps running).\n");
     // `ask_user` is in this phase's tool set too, so a turn that never entered
     // reasoning still hands the user numbered choices instead of prose.
-    prompt.push_str("Only call a tool when you have enough information. To ask the user a question, call ask_user with `question` and the choices in `quick_replies`: the turn suspends and the answer resumes it.\n");
+    prompt.push_str("Only call a tool when you have enough information. Ask ordinary clarifications in prose; call ask_user only for a real either/or choice that blocks progress, with `question` and the concrete choices in `quick_replies` (the turn suspends and the answer resumes it). Do not use it as the default way to ask anything.\n");
     prompt
 }

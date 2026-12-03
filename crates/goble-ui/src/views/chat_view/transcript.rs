@@ -1446,10 +1446,11 @@ impl ChatView {
             footer = footer.with_child(summary);
         }
         if has_fork || has_usage || has_insert {
-            // Fork/usage close on the transcript's right text edge.
+            // Fork/usage sit on the transcript's LEFT text edge (inside the
+            // 15 px gutter), never past the text's right limit.
             let row = Flex::row()
                 .with_main_axis_size(MainAxisSize::Max)
-                .with_main_axis_alignment(MainAxisAlignment::End)
+                .with_main_axis_alignment(MainAxisAlignment::Start)
                 .with_child(row.finish())
                 .finish();
             footer = footer.with_child(row);

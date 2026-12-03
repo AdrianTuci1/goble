@@ -114,8 +114,10 @@ pub fn build_sidebar(
     // scroller paints nothing of its own, so after the last row — even with the
     // list shorter than the window — the area below is the sidebar surface
     // again, not the shell's page background.
+    // No sidebar background: the window's own Bg shows through, and the
+    // sidebar is separated from the sheet only by the 1 px rule the layout
+    // paints on its edge.
     Container::new(column.finish())
-        .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
         .with_padding(EdgeInsets::new(sm, xs, sm, xs))
         .finish()
 }

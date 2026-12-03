@@ -366,11 +366,7 @@ pub fn build_agent_chat(
     let on_stop_tool: Rc<RefCell<dyn FnMut(String)>> = {
         let stop = actions.on_stop_running_work.clone();
         Rc::new(RefCell::new(move |call_id: String| {
-            (stop.borrow_mut())(
-                pane_id,
-                goble_ui::RunningWorkKind::Task,
-                call_id,
-            )
+            (stop.borrow_mut())(pane_id, goble_ui::RunningWorkKind::Task, call_id)
         }))
     };
     // No tasks/sub-agents strip in the chat panel header: work items live in
@@ -1566,8 +1562,8 @@ mod agent_pill_tests {
         // rule, so the measured rows start at the agent's reply.
         let row_labels = [
             "Reading the sidebar, then the panes.",
-            "Read src/sidebar.rs",
-            "Edit src/panes.rs",
+            "sidebar.rs",
+            "panes.rs",
             "Search \"fn build\" in src",
             // The transcript names a spawned child by what it is: `Agent`,
             // the word grok-build gives the row, not the tool's own name.

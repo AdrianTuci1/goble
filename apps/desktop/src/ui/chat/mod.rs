@@ -122,3 +122,45 @@ pub(crate) fn pane_session_snapshot(state: &UiSnapshot, pane_id: u64) -> PaneCha
             changed_files_open: Rc::new(RefCell::new(false)),
         })
 }
+
+#[cfg(test)]
+mod relay_tests {
+    use super::*;
+
+    /// A file row's click reaches the pane's open-file handler, and a running
+    /// command's Stop reaches the pane-bound stop handler: the transcript owns
+    /// actions, never a second file/terminal implementation.
+    #[test]
+    fn file_and_stop_actions_reach_the_apps_handlers() {
+        let opened = Rc::new(RefCell::new(Vec::<String>::new()));
+        let stopped = Rc::new(RefCell::new(Vec::<String>::new()));
+        let open_recorder = opened.clone();
+        let stop_recorder = stopped.clone();
+        let noop = || Rc::new(RefCell::new(|_: String| {}));
+        let mut relay = chat_action_relay(
+            Rc::new(RefCell::new(|_: String| {})),
+            noop(),
+            Rc::new(RefCell::new(move |path: String| {
+                open_recorder.borrow_mut().push(path);
+            })),
+            None,
+            None,
+            Some(Rc::new(RefCell::new(move |call_id: String| {
+                stop_recorder.borrow_mut().push(call_id);
+            }))),
+        );
+
+        relay(ChatAction::OpenFile("src/lib.rs".to_string()));
+        relay(ChatAction::StopTool("call-1".to_string()));
+        assert_eq!(
+            opened.borrow().as_slice(),
+            &["src/lib.rs".to_string()],
+            "OpenFile reaches the pane's file opener"
+        );
+        assert_eq!(
+            stopped.borrow().as_slice(),
+            &["call-1".to_string()],
+            "StopTool reaches the pane's stop handler"
+        );
+    }
+}

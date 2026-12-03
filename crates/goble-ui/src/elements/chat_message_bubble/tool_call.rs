@@ -712,12 +712,7 @@ fn single_call_column(
             // A command's body keeps its command in a sticky header, so the
             // output scrolls under a fixed line instead of carrying it away.
             Some(super::tool_body::command_tool_body_card(
-                &key,
-                &command,
-                call,
-                rows,
-                on_action,
-                app,
+                &key, &command, call, rows, on_action, app,
             ))
         } else if rows.is_empty() {
             None
@@ -745,7 +740,10 @@ fn single_call_column(
     // A file row keeps the cluster's gesture around it: it is static, so the
     // run's own double click still closes the run. Every other row reports its
     // own fold.
-    (call_column, mode == ToolDisplayMode::Collapsed || file_row.is_some())
+    (
+        call_column,
+        mode == ToolDisplayMode::Collapsed || file_row.is_some(),
+    )
 }
 
 /// Tool invocations drawn as inline rows in the pager idiom: a status mark and

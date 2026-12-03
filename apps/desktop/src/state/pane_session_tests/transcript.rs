@@ -117,11 +117,9 @@ fn an_answered_question_rebuilds_as_the_question_card() {
 
     // The app's real render: header + exactly one muted answer line, with no
     // old prompt and no unselected quick reply.
-    let mut bubble = goble_ui::elements::ChatMessageBubble::new(
-        message.role,
-        message.fragments.clone(),
-    )
-    .with_tool_calls(message.tool_calls.clone());
+    let mut bubble =
+        goble_ui::elements::ChatMessageBubble::new(message.role, message.fragments.clone())
+            .with_tool_calls(message.tool_calls.clone());
     let mut element: Box<dyn Element> = Box::new(bubble);
     let commands = goble_ui::test_util::render_element(
         &mut element,
@@ -158,7 +156,11 @@ fn an_answered_question_rebuilds_as_the_question_card() {
     });
     assert_eq!(
         answer_color,
-        Some(AppContext::default().theme.color(goble_ui::theme::ColorToken::Muted)),
+        Some(
+            AppContext::default()
+                .theme
+                .color(goble_ui::theme::ColorToken::Muted)
+        ),
         "the answer line is the muted ink"
     );
 }
@@ -543,8 +545,8 @@ fn a_tool_call_fold_survives_a_transcript_rebuild() {
     let app = AppContext::default();
     let call = ToolCall {
         id: "call_read".to_string(),
-        name: "read_file".to_string(),
-        arguments: r#"{"path":"src/lib.rs"}"#.to_string(),
+        name: "run_command".to_string(),
+        arguments: r#"{"command":"cargo test"}"#.to_string(),
         status: ToolCallStatus::Finished,
         result: Some(
             (1..=12)
@@ -580,11 +582,11 @@ fn a_tool_call_fold_survives_a_transcript_rebuild() {
 
     let collapsed = render(&state);
     assert!(
-        has_text(&collapsed, "Read 1 file"),
-        "a read starts folded under its run header"
+        has_text(&collapsed, "Ran 1 command"),
+        "a command starts folded under its run header"
     );
     assert!(
-        !has_text(&collapsed, "src/lib.rs"),
+        !has_text(&collapsed, "Run cargo test"),
         "the folded run hides the call's own row"
     );
     assert!(

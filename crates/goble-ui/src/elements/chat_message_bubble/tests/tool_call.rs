@@ -304,11 +304,15 @@ fn an_expanded_command_draws_its_sticky_header_and_output() {
 
     let runs = text_runs(&commands);
     assert!(
-        runs.iter().any(|(text, _, _, _)| text.contains("Run cargo test -p goble-ui")),
+        runs.iter()
+            .any(|(text, _, _, _)| text.contains("Run cargo test -p goble-ui")),
         "the tool row names the command it ran, got {runs:?}"
     );
     assert!(
-        runs.iter().filter(|(text, _, _, _)| text == command).count() == 1,
+        runs.iter()
+            .filter(|(text, _, _, _)| text == command)
+            .count()
+            == 1,
         "the sticky header states the command exactly once, got {runs:?}"
     );
     assert!(
@@ -900,7 +904,8 @@ fn clicking_a_file_row_opens_the_file() {
         "the file row opens its file in the side panel"
     );
     assert!(
-        fold.borrow().get(&key).is_none() || fold.borrow().get(&key) == Some(&ToolDisplayMode::Expanded),
+        fold.borrow().get(&key).is_none()
+            || fold.borrow().get(&key) == Some(&ToolDisplayMode::Expanded),
         "an expanded entry is not advanced by the file row"
     );
 }
@@ -937,10 +942,15 @@ fn hovering_a_file_row_shows_its_path_chip() {
         .renderer
         .take()
         .and_then(|renderer| {
-            renderer.commands().iter().find_map(|command| match command {
-                RenderCommand::DrawText { text, origin, .. } if text == "lib.rs" => Some(*origin),
-                _ => None,
-            })
+            renderer
+                .commands()
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. } if text == "lib.rs" => {
+                        Some(*origin)
+                    }
+                    _ => None,
+                })
         })
         .expect("the file row is drawn");
 
@@ -1985,7 +1995,10 @@ fn command_rows_draw_no_glyph_and_only_the_body_controls() {
             })
             .collect();
         if mode == ToolDisplayMode::Collapsed {
-            assert!(icons.is_empty(), "a closed row draws no icon, got {icons:?}");
+            assert!(
+                icons.is_empty(),
+                "a closed row draws no icon, got {icons:?}"
+            );
         } else {
             assert_eq!(icons, vec!["copy".to_string()], "the header's copy control");
         }
@@ -2210,9 +2223,7 @@ fn disclosure_arrows_are_centred_on_their_row_text() {
                     font_size,
                     line_height,
                     ..
-                } if text.starts_with(needle) => {
-                    Some(origin.y + font_size * line_height / 2.0)
-                }
+                } if text.starts_with(needle) => Some(origin.y + font_size * line_height / 2.0),
                 _ => None,
             })
             .unwrap_or_else(|| panic!("{needle:?} is drawn"))
@@ -2264,5 +2275,235 @@ fn disclosure_arrows_are_centred_on_their_row_text() {
         (icon_centre(&worked, "chevron-right") - text_centre(&worked, "Worked for 10m")).abs()
             < 1.0,
         "the Worked row's arrow sits on its text's centre"
+    );
+}
+
+/// The command's header is sticky: a wheel over the output moves the output
+/// under it, leaving the command, status and controls where they were and the
+/// body capped, so the page itself never jumps.
+#[test]
+fn a_command_body_scrolls_under_its_sticky_header() {
+    use crate::event::DispatchedEvent;
+
+    let app = AppContext::default();
+    let output: String = (1..=80)
+        .map(|i| format!("output line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let command = call(
+        "run_command",
+        r#"{"command":"cargo test -p goble-ui"}"#,
+        ToolCallStatus::Finished,
+        Some(&output),
+    );
+    let key = tool_fold_key(&command, 0);
+    let fold = Rc::new(RefCell::new(HashMap::from([(
+        key,
+        ToolDisplayMode::Expanded,
+    )])));
+    let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, Vec::new())
+        .with_tool_calls(vec![command])
+        .with_tool_fold(fold)
+        .with_tool_hover(Rc::new(RefCell::new(None)));
+
+    let constraint = SizeConstraint::loose(vec2f(400.0, 600.0));
+    let before_height = bubble
+        .layout(constraint, &mut LayoutContext::default(), &app)
+        .y;
+    let before = paint_bubble_at(&mut bubble, &app, 400.0);
+    let header_before = run_origin(&before, "cargo test -p goble-ui");
+    let line_before = run_origin(&before, "output line 10");
+    let card_before = before
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::StrokeRect { rect, width, .. } if (*width - 1.0).abs() < 1e-5 => {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .expect("the command card is drawn");
+    assert!(
+        card_before.height() <= crate::elements::chat_typography::CARD_MAX_INNER_HEIGHT + 120.0,
+        "the output viewport is capped, got {card_before:?}"
+    );
+
+    // The pointer enters the output, then the wheel turns over it. The nested
+    // viewport consumes the event.
+    let mut event_ctx = crate::elements::EventContext::default();
+    bubble.dispatch_event(
+        &DispatchedEvent::MouseMove {
+            position: line_before + vec2f(40.0, 4.0),
+        },
+        &mut event_ctx,
+        &app,
+    );
+    let consumed = bubble.dispatch_event(
+        &DispatchedEvent::scroll(vec2f(0.0, -120.0)),
+        &mut event_ctx,
+        &app,
+    );
+    assert!(consumed, "the nested output consumes the wheel");
+
+    bubble.layout(constraint, &mut LayoutContext::default(), &app);
+    let after = paint_bubble_at(&mut bubble, &app, 400.0);
+    let header_after = run_origin(&after, "cargo test -p goble-ui");
+    let line_after = run_origin(&after, "output line 10");
+    assert!(
+        (header_after.y - header_before.y).abs() < 0.5,
+        "the command header stays put, got {header_after:?} against {header_before:?}"
+    );
+    assert!(
+        line_after.y < line_before.y,
+        "the output moves under the header, got {line_after:?} against {line_before:?}"
+    );
+    assert_eq!(
+        bubble
+            .layout(constraint, &mut LayoutContext::default(), &app)
+            .y,
+        before_height,
+        "scrolling a body never changes the page's height"
+    );
+    let card_after = after
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::StrokeRect { rect, width, .. } if (*width - 1.0).abs() < 1e-5 => {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .expect("the command card is still drawn");
+    assert_eq!(
+        card_after, card_before,
+        "the capped card does not move or grow while its output scrolls"
+    );
+}
+
+/// A running command's sticky header carries live copy and stop controls: the
+/// copy hands over the command and its output, and Stop names the call through
+/// the same pane-bound action the running-work popover uses.
+#[test]
+fn a_running_command_header_copies_and_stops() {
+    let app = AppContext::default();
+    let mut command = call(
+        "run_command",
+        r#"{"command":"cargo test -p goble-ui"}"#,
+        ToolCallStatus::Running,
+        Some("test result: running"),
+    );
+    command.id = "stop-me".to_string();
+    let fired = Rc::new(RefCell::new(Vec::<ChatAction>::new()));
+    let recorder = fired.clone();
+    let key = tool_fold_key(&command, 0);
+    let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, Vec::new())
+        .with_tool_calls(vec![command])
+        .with_tool_fold(Rc::new(RefCell::new(HashMap::from([(
+            key,
+            ToolDisplayMode::Expanded,
+        )]))))
+        .with_tool_hover(Rc::new(RefCell::new(None)))
+        .with_on_action(move |action| recorder.borrow_mut().push(action));
+
+    let commands = paint_bubble(&mut bubble, &app);
+    let control = |name: &str| {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawIcon {
+                    name: drawn,
+                    origin,
+                    size,
+                    ..
+                } if drawn == name => Some(*origin + vec2f(*size / 2.0, *size / 2.0)),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the {name} control is drawn, got {commands:?}"))
+    };
+
+    click_at(&mut bubble, &app, control("copy"));
+    assert_eq!(
+        fired.borrow().as_slice(),
+        &[ChatAction::CopyText(
+            "cargo test -p goble-ui\ntest result: running".to_string()
+        )],
+        "copy hands over the command and its output"
+    );
+
+    fired.borrow_mut().clear();
+    click_at(&mut bubble, &app, control("stop"));
+    assert_eq!(
+        fired.borrow().as_slice(),
+        &[ChatAction::StopTool("stop-me".to_string())],
+        "stop names the running call"
+    );
+}
+
+/// The command body's wheel belongs to the body even when the transcript is
+/// itself a scroll region: the nested viewport claims the event first, so the
+/// page does not move and only the output scrolls.
+#[test]
+fn a_command_body_keeps_the_wheel_out_of_the_transcript() {
+    use crate::elements::{Axis, ScrollState, Scrollable};
+    use crate::event::DispatchedEvent;
+    use crate::test_util::render_element;
+
+    let app = AppContext::default();
+    let output: String = (1..=80)
+        .map(|i| format!("output line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let command = call(
+        "run_command",
+        r#"{"command":"cargo test -p goble-ui"}"#,
+        ToolCallStatus::Finished,
+        Some(&output),
+    );
+    let key = tool_fold_key(&command, 0);
+    let bubble = ChatMessageBubble::new(ChatRole::Assistant, Vec::new())
+        .with_tool_calls(vec![command])
+        .with_tool_fold(Rc::new(RefCell::new(HashMap::from([(
+            key,
+            ToolDisplayMode::Expanded,
+        )]))))
+        .with_tool_hover(Rc::new(RefCell::new(None)));
+    let transcript = Rc::new(RefCell::new(ScrollState::default()));
+    let mut page: Box<dyn Element> = Scrollable::new(Box::new(bubble), Axis::Vertical)
+        .with_state(transcript.clone())
+        .finish();
+
+    let before = render_element(&mut page, vec2f(400.0, 300.0), &app);
+    let header_before = run_origin(&before, "cargo test -p goble-ui");
+    let line_before = run_origin(&before, "output line 10");
+    let mut event_ctx = crate::elements::EventContext::default();
+    page.dispatch_event(
+        &DispatchedEvent::MouseMove {
+            position: line_before + vec2f(40.0, 4.0),
+        },
+        &mut event_ctx,
+        &app,
+    );
+    assert!(
+        page.dispatch_event(
+            &DispatchedEvent::scroll(vec2f(0.0, -120.0)),
+            &mut event_ctx,
+            &app,
+        ),
+        "the nested body consumes the wheel"
+    );
+    assert_eq!(
+        transcript.borrow().offset(),
+        0.0,
+        "the transcript page stays where it was"
+    );
+
+    let after = render_element(&mut page, vec2f(400.0, 300.0), &app);
+    let header_after = run_origin(&after, "cargo test -p goble-ui");
+    let line_after = run_origin(&after, "output line 10");
+    assert!(
+        (header_after.y - header_before.y).abs() < 0.5,
+        "the command header stays put in its card"
+    );
+    assert!(
+        line_after.y < line_before.y,
+        "only the output moves, got {line_after:?} against {line_before:?}"
     );
 }

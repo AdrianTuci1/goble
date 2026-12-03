@@ -85,8 +85,7 @@ impl Element for FileTypeIcon {
 
     fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, _app: &AppContext) {
         self.origin = Some(Point::from_vec2f(origin, Default::default()));
-        let Some((width, height, data)) =
-            crate::platform::icon_atlas::colored_icon(self.name)
+        let Some((width, height, data)) = crate::platform::icon_atlas::colored_icon(self.name)
         else {
             return;
         };

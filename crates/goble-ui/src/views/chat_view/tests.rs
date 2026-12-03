@@ -5467,7 +5467,9 @@ fn the_side_transcript_footer_inserts_into_the_main_conversation() {
         .collect();
     assert!(texts.iter().any(|text| *text == "Fork"), "{texts:?}");
     assert!(
-        texts.iter().any(|text| *text == "Insert into main conversation"),
+        texts
+            .iter()
+            .any(|text| *text == "Insert into main conversation"),
         "the footer's side-question action: {texts:?}"
     );
     assert!(
@@ -5540,7 +5542,9 @@ fn the_main_composer_draws_the_blue_side_insert_chip() {
         "the chip's blue title: {texts:?}"
     );
     assert!(
-        texts.iter().any(|text| *text == "Analyzed train_v4_pipelin…"),
+        texts
+            .iter()
+            .any(|text| *text == "Analyzed train_v4_pipelin…"),
         "the chip's muted continuation: {texts:?}"
     );
     assert!(
@@ -5551,10 +5555,7 @@ fn the_main_composer_draws_the_blue_side_insert_chip() {
         "the chip carries the side-question glyph"
     );
     let accent = app.theme.color(ColorToken::Accent);
-    let tint = app
-        .theme
-        .color(ColorToken::ContentBg)
-        .mix(&accent, 0.18);
+    let tint = app.theme.color(ColorToken::ContentBg).mix(&accent, 0.18);
     assert!(
         commands.iter().any(|command| matches!(
             command,

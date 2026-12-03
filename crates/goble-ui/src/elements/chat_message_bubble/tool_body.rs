@@ -9,9 +9,9 @@ use crate::elements::chat_content::{
 };
 use crate::elements::chat_typography;
 use crate::elements::{
-    parse_unified_diff, Axis, Border, Clipped, ConstrainedBox, Container, CrossAxisAlignment,
-    Diff, DiffLine, DiffLineKind, Divider, EdgeInsets, Element, Flex, Hunk, Icon, InlineText,
-    Padding, ScrollState, Scrollable, TerminalData, TerminalLine, TerminalStatus, Text, TextSpan,
+    parse_unified_diff, Axis, Border, Clipped, ConstrainedBox, Container, CrossAxisAlignment, Diff,
+    DiffLine, DiffLineKind, Divider, EdgeInsets, Element, Flex, Hunk, Icon, InlineText, Padding,
+    ScrollState, Scrollable, TerminalData, TerminalLine, TerminalStatus, Text, TextSpan,
     TopbarButton,
 };
 use crate::platform::text_atlas::FontWeight;
@@ -90,9 +90,7 @@ pub(super) fn tool_body_card(
             .with_max_height(chat_typography::CARD_MAX_INNER_HEIGHT)
             .finish(),
     )
-    .with_border(
-        Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)),
-    )
+    .with_border(Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)))
     .with_corner_radius(chat_typography::card_radius(app))
     .with_padding(chat_typography::CARD_PADDING)
     .finish();
@@ -214,11 +212,7 @@ pub(super) fn command_tool_body_card(
         }
     }
     let output = Scrollable::new(
-        Padding::new(
-            body.finish(),
-            EdgeInsets::new(12.0, 8.0, 12.0, 10.0),
-        )
-        .finish(),
+        Padding::new(body.finish(), EdgeInsets::new(12.0, 8.0, 12.0, 10.0)).finish(),
         Axis::Vertical,
     )
     .with_state(body_scroll_state(key))
@@ -453,15 +447,13 @@ fn ask_body(
     // expanding body: a long label or a multi-selection is elided at the row
     // edge and the card stays the height it was.
     let _ = mode;
-    vec![
-        Text::new(answer.replace('\n', " "))
-            .with_font_family(chat_typography::chat_font(app))
-            .with_font_size(12.0)
-            .with_line_height(18.0 / 12.0)
-            .with_theme_color(ColorToken::Muted, app)
-            .with_max_lines(1)
-            .finish(),
-    ]
+    vec![Text::new(answer.replace('\n', " "))
+        .with_font_family(chat_typography::chat_font(app))
+        .with_font_size(12.0)
+        .with_line_height(18.0 / 12.0)
+        .with_theme_color(ColorToken::Muted, app)
+        .with_max_lines(1)
+        .finish()]
 }
 
 /// The answer carried by an `ask_user` result: a plain string is the answer

@@ -799,6 +799,12 @@ impl Element for Scrollable {
             if delta.along(self.axis) == 0.0 {
                 return self.child.dispatch_event(event, ctx, app);
             }
+            // A nested region under the pointer claims the wheel first. A
+            // command body inside the transcript scrolls its own output without
+            // moving the page, even though both regions contain the pointer.
+            if self.child.dispatch_event(event, ctx, app) {
+                return true;
+            }
             // The wheel reports how far the *content* should move, and positive
             // is right/down (winit's own contract, and AppKit's
             // `scrollingDeltaY` underneath it): a positive delta pulls the

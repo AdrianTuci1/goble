@@ -29,6 +29,29 @@ fn opening_a_file_tab_activates_it() {
     );
 }
 
+/// A file row's open action uses the same side-panel opener as every other
+/// file link: the Files tab appears and the viewer names the clicked path.
+#[test]
+fn opening_a_file_side_adds_the_files_tab() {
+    let mut state = UiState::mock();
+    state.open_file_side("/tmp/project/src/lib.rs".to_string());
+    assert!(
+        state.side_tabs.contains(&crate::state::SideTabKind::Files),
+        "the side panel gains its Files tab"
+    );
+    assert_eq!(
+        state.side_file.as_deref(),
+        Some("/tmp/project/src/lib.rs"),
+        "the viewer names the clicked file"
+    );
+    assert!(state.right_sidebar_open, "the side panel is visible");
+    assert_eq!(
+        state.active_side_tab_kind(),
+        crate::state::SideTabKind::Files,
+        "the Files tab is active"
+    );
+}
+
 /// 772: back/forward moves through per-window conversation history.
 #[test]
 fn conversation_history_back_and_forward_round_trips() {

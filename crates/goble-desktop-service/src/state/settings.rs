@@ -199,6 +199,17 @@ impl DesktopState {
         Ok(())
     }
 
+    /// Conversations the reader has opened, as a JSON array, so the sidebar's
+    /// unread green dot survives a restart.
+    pub fn get_ui_read_chats(&self) -> Option<String> {
+        self.store.lock().get_setting("ui.read_chats").ok().flatten()
+    }
+
+    pub fn set_ui_read_chats(&self, json: &str) -> anyhow::Result<()> {
+        self.store.lock().set_setting("ui.read_chats", json)?;
+        Ok(())
+    }
+
     /// The persisted native-UI pane layout (spaces + active space/pane) as a
     /// JSON blob, if a previous run saved one. `None` when never saved or on a
     /// fresh install.

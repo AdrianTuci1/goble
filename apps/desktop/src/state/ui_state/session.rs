@@ -284,6 +284,9 @@ impl UiState {
             return;
         }
         self.read_conversations.insert(conversation_id.clone());
+        if let Some(desktop) = desktop {
+            self.persist_read_conversations(desktop);
+        }
         // Already open: bring its tab and pane forward. The sidebar row is the
         // conversation's one entry point, so a second click is a look at what
         // is already there rather than another copy of it.

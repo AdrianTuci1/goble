@@ -1137,6 +1137,15 @@ impl UiState {
 }
 
 impl UiState {
+    /// Persist the reader's read set so unread completions keep their green dot
+    /// across restarts.
+    pub fn persist_read_conversations(&self, desktop: &goble_desktop_service::DesktopState) {
+        let json = serde_json::to_string(&self.read_conversations).unwrap_or_default();
+        if let Err(error) = desktop.set_ui_read_chats(&json) {
+            log::warn!("persist read conversations failed: {error}");
+        }
+    }
+
     /// 908/909: whether an Overview/search section is enabled in Customize
     /// Sections.
     pub fn overview_section_enabled(&self, title: &str) -> bool {

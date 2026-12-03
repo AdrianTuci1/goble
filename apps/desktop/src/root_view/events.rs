@@ -57,6 +57,7 @@ impl RootView {
                         .map(|started| started.elapsed());
                     crate::telemetry::turn_finished(&outcome, ran_for);
                     state.finish_turn(pane_id, outcome);
+                    state.persist_read_conversations(&desktop);
                     // The turn ended: the card reads the finished reply (and
                     // the subject it names) now, before a queued prompt starts
                     // the next turn and makes the conversation live again.

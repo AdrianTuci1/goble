@@ -359,10 +359,14 @@ impl UiState {
     /// store has no conversations yet; the sidebar shows an empty list until
     /// the user creates the first chat.
     pub fn from_desktop(desktop: &DesktopState) -> Self {
+        let read_conversations: std::collections::HashSet<String> = desktop
+            .get_ui_read_chats()
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_default();
         let mut state = Self {
             current_tab: AppTab::Chat,
             selected_id: None,
-            read_conversations: std::collections::HashSet::new(),
+            read_conversations,
             nav_back: Vec::new(),
             nav_forward: Vec::new(),
             nav_navigating: false,

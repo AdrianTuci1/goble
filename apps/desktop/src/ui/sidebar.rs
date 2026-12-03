@@ -225,6 +225,7 @@ fn sidebar_action(
 ) -> Box<dyn Element> {
     let on_settings = actions.on_settings.clone();
     SidebarActionRow::new(icon, label)
+        .with_paint_inset(0.0)
         .with_label_color(ColorToken::Text)
         .with_hovered(is_hovered(state, key))
         .with_hover_cell(state.sidebar_hover_row.clone(), key)
@@ -283,6 +284,8 @@ fn agents_view(
     let on_automations = actions.on_toggle_automations.clone();
     let automations_active = state.automations_open;
     let automations = SidebarActionRow::new("clock", "Automations")
+        .with_selected(automations_active)
+        .with_paint_inset(0.0)
         .with_label_color(if automations_active {
             ColorToken::Accent
         } else {

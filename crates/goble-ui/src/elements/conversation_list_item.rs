@@ -3779,11 +3779,14 @@ impl Element for SidebarActionRow {
             size.y,
         );
         if let Some(renderer) = ctx.renderer.as_mut() {
-            let fill = if self.selected && self.hovered {
-                // 773: the selected chip lightens a touch under the pointer.
-                Some(ColorToken::Hover)
-            } else if self.selected {
-                Some(ColorToken::Selected)
+            let fill = if self.selected {
+                // Owner: a selected action reads in its hover tone at rest,
+                // and INVERTS under the pointer (the selected tone).
+                Some(if self.hovered {
+                    ColorToken::Selected
+                } else {
+                    ColorToken::Hover
+                })
             } else if self.hovered {
                 Some(ColorToken::Hover)
             } else {

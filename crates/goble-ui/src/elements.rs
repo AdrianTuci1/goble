@@ -63,7 +63,7 @@ pub use drawer::{Drawer, DrawerAnchor};
 pub use dropdown_menu::{DropdownItem, DropdownMenu};
 pub use empty::Empty;
 pub use expanded::Expanded;
-pub use file_icon::{file_icon, file_icon_name};
+pub use file_icon::{file_icon, file_icon_name, FileTypeIcon};
 pub use flex::Flex;
 pub use header::Header;
 pub use history::HistoryLoadStatus;

@@ -47,6 +47,7 @@ fn chat_action_relay(
     on_open_file: Rc<RefCell<dyn FnMut(String)>>,
     on_open_sub_agent: Option<Rc<RefCell<dyn FnMut(String)>>>,
     on_stop_sub_agent: Option<Rc<RefCell<dyn FnMut(String)>>>,
+    on_stop_tool: Option<Rc<RefCell<dyn FnMut(String)>>>,
 ) -> impl FnMut(ChatAction) + 'static {
     move |action| match action {
         ChatAction::OpenUrl(url) => (on_open_url.borrow_mut())(url),
@@ -60,6 +61,11 @@ fn chat_action_relay(
         ChatAction::StopSubAgent(child_id) => {
             if let Some(callback) = on_stop_sub_agent.as_ref() {
                 (callback.borrow_mut())(child_id);
+            }
+        }
+        ChatAction::StopTool(call_id) => {
+            if let Some(callback) = on_stop_tool.as_ref() {
+                (callback.borrow_mut())(call_id);
             }
         }
         ChatAction::ShowOrigin(_) | ChatAction::RunCommand(_) | ChatAction::Custom(_) => {}

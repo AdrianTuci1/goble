@@ -11,8 +11,9 @@ use crate::elements::chat_content::{
 };
 use crate::elements::chat_typography;
 use crate::elements::{
-    resolve_inline_span, Chip, CrossAxisAlignment, EdgeInsets, Element, Empty, Expanded, Flex,
-    HoverRow, Icon, InlineText, MainAxisSize, Padding, TextSpan,
+    file_icon_name, resolve_inline_span, Chip, CrossAxisAlignment, EdgeInsets, Element, Empty,
+    Expanded, FileTypeIcon, Flex, HoverRow, Icon, InlineText, MainAxisSize, Padding, TextSpan,
+    Tooltip,
 };
 use crate::geometry::vec2f;
 use crate::theme::{ColorToken, FontFamily, SpacingToken};
@@ -110,6 +111,53 @@ fn recorded_diffstat(diff: &str) -> String {
     } else {
         format!(" +{added}/-{removed}")
     }
+}
+
+/// One file a read/write/edit row names: its path, and the lines the change
+/// touched. A read has no diffstat; a mutation states the recorded diff's own
+/// counts, or the replacement its arguments spell when no diff was recorded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FileToolRow {
+    path: String,
+    added: usize,
+    removed: usize,
+}
+
+impl FileToolRow {
+    /// The file's name, without the directory the hover chip carries.
+    fn name(&self) -> &str {
+        self.path
+            .rsplit(|ch| ch == '/' || ch == '\\')
+            .next()
+            .unwrap_or(self.path.as_str())
+    }
+}
+
+/// The static row shape of a file tool call, or `None` for every other family.
+///
+/// A read/write/edit row is not a disclosure: the file icon, name and diffstat
+/// are the whole row, so there is no body to open and no chevron to draw. The
+/// parse decides the family, so a read that names a skill stays a skill row.
+fn file_tool_row(call: &ToolCall) -> Option<FileToolRow> {
+    let arguments: serde_json::Value =
+        serde_json::from_str(&call.arguments).unwrap_or(serde_json::Value::Null);
+    let parsed = tool_row(&call.name, &arguments, call.result.as_deref());
+    if !matches!(
+        parsed.kind,
+        ToolKind::Read | ToolKind::Create | ToolKind::Edit | ToolKind::Delete
+    ) {
+        return None;
+    }
+    let (added, removed) = if parsed.kind == ToolKind::Read {
+        (0, 0)
+    } else {
+        call_diff_totals(call)
+    };
+    Some(FileToolRow {
+        path: parsed.subject,
+        added,
+        removed,
+    })
 }
 
 /// The colour of the operand a row names. DSH draws the whole tool row in one
@@ -472,8 +520,12 @@ pub(crate) fn tool_fold_targets(
             run_step(&tool_calls[index], mode_of(index)),
             RunStep::Member(_)
         ) {
-            let key = tool_fold_key(&tool_calls[index], index);
-            targets.push(ToolFoldTarget::Call { key, index });
+            // A file row opens its file; it never opens a body, so the
+            // transcript's fold keys must not stop on it.
+            if file_tool_row(&tool_calls[index]).is_none() {
+                let key = tool_fold_key(&tool_calls[index], index);
+                targets.push(ToolFoldTarget::Call { key, index });
+            }
             index += 1;
             continue;
         }
@@ -501,6 +553,9 @@ pub(crate) fn tool_fold_targets(
         // it closes the run back to its header.
         if open {
             for member in start..end {
+                if file_tool_row(&tool_calls[member]).is_some() {
+                    continue;
+                }
                 targets.push(ToolFoldTarget::Call {
                     key: tool_fold_key(&tool_calls[member], member),
                     index: member,
@@ -624,6 +679,9 @@ fn single_call_column(
     } else {
         fold.borrow().get(&key).copied().unwrap_or(fallback)
     };
+    // A file row is a static line: no fold of its own decides what it draws,
+    // and no body follows it. Its click opens the file instead.
+    let file_row = file_tool_row(call);
     let header = tool_call_header(
         call,
         &key,
@@ -633,6 +691,7 @@ fn single_call_column(
         fold,
         hover,
         record,
+        file_row.as_ref(),
         sub_agent_model,
         spinner_phase,
         on_action,
@@ -647,12 +706,28 @@ fn single_call_column(
         .with_spacing(4.0)
         .with_child(header);
 
-    if record.is_none() {
+    if record.is_none() && file_row.is_none() && mode != ToolDisplayMode::Collapsed {
         let rows = build_tool_call_body(call, mode, record, app);
-        if !rows.is_empty() {
+        let body = if let Some(command) = super::tool_body::command_of(call) {
+            // A command's body keeps its command in a sticky header, so the
+            // output scrolls under a fixed line instead of carrying it away.
+            Some(super::tool_body::command_tool_body_card(
+                &key,
+                &command,
+                call,
+                rows,
+                on_action,
+                app,
+            ))
+        } else if rows.is_empty() {
+            None
+        } else {
             // The body card starts on the row's own text origin. A call inside
             // an opened cluster is indented with its row by the wrapper below.
-            call_column = call_column.with_child(super::tool_body::tool_body_card(&key, rows, app));
+            Some(super::tool_body::tool_body_card(&key, rows, app))
+        };
+        if let Some(body) = body {
+            call_column = call_column.with_child(body);
         }
     }
     let call_column = call_column.finish();
@@ -667,7 +742,10 @@ fn single_call_column(
     } else {
         call_column
     };
-    (call_column, mode == ToolDisplayMode::Collapsed)
+    // A file row keeps the cluster's gesture around it: it is static, so the
+    // run's own double click still closes the run. Every other row reports its
+    // own fold.
+    (call_column, mode == ToolDisplayMode::Collapsed || file_row.is_some())
 }
 
 /// Tool invocations drawn as inline rows in the pager idiom: a status mark and
@@ -902,6 +980,62 @@ fn sub_agent_detail(record: &SubAgentRow, model: &str) -> String {
     format!("· {doing}")
 }
 
+/// A file tool row: the file's own coloured type icon, its name, and the lines
+/// its change touched. There is no verb, no chevron and no body — opening the
+/// file is the row's only action, and the path chip on hover names the file in
+/// full.
+fn file_tool_header(
+    file: &FileToolRow,
+    on_action: &Option<Rc<RefCell<dyn FnMut(ChatAction) + 'static>>>,
+    app: &crate::elements::AppContext,
+) -> Box<dyn Element> {
+    let family = chat_typography::chat_font(app);
+    let mut spans = vec![TextSpan::plain(file.name().to_string())
+        .with_color(chat_typography::chat_ink(app))
+        .with_family(family)];
+    if file.added > 0 {
+        spans.push(
+            TextSpan::plain(format!(" +{}", file.added))
+                .with_color(app.theme.color(ColorToken::Success))
+                .with_family(family),
+        );
+    }
+    if file.removed > 0 {
+        spans.push(
+            TextSpan::plain(format!(" -{}", file.removed))
+                .with_color(app.theme.color(ColorToken::Error))
+                .with_family(family),
+        );
+    }
+    let words = InlineText::new(spans)
+        .with_font_size(TOOL_ROW_FONT_SIZE)
+        .with_line_height(TOOL_ROW_LINE_HEIGHT)
+        .finish();
+    let row = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(6.0)
+        .with_child(
+            FileTypeIcon::new(file_icon_name(&file.path))
+                .with_size(14.0)
+                .finish(),
+        )
+        .with_child(Expanded::new(words).with_flex(1.0).finish())
+        .finish();
+
+    let mut row = HoverRow::new(row)
+        .with_corner_radius(chat_typography::card_radius(app))
+        .with_hover_inset(tool_row_hover_inset());
+    if let Some(callback) = on_action {
+        let callback = callback.clone();
+        let path = file.path.clone();
+        row = row.with_on_click(move || {
+            (callback.borrow_mut())(ChatAction::OpenFile(path.clone()));
+        });
+    }
+    Tooltip::new(row.finish(), file.path.clone()).finish()
+}
+
 /// The row a call draws: the call parsed into the words its family gives it
 /// ([`tool_row`]) — the bold verb, the operand its arguments carry and the dim
 /// detail its result states. A call is named by its tool only when no family
@@ -925,11 +1059,15 @@ pub(super) fn tool_call_header(
     fold: &Rc<RefCell<HashMap<String, ToolDisplayMode>>>,
     hover: &Rc<RefCell<Option<String>>>,
     sub_agent: Option<&SubAgentRow>,
+    file_row: Option<&FileToolRow>,
     sub_agent_model: &str,
     spinner_phase: f32,
     on_action: &Option<Rc<RefCell<dyn FnMut(ChatAction) + 'static>>>,
     app: &crate::elements::AppContext,
 ) -> Box<dyn Element> {
+    if let Some(file) = file_row {
+        return file_tool_header(file, on_action, app);
+    }
     let arguments: serde_json::Value =
         serde_json::from_str(&call.arguments).unwrap_or(serde_json::Value::Null);
     let mut parsed = tool_row(&call.name, &arguments, call.result.as_deref());

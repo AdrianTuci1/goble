@@ -361,6 +361,18 @@ pub fn build_agent_chat(
             (stop.borrow_mut())(pane_id, child_id)
         }))
     };
+    // A command row's Stop cancels the turn that owns its tool call, through
+    // the same pane-bound action the running-work popover's Stop uses.
+    let on_stop_tool: Rc<RefCell<dyn FnMut(String)>> = {
+        let stop = actions.on_stop_running_work.clone();
+        Rc::new(RefCell::new(move |call_id: String| {
+            (stop.borrow_mut())(
+                pane_id,
+                goble_ui::RunningWorkKind::Task,
+                call_id,
+            )
+        }))
+    };
     // No tasks/sub-agents strip in the chat panel header: work items live in
     // the side panel's rail/Overview and in the transcript's closing summary.
     let work_dock: Option<Box<dyn Element>> = None;
@@ -570,6 +582,7 @@ pub fn build_agent_chat(
             actions.on_explorer_file_click.clone(),
             Some(on_open_sub_agent.clone()),
             Some(on_stop_sub_agent.clone()),
+            Some(on_stop_tool),
         ))
         .with_composer_value(session.composer_draft.clone())
         // Only the active pane's composer is focused, so a background chat pane
@@ -1220,6 +1233,7 @@ mod link_action_tests {
                     on_open_url,
                     Rc::new(RefCell::new(|_: String| {})),
                     Rc::new(RefCell::new(|_: String| {})),
+                    None,
                     None,
                     None,
                 ));

@@ -743,8 +743,8 @@ fn the_code_banner_has_its_own_line_height() {
 fn the_tool_body_card_sits_four_px_under_its_row() {
     let app = AppContext::default();
     let call = call(
-        "read_file",
-        r#"{"path":"src/lib.rs"}"#,
+        "run_command",
+        r#"{"command":"cargo test -p goble-ui"}"#,
         ToolCallStatus::Finished,
         Some("fn main() {}\n"),
     );
@@ -757,7 +757,7 @@ fn the_tool_body_card_sits_four_px_under_its_row() {
         fold,
         600.0,
     );
-    let words_y = run_containing(&commands, "Read").0.y;
+    let words_y = run_containing(&commands, "Run").0.y;
     let card_radius = chat_typography::card_radius(&app);
     let card = commands
         .iter()

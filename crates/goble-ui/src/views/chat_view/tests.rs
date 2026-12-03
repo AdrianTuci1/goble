@@ -711,9 +711,9 @@ fn e_cycles_the_transcript_tool_folds_and_survives_a_rebuild() {
 
     let app = AppContext::default();
     let call = ToolCall {
-        id: "call_read".to_string(),
-        name: "read_file".to_string(),
-        arguments: r#"{"path":"src/lib.rs"}"#.to_string(),
+        id: "call_command".to_string(),
+        name: "run_command".to_string(),
+        arguments: r#"{"command":"cargo test"}"#.to_string(),
         status: ToolCallStatus::Finished,
         result: Some(
             (1..=12)
@@ -761,20 +761,24 @@ fn e_cycles_the_transcript_tool_folds_and_survives_a_rebuild() {
     let mut view = build(&fold);
     let collapsed = render_element(&mut view, vec2f(600.0, 800.0), &app);
     assert!(
-        has_text(&collapsed, "Read 1 file"),
-        "the folded read stacks into its run's aggregated header"
+        has_text(&collapsed, "Ran 1 command"),
+        "the folded command stacks into its run's aggregated header"
     );
     assert!(
         !has_text(&collapsed, "line 1"),
-        "the read body is hidden while folded"
+        "the command output is hidden while folded"
     );
 
     press_e(&mut view);
     let mut view = build(&fold);
     let truncated = render_element(&mut view, vec2f(600.0, 800.0), &app);
     assert!(
+        has_text(&truncated, "Run cargo test"),
+        "the first press draws the command row"
+    );
+    assert!(
         has_text(&truncated, "line 1") && has_text(&truncated, "line 12"),
-        "truncated shows the head and tail of the file"
+        "truncated shows the head and tail of the output"
     );
     assert!(
         !has_text(&truncated, "line 7"),
@@ -786,7 +790,7 @@ fn e_cycles_the_transcript_tool_folds_and_survives_a_rebuild() {
     let expanded = render_element(&mut view, vec2f(600.0, 800.0), &app);
     assert!(
         has_text(&expanded, "line 7"),
-        "expanded shows the whole file"
+        "expanded shows the whole output"
     );
 
     press_e(&mut view);
@@ -794,7 +798,7 @@ fn e_cycles_the_transcript_tool_folds_and_survives_a_rebuild() {
     let folded_again = render_element(&mut view, vec2f(600.0, 800.0), &app);
     assert!(
         !has_text(&folded_again, "line 1"),
-        "a third press folds the call back"
+        "a fourth press folds the command's body back"
     );
 }
 
@@ -810,21 +814,21 @@ fn right_opens_the_newest_fold_and_left_closes_it() {
     use goble_core::harness::ToolCallStatus;
 
     let app = AppContext::default();
-    let call = |id: &str, path: &str| ToolCall {
+    let call = |id: &str, command: &str| ToolCall {
         id: id.to_string(),
-        name: "read_file".to_string(),
-        arguments: format!(r#"{{"path":"{path}"}}"#),
+        name: "run_command".to_string(),
+        arguments: format!(r#"{{"command":"{command}"}}"#),
         status: ToolCallStatus::Finished,
         result: Some(
             (1..=12)
-                .map(|i| format!("{path} line {i}"))
+                .map(|i| format!("{command} line {i}"))
                 .collect::<Vec<_>>()
                 .join("\n"),
         ),
         diff: None,
     };
     let messages = vec![ChatMessage::new(ChatRole::Assistant, Vec::new())
-        .with_tool_calls(vec![call("call_a", "src/a.rs"), call("call_b", "src/b.rs")])];
+        .with_tool_calls(vec![call("call_a", "cmd-a"), call("call_b", "cmd-b")])];
     let fold = Rc::new(RefCell::new(HashMap::new()));
 
     let build = |fold: &Rc<RefCell<HashMap<String, ToolDisplayMode>>>| -> Box<dyn Element> {
@@ -856,11 +860,11 @@ fn right_opens_the_newest_fold_and_left_closes_it() {
     let mut view = build(&fold);
     let folded = drawn(&mut view);
     assert!(
-        folded.contains("Read 2 files"),
-        "the two reads start as one folded run: {folded}"
+        folded.contains("Ran 2 commands"),
+        "the two commands start as one folded run: {folded}"
     );
     assert!(
-        !folded.contains("src/a.rs"),
+        !folded.contains("Run cmd-a"),
         "the folded run hides its members: {folded}"
     );
 
@@ -869,41 +873,41 @@ fn right_opens_the_newest_fold_and_left_closes_it() {
     let mut view = build(&fold);
     let run = drawn(&mut view);
     assert!(
-        run.contains("src/a.rs") && run.contains("src/b.rs"),
+        run.contains("Run cmd-a") && run.contains("Run cmd-b"),
         "the run opens to its members: {run}"
     );
     assert!(
-        !run.contains("src/b.rs line 7"),
+        !run.contains("cmd-b line 7"),
         "opening the run does not open the call's body: {run}"
     );
 
-    // The next Right opens the newest call in full.
+    // The next Right opens the newest command in full.
     press(&mut view, "ArrowRight");
     let mut view = build(&fold);
     let opened = drawn(&mut view);
     assert!(
-        opened.contains("src/b.rs line 7"),
-        "the newest call opens whole: {opened}"
+        opened.contains("cmd-b line 7"),
+        "the newest command opens whole: {opened}"
     );
     assert!(
-        !opened.contains("src/a.rs line 7"),
-        "the older call stays folded: {opened}"
+        !opened.contains("cmd-a line 7"),
+        "the older command stays folded: {opened}"
     );
 
-    // Left closes that call, then the run.
+    // Left closes that command, then the run.
     press(&mut view, "ArrowLeft");
     let mut view = build(&fold);
     let closed = drawn(&mut view);
     assert!(
-        !closed.contains("src/b.rs line 7") && closed.contains("src/b.rs"),
-        "Left closes the call's body, not the run: {closed}"
+        !closed.contains("cmd-b line 7") && closed.contains("Run cmd-b"),
+        "Left closes the command's body, not the run: {closed}"
     );
 
     press(&mut view, "ArrowLeft");
     let mut view = build(&fold);
     let folded_again = drawn(&mut view);
     assert!(
-        folded_again.contains("Read 2 files") && !folded_again.contains("src/a.rs"),
+        folded_again.contains("Ran 2 commands") && !folded_again.contains("Run cmd-a"),
         "Left closes the run back to its header: {folded_again}"
     );
 }

@@ -23,6 +23,10 @@ pub enum ChatAction {
     /// id, which the app cancels the child's turn by; the parent's own turn is
     /// left running.
     StopSubAgent(String),
+    /// Stop the turn that owns a running tool call. The payload is the call's
+    /// id: the harness has no per-tool cancellation, so the app stops the turn
+    /// that owns the call, exactly as the running-work popover's Stop does.
+    StopTool(String),
     /// Copy text a block carries its own control for. The payload is the exact
     /// text the control stands for — a table's rows as CSV, say.
     CopyText(String),

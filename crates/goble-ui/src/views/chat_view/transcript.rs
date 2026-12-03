@@ -1444,7 +1444,13 @@ impl ChatView {
             footer = footer.with_child(summary);
         }
         if has_fork || has_usage || has_insert {
-            footer = footer.with_child(row.finish());
+            // Fork/usage close on the transcript's right text edge.
+            let row = Flex::row()
+                .with_main_axis_size(MainAxisSize::Max)
+                .with_main_axis_alignment(MainAxisAlignment::End)
+                .with_child(row.finish())
+                .finish();
+            footer = footer.with_child(row);
         }
         Some(
             Padding::new(
@@ -2456,7 +2462,11 @@ impl ChatView {
             // that the turn is suspended.
             if !waiting {
                 if let Some(pill) = self.project_pill.take() {
-                    column = column.with_child(pill);
+                    // Same gutter as the transcript's text, so the pill lines up
+                    // with the conversation column instead of the pane edge.
+                    column = column.with_child(
+                        Padding::new(pill, EdgeInsets::new(15.0, 0.0, 15.0, 0.0)).finish(),
+                    );
                 }
                 let composer: Box<dyn Element> = match slash_panel {
                     Some(panel) => ComposerOverlay::new(composer, Some(panel))

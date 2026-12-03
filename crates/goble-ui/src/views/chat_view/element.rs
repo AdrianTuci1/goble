@@ -1,4 +1,7 @@
-use crate::elements::{AppContext, Element, LayoutContext, PaintContext, Point, SizeConstraint};
+use crate::elements::{
+    AppContext, Element, LayoutContext, PaintContext, Point, SelectionMove, SelectionPoint,
+    SizeConstraint,
+};
 use crate::event::DispatchedEvent;
 use crate::geometry::Vector2F;
 
@@ -105,6 +108,85 @@ impl Element for ChatView {
                 // behind it reacts to the same press.
                 panel.borrow_mut().dispatch_event(event, ctx, app);
                 return true;
+            }
+        }
+
+        // Keyboard selection over the transcript. The composer owns the
+        // keyboard whenever it is focused, and a proposal/question card owns
+        // it while it waits on the user; only then does the transcript turn
+        // Shift+Arrow/Home/End and Cmd/Ctrl+C into a selection gesture.
+        if let (Some(selection), DispatchedEvent::KeyDown { key, modifiers }) =
+            (self.transcript_selection.as_ref(), event)
+        {
+            let transcript_keyboard = self.pane_active
+                && !self.composer_focused
+                && self.composer_proposal.is_none()
+                && self.pending_ask.is_none();
+            if transcript_keyboard {
+                let copy_chord = (modifiers.command || modifiers.ctrl)
+                    && !modifiers.shift
+                    && !modifiers.alt
+                    && key.eq_ignore_ascii_case("c");
+                if copy_chord {
+                    let copied = selection.borrow().selected_text();
+                    if let Some(text) = copied {
+                        if let Some(copy) = self.on_copy_terminal.as_ref() {
+                            (copy.borrow_mut())(text);
+                            return true;
+                        }
+                    }
+                }
+                let movement = if modifiers.shift
+                    && !modifiers.ctrl
+                    && !modifiers.command
+                    && !modifiers.alt
+                {
+                    match key.as_str() {
+                        "ArrowLeft" => Some(SelectionMove::Left),
+                        "ArrowRight" => Some(SelectionMove::Right),
+                        "ArrowUp" => Some(SelectionMove::Up),
+                        "ArrowDown" => Some(SelectionMove::Down),
+                        "Home" => Some(SelectionMove::Home),
+                        "End" => Some(SelectionMove::End),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                if let Some(movement) = movement {
+                    // A selection that is already live extends from its own
+                    // frozen text. With no selection (or after a plain click)
+                    // the caret the click left is the anchor; with no caret at
+                    // all the direction picks the end it can travel from.
+                    let needs_text = selection.borrow().text().is_empty();
+                    if needs_text {
+                        let recording = self.text_recording.borrow().clone();
+                        if recording.is_empty() {
+                            return false;
+                        }
+                        let point = match selection.borrow().cursor() {
+                            Some(point) => recording.clamp_point(point),
+                            None => match movement {
+                                SelectionMove::Left | SelectionMove::Up | SelectionMove::Home => {
+                                    recording.end_point()
+                                }
+                                SelectionMove::Right
+                                | SelectionMove::Down
+                                | SelectionMove::End => SelectionPoint::new(0, 0),
+                            },
+                        };
+                        selection.borrow_mut().begin_keyboard(recording, point);
+                    }
+                    let mut selection = selection.borrow_mut();
+                    let Some(current) = selection.cursor() else {
+                        return false;
+                    };
+                    let next = selection.text().move_point(current, movement);
+                    if next != current {
+                        selection.extend_keyboard(next);
+                    }
+                    return true;
+                }
             }
         }
 

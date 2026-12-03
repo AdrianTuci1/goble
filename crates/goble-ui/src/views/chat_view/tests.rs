@@ -3638,8 +3638,9 @@ mod the_footers_place {
 /// it covered. A click with no drag copies nothing and leaves no highlight.
 mod drag_to_copy {
     use super::*;
+    use crate::elements::chat_content::ChatAction;
     use crate::elements::{Element, PaintContext, TranscriptSelection};
-    use crate::event::DispatchedEvent;
+    use crate::event::{DispatchedEvent, ModifiersState};
     use crate::geometry::Vector2F;
     use crate::render::{RenderCommand, Renderer};
 
@@ -3906,6 +3907,192 @@ mod drag_to_copy {
             },
             &mut ctx,
             &app,
+        );
+        assert!(!selection.borrow().has_selection());
+    }
+
+    /// A drag over recorded prose also covers the inline chip text inside it:
+    /// the chip is part of the paragraph's recorded run, not a dead zone.
+    #[test]
+    fn a_drag_covers_inline_chip_text_and_bold_prose() {
+        let app = AppContext::default();
+        let (copied, on_copy) = copy_sink();
+        let selection = Rc::new(RefCell::new(TranscriptSelection::default()));
+        let mut view = ChatView::new()
+            .with_messages(vec![ChatMessage::from_markdown(
+                ChatRole::Assistant,
+                "Drag across this **bold** sentence and its `inline chip` text, then release.",
+            )])
+            .with_transcript_selection(selection.clone())
+            .with_on_copy_terminal(Some(on_copy));
+
+        paint(&mut view, vec2f(700.0, 480.0), &app);
+        let recording = view.text_recording.borrow().clone();
+        let line = recording.lines.first().expect("the paragraph is recorded");
+        let start = vec2f(line.left + 1.0, line.top + line.height / 2.0);
+        let end = vec2f(line.left + 600.0, line.top + line.height / 2.0);
+        drag(&mut view, start, end, &app);
+
+        let copied = copied.borrow();
+        assert_eq!(copied.len(), 1, "the release copies once");
+        assert!(
+            copied[0].contains("bold") && copied[0].contains("inline chip"),
+            "the drag covers both the bold prose and the inline chip: {:?}",
+            copied[0]
+        );
+        assert!(selection.borrow().has_selection());
+    }
+
+    /// Keyboard selection: a click leaves the caret, Shift+End selects from
+    /// it, Shift+Left/Right walk the end, and Cmd/Ctrl+C puts the selected
+    /// text on the same clipboard path a drag uses without dropping the
+    /// highlight.
+    #[test]
+    fn shift_arrows_select_and_cmd_c_copies_without_clearing_the_highlight() {
+        let app = AppContext::default();
+        let (copied, on_copy) = copy_sink();
+        let selection = Rc::new(RefCell::new(TranscriptSelection::default()));
+        let mut view = ChatView::new()
+            .with_messages(two_messages())
+            .with_transcript_selection(selection.clone())
+            .with_on_copy_terminal(Some(on_copy));
+
+        paint(&mut view, vec2f(600.0, 480.0), &app);
+        let recording = view.text_recording.borrow().clone();
+        let line = &recording.lines[0];
+        let caret = vec2f(line.left + 1.0, line.top + line.height / 2.0);
+
+        // A plain click copies nothing but leaves the caret where it landed.
+        let mut ctx = crate::elements::EventContext;
+        for event in [
+            DispatchedEvent::MouseDown {
+                position: caret,
+                button: 0,
+            },
+            DispatchedEvent::MouseUp {
+                position: caret,
+                button: 0,
+            },
+        ] {
+            view.dispatch_event(&event, &mut ctx, &app);
+        }
+        assert!(!selection.borrow().has_selection());
+        assert!(copied.borrow().is_empty());
+
+        // Shift+End extends from that caret to the row's end.
+        let shift = ModifiersState {
+            shift: true,
+            ..Default::default()
+        };
+        view.dispatch_event(
+            &DispatchedEvent::KeyDown {
+                key: "End".to_string(),
+                modifiers: shift,
+            },
+            &mut ctx,
+            &app,
+        );
+        assert!(
+            selection.borrow().has_selection(),
+            "Shift+End starts and extends a keyboard selection"
+        );
+        let selected = selection
+            .borrow()
+            .selected_text()
+            .expect("the keyboard selection covers text");
+        assert_eq!(
+            selected, "alpha beta",
+            "the click caret is the anchor and End is the new end"
+        );
+
+        // Cmd/Ctrl+C copies through the same handler as the drag release and
+        // leaves the highlight in place.
+        view.dispatch_event(
+            &DispatchedEvent::KeyDown {
+                key: "c".to_string(),
+                modifiers: ModifiersState {
+                    command: true,
+                    ..Default::default()
+                },
+            },
+            &mut ctx,
+            &app,
+        );
+        assert_eq!(*copied.borrow(), vec![selected.clone()]);
+        assert!(
+            selection.borrow().has_selection(),
+            "copying from the keyboard keeps the selection highlighted"
+        );
+
+        // Shift+Left pulls the end back one character without dropping the
+        // anchor: the key path extends, it does not start over.
+        view.dispatch_event(
+            &DispatchedEvent::KeyDown {
+                key: "ArrowLeft".to_string(),
+                modifiers: shift,
+            },
+            &mut ctx,
+            &app,
+        );
+        assert_eq!(
+            selection.borrow().selected_text().as_deref(),
+            Some("alpha bet"),
+            "Shift+Left moves the selection end"
+        );
+
+        // A press outside the transcript clears the highlight.
+        view.dispatch_event(
+            &DispatchedEvent::MouseDown {
+                position: vec2f(300.0, 470.0),
+                button: 0,
+            },
+            &mut ctx,
+            &app,
+        );
+        assert!(!selection.borrow().has_selection());
+    }
+
+    /// The transcript's key handling must not turn a link into selection-only:
+    /// a click on the link still reaches its own action target.
+    #[test]
+    fn a_link_click_still_opens_with_transcript_selection_wired() {
+        let app = AppContext::default();
+        let fired = Rc::new(RefCell::new(Vec::<ChatAction>::new()));
+        let recorder = fired.clone();
+        let selection = Rc::new(RefCell::new(TranscriptSelection::default()));
+        let mut view = ChatView::new()
+            .with_messages(vec![ChatMessage::from_markdown(
+                ChatRole::Assistant,
+                "see [Goble](https://goble.dev) for details",
+            )])
+            .with_transcript_selection(selection.clone())
+            .with_on_action(move |action| recorder.borrow_mut().push(action));
+
+        let commands = paint(&mut view, vec2f(600.0, 480.0), &app);
+        let origin = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { origin, text, .. } if text == "Goble" => Some(*origin),
+                _ => None,
+            })
+            .expect("the link is painted as its own run");
+        let mut ctx = crate::elements::EventContext;
+        for event in [
+            DispatchedEvent::MouseDown {
+                position: origin + vec2f(2.0, 4.0),
+                button: 0,
+            },
+            DispatchedEvent::MouseUp {
+                position: origin + vec2f(2.0, 4.0),
+                button: 0,
+            },
+        ] {
+            view.dispatch_event(&event, &mut ctx, &app);
+        }
+        assert_eq!(
+            *fired.borrow(),
+            vec![ChatAction::OpenUrl("https://goble.dev".to_string())],
+            "a click on the link is still the link's own action"
         );
         assert!(!selection.borrow().has_selection());
     }

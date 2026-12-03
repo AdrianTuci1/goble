@@ -45,7 +45,7 @@ pub use elements::{
     TerminalLineKind, TerminalStatus, Text, TextArea,
     TextInput,
     ToolCall, ToolDisplayMode, tool_fold_key,
-    ThreadListItem, ToggleButton, Toolbar, Topbar, TopbarButton, TranscriptSelection,
+    SelectionMove, ThreadListItem, ToggleButton, Toolbar, Topbar, TopbarButton, TranscriptSelection,
     TurnActivity, TurnStatus,
     TurnStatusFooter, Vector2FExt, WorkDock, WorkGroup, WorkKind, WorkKindCount, WorkRow,
     WorkSection,

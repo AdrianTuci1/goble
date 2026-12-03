@@ -135,8 +135,8 @@ pub use text::Text;
 pub use text_area::{LineRuns, TextArea};
 pub use text_input::TextInput;
 pub use text_selection::{
-    RunMetrics, SelectableLine, SelectableText, SelectedFragment, SelectionPoint, SelectionRun,
-    TranscriptSelection,
+    RunMetrics, SelectableLine, SelectableText, SelectedFragment, SelectionMove, SelectionPoint,
+    SelectionRun, TranscriptSelection,
 };
 pub use thread_list_item::ThreadListItem;
 pub use titlebar::TitleBar;

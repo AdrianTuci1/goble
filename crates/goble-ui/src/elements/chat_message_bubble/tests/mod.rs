@@ -15,7 +15,7 @@ use crate::elements::{Element, SizeConstraint};
 use crate::event::DispatchedEvent;
 use crate::geometry::vec2f;
 use crate::geometry::Vector2F;
-use crate::platform::text_atlas::{advance_width, FontWeight};
+use crate::platform::text_atlas::{advance_width, advance_width_exact, FontWeight};
 use crate::render::{RenderCommand, Renderer};
 use crate::test_util::{command_counts, render_element};
 use crate::theme::{ColorToken, FontFamily};
@@ -473,7 +473,7 @@ fn transcript_rows_are_full_width_bands_with_a_right_aligned_user_bubble() {
 
     // The user's text ends inside the bubble's own right inset, so the 10 × 16
     // padding holds on both sides.
-    let advance = advance_width(
+    let advance = advance_width_exact(
         "Salut!",
         14.0,
         FontWeight::Regular,

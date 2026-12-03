@@ -8,7 +8,7 @@
 //! selection and the clipboard read.
 
 use crate::geometry::{rectf, RectF, Vector2F};
-use crate::platform::text_atlas::{advance_width, mono_advance, FontWeight};
+use crate::platform::text_atlas::{advance_width_exact, mono_advance, FontWeight};
 use crate::theme::FontFamily;
 
 /// A character position in the recorded text: the visual line in paint order
@@ -17,6 +17,18 @@ use crate::theme::FontFamily;
 pub struct SelectionPoint {
     pub line: usize,
     pub column: usize,
+}
+
+/// A keyboard move over a recorded text flow. The transcript has no caret of
+/// its own, so a shifted key moves the selection's end from the current point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelectionMove {
+    Left,
+    Right,
+    Up,
+    Down,
+    Home,
+    End,
 }
 
 impl SelectionPoint {
@@ -68,7 +80,13 @@ impl RunMetrics {
         if text.is_empty() {
             return 0.0;
         }
-        advance_width(text, self.font_size, self.weight, self.family, self.italic)
+        if self.family == FontFamily::Mono {
+            // Monospaced runs are laid out in whole cells, so the recorded
+            // column widths are those cells, not the face's fractional pen
+            // advance.
+            return self.mono_width() * text.chars().count() as f32;
+        }
+        advance_width_exact(text, self.font_size, self.weight, self.family, self.italic)
     }
 
     /// The width one monospaced cell is drawn at. Drawing rounds every glyph
@@ -223,6 +241,10 @@ pub struct TranscriptSelection {
     text: SelectableText,
     anchor: Option<SelectionPoint>,
     cursor: Option<SelectionPoint>,
+    /// The position a keyboard selection resumes from: a plain click copies
+    /// nothing but still leaves the caret where the user pressed, so Shift+Arrow
+    /// selects from there.
+    caret: Option<SelectionPoint>,
     dragging: bool,
 }
 
@@ -232,6 +254,7 @@ impl TranscriptSelection {
         self.text = text;
         self.anchor = Some(point);
         self.cursor = Some(point);
+        self.caret = Some(point);
         self.dragging = true;
     }
 
@@ -240,6 +263,7 @@ impl TranscriptSelection {
     pub fn extend(&mut self, point: SelectionPoint) {
         if self.dragging {
             self.cursor = Some(point);
+            self.caret = Some(point);
         }
     }
 
@@ -264,6 +288,49 @@ impl TranscriptSelection {
         self.anchor.is_some() && self.cursor.is_some()
     }
 
+    /// Where the selection ends (or where a plain click left the caret).
+    pub fn cursor(&self) -> Option<SelectionPoint> {
+        self.cursor.or(self.caret)
+    }
+
+    /// The frozen text the selection was made over.
+    pub fn text(&self) -> &SelectableText {
+        &self.text
+    }
+
+    /// The selected text, if the gesture covers more than one character. This
+    /// is the clipboard body; unlike [`finish`](Self::finish) it does not end
+    /// the gesture, so Cmd/Ctrl+C keeps the highlight in place.
+    pub fn selected_text(&self) -> Option<String> {
+        let (anchor, cursor) = (self.anchor?, self.cursor?);
+        if anchor == cursor {
+            return None;
+        }
+        let text = self.text.text_between(anchor, cursor);
+        (!text.is_empty()).then_some(text)
+    }
+
+    /// Start a keyboard selection at `point` over `text`, replacing any pointer
+    /// drag in progress. The anchor and cursor begin together; the caller then
+    /// extends the cursor with the arrow/Home/End keys.
+    pub fn begin_keyboard(&mut self, text: SelectableText, point: SelectionPoint) {
+        self.text = text;
+        self.anchor = Some(point);
+        self.cursor = Some(point);
+        self.caret = Some(point);
+        self.dragging = false;
+    }
+
+    /// Move the keyboard selection's end. Unlike [`extend`](Self::extend) this
+    /// works whether or not a pointer drag started it, so Shift+Arrow can
+    /// continue a drag selection.
+    pub fn extend_keyboard(&mut self, point: SelectionPoint) {
+        if self.anchor.is_some() {
+            self.cursor = Some(point);
+            self.caret = Some(point);
+        }
+    }
+
     /// Finish the drag. Returns the text to copy when the gesture covered more
     /// than the one character a plain click lands on; a click copies nothing, so
     /// it never replaces the clipboard. The highlight stays until a later press
@@ -273,10 +340,15 @@ impl TranscriptSelection {
         let (anchor, cursor) = (self.anchor?, self.cursor?);
         if anchor == cursor {
             // A click selects one character but copies nothing; it must not
-            // leave that character highlighted either.
-            self.cancel();
+            // leave that character highlighted either. The caret stays where
+            // the press landed so Shift+Arrow can select from it.
+            self.text.clear();
+            self.anchor = None;
+            self.cursor = None;
+            self.caret = Some(cursor);
             return None;
         }
+        self.caret = Some(cursor);
         let text = self.text.text_between(anchor, cursor);
         if text.is_empty() {
             None
@@ -290,6 +362,7 @@ impl TranscriptSelection {
         self.text.clear();
         self.anchor = None;
         self.cursor = None;
+        self.caret = None;
         self.dragging = false;
     }
 
@@ -355,6 +428,76 @@ impl SelectableText {
             height: run.height,
             runs: vec![run],
         });
+    }
+
+    /// The last selectable position in the flow, where a keyboard selection
+    /// starts when the user has not clicked anywhere yet.
+    pub fn end_point(&self) -> SelectionPoint {
+        let Some(last) = self.lines.len().checked_sub(1) else {
+            return SelectionPoint::new(0, 0);
+        };
+        let count = self.lines[last].char_count();
+        SelectionPoint::new(last, count.saturating_sub(1))
+    }
+
+    /// Clamp a point to a character that exists in this recording. A caret
+    /// left over from an earlier frame may name a row or column the new text no
+    /// longer has.
+    pub fn clamp_point(&self, point: SelectionPoint) -> SelectionPoint {
+        if self.lines.is_empty() {
+            return SelectionPoint::new(0, 0);
+        }
+        let line = point.line.min(self.lines.len() - 1);
+        let count = self.lines[line].char_count();
+        SelectionPoint::new(line, point.column.min(count.saturating_sub(1)))
+    }
+
+    /// Move `point` one keyboard step, clamping at the ends of the flow.
+    pub fn move_point(&self, point: SelectionPoint, movement: SelectionMove) -> SelectionPoint {
+        if self.lines.is_empty() {
+            return point;
+        }
+        let point = self.clamp_point(point);
+        let line_count = self.lines[point.line].char_count();
+        match movement {
+            SelectionMove::Left => {
+                if point.column > 0 {
+                    SelectionPoint::new(point.line, point.column - 1)
+                } else if point.line > 0 {
+                    let previous = self.lines[point.line - 1].char_count();
+                    SelectionPoint::new(point.line - 1, previous.saturating_sub(1))
+                } else {
+                    point
+                }
+            }
+            SelectionMove::Right => {
+                if point.column + 1 < line_count {
+                    SelectionPoint::new(point.line, point.column + 1)
+                } else if point.line + 1 < self.lines.len() {
+                    SelectionPoint::new(point.line + 1, 0)
+                } else {
+                    point
+                }
+            }
+            SelectionMove::Up => {
+                if point.line > 0 {
+                    self.clamp_point(SelectionPoint::new(point.line - 1, point.column))
+                } else {
+                    point
+                }
+            }
+            SelectionMove::Down => {
+                if point.line + 1 < self.lines.len() {
+                    self.clamp_point(SelectionPoint::new(point.line + 1, point.column))
+                } else {
+                    point
+                }
+            }
+            SelectionMove::Home => SelectionPoint::new(point.line, 0),
+            SelectionMove::End => {
+                SelectionPoint::new(point.line, line_count.saturating_sub(1))
+            }
+        }
     }
 
     /// The position under a pointer. A pointer below the last line belongs to
@@ -694,5 +837,32 @@ mod tests {
         assert_eq!(text.lines.len(), 1);
         assert_eq!(text.lines[0].text(), "bold plain");
         assert_eq!(text.lines[0].char_count(), 10);
+    }
+
+    #[test]
+    fn a_keyboard_move_walks_the_recorded_rows() {
+        let mut text = SelectableText::default();
+        text.lines.push(line(0.0, "one"));
+        text.lines.push(line(20.0, "two"));
+        assert_eq!(text.end_point(), SelectionPoint::new(1, 2));
+        let start = SelectionPoint::new(0, 0);
+        assert_eq!(text.move_point(start, SelectionMove::Right), SelectionPoint::new(0, 1));
+        let end_of_first = SelectionPoint::new(0, 2);
+        assert_eq!(
+            text.move_point(end_of_first, SelectionMove::Right),
+            SelectionPoint::new(1, 0)
+        );
+        assert_eq!(
+            text.move_point(SelectionPoint::new(1, 0), SelectionMove::Left),
+            SelectionPoint::new(0, 2)
+        );
+        assert_eq!(
+            text.move_point(SelectionPoint::new(1, 1), SelectionMove::End),
+            SelectionPoint::new(1, 2)
+        );
+        assert_eq!(
+            text.move_point(SelectionPoint::new(1, 1), SelectionMove::Home),
+            SelectionPoint::new(1, 0)
+        );
     }
 }

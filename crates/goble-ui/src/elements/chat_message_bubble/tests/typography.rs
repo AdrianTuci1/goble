@@ -276,10 +276,20 @@ fn the_user_bubble_is_right_aligned_and_capped() {
         band.0.max_x(),
         width - chat_typography::USER_BUBBLE_RIGHT_INSET,
     );
-    approx(
-        "the narrow lane's 82% cap",
-        band.0.width(),
-        chat_typography::user_bubble_max_width(width),
+    // The narrow lane takes the 82% cap rather than the 70.2% one. The
+    // bubble hugs its long prompt up to that cap; exact glyph advances can
+    // leave the final word on the line under the cap instead of a rounded-up
+    // pixel per character past it.
+    let narrow_cap = chat_typography::user_bubble_max_width(width);
+    assert!(
+        band.0.width() <= narrow_cap + 0.01,
+        "the narrow lane never passes its 82% cap: {} against {narrow_cap}",
+        band.0.width()
+    );
+    assert!(
+        band.0.width() > narrow_cap * 0.9,
+        "the long prompt fills most of its cap rather than falling back to 70.2%: {} against {narrow_cap}",
+        band.0.width()
     );
     approx("the user bubble's radius", band.1, 20.0);
     // The long prompt wraps, so its height is a whole number of 14 / 22 lines
@@ -332,7 +342,7 @@ fn the_user_bubble_is_right_aligned_and_capped() {
             ..
         } = command
         {
-            let advance = crate::platform::text_atlas::advance_width(
+            let advance = crate::platform::text_atlas::advance_width_exact(
                 text,
                 *font_size,
                 *font_weight,
@@ -356,7 +366,7 @@ fn the_user_bubble_is_right_aligned_and_capped() {
             ..
         } = command
         {
-            let advance = crate::platform::text_atlas::advance_width(
+            let advance = crate::platform::text_atlas::advance_width_exact(
                 text,
                 *font_size,
                 *font_weight,

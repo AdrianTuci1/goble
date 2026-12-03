@@ -28,18 +28,24 @@ impl Drop for PathGuard {
     }
 }
 
-/// A `pbcopy` early on `PATH` that records what the app copied, so the test
-/// reads exactly what the real handler wrote.
-fn fake_pbcopy(dir: &Path) -> std::path::PathBuf {
+/// A clipboard helper early on `PATH` that records what the app copied, so
+/// the test reads exactly what the real handler wrote. macOS drives `pbcopy`;
+/// Linux prefers `wl-copy` (the first candidate in the app's clipboard list).
+fn fake_clipboard(dir: &Path) -> std::path::PathBuf {
     let target = dir.join("copied.txt");
-    let script = dir.join("pbcopy");
+    let helper = if cfg!(target_os = "macos") {
+        "pbcopy"
+    } else {
+        "wl-copy"
+    };
+    let script = dir.join(helper);
     let body = format!("#!/bin/sh\ncat > '{}'\n", target.display());
-    std::fs::write(&script, body).expect("write fake pbcopy");
+    std::fs::write(&script, body).expect("write fake clipboard helper");
     let mut permissions = std::fs::metadata(&script)
-        .expect("stat fake pbcopy")
+        .expect("stat fake clipboard helper")
         .permissions();
     permissions.set_mode(0o755);
-    std::fs::set_permissions(&script, permissions).expect("make fake pbcopy executable");
+    std::fs::set_permissions(&script, permissions).expect("make fake clipboard helper executable");
     target
 }
 
@@ -49,7 +55,7 @@ fn a_transcript_drag_lands_on_the_system_clipboard() {
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
     let clipboard_dir = tempfile::tempdir().expect("clipboard dir");
-    let copied_path = fake_pbcopy(clipboard_dir.path());
+    let copied_path = fake_clipboard(clipboard_dir.path());
     let previous_path = std::env::var_os("PATH").unwrap_or_default();
     let mut path = std::ffi::OsString::from(clipboard_dir.path());
     path.push(":");
@@ -74,8 +80,8 @@ fn a_transcript_drag_lands_on_the_system_clipboard() {
         .expect("user row");
 
     let root = RootView::new(&AppContext::default(), &desktop, None);
+    let state = root.state_rc();
     {
-        let state = root.state_rc();
         let mut s = state.borrow_mut();
         s.show_workspace_choice = false;
         s.show_llm_key_banner = false;
@@ -86,6 +92,7 @@ fn a_transcript_drag_lands_on_the_system_clipboard() {
             .conversation_id = conversation;
         s.refresh_messages(&desktop);
     }
+    let selection = state.borrow().pane_transcript_selection(1);
 
     let app = AppContext::default();
     let mut root: Box<dyn Element> = Box::new(root);
@@ -119,10 +126,28 @@ fn a_transcript_drag_lands_on_the_system_clipboard() {
         root.dispatch_event(&event, &mut ctx, &app);
     }
 
+    let selected = selection
+        .borrow()
+        .selected_text()
+        .expect("the drag leaves a non-empty selection over the recorded transcript");
+    assert!(
+        selected.contains("COPY MARKER"),
+        "the selection covers the text the pointer dragged over, got {selected:?}"
+    );
+    assert!(
+        selection.borrow().has_selection(),
+        "the release keeps the selected paragraph highlighted"
+    );
+
     let copied = std::fs::read_to_string(&copied_path).unwrap_or_default();
     assert!(
         copied.contains("COPY MARKER"),
         "the release must copy the dragged text, got {copied:?}"
+    );
+    assert_eq!(
+        copied.trim_end_matches('\n'),
+        selected,
+        "the clipboard body is exactly the selected text"
     );
 }
 

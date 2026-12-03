@@ -532,11 +532,9 @@ fn verb_group_header(
     // under the pointer, or with one of its member rows under it — the states
     // an open call or a run under the pointer reads in.
     let active = open || hovered || member_hovered;
-    let base = app.theme.color(if active {
-        ColorToken::Text
-    } else {
-        ColorToken::Muted
-    });
+    // The row stays in the quiet ink even under the pointer: the hover is a
+    // muted band, not a second emphasis tier.
+    let base = app.theme.color(ColorToken::Muted);
     // DSH's disclosure row: plain words at 13 / 24 in the quiet ink (hover /
     // open reads primary). The group carries no glyph, only the chevron the
     // expanded body reveals through its rows.
@@ -561,14 +559,7 @@ fn verb_group_header(
         "chevron-right"
     })
     .with_size(12.0)
-    .with_theme_color(
-        if active {
-            ColorToken::Text
-        } else {
-            ColorToken::Muted
-        },
-        app,
-    )
+    .with_theme_color(ColorToken::Muted, app)
     .finish();
     let row = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
@@ -582,7 +573,7 @@ fn verb_group_header(
     let key = key.to_string();
     let close_key = key.clone();
     HoverRow::new(row)
-        .with_corner_radius(chat_typography::card_radius(app))
+        .with_corner_radius(6.0)
         .with_hover_inset(tool_row_hover_inset())
         .with_hover_key(hover.clone(), key.clone())
         .with_on_click(move || {
@@ -1041,7 +1032,7 @@ pub(super) fn tool_call_header(
     let hover_key = key.to_string();
     let toggle_key = key.to_string();
     HoverRow::new(row)
-        .with_corner_radius(chat_typography::card_radius(app))
+        .with_corner_radius(6.0)
         .with_hover_inset(tool_row_hover_inset())
         .with_hover_key(hover.clone(), hover_key)
         .with_on_click(move || {

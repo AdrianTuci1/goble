@@ -617,8 +617,8 @@ fn lists_draw_muted_bullets_and_ordered_numbers() {
     assert_eq!(
         markers,
         vec![
-            ("• ", app.theme.color(ColorToken::Muted)),
-            ("• ", app.theme.color(ColorToken::Muted)),
+            ("• ", app.theme.color(ColorToken::Text)),
+            ("• ", app.theme.color(ColorToken::Text)),
             ("1. ", app.theme.color(ColorToken::Muted)),
             ("2. ", app.theme.color(ColorToken::Muted)),
         ],

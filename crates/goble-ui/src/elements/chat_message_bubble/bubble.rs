@@ -1028,7 +1028,14 @@ impl ChatMessageBubble {
                 .with_child(
                     self.recorded_text(
                         Text::new(marker)
-                            .with_color(chat_typography::chat_ink_quiet(app))
+                            // Bullets read in the body ink, a touch heavier
+                            // than the list text; ordered numbers stay quiet.
+                            .with_color(if start.is_some() {
+                                chat_typography::chat_ink_quiet(app)
+                            } else {
+                                app.theme.color(ColorToken::Text)
+                            })
+                            .with_weight(FontWeight::SemiBold)
                             .with_font_family(chat_typography::chat_font(app))
                             .with_font_size(chat_typography::BODY_SIZE)
                             .with_line_height(chat_typography::BODY_LH),

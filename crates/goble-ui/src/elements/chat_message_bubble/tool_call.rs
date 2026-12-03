@@ -187,7 +187,10 @@ fn tool_subject_color(
 /// does not move: only the painted band grows, so the text stays on the prose
 /// column and the highlight reads as a small card around it.
 fn tool_row_hover_inset() -> EdgeInsets {
-    EdgeInsets::new(6.0, 2.0, 6.0, 2.0)
+    // The band sits a couple of pixels higher than the row box, so the row's
+    // text reads centred inside it (the text's optical centre is above the
+    // box's centre).
+    EdgeInsets::new(6.0, 4.0, 6.0, 0.0)
 }
 
 /// A process-row run: the Settings family, so both a row's words and its
@@ -632,6 +635,7 @@ fn verb_group_header(
     let close_key = key.clone();
     HoverRow::new(row)
         .with_corner_radius(6.0)
+        .with_hover_token(ColorToken::SurfaceRaised)
         .with_hover_inset(tool_row_hover_inset())
         .with_hover_key(hover.clone(), key.clone())
         .with_on_click(move || {
@@ -1175,6 +1179,7 @@ pub(super) fn tool_call_header(
     let toggle_key = key.to_string();
     HoverRow::new(row)
         .with_corner_radius(6.0)
+        .with_hover_token(ColorToken::SurfaceRaised)
         .with_hover_inset(tool_row_hover_inset())
         .with_hover_key(hover.clone(), hover_key)
         .with_on_click(move || {

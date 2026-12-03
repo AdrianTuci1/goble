@@ -712,6 +712,7 @@ fn session_row(
         .with_viewport_height(state.window_size.y)
         // The app owns the tray: labels, icons, separators and availability.
         .with_menu_items(session_menu_items(state, actions, entry))
+        .with_leading_mark(section != "Conversations")
         .finish()
 }
 

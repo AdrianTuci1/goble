@@ -286,6 +286,8 @@ pub struct ConversationListItem {
     status: ConversationStatus,
     /// Which harness the conversation runs on. The card leads with its mark.
     harness: String,
+    /// Loose conversations drop the leading mark so their text is flush.
+    leading_mark: bool,
     ui: Rc<RefCell<AgentCardUi>>,
     on_select: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
     on_delete: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
@@ -340,6 +342,7 @@ impl ConversationListItem {
             starred: false,
             status: ConversationStatus::Default,
             harness: "goble".to_string(),
+            leading_mark: true,
             ui,
             on_select: None,
             on_delete: None,
@@ -382,6 +385,11 @@ impl ConversationListItem {
 
     /// Set what the card's status square reports: gray, yellow, red or green,
     /// one per [`ConversationStatus`].
+    pub fn without_leading_mark(mut self) -> Self {
+        self.leading_mark = false;
+        self
+    }
+
     pub fn with_status(mut self, status: ConversationStatus) -> Self {
         self.status = status;
         self
@@ -506,12 +514,18 @@ impl ConversationListItem {
             .with_overlay(badge, vec2f(STATUS_BADGE_OFFSET, STATUS_BADGE_OFFSET))
             .finish();
 
-        let title = Flex::row()
-            .with_cross_axis_alignment(CrossAxisAlignment::Center)
-            .with_spacing(HARNESS_GAP)
-            .with_child(harness)
-            .with_child(name_row)
-            .finish();
+        let title = if self.leading_mark {
+            Flex::row()
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_spacing(HARNESS_GAP)
+                .with_child(harness)
+                .with_child(name_row)
+                .finish()
+        } else {
+            // Flush: no leading harness slot, so the title starts at the card's
+            // own left padding.
+            name_row
+        };
 
         let mut text_column = Flex::column()
             .with_cross_axis_alignment(CrossAxisAlignment::Start)
@@ -3909,6 +3923,9 @@ pub struct SidebarSessionRow {
     /// time (the row itself uses the compact label).
     updated_at: Option<String>,
     harness: String,
+    /// A project's conversation leads with the harness mark; a loose
+    /// conversation in the "Conversations" group is flush with its card.
+    leading_mark: bool,
     remote: bool,
     starred: bool,
     /// Archived rows keep the row's geometry but read as history: muted title,
@@ -3950,6 +3967,11 @@ pub struct SidebarSessionRow {
 }
 
 impl SidebarSessionRow {
+    pub fn with_leading_mark(mut self, leading: bool) -> Self {
+        self.leading_mark = leading;
+        self
+    }
+
     pub fn new(
         id: impl Into<String>,
         title: impl Into<String>,
@@ -3964,6 +3986,7 @@ impl SidebarSessionRow {
             directory: None,
             updated_at: None,
             harness: "goble".to_string(),
+            leading_mark: true,
             remote: false,
             starred: false,
             archived: false,
@@ -3996,6 +4019,11 @@ impl SidebarSessionRow {
 
     pub fn with_group(mut self, group: impl Into<String>) -> Self {
         self.group = group.into();
+        self
+    }
+
+    pub fn without_leading_mark(mut self) -> Self {
+        self.leading_mark = false;
         self
     }
 
@@ -4503,13 +4531,16 @@ impl SidebarSessionRow {
             )
             .finish()
         };
-        let row = Flex::row()
+        let mut row = Flex::row()
             .with_main_axis_size(MainAxisSize::Max)
-            .with_cross_axis_alignment(CrossAxisAlignment::Center)
-            .with_child(self.status_glyph(app))
+            .with_cross_axis_alignment(CrossAxisAlignment::Center);
+        if self.leading_mark {
+            row = row.with_child(self.status_glyph(app));
+        }
+        let row = row
             .with_child(
                 Expanded::new(
-                    Padding::new(title, EdgeInsets::new(SIDEBAR_LABEL_GAP, 0.0, 6.0, 0.0)).finish(),
+                    Padding::new(title, EdgeInsets::new(if self.leading_mark { SIDEBAR_LABEL_GAP } else { 0.0 }, 0.0, 6.0, 0.0)).finish(),
                 )
                 .finish(),
             )

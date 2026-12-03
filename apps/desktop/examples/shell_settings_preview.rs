@@ -1852,7 +1852,7 @@ fn main() -> anyhow::Result<()> {
                 {
                     s.conversations = vec![ConversationEntry::new(
                         "loose-preview",
-                        "Loose conversation",
+                        "Deploy Staging Pipeline",
                         "A conversation outside any project",
                         "10:42",
                     )

@@ -414,10 +414,29 @@ pub async fn generate_title(
     if prompt.is_empty() || model.trim().is_empty() {
         return None;
     }
-    let response = provider
+    log::info!(
+        "title request route provider={} model={} prompt={:?}",
+        provider_name,
+        model,
+        prompt
+    );
+    let response = match provider
         .complete(title_request(provider_name, model, prompt))
         .await
-        .ok()?;
+    {
+        Ok(response) => response,
+        Err(error) => {
+            log::warn!("title request failed: {error:#}");
+            return None;
+        }
+    };
+    log::info!(
+        "title response route provider={} model={} bytes={} content={:?}",
+        provider_name,
+        model,
+        response.content.len(),
+        response.content
+    );
     parse_title(&response.content)
 }
 
@@ -454,18 +473,30 @@ pub async fn generate_and_store_title(
     }
     let fallback = deterministic_subject(prompt);
     let current = conversation_title(desktop, conversation_id)?;
+    log::info!(
+        "title store before: conversation={conversation_id} stored={current:?} fallback={fallback:?} prompt={prompt:?}"
+    );
     if !title_owned_by_app(&current, fallback.as_deref()) {
+        log::info!(
+            "title skipped: conversation={conversation_id} stored title {current:?} is user-owned"
+        );
         return None;
     }
     let title = generate_title(provider, provider_name, model, prompt).await?;
     let current = conversation_title(desktop, conversation_id)?;
     if !title_owned_by_app(&current, fallback.as_deref()) {
+        log::info!(
+            "title discarded: conversation={conversation_id} was renamed to {current:?} while in flight"
+        );
         return None;
     }
     if let Err(error) = desktop.set_chat_title(conversation_id, &title) {
         log::warn!("set_chat_title for {conversation_id} failed: {error}");
         return None;
     }
+    log::info!(
+        "title stored: conversation={conversation_id} was={current:?} now={title:?}"
+    );
     Some(title)
 }
 
@@ -487,8 +518,25 @@ pub fn spawn_title_generation(
     if conversation_id.is_empty() || prompt.trim().is_empty() {
         return false;
     }
-    let (provider, resolved_model) = desktop.resolve_llm_provider(provider_name, model);
+    // The title must use the session's main route. An empty model on the
+    // caller's side means "the configured default", not "no model": resolve it
+    // here before asking the provider factory, exactly as the turn does.
+    let requested_model = if model.trim().is_empty() {
+        desktop.default_model(provider_name)
+    } else {
+        model.to_string()
+    };
+    let (provider, resolved_model) =
+        desktop.resolve_llm_provider(provider_name, &requested_model);
+    log::info!(
+        "title spawn route: requested_provider={provider_name:?} requested_model={model:?} resolved_model_input={requested_model:?} resolved_provider={} resolved_model={resolved_model:?}",
+        provider.name()
+    );
     if provider.name() == "mock" || resolved_model.trim().is_empty() {
+        log::warn!(
+            "title spawn declined: conversation={conversation_id} provider={} model={resolved_model:?}",
+            provider.name()
+        );
         return false;
     }
     let desktop = Arc::clone(desktop);
@@ -828,6 +876,84 @@ mod tests {
                 .map(|chat| chat.title),
             Some("Planul de lansare".to_string())
         );
+    }
+
+    /// 987/990: a configured provider route replaces the fallback through the
+    /// same spawn path the app uses, and the stored chat title becomes the model
+    /// title (not the prompt). The local endpoint stands in for the real
+    /// provider so the request/route/store chain is exercised end to end.
+    #[test]
+    fn a_configured_provider_route_replaces_the_fallback_through_spawn() {
+        let _ = env_logger::builder().is_test(true).try_init();
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut buffer = [0u8; 8192];
+            let _ = stream.read(&mut buffer);
+            let body = concat!(
+                "data: {\"id\":\"title\",\"object\":\"chat.completion.chunk\",\"model\":\"title-test\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Generated Subject\"},\"finish_reason\":null}]}\n\n",
+                "data: {\"id\":\"title\",\"object\":\"chat.completion.chunk\",\"model\":\"title-test\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":2,\"total_tokens\":3}}\n\n",
+                "data: [DONE]\n\n"
+            );
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(response.as_bytes());
+        });
+
+        let dir = tempfile::tempdir().expect("temp thread-store dir");
+        let desktop = Arc::new(DesktopState::new(
+            goble_core::store::Store::open_in_memory().expect("in-memory store"),
+            goble_desktop_service::ThreadStore::new(dir.path()).expect("thread store"),
+        ));
+        desktop
+            .set_llm_setting(
+                "openai",
+                "test-key",
+                Some(&format!("http://{addr}/v1")),
+                "title-test",
+                None,
+            )
+            .expect("provider setting");
+        let chat = placeholder_conversation(&desktop);
+        let prompt = "Ship the release notes to staging";
+        let fallback = deterministic_subject(prompt).expect("the fallback");
+        desktop
+            .set_chat_title(&chat, &fallback)
+            .expect("write fallback");
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let (resolved, resolved_model) = desktop.resolve_llm_provider("openai", "title-test");
+        assert_ne!(resolved.name(), "mock", "a real route is configured");
+        runtime.block_on(async {
+            assert!(
+                spawn_title_generation(&desktop, &chat, prompt, "openai", "title-test"),
+                "a configured route starts a title request"
+            );
+            for _ in 0..100 {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                let changed = desktop
+                    .list_chats()
+                    .into_iter()
+                    .find(|candidate| candidate.id == chat)
+                    .is_some_and(|candidate| candidate.title == "Generated Subject");
+                if changed {
+                    break;
+                }
+            }
+        });
+        let _ = server.join();
+        let stored = desktop
+            .list_chats()
+            .into_iter()
+            .find(|c| c.id == chat)
+            .map(|c| c.title)
+            .unwrap_or_default();
+        assert_eq!(stored, "Generated Subject", "fallback replaced by provider");
+        assert_ne!(stored, prompt, "the title is not the raw prompt");
     }
 
     /// With no provider configured nothing is requested and the deterministic

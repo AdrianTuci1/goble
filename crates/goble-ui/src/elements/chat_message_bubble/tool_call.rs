@@ -616,6 +616,9 @@ fn verb_group_header(
     .with_size(12.0)
     .with_theme_color(ColorToken::Muted, app)
     .finish();
+    let chevron = crate::elements::Container::new(chevron)
+        .with_padding(crate::elements::EdgeInsets::new(0.0, 0.0, 0.0, 6.0))
+        .finish();
     let row = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
@@ -1153,6 +1156,9 @@ pub(super) fn tool_call_header(
     .with_size(12.0)
     .with_color(text_ink)
     .finish();
+    let chevron = crate::elements::Container::new(chevron)
+        .with_padding(crate::elements::EdgeInsets::new(0.0, 0.0, 0.0, 6.0))
+        .finish();
     let mut row = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)

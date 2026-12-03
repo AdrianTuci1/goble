@@ -276,7 +276,10 @@ impl UiState {
     pub fn finish_turn(&mut self, pane_id: u64, outcome: TurnOutcome) {
         let conversation_id = self.pane_conversation_id(pane_id).unwrap_or_default();
         if matches!(outcome, TurnOutcome::Success) && !conversation_id.is_empty() {
-            if self.selected_id.as_deref() == Some(conversation_id.as_str()) {
+            let visible = self.selected_id.as_deref() == Some(conversation_id.as_str())
+                || self.pane_conversation_id(self.active_pane_id).as_deref()
+                    == Some(conversation_id.as_str());
+            if visible {
                 self.read_conversations.insert(conversation_id.clone());
             } else {
                 self.read_conversations.remove(&conversation_id);

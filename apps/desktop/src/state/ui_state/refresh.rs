@@ -989,7 +989,7 @@ impl UiState {
             }
             match rt.agent_state {
                 PaneAgentState::Idle => return ConversationStatus::Stopped,
-                PaneAgentState::Done => return ConversationStatus::Success,
+                PaneAgentState::Done => return self.finished_status(conversation_id),
                 // No turn observed in this run: the conversation's own history
                 // is the only honest report (a restored pane lands here).
                 PaneAgentState::Unknown => {}
@@ -999,15 +999,19 @@ impl UiState {
             }
         }
         if has_agent_reply {
-            // DSH's green dot means an UNREAD finished turn; a conversation
-            // the reader has already opened stays neutral.
-            if self.read_conversations.contains(conversation_id) {
-                ConversationStatus::Default
-            } else {
-                ConversationStatus::Success
-            }
+            self.finished_status(conversation_id)
         } else {
             ConversationStatus::Default
+        }
+    }
+
+    /// A finished turn is green only while unread: the conversation the reader
+    /// is looking at (or has opened) stays neutral.
+    fn finished_status(&self, conversation_id: &str) -> ConversationStatus {
+        if self.read_conversations.contains(conversation_id) {
+            ConversationStatus::Default
+        } else {
+            ConversationStatus::Success
         }
     }
 

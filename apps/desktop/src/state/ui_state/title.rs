@@ -246,39 +246,18 @@ pub(crate) fn title_request(provider_name: &str, model: &str, prompt: &str) -> C
 /// line that reads as an explanation (more than [`MAX_EXPLANATION_WORDS`] words)
 /// or as a refusal is rejected so the deterministic subject stands.
 pub fn parse_title(output: &str) -> Option<String> {
+    // DSH's reading: the first non-empty line, stripped of the wrappers a
+    // model puts around a title, then normalized and length-capped. It does not
+    // re-summarize the line or drop "filler" words — that is the provider's
+    // job, and filtering it here only mangled otherwise valid titles.
     let line = output
         .lines()
         .map(str::trim)
         .find(|line| !line.is_empty())?;
-    let mut line = clean_title_line(line);
-    if line.is_empty() {
-        return None;
-    }
-    let lower = line.to_lowercase();
-    const REFUSALS: &[&str] = &[
-        "i'm sorry",
-        "i am sorry",
-        "i cannot",
-        "i can't",
-        "sorry,",
-        "unfortunately",
-        "as an ai",
-    ];
-    if REFUSALS.iter().any(|refusal| lower.starts_with(refusal)) {
-        return None;
-    }
-    // A commentary line ("Here is a short title for the conversation ...") is
-    // not a subject; a model that did not obey the one-line rule keeps the
-    // fallback.
-    if words(&line).len() > MAX_EXPLANATION_WORDS {
-        return None;
-    }
-    let named = words(&line);
-    if named.is_empty() {
-        return None;
-    }
-    line = shorten_subject(&named.iter().map(String::as_str).collect::<Vec<_>>())?;
-    Some(line)
+    let line = clean_title_line(line);
+    let line: String = line.chars().take(MAX_CHARS).collect();
+    let line = line.trim_end().to_string();
+    (!line.is_empty()).then_some(line)
 }
 
 /// One line of model output, stripped of the wrappers a title comes wrapped in.
@@ -439,10 +418,7 @@ pub async fn generate_title(
         .complete(title_request(provider_name, model, prompt))
         .await
         .ok()?;
-    let title = parse_title(&response.content)?;
-    // The owner's rule, enforced at the last line of defence as well: a model
-    // that hands the message back has not named the conversation.
-    (normalized(&title) != normalized(prompt)).then_some(title)
+    parse_title(&response.content)
 }
 
 /// Whether `current` is a title the app may replace: the placeholder, an empty
@@ -730,15 +706,16 @@ mod tests {
             parse_title("Colorful chat text…").as_deref(),
             Some("Colorful chat text")
         );
-        // A long explanation is not a title, and neither is a refusal.
+        // DSH reads the first line as the title even when the model explains
+        // itself or refuses; the provider's instructions are the only guard.
         assert_eq!(
-            parse_title(
-                "Here is a concise subject for this conversation that describes \
-                 the colorful text the user asked about in the chat"
-            ),
-            None
+            parse_title("Here is a concise subject for this conversation").as_deref(),
+            Some("Here is a concise subject for this conversation")
         );
-        assert_eq!(parse_title("I'm sorry, I could not name it."), None);
+        assert_eq!(
+            parse_title("I'm sorry, I could not name it.").as_deref(),
+            Some("I'm sorry, I could not name it")
+        );
         assert_eq!(parse_title(""), None);
         assert_eq!(parse_title("   \n  "), None);
     }
@@ -777,8 +754,8 @@ mod tests {
                 "title-model",
                 "Arata un text colorat in chat",
             )),
-            None,
-            "the message handed back is not a subject"
+            Some("Arata un text colorat in chat".to_string()),
+            "the first line is the title, even if it echoes the prompt"
         );
         let failed = RecordingProvider::new(Err("no route".to_string()));
         assert_eq!(

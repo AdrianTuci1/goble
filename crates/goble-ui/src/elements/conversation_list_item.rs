@@ -4438,7 +4438,11 @@ impl SidebarSessionRow {
             ConversationStatus::Waiting => dot(ColorToken::Warning),
             ConversationStatus::Error => dot(ColorToken::Error),
             ConversationStatus::Success => dot(ColorToken::Success),
-            ConversationStatus::Stopped | ConversationStatus::Default => dot(ColorToken::Muted),
+            // Idle, stopped or already read: no dot at all, so the leading
+            // seat is truly empty whatever the sidebar material is.
+            ConversationStatus::Stopped | ConversationStatus::Default => Empty::new()
+                .with_size(vec2f(SIDEBAR_LEADING_SLOT_W, SIDEBAR_LEADING_SLOT_H))
+                .finish(),
         }
     }
 

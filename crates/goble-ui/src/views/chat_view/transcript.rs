@@ -1436,7 +1436,9 @@ impl ChatView {
         // the input's chrome rather than as the tail of the message above them.
         let mut footer = Flex::column()
             .with_main_axis_size(MainAxisSize::Min)
-            .with_cross_axis_alignment(CrossAxisAlignment::Start)
+            // Stretch gives the affordance row the transcript's full width;
+            // its own main-axis End puts Fork/usage on the right text edge.
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
             .with_spacing(2.0);
         // The summary closes the agent's reply, just above the branch/fork and
         // usage affordances.

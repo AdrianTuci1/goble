@@ -3792,6 +3792,15 @@ impl Element for SidebarActionRow {
             if let Some(token) = fill {
                 renderer.fill_rounded_rect(card, app.theme.color(token), SIDEBAR_ROW_RADIUS);
             }
+            if self.selected {
+                // The selected action chip carries its own 1 px casing.
+                renderer.stroke_rect(
+                    card,
+                    app.theme.color(ColorToken::Border),
+                    1.0,
+                    SIDEBAR_ROW_RADIUS,
+                );
+            }
             renderer.clip_rect(card);
         }
         if let Some(child) = self.child.as_mut() {

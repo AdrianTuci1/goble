@@ -311,8 +311,14 @@ fn agents_view(
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch);
     let _ = search;
-    column = column.with_child(new_conversation);
-    column = column.with_child(automations);
+    // A small gap between the three top actions keeps their chip casings from
+    // touching (and their hover bands from overlapping).
+    column = column.with_child(
+        Padding::new(new_conversation, EdgeInsets::new(0.0, 0.0, 0.0, 2.0)).finish(),
+    );
+    column = column.with_child(
+        Padding::new(automations, EdgeInsets::new(0.0, 0.0, 0.0, 2.0)).finish(),
+    );
     column = column.with_child(customizations);
     column = column.with_child(Expanded::new(list).finish());
     // Settings sits a little above the window's bottom edge (owner request),

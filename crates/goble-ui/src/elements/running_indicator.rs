@@ -105,6 +105,12 @@ impl Element for RunningIndicator {
     fn origin(&self) -> Option<Point> {
         self.origin
     }
+
+    fn wants_animation(&self) -> bool {
+        // The spinner's frame advances with the app's clock; keep the frame
+        // loop running while one is visible.
+        true
+    }
 }
 
 #[cfg(test)]

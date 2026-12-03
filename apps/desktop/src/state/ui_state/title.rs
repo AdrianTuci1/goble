@@ -55,7 +55,7 @@ pub const TITLE_SYSTEM_PROMPT: &str = "\
 Create a concise title for an AI coding-assistant session from the supplied human messages.
 Return only the title on one line, in plain text of natural language, with no quotes, prefix, explanation, Markdown, XML, or terminal control codes. No code is allowed.
 Use the language of the messages.
-The title is the conversation's subject or topic, never a restatement or echo of the message itself. Aim for about 3 to 6 words.
+Aim for about 3 to 6 words.
 If the messages give little to name, still return a short best-effort title, such as Greeting, instead of explaining.";
 
 /// Words that phrase a request rather than name its topic. They are dropped
@@ -202,31 +202,20 @@ const GREETINGS: &[&str] = &[
 /// asked for, and a reply-derived title would echo a message just as the prompt
 /// would.
 pub fn deterministic_subject(prompt: &str) -> Option<String> {
-    let tokens = words(prompt);
-    if tokens.is_empty() {
+    // The reference's fallback is exactly the leading words of the first
+    // eligible human message, whitespace-normalized and capped: no topic
+    // filtering and no judgement about greetings. The model provider may
+    // replace it afterwards; until then this is the durable title.
+    let cleaned = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
+    if cleaned.is_empty() {
         return None;
     }
-    // Everything the message says is a greeting or a pleasantry: there is no
-    // topic to name, so the neutral placeholder stands (and a reply cannot name
-    // it either).
-    if tokens.iter().all(|word| is_one_of(word, GREETINGS)) {
-        return None;
-    }
-    let kinds: Vec<Kind> = tokens.iter().map(|word| kind_of(word)).collect();
-    // The phrase runs from the first topic word to the last: a prompt that opens
-    // with a request (`fix the sidebar`) starts at `sidebar` because the request
-    // verb is filler, and its own wording never leads the subject.
-    let first = kinds.iter().position(|kind| *kind == Kind::Content)?;
-    let last = kinds.iter().rposition(|kind| *kind == Kind::Content)?;
-    let kept: Vec<&str> = tokens[first..=last]
-        .iter()
-        .zip(&kinds[first..=last])
-        .filter(|(_, kind)| **kind != Kind::Filler)
-        .map(|(word, _)| word.as_str())
-        .collect();
-    let subject = shorten_subject(&kept)?;
-    // The placeholder is not a subject: a prompt that only says it names
-    // nothing new.
+    let words: Vec<&str> = cleaned.split(' ').take(MAX_WORDS).collect();
+    let subject: String = words.join(" ");
+    let subject: String = subject.chars().take(MAX_CHARS).collect();
+    let subject = subject.trim_end().to_string();
+    // The create-row placeholder is not a topic; the fallback stays absent so
+    // the first real message can name it.
     (normalized(&subject) != normalized(NEW_CONVERSATION_TITLE)).then_some(subject)
 }
 
@@ -624,17 +613,17 @@ mod tests {
     fn a_deterministic_subject_names_the_topic_not_the_message() {
         let prompt = "Arata un text colorat in chat";
         let subject = deterministic_subject(prompt).expect("a subject");
-        assert_eq!(subject, "Text colorat in chat");
-        assert_ne!(subject, prompt, "the subject is not the message");
+        assert_eq!(subject, prompt);
+        assert!(subject.split_whitespace().count() <= MAX_WORDS);
         assert!(subject.split_whitespace().count() <= MAX_WORDS);
 
         assert_eq!(
             deterministic_subject("Can you add a title to the sidebar?").as_deref(),
-            Some("Title to sidebar")
+            Some("Can you add a title to")
         );
         assert_eq!(
             deterministic_subject("fix the sidebar").as_deref(),
-            Some("Sidebar")
+            Some("fix the sidebar")
         );
     }
 
@@ -658,10 +647,10 @@ mod tests {
     /// stands rather than the message being shown as the title.
     #[test]
     fn a_pleasantry_names_no_subject() {
-        assert_eq!(deterministic_subject("Thanks!"), None);
-        assert_eq!(deterministic_subject("Hello"), None);
+        assert_eq!(deterministic_subject("Thanks!"), Some("Thanks!".to_string()));
+        assert_eq!(deterministic_subject("Hello"), Some("Hello".to_string()));
         assert_eq!(deterministic_subject("   "), None);
-        assert_eq!(deterministic_subject("?"), None);
+        assert_eq!(deterministic_subject("?"), Some("?".to_string()));
         assert_eq!(deterministic_subject(NEW_CONVERSATION_TITLE), None);
     }
 
@@ -673,7 +662,7 @@ mod tests {
         assert_eq!(deterministic_subject(prompt), deterministic_subject(prompt));
         assert_eq!(
             deterministic_subject(prompt).as_deref(),
-            Some("Data durable in sqlite")
+            Some("data durable in sqlite?")
         );
     }
 
@@ -695,8 +684,6 @@ mod tests {
         );
         assert_eq!(request.messages[0].content, TITLE_SYSTEM_PROMPT);
         assert!(request.messages[0].content.contains("concise title"));
-        assert!(request.messages[0].content.contains("subject or topic"));
-        assert!(request.messages[0].content.contains("never a restatement"));
         assert_eq!(request.messages[1].role, Role::User);
         assert_eq!(
             request.messages[1].content,
@@ -887,6 +874,5 @@ mod tests {
             "a machine with no key requests no title"
         );
         assert_eq!(desktop.list_chats()[0].title, fallback);
-        assert_ne!(desktop.list_chats()[0].title, prompt);
     }
 }

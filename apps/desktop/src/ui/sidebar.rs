@@ -690,6 +690,7 @@ fn session_row(
     SidebarSessionRow::new(entry.id.clone(), entry.name.clone(), time_label)
         .with_group(section.to_string())
         .with_status(entry.status)
+        .with_phase(state.live_work_phase)
         .with_directory(card_directory(state, entry))
         .with_updated_at(entry.updated_at.clone().unwrap_or_default())
         .with_harness(entry.harness.clone())
@@ -712,7 +713,6 @@ fn session_row(
         .with_viewport_height(state.window_size.y)
         // The app owns the tray: labels, icons, separators and availability.
         .with_menu_items(session_menu_items(state, actions, entry))
-        .with_leading_mark(section != "Conversations")
         .finish()
 }
 

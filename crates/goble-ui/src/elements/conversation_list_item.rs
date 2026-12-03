@@ -288,6 +288,8 @@ pub struct ConversationListItem {
     harness: String,
     /// Loose conversations drop the leading mark so their text is flush.
     leading_mark: bool,
+    /// Spinner phase for the running status glyph.
+    phase: f32,
     ui: Rc<RefCell<AgentCardUi>>,
     on_select: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
     on_delete: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
@@ -343,6 +345,7 @@ impl ConversationListItem {
             status: ConversationStatus::Default,
             harness: "goble".to_string(),
             leading_mark: true,
+            phase: 0.0,
             ui,
             on_select: None,
             on_delete: None,
@@ -392,6 +395,11 @@ impl ConversationListItem {
 
     pub fn with_status(mut self, status: ConversationStatus) -> Self {
         self.status = status;
+        self
+    }
+
+    pub fn with_phase(mut self, phase: f32) -> Self {
+        self.phase = phase;
         self
     }
 
@@ -3917,6 +3925,8 @@ pub struct SidebarSessionRow {
     title: String,
     time_label: String,
     status: ConversationStatus,
+    /// The running spinner's phase, from the app's live-work clock.
+    phase: f32,
     /// The directory the conversation works in, shown on the hover card.
     directory: Option<String>,
     /// The row's raw RFC3339 `updated_at`, for the hover card's long relative
@@ -3983,6 +3993,7 @@ impl SidebarSessionRow {
             title: title.into(),
             time_label: time_label.into(),
             status: ConversationStatus::default(),
+            phase: 0.0,
             directory: None,
             updated_at: None,
             harness: "goble".to_string(),
@@ -4029,6 +4040,11 @@ impl SidebarSessionRow {
 
     pub fn with_status(mut self, status: ConversationStatus) -> Self {
         self.status = status;
+        self
+    }
+
+    pub fn with_phase(mut self, phase: f32) -> Self {
+        self.phase = phase;
         self
     }
 
@@ -4401,36 +4417,31 @@ impl SidebarSessionRow {
     }
 
     fn status_glyph(&self, app: &AppContext) -> Box<dyn Element> {
-        // Archived rows lead with a blank slot: no status dot or ring reads a
-        // history row as live.
+        // DSH's leading 16px state seat: a spinner while a turn runs, an amber
+        // dot while the user's attention is needed (approval/question), red for
+        // a failed turn, green for a finished one and neutral grey when idle.
         if self.archived {
             return Empty::new()
                 .with_size(vec2f(SIDEBAR_LEADING_SLOT_W, SIDEBAR_LEADING_SLOT_H))
                 .finish();
         }
+        let dot = |token: ColorToken| icon_leading_slot(sidebar_status_dot(token, app), SIDEBAR_STATUS_DOT);
         match self.status {
             ConversationStatus::Running => icon_leading_slot(
-                Icon::new(SIDEBAR_ICON_STATUS_RUNNING)
-                    .with_size(SIDEBAR_RUNNING_RING)
-                    .with_theme_color(ColorToken::Muted, app)
+                crate::elements::RunningIndicator::new()
+                    .with_size(14.0)
+                    .with_phase(self.phase)
+                    .with_color_token(ColorToken::Muted)
                     .finish(),
-                SIDEBAR_RUNNING_RING,
+                14.0,
             ),
-            ConversationStatus::Waiting => icon_leading_slot(
-                sidebar_status_dot(ColorToken::Warning, app),
-                SIDEBAR_STATUS_DOT,
-            ),
-            ConversationStatus::Error => icon_leading_slot(
-                sidebar_status_dot(ColorToken::Error, app),
-                SIDEBAR_STATUS_DOT,
-            ),
-            ConversationStatus::Success
-            | ConversationStatus::Stopped
-            | ConversationStatus::Default => Empty::new()
-                .with_size(vec2f(SIDEBAR_LEADING_SLOT_W, SIDEBAR_LEADING_SLOT_H))
-                .finish(),
+            ConversationStatus::Waiting => dot(ColorToken::Warning),
+            ConversationStatus::Error => dot(ColorToken::Error),
+            ConversationStatus::Success => dot(ColorToken::Success),
+            ConversationStatus::Stopped | ConversationStatus::Default => dot(ColorToken::Muted),
         }
     }
+
 
     fn ensure_root(&mut self, app: &AppContext, title_width: Option<f32>) {
         if self.child.is_some() {

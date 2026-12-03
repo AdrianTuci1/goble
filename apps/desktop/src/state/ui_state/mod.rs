@@ -296,6 +296,9 @@ pub struct UiState {
     pub current_tab: AppTab,
     pub conversations: Vec<ConversationEntry>,
     pub selected_id: Option<String>,
+    /// Conversations the reader has opened in this session: a finished turn
+    /// only earns DSH's green "unread" dot until the conversation is opened.
+    pub read_conversations: std::collections::HashSet<String>,
     /// 772: per-window conversation/view history for the topbar arrows.
     pub nav_back: Vec<String>,
     pub nav_forward: Vec<String>,

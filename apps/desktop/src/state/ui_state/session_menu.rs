@@ -515,6 +515,7 @@ impl UiState {
 
     /// The click guard for an archived row: refuse to open it and say why.
     pub fn open_conversation_from_sidebar(&mut self, id: String, desktop: Option<&DesktopState>) {
+        self.read_conversations.insert(id.clone());
         if self.conversation_is_archived(&id) {
             self.show_toast(ToastKind::ArchivedNotOpenable);
             return;

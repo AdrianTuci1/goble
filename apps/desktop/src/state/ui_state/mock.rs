@@ -64,6 +64,7 @@ impl UiState {
         Self {
             current_tab: AppTab::Chat,
             selected_id: conversations.first().map(|c| c.id.clone()),
+            read_conversations: std::collections::HashSet::new(),
             nav_back: Vec::new(),
             nav_forward: Vec::new(),
             nav_navigating: false,

@@ -275,6 +275,13 @@ impl UiState {
     /// `chat:turn_finished` / `chat:error` paths.
     pub fn finish_turn(&mut self, pane_id: u64, outcome: TurnOutcome) {
         let conversation_id = self.pane_conversation_id(pane_id).unwrap_or_default();
+        if matches!(outcome, TurnOutcome::Success) && !conversation_id.is_empty() {
+            if self.selected_id.as_deref() == Some(conversation_id.as_str()) {
+                self.read_conversations.insert(conversation_id.clone());
+            } else {
+                self.read_conversations.remove(&conversation_id);
+            }
+        }
         let still_pending;
         if let Some(rt) = self.pane_runtime.get_mut(&pane_id) {
             rt.busy = false;

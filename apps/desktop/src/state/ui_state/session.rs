@@ -283,6 +283,7 @@ impl UiState {
         if conversation_id.is_empty() {
             return;
         }
+        self.read_conversations.insert(conversation_id.clone());
         // Already open: bring its tab and pane forward. The sidebar row is the
         // conversation's one entry point, so a second click is a look at what
         // is already there rather than another copy of it.

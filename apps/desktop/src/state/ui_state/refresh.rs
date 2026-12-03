@@ -362,6 +362,7 @@ impl UiState {
         let mut state = Self {
             current_tab: AppTab::Chat,
             selected_id: None,
+            read_conversations: std::collections::HashSet::new(),
             nav_back: Vec::new(),
             nav_forward: Vec::new(),
             nav_navigating: false,
@@ -998,7 +999,13 @@ impl UiState {
             }
         }
         if has_agent_reply {
-            ConversationStatus::Success
+            // DSH's green dot means an UNREAD finished turn; a conversation
+            // the reader has already opened stays neutral.
+            if self.read_conversations.contains(conversation_id) {
+                ConversationStatus::Default
+            } else {
+                ConversationStatus::Success
+            }
         } else {
             ConversationStatus::Default
         }

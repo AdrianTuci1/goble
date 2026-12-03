@@ -1340,6 +1340,12 @@ impl UiState {
         if chat.title != NEW_CONVERSATION_TITLE {
             return false;
         }
+        // A slash command is not a human topic: it must not name the
+        // conversation (and must not spawn a title request carrying `/help`).
+        let prompt = prompt.trim();
+        if prompt.is_empty() || prompt.starts_with('/') || prompt.starts_with('!') {
+            return false;
+        }
         let subject = deterministic_subject(prompt);
         if let Some(subject) = subject
             .as_deref()

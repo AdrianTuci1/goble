@@ -45,7 +45,7 @@ fn main() -> anyhow::Result<()> {
     let app_context = Rc::new(RefCell::new(AppContext::default()));
     let root = {
         let ctx = app_context.borrow();
-        RootView::new(&ctx, &desktop, None)
+        RootView::new(&ctx, &desktop, None).with_app_context(app_context.clone())
     };
     {
         let state = root.state_rc();

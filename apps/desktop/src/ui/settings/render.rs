@@ -259,7 +259,7 @@ pub fn render_page_content(
     settings: &State,
     actions: &SettingsActions,
 ) -> Box<dyn Element> {
-    render_page_content_with(app, model, settings, actions, None, None)
+    render_page_content_with(app, model, settings, actions, None, None, None)
 }
 
 /// The page's sections with an optional page title and a leading block (the
@@ -272,6 +272,7 @@ pub fn render_page_content_with(
     settings: &State,
     actions: &SettingsActions,
     title: Option<&str>,
+    description: Option<&str>,
     lead: Option<Box<dyn Element>>,
 ) -> Box<dyn Element> {
     let mut children: Vec<Box<dyn Element>> = Vec::new();
@@ -284,6 +285,24 @@ pub fn render_page_content_with(
                 .with_color(app.theme.color(ColorToken::Text))
                 .finish(),
         );
+        // 1034: a short muted orientation line directly under the title. It is
+        // one line in practice and may wrap to at most two; it never becomes a
+        // paragraph between the title and the first section.
+        if let Some(description) = description.filter(|text| !text.trim().is_empty()) {
+            children.push(
+                goble_ui::elements::Empty::new()
+                    .with_size(vec2f(0.0, 4.0))
+                    .finish(),
+            );
+            children.push(
+                Text::new(description)
+                    .with_font_size(13.0)
+                    .with_line_height(1.3)
+                    .with_max_lines(2)
+                    .with_color(app.theme.color(ColorToken::Muted))
+                    .finish(),
+            );
+        }
         children.push(
             goble_ui::elements::Empty::new()
                 .with_size(vec2f(0.0, 14.0))

@@ -2150,7 +2150,7 @@ mod file_tests {
         );
         desktop.set_config_path(path);
         let state = Rc::new(RefCell::new(UiState::mock()));
-        state.borrow_mut().refresh_settings(&desktop);
+        state.borrow_mut().refresh_settings_all(&desktop);
         let actions = make_settings_actions(
             Rc::clone(&state),
             Some(Arc::clone(&desktop)),

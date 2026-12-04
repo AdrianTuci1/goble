@@ -388,16 +388,16 @@ impl UiState {
     /// Open the settings tab, or bring the one that already exists to the
     /// front. At most one is ever created: the lookup is by kind, so pressing
     /// the button again lands on the same tab however it is renamed.
-    pub fn open_settings_tab(&mut self, desktop: Option<&DesktopState>) {
-        // Settings is an overlay now, not a tab: every caller (sidebar, inbox,
-        // palette, setup) lands on the same floating sheet over the workspace.
+    pub fn open_settings_tab(&mut self, _desktop: Option<&DesktopState>) {
+        // 1031: opening Settings is a cached, instant flag flip. Startup already
+        // warmed the file/theme/model state, and integration detection runs on
+        // its own thread; the open path must not read files or probe CLIs.
+        let started = std::time::Instant::now();
         self.current_tab = AppTab::Chat;
         self.settings_overlay_open = true;
         self.settings.region = crate::ui::settings::SettingsRegion::Rail;
         self.settings.focused_field = None;
-        if let Some(desktop) = desktop {
-            self.refresh_settings(desktop);
-        }
+        eprintln!("[settings-profile] open={:?}", started.elapsed());
     }
 
     /// Put the keyboard at the settings tab's rail, on its page's row, with no

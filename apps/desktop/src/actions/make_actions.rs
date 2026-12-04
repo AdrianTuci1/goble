@@ -572,7 +572,6 @@ pub fn make_actions(
     let on_config_llm_key = Rc::clone(&state);
     let on_open_config_file = Rc::clone(&state);
     let on_open_models_settings = Rc::clone(&state);
-    let desktop_open_models_settings = desktop.clone();
     let on_choose_workspace = Rc::clone(&state);
     let on_open_remote_settings = Rc::clone(&state);
     let on_close_llm_dialog = Rc::clone(&state);
@@ -706,7 +705,6 @@ pub fn make_actions(
     let desktop_close_unsaved_discard = desktop.clone();
     let desktop_term_cmd = desktop.clone();
     let desktop_select_space = desktop.clone();
-    let desktop_settings = desktop.clone();
     let desktop_switch_space = desktop.clone();
     let desktop_close_space = desktop.clone();
     let desktop_add_space = desktop.clone();
@@ -3175,19 +3173,19 @@ pub fn make_actions(
             // leaves the Automations page first: the two surfaces must never
             // overlap, and the sidebar stays navigation.
             state.leave_automations();
-            state.settings_overlay_open = true;
-            if let Some(desktop) = desktop_settings.as_deref() {
-                state.refresh_settings(desktop);
-            }
+            // 1031: cached open. The files were read at startup and a write
+            // refreshes them; integration detection runs on its own thread.
+            state.open_settings_tab(None);
         })),
         on_open_models_settings: Rc::new(RefCell::new(move || {
+            let started = std::time::Instant::now();
             let mut state = on_open_models_settings.borrow_mut();
             state.leave_automations();
             state.settings.page = crate::ui::SettingsCategory::Providers;
             state.settings_overlay_open = true;
-            if let Some(desktop) = desktop_open_models_settings.as_deref() {
-                state.refresh_settings(desktop);
-            }
+            state.settings.region = crate::ui::settings::SettingsRegion::Rail;
+            state.settings.focused_field = None;
+            eprintln!("[settings-profile] open={:?} (models)", started.elapsed());
         })),
         on_close_settings_overlay: Rc::new(RefCell::new(move || {
             on_close_settings_overlay.borrow_mut().settings_overlay_open = false;
@@ -4515,7 +4513,7 @@ pub fn make_actions(
                 if let Err(e) = desktop.add_worker(WorkerId(id), name.clone(), url) {
                     log::warn!("add_worker failed: {e}");
                 }
-                state.refresh_settings(desktop);
+                state.refresh_settings_all(desktop);
             } else {
                 state.settings_workers.push((id, name, url, false));
             }
@@ -4524,7 +4522,7 @@ pub fn make_actions(
             let mut state = on_remove_worker.borrow_mut();
             if let Some(desktop) = &desktop_remove_worker {
                 desktop.remove_worker(&WorkerId(id.clone()));
-                state.refresh_settings(desktop);
+                state.refresh_settings_all(desktop);
             } else {
                 state.settings_workers.retain(|w| w.0 != id);
             }

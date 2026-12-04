@@ -594,6 +594,9 @@ impl UiState {
             .position(|kind| *kind == selected_kind)
             .unwrap_or(0);
         self.right_sidebar_open = state.open;
+        // A transition left over from the previous conversation must not keep
+        // the panel visible: this conversation's open flag is the truth now.
+        self.side_panel_anim = None;
         self.side_split_ratio = state.split_ratio;
         self.side_panel_maximized = state.maximized;
         *self.browser_url.borrow_mut() = if state.browser_url.trim().is_empty()

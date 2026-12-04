@@ -1527,7 +1527,7 @@ mod tests {
             meta.set_title("Google");
             meta.favicon = Some(favicon.clone());
         }
-        state.save_side_panel("a");
+        state.save_side_panel("a", None);
 
         *state.browser_url.borrow_mut() = "https://www.rust-lang.org/".to_string();
         {
@@ -1536,9 +1536,9 @@ mod tests {
             meta.set_title("Rust Programming Language");
             meta.favicon = None;
         }
-        state.save_side_panel("b");
+        state.save_side_panel("b", None);
 
-        state.restore_side_panel("a");
+        state.restore_side_panel("a", None);
         assert_eq!(*state.browser_url.borrow(), "https://www.google.com/");
         let meta = state.browser_meta.borrow();
         assert_eq!(meta.title, "Google");
@@ -1546,7 +1546,7 @@ mod tests {
         assert_eq!(meta.page_url, "https://www.google.com/");
         drop(meta);
 
-        state.restore_side_panel("b");
+        state.restore_side_panel("b", None);
         assert_eq!(
             state.browser_meta.borrow().title,
             "Rust Programming Language"

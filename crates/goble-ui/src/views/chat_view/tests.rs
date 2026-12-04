@@ -270,27 +270,22 @@ fn the_cloud_landing_draws_its_mark_over_the_notice() {
     );
 }
 
-/// The empty state: "New conversation" and its invitation are centered inside
-/// a rounded bordered frame, the frame is inset from the pane's side edges and
-/// capped in width, and it hangs a third of the free height above the composer
-/// rather than dead center — the placement the reference welcome box uses.
+/// The welcome surface: faint mark, title and invitation, no frame/card,
+/// centred on the conversation page above the composer.
 #[test]
-fn the_empty_state_is_centered_in_a_frame() {
+fn the_empty_state_is_a_frameless_welcome_surface() {
     use crate::elements::text::measure_text;
-    use crate::geometry::RectF;
     use crate::render::RenderCommand;
     use crate::test_util::render_element;
 
     const TITLE: &str = "New conversation";
     const SUBTITLE: &str = "Ask anything to get started.";
 
-    fn draw(width: f32, height: f32) -> Vec<RenderCommand> {
-        let app = AppContext::default();
-        let mut view = ChatView::new().with_empty_state(TITLE, SUBTITLE).finish();
-        render_element(&mut view, vec2f(width, height), &app)
-    }
+    let app = AppContext::default();
+    let mut view = ChatView::new().with_empty_state(TITLE, SUBTITLE).finish();
+    let commands = render_element(&mut view, vec2f(900.0, 800.0), &app);
 
-    fn text_origin(commands: &[RenderCommand], needle: &str) -> Vector2F {
+    let origin = |needle: &str| {
         commands
             .iter()
             .find_map(|command| match command {
@@ -298,82 +293,28 @@ fn the_empty_state_is_centered_in_a_frame() {
                 _ => None,
             })
             .unwrap_or_else(|| panic!("{needle:?} is drawn"))
-    }
-
-    fn inside(point: Vector2F, rect: RectF) -> bool {
-        point.x >= rect.min_x()
-            && point.x <= rect.max_x()
-            && point.y >= rect.min_y()
-            && point.y <= rect.max_y()
-    }
-
-    /// The rounded border the empty state's own text sits in.
-    fn empty_frame(commands: &[RenderCommand], text: Vector2F) -> RectF {
-        commands
-            .iter()
-            .find_map(|command| match command {
-                RenderCommand::StrokeRect {
-                    rect,
-                    corner_radius,
-                    ..
-                } if *corner_radius > 0.0 && inside(text, *rect) => Some(*rect),
-                _ => None,
-            })
-            .unwrap_or_else(|| panic!("the empty state's text sits inside a rounded frame"))
-    }
-
-    let app = AppContext::default();
-    let margin = app.theme.spacing_px(SpacingToken::Xl);
-
-    // A pane narrower than the frame's cap: the frame spans it minus the
-    // margin on each side.
-    let commands = draw(600.0, 800.0);
-    let title = text_origin(&commands, TITLE);
-    let subtitle = text_origin(&commands, SUBTITLE);
-    let frame = empty_frame(&commands, title);
-
+    };
+    let title = origin(TITLE);
+    let subtitle = origin(SUBTITLE);
+    assert!(title.y < subtitle.y, "title sits above the invitation");
+    let title_middle = title.x + measure_text(TITLE, 24.0, 1.2, f32::INFINITY).x / 2.0;
     assert!(
-        inside(subtitle, frame),
-        "both lines sit in the frame: subtitle {subtitle:?} is outside {frame:?}"
+        (title_middle - 450.0).abs() <= 2.0,
+        "the title is centred in the pane: {title_middle}"
     );
     assert!(
-        inside(title, frame),
-        "the title sits in the frame: {title:?} is outside {frame:?}"
-    );
-
-    // Centered inside it, not hugging an edge.
-    let title_middle = title.x + measure_text(TITLE, 12.0, 1.2, f32::INFINITY).x / 2.0;
-    let frame_middle = (frame.min_x() + frame.max_x()) / 2.0;
-    assert!(
-        (title_middle - frame_middle).abs() <= 1.0,
-        "the title is centered in the frame: text middle {title_middle}, frame middle {frame_middle}"
-    );
-
-    // A pane wider than the cap: the frame takes the cap and stays centered,
-    // rather than running the full width or hugging the left margin.
-    let wide = draw(1200.0, 800.0);
-    let wide_title = text_origin(&wide, TITLE);
-    let wide_frame = empty_frame(&wide, wide_title);
-    assert!(
-        (wide_frame.width() - super::transcript::EMPTY_FRAME_MAX_WIDTH).abs() < 0.01,
-        "a wide pane caps the frame at {}, got {}",
-        super::transcript::EMPTY_FRAME_MAX_WIDTH,
-        wide_frame.width()
+        commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawImage { source, .. } if source.contains("octopus")
+        )),
+        "the faded mark is drawn"
     );
     assert!(
-        (wide_frame.min_x() - (1200.0 - wide_frame.width()) / 2.0).abs() < 0.01,
-        "the capped frame is centered in the pane, got {wide_frame:?}"
-    );
-
-    // It sits a third of the free height down: 600 px more pane moves it
-    // 200 px, where a box centered in the slack would move 300.
-    let taller = draw(600.0, 1400.0);
-    let taller_frame = empty_frame(&taller, text_origin(&taller, TITLE));
-    let moved = taller_frame.min_y() - frame.min_y();
-    assert!(
-        (moved - 200.0).abs() <= 1.0,
-        "the frame hangs a third of the slack above the composer, so 600 px more pane moves it \
-         200 px, got {moved}"
+        !commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::StrokeRect { rect, .. } if rect.width() > 300.0
+        )),
+        "the welcome surface has no frame"
     );
 }
 
@@ -3617,8 +3558,8 @@ mod the_footers_place {
         let commands = frame(&mut view, vec2f(600.0, 520.0), &app, None);
         let drawn = texts(&commands);
         assert!(
-            drawn.iter().any(|text| text == "New conversation"),
-            "the empty state is what a fresh pane shows: {drawn:?}"
+            drawn.iter().any(|text| text.contains("what")),
+            "the welcome greeting is what a fresh pane shows: {drawn:?}"
         );
         assert!(
             !drawn.iter().any(|text| text == "Fork"),

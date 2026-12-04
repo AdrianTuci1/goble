@@ -12,7 +12,7 @@ use crate::elements::chat_typography;
 use crate::elements::popup_menu::POPUP_PANEL_RADIUS;
 use crate::elements::terminal_block::{terminal_filter_bar, TerminalFilter};
 use crate::elements::{
-    command_approval_card, slash_menu_open, AppContext, AskUserCard, Axis, Border, Button,
+    command_approval_card, slash_menu_open, AppContext, AppMark, AskUserCard, Axis, Border, Button,
     ButtonVariant, ChatComposer, ChatMessageBubble, CommandApprovalState, ConstrainedBox,
     Container, ContentLane, CrossAxisAlignment, Divider, EdgeInsets, Element, Empty, Expanded,
     Fill, Flex, HistoryLoadStatus, HoverRow, Icon, MainAxisAlignment, MainAxisSize,
@@ -1132,23 +1132,17 @@ impl ChatView {
     /// composer, which is where the reference tool's welcome box puts it.
     fn build_empty_state(&self, app: &AppContext) -> Box<dyn Element> {
         let spacing = app.theme.spacing_px(SpacingToken::Sm);
-        let padding = app.theme.spacing_px(SpacingToken::Lg);
-        let margin = app.theme.spacing_px(SpacingToken::Xl);
         let title = self
             .empty_title
             .clone()
-            .unwrap_or_else(|| "New conversation".to_string());
-        let subtitle = self
-            .empty_subtitle
-            .clone()
-            .unwrap_or_else(|| "Ask anything to get started.".to_string());
+            .unwrap_or_else(Self::welcome_greeting);
+        let subtitle = self.empty_subtitle.clone().unwrap_or_else(|| {
+            "Start with a prompt, drop in a file, or just say what you are thinking.".to_string()
+        });
 
         let mut content = Flex::column()
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
             .with_spacing(spacing);
-        // A pane that opens on a kind of work leads with its mark: the cloud
-        // over a fresh cloud agent, so the surface names what it starts before
-        // the first word.
         if let Some(icon) = self.empty_icon {
             content = content.with_child(
                 Icon::new(icon)
@@ -1156,44 +1150,41 @@ impl ChatView {
                     .with_theme_color(ColorToken::Muted, app)
                     .finish(),
             );
+        } else {
+            // A faint watermark, no frame: the welcome surface is the page
+            // itself, like the reference desktop.
+            content = content.with_child(
+                AppMark::faded_octopus(76.0).finish(),
+            );
         }
         let content = content
             .with_child(
-                Text::new(title)
-                    .with_theme_color(ColorToken::Text, app)
-                    .with_font_size(12.0)
-                    .finish(),
+                Padding::new(
+                    Text::new(title)
+                        .with_theme_color(ColorToken::Text, app)
+                        .with_font_size(24.0)
+                        .with_weight(FontWeight::Medium)
+                        .with_max_lines(2)
+                        .finish(),
+                    EdgeInsets::new(0.0, 18.0, 0.0, 0.0),
+                )
+                .finish(),
             )
             .with_child(
-                Text::new(subtitle)
-                    .with_theme_color(ColorToken::Muted, app)
-                    .with_font_size(12.0)
-                    .finish(),
+                ConstrainedBox::new(
+                    Text::new(subtitle)
+                        .with_theme_color(ColorToken::Muted, app)
+                        .with_font_size(13.0)
+                        .with_max_lines(2)
+                        .finish(),
+                )
+                .with_max_width(560.0)
+                .finish(),
             )
             .finish();
 
-        // The frame's width comes from this `Max` row: it takes whatever the
-        // constraint offers, so the border spans the pane instead of hugging
-        // the two lines of text.
-        let border = app
-            .theme
-            .color(ColorToken::Bg)
-            .mix(&app.theme.color(ColorToken::Border), EMPTY_FRAME_BORDER_MIX);
-        let frame = Container::new(
-            Flex::row()
-                .with_main_axis_size(MainAxisSize::Max)
-                .with_main_axis_alignment(MainAxisAlignment::Center)
-                .with_child(content)
-                .finish(),
-        )
-        .with_padding(EdgeInsets::uniform(padding))
-        .with_border(Border::all(1.0).with_border_color(border))
-        .with_corner_radius(app.theme.radius_px())
-        .finish();
-
-        // Two spacers in a 1:2 ratio put the frame a third of the slack down
-        // the pane and leave the rest below it. The outer flex claims the
-        // height it was given so the composer stays pinned to the bottom.
+        // No border, no card: the mark and words sit on the conversation page,
+        // a third down from the chrome, with the composer owning the bottom.
         Flex::column()
             .with_main_axis_size(MainAxisSize::Max)
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
@@ -1202,24 +1193,40 @@ impl ChatView {
                 Flex::row()
                     .with_main_axis_size(MainAxisSize::Max)
                     .with_main_axis_alignment(MainAxisAlignment::Center)
-                    .with_child(
-                        Container::new(
-                            ConstrainedBox::new(frame)
-                                .with_max_width(EMPTY_FRAME_MAX_WIDTH)
-                                .finish(),
-                        )
-                        .with_padding(EdgeInsets::new(
-                            (margin - 20.0).max(0.0),
-                            0.0,
-                            (margin - 20.0).max(0.0),
-                            0.0,
-                        ))
-                        .finish(),
-                    )
+                    .with_child(content)
                     .finish(),
             )
             .with_child(Spacer::new().with_flex(2.0).finish())
             .finish()
+    }
+
+    /// A time-of-day greeting for the welcome surface: the OS local clock picks
+    /// the phrase, and the OS user name makes it personal when one is available.
+    fn welcome_greeting() -> String {
+        use chrono::{Datelike, Timelike};
+        let now = chrono::Local::now();
+        let name = std::env::var("USER")
+            .ok()
+            .map(|user| {
+                let user = user.split('.').next().unwrap_or(&user);
+                let mut chars = user.chars();
+                match chars.next() {
+                    Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                    None => String::new(),
+                }
+            })
+            .filter(|name| !name.is_empty() && name != "Root");
+        let who = name.map(|name| format!(" {name}")).unwrap_or_default();
+        let weekend = matches!(now.weekday(), chrono::Weekday::Sat | chrono::Weekday::Sun);
+        let friday = now.weekday() == chrono::Weekday::Fri;
+        match now.hour() {
+            5..=11 => format!("Good morning{who} — what should we build today?"),
+            12..=16 if friday => format!("Hey{who} — what are we shipping before the weekend?"),
+            12..=16 => format!("Hey{who} — what should we build this afternoon?"),
+            17..=21 if weekend => format!("Evening{who} — what are we building this weekend?"),
+            17..=21 => format!("Evening{who} — what should we ship tonight?"),
+            _ => format!("Still up{who}? What are we building?"),
+        }
     }
 
     /// The conversation's own footer, at the end of its transcript: fork it

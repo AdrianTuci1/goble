@@ -185,7 +185,9 @@ impl UiState {
     /// for a test that does not exercise settings) the page shows what it has and
     /// says nothing was loaded.
     pub fn refresh_settings(&mut self, desktop: &DesktopState) {
+        let profile = std::time::Instant::now();
         self.refresh_settings_theme(desktop);
+        let theme_done = profile.elapsed();
         self.refresh_settings_files(desktop);
         self.send_immediately =
             crate::ui::settings::fields::app_bool(&self.settings, "send_immediately", false);
@@ -230,6 +232,7 @@ impl UiState {
             }
         }
         self.settings.update_view = self.update_view.clone();
+        let heavy_done = profile.elapsed();
         if self.settings.shortcuts.is_empty() {
             if let Some(json) = desktop.get_ui_shortcuts() {
                 if let Ok(map) =
@@ -263,6 +266,12 @@ impl UiState {
         if count > 0 {
             self.settings.row_index = self.settings.row_index.min(count - 1);
         }
+        eprintln!(
+            "[settings-profile] total={:?} theme={:?} heavy={:?}",
+            profile.elapsed(),
+            theme_done,
+            heavy_done
+        );
     }
 
     /// Read the three settings files into the tab's state. The service's typed

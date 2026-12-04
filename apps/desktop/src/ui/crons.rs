@@ -508,7 +508,9 @@ pub fn build_automations_page(
                     .finish(),
             )
             .finish();
-        Container::new(empty).with_padding(EdgeInsets::new(0.0, 48.0, 0.0, 0.0)).finish()
+        // The body already centres its column: no artificial top inset, so the
+        // illustration/CTA sit in the true middle of the page.
+        Container::new(empty).finish()
     } else {
         let mut list = Flex::column()
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)

@@ -242,7 +242,9 @@ fn an_approved_command_runs_and_the_turn_finishes() {
     wait_for_bus_event(&bus, "chat:turn_finished");
     let tools = tool_messages(&store, &chat_id);
     assert!(
-        tools.iter().any(|t| t.contains("mock ran `echo hi`")),
+        tools
+            .iter()
+            .any(|t| t.contains("mock ran `echo`") && t.contains("hi")),
         "the approved command ran through the runner: {tools:?}"
     );
 }

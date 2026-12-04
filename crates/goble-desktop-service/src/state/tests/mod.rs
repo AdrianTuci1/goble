@@ -52,10 +52,53 @@ fn scripted_command_harness_with_runner(
     store: Store,
     runner: Option<Arc<dyn goble_core::harness::CommandRunner>>,
 ) -> Arc<goble_harness_internal::InternalHarness> {
-    use goble_core::llm::{CompletionResponse, LlmToolCall, MockProvider};
-    let provider = MockProvider::new(
-        "mock",
-        CompletionResponse {
+    use goble_core::llm::{
+        CompletionRequest, CompletionResponse, CompletionStreamEvent, LlmProvider, LlmToolCall,
+    };
+
+    /// Plan one command, then answer normally. A provider that repeats the
+    /// command forever would propose it again after the resume, so the turn
+    /// would never settle.
+    struct CommandThenAnswer {
+        first: std::sync::Mutex<Option<CompletionResponse>>,
+        answer: CompletionResponse,
+    }
+
+    #[async_trait::async_trait]
+    impl LlmProvider for CommandThenAnswer {
+        fn name(&self) -> &str {
+            "scripted"
+        }
+
+        async fn complete(
+            &self,
+            _request: CompletionRequest,
+        ) -> anyhow::Result<CompletionResponse> {
+            Ok(self.answer.clone())
+        }
+
+        async fn complete_stream(
+            &self,
+            _request: CompletionRequest,
+        ) -> anyhow::Result<std::pin::Pin<Box<dyn futures::Stream<Item = CompletionStreamEvent> + Send>>>
+        {
+            let response = self
+                .first
+                .lock()
+                .unwrap()
+                .take()
+                .unwrap_or_else(|| self.answer.clone());
+            let events = vec![
+                CompletionStreamEvent::AssistantDelta(response.content.clone()),
+                CompletionStreamEvent::ToolCalls(response.tool_calls.clone()),
+                CompletionStreamEvent::Done,
+            ];
+            Ok(Box::pin(futures::stream::iter(events)))
+        }
+    }
+
+    let provider = CommandThenAnswer {
+        first: std::sync::Mutex::new(Some(CompletionResponse {
             content: String::new(),
             tool_calls: vec![LlmToolCall {
                 id: "call-1".to_string(),
@@ -63,8 +106,9 @@ fn scripted_command_harness_with_runner(
                 arguments: serde_json::json!({"command": "echo", "args": ["hi"]}),
             }],
             usage: None,
-        },
-    );
+        })),
+        answer: CompletionResponse::new("the command finished", Vec::new()),
+    };
     let mut harness = goble_harness_internal::InternalHarness::new(store)
         .with_id(goble_harness_types::HarnessId::new("scripted"))
         .with_provider("mock")

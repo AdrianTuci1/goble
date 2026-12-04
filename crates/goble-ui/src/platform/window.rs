@@ -43,7 +43,7 @@ pub enum CursorKind {
 pub const MIN_WINDOW_WIDTH: f64 = 480.0;
 /// The smallest inner height the window may be resized to, warp-new's
 /// `MIN_WINDOW_HEIGHT`.
-pub const MIN_WINDOW_HEIGHT: f64 = 192.0;
+pub const MIN_WINDOW_HEIGHT: f64 = 400.0;
 
 /// A handle the UI uses to request window-level changes (e.g. toggling
 /// fullscreen). The winit event loop owns the real [`Window`] and installs a

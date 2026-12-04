@@ -1136,9 +1136,9 @@ impl ChatView {
             .empty_title
             .clone()
             .unwrap_or_else(Self::welcome_greeting);
-        let subtitle = self.empty_subtitle.clone().unwrap_or_else(|| {
-            "Start with a prompt, drop in a file, or just say what you are thinking.".to_string()
-        });
+        // The welcome does not carry a subtitle; only a custom empty state
+        // (the cloud agent) may add one.
+        let subtitle = self.empty_subtitle.clone();
 
         let mut content = Flex::column()
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
@@ -1157,20 +1157,20 @@ impl ChatView {
                 AppMark::faded_octopus(104.0).finish(),
             );
         }
-        let content = content
-            .with_child(
-                Padding::new(
-                    Text::new(title)
-                        .with_theme_color(ColorToken::Text, app)
-                        .with_font_size(24.0)
-                        .with_weight(FontWeight::Medium)
-                        .with_max_lines(2)
-                        .finish(),
-                    EdgeInsets::new(0.0, 18.0, 0.0, 0.0),
-                )
-                .finish(),
+        let mut content = content.with_child(
+            Padding::new(
+                Text::new(title)
+                    .with_theme_color(ColorToken::Text, app)
+                    .with_font_size(24.0)
+                    .with_weight(FontWeight::Medium)
+                    .with_max_lines(2)
+                    .finish(),
+                EdgeInsets::new(0.0, 18.0, 0.0, 0.0),
             )
-            .with_child(
+            .finish(),
+        );
+        if let Some(subtitle) = subtitle {
+            content = content.with_child(
                 ConstrainedBox::new(
                     Text::new(subtitle)
                         .with_theme_color(ColorToken::Muted, app)
@@ -1180,8 +1180,12 @@ impl ChatView {
                 )
                 .with_max_width(560.0)
                 .finish(),
-            )
-            .finish();
+            );
+        }
+        let content = content.finish();
+        // Keep the mark + greeting from being squeezed out when the pane is
+        // short: the block holds its own minimum height.
+        let content = ConstrainedBox::new(content).with_min_height(168.0).finish();
 
         // No border, no card: the mark and words sit on the conversation page,
         // a third down from the chrome, with the composer owning the bottom.

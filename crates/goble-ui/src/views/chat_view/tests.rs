@@ -3558,7 +3558,7 @@ mod the_footers_place {
         let commands = frame(&mut view, vec2f(600.0, 520.0), &app, None);
         let drawn = texts(&commands);
         assert!(
-            drawn.iter().any(|text| text.contains("what")),
+            drawn.iter().any(|text| text.to_lowercase().contains("what")),
             "the welcome greeting is what a fresh pane shows: {drawn:?}"
         );
         assert!(

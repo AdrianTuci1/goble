@@ -7839,6 +7839,16 @@ mod tests {
             before + 1,
             "the menu's row is real"
         );
+
+        // The create half is its own target: it runs the same action without
+        // opening the menu.
+        let before = state.borrow().crons.len();
+        click(&mut root, &app, new_label + vec2f(4.0, 8.0));
+        assert_eq!(
+            state.borrow().crons.len(),
+            before + 1,
+            "the New half creates"
+        );
     }
 
     #[test]

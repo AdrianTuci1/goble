@@ -289,11 +289,7 @@ fn agents_view(
     let automations = SidebarActionRow::new("clock", "Automations")
         .with_selected(automations_active)
         .with_paint_inset(0.0)
-        .with_label_color(if automations_active {
-            ColorToken::Accent
-        } else {
-            ColorToken::Text
-        })
+        .with_label_color(ColorToken::Text)
         .with_hovered(is_hovered(state, "sidebar.automations"))
         .with_hover_cell(state.sidebar_hover_row.clone(), "sidebar.automations")
         .with_on_click(move || (on_automations.borrow_mut())())
@@ -699,7 +695,11 @@ fn session_row(
         .with_harness(entry.harness.clone())
         .with_remote(entry.workspace_routing == "remote")
         .with_starred(state.starred.iter().any(|id| id == &entry.id))
-        .with_selected(state.selected_id.as_deref() == Some(entry.id.as_str()))
+        // While Automations owns the page, no conversation reads as selected.
+        .with_selected(
+            !state.automations_open
+                && state.selected_id.as_deref() == Some(entry.id.as_str()),
+        )
         .with_hovered(is_hovered(state, &key))
         .with_focus(is_focused(state, &key))
         .with_ui(ui)

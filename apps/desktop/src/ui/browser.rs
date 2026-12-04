@@ -18,6 +18,11 @@ use goble_ui::platform::window::WindowControl;
 
 use super::UiSnapshot;
 
+/// 1007: the Browser tab's single thin chrome bar.
+pub(crate) const BROWSER_BAR_HEIGHT: f32 = 36.0;
+/// The URL pill's minimum height inside that bar.
+pub(crate) const BROWSER_URL_MIN_HEIGHT: f32 = 32.0;
+
 pub(crate) fn build_browser_tab(app: &AppContext, state: &UiSnapshot) -> Box<dyn Element> {
     let current_url = state.browser_url.borrow().clone();
     let shown_url = if current_url.trim().is_empty() {
@@ -27,22 +32,20 @@ pub(crate) fn build_browser_tab(app: &AppContext, state: &UiSnapshot) -> Box<dyn
     };
     let url = state.browser_url.clone();
     let url_for_field = url.clone();
-    let url_for_buttons = url.clone();
     let field = TextInput::new()
         .with_value(shown_url.clone())
         .with_placeholder("https://")
         .with_full_width(true)
         .with_on_change(move |value| *url_for_field.borrow_mut() = value)
         .finish();
-    let _ = url_for_buttons;
     let control_back = app.window_control.clone();
     let control_forward = app.window_control.clone();
     let control_reload = app.window_control.clone();
     let control_stop = app.window_control.clone();
-    let bar = Flex::row()
-        .with_main_axis_size(MainAxisSize::Max)
+    let left = Flex::row()
+        .with_main_axis_size(MainAxisSize::Min)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_spacing(4.0)
+        .with_spacing(2.0)
         .with_child(TooltipButton::new(app, "arrow-left", "Back", move || {
             control_back.browser_back()
         }))
@@ -55,18 +58,55 @@ pub(crate) fn build_browser_tab(app: &AppContext, state: &UiSnapshot) -> Box<dyn
         .with_child(TooltipButton::new(app, "x", "Stop", move || {
             control_stop.browser_reload()
         }))
-        .with_child(Expanded::new(field).finish())
-        .with_child(TooltipButton::new(app, "external-link", "Open in browser", || {}))
         .finish();
-    // Same 36 pt bar as the side-panel tab topbars, not a taller toolbar.
-    let bar = goble_ui::elements::ConstrainedBox::new(
-        Container::new(bar)
-            .with_padding(EdgeInsets::new(6.0, 3.0, 6.0, 3.0))
-            .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
+    // The URL is one rounded field, not a bare text run: globe inside the pill,
+    // raised fill, 1 px border and the reference's 32 pt minimum height.
+    let url_pill = Container::new(
+        Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(7.0)
+            .with_child(
+                Icon::new("globe")
+                    .with_size(13.0)
+                    .with_theme_color(ColorToken::Muted, app)
+                    .finish(),
+            )
+            .with_child(Expanded::new(field).finish())
             .finish(),
     )
-    .with_height(36.0)
+    .with_background(Fill::Solid(app.theme.color(ColorToken::SurfaceRaised)))
+    .with_border(Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)))
+    .with_corner_radius(16.0)
+    .with_padding(EdgeInsets::new(10.0, 4.0, 10.0, 4.0))
     .finish();
+    let url_pill = goble_ui::elements::ConstrainedBox::new(url_pill)
+        .with_min_height(BROWSER_URL_MIN_HEIGHT)
+        .finish();
+    let right = Flex::row()
+        .with_main_axis_size(MainAxisSize::Min)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(2.0)
+        .with_child(TooltipButton::new(app, "archive-arrow-down", "Download", || {}))
+        .with_child(TooltipButton::new(app, "globe", "Translate", || {}))
+        .with_child(TooltipButton::new(app, "image", "Screenshot", || {}))
+        .with_child(TooltipButton::new(app, "link", "Open in browser", || {}))
+        .finish();
+    let bar = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(8.0)
+        .with_child(left)
+        .with_child(Expanded::new(url_pill).finish())
+        .with_child(right)
+        .finish();
+    let bar = Container::new(bar)
+        .with_padding(EdgeInsets::new(8.0, 2.0, 8.0, 2.0))
+        .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
+        .finish();
+    let bar = goble_ui::elements::ConstrainedBox::new(bar)
+        .with_height(BROWSER_BAR_HEIGHT)
+        .finish();
     let placeholder = Container::new(
         Flex::column()
             .with_main_axis_size(MainAxisSize::Max)
@@ -144,7 +184,19 @@ impl Element for BrowserSurface {
         ctx: &mut goble_ui::elements::LayoutContext,
         app: &AppContext,
     ) -> goble_ui::geometry::Vector2F {
-        let size = self.child.layout(constraint, ctx, app);
+        // 1008: the native page owns the ENTIRE tab client area. The child is
+        // laid out tight to the offered rect (not at its intrinsic content
+        // width), so the recorded Wry bounds are the painted tab bounds.
+        let offered = if constraint.max.x.is_finite() && constraint.max.y.is_finite() {
+            goble_ui::elements::SizeConstraint::new(constraint.max, constraint.max)
+        } else {
+            constraint
+        };
+        let _ = self.child.layout(offered, ctx, app);
+        // The native view owns the offered tab rect even when the placeholder
+        // child is narrower than it; otherwise Wry is pinned to the child's
+        // intrinsic width and leaves a black unused region beside the page.
+        let size = offered.max;
         self.size = Some(size);
         size
     }
@@ -235,5 +287,64 @@ impl Element for TooltipButton {
     }
     fn origin(&self) -> Option<goble_ui::elements::Point> {
         self.inner.origin()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use goble_ui::elements::{LayoutContext, PaintContext, SizeConstraint};
+    use goble_ui::geometry::{vec2f, Vector2F};
+
+    /// A child that fills whatever box the browser surface offers, so the test
+    /// reads the surface's own recorded native-view bounds rather than a
+    /// child's intrinsic size.
+    struct Fill;
+    impl Element for Fill {
+        fn layout(
+            &mut self,
+            constraint: SizeConstraint,
+            _ctx: &mut LayoutContext,
+            _app: &AppContext,
+        ) -> Vector2F {
+            constraint.max
+        }
+        fn paint(&mut self, _o: Vector2F, _ctx: &mut PaintContext, _app: &AppContext) {}
+        fn size(&self) -> Option<Vector2F> {
+            None
+        }
+        fn origin(&self) -> Option<goble_ui::elements::Point> {
+            None
+        }
+    }
+
+    #[test]
+    fn the_browser_chrome_is_thin_with_a_minimum_url_pill() {
+        assert_eq!(BROWSER_BAR_HEIGHT, 36.0);
+        assert_eq!(BROWSER_URL_MIN_HEIGHT, 32.0);
+    }
+
+    /// 1008/1010: the native view records the tab's whole client rect, with no
+    /// inset around the page area.
+    #[test]
+    fn the_browser_surface_records_the_whole_tab_rect_edge_to_edge() {
+        let app = AppContext::default();
+        let control = WindowControl::default();
+        let mut surface = BrowserSurface::new(Box::new(Fill), control.clone(), "https://x".into());
+        let area = vec2f(620.0, 410.0);
+        let size = surface.layout(
+            SizeConstraint::loose(area),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        assert_eq!(size, area);
+        surface.paint(vec2f(11.0, 47.0), &mut PaintContext::default(), &app);
+        let request = control.take_browser_request();
+        assert!(request.visible);
+        let rect = request.rect.expect("the native view bounds");
+        assert_eq!(rect.min_x(), 11.0);
+        assert_eq!(rect.min_y(), 47.0);
+        assert_eq!(rect.width(), area.x);
+        assert_eq!(rect.height(), area.y);
     }
 }

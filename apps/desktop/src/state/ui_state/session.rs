@@ -287,6 +287,17 @@ impl UiState {
         if let Some(desktop) = desktop {
             self.persist_read_conversations(desktop);
         }
+        // The side panel is per conversation: swap it before either the
+        // already-open tab comes forward or a new tab is bound. Without this the
+        // global panel state of the previous conversation stayed on screen for
+        // every conversation that was already open in a tab.
+        if self.selected_id.as_deref() != Some(conversation_id.as_str()) {
+            if let Some(previous) = self.selected_id.clone() {
+                self.save_side_panel(&previous, desktop);
+            }
+            self.restore_side_panel(&conversation_id, desktop);
+            self.selected_id = Some(conversation_id.clone());
+        }
         // Already open: bring its tab and pane forward. The sidebar row is the
         // conversation's one entry point, so a second click is a look at what
         // is already there rather than another copy of it.

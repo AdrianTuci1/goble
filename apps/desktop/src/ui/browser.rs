@@ -58,10 +58,15 @@ pub(crate) fn build_browser_tab(app: &AppContext, state: &UiSnapshot) -> Box<dyn
         .with_child(Expanded::new(field).finish())
         .with_child(TooltipButton::new(app, "external-link", "Open in browser", || {}))
         .finish();
-    let bar = Container::new(bar)
-        .with_padding(EdgeInsets::new(6.0, 6.0, 6.0, 6.0))
-        .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
-        .finish();
+    // Same 36 pt bar as the side-panel tab topbars, not a taller toolbar.
+    let bar = goble_ui::elements::ConstrainedBox::new(
+        Container::new(bar)
+            .with_padding(EdgeInsets::new(6.0, 3.0, 6.0, 3.0))
+            .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
+            .finish(),
+    )
+    .with_height(36.0)
+    .finish();
     let placeholder = Container::new(
         Flex::column()
             .with_main_axis_size(MainAxisSize::Max)

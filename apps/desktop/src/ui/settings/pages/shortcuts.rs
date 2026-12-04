@@ -157,8 +157,7 @@ fn empty_row(query: &str) -> RowModel {
 
 pub fn page(state: &SettingsUiState) -> PageModel {
     let query = state.shortcuts_search.trim().to_string();
-    let mut section = SectionModel::new("bindings", "Keyboard")
-        .with_description("Read-only chords; remapping is not available.");
+    let mut section = SectionModel::new("bindings", "Keyboard");
     let mut matched = 0usize;
     for binding in BINDINGS {
         if !binding_matches(&query, binding) {
@@ -182,15 +181,9 @@ pub fn page(state: &SettingsUiState) -> PageModel {
         )
         .with_icon("plus")
         .with_ghost();
-        section = section.with_row(
-            RowModel::new(
-                format!("shortcut.{}", binding.label),
-                binding.label,
-                binding.hint,
-            )
-            .key_chips_with_add(keys, Some(remap), Some(add)),
-        );
         if state.shortcuts_recording.as_deref() == Some(binding.label) {
+            // Recording happens in the row's own control: the same segment
+            // shows the pressed chord and a cancel, not a second row.
             let cancel = ActionModel::new("Cancel recording", SettingsAction::ShortcutCancel)
                 .with_icon("x")
                 .with_ghost();
@@ -201,11 +194,20 @@ pub fn page(state: &SettingsUiState) -> PageModel {
             };
             section = section.with_row(
                 RowModel::new(
-                    format!("shortcut.record.{}", binding.label),
-                    "Recording…",
-                    "Press the next key combination; Escape cancels.",
+                    format!("shortcut.{}", binding.label),
+                    binding.label,
+                    "",
                 )
                 .key_chips(recorded, Some(cancel)),
+            );
+        } else {
+            section = section.with_row(
+                RowModel::new(
+                    format!("shortcut.{}", binding.label),
+                    binding.label,
+                    "",
+                )
+                .key_chips_with_add(keys, Some(remap), Some(add)),
             );
         }
     }
@@ -365,32 +367,28 @@ mod tests {
         )));
     }
 
-    /// 366-371: every binding row carries an Add action after the trash, and
-    /// the recorder row is inserted directly below the active binding.
+    /// Recording happens in the binding's own control, not a second row.
     #[test]
-    fn the_shortcut_recorder_opens_below_its_row() {
+    fn the_shortcut_recorder_is_inline_with_its_binding() {
         let mut state = SettingsUiState::default();
         state.shortcuts_recording = Some("Command palette".to_string());
         state.shortcuts_recorded = vec!["⌘".to_string(), "K".to_string()];
         let model = page(&state);
         let rows = binding_rows(&model);
         let first = rows.first().expect("a binding row");
+        assert_eq!(first.label, "Command palette");
         match &first.control {
             ControlModel::KeyChips {
-                action, add_action, ..
+                keys,
+                action,
+                add_action,
             } => {
-                assert!(action.is_some(), "the trash action stays");
-                assert!(add_action.is_some(), "the add action follows it");
+                assert_eq!(keys, &vec!["⌘".to_string(), "K".to_string()]);
+                assert!(action.is_some(), "the cancel x is in the same segment");
+                assert!(add_action.is_none(), "no add action while recording");
             }
             other => panic!("the row is not key chips: {other:?}"),
         }
-        assert_eq!(rows[1].label, "Recording…");
-        match &rows[1].control {
-            ControlModel::KeyChips { keys, action, .. } => {
-                assert_eq!(keys, &vec!["⌘".to_string(), "K".to_string()]);
-                assert!(action.is_some(), "the recorder has its x control");
-            }
-            other => panic!("the recorder is not key chips: {other:?}"),
-        }
+        assert_eq!(rows.len(), BINDINGS.len(), "no separate recording row");
     }
 }

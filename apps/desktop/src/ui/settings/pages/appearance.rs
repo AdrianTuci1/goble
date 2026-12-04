@@ -83,16 +83,26 @@ pub fn page(state: &SettingsUiState) -> PageModel {
 
     sections.push(
         SectionModel::new("text", "Text")
-            .with_row(slider_row(
-                state,
-                "app.font_size",
-                "Font size",
-                "How large interface text appears.",
-                fields::app_f64(state, "font_size", 1.0) as f32,
-                0.6,
-                2.0,
-                0.05,
-            ))
+            .with_row({
+                const SIZES: [u32; 7] = [12, 13, 14, 15, 16, 18, 20];
+                let scale = fields::app_f64(state, "font_size", 1.0) as f32;
+                let current = (scale * 13.0).round() as u32;
+                let selected = SIZES
+                    .iter()
+                    .position(|size| *size == current)
+                    .unwrap_or(1);
+                let labels = SIZES.iter().map(|size| format!("{size} px")).collect();
+                let mut row = RowModel::new(
+                    "app.font_size",
+                    "Font size",
+                    "How large interface text appears.",
+                )
+                .select("app.font_size", labels, selected);
+                if state.file_read_only() {
+                    row = row.disabled();
+                }
+                row
+            })
             .with_row(toggle_row(
                 state,
                 "app.auto_save_on_close",

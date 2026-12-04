@@ -1298,6 +1298,14 @@ fn set_select(state: &mut UiState, desktop: Option<&Arc<DesktopState>>, path: &s
             write_ops(state, desktop, ConfigFile::Config, ops);
             return;
         }
+        "app.font_size" => {
+            const SIZES: [f32; 7] = [12.0, 13.0, 14.0, 15.0, 16.0, 18.0, 20.0];
+            if let Some(px) = SIZES.get(index) {
+                let op = fields::number_op("app.font_size", px / 13.0);
+                write_ops(state, desktop, ConfigFile::Config, vec![op]);
+            }
+            return;
+        }
         "app.approval_mode" => {
             let modes = fields::approval_modes();
             if let Some(mode) = modes.get(index) {

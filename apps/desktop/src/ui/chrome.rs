@@ -2918,6 +2918,7 @@ fn build_overview_content(
     }
 
     let on_diff = actions.on_diff_panel.clone();
+    let on_spotlight = actions.on_spotlight.clone();
     let on_explorer = actions.on_select_sidebar_view.clone();
     // Terminal and Side Question open as panel-2 tabs from this launcher (the
     // Overview icon is the way to add a surface without the strip's `+`).
@@ -2943,7 +2944,7 @@ fn build_overview_content(
                 .finish()
         } else {
             let on_diff = on_diff.clone();
-            let on_files_tab = actions.on_open_files_tab.clone();
+            let on_spotlight = on_spotlight.clone();
             let on_side_tab = on_side_tab.clone();
             let on_plugins = on_plugins.clone();
             HoverRow::new(panel_row(app, icon, label, false, trailing))
@@ -2951,7 +2952,9 @@ fn build_overview_content(
                 .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
                 .with_on_click(move || match action {
                     0 => (on_diff.borrow_mut())(active, DiffPanelAction::Open(None)),
-                    1 => (on_files_tab.borrow_mut())(),
+                    1 => (on_spotlight.borrow_mut())(
+                        crate::ui::spotlight::SpotlightAction::Open,
+                    ),
                     2 => (on_side_tab.borrow_mut())(SideTabAction::Add(SideTabKind::Terminal)),
                     3 => (on_side_tab.borrow_mut())(SideTabAction::Add(SideTabKind::Browser)),
                     4 => (on_side_tab.borrow_mut())(SideTabAction::Add(SideTabKind::Agent)),

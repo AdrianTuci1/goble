@@ -906,7 +906,6 @@ pub struct UiState {
     pub automations_restore_sidebar: Option<bool>,
     /// 702-705: Automation page filter/search/New menu state.
     pub automations_filter: Rc<Cell<usize>>,
-    pub automations_search: Rc<RefCell<String>>,
     pub automations_new_menu_open: Rc<RefCell<bool>>,
     /// Keyboard row in the Automations popover (`crons.len()` = New automation).
     pub automations_highlight: usize,

@@ -699,7 +699,6 @@ impl RootView {
                 conversations_add_menu_open: s.conversations_add_menu_open.clone(),
                 automations_open: s.automations_open,
                 automations_filter: s.automations_filter.clone(),
-                automations_search: s.automations_search.clone(),
                 automations_new_menu_open: s.automations_new_menu_open.clone(),
                 automations_highlight: s.automations_highlight,
                 project_menu_open: s.project_menu_open.clone(),

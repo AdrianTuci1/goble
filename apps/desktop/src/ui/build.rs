@@ -7528,16 +7528,132 @@ mod tests {
         assert_eq!(view.state_rc().borrow().sidebar_width, 420.0);
     }
 
-    /// 702-705: the automation page filters by tab and search and shows the
-    /// reference empty state.
+    /// The reference's plain empty block: a bold title the size of the page
+    /// heading over a muted two-line paragraph, left-aligned with the content,
+    /// with no illustration, no CTA and no search field above it.
     #[test]
-    fn automation_page_tabs_search_and_empty_state() {
+    fn automation_empty_page_is_the_reference_block() {
         let app = AppContext::default();
         let (mut root, state, _dir) = app_root();
         {
             let mut s = state.borrow_mut();
             s.show_workspace_choice = false;
             s.show_llm_key_banner = false;
+            s.show_onboarding_tip = false;
+            s.automations_open = true;
+            s.crons.clear();
+        }
+        // The first frame settles the snapshot's window size; the second is
+        // the steady one the block is measured in.
+        let _ = render_element(&mut root, vec2f(1200.0, 900.0), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 900.0), &app);
+
+        struct Run {
+            origin: Vector2F,
+            font_size: f32,
+            color: ColorU,
+            max_width: f32,
+            line_height: f32,
+            weight: goble_ui::platform::text_atlas::FontWeight,
+            family: goble_ui::theme::FontFamily,
+        }
+        let run = |label: &str| {
+            commands.iter().find_map(|command| match command {
+                RenderCommand::DrawText {
+                    origin,
+                    text,
+                    font_size,
+                    color,
+                    max_width,
+                    line_height,
+                    font_weight,
+                    font_family,
+                    ..
+                } if text == label => Some(Run {
+                    origin: *origin,
+                    font_size: *font_size,
+                    color: *color,
+                    max_width: *max_width,
+                    line_height: *line_height,
+                    weight: *font_weight,
+                    family: *font_family,
+                }),
+                _ => None,
+            })
+        };
+
+        let heading = run("Automation tasks").expect("the section heading");
+        let title = run("No automations yet").expect("the empty title");
+        let body_text = "Run a prompt on a schedule, like a morning summary of yesterday's changes. Runs show up here.";
+        let body = run(body_text).expect("the empty paragraph");
+
+        assert_eq!(
+            title.font_size, heading.font_size,
+            "the empty title is the section heading's size"
+        );
+        assert_eq!(
+            title.weight,
+            goble_ui::platform::text_atlas::FontWeight::Bold,
+            "the empty title is bold"
+        );
+        assert_eq!(
+            title.origin.x, heading.origin.x,
+            "the empty block starts on the page content's left edge"
+        );
+        assert_eq!(body.origin.x, heading.origin.x);
+        assert_eq!(
+            body.color,
+            app.theme.color(ColorToken::Muted),
+            "the paragraph is muted"
+        );
+
+        let lines = goble_ui::platform::text_atlas::wrapped_lines(
+            body_text,
+            body.font_size,
+            body.line_height,
+            body.max_width,
+            body.weight,
+            body.family,
+            false,
+        );
+        assert_eq!(
+            lines.len(),
+            2,
+            "the paragraph wraps as the reference does: {lines:?}"
+        );
+        assert_eq!(
+            lines[0].text.trim(),
+            "Run a prompt on a schedule, like a morning summary of yesterday's"
+        );
+        assert_eq!(lines[1].text.trim(), "changes. Runs show up here.");
+
+        let texts = drawn_texts(&commands);
+        assert!(!texts
+            .iter()
+            .any(|text| text == "No active automation tasks"));
+        assert!(!texts.iter().any(|text| text == "New automation task"));
+        assert!(!texts.iter().any(|text| text == "Search automation tasks"));
+        assert!(
+            !commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::DrawIcon { name, size, .. }
+                    if (*name == "file" && *size > 30.0)
+                        || (*name == "clock" && *size > 20.0)
+            )),
+            "the empty page carries no illustration"
+        );
+    }
+
+    /// The automation tabs still filter the page, and the search field is gone.
+    #[test]
+    fn automation_page_filters_still_work_without_the_search_field() {
+        let app = AppContext::default();
+        let (mut root, state, _dir) = app_root();
+        {
+            let mut s = state.borrow_mut();
+            s.show_workspace_choice = false;
+            s.show_llm_key_banner = false;
+            s.show_onboarding_tip = false;
             s.automations_open = true;
             s.crons = vec![
                 crate::ui::CronEntry::new("a", "Nightly audit", "Every day at 02:00", "2h ago"),
@@ -7547,18 +7663,20 @@ mod tests {
         }
         let render = |root: &mut Box<dyn Element>| {
             let commands = render_element(root, vec2f(1200.0, 900.0), &app);
-            let texts: Vec<String> = commands
-                .iter()
-                .filter_map(|command| match command {
-                    RenderCommand::DrawText { text, .. } => Some(text.clone()),
-                    _ => None,
-                })
-                .collect();
+            let texts = drawn_texts(&commands);
             (commands, texts)
         };
         let (commands, texts) = render(&mut root);
+        for label in ["Enabled", "Paused", "Ended", "All"] {
+            assert!(texts.iter().any(|text| text == label), "the {label} tab");
+        }
         assert!(texts.iter().any(|text| text == "Nightly audit"));
         assert!(!texts.iter().any(|text| text == "PR digest"));
+        assert!(
+            !texts.iter().any(|text| text == "Search automation tasks"),
+            "the search field is gone from the page"
+        );
+
         let paused = commands
             .iter()
             .find_map(|command| match command {
@@ -7570,16 +7688,157 @@ mod tests {
         let (_, texts) = render(&mut root);
         assert!(texts.iter().any(|text| text == "PR digest"));
         assert!(!texts.iter().any(|text| text == "Nightly audit"));
+
         state.borrow_mut().automations_filter.set(2);
         let (_, texts) = render(&mut root);
-        assert!(texts
-            .iter()
-            .any(|text| text == "No active automation tasks"));
+        assert!(texts.iter().any(|text| text == "No automations yet"));
+
         state.borrow_mut().automations_filter.set(3);
-        *state.borrow().automations_search.borrow_mut() = "nightly".to_string();
         let (_, texts) = render(&mut root);
         assert!(texts.iter().any(|text| text == "Nightly audit"));
-        assert!(!texts.iter().any(|text| text == "PR digest"));
+        assert!(texts.iter().any(|text| text == "PR digest"));
+    }
+
+    /// The New control is one solid casing split by a 1px rule into two equal
+    /// halves, each with its own hover, and the chevron opens a real menu
+    /// anchored under itself whose first row creates a scheduled task.
+    #[test]
+    fn automation_new_split_button_hovers_and_opens_its_menu() {
+        let app = AppContext::default();
+        let theme = app.theme.clone();
+        let casing_color = theme.color(ColorToken::Text);
+        let ink = theme.color(ColorToken::Bg);
+        let hover_color = casing_color.mix(&ink, 0.10);
+        let divider_color = casing_color.mix(&ink, 0.18);
+
+        let (mut root, state, _dir) = app_root();
+        {
+            let mut s = state.borrow_mut();
+            s.show_workspace_choice = false;
+            s.show_llm_key_banner = false;
+            s.show_onboarding_tip = false;
+            s.automations_open = true;
+            s.crons.clear();
+        }
+        let size = vec2f(1200.0, 900.0);
+        // The first frame settles the snapshot's window size; the second is
+        // the steady one the control is measured in.
+        let _ = render_element(&mut root, size, &app);
+        let commands = render_element(&mut root, size, &app);
+        let text_origin = |label: &str| {
+            commands.iter().find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == label => Some(*origin),
+                _ => None,
+            })
+        };
+        let icon = |name: &str| {
+            commands.iter().find_map(|command| match command {
+                RenderCommand::DrawIcon {
+                    name: icon_name,
+                    origin,
+                    size,
+                    ..
+                } if icon_name == name => Some((*origin, *size)),
+                _ => None,
+            })
+        };
+
+        let new_label = text_origin("New").expect("the New label");
+        let (chevron, chevron_size) = icon("chevron-down").expect("the chevron");
+        let casing = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::FillRect {
+                    rect,
+                    color,
+                    corner_radius,
+                } if *color == casing_color
+                    && (*corner_radius - 8.0).abs() < 0.01
+                    && rect.height() > 29.0 =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .expect("the New control's solid casing");
+        assert!((casing.height() - 30.0).abs() < 0.01, "{casing:?}");
+        assert!(contains(casing, new_label + vec2f(1.0, 1.0)));
+        assert!(contains(casing, chevron + vec2f(chevron_size / 2.0, chevron_size / 2.0)));
+
+        let divider = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::FillRect { rect, color, .. }
+                    if *color == divider_color
+                        && rect.width() <= 1.01
+                        && rect.height() >= 27.9
+                        && rect.min_x() > new_label.x
+                        && rect.max_x() < chevron.x =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .expect("the 1px divider between the two halves");
+        assert!((divider.height() - 28.0).abs() < 0.01, "{divider:?}");
+        assert!(divider.min_y() >= casing.min_y() && divider.max_y() <= casing.max_y());
+
+        let left_point = new_label + vec2f(4.0, 8.0);
+        let right_point = chevron + vec2f(chevron_size / 2.0, chevron_size / 2.0);
+        let band_at = |commands: &[RenderCommand], point: Vector2F| {
+            commands.iter().find_map(|command| match command {
+                RenderCommand::FillRect { rect, color, .. }
+                    if *color == hover_color && contains(*rect, point) =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+        };
+
+        let left_hover = render_at(&mut root, &app, size, left_point);
+        let left_band = band_at(&left_hover, left_point).expect("the New half hovers");
+        assert!(
+            band_at(&left_hover, right_point).is_none(),
+            "the halves hover independently"
+        );
+
+        let right_hover = render_at(&mut root, &app, size, right_point);
+        let right_band = band_at(&right_hover, right_point).expect("the chevron half hovers");
+        assert!(
+            band_at(&right_hover, left_point).is_none(),
+            "the halves hover independently"
+        );
+        assert!((left_band.height() - right_band.height()).abs() < 0.01);
+        assert!((left_band.height() - 28.0).abs() < 0.01);
+
+        // The chevron opens the real menu, 0..6pt under its own bottom edge,
+        // and the first row creates a scheduled task.
+        let arrow_center = chevron + vec2f(chevron_size / 2.0, chevron_size / 2.0);
+        click(&mut root, &app, arrow_center);
+        assert!(*state.borrow().automations_new_menu_open.borrow());
+        let menu = render_element(&mut root, size, &app);
+        let item = menu
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == "Blank automation" => {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the opened menu's first row");
+        assert!(
+            item.y >= chevron.y + chevron_size,
+            "the menu is anchored under the arrow: {item:?} below {chevron:?}"
+        );
+        let before = state.borrow().crons.len();
+        click(&mut root, &app, item + vec2f(6.0, 6.0));
+        assert!(!*state.borrow().automations_new_menu_open.borrow());
+        assert_eq!(
+            state.borrow().crons.len(),
+            before + 1,
+            "the menu's row is real"
+        );
     }
 
     #[test]

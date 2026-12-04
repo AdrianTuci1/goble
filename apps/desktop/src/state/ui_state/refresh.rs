@@ -600,7 +600,6 @@ impl UiState {
             automations_open: false,
             automations_restore_sidebar: None,
             automations_filter: std::rc::Rc::new(std::cell::Cell::new(0)),
-            automations_search: std::rc::Rc::new(std::cell::RefCell::new(String::new())),
             automations_new_menu_open: std::rc::Rc::new(std::cell::RefCell::new(false)),
             automations_highlight: 0,
             project_menu_open: Rc::new(RefCell::new(false)),

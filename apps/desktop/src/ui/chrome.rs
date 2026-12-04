@@ -2952,9 +2952,13 @@ fn build_overview_content(
                 .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
                 .with_on_click(move || match action {
                     0 => (on_diff.borrow_mut())(active, DiffPanelAction::Open(None)),
-                    1 => (on_spotlight.borrow_mut())(
-                        crate::ui::spotlight::SpotlightAction::Open,
-                    ),
+                    1 => {
+                        // Open the general search already scoped to Files.
+                        (on_spotlight.borrow_mut())(crate::ui::spotlight::SpotlightAction::Open);
+                        (on_spotlight.borrow_mut())(crate::ui::spotlight::SpotlightAction::Scope(
+                            crate::ui::spotlight::SpotlightScope::Files,
+                        ));
+                    }
                     2 => (on_side_tab.borrow_mut())(SideTabAction::Add(SideTabKind::Terminal)),
                     3 => (on_side_tab.borrow_mut())(SideTabAction::Add(SideTabKind::Browser)),
                     4 => (on_side_tab.borrow_mut())(SideTabAction::Add(SideTabKind::Agent)),

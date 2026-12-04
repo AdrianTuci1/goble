@@ -3187,20 +3187,35 @@ fn build_overview_content(
         .finish();
     // The reference launcher is a content column, not full-bleed: cap and
     // inset it while keeping the search field and kebab inside the same column.
-    let header = ConstrainedBox::new(
-        Container::new(search_row)
-            .with_padding(EdgeInsets::new(20.0, 20.0, 20.0, 8.0))
+    // A narrow, centred launcher column (the reference is ~380 px), not a
+    // full-panel stretch.
+    const OVERVIEW_MAX_WIDTH: f32 = 380.0;
+    let header = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_main_axis_alignment(MainAxisAlignment::Center)
+        .with_child(
+            ConstrainedBox::new(
+                Container::new(search_row)
+                    .with_padding(EdgeInsets::new(20.0, 20.0, 20.0, 8.0))
+                    .finish(),
+            )
+            .with_max_width(OVERVIEW_MAX_WIDTH)
             .finish(),
-    )
-    .with_max_width(980.0)
-    .finish();
-    let list = ConstrainedBox::new(
-        Container::new(list)
-            .with_padding(EdgeInsets::new(20.0, 0.0, 20.0, 12.0))
+        )
+        .finish();
+    let list = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_main_axis_alignment(MainAxisAlignment::Center)
+        .with_child(
+            ConstrainedBox::new(
+                Container::new(list)
+                    .with_padding(EdgeInsets::new(20.0, 0.0, 20.0, 12.0))
+                    .finish(),
+            )
+            .with_max_width(OVERVIEW_MAX_WIDTH)
             .finish(),
-    )
-    .with_max_width(980.0)
-    .finish();
+        )
+        .finish();
     let list = Scrollable::new(list, goble_ui::elements::Axis::Vertical)
         .with_state(state.overview_scroll.clone())
         .finish();

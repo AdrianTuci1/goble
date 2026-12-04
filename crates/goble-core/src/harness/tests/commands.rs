@@ -1,7 +1,11 @@
 use super::*;
 use crate::harness::*;
+use crate::llm::{
+    CompletionRequest, CompletionStreamEvent, LlmProvider, MockProvider,
+};
 
 use futures::StreamExt;
+use std::pin::Pin;
 
 #[tokio::test]
 async fn test_harness_run_command_mock() {
@@ -47,4 +51,218 @@ async fn test_harness_unknown_command() {
     assert!(events
         .iter()
         .any(|e| matches!(e, HarnessEvent::ToolCallError { .. })));
+}
+
+/// A provider that answers main turns and Auto reviews from one ordered queue:
+/// each request takes the next response. It also records every request, so a
+/// test can prove the reviewer was called with the same provider/model.
+struct ScriptedProvider {
+    responses: std::sync::Mutex<std::collections::VecDeque<CompletionResponse>>,
+    requests: std::sync::Mutex<Vec<CompletionRequest>>,
+}
+
+impl ScriptedProvider {
+    fn new(responses: Vec<CompletionResponse>) -> Arc<Self> {
+        Arc::new(Self {
+            responses: std::sync::Mutex::new(responses.into()),
+            requests: std::sync::Mutex::new(Vec::new()),
+        })
+    }
+
+    fn next(&self, request: CompletionRequest) -> CompletionResponse {
+        self.requests.lock().unwrap().push(request);
+        self.responses
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(|| CompletionResponse::new("done", Vec::new()))
+    }
+}
+
+#[async_trait::async_trait]
+impl LlmProvider for ScriptedProvider {
+    fn name(&self) -> &str {
+        "scripted"
+    }
+
+    async fn complete(&self, request: CompletionRequest) -> anyhow::Result<CompletionResponse> {
+        Ok(self.next(request))
+    }
+
+    async fn complete_stream(
+        &self,
+        request: CompletionRequest,
+    ) -> anyhow::Result<Pin<Box<dyn futures::Stream<Item = CompletionStreamEvent> + Send>>> {
+        let response = self.next(request);
+        let events = vec![
+            CompletionStreamEvent::AssistantDelta(response.content.clone()),
+            CompletionStreamEvent::ToolCalls(response.tool_calls.clone()),
+            CompletionStreamEvent::Done,
+        ];
+        Ok(Box::pin(futures::stream::iter(events)))
+    }
+}
+
+fn tool_response(command: &str) -> CompletionResponse {
+    CompletionResponse::new(
+        "",
+        vec![LlmToolCall {
+            id: "tc1".to_string(),
+            name: "run_command".to_string(),
+            arguments: serde_json::json!({ "command": command }),
+        }],
+    )
+}
+
+fn review_response(decision: &str) -> CompletionResponse {
+    CompletionResponse::new(format!("{{\"decision\":\"{decision}\"}}"), Vec::new())
+}
+
+async fn run_command_in_mode(
+    _command: &str,
+    mode: PermissionMode,
+    llm: Arc<dyn LlmProvider>,
+) -> Vec<HarnessEvent> {
+    let store = Store::open_in_memory().unwrap();
+    let chat_id = chat(&store);
+    let harness = Harness::new(store)
+        .with_llm(llm)
+        .with_runner(Arc::new(MockCommandRunner))
+        .with_permission_mode(mode);
+    harness
+        .run_turn(&chat_id, "run it", "mock", "mock")
+        .collect()
+        .await
+}
+
+#[tokio::test]
+async fn default_runs_ordinary_commands_without_an_approval_card() {
+    let events = run_command_in_mode(
+        "cargo test",
+        PermissionMode::Manual,
+        Arc::new(MockProvider::new(
+            "mock",
+            tool_response("cargo test"),
+        )),
+    )
+    .await;
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, HarnessEvent::CommandProposed { .. })),
+        "Default only asks for sensitive commands: {events:?}"
+    );
+    assert!(events.iter().any(
+        |event| matches!(event, HarnessEvent::ToolCallFinished { result, .. } if result.contains("cargo"))
+    ));
+}
+
+#[tokio::test]
+async fn default_asks_before_a_sensitive_or_external_command() {
+    for command in ["git push origin main", "curl https://example.com"] {
+        let events = run_command_in_mode(
+            command,
+            PermissionMode::Manual,
+            Arc::new(MockProvider::new("mock", tool_response(command))),
+        )
+        .await;
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, HarnessEvent::CommandProposed { .. })),
+            "Default must ask for `{command}`: {events:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn full_access_runs_sensitive_commands_without_suspension() {
+    let events = run_command_in_mode(
+        "git push origin main",
+        PermissionMode::AlwaysApprove,
+        Arc::new(MockProvider::new(
+            "mock",
+            tool_response("git push origin main"),
+        )),
+    )
+    .await;
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, HarnessEvent::CommandProposed { .. })),
+        "Full access never suspends: {events:?}"
+    );
+    assert!(events
+        .iter()
+        .any(|event| matches!(event, HarnessEvent::ToolCallFinished { .. })));
+}
+
+#[tokio::test]
+async fn requires_review_asks_before_every_command_even_an_ordinary_one() {
+    let events = run_command_in_mode(
+        "cargo test",
+        PermissionMode::AutoReview,
+        Arc::new(MockProvider::new(
+            "mock",
+            tool_response("cargo test"),
+        )),
+    )
+    .await;
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, HarnessEvent::CommandProposed { .. })),
+        "Requires review asks for every command: {events:?}"
+    );
+}
+
+#[tokio::test]
+async fn auto_lets_the_same_model_reviewer_allow_or_surface_a_command() {
+    // Allowed: the reviewer answers allow, the command runs, the final answer
+    // comes from the main loop.
+    let provider = ScriptedProvider::new(vec![
+        tool_response("git push origin main"),
+        review_response("allow"),
+        CompletionResponse::new("pushed", Vec::new()),
+    ]);
+    let events = run_command_in_mode("git push origin main", PermissionMode::Plan, provider.clone())
+        .await;
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, HarnessEvent::CommandProposed { .. })),
+        "an allowed command does not ask: {events:?}"
+    );
+    assert!(events
+        .iter()
+        .any(|event| matches!(event, HarnessEvent::ToolCallFinished { .. })));
+    let requests = provider.requests.lock().unwrap();
+    assert!(
+        requests.iter().any(|request| request
+            .messages
+            .iter()
+            .any(|message| message.content.contains("Auto approval reviewer"))),
+        "the same model received the reviewer prompt: {requests:?}"
+    );
+
+    // Denied: the reviewer refuses and the command surfaces to the user as an
+    // approval card instead of running.
+    let provider = ScriptedProvider::new(vec![
+        tool_response("git push origin main"),
+        review_response("deny"),
+    ]);
+    let events =
+        run_command_in_mode("git push origin main", PermissionMode::Plan, provider).await;
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, HarnessEvent::CommandProposed { .. })),
+        "a refused command goes to the user: {events:?}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, HarnessEvent::ToolCallFinished { .. })),
+        "the refused command did not run: {events:?}"
+    );
 }

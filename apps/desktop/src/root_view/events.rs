@@ -117,6 +117,7 @@ impl RootView {
                             &cwd,
                             Some(state.selected_harness.as_str()),
                             pane_session,
+                            state.pane_controls(pane_id).approval_mode.harness_mode(),
                         ) {
                             log::warn!("auto-submit queued prompt failed: {e}");
                         } else {
@@ -174,53 +175,12 @@ impl RootView {
                     >(payload)
                     {
                         state.apply_command_proposed(&proposal);
-                        // The pane's approval mode decides whether the turn
-                        // suspends at all: always-approve runs the first
-                        // candidate at once, plan refuses it, and the two
-                        // review modes leave the card for the user.
-                        if let Some(pane_id) = state.pane_for_chat_event(&proposal.chat_id) {
-                            let decision = match state.pane_controls(pane_id).approval_mode {
-                                goble_ui::ApprovalMode::AlwaysApprove => proposal
-                                    .candidates
-                                    .first()
-                                    .cloned()
-                                    .map(goble_core::harness::CommandDecision::Approve),
-                                goble_ui::ApprovalMode::Plan => {
-                                    // Plan mode is READ-ONLY, not "no shell": a
-                                    // listing (`ls`), grep/rg or a git read must
-                                    // go through, while a mutating command is
-                                    // still refused.
-                                    match proposal.candidates.first() {
-                                        Some(command) if plan_mode_allows(command) => {
-                                            Some(goble_core::harness::CommandDecision::Approve(
-                                                command.clone(),
-                                            ))
-                                        }
-                                        _ => Some(goble_core::harness::CommandDecision::Reject(
-                                            "Plan mode: only read-only commands are allowed."
-                                                .to_string(),
-                                        )),
-                                    }
-                                }
-                                goble_ui::ApprovalMode::Manual
-                                | goble_ui::ApprovalMode::AutoReview => None,
-                            };
-                            if let Some(decision) = decision {
-                                // The approval mode made this decision, not the
-                                // user, and the outcome counts the same way.
-                                crate::telemetry::approval_decision(&decision);
-                                match desktop.resume_command_chat_turn(&proposal.chat_id, decision)
-                                {
-                                    Ok(_) => {
-                                        state.resume_command_decision(pane_id, &proposal.id);
-                                        state.agent_busy = true;
-                                    }
-                                    Err(e) => {
-                                        log::warn!("resume_command_chat_turn failed: {e}")
-                                    }
-                                }
-                            }
-                        }
+                        // The harness already applied the pane's mode: a
+                        // proposal only reaches here when the selected mode
+                        // (Default for a sensitive command, Auto after a
+                        // refusal, or Requires review) wants the user's
+                        // decision. The view must not second-guess it with a
+                        // mode of its own.
                     }
                     state.refresh_messages(&desktop);
                 }
@@ -404,42 +364,4 @@ fn worker_status_serving(status: &str) -> bool {
     )
 }
 
-/// Whether Plan mode may run `command`: a conservative allow-list of read-only
-/// binaries, with shell composition and find's mutating flags refused.
-fn plan_mode_allows(command: &str) -> bool {
-    let command = command.trim();
-    if command.is_empty() {
-        return false;
-    }
-    // No pipelines, redirects, command substitution or chained commands.
-    if ["|", ";", ">", "<", "`", "$("]
-        .iter()
-        .any(|meta| command.contains(meta))
-    {
-        return false;
-    }
-    let mut words = command.split_whitespace();
-    let Some(program) = words.next() else {
-        return false;
-    };
-    let program = program.rsplit('/').next().unwrap_or(program);
-    let args: Vec<&str> = words.collect();
-    match program {
-        "ls" | "pwd" | "cat" | "head" | "tail" | "wc" | "stat" | "file" | "du" | "df"
-        | "which" | "whereis" | "tree" | "rg" | "grep" | "date" | "uname" | "hostname"
-        | "whoami" | "id" | "echo" | "printf" => true,
-        "find" => !args.iter().any(|arg| {
-            matches!(
-                *arg,
-                "-delete" | "-exec" | "-execdir" | "-ok" | "-okdir" | "-fprint" | "-fprintf"
-                    | "-fls"
-            )
-        }),
-        "git" => matches!(
-            args.first().copied(),
-            Some("status" | "diff" | "log" | "show" | "rev-parse" | "describe" | "ls-files")
-        ),
-        _ => false,
-    }
-}
 

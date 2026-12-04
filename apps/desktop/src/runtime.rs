@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 
-use goble_core::harness::PaneSession;
+use goble_core::harness::{PaneSession, PermissionMode};
 use goble_desktop_service::DesktopState;
 
 use crate::daemon::{DaemonModel, TurnRequest};
@@ -39,6 +39,7 @@ pub fn run_turn(
     cwd: &str,
     harness_id: Option<&str>,
     pane_session: Option<Arc<dyn PaneSession>>,
+    permission_mode: PermissionMode,
 ) -> anyhow::Result<tokio::task::JoinHandle<()>> {
     run_turn_with_attachments(
         desktop,
@@ -54,6 +55,7 @@ pub fn run_turn(
         harness_id,
         pane_session,
         &[],
+        permission_mode,
     )
 }
 
@@ -81,6 +83,7 @@ pub fn run_turn_with_attachments(
     harness_id: Option<&str>,
     pane_session: Option<Arc<dyn PaneSession>>,
     attachments: &[String],
+    permission_mode: PermissionMode,
 ) -> anyhow::Result<tokio::task::JoinHandle<()>> {
     // Run the harness in the pane's own working directory when one is set; a
     // pane with none gets a per-chat workspace under `~/.goble/worktrees`, so a
@@ -100,6 +103,7 @@ pub fn run_turn_with_attachments(
             workspace_dir,
             harness_id,
             attachments,
+            permission_mode,
         })
 }
 

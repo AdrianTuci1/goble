@@ -69,7 +69,10 @@ fn scripted_command_harness_with_runner(
         .with_id(goble_harness_types::HarnessId::new("scripted"))
         .with_provider("mock")
         .with_model("mock")
-        .with_llm(Arc::new(provider));
+        .with_llm(Arc::new(provider))
+        // These tests exercise the suspension mechanics: Requires review is
+        // the mode where every command asks.
+        .with_permission_mode(goble_core::harness::PermissionMode::AutoReview);
     if let Some(runner) = runner {
         harness = harness.with_runner(runner);
     }
@@ -118,6 +121,11 @@ fn command_suspension_with_runner(
     let bus = Arc::new(crate::event_bus::CollectingEventBus::new());
     state.set_event_bus(bus.clone());
     let chat_id = state.create_chat("Demo", None, None).expect("create chat");
+    // The compatibility run path reads the stored setting; the test wants the
+    // mode whose policy asks for every command.
+    state
+        .set_approval_mode("auto-review")
+        .expect("store the test's approval mode");
     state.register_harness(scripted_command_harness_with_runner(store.clone(), runner));
 
     let handle = state

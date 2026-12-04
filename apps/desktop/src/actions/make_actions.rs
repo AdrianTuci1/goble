@@ -190,6 +190,7 @@ fn flush_queued_prompt(
         &state.composer_path,
         Some(state.selected_harness.as_str()),
         pane_session,
+        state.pane_controls(pane_id).approval_mode.harness_mode(),
     ) {
         log::warn!("run_chat_turn (queued) failed: {e}");
     } else {
@@ -832,17 +833,13 @@ pub fn make_actions(
     // the page and the banner share one path.
     let action_toggle_auto_approve: Rc<RefCell<dyn FnMut(u64, bool)>> =
         Rc::new(RefCell::new(move |pane_id: u64, enabled: bool| {
-            // The switch is the two-state shortcut for the app-wide policy:
-            // on means always-approve, off means manual. The stepper on the
-            // same page writes the other two modes.
-            let mode = if enabled {
-                goble_ui::ApprovalMode::AlwaysApprove
-            } else {
-                goble_ui::ApprovalMode::Manual
-            };
+            // This switch answers `ask_user` questions automatically; it is
+            // not the approval mode. Writing a mode here would silently
+            // replace the preset the user chose in the composer, so the two
+            // controls stay independent.
             let mut state = on_toggle_auto_approve.borrow_mut();
             state.pane_controls_mut(pane_id).auto_approve = enabled;
-            state.set_approval_mode(mode, desktop_auto.as_deref());
+            state.auto_approve = enabled;
             if let Some(desktop) = &desktop_auto {
                 if let Err(e) = desktop.set_auto_approve(enabled) {
                     log::warn!("set_auto_approve failed: {e}");

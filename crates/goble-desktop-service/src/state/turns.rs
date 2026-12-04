@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use goble_core::harness::PermissionMode;
+
 use super::DesktopState;
 
 /// Convert goble-core's command decision into the wire decision the daemon
@@ -28,10 +30,12 @@ pub(super) fn build_chat_turn(
     prompt: &str,
     medium_id: &str,
     project_id: &str,
+    permission_mode: PermissionMode,
 ) -> goble_harness_types::HarnessTurn {
     let mut turn = goble_harness_types::HarnessTurn::new(harness_id, session_id, prompt);
     turn.medium_id = goble_harness_types::MediumId::new(medium_id);
     turn.project_id = goble_harness_types::ProjectId::new(project_id);
+    turn.permission_mode = permission_mode.label().to_string();
     turn
 }
 
@@ -99,7 +103,55 @@ impl DesktopState {
         harness_id: Option<&str>,
         pane_session: Option<Arc<dyn goble_core::harness::PaneSession>>,
     ) -> anyhow::Result<tokio::task::JoinHandle<()>> {
-        let auto_approve = self.get_auto_approve();
+        // Compatibility path for callers that have no turn payload (older
+        // tests and direct service users): read the recorded setting, never a
+        // hardcoded mode. The app sends the selected mode explicitly through
+        // [`Self::run_chat_turn_with_permission`].
+        let mode = self
+            .get_approval_mode()
+            .map(|value| PermissionMode::from_label(&value))
+            .unwrap_or_default();
+        self.run_chat_turn_with_permission(
+            chat_id,
+            prompt,
+            provider,
+            model,
+            medium_id,
+            project_id,
+            session_id,
+            workspace_dir,
+            harness_id,
+            mode,
+            pane_session,
+        )
+    }
+
+    /// [`Self::run_chat_turn`] with the turn's selected approval mode and the
+    /// pane's own shell attached. The mode travels with the harness turn, so
+    /// the daemon and the mission enforce the same policy the composer shows.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_chat_turn_with_permission(
+        self: &Arc<Self>,
+        chat_id: &str,
+        prompt: &str,
+        provider: &str,
+        model: &str,
+        medium_id: &str,
+        project_id: &str,
+        session_id: &str,
+        workspace_dir: Option<&str>,
+        harness_id: Option<&str>,
+        permission_mode: PermissionMode,
+        pane_session: Option<Arc<dyn goble_core::harness::PaneSession>>,
+    ) -> anyhow::Result<tokio::task::JoinHandle<()>> {
+        log::info!(
+            "harness permission mode received from app: {} (chat {chat_id}, session {session_id})",
+            permission_mode.label()
+        );
+        self.add_log(format!(
+            "permission: turn on {chat_id} uses {}",
+            permission_mode.label()
+        ));
         let web_search = self.get_web_search_setting();
         // Resolve the harness the turn runs on. `None`/`internal` builds and
         // registers the native goble harness (historical behavior); any other id
@@ -110,8 +162,9 @@ impl DesktopState {
                 let store = self.store.lock().clone();
                 let hid = goble_harness_types::HarnessId::new(format!("internal-{chat_id}"));
                 let sandbox = Arc::new(
-                    goble_core::harness::SandboxedCommandRunner::default_tools()
-                        .with_sandbox(goble_core::harness::harness_sandbox()),
+                    goble_core::harness::SandboxedCommandRunner::default_tools().with_sandbox(
+                        goble_core::harness::harness_sandbox_for(permission_mode),
+                    ),
                 );
                 let runner = Arc::new(
                     goble_core::harness::RoutedCommandRunner::new(sandbox)
@@ -129,7 +182,7 @@ impl DesktopState {
                     // its skills and the models the configuration declares, so
                     // the picker reads the harness instead of a table in the UI.
                     .with_catalog(self.composer_catalog(provider))
-                    .with_auto_approve(auto_approve)
+                    .with_permission_mode(permission_mode)
                     .with_web_search(web_search)
                     .with_context_window(self.model_context_window(&model_name))
                     .with_runner(runner)
@@ -165,6 +218,7 @@ impl DesktopState {
             prompt,
             medium_id,
             project_id,
+            permission_mode,
         ))?;
 
         let mut rx = self.daemon.subscribe();

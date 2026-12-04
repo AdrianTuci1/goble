@@ -19,7 +19,8 @@ use std::sync::Arc;
 
 use futures::StreamExt;
 use goble_core::harness::{
-    CommandDecision as CoreCommandDecision, CommandRunner, Harness, HarnessEvent, WebSearchConfig,
+    CommandDecision as CoreCommandDecision, CommandRunner, Harness, HarnessEvent, PermissionMode,
+    WebSearchConfig,
 };
 use goble_core::llm::LlmProvider;
 use goble_core::store::Store;
@@ -123,6 +124,14 @@ impl InternalHarness {
         self
     }
 
+    /// Select the approval mode the inner harness runs. The composition root
+    /// sets the app's recorded mode; a turn may carry a newer selection and
+    /// [`HarnessRuntime::run`] applies it before the mission starts.
+    pub fn with_permission_mode(mut self, mode: PermissionMode) -> Self {
+        self.harness = self.harness.with_permission_mode(mode);
+        self
+    }
+
     pub fn with_web_search(mut self, config: WebSearchConfig) -> Self {
         self.harness = self.harness.with_web_search(config);
         self
@@ -215,6 +224,18 @@ impl HarnessRuntime for InternalHarness {
         // Cancellation flows through the inner Harness's own flag (set via
         // `with_cancel` / [`InternalHarness::cancel`]); the `cancel` arg keeps
         // the object-safe contract's signature stable.
+        //
+        // The turn carries the mode the user selected. Applying it here (not
+        // only when the harness is built) is what makes the sent mode the one
+        // the mission enforces, even when a harness object is reused across a
+        // mode switch.
+        let mode = PermissionMode::from_label(&turn.permission_mode);
+        log::info!(
+            "internal harness turn received permission mode: {} (session {})",
+            mode.label(),
+            turn.session_id.0
+        );
+        self.harness.set_permission_mode(mode);
         let session_id = turn.session_id.clone();
         let events = map_stream(
             self.harness

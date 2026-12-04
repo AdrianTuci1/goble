@@ -742,8 +742,9 @@ pub struct PaneControls {
     /// Whether this pane auto-approves `ask_user` questions.
     pub auto_approve: bool,
     /// How this pane treats a command the harness proposes: run it at once,
-    /// ask first, refuse it (plan only), or review it. The composer draws the
-    /// control; the pane's proposal path applies it.
+    /// ask first, let the harness decide, or require review. The composer
+    /// draws the control; the turn carries this mode to the harness, which
+    /// enforces it.
     pub approval_mode: ApprovalMode,
     /// Whether the approval-mode menu is open. App-owned like the model menu's
     /// flag, so it survives the per-frame rebuild.

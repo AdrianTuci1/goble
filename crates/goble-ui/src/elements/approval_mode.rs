@@ -16,8 +16,8 @@ pub enum ApprovalMode {
     /// agent's output until the user runs or rejects it.
     #[default]
     Manual,
-    /// Plan only: commands are refused, so the turn continues without touching
-    /// the workspace.
+    /// Auto: the harness reviews each proposed command and decides whether it
+    /// runs; a refusal is surfaced to the user as an approval card.
     Plan,
     /// Review every command: the card waits for the user's decision. The
     /// separate reviewer pass is the harness's to add; until it is wired the
@@ -60,7 +60,7 @@ impl ApprovalMode {
         match self {
             Self::AlwaysApprove => "Run proposed commands without asking",
             Self::Manual => "Ask before every proposed command",
-            Self::Plan => "Plan only: refuse proposed commands",
+            Self::Plan => "Automatically decides whether commands run",
             Self::AutoReview => "Review every proposed command",
         }
     }
@@ -116,7 +116,12 @@ impl ApprovalMode {
             .iter()
             .copied()
             .find(|mode| mode.label() == value)
-            .unwrap_or(Self::Manual)
+            .unwrap_or_else(|| {
+                if !value.is_empty() {
+                    log::warn!("unknown approval mode `{value}`; using Default");
+                }
+                Self::Manual
+            })
     }
 
     pub fn next(self) -> Self {
@@ -130,6 +135,18 @@ impl ApprovalMode {
     /// Whether a proposal waits for the user in this mode.
     pub fn waits_for_user(self) -> bool {
         matches!(self, Self::Manual | Self::AutoReview)
+    }
+
+    /// The harness's representation of this mode. The machine labels are the
+    /// same strings the setting persists, so the turn always carries the mode
+    /// the composer drew.
+    pub fn harness_mode(self) -> goble_core::harness::PermissionMode {
+        match self {
+            Self::AlwaysApprove => goble_core::harness::PermissionMode::AlwaysApprove,
+            Self::Manual => goble_core::harness::PermissionMode::Manual,
+            Self::Plan => goble_core::harness::PermissionMode::Plan,
+            Self::AutoReview => goble_core::harness::PermissionMode::AutoReview,
+        }
     }
 }
 

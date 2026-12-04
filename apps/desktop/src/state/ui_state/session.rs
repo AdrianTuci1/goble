@@ -550,6 +550,23 @@ impl UiState {
             .insert(conversation_id.to_string(), state);
     }
 
+    /// Point the side panel at the active pane's conversation, saving the
+    /// previous conversation's panel first. Every path that changes the active
+    /// tab/pane calls this, so each conversation keeps its own window set.
+    pub fn sync_side_panel_to_active_conversation(&mut self, desktop: Option<&DesktopState>) {
+        let Some(conversation_id) = self.pane_conversation_id(self.active_pane_id) else {
+            return;
+        };
+        if self.selected_id.as_deref() == Some(conversation_id.as_str()) {
+            return;
+        }
+        if let Some(previous) = self.selected_id.clone() {
+            self.save_side_panel(&previous, desktop);
+        }
+        self.restore_side_panel(&conversation_id, desktop);
+        self.selected_id = Some(conversation_id);
+    }
+
     /// Persist the active conversation's side panel right now (tab changes),
     /// so a restart reopens the same windows even without a conversation switch.
     pub fn persist_current_side_panel(&mut self, desktop: &DesktopState) {

@@ -4020,6 +4020,7 @@ pub fn make_actions(
                 state.workspace_routing = None;
                 adopt_space_medium(&mut state, &media_select_space, index);
             }
+            state.sync_side_panel_to_active_conversation(desktop_select_space.as_deref());
             state.sync_active_view();
             if let Some(desktop) = &desktop_select_space {
                 state.refresh_messages(desktop);
@@ -4037,6 +4038,7 @@ pub fn make_actions(
             let active = state.active_space;
             state.workspace_routing = None;
             adopt_space_medium(&mut state, &media_switch_space, active);
+            state.sync_side_panel_to_active_conversation(desktop_switch_space.as_deref());
             state.sync_active_view();
             if let Some(desktop) = &desktop_switch_space {
                 state.refresh_messages(desktop);
@@ -4055,6 +4057,7 @@ pub fn make_actions(
             // environment with it.
             let active = state.active_space;
             adopt_space_medium(&mut state, &media_close_space, active);
+            state.sync_side_panel_to_active_conversation(desktop_close_space.as_deref());
             adopt_space_routing(&mut state, active);
         })),
         on_add_space: Rc::new(RefCell::new(move || {

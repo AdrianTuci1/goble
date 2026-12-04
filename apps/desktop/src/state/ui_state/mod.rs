@@ -239,6 +239,11 @@ pub struct SidePanelConversationState {
     pub split_ratio: f32,
     pub maximized: bool,
     pub browser_url: String,
+    /// 1015: the Browser tab's page title, kept with the conversation so
+    /// switching away and back does not lose it before the page reloads.
+    pub browser_title: String,
+    /// 1017: the page favicon, also per conversation.
+    pub browser_favicon: Option<goble_ui::platform::BrowserFavicon>,
     pub review_rail_width: f32,
     /// 848: the side file tab's tree column, per conversation.
     pub file_tree_open: bool,
@@ -257,6 +262,8 @@ impl Default for SidePanelConversationState {
             split_ratio: 0.5,
             maximized: false,
             browser_url: String::new(),
+            browser_title: String::new(),
+            browser_favicon: None,
             review_rail_width: 280.0,
             file_tree_open: true,
             file_tree_width: 240.0,
@@ -927,6 +934,10 @@ pub struct UiState {
     pub side_panel_by_chat: std::collections::HashMap<String, SidePanelConversationState>,
     /// 535: the live browser URL for the active conversation.
     pub browser_url: Rc<RefCell<String>>,
+    /// 1015/1017: the live page record the platform WebView writes. It is the
+    /// same handle `WindowControl` holds (assigned in `RootView::new`), so a
+    /// title or favicon update reaches this frame without a reopen.
+    pub browser_meta: Rc<RefCell<goble_ui::platform::BrowserMeta>>,
     /// 534: the Review Files Changed rail width (per conversation).
     pub review_rail_width: Rc<RefCell<f32>>,
     /// 616: Review topbar menus (Uncommitted pill / Commit split).

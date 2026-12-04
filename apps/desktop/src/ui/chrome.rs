@@ -3422,7 +3422,7 @@ fn side_tab_topbar(
         }
         SideTabKind::Overview => ("Overview".to_string(), None),
         SideTabKind::NewTab => ("New tab".to_string(), None),
-        SideTabKind::Browser => ("Browser".to_string(), None),
+        SideTabKind::Browser => (super::browser::browser_tab_label(state), None),
         SideTabKind::FileTab => {
             let path = state.side_file_tab.clone().unwrap_or_default();
             let label = if path.is_empty() {

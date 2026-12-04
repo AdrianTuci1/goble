@@ -527,6 +527,10 @@ impl UiState {
     /// one's messages.
     /// Save the live side panel under one conversation.
     fn save_side_panel(&mut self, conversation_id: &str, desktop: Option<&DesktopState>) {
+        let (browser_title, browser_favicon) = {
+            let meta = self.browser_meta.borrow();
+            (meta.title.clone(), meta.favicon.clone())
+        };
         let state = super::SidePanelConversationState {
             tabs: self.side_tabs.clone(),
             active: self.active_side_tab,
@@ -534,6 +538,8 @@ impl UiState {
             split_ratio: self.side_split_ratio,
             maximized: self.side_panel_maximized,
             browser_url: self.browser_url.borrow().clone(),
+            browser_title,
+            browser_favicon,
             review_rail_width: *self.review_rail_width.borrow(),
             file_tree_open: self.side_file_tree_open,
             file_tree_width: *self.side_file_tree_width.borrow(),
@@ -627,13 +633,23 @@ impl UiState {
         self.side_panel_anim = None;
         self.side_split_ratio = state.split_ratio;
         self.side_panel_maximized = state.maximized;
-        *self.browser_url.borrow_mut() = if state.browser_url.trim().is_empty()
+        let browser_url = if state.browser_url.trim().is_empty()
             && self.side_tabs.contains(&SideTabKind::Browser)
         {
             "https://www.google.com/".to_string()
         } else {
             state.browser_url
         };
+        *self.browser_url.borrow_mut() = browser_url.clone();
+        // 1015/1017: the title and favicon travel with the conversation. The
+        // saved page is put back before the WebView reloads it, so the chip
+        // names the page immediately instead of flashing the hostname.
+        {
+            let mut meta = self.browser_meta.borrow_mut();
+            meta.page_url = browser_url;
+            meta.title = state.browser_title;
+            meta.favicon = state.browser_favicon;
+        }
         *self.review_rail_width.borrow_mut() = state.review_rail_width;
         self.side_file_tab = state.file_tab;
         self.side_file_tree_open = state.file_tree_open;
@@ -1489,4 +1505,68 @@ mod tests {
         assert!(!state.retitle_unnamed_harness_conversation(&quiet, harness, None, &desktop));
         assert_eq!(title_of(&quiet), NEW_CONVERSATION_TITLE);
     }
+    /// 1015/1017: each conversation's Browser tab keeps its own page title and
+    /// favicon, so switching away and back restores the chip without a reload
+    /// or a flash back to the substrate label.
+    #[test]
+    fn a_browser_page_title_and_favicon_are_per_conversation() {
+        let mut state = UiState::mock();
+        let favicon = goble_ui::platform::BrowserFavicon {
+            source: "https://www.google.com/favicon.ico".to_string(),
+            width: 14,
+            height: 14,
+            frame_seq: 7,
+            data: std::sync::Arc::from(vec![255u8; 14 * 14 * 4].into_boxed_slice()),
+        };
+        state.side_tabs = vec![SideTabKind::Browser];
+        state.active_side_tab = 0;
+        *state.browser_url.borrow_mut() = "https://www.google.com/".to_string();
+        {
+            let mut meta = state.browser_meta.borrow_mut();
+            meta.start_page("https://www.google.com/");
+            meta.set_title("Google");
+            meta.favicon = Some(favicon.clone());
+        }
+        state.save_side_panel("a");
+
+        *state.browser_url.borrow_mut() = "https://www.rust-lang.org/".to_string();
+        {
+            let mut meta = state.browser_meta.borrow_mut();
+            meta.start_page("https://www.rust-lang.org/");
+            meta.set_title("Rust Programming Language");
+            meta.favicon = None;
+        }
+        state.save_side_panel("b");
+
+        state.restore_side_panel("a");
+        assert_eq!(*state.browser_url.borrow(), "https://www.google.com/");
+        let meta = state.browser_meta.borrow();
+        assert_eq!(meta.title, "Google");
+        assert_eq!(meta.favicon.as_ref(), Some(&favicon));
+        assert_eq!(meta.page_url, "https://www.google.com/");
+        drop(meta);
+
+        state.restore_side_panel("b");
+        assert_eq!(
+            state.browser_meta.borrow().title,
+            "Rust Programming Language"
+        );
+        assert!(state.browser_meta.borrow().favicon.is_none());
+    }
+
+    /// A Browser tab opened fresh starts with the Google default and no stale
+    /// page title from whatever the previous tab was showing.
+    #[test]
+    fn opening_a_browser_clears_the_previous_page_metadata() {
+        let mut state = UiState::mock();
+        state.browser_meta.borrow_mut().start_page("https://old.example/");
+        state.browser_meta.borrow_mut().set_title("Old page");
+        state.add_side_tab(SideTabKind::Browser);
+        assert_eq!(*state.browser_url.borrow(), "https://www.google.com/");
+        let meta = state.browser_meta.borrow();
+        assert_eq!(meta.page_url, "https://www.google.com/");
+        assert_eq!(meta.title, "");
+        assert!(meta.favicon.is_none());
+    }
+
 }

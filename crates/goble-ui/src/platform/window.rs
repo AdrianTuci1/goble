@@ -97,6 +97,10 @@ pub struct WindowControl {
     /// 717: native Browser surface request, applied by the event loop.
     browser: Rc<RefCell<BrowserRequest>>,
     browser_frame: Rc<Cell<u64>>,
+    /// 1015/1017: the page the native WebView is showing. The Wry title,
+    /// navigation and favicon handlers write it; the per-frame tree reads it so
+    /// a chip updates without reopening the page.
+    browser_meta: Rc<RefCell<crate::platform::browser_meta::BrowserMeta>>,
 }
 
 impl WindowControl {
@@ -197,6 +201,31 @@ impl WindowControl {
     pub fn browser_reload(&self) {
         self.browser.borrow_mut().reload = true;
     }
+    /// The shared live page record: title, committed URL and favicon. Cloned
+    /// by the UI state so the Wry handlers and the element tree see one value.
+    pub fn browser_meta_handle(&self) -> Rc<RefCell<crate::platform::browser_meta::BrowserMeta>> {
+        self.browser_meta.clone()
+    }
+
+    /// 1015: the page reported a new document title.
+    pub fn note_browser_title(&self, title: &str) {
+        self.browser_meta.borrow_mut().set_title(title);
+    }
+
+    /// 1015: the frame committed a URL (navigation, redirect or SPA route).
+    pub fn note_browser_page(&self, url: &str) {
+        self.browser_meta.borrow_mut().note_page_url(url);
+    }
+
+    /// 1017: the page's favicon script posted its icon over IPC.
+    pub fn note_browser_ipc(&self, payload: &str, frame_url: &str) {
+        crate::platform::browser_meta::apply_favicon_ipc(
+            &mut self.browser_meta.borrow_mut(),
+            payload,
+            frame_url,
+        );
+    }
+
     /// Take the frame's request and clear one-shot navigation flags.
     pub fn take_browser_request(&self) -> BrowserRequest {
         let mut request = self.browser.borrow_mut();
@@ -389,26 +418,131 @@ struct NativeBrowser {
 
 #[cfg(not(feature = "webview"))]
 impl NativeBrowser {
-    fn sync(&mut self, _window: &Window, _request: &BrowserRequest) {}
+    fn sync(&mut self, _window: &Window, _request: &BrowserRequest, _control: &WindowControl) {}
 }
+
+/// Injected into every page the Browser tab loads. It reports the page's
+/// favicon, and keeps watching the head so a SPA that swaps its icon or route
+/// reports the replacement without a reload.
+#[cfg(feature = "webview")]
+const FAVICON_SCRIPT: &str = r#"
+(function () {
+  if (window.__gobleFaviconInstalled) return;
+  window.__gobleFaviconInstalled = true;
+  var lastKey = '';
+  var timer = 0;
+  function iconHref() {
+    var selectors = [
+      'link[rel~="icon"]',
+      'link[rel="shortcut icon"]',
+      'link[rel="apple-touch-icon"]',
+      'link[rel="apple-touch-icon-precomposed"]'
+    ];
+    for (var i = 0; i < selectors.length; i++) {
+      var el = document.querySelector(selectors[i]);
+      if (el && el.href) return el.href;
+    }
+    return null;
+  }
+  function fallbackHref() {
+    try { return new URL('/favicon.ico', location.href).href; } catch (e) { return ''; }
+  }
+  function post(data, icon) {
+    try {
+      window.ipc.postMessage(JSON.stringify({
+        kind: 'favicon',
+        page: location.href,
+        icon: icon || '',
+        data: data
+      }));
+    } catch (e) {}
+  }
+  function readBlob(blob, icon) {
+    var reader = new FileReader();
+    reader.onloadend = function () { post(reader.result, icon); };
+    reader.readAsDataURL(blob);
+  }
+  function fetchIcon(href) {
+    fetch(href, { credentials: 'omit' }).then(function (response) {
+      if (!response.ok) throw new Error('favicon status');
+      return response.blob();
+    }).then(function (blob) {
+      readBlob(blob, href);
+    }).catch(function () {
+      var fallback = fallbackHref();
+      if (!fallback || fallback === href) { post(null, href); return; }
+      fetch(fallback, { credentials: 'omit' }).then(function (response) {
+        if (!response.ok) throw new Error('favicon status');
+        return response.blob();
+      }).then(function (blob) {
+        readBlob(blob, fallback);
+      }).catch(function () { post(null, href); });
+    });
+  }
+  function check() {
+    var href = iconHref() || fallbackHref();
+    if (!href) return;
+    var key = href + '|' + location.href;
+    if (key === lastKey) return;
+    lastKey = key;
+    fetchIcon(href);
+  }
+  function scheduled() {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(check, 150);
+  }
+  if (document.readyState === 'complete') check();
+  else window.addEventListener('load', check);
+  try {
+    new MutationObserver(scheduled).observe(document.documentElement, {
+      childList: true, subtree: true,
+      attributes: true, attributeFilter: ['href', 'rel']
+    });
+  } catch (e) {}
+})();
+"#;
 
 #[cfg(feature = "webview")]
 impl NativeBrowser {
-    fn sync(&mut self, window: &Window, request: &BrowserRequest) {
+    fn sync(&mut self, window: &Window, request: &BrowserRequest, control: &WindowControl) {
         let Some(rect) = request.rect.filter(|_| request.visible) else {
             if let Some(webview) = self.webview.as_ref() {
                 let _ = webview.set_visible(false);
             }
             return;
         };
+        let mut loading = false;
         if self.webview.is_none() {
+            // 1015/1017: the page's own events feed the shared record. The
+            // title handler is the platform's document-title notification, so
+            // it also catches a SPA that changes `document.title`; the favicon
+            // script posts the page's icon from inside the page, where the
+            // browser's cookies and TLS already apply.
+            let title_control = control.clone();
+            let load_control = control.clone();
+            let ipc_control = control.clone();
             match wry::WebViewBuilder::new()
                 .with_url(&request.url)
+                .with_document_title_changed_handler(move |title| {
+                    title_control.note_browser_title(&title);
+                })
+                .with_on_page_load_handler(move |event, url| {
+                    if matches!(event, wry::PageLoadEvent::Started) {
+                        load_control.note_browser_page(&url);
+                    }
+                })
+                .with_ipc_handler(move |ipc_request: wry::http::Request<String>| {
+                    let frame_url = ipc_request.uri().to_string();
+                    ipc_control.note_browser_ipc(ipc_request.body(), &frame_url);
+                })
+                .with_initialization_script(FAVICON_SCRIPT)
                 .build_as_child(window)
             {
                 Ok(webview) => {
                     self.url = request.url.clone();
+                    control.note_browser_page(&request.url);
                     self.webview = Some(webview);
+                    loading = true;
                 }
                 Err(error) => {
                     log::warn!("native Browser unavailable: {error}");
@@ -421,7 +555,20 @@ impl NativeBrowser {
         };
         if request.url != self.url {
             self.url = request.url.clone();
+            control.note_browser_page(&request.url);
             let _ = webview.load_url(&request.url);
+            loading = true;
+        }
+        // 1015: a link click, redirect or SPA route can move the committed URL
+        // without the address bar changing. Poll it here (once a frame, a
+        // string compare) so the page record, and the hostname fallback in the
+        // chip, follow the page.
+        if !loading {
+            if let Ok(url) = webview.url() {
+                if !url.is_empty() {
+                    control.note_browser_page(&url);
+                }
+            }
         }
         if request.back {
             let _ = webview.go_back();
@@ -736,12 +883,9 @@ impl ApplicationHandler for App {
                     renderer = paint_ctx.renderer.take().unwrap();
                 }
                 {
-                    let request = self
-                        .app_context
-                        .borrow()
-                        .window_control
-                        .take_browser_request();
-                    self.browser.sync(window, &request);
+                    let control = self.app_context.borrow().window_control.clone();
+                    let request = control.take_browser_request();
+                    self.browser.sync(window, &request, &control);
                 }
                 if let Some(surface_state) = self.surface_state.as_mut() {
                     if let Err(e) = surface_state.render(&renderer, render_scale) {

@@ -516,6 +516,10 @@ impl RootView {
             // follows. This copy is the frame before, and it is what a pane's
             // content reads to adapt to the width it is drawn at.
             let pane_bounds_prev = s.pane_bounds.borrow().clone();
+            let (browser_title, browser_favicon) = {
+                let meta = s.browser_meta.borrow();
+                (meta.title.clone(), meta.favicon.clone())
+            };
             UiSnapshot {
                 current_tab: s.current_tab,
                 conversations: s.conversations.clone(),
@@ -539,6 +543,8 @@ impl RootView {
                 integrations: s.integrations.clone(),
                 llm_credential_source: s.llm_credential_source.clone(),
                 browser_url: s.browser_url.clone(),
+                browser_title,
+                browser_favicon,
                 review_rail_width: s.review_rail_width.clone(),
                 review_uncommitted_open: s.review_uncommitted_open.clone(),
                 review_commit_open: s.review_commit_open.clone(),

@@ -267,8 +267,17 @@ impl UiState {
     /// Add a tab kind, or show it when it is already in the strip: one tab per
     /// kind, so the "+" menu never stacks duplicates of the same pane view.
     pub fn add_side_tab(&mut self, kind: SideTabKind) {
+        let new_browser =
+            kind == SideTabKind::Browser && !self.side_tabs.contains(&SideTabKind::Browser);
         if kind == SideTabKind::Browser && self.browser_url.borrow().trim().is_empty() {
             *self.browser_url.borrow_mut() = "https://www.google.com/".to_string();
+        }
+        if new_browser {
+            // 1015/1017: a newly opened Browser starts with no title or icon.
+            // The page's own handlers fill both in once it loads.
+            self.browser_meta
+                .borrow_mut()
+                .start_page(&self.browser_url.borrow().clone());
         }
         if kind == SideTabKind::Files {
             self.hydrate_side_file();
@@ -605,6 +614,7 @@ impl UiState {
             side_tabs: Vec::new(),
             side_panel_by_chat: std::collections::HashMap::new(),
             browser_url: std::rc::Rc::new(std::cell::RefCell::new(String::new())),
+            browser_meta: std::rc::Rc::new(std::cell::RefCell::new(Default::default())),
             review_rail_width: std::rc::Rc::new(std::cell::RefCell::new(280.0)),
             review_uncommitted_open: std::rc::Rc::new(std::cell::RefCell::new(false)),
             review_commit_open: std::rc::Rc::new(std::cell::RefCell::new(false)),

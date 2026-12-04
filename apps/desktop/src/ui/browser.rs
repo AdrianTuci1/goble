@@ -11,12 +11,102 @@ use std::rc::Rc;
 
 use goble_ui::elements::{
     AppContext, Border, Container, CrossAxisAlignment, EdgeInsets, Element, Expanded, Fill, Flex,
-    Icon, MainAxisSize, Text, TextInput,
+    Icon, MainAxisSize, PaintContext, Point, SizeConstraint, Text, TextInput,
 };
-use goble_ui::theme::ColorToken;
+use goble_ui::geometry::{rectf, vec2f, Vector2F};
+use goble_ui::platform::browser_meta::page_label;
 use goble_ui::platform::window::WindowControl;
+use goble_ui::platform::BrowserFavicon;
+use goble_ui::theme::ColorToken;
 
 use super::UiSnapshot;
+
+/// 1016: the Browser tab's label. The live page title, then the page's
+/// hostname while the title is missing, then `Browser` for a blank address.
+pub(crate) fn browser_tab_label(state: &UiSnapshot) -> String {
+    page_label(&state.browser_title, &state.browser_url.borrow())
+}
+
+/// 1017: a favicon drawn at a fixed square size, with the platform's globe as
+/// the fallback. The image's alpha already has rounded corners, so there is no
+/// white plate behind it.
+pub(crate) struct FaviconIcon {
+    favicon: Option<BrowserFavicon>,
+    fallback: Box<dyn Element>,
+    size: f32,
+    measured: Option<Vector2F>,
+    origin: Option<Point>,
+}
+
+impl FaviconIcon {
+    pub(crate) fn new(
+        app: &AppContext,
+        favicon: Option<BrowserFavicon>,
+        size: f32,
+        token: ColorToken,
+    ) -> Self {
+        let fallback = Icon::new("globe")
+            .with_size(size)
+            .with_theme_color(token, app)
+            .finish();
+        Self {
+            favicon,
+            fallback,
+            size,
+            measured: None,
+            origin: None,
+        }
+    }
+    pub(crate) fn finish(self) -> Box<dyn Element> {
+        Box::new(self)
+    }
+}
+
+impl Element for FaviconIcon {
+    fn layout(
+        &mut self,
+        constraint: SizeConstraint,
+        ctx: &mut goble_ui::elements::LayoutContext,
+        app: &AppContext,
+    ) -> Vector2F {
+        let size = vec2f(self.size, self.size);
+        let _ = self
+            .fallback
+            .layout(SizeConstraint::tight(size), ctx, app);
+        let measured = vec2f(
+            size.x.min(constraint.max.x).max(constraint.min.x),
+            size.y.min(constraint.max.y).max(constraint.min.y),
+        );
+        self.measured = Some(measured);
+        measured
+    }
+    fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, app: &AppContext) {
+        self.origin = Some(Point::from_vec2f(origin, Default::default()));
+        let Some(size) = self.measured else {
+            return;
+        };
+        if let Some(favicon) = &self.favicon {
+            if let Some(renderer) = ctx.renderer.as_mut() {
+                renderer.draw_image(
+                    rectf(origin.x, origin.y, size.x, size.y),
+                    format!("browser-favicon:{}", favicon.source),
+                    favicon.width,
+                    favicon.height,
+                    favicon.frame_seq,
+                    favicon.data.clone(),
+                );
+            }
+        } else {
+            self.fallback.paint(origin, ctx, app);
+        }
+    }
+    fn size(&self) -> Option<Vector2F> {
+        self.measured
+    }
+    fn origin(&self) -> Option<Point> {
+        self.origin
+    }
+}
 
 /// 1007: the Browser tab's single thin chrome bar.
 pub(crate) const BROWSER_BAR_HEIGHT: f32 = 36.0;
@@ -67,9 +157,7 @@ pub(crate) fn build_browser_tab(app: &AppContext, state: &UiSnapshot) -> Box<dyn
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
             .with_spacing(7.0)
             .with_child(
-                Icon::new("globe")
-                    .with_size(13.0)
-                    .with_theme_color(ColorToken::Muted, app)
+                FaviconIcon::new(app, state.browser_favicon.clone(), 14.0, ColorToken::Muted)
                     .finish(),
             )
             .with_child(Expanded::new(field).finish())

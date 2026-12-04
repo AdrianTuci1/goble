@@ -1,4 +1,5 @@
 pub mod app;
+pub mod browser_meta;
 pub mod icon_atlas;
 pub mod scroll_momentum;
 pub mod text_atlas;
@@ -12,6 +13,7 @@ pub mod mac;
 #[cfg(target_os = "windows")]
 pub mod windows;
 
+pub use browser_meta::{BrowserFavicon, BrowserMeta};
 pub use window::{run_with_root, CursorKind, WindowControl};
 
 pub mod current {

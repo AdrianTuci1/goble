@@ -18,6 +18,7 @@ native-rendering = []
 
 [dependencies]
 anyhow = "1.0"
+base64 = { workspace = true }
 bytemuck = { workspace = true, features = ["derive"] }
 cfg-if = "1.0"
 chrono = { version = "0.4", features = ["serde"] }
@@ -32,7 +33,7 @@ goble-terminal = { path = "../goble-terminal" }
 derive_more = { version = "0.99", features = ["deref", "deref_mut", "from", "into"] }
 euclid = "0.22"
 fontdb = "0.21"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "ico", "webp"] }
 log = "0.4"
 num-derive = "0.4"
 num-traits = "0.2"

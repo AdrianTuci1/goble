@@ -5941,7 +5941,7 @@ mod tests {
         for label in [
             "Automation tasks",
             "Nightly audit",
-            "+ New",
+            "New",
             "New conversation",
         ] {
             assert!(

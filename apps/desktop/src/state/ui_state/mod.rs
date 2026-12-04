@@ -129,7 +129,7 @@ pub struct SpaceMenu {
 /// menu adds the other four, and each draws the active pane's own surface.
 ///
 /// [`Overview`]: Self::Overview
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SideTabKind {
     /// The original panel: search, the pane's real actions, its sub-agents and
     /// its background work.
@@ -231,7 +231,7 @@ pub struct PaneMessageReveal {
 /// 512: the side panel's per-conversation state. Tabs, the active tab, the
 /// open/closed flag and the width/maximized flags travel with the conversation
 /// rather than the window.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SidePanelConversationState {
     pub tabs: Vec<SideTabKind>,
     pub active: usize,
@@ -243,6 +243,9 @@ pub struct SidePanelConversationState {
     /// 848: the side file tab's tree column, per conversation.
     pub file_tree_open: bool,
     pub file_tree_width: f32,
+    /// The file shown by the FileTab, per conversation.
+    #[serde(default)]
+    pub file_tab: Option<String>,
 }
 
 impl Default for SidePanelConversationState {
@@ -257,6 +260,7 @@ impl Default for SidePanelConversationState {
             review_rail_width: 280.0,
             file_tree_open: true,
             file_tree_width: 240.0,
+            file_tab: None,
         }
     }
 }

@@ -515,30 +515,50 @@ impl UiState {
     /// also stops a freshly created conversation from inheriting the previous
     /// one's messages.
     /// Save the live side panel under one conversation.
-    fn save_side_panel(&mut self, conversation_id: &str) {
-        self.side_panel_by_chat.insert(
-            conversation_id.to_string(),
-            super::SidePanelConversationState {
-                tabs: self.side_tabs.clone(),
-                active: self.active_side_tab,
-                open: self.right_sidebar_open,
-                split_ratio: self.side_split_ratio,
-                maximized: self.side_panel_maximized,
-                browser_url: self.browser_url.borrow().clone(),
-                review_rail_width: *self.review_rail_width.borrow(),
-                file_tree_open: self.side_file_tree_open,
-                file_tree_width: *self.side_file_tree_width.borrow(),
-            },
-        );
+    fn save_side_panel(&mut self, conversation_id: &str, desktop: Option<&DesktopState>) {
+        let state = super::SidePanelConversationState {
+            tabs: self.side_tabs.clone(),
+            active: self.active_side_tab,
+            open: self.right_sidebar_open,
+            split_ratio: self.side_split_ratio,
+            maximized: self.side_panel_maximized,
+            browser_url: self.browser_url.borrow().clone(),
+            review_rail_width: *self.review_rail_width.borrow(),
+            file_tree_open: self.side_file_tree_open,
+            file_tree_width: *self.side_file_tree_width.borrow(),
+            file_tab: self.side_file_tab.clone(),
+        };
+        if let Some(desktop) = desktop {
+            if let Ok(json) = serde_json::to_string(&state) {
+                if let Err(error) = desktop.set_ui_side_panel(conversation_id, &json) {
+                    log::warn!("persist side panel for {conversation_id} failed: {error}");
+                }
+            }
+        }
+        self.side_panel_by_chat
+            .insert(conversation_id.to_string(), state);
+    }
+
+    /// Persist the active conversation's side panel right now (tab changes),
+    /// so a restart reopens the same windows even without a conversation switch.
+    pub fn persist_current_side_panel(&mut self, desktop: &DesktopState) {
+        if let Some(id) = self.selected_id.clone() {
+            self.save_side_panel(&id, Some(desktop));
+        }
     }
 
     /// Load a conversation's side panel, defaulting a new conversation to the
     /// closed Overview surface.
-    fn restore_side_panel(&mut self, conversation_id: &str) {
+    fn restore_side_panel(&mut self, conversation_id: &str, desktop: Option<&DesktopState>) {
         let state = self
             .side_panel_by_chat
             .get(conversation_id)
             .cloned()
+            .or_else(|| {
+                desktop
+                    .and_then(|desktop| desktop.get_ui_side_panel(conversation_id))
+                    .and_then(|json| serde_json::from_str(&json).ok())
+            })
             .unwrap_or_default();
         let restored = if state.tabs.is_empty() {
             vec![SideTabKind::Overview]
@@ -584,6 +604,7 @@ impl UiState {
             state.browser_url
         };
         *self.review_rail_width.borrow_mut() = state.review_rail_width;
+        self.side_file_tab = state.file_tab;
         self.side_file_tree_open = state.file_tree_open;
         *self.side_file_tree_width.borrow_mut() = state.file_tree_width;
     }
@@ -661,7 +682,7 @@ impl UiState {
         // 512: save the side panel with the conversation being left.
         if let Some(previous) = self.selected_id.clone() {
             if previous != conversation_id {
-                self.save_side_panel(&previous);
+                self.save_side_panel(&previous, desktop);
             }
         }
         if self.sub_agent_views.remove(&self.active_pane_id).is_some() {
@@ -674,7 +695,7 @@ impl UiState {
         }
         self.clear_pane_transcript_selection(pane_id);
         self.selected_id = Some(conversation_id.clone());
-        self.restore_side_panel(&conversation_id);
+        self.restore_side_panel(&conversation_id, desktop);
         if let Some(desktop) = desktop {
             self.refresh_messages(desktop);
         } else {

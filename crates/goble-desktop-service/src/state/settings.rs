@@ -199,6 +199,23 @@ impl DesktopState {
         Ok(())
     }
 
+    /// The side panel's tabs/layout for one conversation, persisted in the
+    /// store so each conversation reopens with its own windows.
+    pub fn get_ui_side_panel(&self, chat_id: &str) -> Option<String> {
+        self.store
+            .lock()
+            .get_setting(&format!("ui.side_panel.{chat_id}"))
+            .ok()
+            .flatten()
+    }
+
+    pub fn set_ui_side_panel(&self, chat_id: &str, json: &str) -> anyhow::Result<()> {
+        self.store
+            .lock()
+            .set_setting(&format!("ui.side_panel.{chat_id}"), json)?;
+        Ok(())
+    }
+
     /// Conversations the reader has opened, as a JSON array, so the sidebar's
     /// unread green dot survives a restart.
     pub fn get_ui_read_chats(&self) -> Option<String> {

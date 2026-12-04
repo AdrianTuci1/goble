@@ -3241,6 +3241,9 @@ pub fn make_actions(
                     .unwrap_or_default();
                 state.terminal.borrow_mut().ensure_session(pane_id, &cwd);
             }
+            if let Some(desktop) = desktop_side_tab.as_deref() {
+                state.persist_current_side_panel(desktop);
+            }
         })),
         on_onboarding: action_onboarding.clone(),
         // The settings tab's one dispatch. Every page row, field commit, dialog

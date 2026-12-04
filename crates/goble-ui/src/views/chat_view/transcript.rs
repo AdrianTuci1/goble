@@ -1152,10 +1152,13 @@ impl ChatView {
             );
         } else {
             // A faint watermark, no frame: the welcome surface is the page
-            // itself, like the reference desktop.
-            content = content.with_child(
-                AppMark::faded_octopus(104.0).finish(),
-            );
+            // itself, like the reference desktop. It is hidden when the window
+            // is at (or close to) the minimum height, where it would crowd the
+            // greeting.
+            let window_height = app.window_size.get().y;
+            if window_height <= 0.0 || window_height >= 540.0 {
+                content = content.with_child(AppMark::faded_octopus(125.0).finish());
+            }
         }
         let mut content = content.with_child(
             Padding::new(

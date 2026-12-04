@@ -84,9 +84,9 @@ pub fn page(state: &SettingsUiState) -> PageModel {
     sections.push(
         SectionModel::new("text", "Text")
             .with_row({
-                const SIZES: [u32; 7] = [12, 13, 14, 15, 16, 18, 20];
+                const SIZES: [u32; 3] = [12, 14, 16];
                 let scale = fields::app_f64(state, "font_size", 1.0) as f32;
-                let current = (scale * 13.0).round() as u32;
+                let current = (scale * 14.0).round() as u32;
                 let selected = SIZES
                     .iter()
                     .position(|size| *size == current)

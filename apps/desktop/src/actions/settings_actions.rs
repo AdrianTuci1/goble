@@ -1299,9 +1299,9 @@ fn set_select(state: &mut UiState, desktop: Option<&Arc<DesktopState>>, path: &s
             return;
         }
         "app.font_size" => {
-            const SIZES: [f32; 7] = [12.0, 13.0, 14.0, 15.0, 16.0, 18.0, 20.0];
+            const SIZES: [f32; 3] = [12.0, 14.0, 16.0];
             if let Some(px) = SIZES.get(index) {
-                let op = fields::number_op("app.font_size", px / 13.0);
+                let op = fields::number_op("app.font_size", px / 14.0);
                 write_ops(state, desktop, ConfigFile::Config, vec![op]);
             }
             return;

@@ -99,6 +99,10 @@ impl RootView {
         // The update checker publishes from its own thread; the frame reads the
         // last word here rather than waiting for one.
         self.state.borrow_mut().refresh_update_view();
+        // 1031: integration detection runs on its own thread. Fold a completed
+        // pass into the app/settings views here, so the open frame never waits
+        // on a CLI probe but the Providers page fills in as soon as it lands.
+        self.state.borrow_mut().sync_cached_integrations();
         // The composer's context pills are the pane's own: the environment the
         // pane's conversation runs on (a conversation on a worker picks one) and
         // the working directory and branch, which describe one shell. All three

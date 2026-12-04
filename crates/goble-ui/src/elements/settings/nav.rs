@@ -87,6 +87,9 @@ pub struct SettingsNav {
     /// Whether the rail paints its own fill. The overlay mounts the rail on one
     /// shared grey column, so it turns the fill off and keeps only the edge.
     surface: bool,
+    /// Whether the rail paints its trailing hairline. The overlay's rail frame
+    /// can own one edge for the whole column (heading included).
+    edge: bool,
     on_select: Option<SelectCallback>,
     on_search: Option<SearchCallback>,
     on_search_focus: Option<SearchFocusCallback>,
@@ -107,6 +110,7 @@ impl SettingsNav {
             search_placeholder: "Search settings".to_string(),
             show_search: true,
             surface: true,
+            edge: true,
             on_select: None,
             on_search: None,
             on_search_focus: None,
@@ -152,6 +156,13 @@ impl SettingsNav {
     /// surface and this element contributes only the hairline edge.
     pub fn without_surface(mut self) -> Self {
         self.surface = false;
+        self
+    }
+
+    /// Draw the rows without the trailing hairline: the caller's frame owns one
+    /// edge for the whole rail column.
+    pub fn without_edge(mut self) -> Self {
+        self.edge = false;
         self
     }
 
@@ -422,10 +433,12 @@ impl Element for SettingsNav {
                     app.theme.color(ColorToken::Surface),
                 );
             }
-            renderer.fill_rect(
-                rectf(origin.x + size.x - 1.0, origin.y, 1.0, size.y),
-                app.theme.color(ColorToken::Border),
-            );
+            if self.edge {
+                renderer.fill_rect(
+                    rectf(origin.x + size.x - 1.0, origin.y, 1.0, size.y),
+                    app.theme.color(ColorToken::Border),
+                );
+            }
         }
         let padding = crate::elements::EdgeInsets::uniform(SETTINGS_RAIL_PADDING);
         self.root_mut(app).paint(

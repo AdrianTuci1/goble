@@ -416,6 +416,26 @@ impl SettingsCategory {
         }
     }
 
+    /// The one-line muted description under the page's title. Five to seven
+    /// words: the settings header reads as a title plus a short orientation
+    /// line, never a paragraph.
+    pub fn description(self) -> &'static str {
+        match self {
+            SettingsCategory::General => "Agent execution, delivery and permissions",
+            SettingsCategory::Appearance => "Theme, palette, text scale and editor",
+            SettingsCategory::Providers => "Models and agent CLIs on this machine",
+            SettingsCategory::Connectors => "MCP servers that extend the agent",
+            SettingsCategory::Agent => "Approval policy, input mode and remote",
+            SettingsCategory::Environments => "Environment variable groups for conversations",
+            SettingsCategory::Hosts => "Saved SSH hosts and local connections",
+            SettingsCategory::Secrets => "Encrypted vault secrets for this machine",
+            SettingsCategory::Shortcuts => "Keyboard bindings and shortcut recordings",
+            SettingsCategory::Updates => "This build, update checks and releases",
+            SettingsCategory::Advanced => "Settings files, paths, modes and revisions",
+            SettingsCategory::About => "Version, home directory and settings files",
+        }
+    }
+
     /// The old spelling of a page, so a layout saved before the rework reads
     /// back to the page it meant.
     pub fn from_legacy(name: &str) -> Option<Self> {

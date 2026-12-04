@@ -708,7 +708,7 @@ impl UiState {
         self.refresh_workspaces(desktop);
         self.refresh_crons(desktop);
         self.refresh_agent_name(desktop);
-        self.refresh_settings(desktop);
+        self.refresh_settings_all(desktop);
         self.auto_approve = desktop.get_auto_approve();
         self.agent_teamwork = desktop.get_agent_teamwork();
         // The app-wide approval policy: a stored mode wins; before one was

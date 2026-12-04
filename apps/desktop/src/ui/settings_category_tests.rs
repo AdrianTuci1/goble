@@ -84,7 +84,7 @@ impl Fixture {
         {
             let mut state = state.borrow_mut();
             state.settings.ssh_home_override = Some(home.to_path_buf());
-            state.refresh_settings(&desktop);
+            state.refresh_settings_all(&desktop);
         }
         Self {
             state,
@@ -746,7 +746,18 @@ fn the_settings_header_is_compact_and_its_x_closes_the_pane() {
 /// attached; the subscription sign-ins stay disabled and honest.
 #[test]
 fn provider_accounts_render_real_accounts_and_local_cli_detection() {
-    let fixture = Fixture::new(SEEDED_CONFIG);
+    // One configured override makes local detection deterministic on a host
+    // with no agent CLIs installed: /bin/sh is a real resolved command, so the
+    // page must draw its harness row from the service's scan.
+    let config = format!("{SEEDED_CONFIG}\n[harness.codex]\ncommand = \"/bin/sh\"\n");
+    let fixture = Fixture::new(&config);
+    // The harness list is page-scoped: reading it happens when the Providers
+    // page is the one being shown, exactly as opening it in the app does.
+    {
+        let mut state = fixture.state.borrow_mut();
+        state.settings.page = SettingsCategory::Providers;
+        state.refresh_settings(&fixture.desktop);
+    }
     let model = fixture.model(SettingsCategory::Providers);
     let accounts = model
         .sections
@@ -1121,6 +1132,21 @@ fn general_rows_draw_short_muted_descriptions_in_the_left_column() {
         app.theme.color(ColorToken::Text),
         "section titles stay primary"
     );
+}
+
+/// 1034: every page header carries a title plus a five-to-seven-word muted
+/// orientation line, and no page is missing one.
+#[test]
+fn every_settings_page_has_a_five_to_seven_word_header_description() {
+    for page in SettingsCategory::ALL {
+        let description = page.description().trim();
+        assert!(!description.is_empty(), "page {page:?} has no description");
+        let words = description.split_whitespace().count();
+        assert!(
+            (5..=7).contains(&words),
+            "page {page:?} has a {words}-word header description: {description:?}"
+        );
+    }
 }
 
 /// Every descriptive row hint on every page is 5–7 words. Dynamic values

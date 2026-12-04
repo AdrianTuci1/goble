@@ -584,7 +584,13 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
     // the bottom edge of the window.
     // 689: while Automations owns the content area, the general topbar to the
     // right of the sidebar is hidden; only the sidebar column remains.
-    shell_col = shell_col.with_child(chrome::build_chrome_row(app, state, actions));
+    // 1032: the settings overlay owns the window. Its band must not sit behind
+    // the sheet at all (and cannot take hover or a press): the row is not built
+    // while the overlay is open, so the sidebar/body take the full height, and
+    // the same row returns unchanged when the sheet closes.
+    if !state.settings_overlay_open {
+        shell_col = shell_col.with_child(chrome::build_chrome_row(app, state, actions));
+    }
     shell_col = shell_col.with_child(Expanded::new(body).finish());
 
     let on_close_crons = actions.on_close_crons.clone();
@@ -4144,6 +4150,157 @@ mod tests {
             })
             .count();
         assert_eq!(rules, 0, "settings draw no separator rules between rows");
+    }
+
+    /// 1032: the settings overlay owns the window. While it is open the general
+    /// topbar row is not built at all (no band behind the sheet, no hover or
+    /// press target); closing the sheet restores the same row.
+    #[test]
+    fn the_settings_overlay_hides_the_general_topbar_and_restores_it_on_close() {
+        let app = AppContext::default();
+        let (mut root, state, _dir) = app_root();
+        let size = vec2f(1600.0, 1000.0);
+        let topbar_icon = |commands: &[RenderCommand]| {
+            commands.iter().any(|command| {
+                matches!(
+                    command,
+                    RenderCommand::DrawIcon { name, origin, .. }
+                        if name == "panel-left-filled" && origin.y < crate::ui::chrome::CHROME_HEIGHT
+                )
+            })
+        };
+        // Closed: the sidebar toggle sits in the general topbar's leading band.
+        let commands = render_element(&mut root, size, &app);
+        assert!(
+            topbar_icon(&commands),
+            "the general topbar is present when closed"
+        );
+
+        state.borrow_mut().settings_overlay_open = true;
+        state.borrow_mut().settings_overlay_wide = true;
+        let commands = render_element(&mut root, size, &app);
+        assert!(
+            !topbar_icon(&commands),
+            "no general topbar band paints behind the settings sheet"
+        );
+
+        state.borrow_mut().settings_overlay_open = false;
+        let commands = render_element(&mut root, size, &app);
+        assert!(
+            topbar_icon(&commands),
+            "closing Settings restores the general topbar"
+        );
+    }
+
+    /// 1034/1035: the page title + muted description start directly under the
+    /// sheet's top edge, and the close x floats over the sheet's top-right
+    /// corner outside the scroll. There is no reserved header row pushing the
+    /// title down, and the x sits well clear of the page's controls.
+    #[test]
+    fn settings_page_title_has_a_description_and_the_close_x_floats_over_the_corner() {
+        let app = AppContext::default();
+        let (mut root, state, _dir) = app_root();
+        let size = vec2f(1600.0, 1000.0);
+        {
+            let mut s = state.borrow_mut();
+            s.open_settings_tab(None);
+            s.settings_overlay_open = true;
+            s.settings_overlay_wide = true;
+            s.settings.page = crate::ui::SettingsCategory::General;
+        }
+        // The first frame settles the measured window size the sheet's width
+        // and height read; the second is the frame under test.
+        let _ = render_element(&mut root, size, &app);
+        let commands = render_element(&mut root, size, &app);
+        let sheet = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::StrokeRect {
+                    rect,
+                    width,
+                    corner_radius,
+                    ..
+                } if (*width - 1.0).abs() < 0.1
+                    && (*corner_radius - 16.0).abs() < 0.1
+                    && rect.width() > 1000.0
+                    && rect.height() > 700.0 =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .expect("the settings sheet casing");
+        let title = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, font_size, .. }
+                    if text == "General" && (*font_size - 20.0).abs() < 0.1 =>
+                {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the page title");
+        let description = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, color, .. }
+                    if text == crate::ui::SettingsCategory::General.description() =>
+                {
+                    Some((*origin, *color))
+                }
+                _ => None,
+            })
+            .expect("the page description");
+        assert_eq!(
+            description.1,
+            app.theme.color(ColorToken::Muted),
+            "the page description is muted"
+        );
+        assert!(
+            description.0.y > title.y && description.0.y < title.y + 36.0,
+            "the description sits directly under the title: title {title:?}, description {:?}",
+            description.0
+        );
+        assert!(
+            title.y < sheet.min_y() + 40.0,
+            "no reserved header row pushes the title down: title {title:?}, sheet {sheet:?}"
+        );
+
+        let close = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawIcon { name, origin, size, .. }
+                    if (name == "x" || name == "x-close")
+                        && origin.x > sheet.max_x() - 80.0
+                        && origin.y < sheet.min_y() + 60.0 =>
+                {
+                    Some((*origin, *size))
+                }
+                _ => None,
+            })
+            .expect("the floating close x at the sheet's top-right corner");
+        assert!(
+            close.0.x + close.1 <= sheet.max_x() && close.0.y >= sheet.min_y(),
+            "the close x sits inside the sheet corner: {close:?} in {sheet:?}"
+        );
+        // The page controls start below the title/description band, so the x
+        // never covers one.
+        let first_control = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. }
+                    if text == "This Computer" || text == "Interface Layout" =>
+                {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the first page section");
+        assert!(
+            first_control.y > close.0.y + close.1,
+            "the x clears the page's controls: x {close:?}, first control {first_control:?}"
+        );
     }
 
     /// The two panels live inside one rounded workspace sheet, flush to the

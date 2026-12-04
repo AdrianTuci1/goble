@@ -136,6 +136,12 @@ impl Element for RootView {
         if self.redraw_requested {
             return true;
         }
+        // 1031: keep the frame clock alive while the background integration
+        // detection pass is running, so its rows reach the Providers page as
+        // soon as the thread lands them instead of at the next idle beat.
+        if goble_core::integration::snapshot_all_pending() {
+            return true;
+        }
         let state = self.state.borrow();
         // The side panel's opening/closing transition is a short width
         // animation; it needs the active frame rate until it lands.

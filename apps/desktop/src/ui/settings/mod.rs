@@ -93,8 +93,15 @@ pub fn build_settings_pane(
     }));
     let _ = &close;
     let model = pages::page_model(page, settings);
-    let body =
-        render::render_page_content_with(app, &model, settings, actions, Some(page.label()), None);
+    let body = render::render_page_content_with(
+        app,
+        &model,
+        settings,
+        actions,
+        Some(page.label()),
+        Some(page.description()),
+        None,
+    );
     let footer = render_footer(app, settings);
     // CZ: the word "Settings" is the rail's heading only. There is no header
     // band across the rail/content; the page owns its own title inside.

@@ -43,7 +43,7 @@ fn seed(state: &mut UiState, desktop: &DesktopState) {
         ConversationEntry::new("preview-2", "Grammar Check For GitHub", "Tighter text.", "5d")
             .with_folder("Writing"),
     ];
-    state.refresh_settings(desktop);
+    state.refresh_settings_all(desktop);
 }
 
 fn model_groups() -> Vec<goble_desktop_service::ModelGroup> {

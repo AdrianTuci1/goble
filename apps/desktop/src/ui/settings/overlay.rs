@@ -94,6 +94,7 @@ fn overlay_content(
         (window_width - OVERLAY_MARGIN).min(OVERLAY_MAX_WIDTH)
     };
     let rail_width = if narrow { 0.0 } else { RAIL_WIDTH };
+    let page_width = (sheet_width - rail_width).max(0.0);
     let available = (sheet_width - rail_width - 48.0).max(220.0);
     // The page's own title ("General", "Appearance", …) is primary ink inside
     // the page; "Settings" is only the rail's heading above the grey column.
@@ -108,21 +109,14 @@ fn overlay_content(
         settings,
         &actions.settings,
         Some(page.label()),
+        Some(page.description()),
         lead,
     );
-    // The floating x sits over the sheet's top-right corner without a bar.
-    // Keep the page's first row clear of it: the scroll content starts under a
-    // small top band, so the x never covers a control.
-    let scroll = Container::new(
-        Scrollable::new(body, goble_ui::elements::Axis::Vertical)
-            .with_state(settings.scroll.clone())
-            .finish(),
-    )
-    .with_padding(EdgeInsets::new(0.0, 30.0, 0.0, 0.0))
-    .finish();
-    // K: no topbar inside the settings content. The page starts directly on
-    // its sections; the only close affordance is the floating x over the
-    // content's top-right corner, with no bar or rule behind it.
+    // K: no topbar and no reserved close row inside the settings content. The
+    // page starts directly on its title; the only close affordance is a 28pt
+    // circular-hover x that floats over the sheet's top-right corner, outside
+    // the scroll viewport, so scrolling never carries it away and no bar or
+    // blank row is reserved for it.
     let close_button = TopbarButton::new(
         Icon::new("x")
             .with_size(14.0)
@@ -133,16 +127,9 @@ fn overlay_content(
     .with_corner_radius(14.0)
     .with_on_click(move || (close.borrow_mut())())
     .finish();
-    let close_row = Container::new(
-        Flex::row()
-            .with_main_axis_size(MainAxisSize::Max)
-            .with_cross_axis_alignment(CrossAxisAlignment::Center)
-            .with_child(Expanded::new(Empty::new().finish()).finish())
-            .with_child(close_button)
-            .finish(),
-    )
-    .with_padding(EdgeInsets::new(0.0, 8.0, 12.0, 8.0))
-    .finish();
+    let scroll = Scrollable::new(body, goble_ui::elements::Axis::Vertical)
+        .with_state(settings.scroll.clone())
+        .finish();
     let mut page_stack = Stack::new().with_children(vec![scroll]);
     // The Appearance popover rides above the scroll viewport (outside its
     // clip), so a palette anchored to a row is never cut by the page edge.
@@ -194,7 +181,9 @@ fn overlay_content(
             .finish();
         page_stack = page_stack.with_overlay(menu, vec2f(10.0, 8.0));
     }
-    let page_column = page_stack.with_overlay(close_row, vec2f(0.0, 0.0)).finish();
+    let page_column = page_stack
+        .with_overlay(close_button, vec2f((page_width - 44.0).max(8.0), 8.0))
+        .finish();
 
     let mut row = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
@@ -242,15 +231,19 @@ fn overlay_rail(app: &AppContext, state: &UiSnapshot, actions: &UiActions) -> Bo
     rail_frame(app, nav, feedback)
 }
 
-/// The rail's one surface: the muted "Settings" heading on the sheet, then a
-/// single full-height grey column (the caller's nav plus the feedback action)
-/// outlined by the nav's hairline edge. Kept separate so a test can hold it to
-/// exactly one fill without building the whole overlay.
+/// The rail's one surface: the muted "Settings" heading *inside* the single
+/// full-height grey column, above the caller's nav and the feedback action, with
+/// one hairline rule down the column's trailing edge. Kept separate so a test
+/// can hold it to exactly one grey fill and one full-height edge without
+/// building the whole overlay.
 fn rail_frame(
     app: &AppContext,
     nav: Box<dyn Element>,
     feedback: Box<dyn Element>,
 ) -> Box<dyn Element> {
+    // 1033: the heading is part of the rail column, not a separate line on the
+    // sheet. It shares the grey fill with the nav, so the rail reads as one
+    // column from its first pixel to the window's bottom.
     let title = Container::new(
         Text::new("Settings")
             .with_font_size(12.0)
@@ -264,20 +257,25 @@ fn rail_frame(
         Flex::column()
             .with_main_axis_size(MainAxisSize::Max)
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-            .with_spacing(12.0)
+            .with_child(title)
             .with_child(Expanded::new(nav).finish())
-            .with_child(feedback)
+            .with_child(
+                Container::new(feedback)
+                    .with_padding(EdgeInsets::new(0.0, 6.0, 0.0, 0.0))
+                    .finish(),
+            )
             .finish(),
     )
     .with_background(Fill::Solid(app.theme.color(ColorToken::SurfaceRaised)))
     .finish();
-    let column = Flex::column()
-        .with_main_axis_size(MainAxisSize::Max)
-        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .with_child(title)
-        .with_child(Expanded::new(grey).finish())
+    // The nav only paints rows; the rail owns one edge for the whole column,
+    // including the heading band above the first row. The divider is an overlay
+    // so it does not consume column width.
+    let grey = Stack::new()
+        .with_children(vec![grey])
+        .with_overlay(Divider::vertical().finish(), vec2f(RAIL_WIDTH - 1.0, 0.0))
         .finish();
-    ConstrainedBox::new(column).with_width(RAIL_WIDTH).finish()
+    ConstrainedBox::new(grey).with_width(RAIL_WIDTH).finish()
 }
 
 /// The rail labels and order from the reference photos, mapped onto the real
@@ -332,6 +330,9 @@ fn photo_nav(
     let nav = SettingsNav::new(vec![SettingsNavGroup::new("").with_items(items), advanced])
         .with_selected(selected)
         .without_surface()
+        // The overlay's rail frame owns the one full-height edge, including the
+        // "Settings" heading band above the nav.
+        .without_edge()
         .without_search()
         .with_on_select(move |selected| {
             if let Some(page) = pages.get(selected).copied() {
@@ -453,18 +454,20 @@ mod tests {
     use goble_ui::render::RenderCommand;
     use goble_ui::test_util::render_element;
 
-    /// CZ: the "Settings" word is the rail's heading, and there is exactly one
-    /// grey rail under it — one SurfaceRaised fill spanning the full height,
-    /// with the nav's hairline edge and no second nav background.
+    /// 1033: the "Settings" word sits inside the rail column, and there is
+    /// exactly one grey SurfaceRaised fill spanning the full height with one
+    /// hairline edge down its trailing side — not a heading line outside it.
     #[test]
-    fn the_settings_rail_has_one_full_height_surface_below_its_heading() {
+    fn the_settings_rail_has_one_full_height_surface_with_the_heading_inside() {
         let app = AppContext::default();
         let nav = SettingsNav::new(vec![SettingsNavGroup::new("").with_items([
             SettingsNavItem::new("General"),
             SettingsNavItem::new("Appearance"),
         ])])
-        // The rail's own fill is off: the frame owns the one grey surface.
+        // The rail's own fill/edge are off: the frame owns the one grey
+        // surface and the one full-height edge.
         .without_surface()
+        .without_edge()
         .finish();
         let feedback = Text::new("Give Feedback")
             .with_font_size(13.0)
@@ -518,8 +521,8 @@ mod tests {
         });
         let heading = settings_heading.expect("the rail draws the Settings heading");
         assert!(
-            heading.y < grey[0].origin.y,
-            "the heading sits above the grey rail: heading {heading:?}, rail {:?}",
+            heading.y >= grey[0].origin.y && heading.y < grey[0].origin.y + 44.0,
+            "the heading sits inside the grey rail's top band: heading {heading:?}, rail {:?}",
             grey[0]
         );
         assert_eq!(

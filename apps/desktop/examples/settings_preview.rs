@@ -160,7 +160,7 @@ fn main() -> anyhow::Result<()> {
             s.open_settings_tab(Some(&desktop));
             s.settings_set_page(*page);
             s.settings.region = goble_app::ui::settings::SettingsRegion::Rail;
-            s.refresh_settings(&desktop);
+            s.refresh_settings_all(&desktop);
         }
         let mut root: Box<dyn Element> = Box::new(view);
         // One frame settles the pane sizes, the snapshot and the live theme;
@@ -208,7 +208,7 @@ fn main() -> anyhow::Result<()> {
             s.open_settings_tab(Some(&desktop));
             s.settings_set_page(page);
             s.settings.region = goble_app::ui::settings::SettingsRegion::Rail;
-            s.refresh_settings(&desktop);
+            s.refresh_settings_all(&desktop);
             // After the refresh, so the light choice is the one rendered: the
             // refresh re-reads the dark base from the seeded config.
             s.settings_dark_mode = false;
@@ -341,7 +341,7 @@ fn render_scene_on(
         s.open_settings_tab(Some(desktop));
         s.settings_set_page(page);
         s.settings.region = SettingsRegion::Rail;
-        s.refresh_settings(desktop);
+        s.refresh_settings_all(desktop);
         mutate(&mut s);
     }
     let mut root: Box<dyn Element> = Box::new(view);

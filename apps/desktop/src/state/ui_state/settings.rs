@@ -69,8 +69,12 @@ impl UiState {
             self.selected_model = desktop.default_model(&self.settings_llm_provider);
         }
         self.model_groups = desktop.model_groups(&self.settings_llm_provider);
-        self.integrations =
-            goble_core::integration::IntegrationRegistry::with_defaults().snapshot_all();
+        // Detection runs its own background pass (see integration.rs): the
+        // settings frame reads the cache instead of spawning every CLI's
+        // `--version`/`models` probe.
+        self.integrations = goble_core::integration::snapshot_all_cached()
+            .map(|snapshots| (*snapshots).clone())
+            .unwrap_or_default();
         // The harness's own answer to "what can this draft list": the commands
         // and skills behind `/` and `$`, and the models behind the tray.
         self.composer_catalog = desktop.composer_catalog(&self.settings_llm_provider);
@@ -251,8 +255,10 @@ impl UiState {
         }
         self.vim_mode = desktop.get_vim_mode();
         self.auto_save_on_close = desktop.get_auto_save_on_close();
-        self.refresh_llm_models(desktop);
-        self.refresh_remote_agents(Some(desktop));
+        // 1031: the model/integration and remote views are a separate pass. The
+        // open path reads cached state; this light function stays file/theme
+        // reads only. `refresh_settings_all` is for startup and explicit
+        // Reload/write actions.
         // 320: the settings sheet can be an overlay, with no settings leaf to
         // carry the page. A write/reload must not reset the user's page in that
         // case; only a real pane-owned settings tab adopts the leaf's page.
@@ -272,6 +278,37 @@ impl UiState {
             theme_done,
             heavy_done
         );
+    }
+
+    /// Everything [`refresh_settings`] covers plus the model/integration and
+    /// remote projections. Use this for startup, an explicit Reload and a write;
+    /// the open path uses the cached state and never pays for detection.
+    pub fn refresh_settings_all(&mut self, desktop: &DesktopState) {
+        self.refresh_settings(desktop);
+        self.refresh_settings_runtime(desktop);
+    }
+
+    /// The pre-computed model/integration and remote views the composer and the
+    /// Remote page read. Integration detection itself is cached and starts a
+    /// background pass; this function only copies its answer.
+    pub fn refresh_settings_runtime(&mut self, desktop: &DesktopState) {
+        self.refresh_llm_models(desktop);
+        self.refresh_remote_agents(Some(desktop));
+    }
+
+    /// Fold a completed background integration pass into the app and settings
+    /// views. Called before each frame's snapshot, so the Providers page fills
+    /// in as soon as the pass lands without the open frame ever waiting on it.
+    pub fn sync_cached_integrations(&mut self) -> bool {
+        let Some(cached) = goble_core::integration::snapshot_all_cached() else {
+            return false;
+        };
+        if self.integrations == *cached && self.settings.integrations == *cached {
+            return false;
+        }
+        self.integrations = (*cached).clone();
+        self.settings.integrations = (*cached).clone();
+        true
     }
 
     /// Read the three settings files into the tab's state. The service's typed
@@ -534,8 +571,9 @@ fn _preset(_: ThemePreset) {}
 mod overlay_page_tests {
     use super::*;
 
-    /// 901/904: the General page opens from cache in under one frame; it does
-    /// not enumerate workers, scan harnesses or touch the vault.
+    /// 901/904/1031: the General page's light refresh opens from cache in under
+    /// one frame; it does not enumerate workers, scan harnesses, run integration
+    /// probes or touch the vault.
     #[test]
     fn opening_settings_on_general_stays_under_one_frame() {
         let dir = tempfile::tempdir().expect("temp thread-store dir");
@@ -551,6 +589,34 @@ mod overlay_page_tests {
         assert!(
             elapsed < std::time::Duration::from_millis(16),
             "General settings refresh took {elapsed:?}"
+        );
+    }
+
+    /// 1031: opening Settings is a cached flag flip. The measured open path is
+    /// the `open_settings_tab` call the sidebar, inbox, palette and setup all
+    /// land on: no file read, no harness scan, no remote listing.
+    #[test]
+    fn opening_the_settings_overlay_is_a_cached_flag_flip_under_one_frame() {
+        let dir = tempfile::tempdir().expect("temp thread-store dir");
+        let desktop = std::sync::Arc::new(DesktopState::new(
+            goble_core::store::Store::open_in_memory().expect("in-memory store"),
+            goble_desktop_service::ThreadStore::new(dir.path()).expect("thread store"),
+        ));
+        let mut state = UiState::mock();
+        // Warm the cache first, exactly as app startup does.
+        state.refresh_settings_all(&desktop);
+        state.settings_overlay_open = false;
+        let started = std::time::Instant::now();
+        state.open_settings_tab(Some(&desktop));
+        let elapsed = started.elapsed();
+        eprintln!("[settings-profile] open={elapsed:?}");
+        assert!(
+            state.settings_overlay_open,
+            "the overlay is open after the action"
+        );
+        assert!(
+            elapsed < std::time::Duration::from_millis(16),
+            "opening Settings took {elapsed:?}"
         );
     }
 

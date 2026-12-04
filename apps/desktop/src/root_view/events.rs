@@ -331,7 +331,9 @@ impl RootView {
                 // another writer) is pulled into the page and the app's typed
                 // config here. The service already reloaded its own cache, so
                 // this is the one cheap read per change.
-                "settings:changed" | "settings:file-changed" => state.refresh_settings(&desktop),
+                "settings:changed" | "settings:file-changed" => {
+                    state.refresh_settings_all(&desktop)
+                }
                 "executions:updated" => {
                     self.projects_state.borrow_mut().refresh(&desktop);
                     // Sessions/projects come from the store; re-derive the tree

@@ -73,7 +73,13 @@ fn seed(state: &mut UiState, desktop: &DesktopState) {
     // messages on its runtime so the shell preview shows a real conversation
     // rather than the empty state (no store chat is created here).
     state.pane_runtime.entry(pane).or_default().messages = messages;
-    state.refresh_settings(desktop);
+    // Warm the cache exactly as app startup does, then measure the cached open
+    // the sidebar/inbox/palette action performs. This is the preview's own
+    // instrumentation for 1031.
+    state.refresh_settings_all(desktop);
+    let open_started = std::time::Instant::now();
+    state.open_settings_tab(Some(desktop));
+    println!("[settings-profile] preview open={:?}", open_started.elapsed());
 }
 
 fn main() -> anyhow::Result<()> {

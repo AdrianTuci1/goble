@@ -185,11 +185,13 @@ fn handle(
             }
         }
         SettingsAction::RefreshIntegrations => {
-            state.settings.integrations =
-                goble_core::integration::IntegrationRegistry::with_defaults().snapshot_all();
-            state
-                .settings
-                .set_status(StatusKind::Success, "Integration detection refreshed.");
+            // 1031: detection is a background pass; the page keeps the last
+            // snapshot while the new one runs and the frame loop folds it in.
+            goble_core::integration::refresh_snapshot_all_cached();
+            state.settings.set_status(
+                StatusKind::Success,
+                "Refreshing integration detection in the background.",
+            );
         }
         SettingsAction::IntegrationConnect(id) => {
             let snapshot = state
@@ -433,7 +435,7 @@ fn handle(
                 no_service(state);
                 return;
             };
-            state.refresh_settings(desktop);
+            state.refresh_settings_all(desktop);
             load_harnesses(state, Some(desktop));
             state
                 .settings
@@ -498,7 +500,7 @@ fn handle(
                         StatusKind::Success,
                         format!("Deleted [model.{slug}] from config.toml."),
                     );
-                    state.refresh_settings(desktop);
+                    state.refresh_settings_all(desktop);
                 }
                 Err(error) => write_error(state, desktop, error),
             }
@@ -571,7 +573,7 @@ fn handle(
                         StatusKind::Success,
                         format!("New sessions start on {slug}."),
                     );
-                    state.refresh_settings(desktop);
+                    state.refresh_settings_all(desktop);
                 }
                 Err(error) => write_error(state, desktop, error),
             }
@@ -640,7 +642,7 @@ fn handle(
                         StatusKind::Success,
                         format!("Deleted [mcp_servers.{name}] and its registry row."),
                     );
-                    state.refresh_settings(desktop);
+                    state.refresh_settings_all(desktop);
                 }
                 Err(error) => write_error(state, desktop, error),
             }
@@ -731,7 +733,7 @@ fn handle(
                     state
                         .settings
                         .set_status(StatusKind::Success, format!("Deleted saved host {name}."));
-                    state.refresh_settings(desktop);
+                    state.refresh_settings_all(desktop);
                 }
                 Err(error) => write_error(state, desktop, error),
             }
@@ -798,7 +800,7 @@ fn handle(
                         StatusKind::Success,
                         format!("Created the group {name} in environment.toml."),
                     );
-                    state.refresh_settings(desktop);
+                    state.refresh_settings_all(desktop);
                 }
                 Err(error) => write_error(state, desktop, error),
             }
@@ -827,7 +829,7 @@ fn handle(
                         StatusKind::Success,
                         format!("Deleted the group {group} from environment.toml."),
                     );
-                    state.refresh_settings(desktop);
+                    state.refresh_settings_all(desktop);
                 }
                 Err(error) => write_error(state, desktop, error),
             }
@@ -869,7 +871,7 @@ fn handle(
                         StatusKind::Success,
                         format!("Wrote {name} into the group {group}."),
                     );
-                    state.refresh_settings(desktop);
+                    state.refresh_settings_all(desktop);
                 }
                 Err(error) => write_error(state, desktop, error),
             }
@@ -888,7 +890,7 @@ fn handle(
                         StatusKind::Success,
                         format!("Removed {name} from the group {group}."),
                     );
-                    state.refresh_settings(desktop);
+                    state.refresh_settings_all(desktop);
                 }
                 Err(error) => write_error(state, desktop, error),
             }
@@ -1279,7 +1281,7 @@ fn set_select(state: &mut UiState, desktop: Option<&Arc<DesktopState>>, path: &s
                             StatusKind::Success,
                             format!("New sessions start on {slug}."),
                         );
-                        state.refresh_settings(desktop);
+                        state.refresh_settings_all(desktop);
                     }
                     Err(error) => write_error(state, desktop, error),
                 }
@@ -1353,7 +1355,7 @@ fn write_ops(
                 StatusKind::Success,
                 format!("Saved to {}.", file.file_name()),
             );
-            state.refresh_settings(desktop);
+            state.refresh_settings_all(desktop);
         }
         Err(error) => write_error(state, desktop, error),
     }
@@ -1641,7 +1643,7 @@ fn save_model_form(state: &mut UiState, desktop: Option<&Arc<DesktopState>>) {
                 StatusKind::Success,
                 format!("Saved [model.{slug}] to config.toml."),
             );
-            state.refresh_settings(desktop);
+            state.refresh_settings_all(desktop);
         }
         Err(error) => write_error(state, desktop, error),
     }
@@ -1695,7 +1697,7 @@ fn save_connector_form(state: &mut UiState, desktop: Option<&Arc<DesktopState>>)
                 StatusKind::Success,
                 format!("Saved [mcp_servers.{name}] and synced the registry."),
             );
-            state.refresh_settings(desktop);
+            state.refresh_settings_all(desktop);
         }
         Err(error) => write_error(state, desktop, error),
     }
@@ -1725,7 +1727,7 @@ fn save_host_form(state: &mut UiState, desktop: Option<&Arc<DesktopState>>) {
             state
                 .settings
                 .set_status(StatusKind::Success, format!("Saved host {}.", draft.name));
-            state.refresh_settings(desktop);
+            state.refresh_settings_all(desktop);
         }
         Err(error) => write_error(state, desktop, error),
     }

@@ -1154,7 +1154,7 @@ impl ChatView {
             // A faint watermark, no frame: the welcome surface is the page
             // itself, like the reference desktop.
             content = content.with_child(
-                AppMark::faded_octopus(76.0).finish(),
+                AppMark::faded_octopus(104.0).finish(),
             );
         }
         let content = content
@@ -1196,7 +1196,7 @@ impl ChatView {
                     .with_child(content)
                     .finish(),
             )
-            .with_child(Spacer::new().with_flex(2.0).finish())
+            .with_child(Spacer::new().with_flex(1.15).finish())
             .finish()
     }
 

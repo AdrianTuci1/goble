@@ -933,6 +933,10 @@ pub struct UiState {
     pub side_panel_by_chat: std::collections::HashMap<String, SidePanelConversationState>,
     /// 535: the live browser URL for the active conversation.
     pub browser_url: Rc<RefCell<String>>,
+    /// The URL bar's editable draft: typing never navigates until Enter.
+    pub browser_url_draft: Rc<RefCell<String>>,
+    /// Whether the URL bar owns the keyboard.
+    pub browser_url_focused: Rc<RefCell<bool>>,
     /// 1015/1017: the live page record the platform WebView writes. It is the
     /// same handle `WindowControl` holds (assigned in `RootView::new`), so a
     /// title or favicon update reaches this frame without a reopen.

@@ -613,6 +613,8 @@ impl UiState {
             side_tabs: Vec::new(),
             side_panel_by_chat: std::collections::HashMap::new(),
             browser_url: std::rc::Rc::new(std::cell::RefCell::new(String::new())),
+            browser_url_draft: std::rc::Rc::new(std::cell::RefCell::new(String::new())),
+            browser_url_focused: std::rc::Rc::new(std::cell::RefCell::new(false)),
             browser_meta: std::rc::Rc::new(std::cell::RefCell::new(Default::default())),
             review_rail_width: std::rc::Rc::new(std::cell::RefCell::new(280.0)),
             review_uncommitted_open: std::rc::Rc::new(std::cell::RefCell::new(false)),

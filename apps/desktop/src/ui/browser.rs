@@ -121,21 +121,42 @@ pub(crate) fn build_browser_tab(app: &AppContext, state: &UiSnapshot) -> Box<dyn
         current_url
     };
     let url = state.browser_url.clone();
-    let url_for_field = url.clone();
+    let draft = state.browser_url_draft.clone();
+    let focused = state.browser_url_focused.clone();
+    // Keep the draft in step with the live URL whenever the field is not being
+    // edited (a new tab, back/forward, a restored conversation).
+    if !*focused.borrow() {
+        *draft.borrow_mut() = shown_url.clone();
+    }
+    let draft_for_change = draft.clone();
+    let focus_for_change = focused.clone();
+    let draft_for_submit = draft.clone();
+    let live_for_submit = url.clone();
+    let focus_for_submit = focused.clone();
+    // Enter commits the draft: the live URL changes, which makes the native
+    // view load it; typing itself never navigates.
     let field = TextInput::new()
-        .with_value(shown_url.clone())
+        .with_value(draft.borrow().clone())
         .with_placeholder("https://")
+        .with_plain(true)
         .with_full_width(true)
-        .with_on_change(move |value| *url_for_field.borrow_mut() = value)
+        .with_font_size(13.0)
+        .with_focused(*focused.borrow())
+        .with_on_change(move |value| *draft_for_change.borrow_mut() = value)
+        .with_on_focus_change(move |gained| *focus_for_change.borrow_mut() = gained)
+        .with_on_submit(move || {
+            let next = draft_for_submit.borrow().clone();
+            *live_for_submit.borrow_mut() = next;
+            *focus_for_submit.borrow_mut() = false;
+        })
         .finish();
     let control_back = app.window_control.clone();
     let control_forward = app.window_control.clone();
     let control_reload = app.window_control.clone();
-    let control_stop = app.window_control.clone();
     let left = Flex::row()
         .with_main_axis_size(MainAxisSize::Min)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_spacing(2.0)
+        .with_spacing(8.0)
         .with_child(TooltipButton::new(app, "arrow-left", "Back", move || {
             control_back.browser_back()
         }))
@@ -145,19 +166,17 @@ pub(crate) fn build_browser_tab(app: &AppContext, state: &UiSnapshot) -> Box<dyn
         .with_child(TooltipButton::new(app, "refresh", "Reload", move || {
             control_reload.browser_reload()
         }))
-        .with_child(TooltipButton::new(app, "x", "Stop", move || {
-            control_stop.browser_reload()
-        }))
         .finish();
-    // The URL is one rounded field, not a bare text run: globe inside the pill,
-    // raised fill, 1 px border and the reference's 32 pt minimum height.
+    // One rounded field: sliders mark + plain input, single 1 px casing.
     let url_pill = Container::new(
         Flex::row()
             .with_main_axis_size(MainAxisSize::Max)
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
-            .with_spacing(7.0)
+            .with_spacing(10.0)
             .with_child(
-                FaviconIcon::new(app, state.browser_favicon.clone(), 14.0, ColorToken::Muted)
+                Icon::new("sliders-two")
+                    .with_size(14.0)
+                    .with_theme_color(ColorToken::Muted, app)
                     .finish(),
             )
             .with_child(Expanded::new(field).finish())
@@ -165,16 +184,16 @@ pub(crate) fn build_browser_tab(app: &AppContext, state: &UiSnapshot) -> Box<dyn
     )
     .with_background(Fill::Solid(app.theme.color(ColorToken::SurfaceRaised)))
     .with_border(Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)))
-    .with_corner_radius(16.0)
-    .with_padding(EdgeInsets::new(10.0, 4.0, 10.0, 4.0))
+    .with_corner_radius(BROWSER_URL_MIN_HEIGHT / 2.0)
+    .with_padding(EdgeInsets::new(12.0, 0.0, 12.0, 0.0))
     .finish();
     let url_pill = goble_ui::elements::ConstrainedBox::new(url_pill)
-        .with_min_height(BROWSER_URL_MIN_HEIGHT)
+        .with_height(BROWSER_URL_MIN_HEIGHT)
         .finish();
     let right = Flex::row()
         .with_main_axis_size(MainAxisSize::Min)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_spacing(2.0)
+        .with_spacing(10.0)
         .with_child(TooltipButton::new(app, "archive-arrow-down", "Download", || {}))
         .with_child(TooltipButton::new(app, "globe", "Translate", || {}))
         .with_child(TooltipButton::new(app, "image", "Screenshot", || {}))
@@ -183,13 +202,13 @@ pub(crate) fn build_browser_tab(app: &AppContext, state: &UiSnapshot) -> Box<dyn
     let bar = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_spacing(8.0)
+        .with_spacing(10.0)
         .with_child(left)
         .with_child(Expanded::new(url_pill).finish())
         .with_child(right)
         .finish();
     let bar = Container::new(bar)
-        .with_padding(EdgeInsets::new(8.0, 2.0, 8.0, 2.0))
+        .with_padding(EdgeInsets::new(10.0, 2.0, 10.0, 2.0))
         .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
         .finish();
     let bar = goble_ui::elements::ConstrainedBox::new(bar)

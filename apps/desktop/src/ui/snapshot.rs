@@ -282,6 +282,8 @@ pub struct UiSnapshot {
     pub llm_credential_source: Option<String>,
     /// 535: the active browser tab's URL (per-conversation state).
     pub browser_url: std::rc::Rc<std::cell::RefCell<String>>,
+    pub browser_url_draft: std::rc::Rc<std::cell::RefCell<String>>,
+    pub browser_url_focused: std::rc::Rc<std::cell::RefCell<bool>>,
     /// 1015: the active page's document title. Empty until the WebView reports
     /// one (or after navigation), when the chip falls back to the hostname.
     pub browser_title: String,

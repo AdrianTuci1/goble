@@ -543,6 +543,8 @@ impl RootView {
                 integrations: s.integrations.clone(),
                 llm_credential_source: s.llm_credential_source.clone(),
                 browser_url: s.browser_url.clone(),
+                browser_url_draft: s.browser_url_draft.clone(),
+                browser_url_focused: s.browser_url_focused.clone(),
                 browser_title,
                 browser_favicon,
                 review_rail_width: s.review_rail_width.clone(),

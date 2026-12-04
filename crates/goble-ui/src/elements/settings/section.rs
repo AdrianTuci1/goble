@@ -240,24 +240,33 @@ impl SettingsSection {
         } else {
             heading
         };
-        let mut children: Vec<Box<dyn Element>> = vec![heading];
+        // The section description belongs to the heading group: 2 px under the
+        // title, then the normal control gap before the card. Pushing it as a
+        // second root child doubled the gap.
+        let mut header = heading;
         if self.fold.is_none() && !self.description.is_empty() {
             let description = Text::new(self.description.clone())
                 .with_font_size(12.0)
                 .with_line_height(1.5)
                 .with_color(app.theme.color(ColorToken::Muted))
                 .finish();
-            children.push(
-                crate::elements::Container::new(description)
-                    .with_padding(crate::elements::EdgeInsets::new(
-                        SETTINGS_ROW_H_PADDING,
-                        2.0,
-                        SETTINGS_ROW_H_PADDING,
-                        0.0,
-                    ))
-                    .finish(),
-            );
+            header = crate::elements::Flex::column()
+                .with_cross_axis_alignment(crate::elements::CrossAxisAlignment::Start)
+                .with_spacing(2.0)
+                .with_child(header)
+                .with_child(
+                    crate::elements::Container::new(description)
+                        .with_padding(crate::elements::EdgeInsets::new(
+                            SETTINGS_ROW_H_PADDING,
+                            0.0,
+                            SETTINGS_ROW_H_PADDING,
+                            0.0,
+                        ))
+                        .finish(),
+                )
+                .finish();
         }
+        let mut children: Vec<Box<dyn Element>> = vec![header];
         if fold_open && (!self.rows.is_empty() || self.footer.is_some()) {
             let mut cells: Vec<Box<dyn Element>> = Vec::new();
             let mut rows = std::mem::take(&mut self.rows);

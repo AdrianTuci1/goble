@@ -627,7 +627,7 @@ pub fn build_automations_page(
                     .with_theme_color(ColorToken::Muted, app)
                     .finish(),
                 )
-                .with_max_width(500.0)
+                .with_max_width(470.0)
                 .finish(),
             )
             .finish();

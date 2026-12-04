@@ -549,6 +549,24 @@ fn main() -> anyhow::Result<()> {
                 SettingsCategory::General,
             ),
             (
+                "automations-split-rest",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "automations-split-hover",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "automations-split-menu",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
                 "settings-select-open",
                 vec2f(1600.0, 1000.0),
                 true,
@@ -1295,7 +1313,10 @@ fn main() -> anyhow::Result<()> {
                     s.settings.shortcuts_recording = Some("Command palette".to_string());
                     s.settings.shortcuts_recorded = vec!["⌘".to_string(), "K".to_string()];
                 }
-                if name == "automations-empty" {
+                if name == "automations-empty"
+                    || name == "automations-split-hover"
+                    || name == "automations-split-menu"
+                {
                     s.automations_open = true;
                     s.right_sidebar_open = false;
                     s.crons.clear();
@@ -1435,6 +1456,7 @@ fn main() -> anyhow::Result<()> {
                 if name == "side-automations"
                     || name == "automations-wide"
                     || name == "automations-narrow"
+                    || name == "automations-split-rest"
                 {
                     s.automations_open = true;
                     s.right_sidebar_open = false;
@@ -1839,9 +1861,15 @@ fn main() -> anyhow::Result<()> {
                         ),
                     ];
                 }
-                if name == "automations-empty" {
+                if name == "automations-empty"
+                    || name == "automations-split-hover"
+                    || name == "automations-split-menu"
+                {
                     s.automations_open = true;
                     s.crons.clear();
+                }
+                if name == "automations-split-menu" {
+                    *s.automations_new_menu_open.borrow_mut() = true;
                 }
                 if name == "sidebar-no-conversations" {
                     s.conversations.clear();
@@ -2013,6 +2041,27 @@ fn main() -> anyhow::Result<()> {
                         size.y,
                         1.0,
                         origin + vec2f(24.0, 8.0),
+                        None,
+                        &path,
+                    );
+                }
+            }
+            if name == "automations-split-hover" {
+                // The control is the split's own casing; the pointer on the
+                // label lights only the New half, which is what the shot is for.
+                let commands = raster::render_commands(&mut root, size, &app);
+                if let Some(origin) = commands.iter().find_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. } if text == "New" => Some(*origin),
+                    _ => None,
+                }) {
+                    let _ = raster::render_element_to_png_at(
+                        &assets,
+                        &app,
+                        &mut root,
+                        size.x,
+                        size.y,
+                        2.0,
+                        origin + vec2f(4.0, 10.0),
                         None,
                         &path,
                     );
@@ -2261,6 +2310,7 @@ fn main() -> anyhow::Result<()> {
             } else if name != "side-tabs-hover"
                 && name != "conversation-title-hover"
                 && name != "new-conversation-hover"
+                && name != "automations-split-hover"
             {
                 // The hover shot already carries its pointer; a final
                 // pointer-free pass would overwrite the revealed X.

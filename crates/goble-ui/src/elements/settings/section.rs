@@ -283,8 +283,9 @@ impl SettingsSection {
             if self.plain {
                 children.push(content);
             } else {
+                // Empty interior: the card is only its 1 px casing; the rows
+                // keep their own 1 px separators.
                 let card = crate::elements::Container::new(content)
-                    .with_background(crate::elements::Fill::Solid(group_fill(app)))
                     .with_border(
                         crate::elements::Border::all(1.0).with_border_color(group_border(app)),
                     )
@@ -336,9 +337,15 @@ impl Element for RowCell {
     fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, app: &AppContext) {
         self.origin = Some(Point::from_vec2f(origin, Default::default()));
         self.row.paint(origin, ctx, app);
-        // L: settings carry no row separator rules; the card casing and the
-        // row spacing do the grouping.
-        let _ = (self.rule_above, self.size, app);
+        // One 1 px separator between rows; the card itself is transparent.
+        if self.rule_above {
+            if let (Some(size), Some(renderer)) = (self.size, ctx.renderer.as_mut()) {
+                renderer.fill_rect(
+                    crate::geometry::rectf(origin.x, origin.y, size.x, 1.0),
+                    app.theme.color(crate::theme::ColorToken::Border),
+                );
+            }
+        }
     }
 
     fn size(&self) -> Option<Vector2F> {

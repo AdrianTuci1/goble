@@ -13,7 +13,7 @@ use goble_ui::elements::interactive::contains;
 use goble_ui::elements::{
     popover, AppContext, Axis, Border, ConstrainedBox, Container, CrossAxisAlignment, Divider,
     EdgeInsets, Element, Empty, EventContext, Expanded, Fill, Flex, HoverRow, Icon, KeyHandler,
-    LayoutContext, MainAxisSize, MenuId, MenuPointer, PaintContext, Point, PopupMenu,
+    LayoutContext, MainAxisAlignment, MainAxisSize, MenuId, MenuPointer, PaintContext, Point, PopupMenu,
     PopupMenuItem, PopupMenuPosition, ScrollState, Scrollable, SearchInput, SizeConstraint, Spacer,
     Stack, Text, TextInput, Tooltip, TooltipPosition, TopbarButton,
 };

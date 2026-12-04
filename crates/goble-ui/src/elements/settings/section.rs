@@ -250,10 +250,10 @@ impl SettingsSection {
             children.push(
                 crate::elements::Container::new(description)
                     .with_padding(crate::elements::EdgeInsets::new(
-                        4.0,
+                        SETTINGS_ROW_H_PADDING,
+                        2.0,
                         SETTINGS_ROW_H_PADDING,
                         0.0,
-                        SETTINGS_ROW_H_PADDING,
                     ))
                     .finish(),
             );

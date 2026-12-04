@@ -249,6 +249,15 @@ impl SettingsRow {
         if let Some(reset) = self.reset.take() {
             label_line.push(reset);
         }
+        // The description starts on the same left edge as the title: the
+        // leading icon/swatch and the label row's gap are part of that edge.
+        let leading = if self.leading_icon.is_some() {
+            16.0 + 6.0
+        } else if self.swatch.is_some() {
+            14.0 + 6.0
+        } else {
+            0.0
+        };
         let mut text_column: Vec<Box<dyn Element>> = vec![super::row(label_line, 6.0)];
         if !self.hint.is_empty() {
             let hint = Text::new(self.hint.clone())
@@ -263,7 +272,7 @@ impl SettingsRow {
             text_column.push(
                 crate::elements::Container::new(hint)
                     .with_padding(crate::elements::EdgeInsets::new(
-                        SETTINGS_ROW_TEXT_GAP,
+                        leading,
                         0.0,
                         0.0,
                         0.0,

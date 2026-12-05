@@ -43,6 +43,8 @@ pub struct HoverRow {
     /// under the pointer (a tool row that shows its arrow, say) turns the band
     /// off and carries the hover in its content instead.
     hover_highlight: bool,
+    /// Round only the top corners of the hover band (a card header).
+    top_rounded_only: bool,
     /// The app's own cell the row names itself in while the pointer is over it,
     /// and the key it writes there. See [`Self::with_hover_key`].
     hover_key: Option<(Rc<RefCell<Option<String>>>, String)>,
@@ -65,6 +67,7 @@ impl HoverRow {
             hover_token: ColorToken::Hover,
             hover_inset: EdgeInsets::uniform(0.0),
             hover_highlight: true,
+            top_rounded_only: false,
             hover_key: None,
             on_click: None,
             on_double_click: None,
@@ -115,6 +118,12 @@ impl HoverRow {
     /// Keep the row's hover out of its paint: no band, no selected fill. The
     /// row still reports its hover through [`Self::with_hover_key`], which is
     /// what a row whose content itself answers the pointer needs.
+    /// Round the hover band's top corners only; the bottom edge stays square.
+    pub fn with_top_rounded_hover(mut self) -> Self {
+        self.top_rounded_only = true;
+        self
+    }
+
     pub fn with_quiet_hover(mut self) -> Self {
         self.hover_highlight = false;
         self
@@ -218,6 +227,18 @@ impl Element for HoverRow {
                     let color = app.theme.color(token);
                     if self.corner_radius > 0.0 {
                         renderer.fill_rounded_rect(bounds, color, self.corner_radius);
+                        if self.top_rounded_only {
+                            // Square the bottom corners back off.
+                            renderer.fill_rect(
+                                crate::geometry::rectf(
+                                    bounds.min_x(),
+                                    bounds.max_y() - self.corner_radius,
+                                    bounds.width(),
+                                    self.corner_radius,
+                                ),
+                                color,
+                            );
+                        }
                     } else {
                         renderer.fill_rect(bounds, color);
                     }

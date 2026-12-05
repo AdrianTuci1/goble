@@ -278,7 +278,7 @@ fn agents_view(
         .with_on_click(move || (on_automations.borrow_mut())())
         .finish();
     let on_customizations = actions.on_toggle_customizations.clone();
-    let customizations = SidebarActionRow::new("dots-horizontal", "Customizations")
+    let customizations = SidebarActionRow::new("apps-add", "Customizations")
         .with_selected(state.customizations_open)
         .with_paint_inset(0.0)
         .with_label_color(ColorToken::Text)

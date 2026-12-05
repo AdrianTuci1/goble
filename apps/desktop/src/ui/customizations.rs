@@ -85,12 +85,9 @@ pub fn build_customizations_page(
     _state: &UiSnapshot,
     _actions: &UiActions,
 ) -> Box<dyn Element> {
-    // The same content material the shell's workspace sheet uses, so the page
-    // reads as the content area rather than as a second window.
-    let sheet_fill = app
-        .theme
-        .secondary
-        .unwrap_or_else(|| app.theme.color(ColorToken::Surface));
+    // The workspace content material (the black page), not the secondary rail
+    // tone: the page must read exactly like the conversation area.
+    let sheet_fill = app.theme.color(ColorToken::ContentBg);
 
     let copy = Flex::column()
         .with_main_axis_size(MainAxisSize::Min)
@@ -131,6 +128,6 @@ pub fn build_customizations_page(
             WORKSPACE_MARGIN,
             WORKSPACE_MARGIN,
         ))
-        .with_background(Fill::Solid(app.theme.color(ColorToken::Bg)))
+        .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
         .finish()
 }

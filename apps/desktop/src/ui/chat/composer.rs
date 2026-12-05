@@ -288,9 +288,9 @@ pub(crate) fn build_terminal_composer(
                 let Some(id) = dir_ids.get(idx) else {
                     return;
                 };
-                if id == crate::ui::COMPOSER_NEW_PROJECT {
+                if id.as_str() == crate::ui::COMPOSER_NEW_PROJECT {
                     (on_bind_project.borrow_mut())();
-                } else if id == crate::ui::COMPOSER_CLEAR_PROJECT {
+                } else if id.as_str() == crate::ui::COMPOSER_CLEAR_PROJECT {
                     (on_clear_project.borrow_mut())();
                 } else {
                     (on_select_dir.borrow_mut())(pane_id, id.clone());

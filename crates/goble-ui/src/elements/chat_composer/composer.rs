@@ -11,7 +11,8 @@ use crate::elements::text::measure_text;
 use crate::elements::{
     harness_bar_mark, popover, AppContext, ApprovalMode, Border, ComposerButton, ComposerModelTray,
     ConstrainedBox, Container, ContextPill, CrossAxisAlignment, DiffSummary, EdgeInsets, Element,
-    Empty, Expanded, Fill, Flex, Icon, LayoutContext, MainAxisSize, ModelTrayBounds, ModelTrayKey,
+    Empty, EventContext, Expanded, Fill, Flex, Icon, LayoutContext, MainAxisSize, ModelTrayBounds,
+    ModelTrayKey,
     Padding, PaintContext, PanelScroll, PillTraySide, Point, PopupMenu, PopupMenuItem,
     PopupMenuPosition, PopupMenuStyle, ShortcutHint, SizeConstraint, SlashMenuItem, Spacer, Text,
     TextArea,
@@ -1659,10 +1660,23 @@ impl ChatComposer {
             .with_run_spacing(CONTEXT_CHIP_ROW_GAP)
             .with_children(chips)
             .finish();
+        let row = Padding::new(
+            row,
+            EdgeInsets::new(COMPOSER_CONTEXT_ROW_INSET, 0.0, COMPOSER_CONTEXT_ROW_INSET, 0.0),
+        )
+        .finish();
+        // The chips' trays are popovers, not in-flow children: while one is
+        // open the whole row rides the frame's last-painted layer so the input
+        // segment below cannot cover the tray (the SSH flyout is taller than the
+        // composer). The element still lays out and dispatches where it sits.
         Some(
-            Padding::new(
+            DeferredContextRow::new(
                 row,
-                EdgeInsets::new(COMPOSER_CONTEXT_ROW_INSET, 0.0, COMPOSER_CONTEXT_ROW_INSET, 0.0),
+                vec![
+                    self.harness_menu_open.clone(),
+                    self.dir_menu_open.clone(),
+                    self.branch_menu_open.clone(),
+                ],
             )
             .finish(),
         )
@@ -2696,5 +2710,76 @@ impl Element for ChatComposer {
             }
         }
         false
+    }
+}
+
+/// A context row whose open popover must paint above the composer's input
+/// segment. It lays out and dispatches in place; while any tray is open it is
+/// queued on [`AppContext::hover_chips`] (the frame's last layer) instead of
+/// painting in child order.
+struct DeferredContextRow {
+    inner: Rc<RefCell<Box<dyn Element>>>,
+    open: Vec<Rc<RefCell<bool>>>,
+    size: Option<Vector2F>,
+    origin: Option<Point>,
+}
+
+impl DeferredContextRow {
+    fn new(inner: Box<dyn Element>, open: Vec<Rc<RefCell<bool>>>) -> Self {
+        Self {
+            inner: Rc::new(RefCell::new(inner)),
+            open,
+            size: None,
+            origin: None,
+        }
+    }
+
+    fn finish(self) -> Box<dyn Element> {
+        Box::new(self)
+    }
+
+    fn is_open(&self) -> bool {
+        self.open.iter().any(|flag| *flag.borrow())
+    }
+}
+
+impl Element for DeferredContextRow {
+    fn layout(
+        &mut self,
+        constraint: SizeConstraint,
+        ctx: &mut LayoutContext,
+        app: &AppContext,
+    ) -> Vector2F {
+        let size = self.inner.borrow_mut().layout(constraint, ctx, app);
+        self.size = Some(size);
+        size
+    }
+
+    fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, app: &AppContext) {
+        self.origin = Some(Point::from_vec2f(origin, Default::default()));
+        if self.is_open() {
+            app.hover_chips
+                .borrow_mut()
+                .push_shared(origin, Rc::clone(&self.inner));
+        } else {
+            self.inner.borrow_mut().paint(origin, ctx, app);
+        }
+    }
+
+    fn size(&self) -> Option<Vector2F> {
+        self.size
+    }
+
+    fn origin(&self) -> Option<Point> {
+        self.origin
+    }
+
+    fn dispatch_event(
+        &mut self,
+        event: &DispatchedEvent,
+        ctx: &mut EventContext,
+        app: &AppContext,
+    ) -> bool {
+        self.inner.borrow_mut().dispatch_event(event, ctx, app)
     }
 }

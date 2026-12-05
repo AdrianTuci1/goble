@@ -256,6 +256,9 @@ pub struct ChatView {
     composer_attach_menu_highlight: Option<Rc<RefCell<Option<usize>>>>,
     composer_harness_items: Vec<PopupMenuItem>,
     composer_harness_menu_open: Rc<RefCell<bool>>,
+    composer_harness_submenu_index: Option<Rc<RefCell<Option<usize>>>>,
+    composer_harness_submenu_highlight: Option<Rc<RefCell<usize>>>,
+    composer_harness_submenu_keyboard: Option<Rc<std::cell::Cell<bool>>>,
     on_select_harness_item: Option<Rc<RefCell<dyn FnMut(usize) + 'static>>>,
     /// The pane's approval mode, drawn next to the model select. `None` on a
     /// surface with no agent turn to police; an agent view always has one.
@@ -469,6 +472,9 @@ impl ChatView {
             composer_branch_label: None,
             composer_harness_items: Vec::new(),
             composer_harness_menu_open: Rc::new(RefCell::new(false)),
+            composer_harness_submenu_index: None,
+            composer_harness_submenu_highlight: None,
+            composer_harness_submenu_keyboard: None,
             on_select_harness_item: None,
             composer_approval_mode: None,
             composer_approval_menu_open: Rc::new(RefCell::new(false)),

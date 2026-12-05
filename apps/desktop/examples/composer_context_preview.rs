@@ -114,6 +114,7 @@ fn render_scene(
     size: Vector2F,
     scene: &str,
     dark: bool,
+    hover: Option<&str>,
     mutate: impl FnOnce(&mut UiState),
 ) -> anyhow::Result<()> {
     let app_context = Rc::new(RefCell::new(AppContext::default()));
@@ -131,6 +132,7 @@ fn render_scene(
         s.theme_preset = Some(if dark { "goble-night" } else { "goble-day" }.to_string());
         mutate(&mut s);
     }
+    app_context.borrow().set_window_size(size);
     let mut root: Box<dyn Element> = Box::new(view);
     // The existing-conversation scene is one real message in the pane's own
     // conversation: the same surface and the same rich composer, with only the
@@ -157,9 +159,24 @@ fn render_scene(
         .iter()
         .filter(|command| matches!(command, RenderCommand::DrawText { .. }))
         .count();
+    let cursor = hover.and_then(|label| {
+        commands.iter().find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. } if text == label => {
+                Some(*origin + vec2f(6.0, -3.0))
+            }
+            _ => None,
+        })
+    });
     let theme = if dark { "dark" } else { "light" };
     let out = preview_dir.join(format!("composer-context-{scene}-{theme}.png"));
-    raster::render_element_to_png(&assets, &app, &mut root, size.x, size.y, SCALE, None, &out)?;
+    match cursor {
+        Some(cursor) => raster::render_element_to_png_at(
+            &assets, &app, &mut root, size.x, size.y, SCALE, cursor, None, &out,
+        )?,
+        None => raster::render_element_to_png(
+            &assets, &app, &mut root, size.x, size.y, SCALE, None, &out,
+        )?,
+    }
     println!("{scene} · {theme} · {texts} text runs · {}", out.display());
     Ok(())
 }
@@ -176,31 +193,154 @@ fn main() -> anyhow::Result<()> {
     let config = dir.path().join("config.toml");
     std::fs::write(&config, CONFIG)?;
     let repo = seed_repo(dir.path());
+    let cli_project = dir.path().join("CLI Project");
+    std::fs::create_dir_all(&cli_project)?;
+    let cli_project = cli_project.to_string_lossy().to_string();
+    let long_project = dir
+        .path()
+        .join("an-extraordinarily-long-project-name-that-needs-an-ellipsis");
+    std::fs::create_dir_all(&long_project)?;
+    let long_project = long_project.to_string_lossy().to_string();
     let desktop = Arc::new(DesktopState::new(
         Store::open_in_memory()?,
         ThreadStore::new(dir.path())?,
     ));
     desktop.set_config_path(config);
-    let size = vec2f(1440.0, 900.0);
+    let wide = vec2f(1440.0, 900.0);
+    let tight = vec2f(420.0, 820.0);
 
     // The empty scenes first, on the untouched store: the new conversation and
     // its branch dropdown both need the context row the empty transcript draws.
     for dark in [true, false] {
-        render_scene(&assets, &desktop, &preview_dir, size, "new", dark, |s| {
+        // The closed row: environment, project and branch on one line.
+        render_scene(&assets, &desktop, &preview_dir, wide, "new", dark, None, |s| {
             s.set_active_pane_path(repo.clone());
+            s.add_workspace(&cli_project, None);
         })?;
+
+        // Environment popover: local / remote / SSH Host.
         render_scene(
             &assets,
             &desktop,
             &preview_dir,
-            size,
+            wide,
+            "environment-menu",
+            dark,
+            None,
+            |s| {
+                s.set_active_pane_path(repo.clone());
+                let pane = s.active_pane_id;
+                let flag = s.pane_controls_mut(pane).harness_menu_open.clone();
+                *flag.borrow_mut() = true;
+            },
+        )?;
+
+        // SSH Host flyout: search field, Recent and SSH Config groups, action.
+        render_scene(
+            &assets,
+            &desktop,
+            &preview_dir,
+            wide,
+            "ssh-menu",
+            dark,
+            Some("myvps"),
+            |s| {
+                s.set_active_pane_path(repo.clone());
+                s.ssh_config_hosts = vec![
+                    goble_core::ssh_hosts::SshHost {
+                        alias: "myvps".to_string(),
+                        hostname: "vps.example.com".to_string(),
+                        user: "ada".to_string(),
+                        port: 22,
+                        identity_files: Vec::new(),
+                        known: true,
+                    },
+                    goble_core::ssh_hosts::SshHost {
+                        alias: "github.com".to_string(),
+                        hostname: "github.com".to_string(),
+                        user: "git".to_string(),
+                        port: 22,
+                        identity_files: Vec::new(),
+                        known: true,
+                    },
+                ];
+                s.ssh_config_hosts_loaded = true;
+                s.ssh_recent_hosts = vec!["worker2".to_string()];
+                let pane = s.active_pane_id;
+                let controls = s.pane_controls_mut(pane);
+                *controls.harness_menu_open.borrow_mut() = true;
+                *controls.harness_submenu_index.borrow_mut() = Some(2);
+                *controls.harness_submenu_highlight.borrow_mut() = 0;
+                controls.harness_submenu_keyboard.set(true);
+            },
+        )?;
+
+        // Project popover: checked project, CLI Project, New / No Project.
+        render_scene(
+            &assets,
+            &desktop,
+            &preview_dir,
+            wide,
+            "project-menu",
+            dark,
+            Some("CLI Project"),
+            |s| {
+                s.set_active_pane_path(repo.clone());
+                s.add_workspace(&cli_project, None);
+                let pane = s.active_pane_id;
+                let flag = s.pane_controls_mut(pane).dir_menu_open.clone();
+                *flag.borrow_mut() = true;
+            },
+        )?;
+
+        // Branch popover: project header, main branch check, worktree action.
+        render_scene(
+            &assets,
+            &desktop,
+            &preview_dir,
+            wide,
             "branch-menu",
             dark,
+            Some("Work in a New Worktree"),
             |s| {
                 s.set_active_pane_path(repo.clone());
                 let pane = s.active_pane_id;
                 let flag = s.pane_controls_mut(pane).branch_menu_open.clone();
                 *flag.borrow_mut() = true;
+            },
+        )?;
+
+        // No Project: the project chip reads No Project and the branch chip is
+        // gone, leaving environment + project.
+        render_scene(
+            &assets,
+            &desktop,
+            &preview_dir,
+            wide,
+            "no-project",
+            dark,
+            None,
+            |s| {
+                s.set_active_pane_path(String::new());
+                s.add_workspace(&cli_project, None);
+            },
+        )?;
+
+        // The pane's minimum width: the chips wrap inside the same context
+        // segment and the long name ellipsizes.
+        render_scene(
+            &assets,
+            &desktop,
+            &preview_dir,
+            tight,
+            "tight-min",
+            dark,
+            None,
+            |s| {
+                s.set_active_pane_path(long_project.clone());
+                let pane = s.active_pane_id;
+                s.pane_controls_mut(pane).branch = "feature/an-extraordinarily-long-branch".to_string();
+                s.add_workspace(&cli_project, None);
             },
         )?;
     }

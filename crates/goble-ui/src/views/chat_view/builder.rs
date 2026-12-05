@@ -624,6 +624,19 @@ impl ChatView {
         self
     }
 
+    /// Share the composer environment tray's flyout state with the app.
+    pub fn with_composer_harness_submenu_state(
+        mut self,
+        index: Rc<RefCell<Option<usize>>>,
+        highlight: Rc<RefCell<usize>>,
+        keyboard: Rc<std::cell::Cell<bool>>,
+    ) -> Self {
+        self.composer_harness_submenu_index = Some(index);
+        self.composer_harness_submenu_highlight = Some(highlight);
+        self.composer_harness_submenu_keyboard = Some(keyboard);
+        self
+    }
+
     /// The folder chip's label over the editor: the working directory's
     /// display name. The menu below moves the pane to another folder.
     pub fn with_composer_dir_label(mut self, label: impl Into<String>) -> Self {

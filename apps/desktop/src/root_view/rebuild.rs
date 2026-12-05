@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use goble_ui::elements::PopupMenuItem;
+use goble_ui::elements::{PopupMenuItem, PopupMenuSearch};
 use goble_ui::AppContext;
 
 use crate::actions::make_actions;
@@ -417,6 +417,11 @@ impl RootView {
                             PopupMenuItem::new("SSH Host")
                                 .with_icon("terminal-input")
                                 .with_children(ssh_items)
+                                .with_search(PopupMenuSearch::new(
+                                    controls.ssh_menu_query.clone(),
+                                    controls.ssh_menu_caret.clone(),
+                                    "Search Hosts…",
+                                ))
                                 .with_separator_before(),
                         ];
 

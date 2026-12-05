@@ -811,22 +811,39 @@ pub fn build_agent_chat(
         // the environments the app has, so the menu is never a dead end.
         if !context.harness_items.is_empty() {
             let harness_ids = context.harness_ids.clone();
-            chat = chat.with_composer_harness_menu(
-                context.harness_items.clone(),
-                context.harness_menu_open.clone(),
-                move |idx| {
-                    if let Some(id) = harness_ids.get(idx) {
-                        (on_select_harness.borrow_mut())(pane_id, id.clone());
-                    }
-                },
-            );
+            chat = chat
+                .with_composer_harness_menu(
+                    context.harness_items.clone(),
+                    context.harness_menu_open.clone(),
+                    move |idx| {
+                        if let Some(id) = harness_ids.get(idx) {
+                            if !id.is_empty() {
+                                (on_select_harness.borrow_mut())(pane_id, id.clone());
+                            }
+                        }
+                    },
+                )
+                .with_composer_harness_submenu_state(
+                    context.harness_submenu_index.clone(),
+                    context.harness_submenu_highlight.clone(),
+                    context.harness_submenu_keyboard.clone(),
+                );
         }
+        let on_bind_project = actions.on_bind_project.clone();
+        let on_clear_project = actions.on_clear_project.clone();
         chat = chat
             .with_composer_dir_menu(
                 context.dir_items.clone(),
                 context.dir_menu_open.clone(),
                 move |idx| {
-                    if let Some(id) = dir_ids.get(idx) {
+                    let Some(id) = dir_ids.get(idx) else {
+                        return;
+                    };
+                    if id.as_str() == crate::ui::COMPOSER_NEW_PROJECT {
+                        (on_bind_project.borrow_mut())();
+                    } else if id.as_str() == crate::ui::COMPOSER_CLEAR_PROJECT {
+                        (on_clear_project.borrow_mut())();
+                    } else {
                         (on_select_dir.borrow_mut())(pane_id, id.clone());
                     }
                 },
@@ -842,7 +859,9 @@ pub fn build_agent_chat(
                     context.branch_menu_open.clone(),
                     move |idx| {
                         if let Some(id) = branch_ids.get(idx) {
-                            (on_select_branch.borrow_mut())(pane_id, id.clone());
+                            if !id.is_empty() && id != crate::ui::COMPOSER_NEW_WORKTREE {
+                                (on_select_branch.borrow_mut())(pane_id, id.clone());
+                            }
                         }
                     },
                 )

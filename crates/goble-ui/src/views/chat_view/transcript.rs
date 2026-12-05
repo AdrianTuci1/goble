@@ -2387,6 +2387,13 @@ impl ChatView {
                 self.composer_harness_menu_open.clone(),
                 move |idx| (cb.borrow_mut())(idx),
             );
+            if let (Some(index), Some(highlight), Some(keyboard)) = (
+                self.composer_harness_submenu_index.clone(),
+                self.composer_harness_submenu_highlight.clone(),
+                self.composer_harness_submenu_keyboard.clone(),
+            ) {
+                composer = composer.with_harness_submenu_state(index, highlight, keyboard);
+            }
         }
         if let Some(cb) = self.on_select_dir_item.clone() {
             composer = composer.with_dir_menu(

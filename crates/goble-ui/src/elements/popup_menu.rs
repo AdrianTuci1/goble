@@ -1510,7 +1510,10 @@ impl PopupMenu {
                         // keeps the menu open behind it).
                         *submenu_index.borrow_mut() = Some(index);
                         *submenu_highlight.borrow_mut() = 0;
-                        submenu_keyboard.set(false);
+                        // A click-opened flyout stays up (like the keyboard's)
+                        // until Escape/Left/selection; otherwise a click with
+                        // no pointer move would close it on the next frame.
+                        submenu_keyboard.set(true);
                         *hover_index.borrow_mut() = Some(index);
                         if let Some(search) = item_search.as_ref() {
                             search.clear();

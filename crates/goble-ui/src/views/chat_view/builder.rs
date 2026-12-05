@@ -70,6 +70,12 @@ impl ChatView {
     /// hands the lane's gestures back. A view that is not wired stays at the
     /// width it is given (standalone element tests and previews).
     #[allow(clippy::too_many_arguments)]
+    /// Allow or suppress the composer context row for this view.
+    pub fn with_context_row(mut self, enabled: bool) -> Self {
+        self.context_row = enabled;
+        self
+    }
+
     pub fn with_content_lane(
         mut self,
         preference: Option<f32>,

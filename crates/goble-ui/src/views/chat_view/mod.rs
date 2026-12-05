@@ -374,6 +374,9 @@ pub struct ChatView {
     /// header above it keeps the full pane width. `false` — a standalone view
     /// or an element test — leaves the whole view at the width it is given.
     content_lane: bool,
+    /// Draw the composer's context row (environment/project/branch) while the
+    /// conversation is empty. A side question keeps it off.
+    context_row: bool,
     /// The committed content width for this view's pane, if the user dragged
     /// the lane's invisible edge there. `None` leaves the view on the lane's
     /// aspect-ratio width (the host owns this per pane).
@@ -532,6 +535,7 @@ impl ChatView {
             show_composer: true,
             on_escape: None,
             content_lane: false,
+            context_row: true,
             content_lane_pref: None,
             content_lane_dragging: false,
             content_lane_drag_edge: None,

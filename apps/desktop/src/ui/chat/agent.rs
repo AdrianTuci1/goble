@@ -814,6 +814,9 @@ pub fn build_agent_chat(
             .with_on_fork(move || (on_fork.borrow_mut())(pane_id));
     }
     if pane_id == crate::state::SIDE_AGENT_PANE_ID {
+        // A side question is a quick aside, not a workspace: no environment /
+        // project / branch row, even while it is empty.
+        chat = chat.with_context_row(false);
         // The side question's provenance: each user bubble leads with the main
         // turn it started from, and the footer carries the queue-into-main
         // action beside Fork and Usage.

@@ -121,6 +121,7 @@ impl RootView {
                 dir_menu_scroll: state_s.dir_menu_scroll.clone(),
                 dir_ids: Vec::new(),
                 dir_items: Vec::new(),
+                dir_label: String::new(),
                 branch_label: String::new(),
                 branch_ids: Vec::new(),
                 branch_items: Vec::new(),
@@ -205,83 +206,76 @@ impl RootView {
                             .unwrap_or_default();
                         ctx.harness_menu_open = controls.harness_menu_open.clone();
 
-                        // The environment control names where this pane's work
-                        // runs. A conversation on a worker picks its medium
-                        // (A3), and the rows are the environments the app has;
-                        // a local pane names the local environment whose tab it
-                        // sits in, so the panel carries the T3 computer the
-                        // composer's band and the topbar's menu carry. The icon
-                        // is the routing's own: computer for local, cloud for a
+                        // The environment chip names where this pane's work
+                        // runs. A conversation on a worker keeps its own medium
+                        // (A3); a local pane names the environment of the tab it
+                        // sits in. The menu always lists every configured
+                        // environment, so a local pane can route itself to a
+                        // worker and a worker pane can come back. The glyph is
+                        // the routing's own: computer for local, cloud for a
                         // worker.
-                        ctx.harness_label = String::new();
-                        ctx.harness_icon = "environment-computer";
-                        ctx.harness_ids = Vec::new();
-                        ctx.harness_items = Vec::new();
-                        if let Some(environment) = s.pane_environment(pid) {
-                            ctx.harness_label = media
+                        let space_medium = s
+                            .spaces
+                            .iter()
+                            .find(|space| space.leaf_kind(pid).is_some())
+                            .map(|space| space.medium.clone())
+                            .unwrap_or_else(|| media.selected_medium.clone());
+                        let environment = s
+                            .pane_environment(pid)
+                            .unwrap_or_else(|| space_medium.clone());
+                        ctx.harness_label = if environment == "local" {
+                            "This Computer".to_string()
+                        } else {
+                            media
                                 .mediums
                                 .iter()
                                 .find(|m| m.id == environment)
                                 .map(|m| m.label.clone())
-                                .unwrap_or_else(|| environment.clone());
-                            ctx.harness_icon = medium_icon(&environment);
-                            ctx.harness_ids = media.mediums.iter().map(|m| m.id.clone()).collect();
-                            ctx.harness_items = media
-                                .mediums
-                                .iter()
-                                .map(|m| {
-                                    let mut item = PopupMenuItem::new(m.label.clone())
-                                        .with_icon(medium_icon(&m.id));
-                                    // The worker choice is not just a name: the
-                                    // reference menu says what picking it does
-                                    // ("clones this repo in a cloud
-                                    // environment"), one ellipsized line under
-                                    // the label. Only the remote environment
-                                    // describes itself; the local computer is
-                                    // self-evident.
-                                    if crate::media::medium_routing(&m.id) == "remote" {
-                                        item = item.with_description(
-                                            "Clones this repo in a cloud environment…",
-                                        );
-                                    }
-                                    if m.id == environment {
-                                        item = item.selected();
-                                    }
-                                    item
-                                })
-                                .collect();
-                        } else {
-                            let space_medium = s
-                                .spaces
-                                .iter()
-                                .find(|space| space.leaf_kind(pid).is_some())
-                                .map(|space| space.medium.clone())
-                                .unwrap_or_default();
-                            ctx.harness_label = media
-                                .mediums
-                                .iter()
-                                .find(|m| {
-                                    m.id == space_medium
-                                        && crate::media::medium_routing(&m.id) == "local"
-                                })
-                                .map(|m| m.label.clone())
-                                .unwrap_or_else(|| "This Computer".to_string());
-                        }
-                        // A conversation that belongs to a CLI harness names
-                        // that harness in the rich input: the harness is the
-                        // agent the thread runs with, and its model is not the
-                        // app's to switch. The environment pill names the
-                        // machine; this one names the agent.
-                        if let Some(spec) = s.pane_conversation_harness(pid) {
-                            ctx.harness_label = spec.name.to_string();
-                            ctx.harness_icon = spec.icon;
-                            ctx.harness_ids.clear();
-                            ctx.harness_items.clear();
-                        }
+                                .unwrap_or_else(|| environment.clone())
+                        };
+                        ctx.harness_icon = medium_icon(&environment);
+                        ctx.harness_ids = media.mediums.iter().map(|m| m.id.clone()).collect();
+                        ctx.harness_items = media
+                            .mediums
+                            .iter()
+                            .map(|m| {
+                                let label = if m.id == "local" {
+                                    "This Computer".to_string()
+                                } else {
+                                    m.label.clone()
+                                };
+                                let mut item =
+                                    PopupMenuItem::new(label).with_icon(medium_icon(&m.id));
+                                // The worker choice is not just a name: the
+                                // reference menu says what picking it does
+                                // ("clones this repo in a cloud
+                                // environment"), one ellipsized line under
+                                // the label. Only the remote environment
+                                // describes itself; the local computer is
+                                // self-evident.
+                                if crate::media::medium_routing(&m.id) == "remote" {
+                                    item = item
+                                        .with_description("Clones this repo in a cloud environment…");
+                                }
+                                if m.id == environment {
+                                    item = item.selected();
+                                }
+                                item
+                            })
+                            .collect();
 
                         ctx.dir_menu_open = controls.dir_menu_open.clone();
                         ctx.dir_menu_highlight = controls.dir_menu_highlight.clone();
                         ctx.dir_menu_scroll = controls.dir_menu_scroll.clone();
+                        ctx.dir_label = if cwd.trim().is_empty() {
+                            String::new()
+                        } else {
+                            std::path::Path::new(&cwd)
+                                .file_name()
+                                .map(|name| name.to_string_lossy().to_string())
+                                .filter(|name| !name.trim().is_empty())
+                                .unwrap_or_else(|| cwd.clone())
+                        };
                         let dir_rows = pickers.directories(&cwd, *controls.dir_menu_open.borrow());
                         ctx.dir_ids = dir_rows.iter().map(|row| row.path.clone()).collect();
                         ctx.dir_items = dir_rows
@@ -328,13 +322,14 @@ impl RootView {
                                             if let Err(e) =
                                                 desktop.set_chat_working_dir(&chat, &path)
                                             {
-                                                log::warn!("set_chat_working_dir failed: {e}");
+                                                log::warn!(
+                                                    "set_chat_working_dir failed: {e}"
+                                                );
                                             }
                                         }
                                     }),
                             );
                         }
->>>>>>> c6d32944 (test(composer): cover context chips, folder/branch wiring and previews)
 
                         // The pill names where the pane is; a directory that is
                         // no repository has no branch and draws no branch pill.

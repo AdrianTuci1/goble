@@ -222,6 +222,8 @@ pub struct ComposerContext {
     pub harness_menu_open: Rc<RefCell<bool>>,
     pub dir_ids: Vec<String>,
     pub dir_items: Vec<PopupMenuItem>,
+    /// The folder chip's label: the working directory's display name.
+    pub dir_label: String,
     pub dir_menu_open: Rc<RefCell<bool>>,
     /// The row the directory tray's keyboard highlight is on. App-owned so the
     /// highlight survives the per-frame rebuild.

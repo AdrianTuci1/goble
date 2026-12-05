@@ -1515,6 +1515,8 @@ fn browser_edit_opens_rules_editor_and_save_round_trips() {
         "https://allowed.example\nhttps://second.example"
     );
     assert_eq!(form.denied, "https://allowed.example/private");
+}
+
 // Settings -> Environment (the former Secrets page)
 // ---------------------------------------------------------------------------
 

@@ -195,6 +195,10 @@ impl UiState {
         self.refresh_settings_files(desktop);
         self.send_immediately =
             crate::ui::settings::fields::app_bool(&self.settings, "send_immediately", false);
+        // The Interface Layout cards follow the file: an absent key keeps the
+        // product default (Software Engineering), a stored value wins.
+        self.settings.interface_layout =
+            crate::ui::settings::fields::interface_layout(&self.settings);
         // The Providers page's Accounts and Agent CLIs sections read the
         // catalog's PATH detection (a stat/resolve pass, no --version probe) so
         // a page opened from a restored layout is already populated. Only on

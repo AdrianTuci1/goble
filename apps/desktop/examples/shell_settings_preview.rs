@@ -590,6 +590,20 @@ fn main() -> anyhow::Result<()> {
                 true,
                 SettingsCategory::General,
             ),
+            // TODO 1067-1070: the Interface Layout cards in both selected
+            // states (dark+light come from the outer theme loop).
+            (
+                "settings-interface-se",
+                vec2f(1600.0, 1000.0),
+                true,
+                SettingsCategory::General,
+            ),
+            (
+                "settings-interface-kw",
+                vec2f(1600.0, 1000.0),
+                true,
+                SettingsCategory::General,
+            ),
             (
                 "settings-wide-appearance",
                 vec2f(1600.0, 1000.0),
@@ -817,6 +831,10 @@ fn main() -> anyhow::Result<()> {
                 s.settings_overlay_open = settings;
                 s.settings.page = page;
                 s.settings_overlay_wide = size.x >= 900.0;
+                if name == "settings-interface-kw" {
+                    s.settings.interface_layout =
+                        goble_app::ui::settings::state::InterfaceLayout::KnowledgeWork;
+                }
                 if name.starts_with("split-") {
                     // Q/O: Review is a tab in panel 2; the main pane keeps its
                     // chat (or a file viewer), and the panel shows exactly one

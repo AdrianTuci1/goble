@@ -138,6 +138,11 @@ const ICON_FILES: &[(&str, &[u8])] = &[
     icon_bytes!("prompt", "prompt.svg"),
     icon_bytes!("image", "image.svg"),
     icon_bytes!("code", "code.svg"),
+    // Settings → General's Interface Layout cards: the briefcase for the
+    // knowledge-work layout and the crossed hammer/wrench for the engineering
+    // layout, both outline glyphs like the reference.
+    icon_bytes!("briefcase", "briefcase.svg"),
+    icon_bytes!("tools", "tools.svg"),
     icon_bytes!("link", "link.svg"),
     icon_bytes!("folder", "folder.svg"),
     // The harness a conversation runs on, one mark per provider family. They
@@ -826,6 +831,27 @@ mod tests {
             assert!(
                 corner_empty(left, top),
                 "the exit glyph leaves the {left}/{top} corner to the enter glyph"
+            );
+        }
+    }
+
+    /// Settings → General's Interface Layout cards lead with a briefcase and
+    /// with crossed tools. Both are stroke-only assets, so the atlas has to
+    /// rasterize their outlines (a path it cannot parse would leave a blank
+    /// leading glyph in the card).
+    #[test]
+    fn the_interface_layout_icons_rasterize() {
+        for name in ["briefcase", "tools"] {
+            let (_, bytes) = ICON_FILES
+                .iter()
+                .find(|(icon, _)| *icon == name)
+                .unwrap_or_else(|| panic!("{name} is registered"));
+            let (alpha, width, height) =
+                rasterize_icon(bytes).unwrap_or_else(|| panic!("{name} rasterizes"));
+            assert!(width > 0 && height > 0, "{name} rasterized to an empty box");
+            assert!(
+                alpha.iter().any(|&a| a > 0),
+                "{name} rendered no opaque pixels"
             );
         }
     }

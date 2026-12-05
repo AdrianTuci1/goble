@@ -741,6 +741,7 @@ pub struct AppView {
     pub auto_approve: Option<bool>,
     pub vim_mode: Option<bool>,
     pub send_immediately: Option<bool>,
+    pub interface_layout: Option<String>,
 }
 
 /// `[theme]` as the UI reads it.

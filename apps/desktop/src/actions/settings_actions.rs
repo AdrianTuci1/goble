@@ -37,8 +37,9 @@ use crate::ui::settings::model::ControlModel;
 use crate::ui::settings::pages;
 use crate::ui::settings::state::{
     BrowserRulesForm, ConnectorForm, EnvironmentField, EnvironmentModal, EnvironmentVariableForm,
-    HarnessForm, HarnessFormField, HostForm, ModelForm, ModelFormField, ModelFormToggle,
-    NetworkSecretForm, SettingsAction, SettingsActions, SettingsForm, SettingsUiState, StatusKind,
+    HarnessForm, HarnessFormField, HostForm, InterfaceLayout, ModelForm, ModelFormField,
+    ModelFormToggle, NetworkSecretForm, SettingsAction, SettingsActions, SettingsForm,
+    SettingsUiState, StatusKind,
 };
 use crate::ui::SettingsCategory;
 
@@ -79,6 +80,24 @@ fn handle(
                 desktop,
                 ConfigFile::Config,
                 vec![fields::bool_op("app.send_immediately", value)],
+            );
+        }
+        SettingsAction::SetInterfaceLayout(layout) => {
+            // Show the choice at once; without a service the page still
+            // reflects it and the notice says the file was not touched.
+            state.settings.interface_layout = layout;
+            let Some(desktop) = desktop else {
+                no_service(state);
+                return;
+            };
+            write_ops(
+                state,
+                desktop,
+                ConfigFile::Config,
+                vec![fields::select_op(
+                    "app.interface_layout",
+                    Some(layout.value()),
+                )],
             );
         }
         SettingsAction::BrowserSetOpenLinks(index) => {

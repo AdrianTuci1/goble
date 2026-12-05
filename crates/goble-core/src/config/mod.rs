@@ -280,6 +280,11 @@ pub struct AppConfig {
     pub vim_mode: Option<bool>,
     /// Send a prompt immediately while a turn runs instead of queueing it.
     pub send_immediately: Option<bool>,
+    /// The Settings → General interface layout: `knowledge-work` or
+    /// `software-engineering`. Absent means the product default, Software
+    /// Engineering.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interface_layout: Option<String>,
 }
 
 impl AppConfig {

@@ -16,7 +16,7 @@ use goble_core::config::{
 };
 use goble_ui::theme::ThemePreset;
 
-use super::state::SettingsUiState;
+use super::state::{InterfaceLayout, SettingsUiState};
 
 /// The approval modes as the labels the composer writes.
 pub fn approval_modes() -> Vec<&'static str> {
@@ -83,8 +83,17 @@ pub fn app_text(state: &SettingsUiState, key: &str) -> String {
         "friendly_name" => app.friendly_name.unwrap_or_default(),
         "usage" => app.usage.unwrap_or_default(),
         "approval_mode" => app.approval_mode.unwrap_or_else(|| "manual".to_string()),
+        "interface_layout" => app
+            .interface_layout
+            .unwrap_or_else(|| InterfaceLayout::default().value().to_string()),
         _ => String::new(),
     }
+}
+
+/// The Interface Layout the stored config selects; an absent key is Software
+/// Engineering, the product default.
+pub fn interface_layout(state: &SettingsUiState) -> InterfaceLayout {
+    InterfaceLayout::from_value(&app_text(state, "interface_layout"))
 }
 
 pub fn app_i64(state: &SettingsUiState, key: &str, default: i64) -> i64 {
@@ -155,7 +164,9 @@ pub fn display_value(state: &SettingsUiState, path: &str) -> Option<String> {
     let key = segments.next()?;
     match section {
         "app" => match key {
-            "friendly_name" | "usage" | "approval_mode" => Some(app_text(state, key)),
+            "friendly_name" | "usage" | "approval_mode" | "interface_layout" => {
+                Some(app_text(state, key))
+            }
             "scroll_speed" => Some(app_i64(state, key, 50).to_string()),
             "font_size" => Some(app_f64(state, key, 1.0).to_string()),
             "telemetry"

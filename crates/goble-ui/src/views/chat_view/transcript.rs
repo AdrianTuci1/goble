@@ -876,7 +876,7 @@ fn fold_signature(
 
 /// The row cache signature for one message: its parsed revision plus the fold
 /// maps. Streaming appends one delta, which changes only that row's revision.
-fn row_signature(message: &ChatMessage, fold: u64) -> u64 {
+fn row_signature(message: &ChatMessage, fold: u64, live_turn: bool) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     message.role.hash(&mut hasher);
     message.revision.hash(&mut hasher);
@@ -884,6 +884,7 @@ fn row_signature(message: &ChatMessage, fold: u64) -> u64 {
         id.hash(&mut hasher);
     }
     message.timestamp.hash(&mut hasher);
+    live_turn.hash(&mut hasher);
     fold.hash(&mut hasher);
     hasher.finish()
 }
@@ -1859,11 +1860,13 @@ impl ChatView {
                 &self.card_fold.borrow(),
                 &self.reasoning_expanded.borrow(),
             );
-            let build_bubble = |message: &ChatMessage| -> Box<dyn Element> {
+            let build_bubble = |message: &ChatMessage, live_turn: bool| -> Box<dyn Element> {
                 let on_action = self.on_action.clone();
                 let fragments = message.fragments.clone();
                 let mut bubble = ChatMessageBubble::new(message.role, fragments)
                     .with_tool_calls(message.tool_calls.clone())
+                    .with_plan(message.plan.clone())
+                    .with_turn_running(live_turn)
                     .with_terminal_filters(self.terminal_filters.clone())
                     .with_reasoning_expanded(self.reasoning_expanded.clone())
                     .with_card_fold(self.card_fold.clone())
@@ -1886,6 +1889,9 @@ impl ChatView {
                             (cb.borrow_mut())(action);
                         }
                     });
+                if let Some(open) = self.on_open_artifact.clone() {
+                    bubble = bubble.with_on_open_plan(move |path| (open.borrow_mut())(path));
+                }
                 if self.transcript_selection.is_some() {
                     bubble = bubble.with_text_selection(self.text_recording.clone());
                 }
@@ -1930,15 +1936,17 @@ impl ChatView {
                         .clone()
                         .unwrap_or_else(|| format!("anon-{index}-{}", message.revision));
                     retained_keys.insert(row_key.clone());
-                    let signature = row_signature(message, forward);
+                    let live_turn = batch_index == last_batch
+                        && matches!(self.turn_status, TurnStatus::Busy { .. });
+                    let signature = row_signature(message, forward, live_turn);
                     let bubble: Box<dyn Element> = match &self.row_cache {
                         Some(cache) => {
-                            let element = cache
-                                .borrow_mut()
-                                .element(&row_key, signature, || build_bubble(message));
+                            let element = cache.borrow_mut().element(&row_key, signature, || {
+                                build_bubble(message, live_turn)
+                            });
                             MemoizedElement::new(element).finish()
                         }
-                        None => build_bubble(message),
+                        None => build_bubble(message, live_turn),
                     };
                     let mut bubble = bubble;
                     // The reveal sits outside the row cache: the target can

@@ -347,6 +347,7 @@ fn merge_tool_chains(messages: Vec<ChatMessage>) -> Vec<ChatMessage> {
                     if finished.is_some() {
                         previous.work_finished_at = finished;
                     }
+                    restamp_live_calls(previous);
                     continue;
                 }
             }
@@ -468,44 +469,92 @@ pub(crate) fn overlay_in_flight(
     if in_flight.is_empty() {
         return;
     }
+    // Rows whose calls changed: their plan projection and row-cache revision
+    // are restamped once, after every call has been applied.
+    let mut touched: Vec<usize> = Vec::new();
     for call in in_flight.values() {
         // The harness's own lookups are not drawn (see `hide_internal_tools`),
         // so an in-flight one must not flash into the reply either.
         if is_hidden_tool(&call.name) {
             continue;
         }
-        if let Some(existing) = messages
-            .iter_mut()
-            .flat_map(|m| m.tool_calls.iter_mut())
-            .find(|c| c.id == call.id)
-        {
-            let carried = call
-                .result
-                .is_none()
-                .then(|| existing.result.clone())
-                .flatten();
-            *existing = call.clone();
-            if existing.result.is_none() {
-                existing.result = carried;
+        let mut found = false;
+        for (index, message) in messages.iter_mut().enumerate() {
+            if let Some(existing) = message
+                .tool_calls
+                .iter_mut()
+                .find(|c| c.id == call.id)
+            {
+                let carried = call
+                    .result
+                    .is_none()
+                    .then(|| existing.result.clone())
+                    .flatten();
+                *existing = call.clone();
+                if existing.result.is_none() {
+                    existing.result = carried;
+                }
+                touched.push(index);
+                found = true;
+                break;
             }
+        }
+        if found {
             continue;
         }
         // The synthetic reasoning block is not a reply: an in-flight call
         // belongs to the assistant row after it (or to a fresh one), or the
         // call would be drawn inside the thinking block.
-        match messages
+        let target = messages
             .iter_mut()
+            .enumerate()
             .rev()
-            .find(|m| m.role == ChatRole::Assistant && !is_reasoning_overlay(m))
-        {
-            Some(message) => message.tool_calls.push(call.clone()),
+            .find(|(_, m)| m.role == ChatRole::Assistant && !is_reasoning_overlay(m))
+            .map(|(index, _)| index);
+        match target {
+            Some(index) => {
+                messages[index].tool_calls.push(call.clone());
+                touched.push(index);
+            }
             None => {
                 let mut message = ChatMessage::new(ChatRole::Assistant, Vec::new());
                 message.tool_calls.push(call.clone());
                 messages.push(message);
+                touched.push(messages.len() - 1);
             }
         }
     }
+    touched.sort_unstable();
+    touched.dedup();
+    for index in touched {
+        if let Some(message) = messages.get_mut(index) {
+            restamp_live_calls(message);
+        }
+    }
+}
+
+/// A live overlay mutates a parsed message's calls in place, so a row cache
+/// keyed only by the parsed revision would keep drawing the old call (or miss a
+/// call that just started). Re-derive the plan and stamp a revision from the
+/// calls' own content: the same calls hash to the same revision (no rebuild on
+/// an unchanged frame), and a new status/argument/result changes it (the next
+/// frame draws the update immediately).
+fn restamp_live_calls(message: &mut ChatMessage) {
+    message.refresh_plan();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    use std::hash::{Hash, Hasher};
+    message.role.hash(&mut hasher);
+    message.id.hash(&mut hasher);
+    message.timestamp.hash(&mut hasher);
+    for call in &message.tool_calls {
+        call.id.hash(&mut hasher);
+        call.name.hash(&mut hasher);
+        call.arguments.hash(&mut hasher);
+        (call.status as u8).hash(&mut hasher);
+        call.result.hash(&mut hasher);
+        call.diff.hash(&mut hasher);
+    }
+    message.revision = hasher.finish();
 }
 
 /// Overlay the pane's accumulated reasoning steps on the transcript as their

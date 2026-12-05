@@ -16,6 +16,7 @@ mod changed_files;
 mod file_mention;
 mod fragment;
 mod message;
+mod plan;
 mod running_work;
 mod sub_agent;
 mod sub_agent_panel;
@@ -34,6 +35,7 @@ pub use changed_files::{changed_files_for_message, ChangedFile, ChangedFiles};
 pub use file_mention::inline_code_file_path;
 pub use fragment::{ChatFragment, ChatFragmentKind, ListItem};
 pub use message::{ChatAction, ChatMessage, ChatRole};
+pub use plan::{ChatPlan, PlanStep, PlanStepStatus, PLAN_ARTIFACT_PREFIX};
 pub use running_work::{
     summary_label, RunningWorkItem, RunningWorkKind, RunningWorkPanelState, RunningWorkSummary,
 };

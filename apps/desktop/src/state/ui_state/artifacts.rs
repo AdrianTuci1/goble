@@ -22,6 +22,7 @@ use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use goble_desktop_service::DesktopState;
+use goble_ui::elements::chat_content::{ChatPlan, PLAN_ARTIFACT_PREFIX};
 use goble_ui::{ChatArtifact, ChatRole, ToolCall};
 
 use super::UiState;
@@ -105,6 +106,17 @@ impl UiState {
         }
 
         let mut records: Vec<Artifact> = Vec::new();
+        // The turn's plan is an artifact of the conversation, but not a file:
+        // it is parsed from the newest plan tool call in the stored rows. One
+        // record is kept per conversation (the standing plan) and the newest
+        // call replaces the previous one.
+        if let Some(plan) = plan_artifact_for_messages(
+            conversation_id,
+            &messages,
+            self.conversation_artifacts.get(conversation_id),
+        ) {
+            records.push(plan);
+        }
         for (path, source) in candidates {
             let Some(path) = existing_markdown_path(&path) else {
                 continue;
@@ -247,6 +259,107 @@ impl UiState {
         }
     }
 
+    /// Record a live plan update: the plan tool's call is overlaid on the
+    /// transcript before the store re-reads it, and the Artifacts list must
+    /// reflect the same steps in the same frame. The plan's own path is stable
+    /// per call, and a newer plan call replaces the previous one in the list.
+    pub fn record_plan_update(
+        &mut self,
+        conversation_id: &str,
+        pane_id: u64,
+        call_id: &str,
+        arguments: &str,
+    ) {
+        if conversation_id.trim().is_empty() {
+            return;
+        }
+        let Some(plan) = ChatPlan::from_arguments(call_id, arguments) else {
+            return;
+        };
+        let path = plan.artifact_path();
+        let message_id = self
+            .pane_runtime
+            .get(&pane_id)
+            .and_then(|runtime| {
+                runtime
+                    .messages
+                    .iter()
+                    .find(|message| {
+                        message
+                            .tool_calls
+                            .iter()
+                            .any(|call| call.id == call_id)
+                    })
+                    .and_then(|message| message.id.clone())
+            });
+        let now = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
+        let title = plan.title.clone();
+        let preview = plan.summary();
+        let records = self
+            .conversation_artifacts
+            .entry(conversation_id.to_string())
+            .or_default();
+        // Only the standing plan is listed: a plan call that updates the list
+        // supersedes the previous artifact rather than stacking beside it.
+        records.retain(|record| {
+            record.source != ArtifactSource::Plan || record.path == path
+        });
+        match records.iter_mut().find(|record| record.path == path) {
+            Some(existing) => {
+                existing.plan = Some(plan);
+                existing.title = title;
+                existing.preview = preview;
+                existing.display_path = path.clone();
+                existing.updated_at = now;
+                if message_id.is_some() {
+                    existing.message_id = message_id;
+                }
+            }
+            None => records.push(Artifact {
+                path: path.clone(),
+                display_path: path,
+                conversation_id: conversation_id.to_string(),
+                title,
+                preview,
+                created_at: now.clone(),
+                updated_at: now,
+                source: ArtifactSource::Plan,
+                plan: Some(plan),
+                message_id,
+            }),
+        }
+        records.sort_by(|left, right| {
+            right
+                .updated_at
+                .cmp(&left.updated_at)
+                .then_with(|| left.path.cmp(&right.path))
+        });
+    }
+
+    /// Focus the plan's entry in the side panel's Artifacts section and reveal
+    /// the plan card in the transcript. This is the plan card's "Open" action
+    /// and the Artifacts row's own click: both land on the same real plan.
+    pub fn focus_plan_artifact(&mut self, path: &str) {
+        if !path.starts_with(PLAN_ARTIFACT_PREFIX) {
+            return;
+        }
+        let message_id = self
+            .artifacts()
+            .iter()
+            .find(|artifact| artifact.path == path)
+            .and_then(|artifact| artifact.message_id.clone());
+        self.overview_expanded_sections
+            .insert("artifacts".to_string());
+        self.add_side_tab(super::SideTabKind::Overview);
+        self.right_sidebar_open = true;
+        if let Some(message_id) = message_id {
+            self.reveal_request = Some(super::PaneMessageReveal {
+                pane_id: self.active_pane_id,
+                reveal: goble_ui::MessageReveal::new(message_id),
+            });
+        }
+    }
+
     /// The count the section header draws.
     pub fn artifact_count(&self) -> usize {
         self.artifacts().len()
@@ -267,6 +380,51 @@ impl UiState {
                     .filter(|path| !path.trim().is_empty())
             })
     }
+}
+
+/// Build the one plan artifact the conversation's stored rows carry: the
+/// newest plan tool call in transcript order, with the store row that wrote it.
+/// The record's path is the plan's synthetic `plan:<key>` path, and the call
+/// that produced it is re-parsed from the row's own JSON so a restart and a
+/// live update agree.
+fn plan_artifact_for_messages(
+    conversation_id: &str,
+    messages: &[goble_desktop_service::ChatMessage],
+    previous: Option<&Vec<Artifact>>,
+) -> Option<Artifact> {
+    let mut latest: Option<(ChatPlan, String, Option<String>)> = None;
+    for message in messages {
+        let Some(tool_calls) = message.tool_calls.as_deref() else {
+            continue;
+        };
+        for call in ToolCall::from_llm_json(tool_calls) {
+            if let Some(plan) = ChatPlan::from_tool_call(&call) {
+                latest = Some((
+                    plan,
+                    message.created_at.clone(),
+                    (!message.id.trim().is_empty()).then(|| message.id.clone()),
+                ));
+            }
+        }
+    }
+    let (plan, updated_at, message_id) = latest?;
+    let path = plan.artifact_path();
+    let created_at = previous
+        .and_then(|records| records.iter().find(|record| record.path == path))
+        .map(|record| record.created_at.clone())
+        .unwrap_or_else(|| updated_at.clone());
+    Some(Artifact {
+        path: path.clone(),
+        display_path: path,
+        conversation_id: conversation_id.to_string(),
+        title: plan.title.clone(),
+        preview: plan.summary(),
+        created_at,
+        updated_at,
+        source: ArtifactSource::Plan,
+        plan: Some(plan),
+        message_id,
+    })
 }
 
 /// The first moment the conversation has a row: the earliest stored message's
@@ -491,6 +649,8 @@ fn read_artifact(
         created_at: rfc3339(created),
         updated_at: rfc3339(modified),
         source,
+        plan: None,
+        message_id: None,
     })
 }
 
@@ -938,5 +1098,124 @@ mod tests {
         );
         let text = serde_json::json!({ "path": "src/main.rs" });
         assert_eq!(artifact_path_from_arguments(&text, Some(workspace)), None);
+    }
+}
+
+#[cfg(test)]
+mod plan_artifact_tests {
+    use super::*;
+    use goble_core::store::Store;
+    use goble_desktop_service::{DesktopState, ThreadStore};
+
+    fn desktop_with_plan() -> (std::sync::Arc<DesktopState>, String) {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let desktop = DesktopState::new(
+            Store::open_in_memory().expect("store"),
+            ThreadStore::new(dir.path()).expect("thread store"),
+        );
+        let chat = desktop.create_chat("Plan", None, None).expect("chat");
+        let store = desktop.store_clone();
+        store
+            .insert_chat_message(
+                "u1",
+                &chat,
+                "user",
+                "plan the work",
+                None,
+                "2026-01-01T00:00:00Z",
+            )
+            .expect("user row");
+        let calls = serde_json::json!([{
+            "id": "plan-1",
+            "name": "update_plan",
+            "arguments": {
+                "explanation": "Ship the artifact",
+                "plan": [
+                    { "step": "Parse the call", "status": "completed" },
+                    { "step": "Render the card", "status": "in_progress" },
+                    { "step": "Add tests", "status": "pending" }
+                ]
+            },
+            "status": "finished"
+        }])
+        .to_string();
+        store
+            .insert_chat_message(
+                "a1",
+                &chat,
+                "assistant",
+                "working",
+                Some(&calls),
+                "2026-01-01T00:00:01Z",
+            )
+            .expect("assistant row");
+        (desktop, chat)
+    }
+
+    /// 1166: a plan tool call is an artifact of the turn, in the same list the
+    /// Artifacts UI already draws, with its title, status and steps.
+    #[test]
+    fn a_plan_call_lists_as_an_artifact_and_updates_live() {
+        let (desktop, chat) = desktop_with_plan();
+        let mut state = UiState::mock();
+        state.selected_id = Some(chat.clone());
+        let active = state.active_pane_id;
+        state
+            .pane_sessions
+            .entry(active)
+            .or_default()
+            .conversation_id = chat.clone();
+        state.refresh_artifacts(&chat, &desktop);
+        let records = state
+            .conversation_artifacts
+            .get(&chat)
+            .cloned()
+            .expect("records");
+        assert_eq!(records.len(), 1, "one plan artifact: {records:?}");
+        let record = &records[0];
+        assert_eq!(record.source, ArtifactSource::Plan);
+        assert_eq!(record.title, "Ship the artifact");
+        assert_eq!(record.message_id.as_deref(), Some("a1"));
+        let plan = record.plan.as_ref().expect("the plan travels with it");
+        assert_eq!(plan.steps.len(), 3);
+        assert_eq!(plan.done_count(), 1);
+        assert_eq!(record.path, "plan:plan-1");
+        assert_eq!(record.preview, "1/3 · In progress");
+
+        // A live update replaces the standing plan with the rewritten list.
+        state.record_plan_update(
+            &chat,
+            active,
+            "plan-2",
+            r#"{"explanation":"Ship the artifact","plan":[{"step":"Parse the call","status":"completed"},{"step":"Render the card","status":"completed"}]}"#,
+        );
+        let records = state
+            .conversation_artifacts
+            .get(&chat)
+            .cloned()
+            .expect("records");
+        let plans: Vec<&Artifact> = records
+            .iter()
+            .filter(|record| record.source == ArtifactSource::Plan)
+            .collect();
+        assert_eq!(plans.len(), 1, "a newer plan replaces the old one: {records:?}");
+        assert_eq!(plans[0].path, "plan:plan-2");
+        assert_eq!(plans[0].preview, "2/2 · Done");
+        assert_eq!(plans[0].plan.as_ref().expect("plan").done_count(), 2);
+
+        // Opening the plan artifact focuses the side panel's Artifacts section.
+        state.open_artifact("plan:plan-2".to_string());
+        assert!(
+            state.right_sidebar_open,
+            "the side panel is open on the plan"
+        );
+        assert!(
+            state.overview_expanded_sections.contains("artifacts"),
+            "the Artifacts section is expanded"
+        );
+        assert_eq!(
+            state.active_side_tab_kind(),
+            super::super::SideTabKind::Overview
+        );
     }
 }

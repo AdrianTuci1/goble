@@ -7,8 +7,8 @@ use super::tool_block_gesture::ToolBlockGesture;
 use super::tool_body::build_tool_call_body;
 use crate::color::ColorU;
 use crate::elements::chat_content::{
-    tool_fold_key, ChatAction, InlineSpan as ModelSpan, InlineStyle, SubAgentRow, ToolCall,
-    ToolDisplayMode,
+    tool_fold_key, ChatAction, ChatPlan, InlineSpan as ModelSpan, InlineStyle, SubAgentRow,
+    ToolCall, ToolDisplayMode,
 };
 use crate::elements::chat_typography;
 use crate::elements::{
@@ -863,10 +863,13 @@ fn build_work_run_rows(
     work_summary: Option<&str>,
     work_started_at: Option<&str>,
     work_finished_at: Option<&str>,
+    turn_running: bool,
     on_action: &Option<Rc<RefCell<dyn FnMut(ChatAction) + 'static>>>,
     app: &crate::elements::AppContext,
 ) -> Box<dyn Element> {
-    let running = tool_calls.iter().any(member_running);
+    // A live turn keeps the run open even between individual calls (the model
+    // may be writing the next call): compression belongs to completion only.
+    let running = turn_running || tool_calls.iter().any(member_running);
     let key = work_run_key(tool_calls);
     // A live run is open by default so its steps are visible; the moment it
     // completes it falls back to the single "Worked for …" parent unless the
@@ -1051,9 +1054,19 @@ pub(super) fn build_tool_call_rows(
     work_summary: Option<&str>,
     work_started_at: Option<&str>,
     work_finished_at: Option<&str>,
+    turn_running: bool,
     on_action: &Option<Rc<RefCell<dyn FnMut(ChatAction) + 'static>>>,
     app: &crate::elements::AppContext,
 ) -> Box<dyn Element> {
+    // A plan call is the plan card's source, not a tool row: drawing it here
+    // would show the same work twice and put it inside the run the card is
+    // deliberately outside of.
+    let visible: Vec<ToolCall> = tool_calls
+        .iter()
+        .filter(|call| !ChatPlan::is_plan_tool(&call.name))
+        .cloned()
+        .collect();
+    let tool_calls: &[ToolCall] = &visible;
     if !tool_calls.is_empty() && (work_started_at.is_some() || work_summary.is_some()) {
         return build_work_run_rows(
             tool_calls,
@@ -1067,6 +1080,7 @@ pub(super) fn build_tool_call_rows(
             work_summary,
             work_started_at,
             work_finished_at,
+            turn_running,
             on_action,
             app,
         );

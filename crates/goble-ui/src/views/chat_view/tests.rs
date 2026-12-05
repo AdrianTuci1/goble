@@ -5877,3 +5877,256 @@ fn the_context_row_is_only_drawn_while_the_conversation_is_empty() {
         );
     }
 }
+
+/// 1164/1165: while a turn runs its tool run parent stays expanded and live —
+/// each new call is drawn under it and the Working tail is last. Compression
+/// applies on completion only: the same calls then collapse to one
+/// "Worked for …" row.
+#[test]
+fn a_running_turn_keeps_new_tool_rows_live_and_compresses_on_completion() {
+    use crate::elements::chat_content::ToolCall;
+    use crate::elements::{TurnActivity, TurnStatus};
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+    use goble_core::harness::ToolCallStatus;
+
+    let app = AppContext::default();
+    let call = |id: &str, name: &str, arguments: &str, status: ToolCallStatus| ToolCall {
+        id: id.to_string(),
+        name: name.to_string(),
+        arguments: arguments.to_string(),
+        status,
+        result: None,
+        diff: None,
+    };
+    let started = chrono::Utc::now().to_rfc3339();
+    let texts = |message: ChatMessage, status: TurnStatus| {
+        let mut view = ChatView::new()
+            .without_composer()
+            .with_messages(vec![message])
+            .with_turn_status(status)
+            .finish();
+        render_element(&mut view, vec2f(720.0, 700.0), &app)
+            .into_iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect::<Vec<String>>()
+    };
+
+    let live = ChatMessage::new(ChatRole::Assistant, Vec::new())
+        .with_tool_calls(vec![
+            call(
+                "c1",
+                "read_file",
+                r#"{"path":"src/a.rs"}"#,
+                ToolCallStatus::Finished,
+            ),
+            call(
+                "c2",
+                "run_command",
+                r#"{"command":"cargo test"}"#,
+                ToolCallStatus::Running,
+            ),
+        ])
+        .with_work_run("Read 1 file and ran 1 command.", Some(started.clone()), None);
+    let live_texts = texts(
+        live.clone(),
+        TurnStatus::busy(TurnActivity::Responding, None, 1),
+    );
+    assert!(
+        live_texts.iter().any(|text| text.starts_with("Working for")),
+        "the live parent states its age: {live_texts:?}"
+    );
+    assert!(
+        live_texts.iter().any(|text| text == "a.rs"),
+        "the earlier call is visible while the turn runs: {live_texts:?}"
+    );
+    assert!(
+        live_texts.iter().any(|text| text == "Working"),
+        "the Working tail closes the live chain: {live_texts:?}"
+    );
+    assert!(
+        !live_texts.iter().any(|text| text.starts_with("Worked for")),
+        "a running turn is never compressed: {live_texts:?}"
+    );
+
+    // The last call finished but the turn is still writing its answer: the
+    // chain must stay live until the turn completes (1164).
+    let between_calls = ChatMessage::new(ChatRole::Assistant, Vec::new())
+        .with_tool_calls(vec![call(
+            "c1",
+            "read_file",
+            r#"{"path":"src/a.rs"}"#,
+            ToolCallStatus::Finished,
+        )])
+        .with_work_run("Read 1 file.", Some(started.clone()), None);
+    let between_texts = texts(
+        between_calls,
+        TurnStatus::busy(TurnActivity::Responding, None, 0),
+    );
+    assert!(
+        between_texts
+            .iter()
+            .any(|text| text.starts_with("Working for")),
+        "the run stays live between calls: {between_texts:?}"
+    );
+    assert!(
+        between_texts.iter().any(|text| text == "a.rs"),
+        "the finished call stays visible until the turn ends: {between_texts:?}"
+    );
+
+    // Completion: the same completed turn collapses to the single parent row.
+    let completed = ChatMessage::new(ChatRole::Assistant, Vec::new())
+        .with_tool_calls(vec![
+            call(
+                "c1",
+                "read_file",
+                r#"{"path":"src/a.rs"}"#,
+                ToolCallStatus::Finished,
+            ),
+            call(
+                "c2",
+                "run_command",
+                r#"{"command":"cargo test"}"#,
+                ToolCallStatus::Finished,
+            ),
+        ])
+        .with_work_run(
+            "Read 1 file and ran 1 command.",
+            Some(started),
+            Some(chrono::Utc::now().to_rfc3339()),
+        );
+    let completed_texts = texts(completed, TurnStatus::Idle);
+    assert!(
+        completed_texts
+            .iter()
+            .any(|text| text.starts_with("Worked for")),
+        "completion draws the one compressed row: {completed_texts:?}"
+    );
+    assert!(
+        !completed_texts
+            .iter()
+            .any(|text| text == "a.rs" || text == "Working"),
+        "completion hides the children and the tail: {completed_texts:?}"
+    );
+}
+
+/// 1166/1167: the plan tool becomes its own card with the title and every
+/// step's status. It updates as the plan is rewritten and it stays outside the
+/// collapsed "Worked for …" run after the turn completes.
+#[test]
+fn the_plan_card_shows_its_steps_updates_live_and_survives_completion() {
+    use crate::elements::chat_content::ToolCall;
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+    use goble_core::harness::ToolCallStatus;
+
+    let app = AppContext::default();
+    let plan_call = |id: &str, arguments: &str| ToolCall {
+        id: id.to_string(),
+        name: "update_plan".to_string(),
+        arguments: arguments.to_string(),
+        status: ToolCallStatus::Finished,
+        result: None,
+        diff: None,
+    };
+    let render = |message: ChatMessage| -> Vec<String> {
+        let mut view = ChatView::new()
+            .without_composer()
+            .with_messages(vec![message])
+            .finish();
+        render_element(&mut view, vec2f(760.0, 700.0), &app)
+            .into_iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect()
+    };
+
+    let first = ChatMessage::new(ChatRole::Assistant, Vec::new()).with_tool_calls(vec![
+        plan_call(
+            "p1",
+            r#"{"explanation":"Ship the plan card","plan":[{"step":"Parse the call","status":"completed"},{"step":"Render the card","status":"in_progress"},{"step":"Add tests","status":"pending"}]}"#,
+        ),
+    ]);
+    let first_texts = render(first.clone());
+    for expected in [
+        "Ship the plan card",
+        "Parse the call",
+        "Render the card",
+        "Add tests",
+        "Done",
+        "In progress",
+        "Pending",
+        "1/3 · In progress",
+    ] {
+        assert!(
+            first_texts.iter().any(|text| text == expected),
+            "the plan card draws {expected:?}: {first_texts:?}"
+        );
+    }
+    // The plan call itself is not drawn as a tool row inside the run.
+    assert!(
+        !first_texts
+            .iter()
+            .any(|text| text == "update_plan" || text == "Update plan"),
+        "the plan is the card, not a duplicated tool row: {first_texts:?}"
+    );
+
+    // A rewritten plan updates the same card (live update).
+    let updated = ChatMessage::new(ChatRole::Assistant, Vec::new()).with_tool_calls(vec![
+        plan_call(
+            "p2",
+            r#"{"explanation":"Ship the plan card","plan":[{"step":"Parse the call","status":"completed"},{"step":"Render the card","status":"completed"},{"step":"Add tests","status":"completed"}]}"#,
+        ),
+    ]);
+    let updated_texts = render(updated);
+    assert!(
+        updated_texts.iter().any(|text| text == "3/3 · Done"),
+        "the card follows the rewritten plan: {updated_texts:?}"
+    );
+
+    // Completed turn: the tool run is compressed, the plan card stays outside
+    // it with all statuses readable.
+    let completed = ChatMessage::new(ChatRole::Assistant, Vec::new())
+        .with_tool_calls(vec![
+            plan_call(
+                "p3",
+                r#"{"explanation":"Ship the plan card","plan":[{"step":"Parse the call","status":"completed"},{"step":"Render the card","status":"completed"}]}"#,
+            ),
+            ToolCall {
+                id: "r1".to_string(),
+                name: "read_file".to_string(),
+                arguments: r#"{"path":"src/a.rs"}"#.to_string(),
+                status: ToolCallStatus::Finished,
+                result: None,
+                diff: None,
+            },
+        ])
+        .with_work_run(
+            "Read 1 file.",
+            Some("2026-01-01T00:00:00Z".to_string()),
+            Some("2026-01-01T00:00:04Z".to_string()),
+        );
+    let completed_texts = render(completed);
+    assert!(
+        completed_texts
+            .iter()
+            .any(|text| text.starts_with("Worked for")),
+        "the completed run is compressed: {completed_texts:?}"
+    );
+    assert!(
+        !completed_texts.iter().any(|text| text == "a.rs"),
+        "the compressed run hides its child rows: {completed_texts:?}"
+    );
+    assert!(
+        completed_texts
+            .iter()
+            .any(|text| text == "Ship the plan card")
+            && completed_texts.iter().any(|text| text == "2/2 · Done"),
+        "the plan card remains after completion: {completed_texts:?}"
+    );
+}

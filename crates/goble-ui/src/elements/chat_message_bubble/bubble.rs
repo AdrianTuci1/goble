@@ -3,12 +3,13 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use super::image::{decoded_image, resolve_image_target, ChatImage, ImageFigure};
+use super::plan_card::build_plan_card;
 use super::quote_rail::{QuoteRail, QUOTE_RAIL_WIDTH};
 use super::tool_call::{build_tool_call_rows, to_text_span};
 use crate::color::ColorU;
 use crate::elements::chat_content::{
-    group_fragments_into_blocks, ChatAction, ChatBlock, ChatFragment, ChatRole, InlineStyle,
-    ListItem, QuestionsCard, SubAgentRow, TerminalCommandCard, ToolCall, ToolDisplayMode, WorkStep,
+    group_fragments_into_blocks, ChatAction, ChatBlock, ChatFragment, ChatPlan, ChatRole,
+    InlineStyle, ListItem, QuestionsCard, SubAgentRow, TerminalCommandCard, ToolCall, ToolDisplayMode, WorkStep,
     WorkStepStatus, WorkThread,
 };
 use crate::elements::chat_typography;
@@ -189,6 +190,17 @@ pub struct ChatMessageBubble {
     role: ChatRole,
     fragments: Vec<ChatFragment>,
     tool_calls: Vec<ToolCall>,
+    /// The plan this turn produced, when it produced one. Drawn as its own card
+    /// ahead of the tool chain, so it stays visible while the run is live and
+    /// after the completed run collapses.
+    plan: Option<ChatPlan>,
+    /// Opens the plan's entry in the side panel's Artifacts section. The
+    /// callback receives the plan's artifact path.
+    on_open_plan: Option<Rc<RefCell<dyn FnMut(String)>>>,
+    /// Whether this message belongs to the turn that is running right now. The
+    /// live run parent stays expanded (and its Working tail stays visible)
+    /// until the turn completes, not merely until its last call finishes.
+    turn_running: bool,
     on_action: Option<Rc<RefCell<dyn FnMut(ChatAction) + 'static>>>,
     /// The transcript's text recording, shared with every text-bearing block so
     /// a drag over the transcript can select and copy what was drawn.
@@ -251,6 +263,9 @@ impl ChatMessageBubble {
             role,
             fragments,
             tool_calls: Vec::new(),
+            plan: None,
+            on_open_plan: None,
+            turn_running: false,
             on_action: None,
             text_selection: None,
             terminal_filters: Rc::new(RefCell::new(HashMap::new())),
@@ -297,7 +312,28 @@ impl ChatMessageBubble {
     }
 
     pub fn with_tool_calls(mut self, tool_calls: Vec<ToolCall>) -> Self {
+        self.plan = ChatPlan::from_tool_calls(&tool_calls);
         self.tool_calls = tool_calls;
+        self
+    }
+
+    /// Draw the turn's plan card. A plan derived from the calls still wins: the
+    /// caller passes the same value the message carries.
+    pub fn with_plan(mut self, plan: Option<ChatPlan>) -> Self {
+        self.plan = plan;
+        self
+    }
+
+    /// The plan card's open action: focus the plan in the Artifacts section.
+    pub fn with_on_open_plan<F: FnMut(String) + 'static>(mut self, callback: F) -> Self {
+        self.on_open_plan = Some(Rc::new(RefCell::new(callback)));
+        self
+    }
+
+    /// Mark this message as part of the turn that is still running, so its tool
+    /// run parent stays live/open even between individual calls.
+    pub fn with_turn_running(mut self, running: bool) -> Self {
+        self.turn_running = running;
         self
     }
 
@@ -557,7 +593,37 @@ impl ChatMessageBubble {
             previous = Some(flow);
         }
 
-        if !self.tool_calls.is_empty() {
+        // The turn's plan is its own card, outside the tool run. It is drawn
+        // before the calls and the final answer, and it is never folded into
+        // the "Worked for …" row: the plan is an artifact of the turn, not a
+        // step of it.
+        if let Some(plan) = self.plan.clone() {
+            let gap = match previous {
+                None => 0.0,
+                Some(BlockFlow::Prose) => prose_gap,
+                Some(BlockFlow::Process) => process_gap,
+            };
+            if gap > 0.0 {
+                column = column.with_child(Empty::new().with_size(vec2f(0.0, gap)).finish());
+            }
+            let on_open = self.on_open_plan.clone().unwrap_or_else(|| {
+                Rc::new(RefCell::new(|_: String| {})) as Rc<RefCell<dyn FnMut(String)>>
+            });
+            let card = build_plan_card(app, &plan, on_open);
+            let card = if user && content_max.is_finite() {
+                ConstrainedBox::new(card).with_max_width(content_max).finish()
+            } else {
+                card
+            };
+            column = column.with_child(card);
+            previous = Some(BlockFlow::Process);
+        }
+
+        if self
+            .tool_calls
+            .iter()
+            .any(|call| !ChatPlan::is_plan_tool(&call.name))
+        {
             // The reply's own prose hands the calls the same gap it gives the
             // next paragraph; a process row keeps the tight step rhythm.
             let gap = match previous {
@@ -580,6 +646,7 @@ impl ChatMessageBubble {
                 self.work_summary.as_deref(),
                 self.work_started_at.as_deref(),
                 self.work_finished_at.as_deref(),
+                self.turn_running,
                 &self.on_action,
                 app,
             );

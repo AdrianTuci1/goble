@@ -14,8 +14,8 @@ pub use chat_composer::{
     COMPOSER_FOOTER_HEIGHT, COMPOSER_INPUT_MIN_HEIGHT, COMPOSER_INPUT_RADIUS, COMPOSER_SEND_SIZE,
 };
 pub use chat_content::{
-    tool_fold_key, ChatAction, ChatArtifact, ChatFragment, ChatFragmentKind, ChatMessage, ChatRole,
-    RunningWorkItem, RunningWorkKind, RunningWorkPanelState, RunningWorkSummary, SubAgentPanel,
+    tool_fold_key, ChatAction, ChatArtifact, ChatFragment, ChatFragmentKind, ChatMessage, ChatPlan,
+    ChatRole, PlanStep, PlanStepStatus, RunningWorkItem, RunningWorkKind, RunningWorkPanelState, RunningWorkSummary, SubAgentPanel,
     SubAgentRow, SubAgentRowStatus, ToolCall, ToolDisplayMode, WorkDock, WorkGroup, WorkRow,
     WorkSection,
 };

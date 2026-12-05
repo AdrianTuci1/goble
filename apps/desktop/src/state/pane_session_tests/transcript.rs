@@ -746,3 +746,70 @@ fn the_work_summary_is_stored_in_both_interface_layouts() {
         );
     }
 }
+
+/// 1164/1167: a live plan call overlaid on the parsed transcript updates the
+/// message's plan and restamps its row revision, so the card redraws in the
+/// same frame. Re-applying the same overlay is stable (no per-frame rebuild).
+#[test]
+fn a_live_plan_overlay_updates_the_plan_and_restamps_the_row() {
+    use std::collections::HashMap;
+
+    let row = goble_desktop_service::ChatMessage {
+        id: "a1".into(),
+        role: "assistant".into(),
+        content: String::new(),
+        tool_calls: Some(
+            serde_json::json!([{
+                "id": "plan-1",
+                "name": "update_plan",
+                "arguments": {
+                    "explanation": "Ship the plan",
+                    "plan": [
+                        { "step": "Parse the call", "status": "in_progress" },
+                        { "step": "Render the card", "status": "pending" }
+                    ]
+                },
+                "status": "running"
+            }])
+            .to_string(),
+        ),
+        created_at: "2026-01-01T00:00:00Z".into(),
+    };
+    let mut messages = vec![parse_chat_row(&row)];
+    let plan = messages[0].plan.as_ref().expect("the parsed plan");
+    assert_eq!(plan.done_count(), 0);
+    assert_eq!(plan.active_count(), 1);
+    let parsed_revision = messages[0].revision;
+
+    let updated = goble_ui::elements::chat_content::ToolCall {
+        id: "plan-1".into(),
+        name: "update_plan".into(),
+        arguments: serde_json::json!({
+            "explanation": "Ship the plan",
+            "plan": [
+                { "step": "Parse the call", "status": "completed" },
+                { "step": "Render the card", "status": "in_progress" }
+            ]
+        })
+        .to_string(),
+        status: goble_core::harness::ToolCallStatus::Running,
+        result: None,
+        diff: None,
+    };
+    let in_flight = HashMap::from([("plan-1".to_string(), updated.clone())]);
+    overlay_in_flight(&mut messages, &in_flight);
+    let plan = messages[0].plan.as_ref().expect("the updated plan");
+    assert_eq!(plan.done_count(), 1, "the live rewrite reaches the card");
+    assert_eq!(plan.active_count(), 1);
+    assert_ne!(
+        messages[0].revision, parsed_revision,
+        "the row cache must invalidate for the updated card"
+    );
+
+    let revision = messages[0].revision;
+    overlay_in_flight(&mut messages, &in_flight);
+    assert_eq!(
+        messages[0].revision, revision,
+        "an unchanged live overlay is stable across frames"
+    );
+}

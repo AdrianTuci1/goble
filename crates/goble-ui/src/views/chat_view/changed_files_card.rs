@@ -15,7 +15,7 @@ use crate::elements::chat_content::{ChangedFile, ChangedFiles};
 use crate::elements::chat_typography;
 use crate::elements::file_icon_name;
 use crate::elements::{
-    AppContext, Border, Container, CrossAxisAlignment, Divider, EdgeInsets, Element, Expanded,
+    AppContext, Border, ConstrainedBox, Container, CrossAxisAlignment, Divider, EdgeInsets, Element, Expanded,
     Fill, Flex, HoverRow, Icon, LayoutContext, MainAxisAlignment, MainAxisSize, PaintContext,
     Point, SizeConstraint, Text,
 };

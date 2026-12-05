@@ -162,10 +162,9 @@ impl Element for Dialog {
         }
         let size = self.size.unwrap_or(Vector2F::zero());
         if let Some(renderer) = ctx.renderer.as_mut() {
-            let backdrop = RectF::new(
-                PointF::new(origin.x, origin.y + self.top_inset),
-                Size2F::new(size.x, (size.y - self.top_inset).max(0.0)),
-            );
+            // The scrim covers the whole window, including the general
+            // topbar; only the panel's layout is inset below that bar.
+            let backdrop = RectF::new(PointF::new(origin.x, origin.y), Size2F::new(size.x, size.y));
             renderer.fill_rounded_rect(backdrop, BACKDROP_COLOR, 0.0);
         }
         let child_origin = vec2f(
@@ -197,10 +196,7 @@ impl Element for Dialog {
             None => return false,
         };
         let full_bounds = match self.bounds() {
-            Some(b) => RectF::new(
-                PointF::new(b.min_x(), b.min_y() + self.top_inset),
-                Size2F::new(b.width(), (b.height() - self.top_inset).max(0.0)),
-            ),
+            Some(b) => b,
             None => return false,
         };
         let panel_bounds = RectF::new(

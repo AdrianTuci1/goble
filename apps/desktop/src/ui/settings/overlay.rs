@@ -313,15 +313,17 @@ fn overlay_rail(app: &AppContext, state: &UiSnapshot, actions: &UiActions) -> Bo
 /// needs the sheet's radius on the outside only.
 struct LeftRoundedFill {
     child: Box<dyn Element>,
+    fill: goble_ui::ColorU,
     radius: f32,
     size: Option<Vector2F>,
     origin: Option<Point>,
 }
 
 impl LeftRoundedFill {
-    fn new(child: Box<dyn Element>, radius: f32) -> Self {
+    fn new(child: Box<dyn Element>, fill: goble_ui::ColorU, radius: f32) -> Self {
         Self {
             child,
+            fill,
             radius,
             size: None,
             origin: None,
@@ -346,7 +348,7 @@ impl Element for LeftRoundedFill {
     fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, app: &AppContext) {
         self.origin = Some(Point::from_vec2f(origin, Default::default()));
         let size = self.size.unwrap_or(Vector2F::zero());
-        let fill = app.theme.color(ColorToken::SurfaceRaised);
+        let fill = self.fill;
         if let Some(renderer) = ctx.renderer.as_mut() {
             renderer.fill_rounded_rect(rectf(origin.x, origin.y, size.x, size.y), fill, self.radius);
             // Cancel the right-hand rounding with a square strip.
@@ -406,7 +408,11 @@ fn rail_frame(
     .finish();
     // The rail is the sheet's left column: round only its OUTER (left) corners;
     // the trailing edge stays square against the page.
-    let grey = LeftRoundedFill::new(grey, 16.0).finish();
+    let rail_fill = app
+        .theme
+        .secondary
+        .unwrap_or_else(|| app.theme.color(ColorToken::SurfaceRaised));
+    let grey = LeftRoundedFill::new(grey, rail_fill, 16.0).finish();
     // The nav only paints rows; the rail owns one edge for the whole column,
     // including the heading band above the first row. The divider is an overlay
     // so it does not consume column width.

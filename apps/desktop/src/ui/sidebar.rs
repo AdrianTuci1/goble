@@ -119,6 +119,7 @@ pub fn build_sidebar(
     // paints the single 1 px boundary rule.
     Container::new(column.finish())
         .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
+        .with_corner_radius(crate::ui::shell::WORKSPACE_RADIUS)
         .with_padding(EdgeInsets::new(sm, xs, sm, xs))
         .finish()
 }

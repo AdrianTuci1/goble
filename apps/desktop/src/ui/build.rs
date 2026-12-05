@@ -584,13 +584,9 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
     // the bottom edge of the window.
     // 689: while Automations owns the content area, the general topbar to the
     // right of the sidebar is hidden; only the sidebar column remains.
-    // 1032: the settings overlay owns the window. Its band must not sit behind
-    // the sheet at all (and cannot take hover or a press): the row is not built
-    // while the overlay is open, so the sidebar/body take the full height, and
-    // the same row returns unchanged when the sheet closes.
-    if !state.settings_overlay_open {
-        shell_col = shell_col.with_child(chrome::build_chrome_row(app, state, actions));
-    }
+    // The general topbar stays mounted while Settings is open: the sheet is a
+    // layer over the workspace, not a replacement for the window chrome.
+    shell_col = shell_col.with_child(chrome::build_chrome_row(app, state, actions));
     shell_col = shell_col.with_child(Expanded::new(body).finish());
 
     let on_close_crons = actions.on_close_crons.clone();

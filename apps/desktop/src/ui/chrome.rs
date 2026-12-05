@@ -384,6 +384,10 @@ pub fn build_chrome_row(
             .with_focused(rename.focused)
             .with_select_all(rename.select_all)
             .with_plain(true)
+            // Fill exactly the narrowed editor box: a natural-width input
+            // would paint its plain background past the box, under the More
+            // button, on a narrow window.
+            .with_full_width(true)
             .with_font_size(14.5)
             .with_font_weight(FontWeight::Regular)
             .with_on_change(move |value| (on_change.borrow_mut())(value))

@@ -363,6 +363,7 @@ pub fn make_actions(
     let on_select_harness_state = Rc::clone(&state);
     let desktop_select_harness = desktop.clone();
     let on_select_dir = Rc::clone(&state);
+    let desktop_select_dir = desktop.clone();
     let on_select_medium = Rc::clone(&media);
     let on_create_medium = Rc::clone(&media);
     let create_medium_new_project = Rc::clone(&on_create_medium);
@@ -1700,24 +1701,35 @@ pub fn make_actions(
                     None,
                 );
             }
-            state.set_pane_path(pane_id, path);
+            state.set_pane_path(pane_id, path.clone());
+            // Persist the choice on the conversation as well as the pane, so
+            // the folder the user picked is the one its next turn runs in.
+            if let (Some(chat), Some(desktop)) = (
+                state.pane_conversation_id(pane_id),
+                desktop_select_dir.as_ref(),
+            ) {
+                if let Err(e) = desktop.set_chat_working_dir(&chat, &path) {
+                    log::warn!("set_chat_working_dir failed: {e}");
+                }
+            }
         })),
-        // The branch pill's selection: `git checkout '<branch>'` in the pane's
-        // own shell, the command warp-new runs. The pill moves to the chosen
-        // branch with it, and only when there was a shell to check it out in.
+        // The branch chip's selection: `git checkout '<branch>'` in the pane's
+        // own shell when it has one, the command warp-new runs. The chip always
+        // binds the chosen branch to the pane — a pane with no shell yet has
+        // nowhere to run the checkout, but the branch its next turn is scoped to
+        // is still the user's choice.
         on_select_branch: Rc::new(RefCell::new(move |pane_id: u64, branch: String| {
             let mut state = on_select_branch.borrow_mut();
             let has_shell = state.terminal.borrow().sessions.contains_key(&pane_id);
-            if !has_shell {
-                return;
+            if has_shell {
+                run_terminal_command(
+                    &mut state,
+                    &checkout_branch_command(&branch),
+                    pane_id,
+                    None,
+                    None,
+                );
             }
-            run_terminal_command(
-                &mut state,
-                &checkout_branch_command(&branch),
-                pane_id,
-                None,
-                None,
-            );
             {
                 let controls = state.pane_controls_mut(pane_id);
                 controls.branch = branch.clone();

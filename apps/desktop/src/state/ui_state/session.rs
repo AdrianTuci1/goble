@@ -878,25 +878,13 @@ impl UiState {
 
     /// Set the active pane's working directory label and the global active view.
     ///
-    /// A deliberate write of the pane's directory, like [`Self::set_pane_path`]:
-    /// it retires what the pane's shell has reported so far.
+    /// A deliberate write of the pane's directory: it retires what the pane's
+    /// shell has reported so far and re-reads the branch, exactly like
+    /// [`Self::set_pane_path`]. The context chips read the pane's own controls,
+    /// so the active pane's entry must move with the global label — otherwise a
+    /// chip would keep naming the branch of the directory the app started in.
     pub fn set_active_pane_path(&mut self, path: String) {
-        self.retire_reported_cwd(self.active_pane_id);
-        if let Some(session) = self.pane_sessions.get_mut(&self.active_pane_id) {
-            session.path = path.clone();
-        } else {
-            self.pane_sessions.insert(
-                self.active_pane_id,
-                PaneSession {
-                    conversation_id: String::new(),
-                    draft: self.composer_draft.clone(),
-                    path: path.clone(),
-                    daemon_session_id: String::new(),
-                },
-            );
-        }
-        self.composer_path = path.clone();
-        self.composer_branch = current_branch(&path);
+        self.set_pane_path(self.active_pane_id, path);
     }
 
     /// Append a user/assistant message to the active pane's transcript (the

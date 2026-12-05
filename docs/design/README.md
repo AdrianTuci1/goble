@@ -182,7 +182,8 @@ tab, the Side Question conversation, multiple tabs with `+` beside them and a
 reordered strip, the tight-width overflow strip, the split mid-resize state
 with the 1 pt inter-panel hairline, a stacked split's gutter band and close X,
 the file explorer opened from Files, the terminal shell (an interactive
-`user@host ~ %` prompt), the composer's project picker above the input (right-aligned), the Conversations
+`user@host ~ %` prompt), the composer's Pie-style context row (environment, folder and
+branch chips over the editor, plus the branch dropdown; dark and light), the Conversations
 heading with its new-chat "+" and shared project menu, the Automations panel
 (tasks and empty, switch on/off), the no-model announcement and the turn-driven
 scroll rail hover, the terminal rail with prev/next and per-window close, the

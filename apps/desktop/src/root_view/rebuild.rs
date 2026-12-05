@@ -265,7 +265,7 @@ impl RootView {
                                         && crate::media::medium_routing(&m.id) == "local"
                                 })
                                 .map(|m| m.label.clone())
-                                .unwrap_or_else(|| "Local".to_string());
+                                .unwrap_or_else(|| "This Computer".to_string());
                         }
                         // A conversation that belongs to a CLI harness names
                         // that harness in the rich input: the harness is the
@@ -300,6 +300,41 @@ impl RootView {
                                 item
                             })
                             .collect();
+                        // The reference's last folder row: the native chooser.
+                        // It is the same bind-project gesture the old composer
+                        // pill used, so the chosen directory is persisted on the
+                        // conversation as well as shown over the input.
+                        {
+                            let choose_state = self.state.clone();
+                            let choose_desktop = self.desktop.clone();
+                            ctx.dir_ids.push(String::new());
+                            ctx.dir_items.push(
+                                PopupMenuItem::new("Choose folder…")
+                                    .with_icon("folder")
+                                    .with_separator_before()
+                                    .with_on_select(move || {
+                                        let Some(path) =
+                                            goble_ui::platform::current::pick_directory()
+                                        else {
+                                            return;
+                                        };
+                                        let mut state = choose_state.borrow_mut();
+                                        state.leave_automations();
+                                        state.set_active_pane_path(path.clone());
+                                        if let (Some(chat), Some(desktop)) = (
+                                            state.pane_conversation_id(state.active_pane_id),
+                                            choose_desktop.as_ref(),
+                                        ) {
+                                            if let Err(e) =
+                                                desktop.set_chat_working_dir(&chat, &path)
+                                            {
+                                                log::warn!("set_chat_working_dir failed: {e}");
+                                            }
+                                        }
+                                    }),
+                            );
+                        }
+>>>>>>> c6d32944 (test(composer): cover context chips, folder/branch wiring and previews)
 
                         // The pill names where the pane is; a directory that is
                         // no repository has no branch and draws no branch pill.

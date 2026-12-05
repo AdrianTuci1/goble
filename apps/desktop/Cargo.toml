@@ -76,6 +76,10 @@ futures = { workspace = true }
 goble-harness-runtime = { path = "../../crates/goble-harness-runtime" }
 
 [[test]]
+name = "composer_context_flow"
+path = "src/integration_testing/composer_context_flow.rs"
+
+[[test]]
 name = "chat_flow"
 path = "src/integration_testing/chat_flow.rs"
 

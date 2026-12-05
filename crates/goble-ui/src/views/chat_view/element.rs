@@ -71,12 +71,13 @@ impl Element for ChatView {
     fn wants_animation(&self) -> bool {
         self.sub_agents.values().any(|row| row.is_running())
             || (self.animations
-                && self.messages.iter().any(|message| {
-                    message
-                        .tool_calls
-                        .iter()
-                        .any(|call| matches!(call.status, ToolCallStatus::Pending | ToolCallStatus::Running))
-                }))
+                && (self.shows_working_row()
+                    || self.messages.iter().any(|message| {
+                        message
+                            .tool_calls
+                            .iter()
+                            .any(|call| matches!(call.status, ToolCallStatus::Pending | ToolCallStatus::Running))
+                    })))
             || self
                 .reveal
                 .as_ref()

@@ -6163,3 +6163,112 @@ fn the_plan_card_shows_its_steps_updates_live_and_survives_completion() {
         "the plan card remains after completion: {completed_texts:?}"
     );
 }
+
+/// 1225: a sent prompt is acknowledged at once even before any tool call. The
+/// live `Working…` row sits under the user's message with the real elapsed
+/// time; the first tool replaces it with the chain, and the first answer
+/// fragment replaces it with the reply.
+#[test]
+fn a_sent_prompt_shows_working_until_the_first_tool_or_answer() {
+    use std::time::Duration;
+
+    use crate::elements::chat_content::ToolCall;
+    use crate::elements::{TurnActivity, TurnStatus};
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+    use goble_core::harness::ToolCallStatus;
+
+    let app = AppContext::default();
+    let user = ChatMessage::new(
+        ChatRole::User,
+        vec![ChatFragment::text("Run the suite and tell me what broke.")],
+    );
+    let texts = |messages: Vec<ChatMessage>, status: TurnStatus| {
+        let mut view = ChatView::new()
+            .without_composer()
+            .with_messages(messages)
+            .with_turn_status(status)
+            .finish();
+        render_element(&mut view, vec2f(720.0, 700.0), &app)
+            .into_iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect::<Vec<String>>()
+    };
+
+    // The prompt is sent and the model has not streamed anything yet: no tool
+    // call exists, but the row states Working and the observed elapsed time.
+    let waiting = texts(
+        vec![user.clone()],
+        TurnStatus::busy(
+            TurnActivity::WaitingForResponse,
+            Some(Duration::from_secs(5)),
+            0,
+        ),
+    );
+    assert!(
+        waiting.iter().any(|text| text == "Working…"),
+        "the sent prompt draws the live Working row: {waiting:?}"
+    );
+    assert!(
+        waiting.iter().any(|text| text == "0:05"),
+        "the row carries the turn's real elapsed time: {waiting:?}"
+    );
+
+    // The first tool call replaces the placeholder: the chain states its own
+    // live parent and the running row is drawn by the call, not twice.
+    let calls = vec![ToolCall {
+        id: "call-1".to_string(),
+        name: "run_command".to_string(),
+        arguments: r#"{"command":"cargo test"}"#.to_string(),
+        status: ToolCallStatus::Running,
+        result: None,
+        diff: None,
+    }];
+    let tool = ChatMessage::new(ChatRole::Assistant, Vec::new())
+        .with_tool_calls(calls)
+        .with_work_run(
+            "Ran 1 command.",
+            Some(chrono::Utc::now().to_rfc3339()),
+            None,
+        );
+    let chained = texts(
+        vec![user.clone(), tool],
+        TurnStatus::busy(
+            TurnActivity::Tool {
+                name: "run_command".to_string(),
+                arguments: r#"{"command":"cargo test"}"#.to_string(),
+            },
+            Some(Duration::from_secs(6)),
+            1,
+        ),
+    );
+    assert!(
+        !chained.iter().any(|text| text == "Working…"),
+        "the first tool replaces the placeholder: {chained:?}"
+    );
+    assert!(
+        chained.iter().any(|text| text.starts_with("Working for")),
+        "the tool joins the live chain: {chained:?}"
+    );
+
+    // The final answer starts streaming: the placeholder is gone and the
+    // reply is what the transcript shows under the prompt.
+    let answer = ChatMessage::from_markdown(ChatRole::Assistant, "The suite is green now.");
+    let answered = texts(
+        vec![user, answer],
+        TurnStatus::busy(TurnActivity::Responding, Some(Duration::from_secs(7)), 0),
+    );
+    assert!(
+        !answered.iter().any(|text| text == "Working…"),
+        "the first answer fragment replaces the placeholder: {answered:?}"
+    );
+    assert!(
+        answered
+            .iter()
+            .any(|text| text.contains("The suite is green now.")),
+        "the answer itself is drawn: {answered:?}"
+    );
+}

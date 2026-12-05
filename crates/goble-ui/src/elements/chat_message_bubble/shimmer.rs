@@ -1,19 +1,22 @@
-//! The moving light band drawn over text that is still running.
+//! The moving highlight drawn on text that is still running.
 //!
-//! The engine has no per-glyph gradient, so the sweep is a translucent band
-//! clipped to the text element's own box and painted after it. Its position is
-//! a pure function of the frame phase, which is why a reduced-motion build can
-//! simply not draw it (and why a completed row never does).
+//! The engine has no per-glyph gradient and a filled band over the row would
+//! read as a translucent box between the letters. Instead the wrapper keeps the
+//! text runs the child painted, then re-paints only those glyphs in the theme's
+//! primary ink, clipped to a moving window. The result is a sweep on the glyphs
+//! themselves: no rectangle, no band, no frame and no box over the row.
 
 use crate::color::ColorU;
 use crate::elements::{
     AppContext, Element, EventContext, LayoutContext, PaintContext, Point, SizeConstraint,
 };
 use crate::event::DispatchedEvent;
-use crate::geometry::{rectf, vec2f, RectF, Vector2F};
-use crate::theme::ColorToken;
+use crate::geometry::{rectf, RectF, Vector2F};
+use crate::platform::text_atlas::FontWeight;
+use crate::render::{RenderCommand, Renderer};
+use crate::theme::{ColorToken, FontFamily};
 
-/// A child drawn with a moving highlight band over its own bounds.
+/// A child drawn with a moving highlight over its own glyphs.
 pub(super) struct Shimmer {
     child: Box<dyn Element>,
     phase: f32,
@@ -49,6 +52,48 @@ pub(super) fn shimmer_if(
     }
 }
 
+/// One text run the child painted, kept so the wrapper can re-draw its glyphs
+/// under the moving window.
+struct TextRun {
+    origin: Vector2F,
+    text: String,
+    font_size: f32,
+    max_width: f32,
+    line_height: f32,
+    font_weight: FontWeight,
+    font_family: FontFamily,
+    font_italic: bool,
+}
+
+impl TextRun {
+    fn from_command(command: &RenderCommand) -> Option<Self> {
+        let RenderCommand::DrawText {
+            origin,
+            text,
+            font_size,
+            max_width,
+            line_height,
+            font_weight,
+            font_family,
+            font_italic,
+            ..
+        } = command
+        else {
+            return None;
+        };
+        Some(Self {
+            origin: *origin,
+            text: text.clone(),
+            font_size: *font_size,
+            max_width: *max_width,
+            line_height: *line_height,
+            font_weight: *font_weight,
+            font_family: *font_family,
+            font_italic: *font_italic,
+        })
+    }
+}
+
 impl Element for Shimmer {
     fn layout(
         &mut self,
@@ -63,6 +108,14 @@ impl Element for Shimmer {
 
     fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, app: &AppContext) {
         self.origin = Some(Point::from_vec2f(origin, Default::default()));
+        // Mark where the child's own commands start, then paint it normally.
+        // The wrapper reads those commands back and repeats only its text runs,
+        // so the running row keeps exactly the layout and ink it laid out with.
+        let first = ctx
+            .renderer
+            .as_ref()
+            .map(Renderer::command_count)
+            .unwrap_or(0);
         self.child.paint(origin, ctx, app);
         if !self.enabled {
             return;
@@ -76,39 +129,39 @@ impl Element for Shimmer {
         let Some(renderer) = ctx.renderer.as_mut() else {
             return;
         };
-        // The band is light on a dark surface and a soft shadow on a light one:
-        // the same sweep reads at either base without changing the text ink.
-        let bg = app.theme.color(ColorToken::Bg);
-        let light = u16::from(bg.r) + u16::from(bg.g) + u16::from(bg.b) > 382;
-        let (soft, core) = if light {
-            (
-                ColorU::new(0, 0, 0, 10),
-                ColorU::new(0, 0, 0, 22),
-            )
-        } else {
-            (
-                ColorU::new(255, 255, 255, 20),
-                ColorU::new(255, 255, 255, 52),
-            )
-        };
-        let bounds = rectf(origin.x, origin.y, size.x, size.y);
-        let (soft_band, core_band) = band_rects(origin, size, self.phase);
-        // A thin, continuous highlight line travelling along the text's own
-        // glyph run. Drawing two extra 1 px shoulders keeps the edge soft and
-        // anti-aliased; a full-height rectangle reads as a square tile between
-        // the glyphs, which is the bug this replaces.
-        renderer.clip_rect(bounds);
-        let shoulder = soft_band.height();
-        renderer.fill_rect(
-            rectf(soft_band.min_x(), soft_band.min_y() - shoulder, soft_band.width(), shoulder),
-            soft,
-        );
-        renderer.fill_rect(
-            rectf(soft_band.min_x(), soft_band.max_y(), soft_band.width(), shoulder),
-            soft,
-        );
-        renderer.fill_rect(core_band, core);
-        renderer.pop_clip();
+        let runs: Vec<TextRun> = renderer
+            .commands_since(first)
+            .iter()
+            .filter_map(TextRun::from_command)
+            .collect();
+        if runs.is_empty() {
+            return;
+        }
+
+        // The sweep is the theme's primary ink over the quiet running row: a
+        // soft leading window followed by the brighter core. Both windows are
+        // painted by re-drawing the glyphs, never by filling their boxes.
+        let ink = app.theme.color(ColorToken::Text);
+        let soft = ColorU::new(ink.r, ink.g, ink.b, 96);
+        let core = ColorU::new(ink.r, ink.g, ink.b, 232);
+        let (soft_window, core_window) = highlight_windows(origin, size, self.phase);
+        for (window, color) in [(soft_window, soft), (core_window, core)] {
+            renderer.clip_rect(window);
+            for run in &runs {
+                renderer.draw_text_with_font(
+                    run.origin,
+                    run.text.clone(),
+                    run.font_size,
+                    color,
+                    run.max_width,
+                    run.line_height,
+                    run.font_weight,
+                    run.font_family,
+                    run.font_italic,
+                );
+            }
+            renderer.pop_clip();
+        }
     }
 
     fn size(&self) -> Option<Vector2F> {
@@ -130,26 +183,26 @@ impl Element for Shimmer {
 
     fn wants_animation(&self) -> bool {
         // Without this the app can stop presenting frames and the phase never
-        // advances, leaving a static band (or none).
+        // advances, leaving a static highlight (or none).
         self.enabled
     }
 }
 
-/// The band's own rectangle for a text box at `origin`, exposed to tests so the
-/// sweep's motion and clip are asserted without duplicating the maths.
-pub(super) fn band_rects(origin: Vector2F, size: Vector2F, phase: f32) -> (RectF, RectF) {
+/// The two windows the moving highlight covers for a text box at `origin`:
+/// the soft lead and the bright core, both full-height so a multi-line run is
+/// swept as one. Exposed to tests so the sweep's motion and clip are asserted
+/// without duplicating the maths.
+pub(super) fn highlight_windows(origin: Vector2F, size: Vector2F, phase: f32) -> (RectF, RectF) {
     let phase = phase.rem_euclid(1.0);
     let travel = size.x + size.x * 0.6;
     let lead = -size.x * 0.55 + phase * travel;
-    let band_h = (size.y * 0.42).clamp(3.0, 9.0);
-    let y = origin.y + (size.y - band_h) * 0.5;
     (
-        rectf(origin.x + lead, y, size.x * 0.55, band_h),
+        rectf(origin.x + lead, origin.y, size.x * 0.55, size.y),
         rectf(
             origin.x + lead + size.x * 0.17,
-            y,
+            origin.y,
             size.x * 0.22,
-            band_h,
+            size.y,
         ),
     )
 }
@@ -157,59 +210,74 @@ pub(super) fn band_rects(origin: Vector2F, size: Vector2F, phase: f32) -> (RectF
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::elements::{AppContext, Empty};
+    use crate::elements::{AppContext, InlineText, TextSpan};
     use crate::geometry::vec2f;
-    use crate::render::RenderCommand;
     use crate::test_util::render_element;
+    use crate::theme::ColorToken;
 
-    #[test]
-    fn the_band_moves_with_the_phase_and_stays_clipped_to_the_text() {
-        let app = AppContext::default();
-        let text = vec2f(120.0, 20.0);
-        let (one, _) = band_rects(vec2f(10.0, 4.0), text, 0.1);
-        let (two, _) = band_rects(vec2f(10.0, 4.0), text, 0.7);
-        assert!(two.min_x() > one.min_x(), "the sweep travels with the phase");
-
-        let mut running = Shimmer::new(
-            Empty::new().with_size(vec2f(120.0, 20.0)).finish(),
-            0.4,
-            true,
-        )
-        .finish();
-        let commands = render_element(&mut running, vec2f(200.0, 40.0), &app);
-        let clip = commands
+    fn text_commands(commands: &[RenderCommand]) -> Vec<&RenderCommand> {
+        commands
             .iter()
-            .find_map(|command| match command {
-                RenderCommand::ClipRect(rect) => Some(*rect),
+            .filter(|command| matches!(command, RenderCommand::DrawText { .. }))
+            .collect()
+    }
+
+    fn clip_xs(commands: &[RenderCommand]) -> Vec<f32> {
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::ClipRect(rect) => Some(rect.min_x()),
                 _ => None,
             })
-            .expect("the band is clipped to the text");
-        assert!((clip.width() - 120.0).abs() < 0.5);
-        assert!((clip.height() - 20.0).abs() < 0.5);
-        // A thin continuous line, not a full-height square tile over the text.
-        for rect in commands.iter().filter_map(|command| match command {
-            RenderCommand::FillRect { rect, color, .. } if color.a < 255 => Some(*rect),
-            _ => None,
-        }) {
-            assert!(
-                rect.height() <= 12.0,
-                "the sweep is a thin band, got {rect:?}"
-            );
-            assert!(rect.width() > 20.0, "the band spans glyphs, got {rect:?}");
-        }
+            .collect()
+    }
 
-        let mut still = Shimmer::new(
-            Empty::new().with_size(vec2f(120.0, 20.0)).finish(),
-            0.4,
-            false,
-        )
-        .finish();
-        let commands = render_element(&mut still, vec2f(200.0, 40.0), &app);
+    #[test]
+    fn the_highlight_redraws_only_glyphs_and_moves_with_the_phase() {
+        let app = AppContext::default();
+        let text = || {
+            InlineText::new(vec![
+                TextSpan::plain("Working").with_color(app.theme.color(ColorToken::Muted))
+            ])
+            .with_font_size(14.0)
+            .with_line_height(24.0)
+            .finish()
+        };
+
+        let (one, _) = highlight_windows(vec2f(10.0, 4.0), vec2f(120.0, 24.0), 0.1);
+        let (two, _) = highlight_windows(vec2f(10.0, 4.0), vec2f(120.0, 24.0), 0.7);
+        assert!(
+            two.min_x() > one.min_x(),
+            "the sweep travels with the phase"
+        );
+
+        let mut running = Shimmer::new(text(), 0.4, true).finish();
+        let commands = render_element(&mut running, vec2f(200.0, 40.0), &app);
+        assert_eq!(
+            text_commands(&commands)
+                .iter()
+                .filter(|command| matches!(command, RenderCommand::DrawText { text, .. } if text == "Working"))
+                .count(),
+            3,
+            "the row is drawn once and its glyphs are re-drawn under the two windows"
+        );
         assert!(
             !commands
                 .iter()
-                .any(|command| matches!(command, RenderCommand::ClipRect(_))),
-            "no motion draws no band"
+                .any(|command| matches!(command, RenderCommand::FillRect { .. })),
+            "the sweep paints no rectangle or band over the row: {commands:?}"
         );
+        let windows = clip_xs(&commands);
+        assert_eq!(windows.len(), 2, "both highlight windows are clipped");
+        assert!(windows[0] < windows[1], "the core trails the soft lead");
+
+        let mut still = Shimmer::new(text(), 0.4, false).finish();
+        let commands = render_element(&mut still, vec2f(200.0, 40.0), &app);
+        assert_eq!(
+            text_commands(&commands).len(),
+            1,
+            "reduced motion draws the row once, with no highlight"
+        );
+        assert!(clip_xs(&commands).is_empty(), "no motion draws no window");
     }
 }

@@ -16,8 +16,9 @@ use crate::elements::{
     ButtonVariant, ChatComposer, ChatMessageBubble, CommandApprovalState, ConstrainedBox,
     Container, ContentLane, CrossAxisAlignment, Divider, EdgeInsets, Element, Empty, Expanded,
     Fill, Flex, HistoryLoadStatus, HoverRow, Icon, MainAxisAlignment, MainAxisSize,
-    MemoizedElement, ModelMenu, Padding, Point, QuickActionButton, ScrollState, Scrollable,
-    SlashMenu, Spacer, Stack, Text, Tooltip, TooltipPosition, TurnStatus, TurnStatusFooter,
+    MemoizedElement, ModelMenu, Padding, Point, QuickActionButton, RunningIndicator, ScrollState,
+    Scrollable, SlashMenu, Spacer, Stack, Text, Tooltip, TooltipPosition, TurnActivity, TurnStatus,
+    TurnStatusFooter,
 };
 use crate::geometry::{rectf, vec2f, Vector2F};
 use crate::platform::text_atlas::FontWeight;
@@ -1029,7 +1030,124 @@ fn folded_turn_row(
     .finish()
 }
 
+/// Whether the pane's turn has produced anything the transcript can see after
+/// the newest user prompt. The live "Working…" row is the placeholder for a
+/// turn that has not: its first tool call (which joins the chain) or its first
+/// answer fragment (the final reply) replaces it, so the row never waits for a
+/// tool event that may never come.
+fn turn_has_visible_output(messages: &[ChatMessage]) -> bool {
+    let Some(prompt) = messages
+        .iter()
+        .rposition(|message| message.role == ChatRole::User)
+    else {
+        return true;
+    };
+    messages[prompt + 1..].iter().any(|message| {
+        message.role == ChatRole::Assistant
+            && (!message.tool_calls.is_empty()
+                || message.plan.is_some()
+                || message
+                    .fragments
+                    .iter()
+                    .any(|fragment| !matches!(fragment.kind, ChatFragmentKind::Reasoning { .. })))
+    })
+}
+
+/// The elapsed time a live "Working…" row should state, when one belongs under
+/// the newest user prompt: the turn is busy and has not drawn a tool call or an
+/// answer yet. A wait on the user (approval or question) clears it — the card
+/// that asks is the surface then, not a busy row — and so does a wait on a
+/// sub-agent child, which has its own row.
+pub(super) fn working_turn_elapsed(
+    messages: &[ChatMessage],
+    status: &TurnStatus,
+) -> Option<Option<std::time::Duration>> {
+    let TurnStatus::Busy {
+        activity, elapsed, ..
+    } = status
+    else {
+        return None;
+    };
+    if matches!(
+        activity,
+        TurnActivity::WaitingOnApproval
+            | TurnActivity::WaitingOnQuestion
+            | TurnActivity::WaitingOnSubAgent { .. }
+    ) {
+        return None;
+    }
+    if turn_has_visible_output(messages) {
+        return None;
+    }
+    Some(*elapsed)
+}
+
+/// The live row under the prompt: a spinner, `Working…`, and the turn's real
+/// elapsed time. Reduced motion keeps the row but holds the spinner still.
+fn build_working_row(
+    elapsed: Option<std::time::Duration>,
+    shared_phase: f32,
+    animations: bool,
+    app: &AppContext,
+) -> Box<dyn Element> {
+    let phase = if animations {
+        elapsed
+            .map(crate::elements::turn_status::phase_from_elapsed)
+            .unwrap_or(shared_phase)
+    } else {
+        0.0
+    };
+    let family = chat_typography::chat_font(app);
+    let mut row = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_main_axis_alignment(MainAxisAlignment::Start)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(8.0)
+        .with_child(
+            RunningIndicator::new()
+                .with_size(12.0)
+                .with_phase(phase)
+                .finish(),
+        )
+        .with_child(
+            Text::new("Working…")
+                .with_theme_color(ColorToken::Text, app)
+                .with_font_family(family)
+                .with_font_size(chat_typography::ROW_SIZE)
+                .with_line_height(chat_typography::ROW_LH)
+                .with_max_lines(1)
+                .finish(),
+        );
+    if let Some(elapsed) = elapsed {
+        row = row.with_child(
+            Text::new(crate::elements::turn_status::format_elapsed(elapsed))
+                .with_theme_color(ColorToken::Muted, app)
+                .with_font_family(family)
+                .with_font_size(chat_typography::ROW_SIZE)
+                .with_line_height(chat_typography::ROW_LH)
+                .with_max_lines(1)
+                .finish(),
+        );
+    }
+    Padding::new(
+        row.finish(),
+        EdgeInsets::new(
+            chat_typography::BAND_PADDING_X,
+            0.0,
+            chat_typography::BAND_PADDING_X,
+            0.0,
+        ),
+    )
+    .finish()
+}
+
 impl ChatView {
+    /// Whether this transcript is drawing the live "Working…" row, which keeps
+    /// the spinner turning until the first tool or answer replaces it.
+    pub(super) fn shows_working_row(&self) -> bool {
+        working_turn_elapsed(&self.messages, &self.turn_status).is_some()
+    }
+
     /// The slash-command list, when the draft the composer holds is a command:
     /// the items the host filtered for that draft, anchored above the composer
     /// on the frame's last-painted layer (see
@@ -1964,6 +2082,18 @@ impl ChatView {
             }
             if let Some(cache) = &self.row_cache {
                 cache.borrow_mut().retain(&retained_keys);
+            }
+            // A prompt whose turn has produced no tool call and no answer yet
+            // gets the live Working row under it, so the send is acknowledged
+            // immediately instead of waiting for the first tool event. The row
+            // is not cached: it is the placeholder the next event replaces.
+            if let Some(elapsed) = working_turn_elapsed(&self.messages, &self.turn_status) {
+                message_column = message_column.with_child(build_working_row(
+                    elapsed,
+                    self.spinner_phase,
+                    self.animations,
+                    app,
+                ));
             }
             // DSH closes a completed assistant turn with its artifact card
             // (when this turn wrote a `.goble` document) directly above its

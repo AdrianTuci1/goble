@@ -2711,34 +2711,136 @@ fn a_running_run_draws_the_working_tail_and_shimmer() {
         (tail_x - parent_x - crate::elements::chat_typography::BODY_INDENT).abs() < 0.5,
         "the Working tail indents like the children, got {tail_x} against {parent_x}"
     );
-    let band_x = |commands: &[RenderCommand]| {
-        commands
-            .iter()
-            .find_map(|command| match command {
-                RenderCommand::FillRect { rect, color, .. } if color.a < 255 => Some(rect.min_x()),
-                _ => None,
-            })
-            .expect("the shimmer band is drawn")
+    // The sweep is a moving clip over the glyphs the row already drew: no
+    // translucent rectangle, band or frame is ever painted over the text.
+    assert!(
+        !lit.iter().any(|command| matches!(
+            command,
+            RenderCommand::FillRect { color, .. } if color.a < 255
+        )),
+        "the highlight is not a translucent fill over the row: {lit:?}"
+    );
+    let quiet = crate::elements::chat_typography::chat_ink_quiet(&app);
+    let highlight_x = |commands: &[RenderCommand]| {
+        let mut window = None;
+        for command in commands {
+            match command {
+                RenderCommand::ClipRect(rect) => window = Some(rect.min_x()),
+                RenderCommand::PopClip => window = None,
+                RenderCommand::DrawText { text, color, .. }
+                    if text == "Working" && *color != quiet =>
+                {
+                    if let Some(x) = window {
+                        return x;
+                    }
+                }
+                _ => {}
+            }
+        }
+        panic!("the running tail's glyphs are highlighted");
     };
     let later = bubble(true, 0.75);
     assert!(
-        band_x(&later) > band_x(&lit),
-        "the band moves with the frame phase"
+        highlight_x(&later) > highlight_x(&lit),
+        "the highlight moves with the frame phase"
     );
 
     let still = bubble(false, 0.2);
     assert!(
-        !still.iter().any(|command| matches!(
-            command,
-            RenderCommand::FillRect { color, .. } if color.a < 255
-        )),
-        "reduced motion draws no sweep"
+        !still
+            .iter()
+            .any(|command| matches!(command, RenderCommand::ClipRect(_))),
+        "reduced motion draws no sweep window"
     );
-    assert!(
-        still.iter().any(|command| matches!(
-            command,
-            RenderCommand::DrawText { text, .. } if text == "Working"
-        )),
-        "the tail itself remains"
+    assert_eq!(
+        still
+            .iter()
+            .filter(|command| matches!(
+                command,
+                RenderCommand::DrawText { text, .. } if text == "Working"
+            ))
+            .count(),
+        1,
+        "reduced motion draws the tail once, with no highlight copy"
     );
+}
+
+/// The running glyph sweep is the same in both themes: dark and light each
+/// highlight the text itself, and reduced motion leaves the row's one normal
+/// draw with no highlight window in either.
+#[test]
+fn reduced_motion_keeps_running_glyphs_still_in_dark_and_light() {
+    use crate::theme::Theme;
+
+    for theme in [Theme::dark(), Theme::light()] {
+        let app = AppContext {
+            theme,
+            ..AppContext::default()
+        };
+        let calls = vec![call(
+            "run_command",
+            r#"{"command":"cargo test"}"#,
+            ToolCallStatus::Running,
+            None,
+        )];
+        let key = format!("work-run:{}", tool_fold_key(&calls[0], 0));
+        let bubble = |animations: bool, phase: f32| {
+            let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, Vec::new())
+                .with_tool_calls(calls.clone())
+                .with_tool_fold(Rc::new(RefCell::new(HashMap::from([(
+                    key.clone(),
+                    ToolDisplayMode::Expanded,
+                )]))))
+                .with_animations(animations)
+                .with_spinner_phase(phase)
+                .with_work_summary(Some("Ran 1 command.".to_string()))
+                .with_work_span(Some(chrono::Utc::now().to_rfc3339()), None);
+            paint_bubble(&mut bubble, &app)
+        };
+        let quiet = crate::elements::chat_typography::chat_ink_quiet(&app);
+        let drawn = |commands: &[RenderCommand]| {
+            commands
+                .iter()
+                .filter(|command| {
+                    matches!(
+                        command,
+                        RenderCommand::DrawText { text, .. } if text == "Working"
+                    )
+                })
+                .count()
+        };
+
+        let lit = bubble(true, 0.35);
+        assert!(
+            lit.iter().any(|command| matches!(
+                command,
+                RenderCommand::DrawText { text, color, .. }
+                    if text == "Working" && *color != quiet
+            )),
+            "the running tail's glyphs are re-drawn in the highlight ink"
+        );
+        assert!(
+            !lit.iter().any(|command| matches!(
+                command,
+                RenderCommand::FillRect { color, .. } if color.a < 255
+            )),
+            "the highlight is glyph-only: no translucent rectangle over the row"
+        );
+
+        let still = bubble(false, 0.35);
+        assert_eq!(drawn(&still), 1, "reduced motion draws the tail once");
+        assert!(
+            !still
+                .iter()
+                .any(|command| matches!(command, RenderCommand::ClipRect(_))),
+            "reduced motion draws no highlight window"
+        );
+        assert!(
+            !still.iter().any(|command| matches!(
+                command,
+                RenderCommand::FillRect { color, .. } if color.a < 255
+            )),
+            "reduced motion paints no translucent band either"
+        );
+    }
 }

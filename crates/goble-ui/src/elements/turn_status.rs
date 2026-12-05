@@ -381,13 +381,13 @@ impl Element for TurnStatusFooter {
 }
 
 /// The spinner's phase from the turn's real elapsed time.
-fn phase_from_elapsed(elapsed: Duration) -> f32 {
+pub(crate) fn phase_from_elapsed(elapsed: Duration) -> f32 {
     let period_ms = SPINNER_PERIOD.as_millis() as u64;
     (elapsed.as_millis() as u64 % period_ms) as f32 / period_ms as f32
 }
 
 /// `m:ss`, or `h:mm:ss` past an hour.
-fn format_elapsed(elapsed: Duration) -> String {
+pub(crate) fn format_elapsed(elapsed: Duration) -> String {
     let secs = elapsed.as_secs();
     let (hours, minutes, seconds) = (secs / 3600, (secs % 3600) / 60, secs % 60);
     if hours > 0 {

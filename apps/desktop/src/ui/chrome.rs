@@ -382,7 +382,7 @@ pub fn build_chrome_row(
             .with_value(rename.draft.clone())
             .with_placeholder("Conversation name")
             .with_focused(rename.focused)
-            .with_select_all(true)
+            .with_select_all(rename.select_all)
             .with_plain(true)
             .with_font_size(14.5)
             .with_font_weight(FontWeight::Medium)
@@ -436,6 +436,7 @@ pub fn build_chrome_row(
         // No chip at rest: the title is plain text and the rounded band only
         // appears under the pointer (where the tooltip names the action).
         let pill = HoverRow::new(label)
+            .with_hover_token(ColorToken::Selected)
             .with_padding(EdgeInsets::new(10.0, 6.0, 10.0, 6.0))
             .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
             .with_on_click(move || (on_start.borrow_mut())(id.clone()))

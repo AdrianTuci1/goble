@@ -142,6 +142,10 @@ pub struct SidebarRename {
     /// V: the topbar's inline title editor rather than the modal rename
     /// dialog. Both write through the same durable commit path.
     pub inline: bool,
+    /// Select the whole title only on the first frame of the edit; after a
+    /// keystroke the caret/selection belongs to the field, or deleting and
+    /// typing would re-select on every rebuild.
+    pub select_all: bool,
 }
 
 /// The stop-and-archive confirmation's state: the conversation, the honest
@@ -260,6 +264,7 @@ impl UiState {
             focused: true,
             error: None,
             inline: false,
+            select_all: true,
         });
     }
 
@@ -281,6 +286,7 @@ impl UiState {
             focused: true,
             error: None,
             inline: true,
+            select_all: true,
         });
     }
 
@@ -289,6 +295,7 @@ impl UiState {
         if let Some(rename) = self.sidebar_rename.as_mut() {
             rename.draft = draft;
             rename.error = None;
+            rename.select_all = false;
         }
     }
 

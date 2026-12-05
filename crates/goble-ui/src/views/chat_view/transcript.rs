@@ -1227,11 +1227,11 @@ impl ChatView {
         let weekend = matches!(now.weekday(), chrono::Weekday::Sat | chrono::Weekday::Sun);
         let friday = now.weekday() == chrono::Weekday::Fri;
         match now.hour() {
-            5..=11 => format!("Good morning{who} — what should we build today?"),
-            12..=16 if friday => format!("Hey{who} — what are we shipping before the weekend?"),
-            12..=16 => format!("Hey{who} — what should we build this afternoon?"),
-            17..=21 if weekend => format!("Evening{who} — what are we building this weekend?"),
-            17..=21 => format!("Evening{who} — what should we ship tonight?"),
+            5..=11 => format!("Good morning{who}. What should we build today?"),
+            12..=16 if friday => format!("Hey{who}. What are we shipping before the weekend?"),
+            12..=16 => format!("Hey{who}. What should we build this afternoon?"),
+            17..=21 if weekend => format!("Evening{who}. What are we building this weekend?"),
+            17..=21 => format!("Evening{who}. What should we ship tonight?"),
             _ => format!("Still up{who}? What are we building?"),
         }
     }

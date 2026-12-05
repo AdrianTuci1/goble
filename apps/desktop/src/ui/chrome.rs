@@ -3189,7 +3189,7 @@ fn build_overview_content(
     // inset it while keeping the search field and kebab inside the same column.
     // A narrow, centred launcher column (the reference is ~380 px), not a
     // full-panel stretch.
-    const OVERVIEW_MAX_WIDTH: f32 = 380.0;
+    const OVERVIEW_MAX_WIDTH: f32 = 530.0;
     let header = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_main_axis_alignment(MainAxisAlignment::Center)

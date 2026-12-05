@@ -1769,7 +1769,7 @@ impl ChatComposer {
             .with_spacing(4.0)
             .with_child(
                 Text::new(text)
-                    .with_theme_color(ColorToken::Muted, app)
+                    .with_theme_color(ColorToken::Text, app)
                     .with_font_size(CONTROL_TEXT_SIZE)
                     .finish(),
             );

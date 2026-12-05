@@ -471,17 +471,19 @@ pub fn build_chrome_row(
             // small inset on both sides.
             .with_padding(EdgeInsets::new(10.0, 5.0, 10.0, 7.0))
             .with_corner_radius(6.0)
-            .with_fill_width()
             .with_on_click(move || (on_start.borrow_mut())(id.clone()))
             .finish();
         // No Tooltip wrapper here: a tooltip lays its child out at its natural
         // width, which would stop the pill short of the More chip. The whole
         // stretched pill remains the click target.
-        let pill = ConstrainedBox::new(pill).with_height(26.0).finish();
+        let pill = ConstrainedBox::new(pill)
+            .with_width(title_width)
+            .with_height(26.0)
+            .finish();
         Flex::row()
             .with_main_axis_size(MainAxisSize::Max)
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
-            .with_child(Expanded::new(pill).finish())
+            .with_child(pill)
             .finish()
     };
     let on_rename = actions.on_inline_title_rename.clone();

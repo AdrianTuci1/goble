@@ -1162,12 +1162,18 @@ impl ChatView {
         }
         let mut content = content.with_child(
             Padding::new(
-                Text::new(title)
-                    .with_theme_color(ColorToken::Text, app)
-                    .with_font_size(24.0)
-                    .with_weight(FontWeight::Medium)
-                    .with_max_lines(2)
-                    .finish(),
+                // Bound the greeting so it wraps to a second line on a narrow
+                // pane instead of measuring its full natural width.
+                ConstrainedBox::new(
+                    Text::new(title)
+                        .with_theme_color(ColorToken::Text, app)
+                        .with_font_size(24.0)
+                        .with_weight(FontWeight::Medium)
+                        .with_max_lines(2)
+                        .finish(),
+                )
+                .with_max_width(560.0)
+                .finish(),
                 EdgeInsets::new(0.0, 18.0, 0.0, 0.0),
             )
             .finish(),

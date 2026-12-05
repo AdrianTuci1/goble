@@ -24,7 +24,7 @@ use goble_ui::ColorU;
 /// all. The margin is painted with the shell's own grey `Surface` — the same
 /// material as the topbar and the sidebar — so the chrome reads as one
 /// continuous surface around the sheet.
-pub const WORKSPACE_MARGIN: f32 = 10.0;
+pub const WORKSPACE_MARGIN: f32 = 8.0;
 
 /// The workspace sheet's outer corner radius (Pie's
 /// `WindowChromeMetrics.cardCornerRadius`). It is larger than a pane card's

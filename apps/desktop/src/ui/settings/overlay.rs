@@ -329,6 +329,8 @@ fn rail_frame(
             .finish(),
     )
     .with_background(Fill::Solid(app.theme.color(ColorToken::SurfaceRaised)))
+    // The rail is the sheet's left column: its corners follow the sheet.
+    .with_corner_radius(16.0)
     .finish();
     // The nav only paints rows; the rail owns one edge for the whole column,
     // including the heading band above the first row. The divider is an overlay

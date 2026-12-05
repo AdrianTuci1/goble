@@ -182,6 +182,8 @@ pub struct ChatView {
     changed_files_open: Rc<RefCell<bool>>,
     /// Opens the existing review pane from the turn's changed-files card.
     on_review_changes: Option<Rc<RefCell<dyn FnMut()>>>,
+    /// A changed-file row opens that file in the side panel's file tab.
+    on_open_changed_file: Option<Rc<RefCell<dyn FnMut(String)>>>,
     /// Opens the `.goble` document an end-of-turn artifact card names.
     on_open_artifact: Option<Rc<RefCell<dyn FnMut(String)>>>,
     /// Whether the usage pill's details panel is open. App-owned so it survives
@@ -437,6 +439,7 @@ impl ChatView {
             composer_anchor: Rc::new(RefCell::new(None)),
             changed_files_open: Rc::new(RefCell::new(false)),
             on_review_changes: None,
+            on_open_changed_file: None,
             on_open_artifact: None,
             usage: TokenUsage::default(),
             usage_last_call: None,

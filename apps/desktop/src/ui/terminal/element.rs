@@ -124,6 +124,15 @@ impl Element for TerminalView {
                         return true;
                     }
                 }
+                // The right press was the context menu, not a program report:
+                // release it without sending the pty an unbalanced button-up.
+                if mouse_button(*button) == Some(MouseButton::Right)
+                    && self.pressed == Some(MouseButton::Right)
+                {
+                    self.pressed = None;
+                    self.press_position = None;
+                    return true;
+                }
                 if mouse_button(*button) == Some(MouseButton::Left) {
                     let cells = self.end_mouse_selection();
                     let blocks = self.end_block_mouse_selection();

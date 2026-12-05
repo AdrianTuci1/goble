@@ -415,7 +415,7 @@ pub fn build_chrome_row(
             + (controls as f32 + 1.0) * CONTROL_SPACING
             + update_w
             + 12.0;
-        let editor_width = (state.window_size.x - state.sidebar_width - reserved).max(120.0);
+        let editor_width = (state.window_size.x - sidebar_width - reserved).max(120.0);
         let editor = ConstrainedBox::new(editor)
             .with_width(editor_width)
             .with_height(26.0)
@@ -462,7 +462,7 @@ pub fn build_chrome_row(
             + (controls as f32 + 1.0) * CONTROL_SPACING
             + update_w
             + 12.0;
-        let title_width = (state.window_size.x - state.sidebar_width - reserved).max(0.0);
+        let title_width = (state.window_size.x - sidebar_width - reserved).max(0.0);
         let max_chars = (title_width / 8.5).floor() as usize;
         let label: Box<dyn Element> = if max_chars < 4 {
             Empty::new().finish()

@@ -68,7 +68,8 @@ use goble_ui::elements::{
     AppContext, ChatComposer, ComposerModelTray, Container, ContentLane, CrossAxisAlignment,
     Divider, EdgeInsets, Element, Expanded, Fill, Flex, LaneEdge, LayoutContext, MainAxisSize,
     ModelTrayHarness, ModelTrayModel, ModelTrayState, Padding, PaintContext, Point, PopupMenuItem,
-    ShortcutHint, SizeConstraint, SlashMenu, SlashMenuItem, Stack, Text,
+    SettingsRow, SettingsToggle, ShortcutHint, SizeConstraint, SlashMenu, SlashMenuItem, Stack,
+    Text,
 };
 use goble_ui::geometry::{vec2f, Vector2F};
 use goble_ui::theme::{ColorToken, Theme};
@@ -107,6 +108,22 @@ fn main() -> anyhow::Result<()> {
         "attach-menu" => render_attach_menu(&options, &assets)?,
         "model-pane" => {
             render_model_pane(&options, &assets, goble_ui::elements::ModelTrayPane::Model)?
+        }
+        "teamwork-off" => render_teamwork(&options, &assets, false, false)?,
+        "teamwork-on" => render_teamwork(&options, &assets, true, false)?,
+        "teamwork-hover" => render_teamwork(&options, &assets, true, true)?,
+        "settings-toggle-off" => render_settings_toggle(&options, &assets, false, false)?,
+        "settings-toggle-on" => render_settings_toggle(&options, &assets, true, false)?,
+        "settings-toggle-hover" => render_settings_toggle(&options, &assets, false, true)?,
+        "model-chip" => render_composer(&options, &assets)?,
+        "model-chip-tall" => {
+            render_composer(
+                &Options {
+                    long_model: true,
+                    ..options.sub_scene("model-chip", options.out.clone())
+                },
+                &assets,
+            )?
         }
         "model-effort" => {
             render_model_pane(&options, &assets, goble_ui::elements::ModelTrayPane::Effort)?
@@ -460,6 +477,7 @@ struct MenuFlags {
     tray_open: Rc<RefCell<bool>>,
     attach_open: Rc<RefCell<bool>>,
     tray_state: Rc<RefCell<ModelTrayState>>,
+    teamwork: bool,
     slash_index: Rc<RefCell<usize>>,
     slash_dismissed: Rc<RefCell<bool>>,
     caret: Rc<RefCell<usize>>,
@@ -483,6 +501,7 @@ impl MenuFlags {
             tray_open: Rc::new(RefCell::new(false)),
             attach_open: Rc::new(RefCell::new(false)),
             tray_state: Rc::new(RefCell::new(ModelTrayState::default())),
+            teamwork: false,
             harnesses: model_tray_harnesses(false),
             tray_model: "deepseek-flash",
             tray_level: "off",
@@ -599,6 +618,7 @@ fn composer_with(flags: &MenuFlags, focused: bool, value: &str) -> ChatComposer 
             .with_on_select_model(|_| {})
             .with_on_select_level(|_| {}),
         )
+        .with_composer_teamwork(flags.teamwork, |_| {})
         .with_harness_menu(harness_items, flags.harness_open.clone(), |_| {})
         .with_model_menu(model_items, flags.model_open.clone(), |_| {})
         // Every attach row the owner wants, so the `+` card is the full DSH
@@ -647,6 +667,113 @@ fn slash_scene(flags: &MenuFlags, focused: bool) -> Box<dyn Element> {
         .with_child(menu.finish())
         .with_child(composer)
         .finish()
+}
+
+/// One real Settings row with the shared toggle, rendered for the switch
+/// preview set. The card is the Settings group casing (Surface, radius 12).
+fn render_settings_toggle(
+    options: &Options,
+    assets: &PreviewAssets,
+    checked: bool,
+    hover: bool,
+) -> anyhow::Result<()> {
+    let mut app = AppContext::default();
+    app.theme = options.theme()?;
+    let scale = options.scale(2.0);
+    let width = 520.0f32;
+    let height = 110.0f32;
+    let toggle = SettingsToggle::new(checked).with_animation(false).finish();
+    let row = SettingsRow::new(&app, "Agent teamwork", "")
+        .with_control(toggle)
+        .finish();
+    let card = Container::new(row)
+        .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
+        .with_corner_radius(12.0)
+        .with_padding(EdgeInsets::new(16.0, 12.0, 16.0, 12.0))
+        .finish();
+    let root = Padding::new(
+        Container::new(card)
+            .with_background(Fill::Solid(app.theme.color(ColorToken::Bg)))
+            .with_padding(EdgeInsets::new(20.0, 20.0, 20.0, 20.0))
+            .finish(),
+        EdgeInsets::new(0.0, 0.0, 0.0, 0.0),
+    )
+    .finish();
+    let mut root = root;
+    let cursor = hover.then_some(vec2f(width - 52.0, 20.0 + 31.0));
+    raster::render_to_png_with_cursor(
+        assets,
+        &app,
+        &mut root,
+        vec2f(width, height),
+        scale,
+        None,
+        cursor,
+        &options.out,
+    )
+}
+
+/// Find the first drawn run exactly equal to `text` and return its origin.
+fn text_origin(commands: &[goble_ui::render::RenderCommand], text: &str) -> Option<Vector2F> {
+    commands.iter().find_map(|command| match command {
+        goble_ui::render::RenderCommand::DrawText {
+            origin,
+            text: drawn,
+            ..
+        } if drawn == text => Some(*origin),
+        _ => None,
+    })
+}
+
+/// Paint the composer scene with the pointer parked on the Teamwork switch so
+/// its hover band is visible.
+fn render_teamwork(
+    options: &Options,
+    assets: &PreviewAssets,
+    enabled: bool,
+    hover: bool,
+) -> anyhow::Result<()> {
+    let mut app = AppContext::default();
+    app.theme = options.theme()?;
+    let width = options.width.unwrap_or(REFERENCE_WIDTH);
+    let scale = options.scale(2.0);
+    let mut flags = MenuFlags::new();
+    flags.teamwork = enabled;
+    let focused = options.focused;
+
+    let mut probe = composer_element(&flags, false);
+    let probe_commands = raster::render_commands(&mut probe, vec2f(width, 4000.0), &app);
+    let content = raster::layout_size(
+        &mut composer_element(&flags, false),
+        vec2f(width, 4000.0),
+        &app,
+    );
+    let headroom = (-raster::commands_min_y(&probe_commands)).max(0.0) + SCENE_TOP_PAD;
+    let cursor = if hover {
+        let at = text_origin(&probe_commands, "Teamwork")
+            .map(|origin| origin + vec2f(10.0, 6.0 + headroom))
+            .unwrap_or_else(|| vec2f(width / 2.0, headroom + content.y - 20.0));
+        Some(at)
+    } else {
+        None
+    };
+    let build_flags = flags.clone();
+    let mut root = Padding::new(
+        composer_element(&build_flags, focused),
+        EdgeInsets::new(0.0, headroom, 0.0, 0.0),
+    )
+    .finish();
+    let canvas = vec2f(width, headroom + content.y);
+    raster::render_to_png_with_cursor(
+        assets,
+        &app,
+        &mut root,
+        canvas,
+        scale,
+        None,
+        cursor,
+        &options.out,
+    )
 }
 
 fn render_composer(options: &Options, assets: &PreviewAssets) -> anyhow::Result<()> {
@@ -863,6 +990,7 @@ fn render_model_pane(
         row: 0,
         level,
         seeded: true,
+        ..Default::default()
     };
     let focused = options.focused;
     let mut probe = composer_element(&flags, false);

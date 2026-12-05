@@ -810,6 +810,13 @@ pub fn build_agent_chat(
             });
             chat = chat.with_composer_model_tray(tray);
         }
+        // The footer's own teamwork switch: one real, persisted app-wide mode.
+        {
+            let on_toggle_teamwork = actions.on_toggle_agent_teamwork.clone();
+            chat = chat.with_composer_teamwork(state.agent_teamwork, move |enabled| {
+                (on_toggle_teamwork.borrow_mut())(enabled);
+            });
+        }
         // The approval policy is the native agent's too: a CLI harness decides
         // its own approvals, so the always-approve control would write a
         // setting nothing in the conversation reads.
@@ -1988,7 +1995,6 @@ mod composer_wiring_tests {
         );
     }
 }
-
 
 /// The height `pane_id` gets inside a possibly split-down pane tree.
 fn pane_content_height(pane: &crate::ui::Pane, target: u64, total: f32) -> f32 {

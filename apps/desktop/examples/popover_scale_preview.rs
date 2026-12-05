@@ -38,10 +38,20 @@ fn seed(state: &mut UiState, desktop: &DesktopState) {
     state.sidebar_visible = true;
     state.add_workspace("/tmp/goble-work/alpha", Some(desktop));
     state.conversations = vec![
-        ConversationEntry::new("preview-1", "Logic Pro MCP Control", "Wire the transport.", "2d")
-            .with_folder("Music"),
-        ConversationEntry::new("preview-2", "Grammar Check For GitHub", "Tighter text.", "5d")
-            .with_folder("Writing"),
+        ConversationEntry::new(
+            "preview-1",
+            "Logic Pro MCP Control",
+            "Wire the transport.",
+            "2d",
+        )
+        .with_folder("Music"),
+        ConversationEntry::new(
+            "preview-2",
+            "Grammar Check For GitHub",
+            "Tighter text.",
+            "5d",
+        )
+        .with_folder("Writing"),
     ];
     state.refresh_settings_all(desktop);
 }
@@ -131,38 +141,15 @@ fn apply_scenario(name: &str, state: &mut UiState, repo_path: &Path) {
             state.active_side_tab = 0;
             *state.chrome_overview_open.borrow_mut() = true;
         }
-        "model-teamwork-off" => {
-            state.agent_teamwork = false;
+        "model-open" | "model-hover" => {
             setup_model_tray(state, "claude-sonnet-4", "high", "root");
-        }
-        "model-teamwork-on" => {
-            state.agent_teamwork = true;
-            setup_model_tray(state, "claude-sonnet-4", "high", "root");
-        }
-        "model-list-scrolled" => {
-            setup_model_tray(state, "gpt-5", "low", "model");
-            let pane = state.active_pane_id;
-            let controls = state.pane_controls_mut(pane);
-            controls.model_tray_state.borrow_mut().row = 3;
-            controls.model_tray_state.borrow_mut().model_offset = 120.0;
-        }
-        "effort-claude" => {
-            setup_model_tray(state, "claude-opus-4", "medium", "effort");
-            state.pane_controls_mut(state.active_pane_id)
-                .model_tray_state
-                .borrow_mut()
-                .level = 1;
-        }
-        "effort-gpt" => {
-            setup_model_tray(state, "gpt-5", "minimal", "effort");
-            state.pane_controls_mut(state.active_pane_id)
-                .model_tray_state
-                .borrow_mut()
-                .level = 0;
         }
         "permissions" | "permissions-hover" => {
             let pane = state.active_pane_id;
-            *state.pane_controls_mut(pane).approval_menu_open.borrow_mut() = true;
+            *state
+                .pane_controls_mut(pane)
+                .approval_menu_open
+                .borrow_mut() = true;
         }
         "more" => {
             // The More control sits in the chat topbar, which an empty pane
@@ -242,6 +229,7 @@ fn hover_label(scenario: &str) -> Option<&'static str> {
     match scenario {
         "view-options-hover" => Some("Flat list"),
         "permissions-hover" => Some("Auto"),
+        "model-hover" => Some("Claude Opus 4"),
         _ => None,
     }
 }
@@ -254,19 +242,26 @@ fn render_with_cursor(
     app: &AppContext,
     at: Vector2F,
 ) -> Vec<RenderCommand> {
-    let _ = root.layout(
-        SizeConstraint::loose(WINDOW),
-        &mut LayoutContext::default(),
-        app,
-    );
-    let mut ctx = PaintContext::new(Renderer::new());
-    ctx.cursor_position = at;
-    ctx.cursor_inside = true;
-    root.paint(vec2f(0.0, 0.0), &mut ctx, app);
-    ctx.renderer
-        .take()
-        .map(|renderer| renderer.commands().to_vec())
-        .unwrap_or_default()
+    // Two cursor passes: the first records the row under the pointer, the
+    // second paints that row's live hover band.
+    let mut commands = Vec::new();
+    for _ in 0..2 {
+        let _ = root.layout(
+            SizeConstraint::loose(WINDOW),
+            &mut LayoutContext::default(),
+            app,
+        );
+        let mut ctx = PaintContext::new(Renderer::new());
+        ctx.cursor_position = at;
+        ctx.cursor_inside = true;
+        root.paint(vec2f(0.0, 0.0), &mut ctx, app);
+        commands = ctx
+            .renderer
+            .take()
+            .map(|renderer| renderer.commands().to_vec())
+            .unwrap_or_default();
+    }
+    commands
 }
 
 fn crop_scaled(
@@ -295,8 +290,7 @@ fn side_by_side(left: &RgbaImage, right: &RgbaImage, gap: u32, background: Rgba<
 }
 
 fn main() -> anyhow::Result<()> {
-    let out_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../docs/design/previews");
+    let out_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/design/previews");
     std::fs::create_dir_all(&out_dir)?;
     let assets_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../crates/goble-ui/assets")
@@ -345,11 +339,8 @@ fn main() -> anyhow::Result<()> {
     std::fs::write(repo_path.join("README.md"), "# Preview repo\n")?;
 
     let scenarios = [
-        "model-teamwork-off",
-        "model-teamwork-on",
-        "model-list-scrolled",
-        "effort-claude",
-        "effort-gpt",
+        "model-open",
+        "model-hover",
         "permissions",
         "permissions-hover",
         "more",
@@ -412,13 +403,7 @@ fn main() -> anyhow::Result<()> {
                 .unwrap_or_else(|| panic!("{scenario} ({label}) draws no popover"));
             let full_path = work.path().join(format!("{scenario}-{label}.png"));
             raster::rasterize_to_png(
-                &assets,
-                &scene_app,
-                &commands,
-                WINDOW,
-                SCALE,
-                None,
-                &full_path,
+                &assets, &scene_app, &commands, WINDOW, SCALE, None, &full_path,
             )?;
             let full = image::open(&full_path)?.to_rgba8();
             Ok((crop_scaled(&full, card, 16.0, SCALE, WINDOW), card))

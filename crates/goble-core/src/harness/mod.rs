@@ -69,9 +69,8 @@ pub use remote::{
     NATIVE_SESSION_ENV, REMOTE_HARNESSES,
 };
 pub use runner::{
-    harness_sandbox, harness_sandbox_for, harness_sandbox_profile, CommandRunner, MockCommandRunner,
-    PaneSession,
-    RoutedCommandRunner, SandboxedCommandRunner,
+    harness_sandbox, harness_sandbox_for, harness_sandbox_profile, CommandRunner,
+    MockCommandRunner, PaneSession, RoutedCommandRunner, SandboxedCommandRunner,
 };
 pub use text_diff::{unified_diff, unified_diff_with_context, DIFF_CONTEXT};
 pub use types::{

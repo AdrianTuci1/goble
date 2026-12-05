@@ -1122,7 +1122,7 @@ impl ChatView {
             return None;
         }
         let tray = self.composer_model_tray.as_ref()?;
-        Some(Box::new(tray.band()?))
+        tray.band()
     }
 
     /// What a pane with nothing in its transcript shows: the title and the
@@ -1350,9 +1350,12 @@ impl ChatView {
             .with_on_click(move || (cb.borrow_mut())())
             .finish();
             row = row.with_child(
-                Tooltip::new(insert, "Insert this side question into the main conversation")
-                    .with_position(TooltipPosition::Above)
-                    .finish(),
+                Tooltip::new(
+                    insert,
+                    "Insert this side question into the main conversation",
+                )
+                .with_position(TooltipPosition::Above)
+                .finish(),
             );
         }
 
@@ -1489,13 +1492,7 @@ impl ChatView {
                 .finish();
             footer = footer.with_child(row);
         }
-        Some(
-            Padding::new(
-                footer.finish(),
-                EdgeInsets::new(0.0, 0.0, 0.0, md),
-            )
-            .finish(),
-        )
+        Some(Padding::new(footer.finish(), EdgeInsets::new(0.0, 0.0, 0.0, md)).finish())
     }
 
     /// Reset the app-owned disclosure when the footer is not drawn (or draws no
@@ -1899,9 +1896,8 @@ impl ChatView {
                     if let (Some(origin), Some(callback)) =
                         (self.side_origin.clone(), self.on_show_origin.clone())
                     {
-                        bubble = bubble.with_origin_header(origin, move || {
-                            (callback.borrow_mut())()
-                        });
+                        bubble =
+                            bubble.with_origin_header(origin, move || (callback.borrow_mut())());
                     }
                 }
                 bubble.finish()
@@ -1941,9 +1937,9 @@ impl ChatView {
                     let signature = row_signature(message, forward, live_turn);
                     let bubble: Box<dyn Element> = match &self.row_cache {
                         Some(cache) => {
-                            let element = cache.borrow_mut().element(&row_key, signature, || {
-                                build_bubble(message, live_turn)
-                            });
+                            let element = cache
+                                .borrow_mut()
+                                .element(&row_key, signature, || build_bubble(message, live_turn));
                             MemoizedElement::new(element).finish()
                         }
                         None => build_bubble(message, live_turn),
@@ -2029,19 +2025,14 @@ impl ChatView {
                     has_closing = true;
                 }
                 for artifact in &turn_artifacts {
-                    closing = closing.with_child(build_artifact_card(
-                        app,
-                        artifact,
-                        Rc::clone(&on_open),
-                    ));
+                    closing =
+                        closing.with_child(build_artifact_card(app, artifact, Rc::clone(&on_open)));
                     has_closing = true;
                 }
-                if let (Some(summary), Some(on_review)) =
-                    (summary, self.on_review_changes.clone())
+                if let (Some(summary), Some(on_review)) = (summary, self.on_review_changes.clone())
                 {
                     let on_open = self.on_open_changed_file.clone().unwrap_or_else(|| {
-                        Rc::new(RefCell::new(|_: String| {}))
-                            as Rc<RefCell<dyn FnMut(String)>>
+                        Rc::new(RefCell::new(|_: String| {})) as Rc<RefCell<dyn FnMut(String)>>
                     });
                     closing = closing.with_child(build_changed_files_card(
                         app,
@@ -2345,8 +2336,7 @@ impl ChatView {
             composer = composer.with_placeholder(placeholder);
         }
         if let Some(callback) = self.on_dismiss_queued_insert.clone() {
-            composer =
-                composer.with_on_dismiss_queued_insert(move || (callback.borrow_mut())());
+            composer = composer.with_on_dismiss_queued_insert(move || (callback.borrow_mut())());
         }
         // The main input sits a few pixels lower than the shared card's
         // standard gutter (owner: the chat composer should come down while the
@@ -2478,6 +2468,16 @@ impl ChatView {
         // its footer and routes its keys, the band above the input draws it.
         if let Some(tray) = self.composer_model_tray.clone() {
             composer = composer.with_model_tray(tray);
+        }
+        // The footer's Teamwork switch: the app-owned persisted mode and the
+        // callback that flips it. The knob follows the setting on the next
+        // frame; reduced-motion leaves it a snap.
+        if let (Some(enabled), Some(cb)) =
+            (self.composer_teamwork, self.on_composer_teamwork.clone())
+        {
+            composer = composer
+                .with_composer_teamwork(enabled, move |value| (cb.borrow_mut())(value))
+                .with_teamwork_animation(self.animations);
         }
         // The slash-command menu: the draft is its query, so the host hands the
         // view the commands it matches and the view keeps the editor focused.

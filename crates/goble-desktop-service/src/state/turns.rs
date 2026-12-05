@@ -162,9 +162,8 @@ impl DesktopState {
                 let store = self.store.lock().clone();
                 let hid = goble_harness_types::HarnessId::new(format!("internal-{chat_id}"));
                 let sandbox = Arc::new(
-                    goble_core::harness::SandboxedCommandRunner::default_tools().with_sandbox(
-                        goble_core::harness::harness_sandbox_for(permission_mode),
-                    ),
+                    goble_core::harness::SandboxedCommandRunner::default_tools()
+                        .with_sandbox(goble_core::harness::harness_sandbox_for(permission_mode)),
                 );
                 let runner = Arc::new(
                     goble_core::harness::RoutedCommandRunner::new(sandbox)

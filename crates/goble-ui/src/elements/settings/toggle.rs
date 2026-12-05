@@ -9,17 +9,15 @@
 //! app's keyboard model toggles it, while a pointer press runs the callback the
 //! page supplies.
 
+use crate::elements::switch_visual::{paint_round_switch, progress_for, wants_animation};
 use crate::elements::{
     AppContext, Element, EventContext, LayoutContext, PaintContext, Point, SizeConstraint,
 };
 use crate::event::DispatchedEvent;
-use crate::geometry::{rectf, RectF, Vector2F};
+use crate::geometry::{rectf, vec2f, RectF, Vector2F};
 use crate::theme::ColorToken;
 
-use super::{
-    control_border, dispatch_click, mix, ClickCallback, SETTINGS_TOGGLE_HEIGHT,
-    SETTINGS_TOGGLE_WIDTH,
-};
+use super::{dispatch_click, ClickCallback, SETTINGS_TOGGLE_HEIGHT, SETTINGS_TOGGLE_WIDTH};
 
 /// The track's radius: half its height, so the switch is a full capsule.
 const TRACK_RADIUS: f32 = SETTINGS_TOGGLE_HEIGHT / 2.0;
@@ -39,6 +37,8 @@ pub struct SettingsToggle {
     disabled: bool,
     focused: bool,
     on_change: Option<ClickCallback>,
+    animated: bool,
+    progress_override: Option<f32>,
     size: Option<Vector2F>,
     origin: Option<Point>,
 }
@@ -50,6 +50,8 @@ impl SettingsToggle {
             disabled: false,
             focused: false,
             on_change: None,
+            animated: true,
+            progress_override: None,
             size: None,
             origin: None,
         }
@@ -62,6 +64,19 @@ impl SettingsToggle {
 
     pub fn with_focused(mut self, focused: bool) -> Self {
         self.focused = focused;
+        self
+    }
+
+    /// Slide the knob between states. On by default; a headless preview can
+    /// turn it off for a deterministic one-frame state.
+    pub fn with_animation(mut self, animated: bool) -> Self {
+        self.animated = animated;
+        self
+    }
+
+    /// Pin the knob to `progress` (`0` off, `1` on) for one deterministic frame.
+    pub fn with_knob_progress(mut self, progress: f32) -> Self {
+        self.progress_override = Some(progress.clamp(0.0, 1.0));
         self
     }
 
@@ -110,45 +125,21 @@ impl Element for SettingsToggle {
             SETTINGS_TOGGLE_HEIGHT,
         );
         let hovered = !self.disabled && ctx.hovered(track_rect);
+        let progress = self
+            .progress_override
+            .unwrap_or_else(|| progress_for(origin, self.checked, self.animated && !self.disabled));
         let Some(renderer) = ctx.renderer.as_mut() else {
             return;
         };
-        let bg = app.theme.color(ColorToken::Bg);
-        // The checked track is the accent; unchecked is the control surface
-        // with a hairline. Hover moves either one a step while disabled keeps
-        // the pair muted.
-        let track = if self.disabled {
-            mix(app, ColorToken::SurfaceRaised, ColorToken::Muted, 0.25)
-        } else if self.checked {
-            if hovered {
-                mix(app, ColorToken::Accent, ColorToken::Text, 0.08)
-            } else {
-                app.theme.color(ColorToken::Accent)
-            }
-        } else if hovered {
-            mix(app, ColorToken::SurfaceRaised, ColorToken::Hover, 0.7)
-        } else {
-            super::control_fill(app)
-        };
-        renderer.fill_rounded_rect(track_rect, track, TRACK_RADIUS);
-        if self.disabled {
-            renderer.stroke_rect(
-                track_rect,
-                control_border(app).mix(&bg, 0.5),
-                1.0,
-                TRACK_RADIUS,
-            );
-        } else if !self.checked {
-            renderer.stroke_rect(track_rect, control_border(app), 1.0, TRACK_RADIUS);
-        }
-        let thumb = if self.checked && !self.disabled {
-            bg
-        } else if self.disabled {
-            bg.mix(&app.theme.color(ColorToken::Text), 0.4)
-        } else {
-            app.theme.color(ColorToken::Muted)
-        };
-        renderer.fill_rounded_rect(self.thumb_rect(origin), thumb, THUMB_SIZE / 2.0);
+        paint_round_switch(
+            renderer,
+            app,
+            track_rect,
+            self.checked,
+            progress,
+            hovered,
+            self.disabled,
+        );
         if self.focused {
             let ring = rectf(
                 origin.x - FOCUS_RING_GAP,
@@ -163,6 +154,16 @@ impl Element for SettingsToggle {
                 TRACK_RADIUS + FOCUS_RING_GAP,
             );
         }
+    }
+
+    fn wants_animation(&self) -> bool {
+        if self.progress_override.is_some() || !self.animated || self.disabled {
+            return false;
+        }
+        let Some(origin) = self.origin else {
+            return false;
+        };
+        wants_animation(vec2f(origin.x(), origin.y()), self.checked, true)
     }
 
     fn size(&self) -> Option<Vector2F> {
@@ -246,13 +247,14 @@ mod tests {
     #[test]
     fn the_checked_thumb_sits_at_the_trailing_inset() {
         let app = app();
+        crate::elements::switch_visual::reset_switch_animation();
         let mut toggle: Box<dyn Element> = Box::new(SettingsToggle::new(true));
         let commands = render_element(&mut toggle, vec2f(100.0, 40.0), &app);
         assert!(
             fills(&commands)
                 .iter()
-                .any(|(_, color, _)| *color == app.theme.color(ColorToken::Accent)),
-            "the checked track is the accent"
+                .any(|(_, color, _)| *color == crate::elements::switch_visual::live_accent(&app)),
+            "the checked track is the live Appearance accent"
         );
         let knob = fills(&commands)
             .into_iter()

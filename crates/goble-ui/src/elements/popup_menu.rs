@@ -488,6 +488,13 @@ pub struct PopupMenu {
     /// [`DEFAULT_MENU_ID`]; the app names the menus that matter
     /// (`"sidebar.view-options"`, `"composer.dir"`…).
     menu_id: MenuId,
+    /// Whether an open menu takes the keyboard. A background pane's popover
+    /// sets this false so the active pane keeps its keys.
+    keys_enabled: bool,
+    /// An optional action the trigger itself runs when it OPENS the menu (the
+    /// model chip focuses its composer). Closing through the trigger does not
+    /// run it.
+    on_trigger: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
     state: InteractiveState,
     panel: Option<Box<dyn Element>>,
     panel_size: Option<Vector2F>,
@@ -562,6 +569,8 @@ impl PopupMenu {
             footer_row: None,
             on_close: None,
             menu_id: DEFAULT_MENU_ID,
+            keys_enabled: true,
+            on_trigger: None,
             state: InteractiveState::default(),
             panel: None,
             panel_size: None,
@@ -618,6 +627,22 @@ impl PopupMenu {
 
     pub fn with_menu_id(mut self, id: MenuId) -> Self {
         self.menu_id = id;
+        self
+    }
+
+    /// Let an open menu take the keyboard. Defaults to true; a composer in a
+    /// background pane turns it off so the focused pane's menu keeps the keys.
+    pub fn with_keyboard_enabled(mut self, enabled: bool) -> Self {
+        self.keys_enabled = enabled;
+        self
+    }
+
+    /// Run `callback` when the trigger opens the menu. The trigger's own press
+    /// still belongs to the menu wrapper (the standard popover does not need a
+    /// click handler of its own), so a host that needs focus-on-open passes it
+    /// here.
+    pub fn with_on_trigger<F: FnMut() + 'static>(mut self, callback: F) -> Self {
+        self.on_trigger = Some(Rc::new(RefCell::new(callback)));
         self
     }
 
@@ -819,10 +844,14 @@ impl PopupMenu {
         let id = self.menu_id;
         let open = Rc::clone(&self.open);
         let close = self.close_handle();
+        let on_trigger = self.on_trigger.clone();
         Rc::new(RefCell::new(move || {
             if *open.borrow() {
                 *open.borrow_mut() = false;
                 return;
+            }
+            if let Some(cb) = on_trigger.as_ref() {
+                (cb.borrow_mut())();
             }
             menus.open(id, close.clone());
             *open.borrow_mut() = true;
@@ -1264,7 +1293,7 @@ impl PopupMenu {
     /// Escape closes it through `on_close`. A closed menu consumes nothing and
     /// every other key is left to the surface behind it.
     fn handle_key(&mut self, event: &DispatchedEvent) -> bool {
-        if !*self.open.borrow() {
+        if !self.keys_enabled || !*self.open.borrow() {
             return false;
         }
         let DispatchedEvent::KeyDown { key, modifiers } = event else {
@@ -1312,7 +1341,10 @@ impl PopupMenu {
                 }
             }
             let mut current = (*self.submenu_highlight.borrow()).min(len.saturating_sub(1));
-            if !children.get(current).is_some_and(PopupMenuItem::is_selectable) {
+            if !children
+                .get(current)
+                .is_some_and(PopupMenuItem::is_selectable)
+            {
                 if let Some(next) = (current..len).find(|index| children[*index].is_selectable()) {
                     current = next;
                 } else if let Some(prev) = (0..current)
@@ -1348,7 +1380,9 @@ impl PopupMenu {
                     } else {
                         (0..len).rev().collect()
                     };
-                    if let Some(index) = range.into_iter().find(|index| children[*index].is_selectable())
+                    if let Some(index) = range
+                        .into_iter()
+                        .find(|index| children[*index].is_selectable())
                     {
                         *self.submenu_highlight.borrow_mut() = index;
                     }
@@ -1411,8 +1445,9 @@ impl PopupMenu {
                     } else {
                         (0..len).rev().collect()
                     };
-                    if let Some(index) =
-                        range.into_iter().find(|index| self.items[*index].is_selectable())
+                    if let Some(index) = range
+                        .into_iter()
+                        .find(|index| self.items[*index].is_selectable())
                     {
                         *self.highlight_index.borrow_mut() = Some(index);
                     }
@@ -1876,17 +1911,17 @@ impl Element for PopupMenu {
         ctx: &mut EventContext,
         app: &AppContext,
     ) -> bool {
+        // The keyboard belongs to the menu whether or not this frame has
+        // painted yet: a key can arrive in the same frame the popover opened.
+        if *self.open.borrow() && self.handle_key(event) {
+            return true;
+        }
         let bounds = match self.bounds() {
             Some(b) => b,
             None => return false,
         };
 
         if *self.open.borrow() {
-            // An open menu owns the keys that pick from it; a closed one takes
-            // none of them.
-            if self.handle_key(event) {
-                return true;
-            }
             // A wheel carries no position to hit-test with, so it goes to the
             // panel and is taken by whichever region was under the pointer at
             // the last paint — the row list of a capped tray.
@@ -4041,20 +4076,16 @@ mod composer_menu_tests {
         let caret = Rc::new(RefCell::new(0));
         let picked = Rc::new(RefCell::new(None));
         let picked_row = Rc::clone(&picked);
-        let search = PopupMenuSearch::new(
-            Rc::clone(&query),
-            Rc::clone(&caret),
-            "Search Hosts…",
-        );
-        let ssh = PopupMenuItem::new("SSH Host").with_children(vec![
-            PopupMenuItem::new("Recent").as_header(),
-            PopupMenuItem::new("worker2")
-                .with_icon("history")
-                .with_on_select(move || *picked_row.borrow_mut() = Some("worker2")),
-        ])
-        .with_search(search);
-        let mut menu = PopupMenu::new(trigger(), vec![ssh])
-            .with_open(Rc::new(RefCell::new(true)));
+        let search = PopupMenuSearch::new(Rc::clone(&query), Rc::clone(&caret), "Search Hosts…");
+        let ssh = PopupMenuItem::new("SSH Host")
+            .with_children(vec![
+                PopupMenuItem::new("Recent").as_header(),
+                PopupMenuItem::new("worker2")
+                    .with_icon("history")
+                    .with_on_select(move || *picked_row.borrow_mut() = Some("worker2")),
+            ])
+            .with_search(search);
+        let mut menu = PopupMenu::new(trigger(), vec![ssh]).with_open(Rc::new(RefCell::new(true)));
         frame(&mut menu, &app);
         assert!(press(&mut menu, "Enter", &app), "Enter opens the flyout");
         for ch in ["w", "o", "r"] {

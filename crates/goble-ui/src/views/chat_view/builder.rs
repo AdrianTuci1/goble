@@ -703,6 +703,19 @@ impl ChatView {
         self
     }
 
+    /// Set the composer footer's Teamwork switch: the app's persisted mode and
+    /// the callback a press reports to. The host flips its state and writes the
+    /// setting; the next frame draws the new state.
+    pub fn with_composer_teamwork<F: FnMut(bool) + 'static>(
+        mut self,
+        enabled: bool,
+        callback: F,
+    ) -> Self {
+        self.composer_teamwork = Some(enabled);
+        self.on_composer_teamwork = Some(Rc::new(RefCell::new(callback)));
+        self
+    }
+
     /// Share the composer's attach (`+`) card state with the view: the open
     /// flag the footer control toggles and the row its keyboard highlight is
     /// on. Both are app-owned because the composer is rebuilt every frame.

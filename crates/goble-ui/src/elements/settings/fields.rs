@@ -753,6 +753,9 @@ pub struct SettingsSegmented {
     /// Draw the icons without their labels (the label remains in the model for
     /// accessibility and tests).
     icon_only: bool,
+    /// Draw each option as an equal circular disc inside the pill track
+    /// (the Appearance theme triple) instead of a full-height rounded segment.
+    circular_segments: bool,
     selected: usize,
     focused: bool,
     disabled: bool,
@@ -777,6 +780,7 @@ impl SettingsSegmented {
             options: options.into_iter().map(Into::into).collect(),
             icons: Vec::new(),
             icon_only: false,
+            circular_segments: false,
             selected: 0,
             focused: false,
             disabled: false,
@@ -802,6 +806,14 @@ impl SettingsSegmented {
     /// Draw the option's icon alone, without its label.
     pub fn icon_only(mut self, icon_only: bool) -> Self {
         self.icon_only = icon_only;
+        self
+    }
+
+    /// Draw the options as equal circular discs inset from the pill track. An
+    /// icon-only theme control uses one 32pt disc per mode; the selected and
+    /// hovered discs are circles, not capsules.
+    pub fn with_circular_segments(mut self) -> Self {
+        self.circular_segments = true;
         self
     }
 
@@ -881,13 +893,19 @@ impl SettingsSegmented {
                 })
                 .fold(0.0, f32::max)
         };
-        let natural = (longest + SEGMENT_LABEL_PADDING * 2.0)
-            .max(SEGMENT_MIN_WIDTH)
-            .max(if self.icons.is_empty() {
-                0.0
-            } else {
-                self.icon_size + SEGMENT_LABEL_PADDING * 2.0
-            });
+        let natural = if self.circular_segments {
+            // The disc is the full inner height: a 32pt circle in the 36pt
+            // track the Appearance row asks for.
+            (self.height - SEGMENT_PADDING * 2.0).max(0.0)
+        } else {
+            (longest + SEGMENT_LABEL_PADDING * 2.0)
+                .max(SEGMENT_MIN_WIDTH)
+                .max(if self.icons.is_empty() {
+                    0.0
+                } else {
+                    self.icon_size + SEGMENT_LABEL_PADDING * 2.0
+                })
+        };
         match self.width {
             Some(width) => {
                 ((width - SEGMENT_PADDING * 2.0 - SEGMENT_GAP * (count - 1.0)) / count).max(0.0)
@@ -940,6 +958,13 @@ impl Element for SettingsSegmented {
         let size = self.size.unwrap_or(Vector2F::zero());
         let segment_width = self.segment_width();
         let segment_height = (self.height - SEGMENT_PADDING * 2.0).max(0.0);
+        // Circular choices fill as discs: the selected/hovered shape is the
+        // collision between the equal square and the track's inner height.
+        let inner_radius = if self.circular_segments {
+            segment_width.min(segment_height) / 2.0
+        } else {
+            self.segment_radius
+        };
         let disabled = self.disabled;
         let selected_index = self.selected;
         let focused = self.focused;
@@ -999,9 +1024,9 @@ impl Element for SettingsSegmented {
                     None
                 };
                 if let Some(color) = segment_fill {
-                    renderer.fill_rounded_rect(segment, color, self.segment_radius);
+                    renderer.fill_rounded_rect(segment, color, inner_radius);
                 }
-                if selected {
+                if selected && !self.circular_segments {
                     renderer.stroke_rect(
                         segment,
                         if disabled {
@@ -1010,7 +1035,7 @@ impl Element for SettingsSegmented {
                             control_border(app)
                         },
                         1.0,
-                        self.segment_radius,
+                        inner_radius,
                     );
                 }
             }
@@ -1725,6 +1750,40 @@ mod tests {
                 RenderCommand::FillRect { corner_radius, .. } if (*corner_radius - SEGMENT_RADIUS).abs() < 0.01
             )),
             "the selected segment is an 8px pill"
+        );
+    }
+
+    #[test]
+    fn circular_theme_segments_are_32pt_discs_inset_in_the_pill() {
+        let app = app();
+        let mut segmented: Box<dyn Element> = Box::new(
+            SettingsSegmented::new(["System", "Light", "Dark"])
+                .with_icons(["monitor", "sun", "moon"])
+                .icon_only(true)
+                .with_circular_segments()
+                .with_height(36.0)
+                .with_segment_radii(18.0, 16.0)
+                .with_selected(2),
+        );
+        let commands = render_element(&mut segmented, vec2f(300.0, 80.0), &app);
+        let size = segmented.size().unwrap();
+        // 3 equal 32pt discs, 2pt inset on both sides, 2pt gaps: one 36pt
+        // pill track. The disc is one radius-16 fill.
+        assert_eq!(size, vec2f(104.0, 36.0));
+        assert!(
+            commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::FillRect { corner_radius, .. } if (*corner_radius - 16.0).abs() < 0.01
+            )),
+            "the selected theme circle has a 16px radius (32px diameter)"
+        );
+        // The track itself is the one rounded pill.
+        assert!(
+            commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::FillRect { corner_radius, .. } if (*corner_radius - 18.0).abs() < 0.01
+            )),
+            "the track is a 36px pill"
         );
     }
 

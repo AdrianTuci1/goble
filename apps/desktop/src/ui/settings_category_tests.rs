@@ -2083,3 +2083,186 @@ fn pasting_a_dotenv_line_fills_the_modal_fields() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// EI: Appearance polish and the advanced continuation
+// ---------------------------------------------------------------------------
+
+/// The mode triple drives both the live theme and the palette section's
+/// heading: System Theme / Light Theme / Dark Theme, in every mode.
+#[test]
+fn appearance_mode_heading_follows_the_triple() {
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    fixture
+        .state
+        .borrow_mut()
+        .settings_set_page(SettingsCategory::Appearance);
+    for (index, heading, select_label) in [
+        (0usize, "System Theme", "Default Dark"),
+        (1, "Light Theme", "Default Light"),
+        (2, "Dark Theme", "Default Dark"),
+    ] {
+        fixture.dispatch(SettingsAction::SetSelect {
+            path: "theme.mode".to_string(),
+            index,
+        });
+        let model = fixture.model(SettingsCategory::Appearance);
+        assert_eq!(
+            model.sections[1].title, heading,
+            "mode index {index} names its palette section"
+        );
+        let theme = fixture.row(SettingsCategory::Appearance, "appearance.theme");
+        assert!(
+            theme.segment_circular,
+            "the selected mode is drawn as a circular inner button"
+        );
+        let preset = fixture.row(SettingsCategory::Appearance, "theme.preset");
+        match preset.control {
+            ControlModel::Select { ref options, .. } => assert_eq!(
+                options.first().map(String::as_str),
+                Some(select_label),
+                "the preset follows the mode"
+            ),
+            other => panic!("Preset is a select: {other:?}"),
+        }
+    }
+}
+
+/// Code Preview expands in place to the TypeScript block, and the continuation
+/// cards draw their reference rows.
+#[test]
+fn appearance_continuation_draws_code_chat_and_accessibility() {
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    fixture
+        .state
+        .borrow_mut()
+        .settings_set_page(SettingsCategory::Appearance);
+    fixture.dispatch(SettingsAction::ToggleCodePreview(true));
+    let texts = fixture.drawn_text(SettingsCategory::Appearance);
+
+    // The second card's disclosure expanded in place: the TypeScript sample is
+    // split into syntax runs, so the fragments are what the draw commands hold.
+    for fragment in [
+        "// Greet a user by name",
+        "const ",
+        "greet",
+        "string",
+        ") => {",
+        "`Hello, ${name}!`",
+    ] {
+        assert!(
+            drawn_contains(&texts, fragment),
+            "the open Code Preview paints {fragment:?}: {texts:?}"
+        );
+    }
+
+    // The continuation from the advanced reference.
+    for fragment in [
+        "Advanced Settings",
+        "Chat Layout",
+        "Conversation width",
+        "Narrow",
+        "Default",
+        "Wide",
+        "Fill",
+        "Context and quota indicator",
+        "Accessibility",
+        "Screen reader mode",
+    ] {
+        assert!(
+            drawn_contains(&texts, fragment),
+            "the continuation paints {fragment:?}: {texts:?}"
+        );
+    }
+}
+
+/// Folding the one Advanced Settings heading hides both continuation cards; the
+/// heading itself stays in place.
+#[test]
+fn appearance_advanced_heading_collapses_the_continuation() {
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    fixture
+        .state
+        .borrow_mut()
+        .settings_set_page(SettingsCategory::Appearance);
+    fixture.dispatch(SettingsAction::ToggleFold(
+        crate::ui::settings::pages::ADVANCED_FOLD_ID.to_string(),
+    ));
+    let texts = fixture.drawn_text(SettingsCategory::Appearance);
+    assert!(drawn_contains(&texts, "Advanced Settings"));
+    assert!(!drawn_contains(&texts, "Chat Layout"), "{texts:?}");
+    assert!(!drawn_contains(&texts, "Accessibility"), "{texts:?}");
+    assert!(!drawn_contains(&texts, "Screen reader mode"), "{texts:?}");
+}
+
+/// Conversation width and both continuation switches write the real config and
+/// read back into the page, so the choice survives a reload.
+#[test]
+fn appearance_width_and_toggles_persist_and_apply() {
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    fixture
+        .state
+        .borrow_mut()
+        .settings_set_page(SettingsCategory::Appearance);
+
+    fixture.dispatch(SettingsAction::SetSelect {
+        path: "app.conversation_width".to_string(),
+        index: 0,
+    });
+    fixture.dispatch(SettingsAction::SetToggle {
+        path: "app.context_quota_indicator".to_string(),
+        value: true,
+    });
+    fixture.dispatch(SettingsAction::SetToggle {
+        path: "app.screen_reader_mode".to_string(),
+        value: true,
+    });
+
+    let text = fixture.text();
+    assert!(
+        text.contains("conversation_width = \"narrow\""),
+        "width persisted: {text}"
+    );
+    assert!(
+        text.contains("context_quota_indicator = true"),
+        "indicator persisted: {text}"
+    );
+    assert!(
+        text.contains("screen_reader_mode = true"),
+        "screen reader persisted: {text}"
+    );
+
+    // A fresh read from disk is what the next frame (and the next launch)
+    // renders: the same selected width and both switches on.
+    fixture
+        .state
+        .borrow_mut()
+        .refresh_settings_files(&fixture.desktop);
+    let model = fixture.model(SettingsCategory::Appearance);
+    let width = model
+        .sections
+        .iter()
+        .flat_map(|section| section.rows.iter())
+        .find(|row| row.id == "app.conversation_width")
+        .expect("Conversation width row");
+    match &width.control {
+        ControlModel::Segmented { selected, .. } => assert_eq!(*selected, 0),
+        other => panic!("Conversation width is segmented: {other:?}"),
+    }
+    let indicator = fixture.row(SettingsCategory::Appearance, "app.context_quota_indicator");
+    assert!(matches!(
+        indicator.control,
+        ControlModel::Toggle { value: true, .. }
+    ));
+    let screen_reader = fixture.row(SettingsCategory::Appearance, "app.screen_reader_mode");
+    assert!(matches!(
+        screen_reader.control,
+        ControlModel::Toggle { value: true, .. }
+    ));
+    assert_eq!(
+        fixture.state.borrow().conversation_width,
+        crate::ui::settings::state::ConversationWidth::Narrow
+    );
+    assert!(fixture.state.borrow().context_quota_indicator);
+    assert!(fixture.state.borrow().screen_reader_mode);
+}

@@ -192,6 +192,8 @@ pub const APPROVAL_MODES: &[&str] = &["always-approve", "manual", "plan", "auto-
 /// The two Settings → General interface layouts. The stored value is the
 /// kebab-case key; absent means Software Engineering (the product default).
 pub const INTERFACE_LAYOUTS: &[&str] = &["knowledge-work", "software-engineering"];
+/// The conversation column widths Settings → Appearance offers.
+pub const CONVERSATION_WIDTHS: &[&str] = &["narrow", "default", "wide", "fill"];
 
 /// The static field table. One source of truth for the UI rows and for what a
 /// write of that path may contain.
@@ -283,6 +285,33 @@ pub const FIELDS: &[ConfigFieldSpec] = &[
         path: &["app", "auto_save_on_close"],
         label: "Save on close",
         description: "Save a file pane's edits instead of asking.",
+        kind: FieldKind::Bool,
+        default: Some("false"),
+        page: SettingsPage::Appearance,
+        secret: false,
+    },
+    ConfigFieldSpec {
+        path: &["app", "conversation_width"],
+        label: "Conversation width",
+        description: "Configure the maximum width of the conversation panel.",
+        kind: FieldKind::Enum(CONVERSATION_WIDTHS),
+        default: Some("default"),
+        page: SettingsPage::Appearance,
+        secret: false,
+    },
+    ConfigFieldSpec {
+        path: &["app", "context_quota_indicator"],
+        label: "Context and quota indicator",
+        description: "Show how full the context window is next to the send button. Click it for a breakdown and to see your model quota.",
+        kind: FieldKind::Bool,
+        default: Some("false"),
+        page: SettingsPage::Appearance,
+        secret: false,
+    },
+    ConfigFieldSpec {
+        path: &["app", "screen_reader_mode"],
+        label: "Screen reader mode",
+        description: "Optimize the interface and terminal output for screen readers.",
         kind: FieldKind::Bool,
         default: Some("false"),
         page: SettingsPage::Appearance,
@@ -1432,6 +1461,9 @@ fn app_view(app: &crate::config::AppConfig) -> AppView {
         reduce_motion: app.reduce_motion,
         font_family: app.font_family.clone(),
         seasonal_touches: app.seasonal_touches,
+        conversation_width: app.conversation_width.clone(),
+        context_quota_indicator: app.context_quota_indicator,
+        screen_reader_mode: app.screen_reader_mode,
     }
 }
 

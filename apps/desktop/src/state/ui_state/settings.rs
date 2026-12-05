@@ -362,6 +362,12 @@ impl UiState {
         self.theme_bg = theme.bg;
         self.theme_surface = theme.surface;
         self.theme_preset = theme.preset;
+        let app = desktop.config().app.clone();
+        self.conversation_width = crate::ui::settings::state::ConversationWidth::from_value(
+            app.conversation_width.as_deref().unwrap_or("default"),
+        );
+        self.context_quota_indicator = app.context_quota_indicator.unwrap_or(false);
+        self.screen_reader_mode = app.screen_reader_mode.unwrap_or(false);
     }
 
     /// The `[remote]` / `[remote_agents.*]` view the rest of the app reads (the

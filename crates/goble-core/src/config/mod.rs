@@ -295,6 +295,17 @@ pub struct AppConfig {
     /// Small holiday details through Jan 1.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seasonal_touches: Option<bool>,
+    /// The widest the conversation column grows: `narrow`, `default`, `wide`
+    /// or `fill`. Absent means the product default, `default`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conversation_width: Option<String>,
+    /// Show the context-window/quota indicator beside the composer's send
+    /// button.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_quota_indicator: Option<bool>,
+    /// Optimize the interface and terminal output for screen readers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub screen_reader_mode: Option<bool>,
 }
 
 impl AppConfig {

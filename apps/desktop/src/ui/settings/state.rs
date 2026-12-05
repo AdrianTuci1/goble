@@ -80,6 +80,54 @@ impl InterfaceLayout {
     }
 }
 
+/// Settings → Appearance's Chat Layout width. It writes the same preference
+/// `[app] conversation_width` stores, and the chat builder maps each choice to
+/// the column width the conversation lane uses.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ConversationWidth {
+    Narrow,
+    #[default]
+    Default,
+    Wide,
+    Fill,
+}
+
+impl ConversationWidth {
+    /// The segments in draw order (left to right).
+    pub const ALL: [Self; 4] = [Self::Narrow, Self::Default, Self::Wide, Self::Fill];
+
+    /// The stored `app.conversation_width` value.
+    pub fn value(self) -> &'static str {
+        match self {
+            Self::Narrow => "narrow",
+            Self::Default => "default",
+            Self::Wide => "wide",
+            Self::Fill => "fill",
+        }
+    }
+
+    /// Read the stored value; an absent or unknown value is the default.
+    pub fn from_value(value: &str) -> Self {
+        match value.trim() {
+            "narrow" => Self::Narrow,
+            "wide" => Self::Wide,
+            "fill" => Self::Fill,
+            _ => Self::Default,
+        }
+    }
+
+    /// The fixed content-column width the lane uses for this choice. `Fill`
+    /// turns the lane off entirely (the conversation takes the whole pane).
+    pub fn content_lane_width(self) -> Option<f32> {
+        match self {
+            Self::Narrow => Some(680.0),
+            Self::Default => Some(820.0),
+            Self::Wide => Some(1120.0),
+            Self::Fill => None,
+        }
+    }
+}
+
 /// A one-line notice above the page: the file changed on disk, the write
 /// conflicted, the probe returned something. Cleared by the next successful
 /// action; never carries a secret.

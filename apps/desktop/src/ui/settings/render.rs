@@ -21,15 +21,15 @@ use goble_ui::elements::settings::{
     SETTINGS_RAIL_WIDTH, SETTINGS_SECTION_GAP, SETTINGS_SHEET_PADDING, SETTINGS_SHEET_WIDTH,
 };
 use goble_ui::elements::{
-    AppContext, Axis, ConstrainedBox, Container, CrossAxisAlignment, Divider, Element,
+    AppContext, Axis, Code, ConstrainedBox, Container, CrossAxisAlignment, Divider, Element,
     EventContext, Expanded, Fill, Flex, Icon, IconButton, LayoutContext, MainAxisAlignment,
-    MainAxisSize, PaintContext, Point, Scrollable, SearchInput, SizeConstraint, Text, Tooltip,
-    TooltipPosition,
+    MainAxisSize, PaintContext, Point, Scrollable, SearchInput, SizeConstraint, Text, TextSpan,
+    Tooltip, TooltipPosition,
 };
 use goble_ui::event::DispatchedEvent;
 use goble_ui::geometry::{rectf, vec2f, Vector2F};
 use goble_ui::platform::text_atlas::FontWeight;
-use goble_ui::theme::ColorToken;
+use goble_ui::theme::{ColorToken, FontFamily};
 
 use crate::ui::SettingsCategory;
 
@@ -651,12 +651,21 @@ fn render_control(
         } => {
             let path = path.clone();
             let dispatch = dispatch.clone();
-            SettingsSegmented::new(options.clone())
+            let mut segmented = SettingsSegmented::new(options.clone())
                 .with_icons(row.segment_icons.iter().copied())
                 .icon_only(row.segment_icon_only)
                 .with_selected(*selected)
                 .with_disabled(*disabled)
-                .with_focused(focused)
+                .with_focused(focused);
+            if row.segment_circular {
+                // The Appearance theme triple: a 36pt pill track with three
+                // equal 32pt circular controls inset 2pt, as the polish asks.
+                segmented = segmented
+                    .with_circular_segments()
+                    .with_height(36.0)
+                    .with_segment_radii(18.0, 16.0);
+            }
+            segmented
                 .with_on_change(move |index| {
                     (dispatch.borrow_mut())(super::model::segment_action(&path, index));
                 })
@@ -1090,36 +1099,68 @@ fn action_button(
 /// The Appearance page's Code Preview disclosure body: a compact code sample
 /// painted with the same tokens as the rest of the page, in the terminal face.
 fn code_preview_body(app: &AppContext) -> Box<dyn Element> {
-    let lines = [
-        "// goble appearance",
-        "theme = \"dark\"",
-        "accent = \"#2f71e3\"",
-        "font   = \"Google Sans\"",
-        "size   = 14",
-    ];
-    let mut column = Flex::column()
+    // The reference's TypeScript sample. Runs are painted by the same `Code`
+    // element the transcript's fences use, but the colours come from the live
+    // theme tokens so the panel reads in both the dark and light modes.
+    let code = Code::new("")
+        .with_highlighted_lines(typescript_preview_lines(app))
+        .with_font_size(12.5)
+        .with_line_height(1.65)
+        .with_color(app.theme.color(ColorToken::Text));
+    // The body under a SettingsRow is stretched, but the Code element measures
+    // its intrinsic text width; a full-width row around an Expanded child makes
+    // the panel span the card like the reference (the code itself stays
+    // left-aligned and unwrapped).
+    let code = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .with_spacing(3.0);
-    for line in lines {
-        column = column.with_child(
-            Text::new(line)
-                .with_font_size(12.0)
-                .with_line_height(1.5)
-                .with_font_family(goble_ui::theme::FontFamily::Mono)
-                .with_color(app.theme.color(ColorToken::Muted))
-                .finish(),
-        );
-    }
-    Container::new(column.finish())
-        .with_padding(goble_ui::elements::EdgeInsets::uniform(12.0))
+        .with_child(Expanded::new(code.finish()).finish())
+        .finish();
+    Container::new(code)
+        .with_padding(goble_ui::elements::EdgeInsets::new(16.0, 14.0, 16.0, 14.0))
         .with_background(Fill::Solid(app.theme.color(ColorToken::SurfaceRaised)))
         .with_border(
             goble_ui::elements::Border::all(1.0)
                 .with_border_color(app.theme.color(ColorToken::Border)),
         )
-        .with_corner_radius(8.0)
+        .with_corner_radius(10.0)
         .finish()
+}
+
+/// The Appearance Code Preview's TypeScript sample, split into the runs the
+/// reference colours: muted comment, accent keywords, cyan type, green string,
+/// primary identifiers and punctuation.
+fn typescript_preview_lines(app: &AppContext) -> Vec<Vec<TextSpan>> {
+    let text = app.theme.color(ColorToken::Text);
+    let muted = app.theme.color(ColorToken::Muted);
+    let keyword = app.theme.color(ColorToken::Accent);
+    let type_name = app.theme.color(ColorToken::Focus);
+    let string = app.theme.color(ColorToken::Success);
+    let span = |value: &str, color| {
+        TextSpan::plain(value.to_string())
+            .with_family(FontFamily::Mono)
+            .with_color(color)
+    };
+    vec![
+        vec![span("// Greet a user by name", muted)],
+        vec![
+            span("const ", keyword),
+            span("greet", text),
+            span(" = ", text),
+            span("(", text),
+            span("name", text),
+            span(": ", muted),
+            span("string", type_name),
+            span(") => {", text),
+        ],
+        vec![
+            span("  ", text),
+            span("return ", keyword),
+            span("`Hello, ${name}!`", string),
+            span(";", text),
+        ],
+        vec![span("};", text)],
+    ]
 }
 
 fn reset_button(

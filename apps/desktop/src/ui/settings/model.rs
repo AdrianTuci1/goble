@@ -180,6 +180,9 @@ pub struct RowModel {
     pub segment_icons: Vec<&'static str>,
     /// Whether an icon segmented control hides its labels.
     pub segment_icon_only: bool,
+    /// Draw the segments as circular discs (the Appearance theme triple)
+    /// instead of full-height rounded rectangles.
+    pub segment_circular: bool,
     /// A full-width child block under the row (a form, a nested list). It is
     /// not itself focusable; the form's rows are.
     pub children: Vec<RowModel>,
@@ -200,6 +203,7 @@ impl RowModel {
             leading_icon: None,
             segment_icons: Vec::new(),
             segment_icon_only: false,
+            segment_circular: false,
             children: Vec::new(),
         }
     }
@@ -274,6 +278,14 @@ impl RowModel {
     pub fn with_segment_icons(mut self, icons: impl IntoIterator<Item = &'static str>) -> Self {
         self.segment_icons = icons.into_iter().collect();
         self.segment_icon_only = !self.segment_icons.is_empty();
+        self
+    }
+
+    /// Draw the segmented control's inner choices as equal circular discs: the
+    /// Appearance theme triple. The track stays one rounded pill and the
+    /// selected/hovered disc is a circle inset from it.
+    pub fn with_circular_segments(mut self) -> Self {
+        self.segment_circular = true;
         self
     }
 

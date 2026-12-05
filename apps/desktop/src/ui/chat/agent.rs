@@ -285,11 +285,15 @@ pub fn build_agent_chat(
     // never follow the adjustable width.
     // 309: the transcript/text lane is narrower than the composer band, so a
     // full-width line can never run into the composer controls.
+    // Appearance → Chat Layout: Narrow/Default/Wide pick a fixed column width,
+    // Fill turns the lane off so the conversation takes the whole pane. A pane
+    // the user dragged keeps its committed width until the setting changes.
+    let conversation_width = crate::ui::settings::fields::conversation_width(&state.settings);
     let content_lane_pref = state
         .content_lane_prefs
         .get(&pane_id)
         .copied()
-        .or(Some(820.0));
+        .or(conversation_width.content_lane_width());
     // The window's single chrome row owns the title and actions now; the panel
     // starts directly under it with no second header row.
     let header: Box<dyn Element> = goble_ui::elements::Empty::new()
@@ -677,16 +681,18 @@ pub fn build_agent_chat(
         ))
     };
     let pane_dragging = state.content_lane_drag_pane == Some(pane_id);
-    chat = chat.with_content_lane(
-        state.content_lane_prefs.get(&pane_id).copied(),
-        pane_dragging,
-        pane_dragging
-            .then_some(state.content_lane_drag_edge)
-            .flatten(),
-        on_content_lane_start,
-        actions.on_content_lane_drag_move.clone(),
-        actions.on_content_lane_drag_end.clone(),
-    );
+    if content_lane_pref.is_some() {
+        chat = chat.with_content_lane(
+            content_lane_pref,
+            pane_dragging,
+            pane_dragging
+                .then_some(state.content_lane_drag_edge)
+                .flatten(),
+            on_content_lane_start,
+            actions.on_content_lane_drag_move.clone(),
+            actions.on_content_lane_drag_end.clone(),
+        );
+    }
 
     // A viewer pane that has not run yet is a cloud agent waiting for its
     // first prompt. The surface names what it starts — the cloud over the

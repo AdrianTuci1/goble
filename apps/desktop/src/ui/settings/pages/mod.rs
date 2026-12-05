@@ -16,7 +16,9 @@
 mod about;
 mod advanced;
 mod agent;
-mod appearance;
+pub mod appearance;
+
+pub use appearance::ADVANCED_FOLD_ID;
 mod browser;
 mod connectors;
 pub mod environment;

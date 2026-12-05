@@ -1772,6 +1772,14 @@ fn set_select(state: &mut UiState, desktop: Option<&Arc<DesktopState>>, path: &s
             }
             return;
         }
+        "app.conversation_width" => {
+            const WIDTHS: [&str; 4] = ["narrow", "default", "wide", "fill"];
+            if let Some(width) = WIDTHS.get(index) {
+                let op = fields::select_op("app.conversation_width", Some(width));
+                write_ops(state, desktop, ConfigFile::Config, vec![op]);
+            }
+            return;
+        }
         "app.approval_mode" => {
             let modes = fields::approval_modes();
             if let Some(mode) = modes.get(index) {

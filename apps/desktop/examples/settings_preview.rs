@@ -296,7 +296,7 @@ fn render_appearance_previews(
     desktop: &Arc<DesktopState>,
     size: Vector2F,
 ) -> anyhow::Result<()> {
-    let full = vec2f(size.x, 1180.0);
+    let full = vec2f(size.x, 1500.0);
     // Default Dark: no preset and no channel overrides, mode dark.
     apply_appearance_ops(
         desktop,
@@ -324,6 +324,24 @@ fn render_appearance_previews(
         0.0,
         |_| {},
     )?;
+    // System mode: the heading names the selected mode even though the live
+    // base follows the system (dark here).
+    apply_appearance_ops(
+        desktop,
+        &[
+            ConfigOp::set(&["theme", "mode"], ConfigValue::Str("system".to_string())),
+            ConfigOp::set(&["theme", "dark"], ConfigValue::Bool(true)),
+        ],
+    )?;
+    render_scene_on(
+        assets,
+        desktop,
+        full,
+        "appearance-full-system",
+        SettingsCategory::Appearance,
+        0.0,
+        |_| {},
+    )?;
     // Full light page: the segment selects Light and the live theme follows.
     apply_appearance_ops(
         desktop,
@@ -340,6 +358,35 @@ fn render_appearance_previews(
         SettingsCategory::Appearance,
         0.0,
         |_| {},
+    )?;
+    // The continuation: Code Preview open under the palette card, followed by
+    // the Advanced Settings fold, Chat Layout and Accessibility. Dark and light
+    // prove the syntax panel and the continuation cards read in both modes.
+    let continuation = vec2f(size.x, 1600.0);
+    render_scene_on(
+        assets,
+        desktop,
+        continuation,
+        "appearance-continuation-light",
+        SettingsCategory::Appearance,
+        0.0,
+        |s| s.settings.code_preview_open = true,
+    )?;
+    apply_appearance_ops(
+        desktop,
+        &[
+            ConfigOp::set(&["theme", "mode"], ConfigValue::Str("dark".to_string())),
+            ConfigOp::set(&["theme", "dark"], ConfigValue::Bool(true)),
+        ],
+    )?;
+    render_scene_on(
+        assets,
+        desktop,
+        continuation,
+        "appearance-continuation-dark",
+        SettingsCategory::Appearance,
+        0.0,
+        |s| s.settings.code_preview_open = true,
     )?;
     apply_appearance_ops(
         desktop,

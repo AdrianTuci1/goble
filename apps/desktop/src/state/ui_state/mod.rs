@@ -523,6 +523,15 @@ pub struct UiState {
     /// Whether closing a file pane with unsaved edits saves the buffer first.
     /// Persisted as `auto_save_on_close`; off asks the user at the close.
     pub auto_save_on_close: bool,
+    /// Settings → Appearance → Chat Layout: the conversation column width.
+    /// Persisted as `[app] conversation_width`.
+    pub conversation_width: crate::ui::settings::state::ConversationWidth,
+    /// Settings → Appearance → Chat Layout: show the context-window/quota
+    /// indicator beside the composer's send button.
+    pub context_quota_indicator: bool,
+    /// Settings → Appearance → Accessibility: optimize the interface and
+    /// terminal output for screen readers.
+    pub screen_reader_mode: bool,
     /// The pane a close is waiting on: a file view whose buffer is dirty and
     /// the user has not answered "save?" yet. The close dialog reads this.
     pub pending_close_pane: Option<u64>,

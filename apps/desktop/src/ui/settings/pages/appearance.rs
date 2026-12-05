@@ -1,11 +1,18 @@
-//! Settings → Appearance, in the reference's two-card shape.
+//! Settings → Appearance, in the reference's two-card shape plus the advanced
+//! continuation.
 //!
-//! The first card is the appearance switches: a monitor/sun/moon theme
-//! segment (System/Light/Dark), the Default/Strong contrast segment, the
-//! bundled-font select, the 12/14/16px size select and the seasonal-touches
-//! switch. The second card is the dark palette: the preset select with its
-//! reset back-arrow, the three channel swatches (Background/Foreground/Accent)
-//! that open the colour popover, and a Code Preview disclosure.
+//! The first card is the appearance switches: a circular monitor/sun/moon
+//! theme triple (System/Light/Dark), the Default/Strong contrast segment, the
+//! bundled-font select and the 12/14/16px size select. Seasonal touches is
+//! intentionally absent. The second card is the palette for the selected mode:
+//! its heading follows the mode (System Theme / Light Theme / Dark Theme), the
+//! preset select follows it, and the three channel swatches
+//! (Background/Foreground/Accent) open the colour popover. Code Preview expands
+//! in place to a syntax-highlighted TypeScript sample.
+//!
+//! Under the cards, the "Advanced Settings" fold holds the continuation from
+//! `settings-appearance-advanced.webp`: Chat Layout (conversation width and the
+//! context/quota indicator) and Accessibility (screen reader mode).
 //!
 //! Every row is the ordinary settings model, so the renderer, keyboard and
 //! writes stay on the same path as the rest of the pages. The colour rows use
@@ -23,6 +30,11 @@ use super::{problem_section, toggle_row};
 
 /// The appearance page's size choices, in pixels. 14 is the default.
 pub const FONT_SIZES: [u32; 3] = [12, 14, 16];
+
+/// The fold id for the "Advanced Settings" heading. The fold set holds open
+/// ids elsewhere; this heading is open by default, so its *presence* in the
+/// set means the user collapsed it.
+pub const ADVANCED_FOLD_ID: &str = "appearance.advanced-settings";
 
 pub fn page(state: &SettingsUiState) -> PageModel {
     let mut sections = Vec::new();
@@ -44,7 +56,8 @@ pub fn page(state: &SettingsUiState) -> PageModel {
             ],
             fields::theme_mode_index(state),
         )
-        .with_segment_icons(["monitor", "sun", "moon"]);
+        .with_segment_icons(["monitor", "sun", "moon"])
+        .with_circular_segments();
     if state.file_read_only() {
         theme_row = theme_row.disabled();
     }
@@ -85,20 +98,18 @@ pub fn page(state: &SettingsUiState) -> PageModel {
         font_size = font_size.disabled();
     }
     appearance = appearance.with_row(font_size);
-
-    appearance = appearance.with_row(toggle_row(
-        state,
-        "app.seasonal_touches",
-        "Seasonal touches",
-        "Small holiday details through Jan 1",
-        false,
-    ));
     sections.push(appearance);
 
-    // The dark palette card. The preset row always offers its reset
-    // back-arrow, exactly as the reference draws it; the reset restores the
-    // Default base and clears the channel overrides.
-    let mut dark = SectionModel::new("dark-theme", "Dark Theme");
+    // The palette card names the mode it edits. Updating the triple changes
+    // this heading on the same frame because the page model is rebuilt from the
+    // config projection every render.
+    let mode = fields::theme_mode_index(state);
+    let heading = match mode {
+        0 => "System Theme",
+        1 => "Light Theme",
+        _ => "Dark Theme",
+    };
+    let mut palette = SectionModel::new("dark-theme", heading);
     let options: Vec<String> = fields::palette_options(state)
         .into_iter()
         .map(|(label, _)| label)
@@ -110,7 +121,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
     if state.file_read_only() {
         preset = preset.disabled();
     }
-    dark = dark.with_row(preset);
+    palette = palette.with_row(preset);
 
     for (key, label) in [
         ("bg", "Background"),
@@ -125,19 +136,77 @@ pub fn page(state: &SettingsUiState) -> PageModel {
         if state.file_read_only() {
             row = row.disabled();
         }
-        dark = dark.with_row(row);
+        palette = palette.with_row(row);
     }
 
-    dark = dark.with_row(
+    palette = palette.with_row(
         RowModel::new("theme.code_preview", "Code Preview", "").disclosure(state.code_preview_open),
     );
-    sections.push(dark);
+    sections.push(palette);
+
+    // The continuation: a fold heading between the appearance cards and Chat
+    // Layout. It is open by default (the reference shows Chat Layout and
+    // Accessibility), and collapsing it hides both continuation sections while
+    // keeping the heading in place.
+    let advanced_open = !state.folds.contains(ADVANCED_FOLD_ID);
+    let advanced = SectionModel::new("advanced-settings", "Advanced Settings")
+        .plain()
+        .with_fold(
+            advanced_open,
+            SettingsAction::ToggleFold(ADVANCED_FOLD_ID.to_string()),
+        );
+    sections.push(advanced);
+
+    if advanced_open {
+        let mut chat = SectionModel::new("chat-layout", "Chat Layout");
+        let mut width = RowModel::new(
+            "app.conversation_width",
+            "Conversation width",
+            "Configure the maximum width of the conversation panel.",
+        )
+        .segmented(
+            "app.conversation_width",
+            vec![
+                "Narrow".to_string(),
+                "Default".to_string(),
+                "Wide".to_string(),
+                "Fill".to_string(),
+            ],
+            fields::conversation_width_index(state),
+        );
+        if state.file_read_only() {
+            width = width.disabled();
+        }
+        chat = chat.with_row(width);
+        chat = chat.with_row(toggle_row(
+            state,
+            "app.context_quota_indicator",
+            "Context and quota indicator",
+            "Show how full the context window is next to the send button. Click it for a breakdown and to see your model quota.",
+            false,
+        ));
+        sections.push(chat);
+
+        let mut accessibility = SectionModel::new("accessibility", "Accessibility");
+        accessibility = accessibility.with_row(toggle_row(
+            state,
+            "app.screen_reader_mode",
+            "Screen reader mode",
+            "Optimize the interface and terminal output for screen readers.",
+            false,
+        ));
+        sections.push(accessibility);
+    }
 
     PageModel::new(sections)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
+    use goble_core::config::{ConfigRevision, ConfigView};
+
     use super::*;
     use crate::ui::settings::model::ControlModel;
 
@@ -150,17 +219,40 @@ mod tests {
             .unwrap_or_else(|| panic!("the {id} row"))
     }
 
+    fn state_in_mode(mode: &str) -> SettingsUiState {
+        let mut state = SettingsUiState::default();
+        let mut view = ConfigView::empty(
+            ConfigFile::Config,
+            Path::new("/tmp/config.toml"),
+            ConfigRevision::missing(),
+        );
+        view.sections.theme.mode = Some(mode.to_string());
+        view.sections.theme.dark = Some(mode != "light");
+        state.config = Some(view);
+        state
+    }
+
+    fn titles(model: &PageModel) -> Vec<&str> {
+        model
+            .sections
+            .iter()
+            .map(|section| section.title.as_str())
+            .collect()
+    }
+
     #[test]
     fn the_reference_rows_are_on_the_page_in_order() {
         let state = SettingsUiState::default();
         let model = page(&state);
         assert_eq!(
-            model
-                .sections
-                .iter()
-                .map(|section| section.title.as_str())
-                .collect::<Vec<_>>(),
-            vec!["Appearance", "Dark Theme"]
+            titles(&model),
+            vec![
+                "Appearance",
+                "Dark Theme",
+                "Advanced Settings",
+                "Chat Layout",
+                "Accessibility",
+            ]
         );
         assert!(model.sections[0].hide_title);
         assert_eq!(
@@ -169,7 +261,7 @@ mod tests {
                 .iter()
                 .map(|row| row.label.as_str())
                 .collect::<Vec<_>>(),
-            vec!["Theme", "Contrast", "Font", "Font size", "Seasonal touches"]
+            vec!["Theme", "Contrast", "Font", "Font size"]
         );
         assert_eq!(
             model.sections[1]
@@ -185,13 +277,23 @@ mod tests {
                 "Code Preview"
             ]
         );
+        // Seasonal touches is removed entirely, from the model and the draw.
+        assert!(model
+            .sections
+            .iter()
+            .flat_map(|section| section.rows.iter())
+            .all(|row| row.id != "app.seasonal_touches" && row.label != "Seasonal touches"));
     }
 
     #[test]
-    fn theme_and_contrast_are_icon_and_text_segments() {
+    fn the_theme_triple_is_circular_and_inset() {
         let state = SettingsUiState::default();
         let model = page(&state);
         let theme = row(&model, "appearance.theme");
+        assert!(
+            theme.segment_circular,
+            "the theme choices are circular inner buttons, not rectangular segments"
+        );
         assert_eq!(theme.segment_icons, vec!["monitor", "sun", "moon"]);
         match &theme.control {
             ControlModel::Segmented {
@@ -207,11 +309,33 @@ mod tests {
             other => panic!("Theme is segmented: {other:?}"),
         }
         let contrast = row(&model, "appearance.contrast");
-        assert!(contrast.segment_icons.is_empty());
+        assert!(!contrast.segment_circular);
         assert!(matches!(
             &contrast.control,
             ControlModel::Segmented { path, .. } if path == "theme.contrast"
         ));
+    }
+
+    #[test]
+    fn the_second_section_heading_follows_the_selected_mode() {
+        for (mode, heading, reset_label) in [
+            ("system", "System Theme", "Default Dark"),
+            ("light", "Light Theme", "Default Light"),
+            ("dark", "Dark Theme", "Default Dark"),
+        ] {
+            let model = page(&state_in_mode(mode));
+            assert_eq!(
+                titles(&model)[1],
+                heading,
+                "the palette section names the {mode} mode"
+            );
+            match &row(&model, "theme.preset").control {
+                ControlModel::Select { options, .. } => {
+                    assert_eq!(options.first().map(String::as_str), Some(reset_label));
+                }
+                other => panic!("Preset is a select: {other:?}"),
+            }
+        }
     }
 
     #[test]
@@ -246,18 +370,6 @@ mod tests {
             }
             other => panic!("Font size is a select: {other:?}"),
         }
-    }
-
-    #[test]
-    fn seasonal_touches_is_a_toggle_with_the_reference_hint() {
-        let state = SettingsUiState::default();
-        let model = page(&state);
-        let seasonal = row(&model, "app.seasonal_touches");
-        assert_eq!(seasonal.hint, "Small holiday details through Jan 1");
-        assert!(matches!(
-            seasonal.control,
-            ControlModel::Toggle { ref path, .. } if path == "app.seasonal_touches"
-        ));
     }
 
     #[test]
@@ -308,6 +420,90 @@ mod tests {
         assert!(matches!(
             row(&model, "theme.code_preview").control,
             ControlModel::Disclosure { open: false, .. }
+        ));
+    }
+
+    #[test]
+    fn code_preview_opens_inline() {
+        let mut state = SettingsUiState::default();
+        state.code_preview_open = true;
+        let model = page(&state);
+        assert!(matches!(
+            row(&model, "theme.code_preview").control,
+            ControlModel::Disclosure { open: true, .. }
+        ));
+    }
+
+    #[test]
+    fn advanced_settings_folds_the_continuation() {
+        let mut state = SettingsUiState::default();
+        let open = page(&state);
+        assert!(
+            open.sections[2].is_open(),
+            "the Advanced Settings fold starts open in the reference state"
+        );
+        assert!(open.sections[2].plain);
+        assert_eq!(titles(&open)[3], "Chat Layout");
+        assert_eq!(titles(&open)[4], "Accessibility");
+
+        state.folds.insert(ADVANCED_FOLD_ID.to_string());
+        let closed = page(&state);
+        assert_eq!(
+            titles(&closed),
+            vec!["Appearance", "Dark Theme", "Advanced Settings"],
+            "collapsing the heading hides Chat Layout and Accessibility"
+        );
+    }
+
+    #[test]
+    fn chat_layout_has_the_reference_width_and_indicator_rows() {
+        let state = SettingsUiState::default();
+        let model = page(&state);
+        let width = row(&model, "app.conversation_width");
+        assert_eq!(
+            width.hint,
+            "Configure the maximum width of the conversation panel."
+        );
+        match &width.control {
+            ControlModel::Segmented {
+                path,
+                options,
+                selected,
+                ..
+            } => {
+                assert_eq!(path, "app.conversation_width");
+                assert_eq!(options, &vec!["Narrow", "Default", "Wide", "Fill"]);
+                assert_eq!(*selected, 1, "Default is selected");
+            }
+            other => panic!("Conversation width is segmented: {other:?}"),
+        }
+        let indicator = row(&model, "app.context_quota_indicator");
+        assert_eq!(indicator.label, "Context and quota indicator");
+        assert_eq!(
+            indicator.hint,
+            "Show how full the context window is next to the send button. Click it for a breakdown and to see your model quota."
+        );
+        assert!(matches!(
+            indicator.control,
+            ControlModel::Toggle { ref path, value: false, .. }
+                if path == "app.context_quota_indicator"
+        ));
+    }
+
+    #[test]
+    fn accessibility_has_the_screen_reader_switch() {
+        let state = SettingsUiState::default();
+        let model = page(&state);
+        let row = row(&model, "app.screen_reader_mode");
+        assert_eq!(row.label, "Screen reader mode");
+        assert_eq!(
+            row.hint,
+            "Optimize the interface and terminal output for screen readers."
+        );
+        assert!(matches!(
+            row.control,
+            ControlModel::Toggle { ref path, value: false, .. }
+                if path == "app.screen_reader_mode"
         ));
     }
 }

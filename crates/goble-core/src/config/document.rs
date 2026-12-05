@@ -745,6 +745,9 @@ pub struct AppView {
     pub reduce_motion: Option<bool>,
     pub font_family: Option<String>,
     pub seasonal_touches: Option<bool>,
+    pub conversation_width: Option<String>,
+    pub context_quota_indicator: Option<bool>,
+    pub screen_reader_mode: Option<bool>,
 }
 
 /// `[theme]` as the UI reads it.

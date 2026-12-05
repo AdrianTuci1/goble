@@ -16,7 +16,7 @@ use goble_core::config::{
 };
 use goble_ui::theme::ThemePreset;
 
-use super::state::{InterfaceLayout, SettingsUiState};
+use super::state::{ConversationWidth, InterfaceLayout, SettingsUiState};
 
 /// The approval modes as the labels the composer writes.
 pub fn approval_modes() -> Vec<&'static str> {
@@ -84,6 +84,8 @@ pub fn app_bool(state: &SettingsUiState, key: &str, default: bool) -> bool {
         "vim_mode" => app.vim_mode.unwrap_or(default),
         "send_immediately" => app.send_immediately.unwrap_or(default),
         "seasonal_touches" => app.seasonal_touches.unwrap_or(default),
+        "context_quota_indicator" => app.context_quota_indicator.unwrap_or(default),
+        "screen_reader_mode" => app.screen_reader_mode.unwrap_or(default),
         _ => default,
     }
 }
@@ -98,6 +100,9 @@ pub fn app_text(state: &SettingsUiState, key: &str) -> String {
             .interface_layout
             .unwrap_or_else(|| InterfaceLayout::default().value().to_string()),
         "font_family" => app.font_family.unwrap_or_else(|| "Google Sans".to_string()),
+        "conversation_width" => app
+            .conversation_width
+            .unwrap_or_else(|| "default".to_string()),
         _ => String::new(),
     }
 }
@@ -178,9 +183,8 @@ pub fn display_value(state: &SettingsUiState, path: &str) -> Option<String> {
     let key = segments.next()?;
     match section {
         "app" => match key {
-            "friendly_name" | "usage" | "approval_mode" | "interface_layout" | "font_family" => {
-                Some(app_text(state, key))
-            }
+            "friendly_name" | "usage" | "approval_mode" | "interface_layout" | "font_family"
+            | "conversation_width" => Some(app_text(state, key)),
             "scroll_speed" => Some(app_i64(state, key, 50).to_string()),
             "font_size" => Some(app_f64(state, key, 1.0).to_string()),
             "telemetry"
@@ -190,7 +194,9 @@ pub fn display_value(state: &SettingsUiState, path: &str) -> Option<String> {
             | "auto_approve"
             | "vim_mode"
             | "send_immediately"
-            | "seasonal_touches" => {
+            | "seasonal_touches"
+            | "context_quota_indicator"
+            | "screen_reader_mode" => {
                 // The fallback is the schema's own default, so an absent key
                 // compares equal to it and offers no reset.
                 let fallback = schema_default(path)
@@ -335,6 +341,22 @@ pub fn theme_contrast_index(state: &SettingsUiState) -> usize {
         "strong" => 1,
         _ => 0,
     }
+}
+
+/// The Chat Layout conversation-width segment: 0 Narrow, 1 Default, 2 Wide,
+/// 3 Fill. An absent or unknown value is the product default.
+pub fn conversation_width_index(state: &SettingsUiState) -> usize {
+    match app_text(state, "conversation_width").as_str() {
+        "narrow" => 0,
+        "wide" => 2,
+        "fill" => 3,
+        _ => 1,
+    }
+}
+
+/// The Chat Layout width the stored config selects; an absent key is Default.
+pub fn conversation_width(state: &SettingsUiState) -> ConversationWidth {
+    ConversationWidth::from_value(&app_text(state, "conversation_width"))
 }
 
 /// The bundled interface font families. "Google Sans" is the product name for

@@ -356,6 +356,13 @@ impl TextArea {
             return;
         }
         self.focused = focused;
+        if focused {
+            // A fresh focus never inherits a stale selection: the caret is the
+            // insertion point until a press or Shift+arrow starts one.
+            if let Some(anchor) = self.anchor.as_ref() {
+                *anchor.borrow_mut() = None;
+            }
+        }
         if let Some(cb) = self.on_focus_change.as_ref() {
             (cb.borrow_mut())(focused);
         }
@@ -429,7 +436,7 @@ impl TextArea {
                     let vim = vim.borrow();
                     (caret_shape(vim.mode()), vim.selection(at, len))
                 }
-                None => (CaretShape::Block, self.selection()),
+                None => (CaretShape::Bar, self.selection()),
             };
             let lines = wrapped_lines(
                 &display,

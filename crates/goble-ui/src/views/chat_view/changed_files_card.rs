@@ -115,42 +115,34 @@ fn build_header(
         .with_child(stats)
         .with_child(chevron)
         .finish();
-    // The whole header — title, counts, chevron and the free space before the
-    // Review button — is one hover/click target; the button keeps its own.
-    let header_row = {
-        let expanded = expanded.clone();
-        HoverRow::new(
-            Flex::row()
-                .with_main_axis_size(MainAxisSize::Max)
-                .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                .with_child(left)
-                .finish(),
-        )
-        .with_padding(EdgeInsets::default())
-        .with_corner_radius(0.0)
-        .with_hover_token(ColorToken::Selected)
-        .with_on_click(move || {
-            let next = !*expanded.borrow();
-            *expanded.borrow_mut() = next;
-        })
-        .finish()
-    };
-
+    // The ENTIRE header is one hover/click target: both columns (title and
+    // Review) and its full height. The text gets a small inset; Review is a
+    // compact button inside the same band.
     let content = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(8.0)
-        .with_child(Expanded::new(header_row).finish())
+        .with_child(Expanded::new(left).finish())
         .with_child(review_button(app, on_review))
         .finish();
-    Container::new(content)
-        .with_padding(EdgeInsets::new(
-            ROW_PAD_X,
-            HEADER_PAD_Y,
-            ROW_PAD_X,
-            HEADER_PAD_Y,
-        ))
-        .finish()
+    let header = {
+        let expanded = expanded.clone();
+        HoverRow::new(content)
+            .with_padding(EdgeInsets::new(
+                ROW_PAD_X,
+                HEADER_PAD_Y,
+                ROW_PAD_X,
+                HEADER_PAD_Y,
+            ))
+            .with_corner_radius(0.0)
+            .with_hover_token(ColorToken::Selected)
+            .with_on_click(move || {
+                let next = !*expanded.borrow();
+                *expanded.borrow_mut() = next;
+            })
+            .finish()
+    };
+    Container::new(header).finish()
 }
 
 fn review_button(app: &AppContext, on_review: Rc<RefCell<dyn FnMut()>>) -> Box<dyn Element> {
@@ -173,10 +165,10 @@ fn review_button(app: &AppContext, on_review: Rc<RefCell<dyn FnMut()>>) -> Box<d
         )
         .finish();
     HoverRow::new(content)
-        // The reference's Review pill is a compact control, not a tall one.
-        .with_padding(EdgeInsets::new(3.0, 10.0, 3.0, 10.0))
+        // Compact control; the header's own band carries the hover.
+        .with_padding(EdgeInsets::new(3.0, 6.0, 3.0, 6.0))
         .with_corner_radius(7.0)
-        .with_hover_token(ColorToken::Selected)
+        .with_quiet_hover()
         .with_on_click(move || (on_review.borrow_mut())())
         .finish()
 }

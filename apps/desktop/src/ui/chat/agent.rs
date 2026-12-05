@@ -506,7 +506,7 @@ pub fn build_agent_chat(
         .unwrap_or(state.window_size.y);
     let available = goble_ui::geometry::vec2f(
         (state.window_size.x - sidebar_w - panel_w).max(0.0),
-        (pane_height - 140.0).max(0.0),
+        (pane_height - 160.0).max(0.0),
     );
     let mut chat = ChatView::new()
         .with_empty_available(available)

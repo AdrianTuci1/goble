@@ -1578,15 +1578,8 @@ impl ChatComposer {
         // a darker `Surface` casing and the reference's `SurfaceRaised` hover
         // band. The `…` names in the chip stay one line.
         let menu_style = PopupMenuStyle {
-            label_size: 14.0,
-            description_size: 12.0,
-            row_height: Some(30.0),
-            row_radius: Some(8.0),
-            description_row_height: 44.0,
-            hover_fill: Some(ColorToken::SurfaceRaised),
-            panel_fill: ColorToken::Surface,
-            shadow: true,
             submenu_width: Some(SSH_MENU_WIDTH),
+            ..PopupMenuStyle::popover()
         };
         if let Some(label) = self
             .harness_label
@@ -1889,6 +1882,7 @@ impl ChatComposer {
                     mode.display_description()
                 ))
                 .with_tray_side(PillTraySide::Above)
+                .with_menu_style(PopupMenuStyle::popover())
                 .with_menu_max_width(popover::WIDTH);
         if let Some(cb) = self.on_select_approval_mode.clone() {
             let items = ApprovalMode::DISPLAY_ORDER

@@ -148,6 +148,29 @@ fn completed_messages() -> Vec<ChatMessage> {
     vec![user_message(), turn, answer]
 }
 
+/// The reference plan content: a title plus a wrapped paragraph, so the
+/// preview shows the description starting on the title's own left edge.
+fn alignment_messages() -> Vec<ChatMessage> {
+    let plan = call(
+        "plan-target",
+        "update_plan",
+        r#"{"title":"Fsd V15 V2 Blueprint","description":"Complete English technical blueprint for FSD-v15 Architecture (Driving Policy V2 Dual-System VLA + Reality View V2 SANA-Sprint Self-Forcing), +32.5% more distant drone cam pose (-14.5m, 9.0m, -17 deg, 84 deg FOV), Modal Volume synchronization, and RunPod cost estimates.","plan":[{"step":"Draft the blueprint","status":"completed"}]}"#,
+        ToolCallStatus::Finished,
+        Some("plan recorded"),
+        None,
+    );
+    let answer = ChatMessage::from_markdown(
+        ChatRole::Assistant,
+        "The blueprint is recorded as an artifact.",
+    );
+    let turn = ChatMessage::new(
+        ChatRole::Assistant,
+        vec![ChatFragment::text("The plan is ready.")],
+    )
+    .with_tool_calls(vec![plan]);
+    vec![turn, answer]
+}
+
 fn main() -> anyhow::Result<()> {
     let mut out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/design/previews");
     let mut args = std::env::args().skip(1);
@@ -206,6 +229,12 @@ fn main() -> anyhow::Result<()> {
             completed_messages(),
             TurnStatus::Idle,
             860.0,
+        )?;
+        render(
+            "plan-card-alignment",
+            alignment_messages(),
+            TurnStatus::Idle,
+            380.0,
         )?;
     }
     Ok(())

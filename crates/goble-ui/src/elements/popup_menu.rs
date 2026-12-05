@@ -67,6 +67,11 @@ pub struct PopupMenuStyle {
     pub row_radius: Option<f32>,
     /// A row's height when it carries a description.
     pub description_row_height: f32,
+    /// The total vertical padding a row adds around its own content, split
+    /// evenly above and below. When set, it sizes the row from its type
+    /// (label, optional description, and the two lines' gap) instead of the
+    /// fixed `row_height` / `description_row_height` measurements.
+    pub row_padding_y: Option<f32>,
     /// The fill under the pointer / keyboard row. `None` keeps the shared
     /// casing's quiet `SurfaceRaised`-over-`Selected` band.
     pub hover_fill: Option<ColorToken>,
@@ -78,6 +83,34 @@ pub struct PopupMenuStyle {
     pub submenu_width: Option<f32>,
 }
 
+impl PopupMenuStyle {
+    /// The current popover scale: the Pie menus' 14pt label and 12pt
+    /// description over the `Surface` casing, a `SurfaceRaised` hover band and
+    /// the soft shadow every floating surface draws. The sidebar's view
+    /// options and the composer's approval modes share this scale.
+    pub fn popover() -> Self {
+        Self {
+            label_size: 14.0,
+            description_size: 12.0,
+            row_height: Some(30.0),
+            row_radius: Some(8.0),
+            description_row_height: 44.0,
+            row_padding_y: None,
+            hover_fill: Some(ColorToken::SurfaceRaised),
+            panel_fill: ColorToken::Surface,
+            shadow: true,
+            submenu_width: None,
+        }
+    }
+
+    /// Size every row from its content plus `padding` of vertical breathing
+    /// room, the rhythm the sidebar's checklist-style options ask for.
+    pub fn with_row_padding_y(mut self, padding: f32) -> Self {
+        self.row_padding_y = Some(padding.max(0.0));
+        self
+    }
+}
+
 impl Default for PopupMenuStyle {
     fn default() -> Self {
         Self {
@@ -86,6 +119,7 @@ impl Default for PopupMenuStyle {
             row_height: None,
             row_radius: None,
             description_row_height: POPUP_ITEM_WITH_DESCRIPTION_HEIGHT,
+            row_padding_y: None,
             hover_fill: None,
             panel_fill: ColorToken::SurfaceRaised,
             shadow: false,
@@ -905,6 +939,19 @@ impl PopupMenu {
     fn height_for(&self, item: &PopupMenuItem) -> f32 {
         if item.header {
             return if item.icon.is_some() { 34.0 } else { 26.0 };
+        }
+        if let Some(padding) = self.style.row_padding_y {
+            // The row's content is the label line plus, when present, the
+            // two-point gap and the description line. Text uses the default
+            // 1.2 line box (see `Text::DEFAULT_LINE_HEIGHT`), so the row can
+            // be measured before its content is built.
+            let label = self.style.label_size * 1.2;
+            let description = item
+                .description
+                .as_ref()
+                .map(|_| 2.0 + self.style.description_size * 1.2)
+                .unwrap_or(0.0);
+            return label + description + padding;
         }
         if item.description.is_some() {
             return self.style.description_row_height;
@@ -3914,17 +3961,7 @@ mod composer_menu_tests {
     #[test]
     fn the_composer_style_draws_14_12_rows_and_skips_a_header() {
         let app = AppContext::default();
-        let style = PopupMenuStyle {
-            label_size: 14.0,
-            description_size: 12.0,
-            row_height: Some(30.0),
-            row_radius: Some(8.0),
-            description_row_height: 44.0,
-            hover_fill: Some(ColorToken::SurfaceRaised),
-            panel_fill: ColorToken::Surface,
-            shadow: true,
-            submenu_width: None,
-        };
+        let style = PopupMenuStyle::popover();
         let items = vec![
             PopupMenuItem::new("Recent").as_header(),
             PopupMenuItem::new("worker2")

@@ -307,6 +307,16 @@ pub const FIELDS: &[ConfigFieldSpec] = &[
         secret: false,
     },
     ConfigFieldSpec {
+        path: &["app", "reduce_motion"],
+        label: "Reduce motion",
+        description: "Stop ambient motion in the interface.",
+        kind: FieldKind::Bool,
+        default: Some("false"),
+        page: SettingsPage::Appearance,
+        secret: false,
+    },
+    ConfigFieldSpec {
+>>>>>>> 35d15e48 (chore(settings): finish queue integrations and previews)
         path: &["app", "vim_mode"],
         label: "Vim mode",
         description: "Modal editing in the rich input.",

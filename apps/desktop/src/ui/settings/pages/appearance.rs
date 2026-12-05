@@ -114,7 +114,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
                 state,
                 "app.reduce_motion",
                 "Reduce motion",
-                "Stop ambient animation such as the running tool shimmer.",
+                "Stop ambient motion in the interface.",
                 false,
             )),
     );

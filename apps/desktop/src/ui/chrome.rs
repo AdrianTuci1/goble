@@ -654,9 +654,11 @@ pub fn build_chrome_row(
             .with_corner_radius(12.0)
             .with_padding(EdgeInsets::new(10.0, 3.0, 10.0, 3.0))
             .finish();
+        let hover = accent.mix(&app.theme.color(ColorToken::Text), 0.18);
         let update = HoverRow::new(pill)
             .with_padding(EdgeInsets::default())
-            .with_hover_token(ColorToken::Selected)
+            .with_corner_radius(12.0)
+            .with_hover_color(hover)
             .with_on_click(move || {
                 (dispatch.borrow_mut())(crate::ui::settings::state::SettingsAction::InstallUpdate)
             })

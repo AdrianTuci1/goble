@@ -34,6 +34,9 @@ pub struct HoverRow {
     /// raised surface resolve to the same colour there (DSH's menu rows fill
     /// with their interactive-hover step, which is visible on the card).
     hover_token: ColorToken,
+    /// An explicit hover fill, used when the hover must be a shift of a
+    /// custom surface (the accent Update pill) rather than a theme token.
+    hover_color: Option<crate::color::ColorU>,
     /// The room the hover band takes around the row's own bounds, without
     /// changing what the row measures or where its content sits. A tool row
     /// uses it so its hover reads as a card around the words rather than a
@@ -65,6 +68,7 @@ impl HoverRow {
             padding: EdgeInsets::uniform(0.0),
             corner_radius: 0.0,
             hover_token: ColorToken::Hover,
+            hover_color: None,
             hover_inset: EdgeInsets::uniform(0.0),
             hover_highlight: true,
             top_rounded_only: false,
@@ -121,6 +125,11 @@ impl HoverRow {
     /// Round the hover band's top corners only; the bottom edge stays square.
     pub fn with_top_rounded_hover(mut self) -> Self {
         self.top_rounded_only = true;
+        self
+    }
+
+    pub fn with_hover_color(mut self, color: crate::color::ColorU) -> Self {
+        self.hover_color = Some(color);
         self
     }
 
@@ -224,7 +233,9 @@ impl Element for HoverRow {
             };
             if let Some(token) = background {
                 if let Some(renderer) = ctx.renderer.as_mut() {
-                    let color = app.theme.color(token);
+                    let color = self
+                        .hover_color
+                        .unwrap_or_else(|| app.theme.color(token));
                     if self.corner_radius > 0.0 {
                         renderer.fill_rounded_rect(bounds, color, self.corner_radius);
                         if self.top_rounded_only {

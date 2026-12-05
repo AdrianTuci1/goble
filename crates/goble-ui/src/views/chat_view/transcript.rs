@@ -2039,11 +2039,16 @@ impl ChatView {
                 if let (Some(summary), Some(on_review)) =
                     (summary, self.on_review_changes.clone())
                 {
+                    let on_open = self.on_open_changed_file.clone().unwrap_or_else(|| {
+                        Rc::new(RefCell::new(|_: String| {}))
+                            as Rc<RefCell<dyn FnMut(String)>>
+                    });
                     closing = closing.with_child(build_changed_files_card(
                         app,
                         &summary,
                         self.changed_files_open.clone(),
                         on_review,
+                        on_open,
                     ));
                     has_closing = true;
                 }

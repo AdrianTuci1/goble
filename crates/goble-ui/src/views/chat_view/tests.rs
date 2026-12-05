@@ -4698,10 +4698,13 @@ fn a_completed_turn_shows_its_changed_files_and_review_action() {
     let open = Rc::new(RefCell::new(false));
     let reviewed = Rc::new(RefCell::new(0usize));
     let reviewed_cb = reviewed.clone();
+    let opened = Rc::new(RefCell::new(String::new()));
+    let opened_cb = opened.clone();
     let mut view = ChatView::new()
         .with_messages(vec![message])
         .with_changed_files_open(open.clone())
         .with_on_review_changes(move || *reviewed_cb.borrow_mut() += 1)
+        .with_on_open_changed_file(move |path| *opened_cb.borrow_mut() = path)
         .finish();
     let commands = render_element(&mut view, vec2f(700.0, 800.0), &app);
     let texts: Vec<&str> = commands
@@ -4766,6 +4769,31 @@ fn a_completed_turn_shows_its_changed_files_and_review_action() {
         texts.iter().any(|text| *text == "+3") && texts.iter().any(|text| *text == "-1"),
         "the row carries its own counts: {texts:?}"
     );
+    let file = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { origin, text, .. } if text == "a.rs" => Some(*origin),
+            _ => None,
+        })
+        .expect("the file row");
+    for event in [
+        DispatchedEvent::MouseDown {
+            position: file + vec2f(6.0, 4.0),
+            button: 0,
+        },
+        DispatchedEvent::MouseUp {
+            position: file + vec2f(6.0, 4.0),
+            button: 0,
+        },
+    ] {
+        view.dispatch_event(&event, &mut ctx, &app);
+    }
+    assert_eq!(
+        *opened.borrow(),
+        "src/a.rs",
+        "the file row opens the file itself, not Review"
+    );
+    assert_eq!(*reviewed.borrow(), 1, "only Review opens the Review tab");
 
     // A turn with no recorded diff draws no card.
     let clean = ChatMessage::new(
@@ -4975,6 +5003,7 @@ fn the_changed_files_card_expands_from_its_header() {
         &summary,
         open.clone(),
         Rc::new(RefCell::new(|| {})),
+        Rc::new(RefCell::new(|_: String| {})),
     );
     let commands = render_element(&mut card, vec2f(700.0, 800.0), &app);
     let texts: Vec<String> = commands
@@ -5029,6 +5058,7 @@ fn the_changed_files_card_expands_from_its_header() {
         &summary,
         open.clone(),
         Rc::new(RefCell::new(|| {})),
+        Rc::new(RefCell::new(|_: String| {})),
     );
     let commands = render_element(&mut card, vec2f(700.0, 800.0), &app);
     let texts: Vec<String> = commands
@@ -5072,6 +5102,7 @@ fn a_single_file_card_shows_its_count_and_skips_zero_counts() {
         &summary,
         Rc::new(RefCell::new(true)),
         Rc::new(RefCell::new(|| {})),
+        Rc::new(RefCell::new(|_: String| {})),
     );
     let commands = render_element(&mut card, vec2f(700.0, 800.0), &app);
     let texts: Vec<String> = commands

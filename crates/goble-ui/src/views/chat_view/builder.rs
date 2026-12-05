@@ -369,6 +369,13 @@ impl ChatView {
         self
     }
 
+    /// A changed-file row opens that file in the side panel's file tab; the
+    /// Review action still opens the whole-diff Review tab.
+    pub fn with_on_open_changed_file<F: FnMut(String) + 'static>(mut self, callback: F) -> Self {
+        self.on_open_changed_file = Some(Rc::new(RefCell::new(callback)));
+        self
+    }
+
     /// The end-of-turn artifact card's open action. The callback receives the
     /// artifact's absolute path, the same value the Artifacts list hands its
     /// opener.

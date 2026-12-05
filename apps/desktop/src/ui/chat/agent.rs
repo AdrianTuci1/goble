@@ -565,6 +565,24 @@ pub fn build_agent_chat(
                 }
             }
         })
+        // A changed-file row opens its file in the side panel's file tab. The
+        // diff stores repository-relative paths, so resolve them against the
+        // pane's working directory; an absolute path is used as it is.
+        .with_on_open_changed_file({
+            let open = actions.on_open_file_side.clone();
+            let cwd = session.composer_path.clone();
+            move |path: String| {
+                let resolved = if std::path::Path::new(&path).is_absolute() {
+                    path
+                } else {
+                    std::path::Path::new(&cwd)
+                        .join(&path)
+                        .to_string_lossy()
+                        .to_string()
+                };
+                (open.borrow_mut())(resolved);
+            }
+        })
         // The end-of-turn artifact card opens through the Artifacts list's own
         // action: one opener for every surface that shows a `.goble` document.
         .with_on_open_artifact({
@@ -599,7 +617,21 @@ pub fn build_agent_chat(
         .with_on_action(chat_action_relay(
             on_open_url,
             actions.on_copy_terminal.clone(),
-            actions.on_explorer_file_click.clone(),
+            {
+                let open = actions.on_open_file_side.clone();
+                let cwd = session.composer_path.clone();
+                Rc::new(std::cell::RefCell::new(move |path: String| {
+                    let resolved = if std::path::Path::new(&path).is_absolute() {
+                        path
+                    } else {
+                        std::path::Path::new(&cwd)
+                            .join(&path)
+                            .to_string_lossy()
+                            .to_string()
+                    };
+                    (open.borrow_mut())(resolved);
+                })) as Rc<std::cell::RefCell<dyn FnMut(String)>>
+            },
             Some(on_open_sub_agent.clone()),
             Some(on_stop_sub_agent.clone()),
             Some(on_stop_tool),

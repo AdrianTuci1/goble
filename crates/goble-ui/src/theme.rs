@@ -183,12 +183,12 @@ impl Theme {
         self.surface = surface;
         // Secondary is not a user channel any more: it is the near-background
         // panel tone derived from the background and the foreground. Mixing
-        // only ~6% toward the text keeps the split secondary|background barely
+        // only ~2% toward the text keeps the split secondary|background barely
         // visible but never a different hue. A stale `[theme] secondary` value
         // passed here is ignored, so the derived tone always wins.
         let bg = bg.unwrap_or(self.colors.bg);
         let fg = primary.unwrap_or(self.colors.text);
-        let derived = bg.mix(&fg, 0.06);
+        let derived = bg.mix(&fg, 0.02);
         self.secondary = Some(derived);
         let explicit_surface = self.surface.is_some();
         if !explicit_surface {

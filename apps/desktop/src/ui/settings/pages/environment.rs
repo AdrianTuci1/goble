@@ -36,9 +36,6 @@ pub const PAGE_DESCRIPTION: &str =
 /// The blue action buttons' ink. It is white in both themes, like the
 /// reference's primary buttons over the accent fill.
 const ACCENT_INK: ColorU = ColorU::new(0xff, 0xff, 0xff, 0xff);
-/// The reference's primary blue, held independent of the theme accent so the
-/// Add/Save actions read blue in every preset and both colour schemes.
-const ACCENT_BLUE: ColorU = ColorU::new(0x2f, 0x6b, 0xf6, 0xff);
 
 /// The page model. The Environment body is element-built (see [`render_body`]),
 /// so the generic section list is empty; the `PageBody` marker tells the shared
@@ -321,17 +318,16 @@ fn icon_button(
 }
 
 fn action_button(
-    _app: &AppContext,
+    app: &AppContext,
     label: &str,
     action: SettingsAction,
     actions: &SettingsActions,
 ) -> Box<dyn Element> {
     let dispatch = actions.dispatch.clone();
     SettingsButton::new(label)
-        .with_icon("plus")
         .primary()
         .with_height(30.0)
-        .with_fill(ACCENT_BLUE)
+        .with_fill(app.theme.color(ColorToken::Accent))
         .with_ink(ACCENT_INK)
         .with_on_click(move || (dispatch.borrow_mut())(action.clone()))
         .finish()
@@ -691,7 +687,7 @@ fn variable_form(
 }
 
 fn footer(
-    _app: &AppContext,
+    app: &AppContext,
     modal: &EnvironmentModal,
     actions: &SettingsActions,
 ) -> Box<dyn Element> {
@@ -708,7 +704,7 @@ fn footer(
     let save = SettingsButton::new(save_label)
         .primary()
         .with_height(32.0)
-        .with_fill(ACCENT_BLUE)
+        .with_fill(app.theme.color(ColorToken::Accent))
         .with_ink(ACCENT_INK)
         .with_on_click(move || (save_dispatch.borrow_mut())(SettingsAction::EnvSaveModal))
         .finish();

@@ -5,7 +5,9 @@
 //! environment, and one rounded 1px card that holds either the empty sentence
 //! or the saved rows. The Add/Edit overlays are modal dialogs — a scrim, a
 //! rounded-16 card and a 1px border — not the settings side sheet, so they own
-//! the window while they are up.
+//! the window while they are up. The rows' Delete opens the same modal
+//! primitive as a destructive confirmation; only its Delete button removes the
+//! entry, while x/Cancel dismiss it.
 //!
 //! Values are write-only: a saved row paints bullets, never the stored value.
 
@@ -39,6 +41,13 @@ const ACCENT_INK: ColorU = ColorU::new(0xff, 0xff, 0xff, 0xff);
 /// The reference's primary blue, held independent of the theme accent so the
 /// Add/Save actions read blue in every preset and both colour schemes.
 const ACCENT_BLUE: ColorU = ColorU::new(0x2f, 0x6b, 0xf6, 0xff);
+
+/// The reference delete confirmation's red. Held independent of the theme
+/// error token so the destructive action keeps the reference's soft red in
+/// both colour schemes; its label is white.
+const DANGER_RED: ColorU = ColorU::new(0xde, 0x55, 0x55, 0xff);
+/// The delete action's label ink, white over [`DANGER_RED`] in both themes.
+const DANGER_INK: ColorU = ColorU::new(0xff, 0xff, 0xff, 0xff);
 
 /// The page model. The Environment body is element-built (see [`render_body`]),
 /// so the generic section list is empty; the `PageBody` marker tells the shared
@@ -350,6 +359,24 @@ pub fn render_modal(
     actions: &SettingsActions,
 ) -> Option<Box<dyn Element>> {
     let modal = settings.environment_modal.as_ref()?;
+    // The confirmation is the same modal primitive with a destructive footer,
+    // not a second dialog type.
+    if let EnvironmentModal::DeleteSecret(name) = modal {
+        return Some(delete_confirmation(
+            app,
+            "Delete Network Secret",
+            name,
+            actions,
+        ));
+    }
+    if let EnvironmentModal::DeleteVariable { name, .. } = modal {
+        return Some(delete_confirmation(
+            app,
+            "Delete Environment Variable",
+            name,
+            actions,
+        ));
+    }
     let (title, description, body) = match modal {
         EnvironmentModal::Secret(form) => (
             "Add Network Secret",
@@ -361,6 +388,9 @@ pub fn render_modal(
             "Code in the environment can read this value directly. Use Network Secrets for API keys instead.",
             variable_form(app, settings, form, actions),
         ),
+        EnvironmentModal::DeleteSecret(_) | EnvironmentModal::DeleteVariable { .. } => {
+            unreachable!("delete confirmations returned above")
+        }
     };
     Some(
         Container::new(
@@ -381,6 +411,71 @@ pub fn render_modal(
         .with_corner_radius(16.0)
         .finish(),
     )
+}
+
+/// The delete confirmation matching `settings-delete-secret.webp`: title, x,
+/// the body sentence quoting the entry's display name, then right-aligned
+/// neutral Cancel and destructive-red Delete pills.
+fn delete_confirmation(
+    app: &AppContext,
+    title: &str,
+    name: &str,
+    actions: &SettingsActions,
+) -> Box<dyn Element> {
+    let body =
+        format!("Are you sure you want to delete {name}? Deleted secrets cannot be recovered.");
+    Container::new(
+        Flex::column()
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_child(title_row(app, title, actions))
+            .with_child(gap(20.0))
+            .with_child(
+                Text::new(body)
+                    .with_font_size(15.0)
+                    .with_line_height(1.5)
+                    .with_color(app.theme.color(ColorToken::Text))
+                    .finish(),
+            )
+            .with_child(gap(28.0))
+            .with_child(delete_footer(app, actions))
+            .finish(),
+    )
+    .with_padding(EdgeInsets::uniform(24.0))
+    .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
+    .with_border(Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)))
+    .with_corner_radius(16.0)
+    .finish()
+}
+
+/// The confirmation's right-aligned actions: a neutral pill that dismisses
+/// without deleting, and the destructive red pill that removes the entry.
+fn delete_footer(app: &AppContext, actions: &SettingsActions) -> Box<dyn Element> {
+    let cancel_dispatch = actions.dispatch.clone();
+    let delete_dispatch = actions.dispatch.clone();
+    let cancel = SettingsButton::new("Cancel")
+        .primary()
+        .with_fill(app.theme.color(ColorToken::Selected))
+        .with_ink(app.theme.color(ColorToken::Text))
+        .with_height(32.0)
+        .pill()
+        .with_on_click(move || (cancel_dispatch.borrow_mut())(SettingsAction::EnvCloseModal))
+        .finish();
+    let delete = SettingsButton::new("Delete")
+        .primary()
+        .with_fill(DANGER_RED)
+        .with_ink(DANGER_INK)
+        .with_height(32.0)
+        .pill()
+        .with_on_click(move || (delete_dispatch.borrow_mut())(SettingsAction::EnvConfirmDelete))
+        .finish();
+    Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_main_axis_alignment(MainAxisAlignment::End)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(12.0)
+        .with_child(cancel)
+        .with_child(delete)
+        .finish()
 }
 
 fn title_row(app: &AppContext, title: &str, actions: &SettingsActions) -> Box<dyn Element> {
@@ -700,6 +795,9 @@ fn footer(
     let save_label = match modal {
         EnvironmentModal::Secret(_) => "Save Secret",
         EnvironmentModal::Variable(_) => "Save Variable",
+        EnvironmentModal::DeleteSecret(_) | EnvironmentModal::DeleteVariable { .. } => {
+            unreachable!("delete confirmations use delete_footer")
+        }
     };
     let cancel = SettingsButton::new("Cancel")
         .with_height(32.0)

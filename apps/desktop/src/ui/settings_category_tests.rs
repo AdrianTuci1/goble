@@ -1415,12 +1415,9 @@ fn browser_download_location_updates_and_reports_a_missing_picker() {
     {
         let row = fixture.row(SettingsCategory::Connectors, "browser.download_location");
         assert_eq!(row.detail, "/tmp/goble-downloads");
-        assert!(row
-            .status
-            .as_ref()
-            .is_some_and(|(text, kind)| {
-                *kind == StatusKind::Success && text.contains("/tmp/goble-downloads")
-            }));
+        assert!(row.status.as_ref().is_some_and(|(text, kind)| {
+            *kind == StatusKind::Success && text.contains("/tmp/goble-downloads")
+        }));
     }
     // The real action asks the platform picker. A target with no chooser must
     // not silently change the path.
@@ -1517,6 +1514,7 @@ fn browser_edit_opens_rules_editor_and_save_round_trips() {
     assert_eq!(form.denied, "https://allowed.example/private");
 }
 
+// ---------------------------------------------------------------------------
 // Settings -> Environment (the former Secrets page)
 // ---------------------------------------------------------------------------
 
@@ -1603,7 +1601,9 @@ fn adding_a_network_secret_updates_the_list_and_masks_the_value() {
         "the saved value is masked: {commands:?}"
     );
     assert!(
-        !commands.iter().any(|text| text.contains("sk-live-super-secret")),
+        !commands
+            .iter()
+            .any(|text| text.contains("sk-live-super-secret")),
         "the saved value never reaches the page: {commands:?}"
     );
     // The badge follows the list.
@@ -1631,10 +1631,7 @@ fn adding_an_environment_variable_updates_the_list() {
     for (field, value) in [
         (EnvironmentField::VariableName, "App Environment"),
         (EnvironmentField::VariableKey, "APP_ENV"),
-        (
-            EnvironmentField::VariableValue,
-            "line one\nline two",
-        ),
+        (EnvironmentField::VariableValue, "line one\nline two"),
     ] {
         fixture.dispatch(SettingsAction::EnvModalField {
             field,
@@ -1831,7 +1828,226 @@ fn the_environment_overlay_closes_and_rows_edit_and_delete() {
     }
 
     fixture.dispatch(SettingsAction::EnvDeleteSecret("Renamed".to_string()));
-    assert!(fixture.state.borrow().settings.network_secrets.is_empty());
+    {
+        let state = fixture.state.borrow();
+        assert_eq!(
+            state.settings.environment_modal,
+            Some(crate::ui::settings::state::EnvironmentModal::DeleteSecret(
+                "Renamed".to_string()
+            )),
+            "the row's Delete opens the confirmation"
+        );
+        assert_eq!(state.settings.network_secrets.len(), 1, "not deleted yet");
+    }
+    fixture.dispatch(SettingsAction::EnvConfirmDelete);
+    {
+        let state = fixture.state.borrow();
+        assert!(state.settings.network_secrets.is_empty());
+        assert!(state.settings.environment_modal.is_none(), "confirm closes");
+    }
+}
+
+/// The delete confirmation never removes an entry until its Delete action:
+/// x/Cancel dismiss without deleting; Delete removes and closes.
+#[test]
+fn the_delete_confirmation_only_deletes_when_confirmed() {
+    use crate::ui::settings::state::{EnvironmentField, EnvironmentModal};
+
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    fixture.dispatch(SettingsAction::EnvOpenSecret);
+    for (field, value) in [
+        (EnvironmentField::SecretName, "Keep Me"),
+        (EnvironmentField::SecretValue, "secret"),
+        (EnvironmentField::AllowedHosts, "api.example.com"),
+    ] {
+        fixture.dispatch(SettingsAction::EnvModalField {
+            field,
+            value: value.to_string(),
+        });
+    }
+    fixture.dispatch(SettingsAction::EnvSaveModal);
+    assert_eq!(fixture.state.borrow().settings.network_secrets.len(), 1);
+
+    // The row opens the confirmation; x/Cancel is EnvCloseModal and keeps it.
+    fixture.dispatch(SettingsAction::EnvDeleteSecret("Keep Me".to_string()));
+    {
+        let state = fixture.state.borrow();
+        assert_eq!(
+            state.settings.environment_modal,
+            Some(EnvironmentModal::DeleteSecret("Keep Me".to_string()))
+        );
+        assert_eq!(state.settings.network_secrets.len(), 1);
+    }
+    fixture.dispatch(SettingsAction::EnvCloseModal);
+    {
+        let state = fixture.state.borrow();
+        assert!(state.settings.environment_modal.is_none());
+        assert_eq!(
+            state.settings.network_secrets.len(),
+            1,
+            "dismissing the confirmation never deletes"
+        );
+    }
+
+    // Confirm is the only action that removes the entry, and it closes too.
+    fixture.dispatch(SettingsAction::EnvDeleteSecret("Keep Me".to_string()));
+    fixture.dispatch(SettingsAction::EnvConfirmDelete);
+    {
+        let state = fixture.state.borrow();
+        assert!(state.settings.environment_modal.is_none(), "confirm closes");
+        assert!(state.settings.network_secrets.is_empty());
+    }
+
+    // The variable row uses the same flow with its own title/body name.
+    fixture.dispatch(SettingsAction::EnvOpenVariable);
+    for (field, value) in [
+        (EnvironmentField::VariableName, "App Environment"),
+        (EnvironmentField::VariableKey, "APP_ENV"),
+        (EnvironmentField::VariableValue, "production"),
+    ] {
+        fixture.dispatch(SettingsAction::EnvModalField {
+            field,
+            value: value.to_string(),
+        });
+    }
+    fixture.dispatch(SettingsAction::EnvSaveModal);
+    assert_eq!(
+        fixture.state.borrow().settings.environment_variables.len(),
+        1
+    );
+
+    fixture.dispatch(SettingsAction::EnvDeleteVariableByKey(
+        "APP_ENV".to_string(),
+    ));
+    assert_eq!(
+        fixture.state.borrow().settings.environment_modal,
+        Some(EnvironmentModal::DeleteVariable {
+            key: "APP_ENV".to_string(),
+            name: "App Environment".to_string(),
+        })
+    );
+    fixture.dispatch(SettingsAction::EnvCloseModal);
+    assert_eq!(
+        fixture.state.borrow().settings.environment_variables.len(),
+        1,
+        "dismissing the variable confirmation never deletes"
+    );
+
+    fixture.dispatch(SettingsAction::EnvDeleteVariableByKey(
+        "APP_ENV".to_string(),
+    ));
+    fixture.dispatch(SettingsAction::EnvConfirmDelete);
+    {
+        let state = fixture.state.borrow();
+        assert!(state.settings.environment_modal.is_none(), "confirm closes");
+        assert!(state.settings.environment_variables.is_empty());
+    }
+}
+
+/// The confirmation is the reference modal: the title, x, body sentence and
+/// the right-aligned neutral Cancel plus destructive-red Delete pill.
+#[test]
+fn the_delete_confirmation_draws_the_reference_copy() {
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    let app = AppContext::default();
+    let actions = crate::actions::settings_actions::make_settings_actions(
+        std::rc::Rc::clone(&fixture.state),
+        Some(Arc::clone(&fixture.desktop)),
+        std::rc::Rc::new(std::cell::RefCell::new(crate::media::MediaState::mock())),
+    );
+
+    fixture.dispatch(SettingsAction::EnvDeleteSecret("test".to_string()));
+    {
+        let state = fixture.state.borrow();
+        let panel = pages::environment::render_modal(&app, &state.settings, &actions)
+            .expect("the delete confirmation is open");
+        let mut dialog = goble_ui::Dialog::new(panel)
+            .with_open(true)
+            .with_width(530.0)
+            .finish();
+        let commands = render_element(&mut dialog, vec2f(700.0, 900.0), &app);
+        let texts: Vec<String> = commands
+            .iter()
+            .filter_map(|command| match command {
+                goble_ui::render::RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        for expected in ["Delete Network Secret", "Cancel", "Delete"] {
+            assert!(
+                drawn_contains(&texts, expected),
+                "the delete confirmation draws {expected:?}; got {texts:?}"
+            );
+        }
+        let copy = texts.join(" ");
+        assert!(
+            copy.contains("Are you sure you want to delete test?"),
+            "the body quotes the name: {texts:?}"
+        );
+        assert!(
+            copy.contains("Deleted secrets cannot be recovered."),
+            "the body carries the reference sentence: {texts:?}"
+        );
+        assert!(
+            !drawn_contains(&texts, "Paste .env"),
+            "the confirmation is not the add form: {texts:?}"
+        );
+        // The destructive action is the reference's solid red pill.
+        assert!(
+            commands.iter().any(|command| matches!(
+                command,
+                goble_ui::render::RenderCommand::FillRect {
+                    color,
+                    corner_radius,
+                    ..
+                } if *color == goble_ui::color::ColorU::new(0xde, 0x55, 0x55, 0xff)
+                    && (*corner_radius - 16.0).abs() < 0.01
+            )),
+            "the Delete action is a fully rounded red pill: {commands:?}"
+        );
+    }
+
+    // The same confirmation for a variable changes only the title (and name).
+    fixture.dispatch(SettingsAction::EnvCloseModal);
+    fixture.dispatch(SettingsAction::EnvDeleteVariableByKey(
+        "APP_ENV".to_string(),
+    ));
+    // The absent entry reports instead of opening; seed it through the page's
+    // own state shape to paint the variable confirmation.
+    fixture
+        .state
+        .borrow_mut()
+        .settings
+        .environment_variables
+        .push(crate::ui::settings::state::EnvironmentVariableEntry {
+            name: "App Environment".to_string(),
+            key: "APP_ENV".to_string(),
+            value: "production".to_string(),
+        });
+    fixture.dispatch(SettingsAction::EnvDeleteVariableByKey(
+        "APP_ENV".to_string(),
+    ));
+    {
+        let state = fixture.state.borrow();
+        let panel = pages::environment::render_modal(&app, &state.settings, &actions)
+            .expect("the variable delete confirmation is open");
+        let mut dialog = goble_ui::Dialog::new(panel)
+            .with_open(true)
+            .with_width(530.0)
+            .finish();
+        let commands = render_element(&mut dialog, vec2f(700.0, 900.0), &app);
+        let texts: Vec<String> = commands
+            .iter()
+            .filter_map(|command| match command {
+                goble_ui::render::RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(drawn_contains(&texts, "Delete Environment Variable"));
+        let copy = texts.join(" ");
+        assert!(copy.contains("Are you sure you want to delete App Environment?"));
+        assert!(copy.contains("Deleted secrets cannot be recovered."));
+    }
 }
 
 /// The Paste .env parser takes the first KEY=VALUE line, skipping comments,
@@ -1845,7 +2061,10 @@ fn pasting_a_dotenv_line_fills_the_modal_fields() {
         parsed,
         Some(("APP_ENV".to_string(), "production".to_string()))
     );
-    assert_eq!(crate::actions::settings_actions::parse_env_variable("nope"), None);
+    assert_eq!(
+        crate::actions::settings_actions::parse_env_variable("nope"),
+        None
+    );
 
     // The modal's Paste .env action reads the clipboard and fills the fields.
     let fixture = Fixture::new(SEEDED_CONFIG);

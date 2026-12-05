@@ -45,6 +45,31 @@ name = "DeepSeek V4 Flash"
 api_key = "sk-preview"
 "#;
 
+/// The masked rows used behind the saved list and the delete confirmation.
+fn seed_saved_rows(s: &mut UiState) {
+    s.settings.network_secrets = vec![
+        NetworkSecretEntry {
+            name: "Service API Key".to_string(),
+            value: "sk-live".to_string(),
+            allowed_hosts: "api.example.com, *.example.com".to_string(),
+            auth_format: 0,
+            placeholder_env: "SERVICE_API_KEY".to_string(),
+        },
+        NetworkSecretEntry {
+            name: "Build Token".to_string(),
+            value: "build".to_string(),
+            allowed_hosts: "builds.example.com".to_string(),
+            auth_format: 2,
+            placeholder_env: "BUILD_TOKEN".to_string(),
+        },
+    ];
+    s.settings.environment_variables = vec![EnvironmentVariableEntry {
+        name: "App Environment".to_string(),
+        key: "APP_ENV".to_string(),
+        value: "production".to_string(),
+    }];
+}
+
 fn paint_frame(
     app: &AppContext,
     root: &mut Box<dyn Element>,
@@ -163,28 +188,43 @@ fn main() -> anyhow::Result<()> {
             },
         )?;
         render_scene(&assets, &desktop, &preview_dir, size, "saved", dark, |s| {
-            s.settings.network_secrets = vec![
-                NetworkSecretEntry {
-                    name: "Service API Key".to_string(),
-                    value: "sk-live".to_string(),
-                    allowed_hosts: "api.example.com, *.example.com".to_string(),
-                    auth_format: 0,
-                    placeholder_env: "SERVICE_API_KEY".to_string(),
-                },
-                NetworkSecretEntry {
-                    name: "Build Token".to_string(),
-                    value: "build".to_string(),
-                    allowed_hosts: "builds.example.com".to_string(),
-                    auth_format: 2,
-                    placeholder_env: "BUILD_TOKEN".to_string(),
-                },
-            ];
-            s.settings.environment_variables = vec![EnvironmentVariableEntry {
-                name: "App Environment".to_string(),
-                key: "APP_ENV".to_string(),
-                value: "production".to_string(),
-            }];
+            seed_saved_rows(s);
         })?;
+        render_scene(
+            &assets,
+            &desktop,
+            &preview_dir,
+            size,
+            "delete-secret",
+            dark,
+            |s| {
+                seed_saved_rows(s);
+                s.settings.network_secrets = vec![NetworkSecretEntry {
+                    name: "test".to_string(),
+                    value: "sk-test".to_string(),
+                    allowed_hosts: "api.example.com".to_string(),
+                    auth_format: 0,
+                    placeholder_env: "TEST_KEY".to_string(),
+                }];
+                s.settings.environment_modal =
+                    Some(EnvironmentModal::DeleteSecret("test".to_string()));
+            },
+        )?;
+        render_scene(
+            &assets,
+            &desktop,
+            &preview_dir,
+            size,
+            "delete-variable",
+            dark,
+            |s| {
+                seed_saved_rows(s);
+                s.settings.environment_modal = Some(EnvironmentModal::DeleteVariable {
+                    key: "APP_ENV".to_string(),
+                    name: "App Environment".to_string(),
+                });
+            },
+        )?;
     }
 
     // Keep the tempdir alive until every frame has been painted.

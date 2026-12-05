@@ -354,6 +354,15 @@ pub struct EnvironmentVariableForm {
 pub enum EnvironmentModal {
     Secret(NetworkSecretForm),
     Variable(EnvironmentVariableForm),
+    /// The confirmation for deleting a saved network secret by name. The
+    /// entry is untouched until `EnvConfirmDelete`.
+    DeleteSecret(String),
+    /// The confirmation for deleting a saved environment variable. `key` is
+    /// the stable identity; `name` is the display name the body quotes.
+    DeleteVariable {
+        key: String,
+        name: String,
+    },
 }
 
 /// The auth formats the Add Network Secret select offers, in order.
@@ -400,6 +409,9 @@ impl EnvironmentField {
                 EnvironmentField::VariableKey,
                 EnvironmentField::VariableValue,
             ],
+            // The confirmation has no editable field: x/Cancel dismiss and
+            // Delete confirms, so Tab must not move a caret behind the modal.
+            EnvironmentModal::DeleteSecret(_) | EnvironmentModal::DeleteVariable { .. } => &[],
         }
     }
 }
@@ -1147,13 +1159,14 @@ pub enum SettingsAction {
     EnvOpenSecret,
     /// Open the Add Network Secret overlay prefilled for editing `name`.
     EnvEditSecret(String),
-    /// Delete one saved network secret.
+    /// Ask to delete one saved network secret: opens the confirmation modal.
     EnvDeleteSecret(String),
     /// Open the Add Environment Variable overlay with empty fields.
     EnvOpenVariable,
     /// Open the Add Environment Variable overlay prefilled for editing `key`.
     EnvEditVariable(String),
-    /// Delete one saved environment variable.
+    /// Ask to delete one saved environment variable: opens the confirmation
+    /// modal.
     EnvDeleteVariableByKey(String),
     /// Type into one field of the open environment overlay.
     EnvModalField {
@@ -1171,6 +1184,8 @@ pub enum SettingsAction {
     EnvSaveModal,
     /// Close the open overlay without saving.
     EnvCloseModal,
+    /// Delete the entry named by the open confirmation, then close it.
+    EnvConfirmDelete,
 
     // ---- agent setup ----------------------------------------------------
     /// Open the agent-led Remote setup conversation (asks for what is missing

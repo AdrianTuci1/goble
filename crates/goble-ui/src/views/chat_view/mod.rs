@@ -10,7 +10,10 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::elements::chat_content::{ChatAction, ChatMessage, SubAgentRow, ToolDisplayMode};
+use crate::elements::chat_content::{
+    ChatAction, ChatMessage, RunningWorkItem, RunningWorkKind, RunningWorkPanelState, SubAgentRow,
+    ToolDisplayMode,
+};
 use crate::elements::{
     ApprovalMode, AskUserUi, CommandProposalUi, DiffSummary, Element, LaneEdge, PanelScroll, Point,
     PopupMenuItem, ScrollState, SelectableText, ShortcutHint, SlashMenuItem, TerminalFilter,
@@ -23,6 +26,7 @@ use goble_core::llm::TokenUsage;
 use goble_core::ssh_command::SshSession;
 
 mod builder;
+mod artifact_card;
 mod changed_files_card;
 mod composer_overlay;
 mod element;
@@ -44,6 +48,29 @@ mod tests;
 /// The type lives with the tray element, so the composer can hold it without
 /// reaching into a view; this module re-exports it beside the pane that uses it.
 pub use crate::elements::ComposerModelTray;
+
+/// A request to reveal one transcript message: the host stores it while the
+/// frame reveals the row's painted position, then reads `applied` back so the
+/// request is spent exactly once.
+#[derive(Clone, Debug, Default)]
+pub struct MessageReveal {
+    /// The store id of the message to bring into view.
+    pub message_id: String,
+    /// The row's painted top, recorded by the transcript's probe each frame.
+    pub geometry: Rc<RefCell<Option<f32>>>,
+    /// Set by the transcript once it has scrolled the row into view.
+    pub applied: Rc<RefCell<bool>>,
+}
+
+impl MessageReveal {
+    pub fn new(message_id: impl Into<String>) -> Self {
+        Self {
+            message_id: message_id.into(),
+            geometry: Rc::new(RefCell::new(None)),
+            applied: Rc::new(RefCell::new(false)),
+        }
+    }
+}
 
 pub struct ChatView {
     header: Option<Box<dyn Element>>,
@@ -83,6 +110,20 @@ pub struct ChatView {
     /// thread), keyed by each card's own key, shared with the app so a card the
     /// user opened stays open across the rebuild.
     card_fold: Rc<RefCell<HashMap<String, bool>>>,
+    /// App-owned fold per completed turn, keyed by the turn's first message
+    /// id. A folded turn draws one compact batch row instead of every message
+    /// it holds; the app owns the map so the fold survives the rebuild.
+    turn_fold: Rc<RefCell<HashMap<String, bool>>>,
+    /// Whether older history exists beyond the loaded page.
+    history_has_more: bool,
+    /// The app's older-history request status: idle, loading or error.
+    history_status: crate::elements::HistoryLoadStatus,
+    /// Load the next older page (the sentinel's row, its retry, or the wheel
+    /// reaching the top edge).
+    on_load_older: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
+    /// App-owned per-message element cache, so unchanged rows are reused
+    /// across frames instead of rebuilt while a turn streams.
+    row_cache: Option<Rc<RefCell<crate::elements::ChatRowCache>>>,
     /// The live sub-agent records the tool-call rows read their status from,
     /// keyed by the id of the tool call that spawned each child; held by the
     /// app from S4's `chat:subagent_*` events and handed down every frame.
@@ -92,12 +133,22 @@ pub struct ChatView {
     /// The shared spinner phase a running child's card advances with, so its
     /// mark turns with the pane's dock and footer.
     spinner_phase: f32,
+    /// Whether the transcript draws the Knowledge Work layout: one summary
+    /// row instead of the individual tool chain. The app reads it from
+    /// Settings → General → Interface layout (`Software Engineering` default).
+    knowledge_work: bool,
+    /// Whether ambient motion (the running tool text's shimmer) is on. The app
+    /// sets it from `[app] reduce_motion`; reduced motion draws a still row.
+    animations: bool,
     /// The whole-transcript filter, applied to every terminal block (filtered
     /// via a bar above the transcript). App-owned so it survives the rebuild.
     global_terminal_filter: Option<TerminalFilter>,
     on_copy_terminal: Option<Rc<RefCell<dyn FnMut(String) + 'static>>>,
     empty_title: Option<String>,
     empty_subtitle: Option<String>,
+    /// The pane's own content size, when the app knows it, so the welcome can
+    /// drop its text/logo on panes too narrow or too short to hold them.
+    empty_available: Option<Vector2F>,
     /// The glyph the empty state leads with, above its title: a pane that
     /// starts on a kind of work (a cloud agent) names that with a mark.
     empty_icon: Option<&'static str>,
@@ -131,12 +182,24 @@ pub struct ChatView {
     changed_files_open: Rc<RefCell<bool>>,
     /// Opens the existing review pane from the turn's changed-files card.
     on_review_changes: Option<Rc<RefCell<dyn FnMut()>>>,
+    /// Opens the `.goble` document an end-of-turn artifact card names.
+    on_open_artifact: Option<Rc<RefCell<dyn FnMut(String)>>>,
     /// Whether the usage pill's details panel is open. App-owned so it survives
     /// the per-frame rebuild (the popover element is rebuilt every frame).
     usage_open: Rc<RefCell<bool>>,
     /// Fork the conversation into a new one. `None` on a surface that cannot
     /// (a mock/dev transcript with no store behind it).
     on_fork: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
+    /// The live tasks and subagents the closing footer counts and lists, and
+    /// the app-owned flag that keeps the hover popover open across the rebuild.
+    running_work: Vec<RunningWorkItem>,
+    running_work_open: Rc<RefCell<bool>>,
+    /// Stops the work item the popover's card names, carrying its kind and id.
+    on_stop_running_work: Option<Rc<RefCell<dyn FnMut(RunningWorkKind, String) + 'static>>>,
+    /// The panel the summary queued for the frame's last layer and its painted
+    /// rect, shared with this view so a press on a card reaches the card before
+    /// the transcript behind it.
+    running_work_overlay: Rc<RefCell<RunningWorkPanelState>>,
     composer_focused: bool,
     composer_model_label: Option<String>,
     composer_path: Option<String>,
@@ -156,9 +219,6 @@ pub struct ChatView {
     /// ships the owner's tighter inset so the input sits a few pixels lower
     /// than the shared card's standard gutter.
     composer_bottom_gutter: f32,
-    /// A host-built project pill shown above the composer (the app's project
-    /// picker); `None` for surfaces without one.
-    project_pill: Option<Box<dyn Element>>,
     /// The live turn-status footer: what the pane is doing, or what is still
     /// running once its turn stops. [`TurnStatus::Idle`] gives the row zero
     /// height, so it costs nothing when nothing is in flight.
@@ -199,6 +259,9 @@ pub struct ChatView {
     composer_attach_menu_highlight: Option<Rc<RefCell<Option<usize>>>>,
     composer_harness_items: Vec<PopupMenuItem>,
     composer_harness_menu_open: Rc<RefCell<bool>>,
+    composer_harness_submenu_index: Option<Rc<RefCell<Option<usize>>>>,
+    composer_harness_submenu_highlight: Option<Rc<RefCell<usize>>>,
+    composer_harness_submenu_keyboard: Option<Rc<std::cell::Cell<bool>>>,
     on_select_harness_item: Option<Rc<RefCell<dyn FnMut(usize) + 'static>>>,
     /// The pane's approval mode, drawn next to the model select. `None` on a
     /// surface with no agent turn to police; an agent view always has one.
@@ -210,6 +273,8 @@ pub struct ChatView {
     composer_approval_menu_highlight: Rc<RefCell<Option<usize>>>,
     on_select_approval_mode: Option<Rc<RefCell<dyn FnMut(ApprovalMode) + 'static>>>,
     composer_dir_items: Vec<PopupMenuItem>,
+    /// The folder chip's label: the working directory's display name.
+    composer_dir_label: Option<String>,
     composer_dir_menu_open: Rc<RefCell<bool>>,
     /// The directory tray's app-owned keyboard highlight.
     composer_dir_menu_highlight: Rc<RefCell<Option<usize>>>,
@@ -262,6 +327,20 @@ pub struct ChatView {
     queued_prompt: Option<String>,
     on_send_queued: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
     on_dismiss_queued: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
+    /// The Side Question origin's main-conversation text, drawn as the muted
+    /// header on each of that side conversation's user bubbles. `None` on a
+    /// normal conversation.
+    side_origin: Option<String>,
+    on_show_origin: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
+    /// Insert the side question into the main conversation: the extra footer
+    /// action at the end of the side transcript.
+    on_insert_into_main: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
+    /// A queued Side Question insertion over the MAIN composer: the tinted
+    /// blue chip above the input.
+    queued_insert: Option<crate::elements::chat_composer::QueuedInsertChip>,
+    on_dismiss_queued_insert: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
+    /// A message to bring into view after the transcript has painted it.
+    reveal: Option<MessageReveal>,
     /// The transcript's scroll offset. App-owned in practice (the view is
     /// rebuilt every frame); defaults to following the stream so a standalone
     /// view still clips and tails its content.
@@ -334,13 +413,21 @@ impl ChatView {
             tool_fold: Rc::new(RefCell::new(HashMap::new())),
             tool_hover: Rc::new(RefCell::new(None)),
             card_fold: Rc::new(RefCell::new(HashMap::new())),
+            turn_fold: Rc::new(RefCell::new(HashMap::new())),
+            history_has_more: false,
+            history_status: crate::elements::HistoryLoadStatus::Idle,
+            on_load_older: None,
+            row_cache: None,
             sub_agents: HashMap::new(),
             sub_agent_model: String::new(),
             spinner_phase: 0.0,
+            knowledge_work: false,
+            animations: true,
             global_terminal_filter: None,
             on_copy_terminal: None,
             empty_title: None,
             empty_subtitle: None,
+            empty_available: None,
             empty_icon: None,
             composer_placeholder: None,
             composer_value: Rc::new(RefCell::new(String::new())),
@@ -350,12 +437,17 @@ impl ChatView {
             composer_anchor: Rc::new(RefCell::new(None)),
             changed_files_open: Rc::new(RefCell::new(false)),
             on_review_changes: None,
+            on_open_artifact: None,
             usage: TokenUsage::default(),
             usage_last_call: None,
             usage_calls: 0,
             usage_context_window: None,
             usage_open: Rc::new(RefCell::new(false)),
             on_fork: None,
+            running_work: Vec::new(),
+            running_work_open: Rc::new(RefCell::new(false)),
+            on_stop_running_work: None,
+            running_work_overlay: Rc::new(RefCell::new(RunningWorkPanelState::default())),
             composer_focused: false,
             composer_model_label: None,
             composer_path: None,
@@ -364,7 +456,6 @@ impl ChatView {
             composer_stop_visible: false,
             composer_hints: Vec::new(),
             composer_bottom_gutter: crate::elements::chat_composer::AGENT_COMPOSER_BOTTOM_GUTTER,
-            project_pill: None,
             turn_status: TurnStatus::Idle,
             on_composer_change: None,
             on_composer_focus_change: None,
@@ -385,12 +476,16 @@ impl ChatView {
             composer_branch_label: None,
             composer_harness_items: Vec::new(),
             composer_harness_menu_open: Rc::new(RefCell::new(false)),
+            composer_harness_submenu_index: None,
+            composer_harness_submenu_highlight: None,
+            composer_harness_submenu_keyboard: None,
             on_select_harness_item: None,
             composer_approval_mode: None,
             composer_approval_menu_open: Rc::new(RefCell::new(false)),
             composer_approval_menu_highlight: Rc::new(RefCell::new(None)),
             on_select_approval_mode: None,
             composer_dir_items: Vec::new(),
+            composer_dir_label: None,
             composer_dir_menu_open: Rc::new(RefCell::new(false)),
             composer_dir_menu_highlight: Rc::new(RefCell::new(None)),
             composer_dir_menu_scroll: PanelScroll::default(),
@@ -423,6 +518,12 @@ impl ChatView {
             queued_prompt: None,
             on_send_queued: None,
             on_dismiss_queued: None,
+            side_origin: None,
+            on_show_origin: None,
+            on_insert_into_main: None,
+            queued_insert: None,
+            on_dismiss_queued_insert: None,
+            reveal: None,
             scroll: Rc::new(RefCell::new(ScrollState::following())),
             transcript_selection: None,
             text_recording: Rc::new(RefCell::new(SelectableText::default())),

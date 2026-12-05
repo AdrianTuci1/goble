@@ -220,7 +220,7 @@ fn model_dropdown_populates_and_selects() {
     {
         let mut s = state.borrow_mut();
         s.selected_id = Some(chat_id.clone());
-        s.refresh_settings(&desktop);
+        s.refresh_settings_all(&desktop);
     }
     assert_eq!(state.borrow().selected_model, "gpt-4o");
 }
@@ -244,7 +244,7 @@ fn send_uses_composer_selected_model() {
         s.settings_llm_api_key = "test-key".to_string();
         s.models = vec!["mock".to_string()];
         s.selected_model = "mock".to_string();
-        s.refresh_settings(&desktop);
+        s.refresh_settings_all(&desktop);
     }
 
     let rt = tokio::runtime::Runtime::new().expect("build runtime");
@@ -280,7 +280,7 @@ fn send_sets_agent_busy_and_stop_clears() {
         s.settings_llm_api_key = "test-key".to_string();
         s.models = vec!["mock".to_string()];
         s.selected_model = "mock".to_string();
-        s.refresh_settings(&desktop);
+        s.refresh_settings_all(&desktop);
     }
 
     let rt = tokio::runtime::Runtime::new().expect("build runtime");

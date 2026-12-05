@@ -102,6 +102,23 @@ fn scene() -> Box<dyn Element> {
         ToolDisplayMode::Expanded,
     );
 
+    let running = std::env::var("GOBLE_RUNNING").is_ok();
+    if std::env::var("GOBLE_EXPANDED").is_ok() {
+        fold.insert(
+            format!("work-run:{}", tool_fold_key(&read, 0)),
+            ToolDisplayMode::Expanded,
+        );
+    }
+    let failed = if running {
+        tool_call(
+            "run_command",
+            r#"{"command":"cargo test"}"#,
+            "",
+            ToolCallStatus::Running,
+        )
+    } else {
+        failed
+    };
     let messages = vec![
         ChatMessage::new(
             ChatRole::User,
@@ -126,7 +143,16 @@ fn scene() -> Box<dyn Element> {
             ],
         ),
         ChatMessage::new(ChatRole::Assistant, Vec::new())
-            .with_tool_calls(vec![read, edit, failed]),
+            .with_tool_calls(vec![read, edit, failed])
+            .with_work_run(
+                "Explored 6 files and ran 2 commands.",
+                Some("2026-01-01T00:00:00Z".to_string()),
+                if running {
+                    None
+                } else {
+                    Some("2026-01-01T00:00:38Z".to_string())
+                },
+            ),
     ];
 
     let dock = WorkDock::new(vec![WorkGroup::new(
@@ -137,6 +163,7 @@ fn scene() -> Box<dyn Element> {
     .finish();
 
     ChatView::new()
+        .with_knowledge_work(std::env::var("GOBLE_KNOWLEDGE").is_ok())
         .without_composer()
         .with_scroll_state(Rc::new(RefCell::new(ScrollState::default())))
         .with_work_dock(Some(dock))

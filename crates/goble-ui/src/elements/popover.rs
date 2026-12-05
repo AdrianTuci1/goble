@@ -74,6 +74,8 @@ pub const CLOSE_BOX_SIZE: f32 = 22.0;
 /// passes [`max_height`] instead.
 pub const MAX_HEIGHT: f32 = 460.0;
 
+use crate::geometry::Vector2F;
+
 /// The width a card takes on a surface `available` points wide: the reference
 /// width, shrunk to the surface, never narrower than [`MIN_WIDTH`] unless the
 /// surface itself is.
@@ -81,7 +83,9 @@ pub fn width(available: f32) -> f32 {
     if !available.is_finite() {
         return WIDTH;
     }
-    WIDTH.min(available.max(0.0)).max(MIN_WIDTH.min(available.max(0.0)))
+    WIDTH
+        .min(available.max(0.0))
+        .max(MIN_WIDTH.min(available.max(0.0)))
 }
 
 /// The most a popover's body may take on a window `window_height` points tall.
@@ -101,6 +105,7 @@ pub fn row_content_height(height: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::geometry::{size2f, vec2f};
 
     #[test]
     fn the_width_never_balloons_past_the_reference() {
@@ -116,4 +121,251 @@ mod tests {
         assert_eq!(max_height(100.0), MIN_MAX_HEIGHT);
         assert_eq!(max_height(f32::INFINITY), MAX_HEIGHT);
     }
+
+    fn window() -> crate::geometry::RectF {
+        crate::geometry::rectf(0.0, 0.0, 800.0, 600.0)
+    }
+
+    fn trigger() -> crate::geometry::RectF {
+        crate::geometry::rectf(700.0, 500.0, 40.0, 32.0)
+    }
+
+    #[test]
+    fn a_panel_near_the_bottom_right_flips_above_and_left() {
+        let placed = place(
+            trigger(),
+            vec2f(340.0, 180.0),
+            window(),
+            PlacementSide::Below,
+            PlacementAlign::Start,
+            6.0,
+        );
+        assert_eq!(placed.side, PlacementSide::Above, "no room below");
+        assert_eq!(placed.align, PlacementAlign::End, "no room right");
+        assert!(placed.flipped);
+        assert!(placed.rect.max_y() <= trigger().min_y() - 6.0 + 0.01);
+        assert!(placed.rect.max_x() <= window().max_x() - EDGE_MARGIN + 0.01);
+        assert!(placed.rect.min_x() >= EDGE_MARGIN - 0.01);
+        assert_eq!(placed.rect.width(), 340.0, "drawn whole");
+        assert_eq!(placed.rect.height(), 180.0, "drawn whole");
+    }
+
+    #[test]
+    fn a_panel_with_room_below_stays_on_its_preferred_side() {
+        let placed = place(
+            crate::geometry::rectf(100.0, 80.0, 40.0, 32.0),
+            vec2f(220.0, 120.0),
+            window(),
+            PlacementSide::Below,
+            PlacementAlign::Start,
+            6.0,
+        );
+        assert_eq!(placed.side, PlacementSide::Below);
+        assert_eq!(placed.align, PlacementAlign::Start);
+        assert!(!placed.flipped);
+        assert_eq!(placed.rect.min_x(), 100.0);
+        assert_eq!(placed.rect.min_y(), 80.0 + 32.0 + 6.0);
+    }
+
+    #[test]
+    fn a_panel_larger_than_the_window_is_fitted_and_clamped() {
+        let placed = place(
+            trigger(),
+            vec2f(1200.0, 900.0),
+            window(),
+            PlacementSide::Below,
+            PlacementAlign::Start,
+            6.0,
+        );
+        assert!(placed.rect.min_x() >= EDGE_MARGIN - 0.01);
+        assert!(placed.rect.min_y() >= EDGE_MARGIN - 0.01);
+        assert!(placed.rect.max_x() <= window().max_x() - EDGE_MARGIN + 0.01);
+        assert!(placed.rect.max_y() <= window().max_y() - EDGE_MARGIN + 0.01);
+        assert_eq!(
+            placed.rect.size,
+            size2f(800.0 - EDGE_MARGIN * 2.0, 600.0 - EDGE_MARGIN * 2.0)
+        );
+        assert_eq!(
+            size2f(
+                fit_size(vec2f(1200.0, 900.0), vec2f(800.0, 600.0)).x,
+                fit_size(vec2f(1200.0, 900.0), vec2f(800.0, 600.0)).y,
+            ),
+            placed.rect.size
+        );
+    }
+}
+
+/// Which side of its anchor a floating panel prefers: under the trigger, or
+/// over it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlacementSide {
+    Below,
+    Above,
+}
+
+/// How a floating panel lines up with its anchor horizontally.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlacementAlign {
+    /// The panel's leading edge on the anchor's leading edge.
+    Start,
+    /// The panel centred on the anchor.
+    Center,
+    /// The panel's trailing edge on the anchor's trailing edge.
+    End,
+}
+
+/// Where a floating panel was actually placed, after the available space
+/// flipped it and clamped it inside the window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Placement {
+    pub rect: crate::geometry::RectF,
+    pub side: PlacementSide,
+    pub align: PlacementAlign,
+    /// Whether the preferred side/alignment had to be abandoned to stay inside
+    /// the window. Kept so a caller (and the preview tests) can tell a flip from
+    /// an ordinary placement.
+    pub flipped: bool,
+}
+
+/// Place a panel of `size` against `anchor` inside `window`.
+///
+/// This is the one rule every floating surface uses (menus, trays, tooltips,
+/// the model card, the slash card): prefer the requested side, flip to the
+/// other side when the panel does not fit, then flip the horizontal alignment
+/// when the requested edge overflows, and finally clamp the whole panel inside
+/// the window's [`EDGE_MARGIN`]. The returned rectangle is always wholly inside
+/// the window whenever the panel itself is no larger than the window minus its
+/// margins, which is why callers cap their measured size with [`fit_size`]
+/// first.
+pub fn place(
+    anchor: crate::geometry::RectF,
+    size: Vector2F,
+    window: crate::geometry::RectF,
+    preferred_side: PlacementSide,
+    preferred_align: PlacementAlign,
+    gap: f32,
+) -> Placement {
+    place_with_margin(
+        anchor,
+        size,
+        window,
+        preferred_side,
+        preferred_align,
+        gap,
+        EDGE_MARGIN,
+    )
+}
+
+/// [`place`] with the caller's own edge inset (the composer's card keeps its
+/// 12pt portal inset, the pointer menu its 6pt gutter).
+#[allow(clippy::too_many_arguments)]
+pub fn place_with_margin(
+    anchor: crate::geometry::RectF,
+    size: Vector2F,
+    window: crate::geometry::RectF,
+    preferred_side: PlacementSide,
+    preferred_align: PlacementAlign,
+    gap: f32,
+    margin: f32,
+) -> Placement {
+    let margin = margin.max(0.0);
+    let left = window.min_x() + margin;
+    let right = (window.max_x() - margin).max(left);
+    let top = window.min_y() + margin;
+    let bottom = (window.max_y() - margin).max(top);
+
+    // A panel larger than the window is filled to the window: it can never be
+    // drawn whole, but it is never clipped *and* offset at the same time.
+    let width = size.x.max(0.0).min((right - left).max(0.0));
+    let height = size.y.max(0.0).min((bottom - top).max(0.0));
+
+    let room_below = (bottom - (anchor.max_y() + gap)).max(0.0);
+    let room_above = (anchor.min_y() - gap - top).max(0.0);
+    let fits_below = height <= room_below + 0.01;
+    let fits_above = height <= room_above + 0.01;
+
+    let mut flipped = false;
+    let side = match preferred_side {
+        PlacementSide::Below if fits_below => PlacementSide::Below,
+        PlacementSide::Below if fits_above => {
+            flipped = true;
+            PlacementSide::Above
+        }
+        PlacementSide::Above if fits_above => PlacementSide::Above,
+        PlacementSide::Above if fits_below => {
+            flipped = true;
+            PlacementSide::Below
+        }
+        // Neither side holds the whole panel: take the roomier one. The panel
+        // is clamped below, so it stays inside the window even then.
+        PlacementSide::Below => {
+            if room_above > room_below {
+                PlacementSide::Above
+            } else {
+                PlacementSide::Below
+            }
+        }
+        PlacementSide::Above => {
+            if room_below > room_above {
+                PlacementSide::Below
+            } else {
+                PlacementSide::Above
+            }
+        }
+    };
+    let y = match side {
+        PlacementSide::Below => anchor.max_y() + gap,
+        PlacementSide::Above => anchor.min_y() - gap - height,
+    }
+    .clamp(top, (bottom - height).max(top));
+
+    let start = anchor.min_x();
+    let end = anchor.max_x() - width;
+    let center = (anchor.min_x() + anchor.max_x() - width) / 2.0;
+    let fits_start = start >= left - 0.01 && start + width <= right + 0.01;
+    let fits_end = end >= left - 0.01 && end + width <= right + 0.01;
+
+    let mut align = preferred_align;
+    let x = match preferred_align {
+        PlacementAlign::Start if fits_start => start,
+        PlacementAlign::Start if fits_end => {
+            flipped = true;
+            align = PlacementAlign::End;
+            end
+        }
+        PlacementAlign::End if fits_end => end,
+        PlacementAlign::End if fits_start => {
+            flipped = true;
+            align = PlacementAlign::Start;
+            start
+        }
+        PlacementAlign::Center => center,
+        // Neither edge of the anchor holds the panel: clamp it to the window.
+        PlacementAlign::Start => {
+            align = PlacementAlign::End;
+            (right - width).max(left)
+        }
+        PlacementAlign::End => {
+            align = PlacementAlign::Start;
+            left
+        }
+    };
+    let x = x.clamp(left, (right - width).max(left));
+
+    Placement {
+        rect: crate::geometry::rectf(x, y, width, height),
+        side,
+        align,
+        flipped,
+    }
+}
+
+/// The largest a floating panel may measure on a `window`: the window less the
+/// shared edge inset on every side. A caller passes this as the panel's max
+/// constraint before measuring, so wide rows and long bodies reflow instead of
+/// spilling past the window on a resize.
+pub fn fit_size(desired: Vector2F, window: Vector2F) -> Vector2F {
+    let max_width = (window.x - EDGE_MARGIN * 2.0).max(0.0);
+    let max_height = (window.y - EDGE_MARGIN * 2.0).max(0.0);
+    crate::geometry::vec2f(desired.x.min(max_width), desired.y.min(max_height))
 }

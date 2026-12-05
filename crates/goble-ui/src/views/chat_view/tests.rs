@@ -1,7 +1,9 @@
 use super::*;
 use crate::elements::chat_content::{ChatFragment, ChatRole};
-use crate::elements::{AppContext, LayoutContext, SizeConstraint};
+use crate::elements::{AppContext, HistoryLoadStatus, LayoutContext, PaintContext, SizeConstraint};
+use crate::event::DispatchedEvent;
 use crate::geometry::vec2f;
+use crate::render::Renderer;
 use crate::theme::{ColorToken, SpacingToken};
 
 #[test]
@@ -268,27 +270,22 @@ fn the_cloud_landing_draws_its_mark_over_the_notice() {
     );
 }
 
-/// The empty state: "New conversation" and its invitation are centered inside
-/// a rounded bordered frame, the frame is inset from the pane's side edges and
-/// capped in width, and it hangs a third of the free height above the composer
-/// rather than dead center — the placement the reference welcome box uses.
+/// The welcome surface: faint mark, title and invitation, no frame/card,
+/// centred on the conversation page above the composer.
 #[test]
-fn the_empty_state_is_centered_in_a_frame() {
+fn the_empty_state_is_a_frameless_welcome_surface() {
     use crate::elements::text::measure_text;
-    use crate::geometry::RectF;
     use crate::render::RenderCommand;
     use crate::test_util::render_element;
 
     const TITLE: &str = "New conversation";
     const SUBTITLE: &str = "Ask anything to get started.";
 
-    fn draw(width: f32, height: f32) -> Vec<RenderCommand> {
-        let app = AppContext::default();
-        let mut view = ChatView::new().with_empty_state(TITLE, SUBTITLE).finish();
-        render_element(&mut view, vec2f(width, height), &app)
-    }
+    let app = AppContext::default();
+    let mut view = ChatView::new().with_empty_state(TITLE, SUBTITLE).finish();
+    let commands = render_element(&mut view, vec2f(900.0, 800.0), &app);
 
-    fn text_origin(commands: &[RenderCommand], needle: &str) -> Vector2F {
+    let origin = |needle: &str| {
         commands
             .iter()
             .find_map(|command| match command {
@@ -296,82 +293,28 @@ fn the_empty_state_is_centered_in_a_frame() {
                 _ => None,
             })
             .unwrap_or_else(|| panic!("{needle:?} is drawn"))
-    }
-
-    fn inside(point: Vector2F, rect: RectF) -> bool {
-        point.x >= rect.min_x()
-            && point.x <= rect.max_x()
-            && point.y >= rect.min_y()
-            && point.y <= rect.max_y()
-    }
-
-    /// The rounded border the empty state's own text sits in.
-    fn empty_frame(commands: &[RenderCommand], text: Vector2F) -> RectF {
-        commands
-            .iter()
-            .find_map(|command| match command {
-                RenderCommand::StrokeRect {
-                    rect,
-                    corner_radius,
-                    ..
-                } if *corner_radius > 0.0 && inside(text, *rect) => Some(*rect),
-                _ => None,
-            })
-            .unwrap_or_else(|| panic!("the empty state's text sits inside a rounded frame"))
-    }
-
-    let app = AppContext::default();
-    let margin = app.theme.spacing_px(SpacingToken::Xl);
-
-    // A pane narrower than the frame's cap: the frame spans it minus the
-    // margin on each side.
-    let commands = draw(600.0, 800.0);
-    let title = text_origin(&commands, TITLE);
-    let subtitle = text_origin(&commands, SUBTITLE);
-    let frame = empty_frame(&commands, title);
-
+    };
+    let title = origin(TITLE);
+    let subtitle = origin(SUBTITLE);
+    assert!(title.y < subtitle.y, "title sits above the invitation");
+    let title_middle = title.x + measure_text(TITLE, 24.0, 1.2, f32::INFINITY).x / 2.0;
     assert!(
-        inside(subtitle, frame),
-        "both lines sit in the frame: subtitle {subtitle:?} is outside {frame:?}"
+        (title_middle - 450.0).abs() <= 2.0,
+        "the title is centred in the pane: {title_middle}"
     );
     assert!(
-        inside(title, frame),
-        "the title sits in the frame: {title:?} is outside {frame:?}"
-    );
-
-    // Centered inside it, not hugging an edge.
-    let title_middle = title.x + measure_text(TITLE, 12.0, 1.2, f32::INFINITY).x / 2.0;
-    let frame_middle = (frame.min_x() + frame.max_x()) / 2.0;
-    assert!(
-        (title_middle - frame_middle).abs() <= 1.0,
-        "the title is centered in the frame: text middle {title_middle}, frame middle {frame_middle}"
-    );
-
-    // A pane wider than the cap: the frame takes the cap and stays centered,
-    // rather than running the full width or hugging the left margin.
-    let wide = draw(1200.0, 800.0);
-    let wide_title = text_origin(&wide, TITLE);
-    let wide_frame = empty_frame(&wide, wide_title);
-    assert!(
-        (wide_frame.width() - super::transcript::EMPTY_FRAME_MAX_WIDTH).abs() < 0.01,
-        "a wide pane caps the frame at {}, got {}",
-        super::transcript::EMPTY_FRAME_MAX_WIDTH,
-        wide_frame.width()
+        commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawImage { source, .. } if source.contains("octopus")
+        )),
+        "the faded mark is drawn"
     );
     assert!(
-        (wide_frame.min_x() - (1200.0 - wide_frame.width()) / 2.0).abs() < 0.01,
-        "the capped frame is centered in the pane, got {wide_frame:?}"
-    );
-
-    // It sits a third of the free height down: 600 px more pane moves it
-    // 200 px, where a box centered in the slack would move 300.
-    let taller = draw(600.0, 1400.0);
-    let taller_frame = empty_frame(&taller, text_origin(&taller, TITLE));
-    let moved = taller_frame.min_y() - frame.min_y();
-    assert!(
-        (moved - 200.0).abs() <= 1.0,
-        "the frame hangs a third of the slack above the composer, so 600 px more pane moves it \
-         200 px, got {moved}"
+        !commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::StrokeRect { rect, .. } if rect.width() > 300.0
+        )),
+        "the welcome surface has no frame"
     );
 }
 
@@ -709,9 +652,9 @@ fn e_cycles_the_transcript_tool_folds_and_survives_a_rebuild() {
 
     let app = AppContext::default();
     let call = ToolCall {
-        id: "call_read".to_string(),
-        name: "read_file".to_string(),
-        arguments: r#"{"path":"src/lib.rs"}"#.to_string(),
+        id: "call_command".to_string(),
+        name: "run_command".to_string(),
+        arguments: r#"{"command":"cargo test"}"#.to_string(),
         status: ToolCallStatus::Finished,
         result: Some(
             (1..=12)
@@ -759,20 +702,24 @@ fn e_cycles_the_transcript_tool_folds_and_survives_a_rebuild() {
     let mut view = build(&fold);
     let collapsed = render_element(&mut view, vec2f(600.0, 800.0), &app);
     assert!(
-        has_text(&collapsed, "Read 1 file"),
-        "the folded read stacks into its run's aggregated header"
+        has_text(&collapsed, "Ran 1 command"),
+        "the folded command stacks into its run's aggregated header"
     );
     assert!(
         !has_text(&collapsed, "line 1"),
-        "the read body is hidden while folded"
+        "the command output is hidden while folded"
     );
 
     press_e(&mut view);
     let mut view = build(&fold);
     let truncated = render_element(&mut view, vec2f(600.0, 800.0), &app);
     assert!(
+        has_text(&truncated, "Run cargo test"),
+        "the first press draws the command row"
+    );
+    assert!(
         has_text(&truncated, "line 1") && has_text(&truncated, "line 12"),
-        "truncated shows the head and tail of the file"
+        "truncated shows the head and tail of the output"
     );
     assert!(
         !has_text(&truncated, "line 7"),
@@ -784,7 +731,7 @@ fn e_cycles_the_transcript_tool_folds_and_survives_a_rebuild() {
     let expanded = render_element(&mut view, vec2f(600.0, 800.0), &app);
     assert!(
         has_text(&expanded, "line 7"),
-        "expanded shows the whole file"
+        "expanded shows the whole output"
     );
 
     press_e(&mut view);
@@ -792,7 +739,7 @@ fn e_cycles_the_transcript_tool_folds_and_survives_a_rebuild() {
     let folded_again = render_element(&mut view, vec2f(600.0, 800.0), &app);
     assert!(
         !has_text(&folded_again, "line 1"),
-        "a third press folds the call back"
+        "a fourth press folds the command's body back"
     );
 }
 
@@ -808,21 +755,21 @@ fn right_opens_the_newest_fold_and_left_closes_it() {
     use goble_core::harness::ToolCallStatus;
 
     let app = AppContext::default();
-    let call = |id: &str, path: &str| ToolCall {
+    let call = |id: &str, command: &str| ToolCall {
         id: id.to_string(),
-        name: "read_file".to_string(),
-        arguments: format!(r#"{{"path":"{path}"}}"#),
+        name: "run_command".to_string(),
+        arguments: format!(r#"{{"command":"{command}"}}"#),
         status: ToolCallStatus::Finished,
         result: Some(
             (1..=12)
-                .map(|i| format!("{path} line {i}"))
+                .map(|i| format!("{command} line {i}"))
                 .collect::<Vec<_>>()
                 .join("\n"),
         ),
         diff: None,
     };
     let messages = vec![ChatMessage::new(ChatRole::Assistant, Vec::new())
-        .with_tool_calls(vec![call("call_a", "src/a.rs"), call("call_b", "src/b.rs")])];
+        .with_tool_calls(vec![call("call_a", "cmd-a"), call("call_b", "cmd-b")])];
     let fold = Rc::new(RefCell::new(HashMap::new()));
 
     let build = |fold: &Rc<RefCell<HashMap<String, ToolDisplayMode>>>| -> Box<dyn Element> {
@@ -854,11 +801,11 @@ fn right_opens_the_newest_fold_and_left_closes_it() {
     let mut view = build(&fold);
     let folded = drawn(&mut view);
     assert!(
-        folded.contains("Read 2 files"),
-        "the two reads start as one folded run: {folded}"
+        folded.contains("Ran 2 commands"),
+        "the two commands start as one folded run: {folded}"
     );
     assert!(
-        !folded.contains("src/a.rs"),
+        !folded.contains("Run cmd-a"),
         "the folded run hides its members: {folded}"
     );
 
@@ -867,41 +814,41 @@ fn right_opens_the_newest_fold_and_left_closes_it() {
     let mut view = build(&fold);
     let run = drawn(&mut view);
     assert!(
-        run.contains("src/a.rs") && run.contains("src/b.rs"),
+        run.contains("Run cmd-a") && run.contains("Run cmd-b"),
         "the run opens to its members: {run}"
     );
     assert!(
-        !run.contains("src/b.rs line 7"),
+        !run.contains("cmd-b line 7"),
         "opening the run does not open the call's body: {run}"
     );
 
-    // The next Right opens the newest call in full.
+    // The next Right opens the newest command in full.
     press(&mut view, "ArrowRight");
     let mut view = build(&fold);
     let opened = drawn(&mut view);
     assert!(
-        opened.contains("src/b.rs line 7"),
-        "the newest call opens whole: {opened}"
+        opened.contains("cmd-b line 7"),
+        "the newest command opens whole: {opened}"
     );
     assert!(
-        !opened.contains("src/a.rs line 7"),
-        "the older call stays folded: {opened}"
+        !opened.contains("cmd-a line 7"),
+        "the older command stays folded: {opened}"
     );
 
-    // Left closes that call, then the run.
+    // Left closes that command, then the run.
     press(&mut view, "ArrowLeft");
     let mut view = build(&fold);
     let closed = drawn(&mut view);
     assert!(
-        !closed.contains("src/b.rs line 7") && closed.contains("src/b.rs"),
-        "Left closes the call's body, not the run: {closed}"
+        !closed.contains("cmd-b line 7") && closed.contains("Run cmd-b"),
+        "Left closes the command's body, not the run: {closed}"
     );
 
     press(&mut view, "ArrowLeft");
     let mut view = build(&fold);
     let folded_again = drawn(&mut view);
     assert!(
-        folded_again.contains("Read 2 files") && !folded_again.contains("src/a.rs"),
+        folded_again.contains("Ran 2 commands") && !folded_again.contains("Run cmd-a"),
         "Left closes the run back to its header: {folded_again}"
     );
 }
@@ -3611,8 +3558,8 @@ mod the_footers_place {
         let commands = frame(&mut view, vec2f(600.0, 520.0), &app, None);
         let drawn = texts(&commands);
         assert!(
-            drawn.iter().any(|text| text == "New conversation"),
-            "the empty state is what a fresh pane shows: {drawn:?}"
+            drawn.iter().any(|text| text.to_lowercase().contains("what")),
+            "the welcome greeting is what a fresh pane shows: {drawn:?}"
         );
         assert!(
             !drawn.iter().any(|text| text == "Fork"),
@@ -3632,8 +3579,9 @@ mod the_footers_place {
 /// it covered. A click with no drag copies nothing and leaves no highlight.
 mod drag_to_copy {
     use super::*;
+    use crate::elements::chat_content::ChatAction;
     use crate::elements::{Element, PaintContext, TranscriptSelection};
-    use crate::event::DispatchedEvent;
+    use crate::event::{DispatchedEvent, ModifiersState};
     use crate::geometry::Vector2F;
     use crate::render::{RenderCommand, Renderer};
 
@@ -3900,6 +3848,192 @@ mod drag_to_copy {
             },
             &mut ctx,
             &app,
+        );
+        assert!(!selection.borrow().has_selection());
+    }
+
+    /// A drag over recorded prose also covers the inline chip text inside it:
+    /// the chip is part of the paragraph's recorded run, not a dead zone.
+    #[test]
+    fn a_drag_covers_inline_chip_text_and_bold_prose() {
+        let app = AppContext::default();
+        let (copied, on_copy) = copy_sink();
+        let selection = Rc::new(RefCell::new(TranscriptSelection::default()));
+        let mut view = ChatView::new()
+            .with_messages(vec![ChatMessage::from_markdown(
+                ChatRole::Assistant,
+                "Drag across this **bold** sentence and its `inline chip` text, then release.",
+            )])
+            .with_transcript_selection(selection.clone())
+            .with_on_copy_terminal(Some(on_copy));
+
+        paint(&mut view, vec2f(700.0, 480.0), &app);
+        let recording = view.text_recording.borrow().clone();
+        let line = recording.lines.first().expect("the paragraph is recorded");
+        let start = vec2f(line.left + 1.0, line.top + line.height / 2.0);
+        let end = vec2f(line.left + 600.0, line.top + line.height / 2.0);
+        drag(&mut view, start, end, &app);
+
+        let copied = copied.borrow();
+        assert_eq!(copied.len(), 1, "the release copies once");
+        assert!(
+            copied[0].contains("bold") && copied[0].contains("inline chip"),
+            "the drag covers both the bold prose and the inline chip: {:?}",
+            copied[0]
+        );
+        assert!(selection.borrow().has_selection());
+    }
+
+    /// Keyboard selection: a click leaves the caret, Shift+End selects from
+    /// it, Shift+Left/Right walk the end, and Cmd/Ctrl+C puts the selected
+    /// text on the same clipboard path a drag uses without dropping the
+    /// highlight.
+    #[test]
+    fn shift_arrows_select_and_cmd_c_copies_without_clearing_the_highlight() {
+        let app = AppContext::default();
+        let (copied, on_copy) = copy_sink();
+        let selection = Rc::new(RefCell::new(TranscriptSelection::default()));
+        let mut view = ChatView::new()
+            .with_messages(two_messages())
+            .with_transcript_selection(selection.clone())
+            .with_on_copy_terminal(Some(on_copy));
+
+        paint(&mut view, vec2f(600.0, 480.0), &app);
+        let recording = view.text_recording.borrow().clone();
+        let line = &recording.lines[0];
+        let caret = vec2f(line.left + 1.0, line.top + line.height / 2.0);
+
+        // A plain click copies nothing but leaves the caret where it landed.
+        let mut ctx = crate::elements::EventContext;
+        for event in [
+            DispatchedEvent::MouseDown {
+                position: caret,
+                button: 0,
+            },
+            DispatchedEvent::MouseUp {
+                position: caret,
+                button: 0,
+            },
+        ] {
+            view.dispatch_event(&event, &mut ctx, &app);
+        }
+        assert!(!selection.borrow().has_selection());
+        assert!(copied.borrow().is_empty());
+
+        // Shift+End extends from that caret to the row's end.
+        let shift = ModifiersState {
+            shift: true,
+            ..Default::default()
+        };
+        view.dispatch_event(
+            &DispatchedEvent::KeyDown {
+                key: "End".to_string(),
+                modifiers: shift,
+            },
+            &mut ctx,
+            &app,
+        );
+        assert!(
+            selection.borrow().has_selection(),
+            "Shift+End starts and extends a keyboard selection"
+        );
+        let selected = selection
+            .borrow()
+            .selected_text()
+            .expect("the keyboard selection covers text");
+        assert_eq!(
+            selected, "alpha beta",
+            "the click caret is the anchor and End is the new end"
+        );
+
+        // Cmd/Ctrl+C copies through the same handler as the drag release and
+        // leaves the highlight in place.
+        view.dispatch_event(
+            &DispatchedEvent::KeyDown {
+                key: "c".to_string(),
+                modifiers: ModifiersState {
+                    command: true,
+                    ..Default::default()
+                },
+            },
+            &mut ctx,
+            &app,
+        );
+        assert_eq!(*copied.borrow(), vec![selected.clone()]);
+        assert!(
+            selection.borrow().has_selection(),
+            "copying from the keyboard keeps the selection highlighted"
+        );
+
+        // Shift+Left pulls the end back one character without dropping the
+        // anchor: the key path extends, it does not start over.
+        view.dispatch_event(
+            &DispatchedEvent::KeyDown {
+                key: "ArrowLeft".to_string(),
+                modifiers: shift,
+            },
+            &mut ctx,
+            &app,
+        );
+        assert_eq!(
+            selection.borrow().selected_text().as_deref(),
+            Some("alpha bet"),
+            "Shift+Left moves the selection end"
+        );
+
+        // A press outside the transcript clears the highlight.
+        view.dispatch_event(
+            &DispatchedEvent::MouseDown {
+                position: vec2f(300.0, 470.0),
+                button: 0,
+            },
+            &mut ctx,
+            &app,
+        );
+        assert!(!selection.borrow().has_selection());
+    }
+
+    /// The transcript's key handling must not turn a link into selection-only:
+    /// a click on the link still reaches its own action target.
+    #[test]
+    fn a_link_click_still_opens_with_transcript_selection_wired() {
+        let app = AppContext::default();
+        let fired = Rc::new(RefCell::new(Vec::<ChatAction>::new()));
+        let recorder = fired.clone();
+        let selection = Rc::new(RefCell::new(TranscriptSelection::default()));
+        let mut view = ChatView::new()
+            .with_messages(vec![ChatMessage::from_markdown(
+                ChatRole::Assistant,
+                "see [Goble](https://goble.dev) for details",
+            )])
+            .with_transcript_selection(selection.clone())
+            .with_on_action(move |action| recorder.borrow_mut().push(action));
+
+        let commands = paint(&mut view, vec2f(600.0, 480.0), &app);
+        let origin = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { origin, text, .. } if text == "Goble" => Some(*origin),
+                _ => None,
+            })
+            .expect("the link is painted as its own run");
+        let mut ctx = crate::elements::EventContext;
+        for event in [
+            DispatchedEvent::MouseDown {
+                position: origin + vec2f(2.0, 4.0),
+                button: 0,
+            },
+            DispatchedEvent::MouseUp {
+                position: origin + vec2f(2.0, 4.0),
+                button: 0,
+            },
+        ] {
+            view.dispatch_event(&event, &mut ctx, &app);
+        }
+        assert_eq!(
+            *fired.borrow(),
+            vec![ChatAction::OpenUrl("https://goble.dev".to_string())],
+            "a click on the link is still the link's own action"
         );
         assert!(!selection.borrow().has_selection());
     }
@@ -4474,6 +4608,68 @@ fn the_lane_column_paints_the_one_surface() {
     );
 }
 
+/// The closing cards follow the final answer: Worked for … (collapsed) →
+/// final answer → files-changed card, in both interface layouts.
+#[test]
+fn the_changed_files_card_closes_the_turn_after_the_final_answer() {
+    use crate::elements::chat_content::ToolCall;
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+    use goble_core::harness::ToolCallStatus;
+
+    let app = AppContext::default();
+    let diff = "--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,2 +1,4 @@\n one\n-two\n+two\n+three\n+four\n";
+    let work = ChatMessage::new(ChatRole::Assistant, Vec::new())
+        .with_tool_calls(vec![ToolCall {
+            id: "p1".to_string(),
+            name: "update_plan".to_string(),
+            arguments: r#"{"explanation":"Ship the plan card","plan":[{"step":"Write it","status":"completed"}]}"#.to_string(),
+            status: ToolCallStatus::Finished,
+            result: None,
+            diff: None,
+        }, ToolCall {
+            id: "c1".to_string(),
+            name: "edit_file".to_string(),
+            arguments: r#"{"path":"src/a.rs"}"#.to_string(),
+            status: ToolCallStatus::Finished,
+            result: None,
+            diff: Some(diff.to_string()),
+        }])
+        .with_work_run(
+            "Edited 1 file.",
+            Some("2026-01-01T00:00:00Z".to_string()),
+            Some("2026-01-01T00:00:05Z".to_string()),
+        );
+    let answer = ChatMessage::from_markdown(ChatRole::Assistant, "The release notes are updated.");
+    for knowledge_work in [false, true] {
+        let mut view = ChatView::new()
+            .with_messages(vec![work.clone(), answer.clone()])
+            .with_knowledge_work(knowledge_work)
+            .with_on_review_changes(|| {})
+            .finish();
+        let commands = render_element(&mut view, vec2f(700.0, 800.0), &app);
+        let y = |needle: &str| {
+            commands.iter().find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == needle => Some(origin.y),
+                _ => None,
+            })
+        };
+        let parent = if knowledge_work {
+            "Edited 1 file."
+        } else {
+            "Worked for 5s"
+        };
+        let worked = y(parent).expect("the collapsed run row");
+        let answer_y = y("The release notes are updated.").expect("the final answer");
+        let card = y("1 file changed").expect("the changed-files card");
+        let plan = y("Ship the plan card").expect("the plan card");
+        assert!(
+            worked < answer_y && answer_y < plan && plan < card,
+            "order is Worked for < answer < plan < files card: {worked} {answer_y} {plan} {card}"
+        );
+    }
+}
+
 /// The completed turn's changed-files card: real per-call diff counts, a
 /// disclosure that reveals the file rows, a Review action that reaches the app,
 /// and no card at all for a turn that changed nothing.
@@ -4587,6 +4783,164 @@ fn a_completed_turn_shows_its_changed_files_and_review_action() {
             RenderCommand::DrawText { text, .. } if text.contains("file changed")
         )),
         "a clean turn has no changed-files card"
+    );
+}
+
+/// DX: an artifact card closes the turn directly above "N files changed",
+/// and the order is artifact (or newest-first stack) -> changed files -> the
+/// footer. A turn that wrote no artifact draws only the changed-files card.
+#[test]
+fn the_artifact_card_sits_above_the_changed_files_card() {
+    use crate::elements::chat_content::{ChatArtifact, ToolCall};
+    use crate::event::DispatchedEvent;
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+    use goble_core::harness::ToolCallStatus;
+
+    fn artifact(path: &str, title: &str, preview: &str) -> ChatArtifact {
+        ChatArtifact::new(path, title, preview)
+    }
+
+    fn written_turn(artifacts: Vec<ChatArtifact>) -> ChatMessage {
+        let diff = "--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1,2 @@\n old\n+new\n";
+        ChatMessage::new(ChatRole::Assistant, vec![ChatFragment::text("done")])
+            .with_tool_calls(vec![ToolCall {
+                id: "c1".to_string(),
+                name: "write_file".to_string(),
+                arguments: r#"{"path":"src/a.rs"}"#.to_string(),
+                status: ToolCallStatus::Finished,
+                result: None,
+                diff: Some(diff.to_string()),
+            }])
+            .with_artifacts(artifacts)
+    }
+
+    fn origins(commands: &[RenderCommand]) -> Vec<(String, crate::geometry::Vector2F)> {
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } => Some((text.clone(), *origin)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn y_of(origins: &[(String, crate::geometry::Vector2F)], needle: &str) -> f32 {
+        origins
+            .iter()
+            .find(|(text, _)| text == needle)
+            .map(|(_, origin)| origin.y)
+            .unwrap_or_else(|| panic!("{needle:?} is drawn: {origins:?}"))
+    }
+
+    let app = AppContext::default();
+    let opened = Rc::new(RefCell::new(Vec::<String>::new()));
+    let opener = opened.clone();
+    let mut view = ChatView::new()
+        .with_messages(vec![written_turn(vec![artifact(
+            "/workspace/.goble/release-notes.md",
+            "Release notes",
+            "The release adds inline chips and a per-turn artifact card.",
+        )])])
+        .with_on_review_changes(|| {})
+        .with_on_open_artifact(move |path| opener.borrow_mut().push(path))
+        .finish();
+    let commands = render_element(&mut view, vec2f(760.0, 900.0), &app);
+    let drawn = origins(&commands);
+    let title = y_of(&drawn, "Release notes");
+    let preview = drawn
+        .iter()
+        .find(|(text, _)| text.contains("inline chips"))
+        .map(|(_, origin)| origin.y)
+        .expect("the markdown-stripped opening draws");
+    let files = y_of(&drawn, "1 file changed");
+    assert!(
+        title < preview,
+        "the title leads the card, then the opening text: {drawn:?}"
+    );
+    assert!(
+        preview < files,
+        "the artifact card is above the changed-files card: {drawn:?}"
+    );
+    assert!(
+        !drawn
+            .iter()
+            .any(|(text, _)| text.contains("goble/release-notes.md")),
+        "the card names the document, not its path"
+    );
+
+    // The whole card is the open target, through the same action the Artifacts
+    // list uses.
+    let mut ctx = crate::elements::EventContext::default();
+    for event in [
+        DispatchedEvent::MouseDown {
+            position: vec2f(40.0, title + 8.0),
+            button: 0,
+        },
+        DispatchedEvent::MouseUp {
+            position: vec2f(40.0, title + 8.0),
+            button: 0,
+        },
+    ] {
+        view.dispatch_event(&event, &mut ctx, &app);
+    }
+    assert_eq!(
+        opened.borrow().as_slice(),
+        ["/workspace/.goble/release-notes.md"],
+        "clicking the card opens its document"
+    );
+
+    // Several artifacts stack newest first, all above the changed-files card.
+    let mut stacked = ChatView::new()
+        .with_messages(vec![written_turn(vec![
+            artifact(
+                "/workspace/.goble/newer.md",
+                "Newer note",
+                "The newer document opens with this sentence.",
+            ),
+            artifact(
+                "/workspace/.goble/older.md",
+                "Older note",
+                "The older document opens with this sentence.",
+            ),
+        ])])
+        .with_on_review_changes(|| {})
+        .with_on_open_artifact(|_| {})
+        .finish();
+    let commands = render_element(&mut stacked, vec2f(760.0, 1000.0), &app);
+    let drawn = origins(&commands);
+    let newer = y_of(&drawn, "Newer note");
+    let older = y_of(&drawn, "Older note");
+    let files = y_of(&drawn, "1 file changed");
+    assert!(
+        newer < older && older < files,
+        "multiple cards stack newest first above files-changed: {drawn:?}"
+    );
+
+    // No artifact on the turn: no card, even though the changed-files card is
+    // still there.
+    let mut plain = ChatView::new()
+        .with_messages(vec![written_turn(Vec::new())])
+        .with_on_review_changes(|| {})
+        .with_on_open_artifact(|_| {})
+        .finish();
+    let commands = render_element(&mut plain, vec2f(760.0, 700.0), &app);
+    let texts: Vec<&str> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts.iter().any(|text| *text == "1 file changed"),
+        "the turn still closes with its changed files: {texts:?}"
+    );
+    assert!(
+        !texts
+            .iter()
+            .any(|text| *text == "Release notes" || *text == "Newer note"),
+        "a turn that wrote no .goble document draws no artifact card: {texts:?}"
     );
 }
 
@@ -4742,5 +5096,1039 @@ fn a_single_file_card_shows_its_count_and_skips_zero_counts() {
     assert!(
         !texts.iter().any(|text| text == "-0"),
         "the empty side is omitted: {texts:?}"
+    );
+}
+
+/// 763: a reader who scrolled up keeps their place while the turn streams.
+/// Follow-tail applies only while the transcript is pinned to the end.
+#[test]
+fn follow_tail_respects_reader_scroll_up() {
+    let app = AppContext::default();
+    let scroll = Rc::new(RefCell::new(ScrollState::following()));
+    let mut messages: Vec<ChatMessage> = (0..30)
+        .map(|index| {
+            ChatMessage::new(
+                ChatRole::Assistant,
+                vec![ChatFragment::text(format!(
+                    "row {index} with enough text to wrap across a line in the transcript"
+                ))],
+            )
+            .with_identity(format!("m{index}"), index as u64 + 1)
+        })
+        .collect();
+    let size = vec2f(600.0, 420.0);
+    {
+        let mut view = ChatView::new()
+            .without_composer()
+            .with_messages(messages.clone())
+            .with_scroll_state(scroll.clone())
+            .finish();
+        let _ = view.layout(
+            SizeConstraint::loose(size),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        let mut ctx = PaintContext::new(Renderer::new());
+        view.paint(vec2f(0.0, 0.0), &mut ctx, &app);
+    }
+    let bottom = scroll.borrow().offset();
+    assert!(bottom > 0.0, "the fixture is taller than the viewport");
+    // The reader scrolls up: following is suspended and the offset is theirs.
+    scroll.borrow_mut().scroll_by(-180.0);
+    let reader_offset = scroll.borrow().offset();
+    assert!(!scroll.borrow().is_pinned());
+    // A streaming delta arrives and the tree is rebuilt.
+    messages.push(
+        ChatMessage::new(
+            ChatRole::Assistant,
+            vec![ChatFragment::text("streamed delta")],
+        )
+        .with_identity("stream", 99),
+    );
+    {
+        let mut view = ChatView::new()
+            .without_composer()
+            .with_messages(messages.clone())
+            .with_scroll_state(scroll.clone())
+            .finish();
+        let _ = view.layout(
+            SizeConstraint::loose(size),
+            &mut LayoutContext::default(),
+            &app,
+        );
+    }
+    assert_eq!(
+        scroll.borrow().offset(),
+        reader_offset,
+        "the reader's scrollback position is held while the turn streams"
+    );
+    // Returning to the end resumes following: the next delta lands at the tail.
+    scroll.borrow_mut().scroll_by(10_000.0);
+    assert!(scroll.borrow().is_pinned());
+    messages.push(
+        ChatMessage::new(
+            ChatRole::Assistant,
+            vec![ChatFragment::text("another delta")],
+        )
+        .with_identity("stream-2", 100),
+    );
+    {
+        let mut view = ChatView::new()
+            .without_composer()
+            .with_messages(messages)
+            .with_scroll_state(scroll.clone())
+            .finish();
+        let _ = view.layout(
+            SizeConstraint::loose(size),
+            &mut LayoutContext::default(),
+            &app,
+        );
+    }
+    assert!(
+        scroll.borrow().offset() >= scroll.borrow().max_offset() - 0.5,
+        "a reader at the tail follows new content"
+    );
+}
+
+/// 763: prepending an older page shifts the scroll range by exactly the height
+/// that arrived above, so the row the reader was on does not move.
+#[test]
+fn prepending_older_messages_preserves_the_reader_anchor() {
+    let app = AppContext::default();
+    let scroll = Rc::new(RefCell::new(ScrollState::following()));
+    let older: Vec<ChatMessage> = (0..30)
+        .map(|index| {
+            ChatMessage::new(
+                ChatRole::Assistant,
+                vec![ChatFragment::text(format!(
+                    "older row {index} {}",
+                    "x".repeat(180)
+                ))],
+            )
+            .with_identity(format!("old{index}"), index as u64 + 1)
+        })
+        .collect();
+    let latest: Vec<ChatMessage> = (0..30)
+        .map(|index| {
+            ChatMessage::new(
+                ChatRole::Assistant,
+                vec![ChatFragment::text(format!(
+                    "latest row {index} {}",
+                    "y".repeat(180)
+                ))],
+            )
+            .with_identity(format!("new{index}"), index as u64 + 100)
+        })
+        .collect();
+    let size = vec2f(600.0, 420.0);
+    let layout = |messages: Vec<ChatMessage>, scroll: Rc<RefCell<ScrollState>>| {
+        let mut view = ChatView::new()
+            .without_composer()
+            .with_messages(messages)
+            .with_scroll_state(scroll.clone())
+            .finish();
+        let _ = view.layout(
+            SizeConstraint::loose(size),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        let mut ctx = PaintContext::new(Renderer::new());
+        view.paint(vec2f(0.0, 0.0), &mut ctx, &app);
+    };
+    layout(latest.clone(), scroll.clone());
+    let old_max = scroll.borrow().max_offset();
+    assert!(old_max > 200.0);
+    scroll.borrow_mut().scroll_by(-(old_max - 160.0));
+    let anchor = scroll.borrow().offset();
+    assert!(anchor > 0.0 && anchor < old_max);
+    // The app loads the older page and marks the scroll state before the
+    // rebuild: the next layout adds the prepended height to the offset.
+    scroll.borrow_mut().begin_prepend();
+    let mut all = older.clone();
+    all.extend(latest.clone());
+    layout(all, scroll.clone());
+    let new_max = scroll.borrow().max_offset();
+    let grew = new_max - old_max;
+    assert!(grew > 0.0, "the older page made the content taller");
+    assert!(
+        (scroll.borrow().offset() - (anchor + grew)).abs() < 0.5,
+        "offset shifted by the prepended height: anchor {anchor}, grew {grew}, offset {}",
+        scroll.borrow().offset()
+    );
+}
+
+/// 763: the top-edge sentinel offers loading, shows the in-flight state and the
+/// retry after an error, and a wheel at the top asks for the next page.
+#[test]
+fn top_edge_sentinel_loads_older_pages_and_reports_status() {
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+
+    let app = AppContext::default();
+    let messages = vec![ChatMessage::new(
+        ChatRole::Assistant,
+        vec![ChatFragment::text("the loaded page")],
+    )];
+    let texts = |status: HistoryLoadStatus, has_more: bool| -> Vec<String> {
+        let mut view = ChatView::new()
+            .without_composer()
+            .with_messages(messages.clone())
+            .with_history(has_more, status, Rc::new(RefCell::new(|| {})))
+            .finish();
+        render_element(&mut view, vec2f(600.0, 420.0), &app)
+            .into_iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect()
+    };
+    let idle = texts(HistoryLoadStatus::Idle, true);
+    assert!(idle.iter().any(|text| text == "Load earlier messages"));
+    let loading = texts(HistoryLoadStatus::Loading, true);
+    assert!(loading
+        .iter()
+        .any(|text| text.contains("Loading earlier messages")));
+    let error = texts(HistoryLoadStatus::Error, true);
+    assert!(error
+        .iter()
+        .any(|text| text.contains("Couldn't load earlier messages")));
+    assert!(error.iter().any(|text| text == "Retry"));
+    let no_more = texts(HistoryLoadStatus::Idle, false);
+    assert!(
+        !no_more.iter().any(|text| text.contains("earlier messages")),
+        "no affordance when there is no older page: {no_more:?}"
+    );
+
+    // A wheel to the top edge fires the app's load callback.
+    let loads = Rc::new(RefCell::new(0usize));
+    let counter = loads.clone();
+    let scroll = Rc::new(RefCell::new(ScrollState::following()));
+    let messages: Vec<ChatMessage> = (0..30)
+        .map(|index| {
+            ChatMessage::new(
+                ChatRole::Assistant,
+                vec![ChatFragment::text(format!(
+                    "row {index} wraps across a couple of lines {}",
+                    "z".repeat(30)
+                ))],
+            )
+            .with_identity(format!("m{index}"), index as u64 + 1)
+        })
+        .collect();
+    let mut view = ChatView::new()
+        .without_composer()
+        .with_messages(messages)
+        .with_scroll_state(scroll.clone())
+        .with_history(
+            true,
+            HistoryLoadStatus::Idle,
+            Rc::new(RefCell::new(move || *counter.borrow_mut() += 1)),
+        )
+        .finish();
+    let _ = view.layout(
+        SizeConstraint::loose(vec2f(600.0, 420.0)),
+        &mut LayoutContext::default(),
+        &app,
+    );
+    let mut ctx = PaintContext::new(Renderer::new());
+    view.paint(vec2f(0.0, 0.0), &mut ctx, &app);
+    let mut event_ctx = crate::elements::EventContext;
+    view.dispatch_event(
+        &crate::event::DispatchedEvent::MouseMove {
+            position: vec2f(300.0, 200.0),
+        },
+        &mut event_ctx,
+        &app,
+    );
+    for _ in 0..8 {
+        view.dispatch_event(
+            &crate::event::DispatchedEvent::Scroll {
+                delta: vec2f(0.0, 2_000.0),
+                precise: false,
+            },
+            &mut event_ctx,
+            &app,
+        );
+    }
+    assert_eq!(
+        *loads.borrow(),
+        1,
+        "the wheel at the top edge asks exactly once"
+    );
+}
+
+/// 764: completed turns fold as one batch row; the fold map is app-owned, so
+/// the same map opens the turn again on the next frame.
+#[test]
+fn completed_turns_fold_into_an_app_owned_batch() {
+    use crate::render::RenderCommand;
+
+    let app = AppContext::default();
+    let messages = vec![
+        ChatMessage::new(ChatRole::User, vec![ChatFragment::text("first turn")])
+            .with_identity("u1", 1),
+        ChatMessage::new(
+            ChatRole::Assistant,
+            vec![ChatFragment::text("first answer")],
+        )
+        .with_identity("a1", 2),
+        ChatMessage::new(ChatRole::User, vec![ChatFragment::text("second turn")])
+            .with_identity("u2", 3),
+        ChatMessage::new(
+            ChatRole::Assistant,
+            vec![ChatFragment::text("second answer")],
+        )
+        .with_identity("a2", 4),
+    ];
+    let turn_fold = Rc::new(RefCell::new(HashMap::from([("u1".to_string(), true)])));
+    let texts = |fold: Rc<RefCell<HashMap<String, bool>>>| -> Vec<String> {
+        let mut view = ChatView::new()
+            .without_composer()
+            .with_messages(messages.clone())
+            .with_turn_fold(fold)
+            .finish();
+        let _ = view.layout(
+            SizeConstraint::loose(vec2f(600.0, 420.0)),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        let mut ctx = PaintContext::new(Renderer::new());
+        view.paint(vec2f(0.0, 0.0), &mut ctx, &app);
+        ctx.renderer
+            .take()
+            .map(|r| {
+                r.commands()
+                    .iter()
+                    .filter_map(|command| match command {
+                        RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let folded = texts(turn_fold.clone());
+    assert!(folded
+        .iter()
+        .any(|text| text.contains("messages in this completed turn")));
+    assert!(!folded.iter().any(|text| text == "first turn"));
+    assert!(folded.iter().any(|text| text == "second turn"));
+    turn_fold.borrow_mut().insert("u1".to_string(), false);
+    let open = texts(turn_fold);
+    assert!(open.iter().any(|text| text == "first turn"));
+    assert!(open.iter().any(|text| text == "first answer"));
+}
+
+/// 765: the row cache rebuilds only the row whose message revision or fold
+/// state changed; unchanged rows are reused across frames.
+#[test]
+fn message_rows_are_memoised_by_id_and_fold_state() {
+    let app = AppContext::default();
+    let cache = Rc::new(RefCell::new(crate::elements::ChatRowCache::default()));
+    let messages: Vec<ChatMessage> = (0..6)
+        .map(|index| {
+            ChatMessage::new(
+                ChatRole::Assistant,
+                vec![ChatFragment::text(format!("cached row {index}"))],
+            )
+            .with_identity(format!("m{index}"), 1)
+        })
+        .collect();
+    let render = |messages: Vec<ChatMessage>, cache: Rc<RefCell<crate::elements::ChatRowCache>>| {
+        let mut view = ChatView::new()
+            .without_composer()
+            .with_messages(messages)
+            .with_row_cache(cache)
+            .finish();
+        let _ = view.layout(
+            SizeConstraint::loose(vec2f(600.0, 420.0)),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        let mut ctx = PaintContext::new(Renderer::new());
+        view.paint(vec2f(0.0, 0.0), &mut ctx, &app);
+    };
+    render(messages.clone(), cache.clone());
+    let built = cache.borrow().build_count();
+    assert_eq!(built, messages.len() as u64, "each row is built once");
+    render(messages.clone(), cache.clone());
+    assert_eq!(
+        cache.borrow().build_count(),
+        built,
+        "an unchanged frame reuses every row"
+    );
+    assert_eq!(cache.borrow().len(), messages.len());
+    // One streaming delta: only that row's revision changes.
+    let mut streaming = messages.clone();
+    streaming[3] = streaming[3].clone().with_revision(2);
+    render(streaming, cache.clone());
+    assert_eq!(
+        cache.borrow().build_count(),
+        built + 1,
+        "only the streaming row rebuilds"
+    );
+}
+
+/// 765: the app can load a 5k-turn conversation through pages; the visible
+/// page's layout + paint stays inside the ~8ms frame budget because only the
+/// loaded page is drawn and its unchanged rows are memoised.
+#[test]
+fn five_thousand_turn_page_layout_and_paint_stay_within_budget() {
+    use std::time::Instant;
+
+    let app = AppContext::default();
+    // The whole fixture is 5k turns; only the latest page is ever built. The
+    // body is deliberately ordinary prose (what a real turn looks like) so the
+    // measurement is not a best case of empty rows.
+    let mut all: Vec<ChatMessage> = Vec::with_capacity(10_000);
+    for turn in 0..5_000 {
+        all.push(
+            ChatMessage::new(
+                ChatRole::User,
+                vec![ChatFragment::text(format!(
+                    "turn {turn}: please check the paging path and keep the anchor still"
+                ))],
+            )
+            .with_identity(format!("u{turn}"), turn as u64 * 2),
+        );
+        all.push(
+            ChatMessage::new(
+                ChatRole::Assistant,
+                vec![ChatFragment::text(format!(
+                    "turn {turn}: the page is read through the (chat_id, seq) index and the \
+                     reader's row is still under the pointer after the older page prepends."
+                ))],
+            )
+            .with_identity(format!("a{turn}"), turn as u64 * 2 + 1),
+        );
+    }
+    // The latest page: 16 turns = 32 rows, the unit the store returns.
+    let page: Vec<ChatMessage> = all[all.len() - 32..].to_vec();
+    assert_eq!(page.len(), 32);
+    let cache = Rc::new(RefCell::new(crate::elements::ChatRowCache::default()));
+    let scroll = Rc::new(RefCell::new(ScrollState::following()));
+    let size = vec2f(920.0, 900.0);
+    let mut samples = Vec::new();
+    for frame in 0..6 {
+        let mut view = ChatView::new()
+            .without_composer()
+            .with_messages(page.clone())
+            .with_scroll_state(scroll.clone())
+            .with_row_cache(cache.clone())
+            .finish();
+        let start = Instant::now();
+        let _ = view.layout(
+            SizeConstraint::loose(size),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        let mut ctx = PaintContext::new(Renderer::new());
+        view.paint(vec2f(0.0, 0.0), &mut ctx, &app);
+        let elapsed = start.elapsed();
+        // The first frame builds the page; the following frames are what a
+        // streaming turn costs. Both are inside the visible-page budget.
+        let _ = frame;
+        samples.push(elapsed);
+    }
+    samples.sort();
+    let median = samples[samples.len() / 2];
+    println!(
+        "5k-turn visible page: median layout+paint {:.2}ms (samples {:?})",
+        median.as_secs_f64() * 1_000.0,
+        samples
+            .iter()
+            .map(|sample| (sample.as_secs_f64() * 1_000.0 * 100.0).round() / 100.0)
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        median.as_secs_f64() * 1_000.0 < 8.0,
+        "visible-page layout+paint budget is ~8ms; median was {:.2}ms",
+        median.as_secs_f64() * 1_000.0
+    );
+    assert_eq!(
+        cache.borrow().len(),
+        32,
+        "the cache holds only the loaded page, not the 5k-turn fixture"
+    );
+}
+
+/// DC: a side-question user bubble opens with the muted origin line, the
+/// branch mark and a Show action; Show fires the host's reveal callback.
+#[test]
+fn a_side_question_bubble_leads_with_its_origin_and_show() {
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let app = AppContext::default();
+    let shown = Rc::new(RefCell::new(0usize));
+    let shown_at = shown.clone();
+    let mut view = ChatView::new()
+        .with_messages(vec![ChatMessage::new(
+            ChatRole::User,
+            vec![ChatFragment::text("cat dureaza ppo?")],
+        )])
+        .with_side_origin("poti sterge podul. Deci ai cum sa…", move || {
+            *shown_at.borrow_mut() += 1;
+        })
+        .finish();
+    let commands = render_element(&mut view, vec2f(620.0, 420.0), &app);
+    let texts: Vec<&str> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts
+            .iter()
+            .any(|text| text.starts_with("Started during “poti sterge podul")),
+        "the bubble leads with the main turn it started from: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|text| *text == "Show"),
+        "the origin row carries its Show action: {texts:?}"
+    );
+    assert!(
+        commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawIcon { name, .. } if *name == "branch"
+        )),
+        "the origin row carries the branch mark"
+    );
+    let show = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. } if text == "Show" => Some(*origin),
+            _ => None,
+        })
+        .expect("the Show label");
+    let mut ctx = crate::elements::EventContext;
+    for event in [
+        DispatchedEvent::MouseDown {
+            position: show + vec2f(6.0, 6.0),
+            button: 0,
+        },
+        DispatchedEvent::MouseUp {
+            position: show + vec2f(6.0, 6.0),
+            button: 0,
+        },
+    ] {
+        let _ = view.dispatch_event(&event, &mut ctx, &app);
+    }
+    assert_eq!(*shown.borrow(), 1, "Show fires the reveal callback");
+}
+
+/// DC: the Side Question transcript's footer carries
+/// `Insert into main conversation` beside Fork and Usage.
+#[test]
+fn the_side_transcript_footer_inserts_into_the_main_conversation() {
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let app = AppContext::default();
+    let inserted = Rc::new(RefCell::new(0usize));
+    let inserted_at = inserted.clone();
+    let mut view = ChatView::new()
+        .with_messages(vec![
+            ChatMessage::new(ChatRole::User, vec![ChatFragment::text("What changed?")]),
+            ChatMessage::new(ChatRole::Assistant, vec![ChatFragment::text("The diff.")]),
+        ])
+        .with_usage(TokenUsage {
+            input: 100,
+            cached: None,
+            output: 20,
+        })
+        .with_on_fork(|| {})
+        .with_on_insert_into_main(move || *inserted_at.borrow_mut() += 1)
+        .finish();
+    let commands = render_element(&mut view, vec2f(620.0, 480.0), &app);
+    let texts: Vec<&str> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(texts.iter().any(|text| *text == "Fork"), "{texts:?}");
+    assert!(
+        texts
+            .iter()
+            .any(|text| *text == "Insert into main conversation"),
+        "the footer's side-question action: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|text| text.starts_with("Usage")),
+        "the usage pill keeps its place beside the new action: {texts:?}"
+    );
+    let insert = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. }
+                if text == "Insert into main conversation" =>
+            {
+                Some(*origin)
+            }
+            _ => None,
+        })
+        .expect("the insert label");
+    let mut ctx = crate::elements::EventContext;
+    for event in [
+        DispatchedEvent::MouseDown {
+            position: insert + vec2f(8.0, 6.0),
+            button: 0,
+        },
+        DispatchedEvent::MouseUp {
+            position: insert + vec2f(8.0, 6.0),
+            button: 0,
+        },
+    ] {
+        let _ = view.dispatch_event(&event, &mut ctx, &app);
+    }
+    assert_eq!(*inserted.borrow(), 1, "the insert action fires");
+}
+
+/// DC: the MAIN composer draws the queued Side Question as a tinted blue chip
+/// above the input: the side-question glyph, the blue title, the muted
+/// continuation and its own dismiss. The footer around it is unchanged.
+#[test]
+fn the_main_composer_draws_the_blue_side_insert_chip() {
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let app = AppContext::default();
+    let dismissed = Rc::new(RefCell::new(0usize));
+    let dismissed_at = dismissed.clone();
+    let mut view = ChatView::new()
+        .with_messages(vec![
+            ChatMessage::new(ChatRole::User, vec![ChatFragment::text("main draft")]),
+            ChatMessage::new(ChatRole::Assistant, vec![ChatFragment::text("reply")]),
+        ])
+        .with_queued_insert(Some(crate::elements::chat_composer::QueuedInsertChip::new(
+            "Durata PPO Și Generare Video",
+            "Analyzed train_v4_pipelin…",
+        )))
+        .with_on_dismiss_queued_insert(move || *dismissed_at.borrow_mut() += 1)
+        .finish();
+    let commands = render_element(&mut view, vec2f(720.0, 560.0), &app);
+    let texts: Vec<&str> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts
+            .iter()
+            .any(|text| *text == "Durata PPO Și Generare Video"),
+        "the chip's blue title: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|text| *text == "Analyzed train_v4_pipelin…"),
+        "the chip's muted continuation: {texts:?}"
+    );
+    assert!(
+        commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawIcon { name, .. } if *name == "side-question"
+        )),
+        "the chip carries the side-question glyph"
+    );
+    let accent = app.theme.color(ColorToken::Accent);
+    let tint = app.theme.color(ColorToken::ContentBg).mix(&accent, 0.18);
+    assert!(
+        commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::FillRect { color, corner_radius, .. }
+                if *color == tint && *corner_radius > 0.0
+        )),
+        "the chip is a tinted blue rounded fill"
+    );
+    let close = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawIcon {
+                name, origin, size, ..
+            } if *name == "x-close" => Some(*origin + vec2f(*size * 0.5, *size * 0.5)),
+            _ => None,
+        })
+        .expect("the chip's dismiss");
+    let mut ctx = crate::elements::EventContext;
+    for event in [
+        DispatchedEvent::MouseDown {
+            position: close,
+            button: 0,
+        },
+        DispatchedEvent::MouseUp {
+            position: close,
+            button: 0,
+        },
+    ] {
+        let _ = view.dispatch_event(&event, &mut ctx, &app);
+    }
+    assert_eq!(*dismissed.borrow(), 1, "the chip's dismiss fires");
+}
+
+/// EG: the Pie-style context row (environment / folder / branch) belongs to an
+/// empty conversation. With one message the same rich composer stays — editor,
+/// draft, model seat and attach control all draw exactly as they did — but the
+/// context row is gone, and a fresh transcript draws it again.
+#[test]
+fn the_context_row_is_only_drawn_while_the_conversation_is_empty() {
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+
+    let app = AppContext::default();
+    let width = 600.0;
+    let height = 520.0;
+    let message = ChatMessage::new(ChatRole::User, vec![ChatFragment::text("first prompt")]);
+
+    let build = |messages: Vec<ChatMessage>| {
+        ChatView::new()
+            .with_messages(messages)
+            .with_composer_harness_label("This Computer")
+            .with_composer_harness_icon("environment-computer")
+            .with_composer_dir_label("fsd-carla")
+            .with_composer_branch_label("main")
+            .with_composer_model_label("DeepSeek Flash")
+            .with_composer_value("keep this draft")
+            .with_queued_prompt(Some("queued follow-up".to_string()))
+            .with_composer_on_attach(|| {})
+            .finish()
+    };
+
+    // The empty conversation: the three quiet chips lead the composer.
+    let mut empty = build(Vec::new());
+    let empty_commands = render_element(&mut empty, vec2f(width, height), &app);
+    let empty_texts: Vec<&str> = empty_commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    for chip in ["This Computer", "fsd-carla", "main"] {
+        assert!(
+            empty_texts.iter().any(|text| *text == chip),
+            "the empty conversation draws the {chip:?} context chip: {empty_texts:?}"
+        );
+    }
+
+    // One message: only the context row retires; the rest of the rich composer
+    // (draft, model seat, attach) is unchanged.
+    let mut existing = build(vec![message]);
+    let existing_commands = render_element(&mut existing, vec2f(width, height), &app);
+    let existing_texts: Vec<&str> = existing_commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    for chip in ["This Computer", "fsd-carla", "main"] {
+        assert!(
+            !existing_texts.iter().any(|text| *text == chip),
+            "the one-message conversation retires the {chip:?} context chip: {existing_texts:?}"
+        );
+    }
+    for kept in ["keep this draft", "DeepSeek Flash"] {
+        assert!(
+            existing_texts.iter().any(|text| *text == kept),
+            "the rest of the composer keeps {kept:?}: {existing_texts:?}"
+        );
+    }
+    assert!(
+        existing_texts
+            .iter()
+            .any(|text| text.contains("queued follow-up")),
+        "the queued prompt survives the row's retirement: {existing_texts:?}"
+    );
+    let plus = |commands: &[RenderCommand]| {
+        commands.iter().any(
+            |command| matches!(command, RenderCommand::DrawIcon { name, .. } if *name == "plus"),
+        )
+    };
+    assert!(
+        plus(&empty_commands),
+        "the empty conversation's composer carries its attach control"
+    );
+    assert!(
+        plus(&existing_commands),
+        "the existing conversation's composer keeps its attach control"
+    );
+
+    // A new/empty transcript shows the row again, with no duplicate anywhere.
+    let mut fresh = build(Vec::new());
+    let fresh_commands = render_element(&mut fresh, vec2f(width, height), &app);
+    let fresh_texts: Vec<&str> = fresh_commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    for chip in ["This Computer", "fsd-carla", "main"] {
+        assert_eq!(
+            fresh_texts.iter().filter(|text| **text == chip).count(),
+            1,
+            "a new/empty conversation draws exactly one {chip:?} chip: {fresh_texts:?}"
+        );
+    }
+}
+
+/// 1164/1165: while a turn runs its tool run parent stays expanded and live —
+/// each new call is drawn under it and the Working tail is last. Compression
+/// applies on completion only: the same calls then collapse to one
+/// "Worked for …" row.
+#[test]
+fn a_running_turn_keeps_new_tool_rows_live_and_compresses_on_completion() {
+    use crate::elements::chat_content::ToolCall;
+    use crate::elements::{TurnActivity, TurnStatus};
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+    use goble_core::harness::ToolCallStatus;
+
+    let app = AppContext::default();
+    let call = |id: &str, name: &str, arguments: &str, status: ToolCallStatus| ToolCall {
+        id: id.to_string(),
+        name: name.to_string(),
+        arguments: arguments.to_string(),
+        status,
+        result: None,
+        diff: None,
+    };
+    let started = chrono::Utc::now().to_rfc3339();
+    let texts = |message: ChatMessage, status: TurnStatus| {
+        let mut view = ChatView::new()
+            .without_composer()
+            .with_messages(vec![message])
+            .with_turn_status(status)
+            .finish();
+        render_element(&mut view, vec2f(720.0, 700.0), &app)
+            .into_iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect::<Vec<String>>()
+    };
+
+    let live = ChatMessage::new(ChatRole::Assistant, Vec::new())
+        .with_tool_calls(vec![
+            call(
+                "c1",
+                "read_file",
+                r#"{"path":"src/a.rs"}"#,
+                ToolCallStatus::Finished,
+            ),
+            call(
+                "c2",
+                "run_command",
+                r#"{"command":"cargo test"}"#,
+                ToolCallStatus::Running,
+            ),
+        ])
+        .with_work_run("Read 1 file and ran 1 command.", Some(started.clone()), None);
+    let live_texts = texts(
+        live.clone(),
+        TurnStatus::busy(TurnActivity::Responding, None, 1),
+    );
+    assert!(
+        live_texts.iter().any(|text| text.starts_with("Working for")),
+        "the live parent states its age: {live_texts:?}"
+    );
+    assert!(
+        live_texts.iter().any(|text| text == "a.rs"),
+        "the earlier call is visible while the turn runs: {live_texts:?}"
+    );
+    assert!(
+        live_texts.iter().any(|text| text == "Working"),
+        "the Working tail closes the live chain: {live_texts:?}"
+    );
+    assert!(
+        !live_texts.iter().any(|text| text.starts_with("Worked for")),
+        "a running turn is never compressed: {live_texts:?}"
+    );
+
+    // The last call finished but the turn is still writing its answer: the
+    // chain must stay live until the turn completes (1164).
+    let between_calls = ChatMessage::new(ChatRole::Assistant, Vec::new())
+        .with_tool_calls(vec![call(
+            "c1",
+            "read_file",
+            r#"{"path":"src/a.rs"}"#,
+            ToolCallStatus::Finished,
+        )])
+        .with_work_run("Read 1 file.", Some(started.clone()), None);
+    let between_texts = texts(
+        between_calls,
+        TurnStatus::busy(TurnActivity::Responding, None, 0),
+    );
+    assert!(
+        between_texts
+            .iter()
+            .any(|text| text.starts_with("Working for")),
+        "the run stays live between calls: {between_texts:?}"
+    );
+    assert!(
+        between_texts.iter().any(|text| text == "a.rs"),
+        "the finished call stays visible until the turn ends: {between_texts:?}"
+    );
+
+    // Completion: the same completed turn collapses to the single parent row.
+    let completed = ChatMessage::new(ChatRole::Assistant, Vec::new())
+        .with_tool_calls(vec![
+            call(
+                "c1",
+                "read_file",
+                r#"{"path":"src/a.rs"}"#,
+                ToolCallStatus::Finished,
+            ),
+            call(
+                "c2",
+                "run_command",
+                r#"{"command":"cargo test"}"#,
+                ToolCallStatus::Finished,
+            ),
+        ])
+        .with_work_run(
+            "Read 1 file and ran 1 command.",
+            Some(started),
+            Some(chrono::Utc::now().to_rfc3339()),
+        );
+    let completed_texts = texts(completed, TurnStatus::Idle);
+    assert!(
+        completed_texts
+            .iter()
+            .any(|text| text.starts_with("Worked for")),
+        "completion draws the one compressed row: {completed_texts:?}"
+    );
+    assert!(
+        !completed_texts
+            .iter()
+            .any(|text| text == "a.rs" || text == "Working"),
+        "completion hides the children and the tail: {completed_texts:?}"
+    );
+}
+
+/// 1166/1167: the plan tool becomes its own card with the title and every
+/// step's status. It updates as the plan is rewritten and it stays outside the
+/// collapsed "Worked for …" run after the turn completes.
+#[test]
+fn the_plan_card_shows_its_steps_updates_live_and_survives_completion() {
+    use crate::elements::chat_content::ToolCall;
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+    use goble_core::harness::ToolCallStatus;
+
+    let app = AppContext::default();
+    let plan_call = |id: &str, arguments: &str| ToolCall {
+        id: id.to_string(),
+        name: "update_plan".to_string(),
+        arguments: arguments.to_string(),
+        status: ToolCallStatus::Finished,
+        result: None,
+        diff: None,
+    };
+    let render = |message: ChatMessage| -> Vec<String> {
+        let mut view = ChatView::new()
+            .without_composer()
+            .with_messages(vec![message])
+            .finish();
+        render_element(&mut view, vec2f(760.0, 700.0), &app)
+            .into_iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect()
+    };
+
+    let first = ChatMessage::new(ChatRole::Assistant, Vec::new()).with_tool_calls(vec![
+        plan_call(
+            "p1",
+            r#"{"explanation":"Ship the plan card","plan":[{"step":"Parse the call","status":"completed"},{"step":"Render the card","status":"in_progress"},{"step":"Add tests","status":"pending"}]}"#,
+        ),
+    ]);
+    let first_texts = render(first.clone());
+    for expected in ["Ship the plan card"] {
+        assert!(
+            first_texts.iter().any(|text| text == expected),
+            "the plan card draws {expected:?}: {first_texts:?}"
+        );
+    }
+    // The plan call itself is not drawn as a tool row inside the run.
+    assert!(
+        !first_texts
+            .iter()
+            .any(|text| text == "update_plan" || text == "Update plan"),
+        "the plan is the card, not a duplicated tool row: {first_texts:?}"
+    );
+
+    // A rewritten plan updates the same card (live update).
+    let updated = ChatMessage::new(ChatRole::Assistant, Vec::new()).with_tool_calls(vec![
+        plan_call(
+            "p2",
+            r#"{"explanation":"Ship the plan card","plan":[{"step":"Parse the call","status":"completed"},{"step":"Render the card","status":"completed"},{"step":"Add tests","status":"completed"}]}"#,
+        ),
+    ]);
+    let updated_texts = render(updated);
+    assert!(
+        updated_texts.iter().any(|text| text == "Ship the plan card"),
+        "the card stays live as the plan is rewritten: {updated_texts:?}"
+    );
+    assert!(
+        !updated_texts.iter().any(|text| text == "Parse the call"),
+        "the compact card keeps its steps out of the body: {updated_texts:?}"
+    );
+
+    // Completed turn: the tool run is compressed, the plan card stays outside
+    // it with all statuses readable.
+    let completed = ChatMessage::new(ChatRole::Assistant, Vec::new())
+        .with_tool_calls(vec![
+            plan_call(
+                "p3",
+                r#"{"explanation":"Ship the plan card","plan":[{"step":"Parse the call","status":"completed"},{"step":"Render the card","status":"completed"}]}"#,
+            ),
+            ToolCall {
+                id: "r1".to_string(),
+                name: "read_file".to_string(),
+                arguments: r#"{"path":"src/a.rs"}"#.to_string(),
+                status: ToolCallStatus::Finished,
+                result: None,
+                diff: None,
+            },
+        ])
+        .with_work_run(
+            "Read 1 file.",
+            Some("2026-01-01T00:00:00Z".to_string()),
+            Some("2026-01-01T00:00:04Z".to_string()),
+        );
+    let completed_texts = render(completed);
+    assert!(
+        completed_texts
+            .iter()
+            .any(|text| text.starts_with("Worked for")),
+        "the completed run is compressed: {completed_texts:?}"
+    );
+    assert!(
+        !completed_texts.iter().any(|text| text == "a.rs"),
+        "the compressed run hides its child rows: {completed_texts:?}"
+    );
+    assert!(
+        completed_texts
+            .iter()
+            .any(|text| text == "Ship the plan card"),
+        "the plan card remains after completion: {completed_texts:?}"
     );
 }

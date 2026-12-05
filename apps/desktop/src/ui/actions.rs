@@ -13,6 +13,7 @@ use super::tab_menu::TabMenuAction;
 use super::types::{
     AppTab, ArchivedFilter, OnboardingAction, SettingsCategory, SidebarView, WorkspaceRouting,
 };
+use super::NewProjectAction;
 use crate::state::DiffReviewState;
 use crate::state::SideTabAction;
 
@@ -187,6 +188,10 @@ pub struct UiActions {
     /// [`crate::state::SIDE_AGENT_PANE_ID`] instead of the active pane.
     pub on_side_chat: Rc<RefCell<dyn FnMut(SideChatAction)>>,
     pub on_send_message: Rc<RefCell<dyn FnMut(String)>>,
+    /// Load the next older history page into a pane's transcript. The sentinel
+    /// row/retry calls this; the scroll-edge trigger reaches the same state via
+    /// `UiState::maybe_load_older_near_top`.
+    pub on_load_older: Rc<RefCell<dyn FnMut(u64)>>,
     /// Send a line to the CLI agent running in a pane's pty: `(pane, text)`.
     /// This is the rich input of a TUI harness — the prompt goes to the agent's
     /// own stdin, not to a model turn.
@@ -241,6 +246,10 @@ pub struct UiActions {
     /// child's conversation id — the stop control the pane's sub-agent strip
     /// draws while the child runs.
     pub on_stop_sub_agent: Rc<RefCell<dyn FnMut(u64, String)>>,
+    /// Stop one item the transcript's running-work popover lists, carrying the
+    /// pane, the item's kind and its id (a tool call's id, or a child's
+    /// conversation id).
+    pub on_stop_running_work: Rc<RefCell<dyn FnMut(u64, goble_ui::RunningWorkKind, String)>>,
     /// Leave the child view `pane_id` shows and put the pane back on the
     /// conversation it came from; the child's card stays in the block list.
     pub on_close_sub_agent: Rc<RefCell<dyn FnMut(u64)>>,
@@ -302,6 +311,8 @@ pub struct UiActions {
     pub on_send_queued: Rc<RefCell<dyn FnMut()>>,
     /// Dismiss a queued prompt.
     pub on_dismiss_queued: Rc<RefCell<dyn FnMut()>>,
+    /// Dismiss the queued Side Question chip in the MAIN composer.
+    pub on_dismiss_side_insert: Rc<RefCell<dyn FnMut()>>,
     pub on_menu: Rc<RefCell<dyn FnMut()>>,
     /// Toggle the global inbox overlay (the topbar control and Cmd+Shift+I).
     pub on_inbox: Rc<RefCell<dyn FnMut()>>,
@@ -340,6 +351,9 @@ pub struct UiActions {
     pub settings: crate::ui::settings::SettingsActions,
     /// Toggle the left conversation sidebar (topbar sidebar button).
     pub on_toggle_sidebar: Rc<RefCell<dyn FnMut()>>,
+    /// 772: per-window back/forward through the conversation/view history.
+    pub on_nav_back: Rc<RefCell<dyn FnMut()>>,
+    pub on_nav_forward: Rc<RefCell<dyn FnMut()>>,
     /// One interaction in the diff review pane, naming the pane it happened in.
     pub on_diff_panel: Rc<RefCell<dyn FnMut(u64, DiffPanelAction)>>,
     /// A file row/card was right-clicked: `(path, copy_path, at)`. The app
@@ -360,6 +374,7 @@ pub struct UiActions {
     /// 640: expand or fold one Overview section ("See all"/"See less"), by its
     /// key. The state is app-owned so the choice survives the frame rebuild.
     pub on_toggle_overview_see_all: Rc<RefCell<dyn FnMut(String)>>,
+    pub on_toggle_overview_section: Rc<RefCell<dyn FnMut(String)>>,
     /// Star or unstar a conversation, from its card's menu.
     pub on_toggle_star: Rc<RefCell<dyn FnMut(String)>>,
     /// Open the sidebar's "Rename conversation" dialog for a conversation.
@@ -401,6 +416,10 @@ pub struct UiActions {
     pub on_new_project_conversation: Rc<RefCell<dyn FnMut()>>,
     /// Clear the active conversation's project (the pill's No Project row).
     pub on_clear_project: Rc<RefCell<dyn FnMut()>>,
+    /// The Create Project modal's one dispatcher: open it, change tab, pick a
+    /// folder/resource, or close it. The host owns the platform picker and the
+    /// project update.
+    pub on_new_project: Rc<RefCell<dyn FnMut(NewProjectAction)>>,
     /// A workspace row's New-session control: start a conversation inside that
     /// workspace's directory (DSH's `ProjectRow` create action).
     pub on_sidebar_workspace_new_session: Rc<RefCell<dyn FnMut(String, String)>>,
@@ -433,8 +452,14 @@ pub struct UiActions {
     pub on_explorer_file_click: Rc<RefCell<dyn FnMut(String)>>,
     /// Y: open a file in the side panel's Files tab (no pane split).
     pub on_open_file_side: Rc<RefCell<dyn FnMut(String)>>,
-    /// Y: show the Files tab without naming a new file.
+    /// Open a Markdown artifact in the side panel's file tab, formatted.
+    pub on_open_artifact: Rc<RefCell<dyn FnMut(String)>>,
+    /// Y/849: the "Open File" launcher opens the recent-file spotlight.
     pub on_open_files_tab: Rc<RefCell<dyn FnMut()>>,
+    /// 849: one dispatch for the recent-file spotlight (open, query, choose).
+    pub on_file_spotlight: Rc<RefCell<dyn FnMut(crate::ui::file_spotlight::FileSpotlightAction)>>,
+    /// 848: show or hide the tree column beside a side-panel file.
+    pub on_toggle_side_file_tree: Rc<RefCell<dyn FnMut()>>,
     /// 285: open the workspace file explorer from the Files side tab.
     pub on_open_explorer: Rc<RefCell<dyn FnMut()>>,
     /// Open a file in a file pane and arrange the active space as floating

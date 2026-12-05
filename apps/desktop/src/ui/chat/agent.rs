@@ -170,18 +170,6 @@ fn notice_for(
     }
 }
 
-/// What the composer's directory control reads for this pane.
-///
-/// A viewer pane has no local working directory — its conversation runs on a
-/// worker — so it names where the work actually runs instead of drawing this
-/// machine's path under a conversation that is not on it.
-fn composer_path(session: &PaneChatSnapshot) -> String {
-    match &session.worker {
-        Some(worker) => worker.location_label(),
-        None => crate::state::display_path(&session.composer_path),
-    }
-}
-
 /// Run a composer gesture after focusing the pane its control belongs to.
 ///
 /// The app's composer actions resolve the pane through `active_pane_id` when
@@ -297,11 +285,16 @@ pub fn build_agent_chat(
     // never follow the adjustable width.
     // 309: the transcript/text lane is narrower than the composer band, so a
     // full-width line can never run into the composer controls.
+    // Appearance → Chat Layout: Narrow/Default/Wide pick a fixed column width,
+    // Fill turns the lane off so the conversation takes the whole pane. A pane
+    // the user dragged keeps its committed width until the setting changes.
+    let conversation_width = crate::ui::settings::fields::conversation_width(&state.settings);
     let content_lane_pref = state
         .content_lane_prefs
         .get(&pane_id)
         .copied()
-        .or(Some(820.0));
+        .or(conversation_width.content_lane_width());
+    let lane_enabled = !conversation_width.fills_pane();
     // The window's single chrome row owns the title and actions now; the panel
     // starts directly under it with no second header row.
     let header: Box<dyn Element> = goble_ui::elements::Empty::new()
@@ -342,6 +335,7 @@ pub fn build_agent_chat(
     let on_command_decision = actions.on_command_decision.clone();
     let on_send_queued = actions.on_send_queued.clone();
     let on_dismiss_queued = actions.on_dismiss_queued.clone();
+    let on_dismiss_side_insert = actions.on_dismiss_side_insert.clone();
     let on_open_url = actions.on_open_url.clone();
     // The row is drawn in this pane, so the child view (S6) opens in this pane:
     // the pane id is baked into the handler here rather than carried by the
@@ -360,10 +354,28 @@ pub fn build_agent_chat(
             (stop.borrow_mut())(pane_id, child_id)
         }))
     };
+    // A command row's Stop cancels the turn that owns its tool call, through
+    // the same pane-bound action the running-work popover's Stop uses.
+    let on_stop_tool: Rc<RefCell<dyn FnMut(String)>> = {
+        let stop = actions.on_stop_running_work.clone();
+        Rc::new(RefCell::new(move |call_id: String| {
+            (stop.borrow_mut())(pane_id, goble_ui::RunningWorkKind::Task, call_id)
+        }))
+    };
     // No tasks/sub-agents strip in the chat panel header: work items live in
-    // the side panel's rail/Overview.
+    // the side panel's rail/Overview and in the transcript's closing summary.
     let work_dock: Option<Box<dyn Element>> = None;
-    let work_dock: Option<Box<dyn Element>> = None;
+    // The running-work popover's Stop names the pane it was drawn in, so a
+    // frame that has already moved the active pane stops the work the card
+    // belongs to rather than whichever pane is focused by the time it fires.
+    let on_stop_running_work = {
+        let stop = actions.on_stop_running_work.clone();
+        Rc::new(RefCell::new(
+            move |kind: goble_ui::RunningWorkKind, id: String| {
+                (stop.borrow_mut())(pane_id, kind, id)
+            },
+        )) as Rc<RefCell<dyn FnMut(goble_ui::RunningWorkKind, String)>>
+    };
     let on_select_harness = actions.on_select_harness.clone();
     let on_select_dir = actions.on_select_dir.clone();
     let on_select_branch = actions.on_select_branch.clone();
@@ -471,7 +483,33 @@ pub fn build_agent_chat(
     } else {
         with_inline_terminal(session.messages.clone(), &state.terminal, pane_id)
     };
+    let sidebar_w = if state.responsive.sidebar_shown(state.sidebar_visible) {
+        state.sidebar_width
+    } else {
+        0.0
+    };
+    let panel_w = if state.right_sidebar_open {
+        state.window_size.x * state.side_panel_fraction
+    } else {
+        0.0
+    };
+    let pane_height = state
+        .spaces
+        .get(state.active_space)
+        .map(|space| {
+            pane_content_height(
+                &space.root,
+                pane_id,
+                (state.window_size.y - crate::ui::chrome::CHROME_HEIGHT).max(0.0),
+            )
+        })
+        .unwrap_or(state.window_size.y);
+    let available = goble_ui::geometry::vec2f(
+        (state.window_size.x - sidebar_w - panel_w).max(0.0),
+        (pane_height - 160.0).max(0.0),
+    );
     let mut chat = ChatView::new()
+        .with_empty_available(available)
         .with_header(header)
         // A viewer pane leads its transcript with the worker connection's own
         // state — what the worker streamed is the whole of what this pane has,
@@ -483,6 +521,14 @@ pub fn build_agent_chat(
         // the last message, as well as in the inbox.
         .with_turn_error(session.turn_error.clone())
         .with_messages(messages)
+        // Paged history: the top-edge sentinel and its load/retry, plus the
+        // app-owned completed-turn fold map and per-message render cache.
+        .with_history(session.history_has_more, session.history_status, {
+            let load = actions.on_load_older.clone();
+            Rc::new(RefCell::new(move || (load.borrow_mut())(pane_id))) as Rc<RefCell<dyn FnMut()>>
+        })
+        .with_turn_fold(state.turn_fold.clone())
+        .with_row_cache(state.chat_row_cache.clone())
         // The transcript scrolls and follows the stream; the state is
         // app-owned per pane so a chosen scrollback position is held.
         .with_scroll_state(session.scroll.clone())
@@ -519,6 +565,12 @@ pub fn build_agent_chat(
                 }
             }
         })
+        // The end-of-turn artifact card opens through the Artifacts list's own
+        // action: one opener for every surface that shows a `.goble` document.
+        .with_on_open_artifact({
+            let open = actions.on_open_artifact.clone();
+            move |path| (open.borrow_mut())(path)
+        })
         // This pane's own filter bar state (seeded per pane before the
         // snapshot), so opening it in one pane leaves the siblings alone.
         .with_global_terminal_filter(state.terminal_global_filters.get(&pane_id).cloned())
@@ -527,8 +579,19 @@ pub fn build_agent_chat(
         // their status, activity and elapsed time from these, not from the
         // spawn call's arguments.
         .with_sub_agents(session.sub_agents.clone())
+        // The closing footer's live-work summary and the popover its hover
+        // opens: the counts come from the same work the pane's dock holds, and
+        // the open flag is the pane's own so a hover survives the rebuild.
+        .with_running_work(session.running_work.clone())
+        .with_running_work_open(controls.running_work_open.clone())
+        .with_on_stop_running_work(on_stop_running_work)
         .with_sub_agent_model(controls.model.clone())
         .with_spinner_phase(session.work_dock_phase)
+        // The interface layout and motion choices are window-wide Settings
+        // values. The work summary is already on each message, so switching
+        // layouts only changes what this frame draws.
+        .with_knowledge_work(state.interface_layout.is_knowledge_work())
+        .with_animations(!state.reduce_motion)
         // The pane's work dock: drawn under the header, above the transcript.
         .with_work_dock(work_dock)
         // A link inside a paragraph dispatches `ChatAction::OpenUrl`; a
@@ -539,6 +602,7 @@ pub fn build_agent_chat(
             actions.on_explorer_file_click.clone(),
             Some(on_open_sub_agent.clone()),
             Some(on_stop_sub_agent.clone()),
+            Some(on_stop_tool),
         ))
         .with_composer_value(session.composer_draft.clone())
         // Only the active pane's composer is focused, so a background chat pane
@@ -551,7 +615,6 @@ pub fn build_agent_chat(
         .with_composer_clipboard(actions.clipboard.clone())
         // The transcript's own fold key (`e`) is the active pane's too.
         .with_pane_active(active)
-        .with_composer_path(composer_path(&session))
         .with_composer_ssh_session(ssh_session)
         .with_composer_attachments(session.composer_attachments.clone())
         .with_composer_stop_visible(session.agent_busy)
@@ -593,6 +656,13 @@ pub fn build_agent_chat(
             (on_command_decision.borrow_mut())(pane_id, id, decision)
         })
         .with_queued_prompt(session.queued_prompt.clone())
+        // A Side Question queued into this MAIN conversation rides above the
+        // input as the tinted blue chip; its own dismiss drops it without
+        // sending. The composer footer is untouched.
+        .with_queued_insert(session.queued_insert.clone())
+        .with_on_dismiss_queued_insert(move || (on_dismiss_side_insert.borrow_mut())())
+        // A Show request brings the origin row into view once it has painted.
+        .with_reveal_message(session.reveal.clone())
         .with_on_send_queued(in_pane(&on_pane_activate, pane_id, move || {
             (on_send_queued.borrow_mut())()
         }))
@@ -638,16 +708,18 @@ pub fn build_agent_chat(
         ))
     };
     let pane_dragging = state.content_lane_drag_pane == Some(pane_id);
-    chat = chat.with_content_lane(
-        state.content_lane_prefs.get(&pane_id).copied(),
-        pane_dragging,
-        pane_dragging
-            .then_some(state.content_lane_drag_edge)
-            .flatten(),
-        on_content_lane_start,
-        actions.on_content_lane_drag_move.clone(),
-        actions.on_content_lane_drag_end.clone(),
-    );
+    if lane_enabled {
+        chat = chat.with_content_lane(
+            content_lane_pref,
+            pane_dragging,
+            pane_dragging
+                .then_some(state.content_lane_drag_edge)
+                .flatten(),
+            on_content_lane_start,
+            actions.on_content_lane_drag_move.clone(),
+            actions.on_content_lane_drag_end.clone(),
+        );
+    }
 
     // A viewer pane that has not run yet is a cloud agent waiting for its
     // first prompt. The surface names what it starts — the cloud over the
@@ -691,9 +763,7 @@ pub fn build_agent_chat(
             .with_on_toggle_teamwork(move |enabled| {
                 (on_toggle_teamwork.borrow_mut())(enabled);
             })
-            .with_max_height(goble_ui::elements::popover::max_height(
-                state.window_size.y,
-            ))
+            .with_max_height(goble_ui::elements::popover::max_height(state.window_size.y))
             .with_on_select_model(move |row| {
                 if let Some(id) = tray_model_ids.get(row) {
                     if id.starts_with("__configure__:") {
@@ -743,6 +813,21 @@ pub fn build_agent_chat(
             .with_usage_open(session.usage_open.clone())
             .with_on_fork(move || (on_fork.borrow_mut())(pane_id));
     }
+    if pane_id == crate::state::SIDE_AGENT_PANE_ID {
+        // The side question's provenance: each user bubble leads with the main
+        // turn it started from, and the footer carries the queue-into-main
+        // action beside Fork and Usage.
+        if let Some(origin) = session.side_origin.clone() {
+            let show = actions.on_side_tab.clone();
+            chat = chat.with_side_origin(origin.text, move || {
+                (show.borrow_mut())(crate::state::SideTabAction::ShowSideQuestionOrigin)
+            });
+        }
+        let insert = actions.on_side_tab.clone();
+        chat = chat.with_on_insert_into_main(move || {
+            (insert.borrow_mut())(crate::state::SideTabAction::InsertSideQuestionIntoMain)
+        });
+    }
 
     // warp-new context pills: harness (the selected medium), working directory
     // (this pane's own path) and git branch. Each is a dropdown that routes its
@@ -752,28 +837,46 @@ pub fn build_agent_chat(
         let dir_ids = context.dir_ids.clone();
         chat = chat
             .with_composer_harness_label(context.harness_label.clone())
-            .with_composer_harness_icon(context.harness_icon);
-        // Only a conversation that runs on a worker chooses its environment
-        // here; a local pane names the environment it already runs on and
-        // draws no menu for it.
-        if session.worker.is_some() {
+            .with_composer_harness_icon(context.harness_icon)
+            .with_composer_dir_label(context.dir_label.clone());
+        // Every pane chooses the environment it runs on: a local pane can move
+        // to a configured worker, and a worker pane can come back. The rows are
+        // the environments the app has, so the menu is never a dead end.
+        if !context.harness_items.is_empty() {
             let harness_ids = context.harness_ids.clone();
-            chat = chat.with_composer_harness_menu(
-                context.harness_items.clone(),
-                context.harness_menu_open.clone(),
-                move |idx| {
-                    if let Some(id) = harness_ids.get(idx) {
-                        (on_select_harness.borrow_mut())(pane_id, id.clone());
-                    }
-                },
-            );
+            chat = chat
+                .with_composer_harness_menu(
+                    context.harness_items.clone(),
+                    context.harness_menu_open.clone(),
+                    move |idx| {
+                        if let Some(id) = harness_ids.get(idx) {
+                            if !id.is_empty() {
+                                (on_select_harness.borrow_mut())(pane_id, id.clone());
+                            }
+                        }
+                    },
+                )
+                .with_composer_harness_submenu_state(
+                    context.harness_submenu_index.clone(),
+                    context.harness_submenu_highlight.clone(),
+                    context.harness_submenu_keyboard.clone(),
+                );
         }
+        let on_bind_project = actions.on_bind_project.clone();
+        let on_clear_project = actions.on_clear_project.clone();
         chat = chat
             .with_composer_dir_menu(
                 context.dir_items.clone(),
                 context.dir_menu_open.clone(),
                 move |idx| {
-                    if let Some(id) = dir_ids.get(idx) {
+                    let Some(id) = dir_ids.get(idx) else {
+                        return;
+                    };
+                    if id.as_str() == crate::ui::COMPOSER_NEW_PROJECT {
+                        (on_bind_project.borrow_mut())();
+                    } else if id.as_str() == crate::ui::COMPOSER_CLEAR_PROJECT {
+                        (on_clear_project.borrow_mut())();
+                    } else {
                         (on_select_dir.borrow_mut())(pane_id, id.clone());
                     }
                 },
@@ -789,7 +892,9 @@ pub fn build_agent_chat(
                     context.branch_menu_open.clone(),
                     move |idx| {
                         if let Some(id) = branch_ids.get(idx) {
-                            (on_select_branch.borrow_mut())(pane_id, id.clone());
+                            if !id.is_empty() && id != crate::ui::COMPOSER_NEW_WORKTREE {
+                                (on_select_branch.borrow_mut())(pane_id, id.clone());
+                            }
                         }
                     },
                 )
@@ -833,20 +938,6 @@ pub fn build_agent_chat(
     // shell behind. A pane with neither passes `None`.
     if let Some(on_escape) = on_escape {
         chat = chat.with_on_escape(move || (on_escape.borrow_mut())());
-    }
-    // 341: the conversation's project pill sits above the composer. The side
-    // panel's reserved conversation has no project of its own.
-    if pane_id != crate::state::SIDE_AGENT_PANE_ID {
-        // BF: the selector is for the conversation's first turn only. Once a
-        // turn exists (or the user has typed), the band stays but the selector
-        // is gone, so the composer never jumps.
-        let show_project = session.messages.is_empty() && session.composer_draft.trim().is_empty();
-        let pill = if show_project {
-            crate::ui::chat::project_pill::build_project_pill(app, state, actions, pane_id)
-        } else {
-            crate::ui::chat::project_pill::project_pill_placeholder()
-        };
-        chat = chat.with_project_pill(pill);
     }
     // The right "agent panel" (routines + scheduled tasks) is now a floating
     // overlay layered over the whole app in `build_ui`, not a docked sidebar
@@ -1048,14 +1139,10 @@ mod chat_geometry_tests {
 
         // The pane's content column starts and ends past the shell, sidebar and
         // frame insets.
-        let pane_left = crate::ui::shell::WORKSPACE_MARGIN
-            + crate::ui::SIDEBAR_WIDTH
-            + crate::ui::panes::PANE_AREA_INSET
-            + crate::ui::panes::PANE_INSET;
-        let pane_right = 1024.0
-            - crate::ui::shell::WORKSPACE_MARGIN
-            - crate::ui::panes::PANE_AREA_INSET
-            - crate::ui::panes::PANE_INSET;
+        // The pane is flush with the sheet's leading edge; the sheet keeps
+        // the 6 pt margin only on the right (and bottom).
+        let pane_left = crate::ui::SIDEBAR_WIDTH;
+        let pane_right = 1024.0 - crate::ui::shell::WORKSPACE_MARGIN;
 
         // The user's own message: the rounded bubble behind its text, anchored
         // to the pane's trailing edge and narrower than the row.
@@ -1100,7 +1187,7 @@ mod chat_geometry_tests {
 
         let padded = reply_x - pane_left;
         assert!(
-            (26.0..=29.0).contains(&padded),
+            (30.0..=33.0).contains(&padded),
             "the agent's row keeps its band inset after the top/left pane band was removed, got {padded}"
         );
 
@@ -1173,6 +1260,7 @@ mod link_action_tests {
                     on_open_url,
                     Rc::new(RefCell::new(|_: String| {})),
                     Rc::new(RefCell::new(|_: String| {})),
+                    None,
                     None,
                     None,
                 ));
@@ -1505,8 +1593,8 @@ mod agent_pill_tests {
         // rule, so the measured rows start at the agent's reply.
         let row_labels = [
             "Reading the sidebar, then the panes.",
-            "Read src/sidebar.rs",
-            "Edit src/panes.rs",
+            "sidebar.rs",
+            "panes.rs",
             "Search \"fn build\" in src",
             // The transcript names a spawned child by what it is: `Agent`,
             // the word grok-build gives the row, not the tool's own name.
@@ -1863,5 +1951,33 @@ mod composer_wiring_tests {
                 .is_some_and(|session| session.draft.is_empty()),
             "the submitted draft is spent"
         );
+    }
+}
+
+
+/// The height `pane_id` gets inside a possibly split-down pane tree.
+fn pane_content_height(pane: &crate::ui::Pane, target: u64, total: f32) -> f32 {
+    let mut height = total;
+    let mut node = pane;
+    loop {
+        match node {
+            crate::ui::Pane::Leaf { .. } => return height.max(0.0),
+            crate::ui::Pane::Split {
+                dir,
+                ratio,
+                first,
+                second,
+                ..
+            } => {
+                let in_first = first.contains_leaf(target);
+                let next = if in_first { first } else { second };
+                if matches!(dir, crate::ui::SplitDir::Vertical) {
+                    let part = if in_first { *ratio } else { 1.0 - *ratio };
+                    // The split layout leaves a gutter between the cards.
+                    height = (height * part - 8.0).max(0.0);
+                }
+                node = next;
+            }
+        }
     }
 }

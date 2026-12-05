@@ -8,7 +8,7 @@ pub use event_bus::{CollectingEventBus, EventBus, NoOpEventBus};
 pub use ssh_installer::{PlatformInfo, SshCredentials, WorkerInstallResult};
 
 pub use state::{
-    AgentInfo, AttachedSession, Chat, ChatMessage, ClusterIdentityInfo, CommandProposedEvent, DesktopState,
+    AgentInfo, AttachedSession, Chat, ChatMessage, ChatMessagePage, ClusterIdentityInfo, CommandProposedEvent, DesktopState,
     ExecutionInfo, Intent, IntentParams, LlmSetting, LogEntry, ModelGroup, ReasoningEvent,
     ReasoningPhase,
     SessionAttach,

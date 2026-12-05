@@ -434,6 +434,8 @@ fn clicking_a_review_file_opens_the_side_files_tab() {
     let repo = repository();
     std::fs::write(repo.path().join("tracked.txt"), "alpha\nbeta\n").unwrap();
     std::fs::write(repo.path().join("new.txt"), "gamma\n").unwrap();
+    std::fs::create_dir_all(repo.path().join("src")).unwrap();
+    std::fs::write(repo.path().join("src/notes.md"), "# Tree row\n").unwrap();
     let cwd = repo.path().to_string_lossy().to_string();
     let (mut root, state, _desktop, _dir, app) = review_root(&cwd);
     {
@@ -475,6 +477,50 @@ fn clicking_a_review_file_opens_the_side_files_tab() {
     );
     assert_eq!(s.active_pane_id, pane_before);
     assert_eq!(s.spaces[0].root.max_id(), max_before, "no pane is split");
+
+    // 848: the file tab carries the workspace tree beside the file, in this one
+    // tab under the one topbar. The tree is open on every file open.
+    assert!(s.side_file_tree_open, "the file tab opens with its tree");
+    drop(s);
+    let commands = frame(&mut root, &app);
+    let drawn = texts(&commands);
+    assert!(
+        drawn.iter().any(|text| text == "src"),
+        "the tree column draws the workspace directory: {drawn:?}"
+    );
+    assert!(
+        drawn.iter().any(|text| text.contains("gamma")),
+        "the viewer still draws the chosen file: {drawn:?}"
+    );
+
+    // The tab's tree control folds the column away and brings it back; the
+    // file stays in the same tab under the same topbar.
+    let toggle = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawIcon { name, origin, size, .. }
+                if name == "panel-left-outline"
+                    && origin.x > window().x / 2.0
+                    && origin.y < 64.0 =>
+            {
+                Some(*origin + vec2f(*size / 2.0, *size / 2.0))
+            }
+            _ => None,
+        })
+        .expect("the file tab topbar draws its tree control");
+    click(&mut root, &app, toggle);
+    assert!(!state.borrow().side_file_tree_open, "the tree folds away");
+    let drawn = texts(&frame(&mut root, &app));
+    assert!(
+        !drawn.iter().any(|text| text == "src"),
+        "the folded tree draws no directory row: {drawn:?}"
+    );
+    assert!(
+        drawn.iter().any(|text| text.contains("gamma")),
+        "the file keeps the tab when the tree folds: {drawn:?}"
+    );
+    click(&mut root, &app, toggle);
+    assert!(state.borrow().side_file_tree_open, "the tree comes back");
 }
 
 #[test]
@@ -598,14 +644,14 @@ fn a_large_file_starts_folded_and_its_header_opens_it() {
         "a long diff starts folded: {drawn:?}"
     );
 
-    click(&mut root, &app, vec2f(948.0, 135.0));
+    click(&mut root, &app, vec2f(540.0, 135.0));
     let drawn = texts(&frame(&mut root, &app));
     assert!(
         drawn.iter().any(|text| text == "line-1"),
         "one click on the folded header opens the diff"
     );
 
-    click(&mut root, &app, vec2f(948.0, 135.0));
+    click(&mut root, &app, vec2f(540.0, 135.0));
     let drawn = texts(&frame(&mut root, &app));
     assert!(
         !drawn.iter().any(|text| text == "line-1"),

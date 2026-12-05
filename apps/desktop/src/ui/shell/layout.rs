@@ -54,6 +54,13 @@ impl SidebarLayout {
 
     /// Whether a drag is in progress (carried from app state so it survives
     /// the per-frame rebuild).
+    /// 832: the width this frame, so a collapse can shrink the column while
+    /// the sheet's left inset grows from 0 to 6 px.
+    pub fn with_width(mut self, width: f32) -> Self {
+        self.width = width.max(0.0);
+        self
+    }
+
     pub fn with_dragging(mut self, dragging: bool) -> Self {
         self.dragging = dragging;
         self
@@ -131,7 +138,8 @@ impl Element for SidebarLayout {
         // the conversation list never blinks while a long pane streams.
         self.main.paint(origin + vec2f(self.width, 0.0), ctx, app);
         self.sidebar.paint(origin, ctx, app);
-        // 527: exactly one full-height 1px rule on the sidebar boundary.
+        // Exactly one 1 px rule on the sidebar boundary; the sidebar itself is
+        // transparent, so this is its only separator from the sheet.
         if let (Some(size), Some(renderer)) = (self.size, ctx.renderer.as_mut()) {
             renderer.fill_rounded_rect(
                 rectf(origin.x + self.width - 0.5, origin.y, 1.0, size.y),

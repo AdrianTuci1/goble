@@ -33,6 +33,9 @@ const DIVIDER_HALF: f32 = 4.0;
 /// drag and layout time.
 pub const MIN_PANE_PX: f32 = 120.0;
 
+/// The draggable sliver at the leading edge of a stacked split's gap.
+const SPLIT_GAP_HANDLE: f32 = 8.0;
+
 pub struct SplitNode {
     axis: Axis,
     ratio: f32,
@@ -160,6 +163,8 @@ impl SplitNode {
                 DIVIDER_HALF * 2.0,
                 cross,
             ),
+            // A stacked split is resized from the TOP edge of its gap only:
+            // the free band below the handle is not a resize surface.
             Axis::Vertical => rectf(
                 origin.x(),
                 origin.y() + boundary
@@ -170,7 +175,7 @@ impl SplitNode {
                     }),
                 cross,
                 if self.gap > 0.0 {
-                    self.gap
+                    SPLIT_GAP_HANDLE
                 } else {
                     DIVIDER_HALF * 2.0
                 },
@@ -293,6 +298,10 @@ impl Element for SplitNode {
 
         if self.gap > 0.0 && self.axis == Axis::Vertical {
             let cross = self.size.map(|s| s.x).unwrap_or(0.0);
+            // The gutter is the empty background left between the two rounded
+            // panes: no band fill and no rule are drawn across it. The close
+            // control for the trailing pane is the gutter's only content, at
+            // its trailing end.
             let band = rectf(
                 origin.x,
                 origin.y + boundary - self.gap / 2.0,
@@ -300,11 +309,6 @@ impl Element for SplitNode {
                 self.gap,
             );
             if let Some(renderer) = ctx.renderer.as_mut() {
-                renderer.fill_rect(band, app.theme.color(crate::theme::ColorToken::Bg));
-                renderer.fill_rect(
-                    rectf(band.min_x(), band.min_y(), band.width(), 1.0),
-                    app.theme.color(crate::theme::ColorToken::Border),
-                );
                 renderer.draw_icon(
                     vec2f(
                         band.max_x() - 24.0,
@@ -594,6 +598,46 @@ mod tests {
         );
         assert_eq!(first.borrow().last().copied(), Some(250.0));
         assert_eq!(second.borrow().last().copied(), Some(250.0));
+    }
+
+    /// A stacked split's gutter is leftover background, not a drawn band: the
+    /// only thing the gap paints is the trailing pane's close control.
+    #[test]
+    fn a_vertical_gap_paints_only_the_close_control() {
+        let app = AppContext::default();
+        let mut node = SplitNode::new(
+            Axis::Vertical,
+            0.5,
+            Box::new(SilentChild),
+            Box::new(SilentChild),
+        )
+        .with_gap(36.0);
+        let _ = node.layout(
+            SizeConstraint::loose(vec2f(600.0, 400.0)),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        let mut ctx = PaintContext::new(Renderer::new());
+        node.paint(vec2f(0.0, 0.0), &mut ctx, &app);
+        let commands = ctx
+            .renderer
+            .take()
+            .map(|renderer| renderer.commands().to_vec())
+            .unwrap_or_default();
+        assert!(
+            commands.iter().all(|command| matches!(
+                command,
+                RenderCommand::DrawIcon { name, .. } if name == "x-close"
+            )),
+            "the gap draws no band, fill or rule: {commands:?}"
+        );
+        assert!(
+            commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::DrawIcon { name, .. } if name == "x-close"
+            )),
+            "the gap keeps the close control"
+        );
     }
 
     #[test]

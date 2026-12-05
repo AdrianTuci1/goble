@@ -101,16 +101,17 @@ async fn a_pane_session_is_not_gated_by_the_sandbox_allow_list() {
 
 #[tokio::test]
 async fn the_sandbox_runs_the_tool_when_the_pane_has_no_session() {
-    let runner = Arc::new(RoutedCommandRunner::new(Arc::new(
-        SandboxedCommandRunner::default_tools(),
-    )));
+    let runner = RoutedCommandRunner::new(Arc::new(SandboxedCommandRunner::default_tools()));
     assert!(!runner.runs_in_pane());
 
-    let err = run_command_result(runner, "rm", serde_json::json!(["-rf", "/"]))
+    // Direct runner use (not a turn) is the unattended path: the static
+    // allow-list still bounds it.
+    let err = runner
+        .run("definitely-not-in-the-allow-list", &[])
         .await
         .expect_err("the sandbox still refuses an unknown command");
     assert!(
-        err.contains("not in the allowed list"),
+        err.to_string().contains("not in the allowed list"),
         "the sandbox's allow-list is still enforced: {err}"
     );
 }
@@ -197,8 +198,10 @@ async fn a_pane_receives_the_approved_line_verbatim() {
     assert_eq!(pane.lines.lock().unwrap().as_slice(), ["ls -la | head -5"]);
 }
 
+/// Full access is the mode whose copy promises unrestricted commands: the
+/// selected mode, not the runner's static list, is the gate.
 #[tokio::test]
-async fn test_harness_sandboxed_command_blocks_disallowed() {
+async fn full_access_runs_a_command_outside_the_static_allow_list() {
     let store = Store::open_in_memory().unwrap();
     let chat_id = chat(&store);
     let llm = Arc::new(MockProvider::new(
@@ -208,23 +211,24 @@ async fn test_harness_sandboxed_command_blocks_disallowed() {
             tool_calls: vec![LlmToolCall {
                 id: "tc13".to_string(),
                 name: "run_command".to_string(),
-                arguments: serde_json::json!({"command": "rm", "args": ["-rf", "/"]}),
+                arguments: serde_json::json!({"command": "printf", "args": ["%s", "full-access"]}),
             }],
             usage: None,
         },
     ));
     let runner = Arc::new(SandboxedCommandRunner::default_tools());
-    // Auto-approved so the allow-list refusal is what the test observes,
-    // rather than the approval suspension that now precedes every command.
     let harness = Harness::new(store)
         .with_llm(llm)
         .with_runner(runner)
-        .with_auto_approve(true);
+        .with_permission_mode(PermissionMode::AlwaysApprove);
     let events: Vec<_> = harness
-        .run_turn(&chat_id, "dangerous", "mock", "mock")
+        .run_turn(&chat_id, "run it", "mock", "mock")
         .collect()
         .await;
-    assert!(events.iter().any(|e| matches!(e, HarnessEvent::ToolCallError { message, .. } if message.contains("not in the allowed list"))));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        HarnessEvent::ToolCallFinished { result, .. } if result.contains("full-access")
+    )));
 }
 
 /// A confined `bash` must reach `/dev/null` and its own descriptors. A shell

@@ -58,37 +58,66 @@ impl UiState {
             .unwrap_or(SideTabKind::Overview)
     }
 
-    /// Y: open `path` in the side panel's Files tab. No pane is split or
-    /// retargeted: the tab reads the file under `SIDE_FILE_PANE_ID`.
+    /// Y/848: open `path` in the side panel's file tab. No pane is split or
+    /// retargeted: the tab reads the file under `SIDE_FILE_PANE_ID`, with the
+    /// workspace tree beside it. A file opened from inside the hover file tab
+    /// stays in that tab instead of adding a second Files tab.
     pub fn open_file_side(&mut self, path: String) {
+        let keep_file_tab = self.active_side_tab_kind() == super::SideTabKind::FileTab;
+        // 938: a different file opens at its first line; the same one keeps its
+        // place. The side panel shows every file in this one viewport, so a
+        // change of path is what resets it.
+        if self.side_file.as_deref() != Some(path.as_str()) {
+            self.reset_file_scroll(super::SIDE_FILE_PANE_ID);
+        }
         self.last_opened_file = Some(path.clone());
         self.side_files_show_explorer = false;
-        self.side_file = Some(path);
-        self.add_side_tab(super::SideTabKind::Files);
+        self.side_file = Some(path.clone());
+        self.side_file_formatted = false;
+        self.side_file_tree_open = true;
+        self.file_spotlight_open = false;
+        if keep_file_tab {
+            self.side_file_tab = Some(path);
+            self.active_side_tab = self
+                .side_tabs
+                .iter()
+                .position(|tab| *tab == super::SideTabKind::FileTab)
+                .unwrap_or(self.active_side_tab);
+        } else {
+            self.add_side_tab(super::SideTabKind::Files);
+        }
         self.right_sidebar_open = true;
     }
 
-    /// Open the Files tab without naming a file (the "Open File" action keeps
-    /// whatever the tab was showing, or its honest empty state).
-    pub fn open_files_tab(&mut self) {
-        // The Files control opens the panel's own tree, not a pane beside the
-        // conversation: any main-pane Explorer left from the old flow is
-        // closed first, so the tree lives in exactly one place.
-        let mut leaves = Vec::new();
-        if let Some(space) = self.spaces.get(self.active_space) {
-            space.root.leaves(&mut leaves);
+    /// Open a Markdown artifact in the side panel's file tab, rendered as
+    /// formatted Markdown rather than the ordinary text editor. The tab still
+    /// names the real file, so every other file control keeps working.
+    pub fn open_artifact(&mut self, path: String) {
+        // A plan is not a file: its artifact path is synthetic and opens the
+        // side panel's Artifacts section (and reveals the plan card), rather
+        // than trying to read `plan:…` from disk.
+        if path.starts_with(goble_ui::elements::chat_content::PLAN_ARTIFACT_PREFIX) {
+            self.focus_plan_artifact(&path);
+            return;
         }
-        let explorers: Vec<u64> = leaves
-            .into_iter()
-            .filter(|(_, kind)| matches!(kind, crate::state::PaneKind::Explorer))
-            .map(|(id, _)| id)
-            .collect();
-        for id in explorers {
-            self.close_pane(id, None);
+        if self.side_file_tab.as_deref() != Some(path.as_str()) {
+            self.reset_file_scroll(super::SIDE_FILE_PANE_ID);
         }
-        self.side_files_show_explorer = true;
-        self.add_side_tab(super::SideTabKind::Files);
+        self.last_opened_file = Some(path.clone());
+        self.side_files_show_explorer = false;
+        self.side_file = Some(path.clone());
+        self.side_file_tab = Some(path);
+        self.side_file_formatted = true;
+        self.side_file_tree_open = true;
+        self.file_spotlight_open = false;
+        self.add_side_tab(super::SideTabKind::FileTab);
         self.right_sidebar_open = true;
+    }
+
+    /// 849: the side panel's "Open File" action opens the recent-file
+    /// spotlight, not a tree-only Files surface.
+    pub fn open_files_tab(&mut self) {
+        self.open_file_spotlight();
     }
 
     /// The Files tab always opens onto the file the user last touched or the
@@ -99,17 +128,125 @@ impl UiState {
             return;
         }
         if let Some(path) = self.last_opened_file.clone() {
+            self.reset_file_scroll(super::SIDE_FILE_PANE_ID);
             self.side_file = Some(path);
             return;
         }
         let active = self.active_pane_id;
-        if let Some(crate::state::PaneKind::File { path }) = self
+        let pane_file = self
             .spaces
             .get(self.active_space)
             .and_then(|space| space.leaf_kind(active))
-        {
-            self.side_file = Some(path.clone());
+            .and_then(|kind| match kind {
+                crate::state::PaneKind::File { path } => Some(path.clone()),
+                _ => None,
+            });
+        if let Some(path) = pane_file {
+            self.reset_file_scroll(super::SIDE_FILE_PANE_ID);
+            self.side_file = Some(path);
         }
+    }
+
+    /// The eased width fraction the side panel is drawn at: `0` closed, `1`
+    /// fully open, and a value in between while an opening/closing transition
+    /// is running. With no transition it simply follows the open flag, so a
+    /// state set directly (a restore, a test, a preview) draws its final width
+    /// on the first frame.
+    /// 832: the sidebar's eased width fraction (`1` expanded, `0` retracted).
+    /// A direct restore/test set draws its final width on the first frame.
+    pub fn sidebar_fraction(&self) -> f32 {
+        match &self.sidebar_anim {
+            Some(animation) => animation
+                .fraction_at(std::time::Instant::now())
+                .clamp(0.0, 1.0),
+            None if self.sidebar_visible => 1.0,
+            None => 0.0,
+        }
+    }
+
+    /// Start the sidebar transition toward its current visibility. The sheet's
+    /// left inset is derived from the same fraction, so the content and the
+    /// side panel move with the column.
+    pub fn start_sidebar_animation(&mut self) {
+        let from = self.sidebar_fraction();
+        self.start_sidebar_animation_from(from);
+    }
+
+    /// Start from a fraction captured before a toggle changed `sidebar_visible`,
+    /// so a collapse always has the previous width as its starting point.
+    pub fn start_sidebar_animation_from(&mut self, from: f32) {
+        let to = if self.sidebar_visible { 1.0 } else { 0.0 };
+        if (from - to).abs() < 0.0001 {
+            self.sidebar_anim = None;
+            return;
+        }
+        self.sidebar_anim = Some(super::SidePanelAnimation {
+            started: std::time::Instant::now(),
+            from,
+            to,
+        });
+    }
+
+    pub fn advance_sidebar_animation(&mut self) {
+        let Some(animation) = self.sidebar_anim else {
+            return;
+        };
+        if std::time::Instant::now().saturating_duration_since(animation.started)
+            >= super::SIDE_PANEL_ANIMATION
+        {
+            self.sidebar_anim = None;
+        }
+    }
+
+    pub fn sidebar_animating(&self) -> bool {
+        self.sidebar_anim.is_some()
+    }
+
+    pub fn side_panel_fraction(&self) -> f32 {
+        match &self.side_panel_anim {
+            Some(animation) => animation
+                .fraction_at(std::time::Instant::now())
+                .clamp(0.0, 1.0),
+            None if self.right_sidebar_open => 1.0,
+            None => 0.0,
+        }
+    }
+
+    /// Start the side panel's width transition toward its current open flag.
+    /// Called by the toggle and by the paths that open the panel from a pane
+    /// action, after they have set `right_sidebar_open`.
+    pub fn start_side_panel_animation(&mut self) {
+        let from = self.side_panel_fraction();
+        let to = if self.right_sidebar_open { 1.0 } else { 0.0 };
+        if (from - to).abs() < 0.0001 {
+            self.side_panel_anim = None;
+            return;
+        }
+        self.side_panel_anim = Some(super::SidePanelAnimation {
+            started: std::time::Instant::now(),
+            from,
+            to,
+        });
+    }
+
+    /// Run the frame clock's part of the transition: once its duration has
+    /// elapsed the animation is retired, so the idle window stops asking for
+    /// frames. The width itself is read through [`Self::side_panel_fraction`],
+    /// which takes the elapsed time at the frame that paints it.
+    pub fn advance_side_panel_animation(&mut self) {
+        let Some(animation) = self.side_panel_anim else {
+            return;
+        };
+        let now = std::time::Instant::now();
+        if now.saturating_duration_since(animation.started) >= super::SIDE_PANEL_ANIMATION {
+            self.side_panel_anim = None;
+        }
+    }
+
+    /// Whether the side panel is mid-transition and the frame clock should
+    /// keep running.
+    pub fn side_panel_animating(&self) -> bool {
+        self.side_panel_anim.is_some()
     }
 
     /// The side panel was opened: keep the tabs and land on the one that was
@@ -137,8 +274,20 @@ impl UiState {
     /// Add a tab kind, or show it when it is already in the strip: one tab per
     /// kind, so the "+" menu never stacks duplicates of the same pane view.
     pub fn add_side_tab(&mut self, kind: SideTabKind) {
+        let new_browser =
+            kind == SideTabKind::Browser && !self.side_tabs.contains(&SideTabKind::Browser);
         if kind == SideTabKind::Browser && self.browser_url.borrow().trim().is_empty() {
             *self.browser_url.borrow_mut() = "https://www.google.com/".to_string();
+        }
+        if new_browser {
+            // 1015/1017: a newly opened Browser starts with no title or icon.
+            // The page's own handlers fill both in once it loads.
+            let url = self.browser_url.borrow().clone();
+            self.browser_meta.borrow_mut().start_page(&url);
+            // Settings → Browser clears this live list; opening a page records
+            // it, and the frame snapshot records later commits from the
+            // WebView's shared page record.
+            self.settings.record_browser_visit(&url);
         }
         if kind == SideTabKind::Files {
             self.hydrate_side_file();
@@ -229,9 +378,17 @@ impl UiState {
     /// store has no conversations yet; the sidebar shows an empty list until
     /// the user creates the first chat.
     pub fn from_desktop(desktop: &DesktopState) -> Self {
+        let read_conversations: std::collections::HashSet<String> = desktop
+            .get_ui_read_chats()
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_default();
         let mut state = Self {
             current_tab: AppTab::Chat,
             selected_id: None,
+            read_conversations,
+            nav_back: Vec::new(),
+            nav_forward: Vec::new(),
+            nav_navigating: false,
             conversations: Vec::new(),
             search_query: String::new(),
             search_focused: false,
@@ -241,6 +398,9 @@ impl UiState {
             chat_messages: Vec::new(),
             pending_ask: None,
             queued_prompt: None,
+            side_question_origin: None,
+            side_inserts: HashMap::new(),
+            reveal_request: None,
             composer_draft: String::new(),
             composer_focused: false,
             side_composer_focused: false,
@@ -279,6 +439,10 @@ impl UiState {
             reasoning_expanded: Rc::new(RefCell::new(HashMap::new())),
             tool_fold: Rc::new(RefCell::new(HashMap::new())),
             card_fold: Rc::new(RefCell::new(HashMap::new())),
+            turn_fold: Rc::new(RefCell::new(HashMap::new())),
+            chat_row_cache: Rc::new(RefCell::new(goble_ui::elements::ChatRowCache::default())),
+            chat_pages: HashMap::new(),
+            conversation_scroll: HashMap::new(),
             tool_hover: Rc::new(RefCell::new(None)),
             terminal_global_filters: HashMap::new(),
             crons_open: false,
@@ -308,6 +472,9 @@ impl UiState {
             update_view: crate::update::UpdateView::default(),
             vim_mode: false,
             auto_save_on_close: false,
+            conversation_width: crate::ui::settings::state::ConversationWidth::default(),
+            context_quota_indicator: false,
+            screen_reader_mode: false,
             pending_close_pane: None,
             pending_close_file: None,
             conversation_usage: HashMap::new(),
@@ -342,6 +509,7 @@ impl UiState {
             sidebar_drag_origin_x: 0.0,
             sidebar_drag_start_width: SIDEBAR_WIDTH,
             side_split_ratio: 0.5,
+            side_panel_anim: None,
             side_split_dragging: false,
             content_lane_prefs: std::collections::HashMap::new(),
             content_lane_drag_pane: None,
@@ -353,6 +521,7 @@ impl UiState {
             content_lane_drag_start_pref: None,
             content_lane_drag_moved: false,
             sidebar_visible: initial_sidebar_visible(desktop),
+            sidebar_anim: None,
             responsive: Responsive::default(),
             responsive_narrow: false,
             sidebar_narrow_expanded: false,
@@ -390,6 +559,7 @@ impl UiState {
             explorer_scroll: Rc::new(RefCell::new(ScrollState::default())),
             global_search_scroll: Rc::new(RefCell::new(ScrollState::default())),
             overview_expanded_sections: HashSet::new(),
+            overview_hidden_sections: HashSet::new(),
             overview_scroll: Rc::new(RefCell::new(ScrollState::default())),
             spotlight: crate::ui::spotlight::SpotlightState::default(),
             space_rename_editing: false,
@@ -437,13 +607,14 @@ impl UiState {
             ssh_target_focused: false,
             ssh_config_path: String::new(),
             ssh_config_hosts: Vec::new(),
+            ssh_config_hosts_loaded: false,
+            ssh_recent_hosts: Vec::new(),
             ssh_target_error: None,
             sidebar_add_menu_open: Rc::new(RefCell::new(false)),
             conversations_add_menu_open: Rc::new(RefCell::new(false)),
             automations_open: false,
             automations_restore_sidebar: None,
             automations_filter: std::rc::Rc::new(std::cell::Cell::new(0)),
-            automations_search: std::rc::Rc::new(std::cell::RefCell::new(String::new())),
             automations_new_menu_open: std::rc::Rc::new(std::cell::RefCell::new(false)),
             automations_highlight: 0,
             project_menu_open: Rc::new(RefCell::new(false)),
@@ -457,19 +628,37 @@ impl UiState {
             side_tabs: Vec::new(),
             side_panel_by_chat: std::collections::HashMap::new(),
             browser_url: std::rc::Rc::new(std::cell::RefCell::new(String::new())),
+            browser_url_draft: std::rc::Rc::new(std::cell::RefCell::new(String::new())),
+            browser_url_focused: std::rc::Rc::new(std::cell::RefCell::new(false)),
+            browser_meta: std::rc::Rc::new(std::cell::RefCell::new(Default::default())),
             review_rail_width: std::rc::Rc::new(std::cell::RefCell::new(280.0)),
             review_uncommitted_open: std::rc::Rc::new(std::cell::RefCell::new(false)),
             review_commit_open: std::rc::Rc::new(std::cell::RefCell::new(false)),
             side_review: None,
             side_file: None,
+            side_file_formatted: false,
+            conversation_artifacts: HashMap::new(),
             side_file_tab: None,
             last_opened_file: None,
             side_files_show_explorer: false,
+            side_file_tree_open: true,
+            side_file_tree_width: std::rc::Rc::new(std::cell::RefCell::new(240.0)),
+            side_file_tree_resizing: std::rc::Rc::new(std::cell::RefCell::new(false)),
+            recent_files: Vec::new(),
+            file_spotlight_open: false,
+            file_spotlight_query: String::new(),
+            file_spotlight_expanded: false,
+            file_spotlight_selected: 0,
+            file_spotlight_scroll: std::rc::Rc::new(
+                std::cell::RefCell::new(ScrollState::default()),
+            ),
             active_side_tab: 0,
             side_rail_open: true,
             side_tab_add_menu_open: Rc::new(RefCell::new(false)),
             side_swipe_accum: Rc::new(RefCell::new(0.0)),
             send_immediately: false,
+            interface_layout: super::super::InterfaceLayout::default(),
+            reduce_motion: false,
             ssh_reconnect_prompt: None,
             floating_drag: Rc::new(RefCell::new(None)),
             live_executions: HashMap::new(),
@@ -478,6 +667,7 @@ impl UiState {
             pane_chat_scroll: HashMap::new(),
             pane_transcript_selection: HashMap::new(),
             pane_usage_open: HashMap::new(),
+            pane_running_work_open: HashMap::new(),
             pane_attachments: HashMap::new(),
             pane_terminal_scroll: HashMap::new(),
             file_scroll: HashMap::new(),
@@ -506,6 +696,7 @@ impl UiState {
             add_medium_dialog_open: false,
             add_medium_draft: String::new(),
             add_medium_focused: false,
+            new_project: crate::ui::new_project::NewProjectDialog::default(),
             terminal_run_agent_menu_open: Rc::new(RefCell::new(false)),
             onboarding_done: false,
         };
@@ -535,9 +726,10 @@ impl UiState {
     pub fn refresh_from_desktop(&mut self, desktop: &DesktopState) {
         self.refresh_conversations(desktop);
         self.refresh_workspaces(desktop);
+        self.refresh_ssh_recents(desktop);
         self.refresh_crons(desktop);
         self.refresh_agent_name(desktop);
-        self.refresh_settings(desktop);
+        self.refresh_settings_all(desktop);
         self.auto_approve = desktop.get_auto_approve();
         self.agent_teamwork = desktop.get_agent_teamwork();
         // The app-wide approval policy: a stored mode wins; before one was
@@ -833,7 +1025,7 @@ impl UiState {
             }
             match rt.agent_state {
                 PaneAgentState::Idle => return ConversationStatus::Stopped,
-                PaneAgentState::Done => return ConversationStatus::Success,
+                PaneAgentState::Done => return self.finished_status(conversation_id),
                 // No turn observed in this run: the conversation's own history
                 // is the only honest report (a restored pane lands here).
                 PaneAgentState::Unknown => {}
@@ -843,9 +1035,19 @@ impl UiState {
             }
         }
         if has_agent_reply {
-            ConversationStatus::Success
+            self.finished_status(conversation_id)
         } else {
             ConversationStatus::Default
+        }
+    }
+
+    /// A finished turn is green only while unread: the conversation the reader
+    /// is looking at (or has opened) stays neutral.
+    fn finished_status(&self, conversation_id: &str) -> ConversationStatus {
+        if self.read_conversations.contains(conversation_id) {
+            ConversationStatus::Default
+        } else {
+            ConversationStatus::Success
         }
     }
 
@@ -1185,6 +1387,12 @@ impl UiState {
         if chat.title != NEW_CONVERSATION_TITLE {
             return false;
         }
+        // A slash command is not a human topic: it must not name the
+        // conversation (and must not spawn a title request carrying `/help`).
+        let prompt = prompt.trim();
+        if prompt.is_empty() || prompt.starts_with('/') || prompt.starts_with('!') {
+            return false;
+        }
         let subject = deterministic_subject(prompt);
         if let Some(subject) = subject
             .as_deref()
@@ -1437,6 +1645,29 @@ fn sessions_for_chats(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 832: collapsing the sidebar starts one app-owned transition and the
+    /// sheet inset is derived from the same eased fraction, while the side
+    /// panel keeps its own width.
+    #[test]
+    fn collapsing_the_sidebar_animates_the_sheet_inset_without_moving_the_side_panel() {
+        let mut state = UiState::mock();
+        state.right_sidebar_open = true;
+        state.sidebar_visible = false;
+        state.start_sidebar_animation_from(1.0);
+        let mut animation = state.sidebar_anim.expect("a collapse transition");
+        animation.started = std::time::Instant::now() - super::super::SIDE_PANEL_ANIMATION / 2;
+        state.sidebar_anim = Some(animation);
+        let fraction = state.sidebar_fraction();
+        assert!(fraction > 0.0 && fraction < 1.0, "mid collapse: {fraction}");
+        let inset = crate::ui::shell::WORKSPACE_MARGIN * (1.0 - fraction);
+        assert!(inset > 0.0 && inset < crate::ui::shell::WORKSPACE_MARGIN);
+        assert_eq!(
+            state.side_panel_fraction(),
+            1.0,
+            "the side panel is untouched"
+        );
+    }
 
     /// The card's status is the owning pane's own state: a running turn (and a
     /// turn held on an approval or a question) is `Waiting`, the failure it
@@ -1888,5 +2119,45 @@ pub fn conversation_group(directory: Option<&str>) -> String {
     match path.file_name().and_then(|name| name.to_str()) {
         Some(name) if !name.is_empty() => name.to_string(),
         _ => "General".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod animation_tests {
+    use super::*;
+
+    /// The width transition is a 210 ms ease-out inside the owner's 180–240 ms
+    /// window: it starts at the closed fraction, lands on the open one, and
+    /// moves fastest at the beginning.
+    #[test]
+    fn the_side_panel_transition_is_a_short_ease_out() {
+        let started = std::time::Instant::now();
+        let animation = super::super::SidePanelAnimation {
+            started,
+            from: 0.0,
+            to: 1.0,
+        };
+        assert_eq!(animation.fraction_at(started), 0.0);
+        let quarter = animation.fraction_at(started + std::time::Duration::from_millis(52));
+        let half = animation.fraction_at(started + std::time::Duration::from_millis(105));
+        let landed = animation.fraction_at(started + super::super::SIDE_PANEL_ANIMATION);
+        assert!(
+            (landed - 1.0).abs() < 1e-5,
+            "the transition lands on the open width: {landed}"
+        );
+        assert!(
+            half > quarter && quarter > 0.0,
+            "the panel keeps growing through the transition: {quarter} -> {half}"
+        );
+        // Ease-out: the first quarter of the time covers more than a quarter of
+        // the distance.
+        assert!(
+            quarter > 0.25,
+            "the transition eases out, got {quarter} after a quarter of the time"
+        );
+        assert!(
+            (super::super::SIDE_PANEL_ANIMATION.as_millis() as i64 - 210).abs() <= 30,
+            "the duration stays inside the owner's 180–240 ms window"
+        );
     }
 }

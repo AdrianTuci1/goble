@@ -199,6 +199,34 @@ impl DesktopState {
         Ok(())
     }
 
+    /// The side panel's tabs/layout for one conversation, persisted in the
+    /// store so each conversation reopens with its own windows.
+    pub fn get_ui_side_panel(&self, chat_id: &str) -> Option<String> {
+        self.store
+            .lock()
+            .get_setting(&format!("ui.side_panel.{chat_id}"))
+            .ok()
+            .flatten()
+    }
+
+    pub fn set_ui_side_panel(&self, chat_id: &str, json: &str) -> anyhow::Result<()> {
+        self.store
+            .lock()
+            .set_setting(&format!("ui.side_panel.{chat_id}"), json)?;
+        Ok(())
+    }
+
+    /// Conversations the reader has opened, as a JSON array, so the sidebar's
+    /// unread green dot survives a restart.
+    pub fn get_ui_read_chats(&self) -> Option<String> {
+        self.store.lock().get_setting("ui.read_chats").ok().flatten()
+    }
+
+    pub fn set_ui_read_chats(&self, json: &str) -> anyhow::Result<()> {
+        self.store.lock().set_setting("ui.read_chats", json)?;
+        Ok(())
+    }
+
     /// The persisted native-UI pane layout (spaces + active space/pane) as a
     /// JSON blob, if a previous run saved one. `None` when never saved or on a
     /// fresh install.
@@ -293,6 +321,21 @@ impl DesktopState {
     /// prior one.
     pub fn set_ui_workspaces(&self, json: &str) -> anyhow::Result<()> {
         self.store.lock().set_setting("ui.workspaces", json)?;
+        Ok(())
+    }
+
+    /// The composer's recently chosen SSH hosts, as a JSON array of aliases.
+    pub fn get_ui_ssh_recents(&self) -> Option<String> {
+        self.store
+            .lock()
+            .get_setting("ui.ssh_recents")
+            .ok()
+            .flatten()
+    }
+
+    /// Persist the composer's recent SSH host list (most recent first).
+    pub fn set_ui_ssh_recents(&self, json: &str) -> anyhow::Result<()> {
+        self.store.lock().set_setting("ui.ssh_recents", json)?;
         Ok(())
     }
 

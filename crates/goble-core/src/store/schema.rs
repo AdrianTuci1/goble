@@ -75,7 +75,11 @@ impl Store {
                 content TEXT NOT NULL,
                 tool_calls TEXT,
                 reasoning_content TEXT,
-                created_at TEXT NOT NULL
+                created_at TEXT NOT NULL,
+                -- The conversation-local ordering cursor. Paged history reads
+                -- the newest rows with `(chat_id, seq)` and walks backwards
+                -- from a seq instead of loading the whole transcript.
+                seq INTEGER NOT NULL DEFAULT 0
             ) STRICT;
 
             CREATE TABLE IF NOT EXISTS executions (
@@ -430,6 +434,32 @@ impl Store {
             )
             .context("failed to add chat_messages.reasoning_content")?;
         }
+
+        // The paged-history cursor. Existing transcripts keep their insertion
+        // order: their rows are stamped with the sqlite rowid (unique and
+        // monotonic within the table) before the index is built, so an old
+        // conversation pages exactly as it was written.
+        let has_seq: bool = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('chat_messages') WHERE name = 'seq'",
+                [],
+                |r| r.get(0),
+            )
+            .context("failed to check for chat_messages.seq")?;
+        if !has_seq {
+            conn.execute(
+                "ALTER TABLE chat_messages ADD COLUMN seq INTEGER NOT NULL DEFAULT 0",
+                [],
+            )
+            .context("failed to add chat_messages.seq")?;
+        }
+        conn.execute("UPDATE chat_messages SET seq = rowid WHERE seq = 0", [])
+            .context("failed to backfill chat_messages.seq")?;
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_chat_messages_chat_seq ON chat_messages(chat_id, seq)",
+            [],
+        )
+        .context("failed to create chat_messages(chat_id, seq) index")?;
 
         Ok(())
     }

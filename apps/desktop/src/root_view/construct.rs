@@ -27,6 +27,9 @@ impl RootView {
         // The app always runs on the real backend store; there is no mock
         // fallback when a store is unavailable (see `main`).
         let state = Rc::new(RefCell::new(UiState::from_desktop(desktop)));
+        // 1015/1017: the platform WebView and the element tree share one page
+        // record, so a document title or favicon event lands in the next frame.
+        state.borrow_mut().browser_meta = app.window_control.browser_meta_handle();
         if let Some(width) = desktop.get_ui_sidebar_width() {
             state.borrow_mut().sidebar_width = width.clamp(200.0, 480.0);
         }

@@ -692,15 +692,15 @@ fn settings_navigation_and_back_flip_state() {
     assert_eq!(state.borrow().current_tab, AppTab::Chat);
     (actions.on_settings.borrow_mut())();
     assert!(
-        state.borrow().settings_pane().is_some(),
-        "the settings tab opened"
+        state.borrow().settings_overlay_open,
+        "the settings overlay opened"
     );
     // The tab's own dispatch points it at another page of the DSH IA.
     (actions.settings.dispatch.borrow_mut())(goble_app::ui::settings::SettingsAction::Navigate(
         goble_app::ui::SettingsCategory::Agent,
     ));
     assert_eq!(
-        state.borrow().settings_page(),
+        state.borrow().settings.page,
         goble_app::ui::SettingsCategory::Agent
     );
     (actions.on_settings_back.borrow_mut())();
@@ -710,7 +710,7 @@ fn settings_navigation_and_back_flip_state() {
         "back returns to chat"
     );
     assert_eq!(
-        state.borrow().settings_page(),
+        state.borrow().settings.page,
         goble_app::ui::SettingsCategory::Agent,
         "back keeps the last selected settings page"
     );

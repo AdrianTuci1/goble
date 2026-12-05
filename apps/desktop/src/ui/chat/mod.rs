@@ -19,7 +19,6 @@ mod composer;
 mod dock;
 mod header;
 mod overlays;
-pub(crate) mod project_pill;
 mod sub_agent;
 mod workflow;
 
@@ -47,6 +46,7 @@ fn chat_action_relay(
     on_open_file: Rc<RefCell<dyn FnMut(String)>>,
     on_open_sub_agent: Option<Rc<RefCell<dyn FnMut(String)>>>,
     on_stop_sub_agent: Option<Rc<RefCell<dyn FnMut(String)>>>,
+    on_stop_tool: Option<Rc<RefCell<dyn FnMut(String)>>>,
 ) -> impl FnMut(ChatAction) + 'static {
     move |action| match action {
         ChatAction::OpenUrl(url) => (on_open_url.borrow_mut())(url),
@@ -62,7 +62,12 @@ fn chat_action_relay(
                 (callback.borrow_mut())(child_id);
             }
         }
-        ChatAction::RunCommand(_) | ChatAction::Custom(_) => {}
+        ChatAction::StopTool(call_id) => {
+            if let Some(callback) = on_stop_tool.as_ref() {
+                (callback.borrow_mut())(call_id);
+            }
+        }
+        ChatAction::ShowOrigin(_) | ChatAction::RunCommand(_) | ChatAction::Custom(_) => {}
     }
 }
 
@@ -76,6 +81,8 @@ pub(crate) fn pane_session_snapshot(state: &UiSnapshot, pane_id: u64) -> PaneCha
         .unwrap_or_else(|| PaneChatSnapshot {
             conversation_id: state.selected_id.clone().unwrap_or_default(),
             messages: state.chat_messages.clone(),
+            history_has_more: false,
+            history_status: goble_ui::elements::HistoryLoadStatus::Idle,
             composer_draft: state.composer_draft.clone(),
             composer_path: state.composer_path.clone(),
             composer_focused: state.composer_focused,
@@ -84,6 +91,9 @@ pub(crate) fn pane_session_snapshot(state: &UiSnapshot, pane_id: u64) -> PaneCha
             // whose state went missing.
             worker: None,
             composer_attachments: Vec::new(),
+            side_origin: None,
+            queued_insert: None,
+            reveal: None,
             pending_ask: state.pending_ask.clone(),
             pending_command: None,
             command_selection: Rc::new(RefCell::new(0)),
@@ -95,6 +105,7 @@ pub(crate) fn pane_session_snapshot(state: &UiSnapshot, pane_id: u64) -> PaneCha
             agent_busy: state.agent_busy,
             turn_status: goble_ui::TurnStatus::Idle,
             sub_agents: std::collections::HashMap::new(),
+            running_work: Vec::new(),
             work_dock: Vec::new(),
             work_dock_phase: 0.0,
             turn_error: None,
@@ -109,4 +120,46 @@ pub(crate) fn pane_session_snapshot(state: &UiSnapshot, pane_id: u64) -> PaneCha
             usage_open: Rc::new(RefCell::new(false)),
             changed_files_open: Rc::new(RefCell::new(false)),
         })
+}
+
+#[cfg(test)]
+mod relay_tests {
+    use super::*;
+
+    /// A file row's click reaches the pane's open-file handler, and a running
+    /// command's Stop reaches the pane-bound stop handler: the transcript owns
+    /// actions, never a second file/terminal implementation.
+    #[test]
+    fn file_and_stop_actions_reach_the_apps_handlers() {
+        let opened = Rc::new(RefCell::new(Vec::<String>::new()));
+        let stopped = Rc::new(RefCell::new(Vec::<String>::new()));
+        let open_recorder = opened.clone();
+        let stop_recorder = stopped.clone();
+        let noop = || Rc::new(RefCell::new(|_: String| {}));
+        let mut relay = chat_action_relay(
+            Rc::new(RefCell::new(|_: String| {})),
+            noop(),
+            Rc::new(RefCell::new(move |path: String| {
+                open_recorder.borrow_mut().push(path);
+            })),
+            None,
+            None,
+            Some(Rc::new(RefCell::new(move |call_id: String| {
+                stop_recorder.borrow_mut().push(call_id);
+            }))),
+        );
+
+        relay(ChatAction::OpenFile("src/lib.rs".to_string()));
+        relay(ChatAction::StopTool("call-1".to_string()));
+        assert_eq!(
+            opened.borrow().as_slice(),
+            &["src/lib.rs".to_string()],
+            "OpenFile reaches the pane's file opener"
+        );
+        assert_eq!(
+            stopped.borrow().as_slice(),
+            &["call-1".to_string()],
+            "StopTool reaches the pane's stop handler"
+        );
+    }
 }

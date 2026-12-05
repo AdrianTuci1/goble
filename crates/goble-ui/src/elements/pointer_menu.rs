@@ -1,12 +1,13 @@
+use crate::elements::popover;
 use crate::elements::{
     AppContext, Element, EventContext, LayoutContext, PaintContext, Point, SizeConstraint,
 };
 use crate::event::DispatchedEvent;
-use crate::geometry::{vec2f, Vector2F};
+use crate::geometry::{rectf, vec2f, Vector2F};
 
 /// How close to the window's edge a menu hung from the pointer is still allowed
-/// to open: the margin every floating panel of the app keeps.
-const EDGE_MARGIN: f32 = 6.0;
+/// to open: the shared floating-panel margin.
+const EDGE_MARGIN: f32 = popover::EDGE_MARGIN;
 
 /// A menu hung from a point on the window — the pointer a context menu was
 /// opened at — rather than from a control.
@@ -47,14 +48,27 @@ impl PointerMenu {
         }
     }
 
-    /// Where the panel is actually drawn: the anchor, pulled inward so the
-    /// panel's near edge is never nearer to a window edge than [`EDGE_MARGIN`].
-    /// A panel wider than the window itself keeps the margin off its near edge
-    /// rather than going off the far one.
-    fn placed(&self) -> Vector2F {
+    /// Where the panel is actually drawn. With a real window published by the
+    /// host, this is the shared placement rule: open below the pointer, flip
+    /// above when there is no room below, flip left when the panel would run
+    /// past the right edge, and clamp the whole casing inside the window. A
+    /// frame with no window (a loose element in a test) keeps the historical
+    /// pull-inward clamp.
+    fn placed(&self, app: &AppContext) -> Vector2F {
         let Some(menu) = self.menu_size else {
             return self.anchor;
         };
+        if let Some(window) = app.window_size() {
+            let placed = popover::place(
+                rectf(self.anchor.x, self.anchor.y, 0.0, 0.0),
+                menu,
+                rectf(0.0, 0.0, window.x, window.y),
+                popover::PlacementSide::Below,
+                popover::PlacementAlign::Start,
+                0.0,
+            );
+            return vec2f(placed.rect.min_x(), placed.rect.min_y());
+        }
         let Some(window) = self.window else {
             return self.anchor;
         };
@@ -87,7 +101,7 @@ impl Element for PointerMenu {
     }
 
     fn paint(&mut self, _origin: Vector2F, ctx: &mut PaintContext, app: &AppContext) {
-        let at = self.placed();
+        let at = self.placed(app);
         self.origin = Some(Point::from_vec2f(at, Default::default()));
         self.menu.paint(at, ctx, app);
     }
@@ -188,6 +202,32 @@ mod tests {
         assert_eq!(rect.max_y(), window_h - EDGE_MARGIN, "on both axes");
         assert_eq!(rect.width(), menu().x, "and it is drawn whole, not clipped");
         assert_eq!(rect.height(), menu().y, "on either axis");
+    }
+
+    /// A pointer menu at the bottom-right opens above the pointer and left of
+    /// it, with its whole panel inside the published window.
+    #[test]
+    fn a_pointer_menu_at_the_bottom_right_flips_above_and_left() {
+        let app = AppContext::default();
+        app.set_window_size(window());
+        let at = vec2f(window().x - 30.0, window().y - 20.0);
+        let mut element: Box<dyn Element> = Box::new(PointerMenu::new(boxed_menu(&app), at));
+        let commands = render_element(&mut element, window(), &app);
+        let rect = panel(&commands);
+        assert_eq!(
+            rect.max_y(),
+            at.y,
+            "the panel's bottom edge hangs on the pointer, above it"
+        );
+        assert_eq!(rect.height(), menu().y, "drawn whole");
+        assert_eq!(
+            rect.max_x(),
+            at.x,
+            "the panel's right edge hangs on the pointer, left of it"
+        );
+        assert_eq!(rect.width(), menu().x, "drawn whole");
+        assert!(rect.min_x() >= EDGE_MARGIN);
+        assert!(rect.min_y() >= EDGE_MARGIN);
     }
 
     /// With no window to fit into (a tree laid out loose, as an offline test

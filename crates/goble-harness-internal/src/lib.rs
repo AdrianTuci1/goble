@@ -19,7 +19,8 @@ use std::sync::Arc;
 
 use futures::StreamExt;
 use goble_core::harness::{
-    CommandDecision as CoreCommandDecision, CommandRunner, Harness, HarnessEvent, WebSearchConfig,
+    CommandDecision as CoreCommandDecision, CommandRunner, Harness, HarnessEvent, PermissionMode,
+    WebSearchConfig,
 };
 use goble_core::llm::LlmProvider;
 use goble_core::store::Store;
@@ -123,6 +124,21 @@ impl InternalHarness {
         self
     }
 
+    /// Select the approval mode the inner harness runs. The composition root
+    /// sets the app's recorded mode; a turn may carry a newer selection and
+    /// [`HarnessRuntime::run`] applies it before the mission starts.
+    pub fn with_permission_mode(mut self, mode: PermissionMode) -> Self {
+        self.harness = self.harness.with_permission_mode(mode);
+        self
+    }
+
+    /// Change the mode used by the next resume without rebuilding the
+    /// adaptor. The app switches presets between turns; a resumed command
+    /// uses the mode in force when it continues.
+    pub fn set_permission_mode(&self, mode: PermissionMode) {
+        self.harness.set_permission_mode(mode);
+    }
+
     pub fn with_web_search(mut self, config: WebSearchConfig) -> Self {
         self.harness = self.harness.with_web_search(config);
         self
@@ -215,6 +231,18 @@ impl HarnessRuntime for InternalHarness {
         // Cancellation flows through the inner Harness's own flag (set via
         // `with_cancel` / [`InternalHarness::cancel`]); the `cancel` arg keeps
         // the object-safe contract's signature stable.
+        //
+        // The turn carries the mode the user selected. Applying it here (not
+        // only when the harness is built) is what makes the sent mode the one
+        // the mission enforces, even when a harness object is reused across a
+        // mode switch.
+        let mode = PermissionMode::from_label(&turn.permission_mode);
+        log::info!(
+            "internal harness turn received permission mode: {} (session {})",
+            mode.label(),
+            turn.session_id.0
+        );
+        self.harness.set_permission_mode(mode);
         let session_id = turn.session_id.clone();
         let events = map_stream(
             self.harness
@@ -449,7 +477,10 @@ fn to_core_decision(decision: CommandDecision) -> CoreCommandDecision {
 mod tests {
     use super::*;
     use futures::StreamExt;
-    use goble_core::llm::{CompletionResponse, LlmToolCall, MockProvider};
+    use goble_core::llm::{
+        CompletionRequest, CompletionResponse, CompletionStreamEvent, LlmProvider, LlmToolCall,
+        MockProvider,
+    };
 
     fn test_harness(reply: &str) -> InternalHarness {
         let provider = MockProvider::new(
@@ -533,17 +564,58 @@ mod tests {
 
     /// A harness whose first execution step plans one `run_command` call.
     fn command_harness() -> InternalHarness {
-        let provider = MockProvider::new(
-            "mock",
-            CompletionResponse::new(
+        /// Plan one command, then answer normally, so a resumed turn settles
+        /// instead of planning the same command forever.
+        struct CommandThenAnswer {
+            first: std::sync::Mutex<Option<CompletionResponse>>,
+            answer: CompletionResponse,
+        }
+
+        #[async_trait::async_trait]
+        impl LlmProvider for CommandThenAnswer {
+            fn name(&self) -> &str {
+                "mock"
+            }
+
+            async fn complete(
+                &self,
+                _request: CompletionRequest,
+            ) -> anyhow::Result<CompletionResponse> {
+                Ok(self.answer.clone())
+            }
+
+            async fn complete_stream(
+                &self,
+                _request: CompletionRequest,
+            ) -> anyhow::Result<
+                std::pin::Pin<Box<dyn futures::Stream<Item = CompletionStreamEvent> + Send>>,
+            > {
+                let response = self
+                    .first
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .unwrap_or_else(|| self.answer.clone());
+                let events = vec![
+                    CompletionStreamEvent::AssistantDelta(response.content.clone()),
+                    CompletionStreamEvent::ToolCalls(response.tool_calls.clone()),
+                    CompletionStreamEvent::Done,
+                ];
+                Ok(Box::pin(futures::stream::iter(events)))
+            }
+        }
+
+        let provider = CommandThenAnswer {
+            first: std::sync::Mutex::new(Some(CompletionResponse::new(
                 String::new(),
                 vec![LlmToolCall {
                     id: "call-1".to_string(),
                     name: "run_command".to_string(),
                     arguments: serde_json::json!({"command": "echo", "args": ["hi"]}),
                 }],
-            ),
-        );
+            ))),
+            answer: CompletionResponse::new("the command finished", Vec::new()),
+        };
         InternalHarness::new(Store::open_in_memory().unwrap())
             .with_provider("mock")
             .with_model("mock")
@@ -714,11 +786,12 @@ mod tests {
     async fn an_approved_command_runs_and_the_turn_finishes() {
         let harness = command_harness();
         let session_id = SessionId::new("s1");
-        let turn = HarnessTurn::new(
+        let mut turn = HarnessTurn::new(
             HarnessId::new("internal"),
             session_id.clone(),
             "run echo hi",
         );
+        turn.permission_mode = "auto-review".to_string();
         let seen = drain(harness.run(turn, Arc::new(AtomicBool::new(false)))).await;
         assert!(seen.iter().any(
             |e| matches!(e, HarnessServerEvent::CommandProposed { id, .. } if id == "call-1")
@@ -747,11 +820,12 @@ mod tests {
     async fn a_rejected_command_fails_the_call_and_finishes() {
         let harness = command_harness();
         let session_id = SessionId::new("s1");
-        let turn = HarnessTurn::new(
+        let mut turn = HarnessTurn::new(
             HarnessId::new("internal"),
             session_id.clone(),
             "run echo hi",
         );
+        turn.permission_mode = "auto-review".to_string();
         let _ = drain(harness.run(turn, Arc::new(AtomicBool::new(false)))).await;
 
         let run = harness

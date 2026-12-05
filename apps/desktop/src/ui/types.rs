@@ -369,7 +369,8 @@ pub enum SettingsCategory {
     Environments,
     /// The saved hosts in `hosts.toml`, plus the read-only `~/.ssh` view.
     Hosts,
-    /// The encrypted vault's secrets.
+    /// Global network secrets and environment variables (the Environment
+    /// page, formerly Secrets).
     Secrets,
     /// The keyboard's bindings (read-only in this build).
     Shortcuts,
@@ -404,15 +405,39 @@ impl SettingsCategory {
             SettingsCategory::General => "General",
             SettingsCategory::Appearance => "Appearance",
             SettingsCategory::Providers => "Providers",
-            SettingsCategory::Connectors => "Connectors",
+            SettingsCategory::Connectors => "Browser",
             SettingsCategory::Agent => "Agent",
             SettingsCategory::Environments => "Environments",
             SettingsCategory::Hosts => "Hosts",
-            SettingsCategory::Secrets => "Secrets",
+            SettingsCategory::Secrets => "Environment",
             SettingsCategory::Shortcuts => "Shortcuts",
             SettingsCategory::Updates => "Updates",
             SettingsCategory::Advanced => "Advanced",
             SettingsCategory::About => "About",
+        }
+    }
+
+    /// The one-line muted description under the page's title. Five to seven
+    /// words: the settings header reads as a title plus a short orientation
+    /// line, never a paragraph.
+    pub fn description(self) -> &'static str {
+        match self {
+            SettingsCategory::General => "Agent execution, delivery and permissions",
+            SettingsCategory::Appearance => "Theme, palette, text scale and editor",
+            SettingsCategory::Providers => "Models and agent CLIs on this machine",
+            SettingsCategory::Connectors => {
+                "Configure built-in browser, link opening, and browser subagent preferences."
+            }
+            SettingsCategory::Agent => "Approval policy, input mode and remote",
+            SettingsCategory::Environments => "Environment variable groups for conversations",
+            SettingsCategory::Hosts => "Saved SSH hosts and local connections",
+            SettingsCategory::Secrets => {
+                "Configure global network secrets and environment variables for your cloud environments."
+            }
+            SettingsCategory::Shortcuts => "Keyboard bindings and shortcut recordings",
+            SettingsCategory::Updates => "This build, update checks and releases",
+            SettingsCategory::Advanced => "Settings files, paths, modes and revisions",
+            SettingsCategory::About => "Version, home directory and settings files",
         }
     }
 
@@ -423,9 +448,12 @@ impl SettingsCategory {
             "Profile" => Some(Self::General),
             "Mouse" | "EditorInput" | "Editor & Input" => Some(Self::Appearance),
             "AgentApproval" | "Agent & Approval" => Some(Self::Agent),
-            "Environment" => Some(Self::Environments),
+            "Environment" => Some(Self::Secrets),
             "Connections" => Some(Self::Hosts),
             "Models" => Some(Self::Providers),
+            // The page was called Connectors before the Browser redesign; an
+            // old layout still opens it.
+            "Connectors" => Some(Self::Connectors),
             label => Self::ALL.iter().copied().find(|page| page.label() == label),
         }
     }

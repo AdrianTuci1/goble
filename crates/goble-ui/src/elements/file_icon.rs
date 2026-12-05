@@ -2,7 +2,10 @@
 //! knows it, a plain document when it does not. The set is warp-new's, taken
 //! with its bundled file-type SVGs.
 
-use crate::elements::{Icon, IconName};
+use crate::elements::{
+    AppContext, Element, Icon, IconName, LayoutContext, PaintContext, Point, SizeConstraint,
+};
+use crate::geometry::{rectf, vec2f, Vector2F};
 
 /// The icon name for the file called `name`, chosen by its extension.
 pub fn file_icon_name(name: &str) -> IconName {
@@ -38,6 +41,73 @@ pub fn file_icon_name(name: &str) -> IconName {
 /// The icon for a file called `name`, ready to place in a row.
 pub fn file_icon(name: &str) -> Icon {
     Icon::new(file_icon_name(name))
+}
+
+/// A file-type icon drawn in its bundled brand colours.
+///
+/// The ordinary [`Icon`] pipeline paints a single-tint alpha silhouette, which
+/// is right for chrome glyphs but loses the language colours the file-type
+/// assets carry. A row that names a file draws this instead: the same atlas
+/// asset, rasterised as RGBA and painted as an image.
+pub struct FileTypeIcon {
+    name: IconName,
+    size: f32,
+    size_out: Option<Vector2F>,
+    origin: Option<Point>,
+}
+
+impl FileTypeIcon {
+    pub fn new(name: IconName) -> Self {
+        Self {
+            name,
+            size: 14.0,
+            size_out: None,
+            origin: None,
+        }
+    }
+
+    pub fn with_size(mut self, size: f32) -> Self {
+        self.size = size;
+        self
+    }
+}
+
+impl Element for FileTypeIcon {
+    fn layout(
+        &mut self,
+        _constraint: SizeConstraint,
+        _ctx: &mut LayoutContext,
+        _app: &AppContext,
+    ) -> Vector2F {
+        self.size_out = Some(vec2f(self.size, self.size));
+        vec2f(self.size, self.size)
+    }
+
+    fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, _app: &AppContext) {
+        self.origin = Some(Point::from_vec2f(origin, Default::default()));
+        let Some((width, height, data)) = crate::platform::icon_atlas::colored_icon(self.name)
+        else {
+            return;
+        };
+        if let Some(renderer) = ctx.renderer.as_mut() {
+            renderer.draw_image(
+                rectf(origin.x, origin.y, self.size, self.size),
+                format!("file-type:{}", self.name),
+                width,
+                height,
+                1,
+                data,
+            );
+        }
+    }
+
+    fn size(&self) -> Option<Vector2F> {
+        self.size_out
+    }
+
+    fn origin(&self) -> Option<Point> {
+        self.origin
+    }
 }
 
 #[cfg(test)]

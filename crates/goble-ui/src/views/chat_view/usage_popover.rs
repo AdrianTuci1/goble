@@ -29,6 +29,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use crate::elements::interactive::contains;
+use crate::elements::popover;
 use crate::elements::{
     AppContext, Element, EventContext, LayoutContext, MenuClose, MenuId, MenuPointer, PaintContext,
     Point, SizeConstraint,
@@ -143,14 +144,22 @@ impl Element for UsagePopover {
             // set (a label column and short counts) measures below the minimum,
             // so the minimum is what every ordinary pane gets; a pane narrower
             // than that gets the pane's own width rather than spilling past it.
-            let available = if constraint.max.x.is_finite() {
+            let mut available = if constraint.max.x.is_finite() {
                 constraint.max.x
             } else {
                 PANEL_MAX_WIDTH
             };
+            let mut max_height = PANEL_MAX_HEIGHT;
+            if let Some(window) = app.window_size() {
+                // The dialog is clamped 12 px inside the window on every side,
+                // so a resize narrows/wraps it and shortens its measured body
+                // instead of leaving it clipped at the edge.
+                available = available.min((window.x - PANEL_WINDOW_INSET * 2.0).max(0.0));
+                max_height = max_height.min((window.y - PANEL_WINDOW_INSET * 2.0).max(0.0));
+            }
             let width = available.min(PANEL_MIN_WIDTH).max(0.0);
             let panel_size = panel.layout(
-                SizeConstraint::new(vec2f(width, 0.0), vec2f(width, PANEL_MAX_HEIGHT)),
+                SizeConstraint::new(vec2f(width, 0.0), vec2f(width, max_height)),
                 ctx,
                 app,
             );
@@ -176,17 +185,36 @@ impl Element for UsagePopover {
         };
         // Above the trigger, as DSH anchors it. Clamped into the window's inset;
         // when that would cover the pill (a very short pane), the panel flips
-        // below instead, DSH's own `--dsh-stat-opposite` fallback.
-        let mut at = vec2f(
-            origin.x + self.panel_origin.x,
-            origin.y + self.panel_origin.y,
-        );
-        if at.y < PANEL_WINDOW_INSET {
-            at.y = PANEL_WINDOW_INSET;
-        }
-        if at.y + panel_size.y > origin.y {
-            at.y = origin.y + trigger_size.y + PANEL_GAP;
-        }
+        // below instead, DSH's own `--dsh-stat-opposite` fallback. With the real
+        // window published, the shared placement rule also flips it left at the
+        // trailing edge and keeps the whole panel inside the window.
+        let at = match app.window_size() {
+            Some(window) => {
+                let placed = popover::place_with_margin(
+                    rectf(origin.x, origin.y, trigger_size.x, trigger_size.y),
+                    panel_size,
+                    rectf(0.0, 0.0, window.x, window.y),
+                    popover::PlacementSide::Above,
+                    popover::PlacementAlign::Start,
+                    PANEL_GAP,
+                    PANEL_WINDOW_INSET,
+                );
+                vec2f(placed.rect.min_x(), placed.rect.min_y())
+            }
+            None => {
+                let mut at = vec2f(
+                    origin.x + self.panel_origin.x,
+                    origin.y + self.panel_origin.y,
+                );
+                if at.y < PANEL_WINDOW_INSET {
+                    at.y = PANEL_WINDOW_INSET;
+                }
+                if at.y + panel_size.y > origin.y {
+                    at.y = origin.y + trigger_size.y + PANEL_GAP;
+                }
+                at
+            }
+        };
         let panel_rect = rectf(at.x, at.y, panel_size.x, panel_size.y);
         self.panel_rect = Some(panel_rect);
         // The open panel is the window's menu: it claims the shared state

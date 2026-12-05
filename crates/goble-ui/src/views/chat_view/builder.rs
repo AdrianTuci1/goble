@@ -2,7 +2,9 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::elements::chat_content::{ChatAction, ChatMessage, SubAgentRow, ToolDisplayMode};
+use crate::elements::chat_content::{
+    ChatAction, ChatMessage, RunningWorkItem, RunningWorkKind, SubAgentRow, ToolDisplayMode,
+};
 use crate::elements::{
     AskUserUi, CommandProposalUi, Element, PanelScroll, PopupMenuItem, ScrollState, ShortcutHint,
     SlashMenuItem, TerminalFilter, TurnStatus,
@@ -182,6 +184,37 @@ impl ChatView {
         self
     }
 
+    /// Set the app-owned fold map for completed turns, keyed by the turn's
+    /// first message id. A folded turn is one compact batch row; the app owns
+    /// the map, so the user's fold survives the per-frame rebuild.
+    pub fn with_turn_fold(mut self, turn_fold: Rc<RefCell<HashMap<String, bool>>>) -> Self {
+        self.turn_fold = turn_fold;
+        self
+    }
+
+    /// Hand the transcript its paged-history status and the request that loads
+    /// the next older page. The top-edge sentinel draws `status`; `has_more`
+    /// keeps the affordance visible while older rows exist.
+    pub fn with_history(
+        mut self,
+        has_more: bool,
+        status: crate::elements::HistoryLoadStatus,
+        on_load_older: Rc<RefCell<dyn FnMut() + 'static>>,
+    ) -> Self {
+        self.history_has_more = has_more;
+        self.history_status = status;
+        self.on_load_older = Some(on_load_older);
+        self
+    }
+
+    /// Set the app-owned row cache. With it attached, a row whose message
+    /// revision and fold state did not change reuses the same element across
+    /// frames; only the streaming row rebuilds.
+    pub fn with_row_cache(mut self, row_cache: Rc<RefCell<crate::elements::ChatRowCache>>) -> Self {
+        self.row_cache = Some(row_cache);
+        self
+    }
+
     /// Set the app-owned three-state fold map for the transcript's tool calls,
     /// keyed by [`tool_fold_key`], so a fold survives the rebuild.
     pub fn with_tool_fold(
@@ -221,6 +254,21 @@ impl ChatView {
         self
     }
 
+    /// Choose the interface layout for this transcript. Knowledge Work draws
+    /// the stored work summary in place of the tool chain; Software Engineering
+    /// draws the chain. It only changes what is rendered.
+    pub fn with_knowledge_work(mut self, knowledge_work: bool) -> Self {
+        self.knowledge_work = knowledge_work;
+        self
+    }
+
+    /// Whether the transcript may animate. Reduced motion turns the running
+    /// tool shimmer off; completed rows never shimmer either way.
+    pub fn with_animations(mut self, animations: bool) -> Self {
+        self.animations = animations;
+        self
+    }
+
     /// Set the whole-transcript filter (app-owned), applied to every terminal
     /// block in this conversation.
     pub fn with_global_terminal_filter(mut self, filter: Option<TerminalFilter>) -> Self {
@@ -235,6 +283,13 @@ impl ChatView {
         on_copy: Option<Rc<RefCell<dyn FnMut(String) + 'static>>>,
     ) -> Self {
         self.on_copy_terminal = on_copy;
+        self
+    }
+
+    /// The pane's content size (from the app's window/sidebar/panel layout),
+    /// used to hide the welcome text and mark when they cannot fit.
+    pub fn with_empty_available(mut self, size: crate::geometry::Vector2F) -> Self {
+        self.empty_available = Some(size);
         self
     }
 
@@ -308,6 +363,14 @@ impl ChatView {
         self
     }
 
+    /// The end-of-turn artifact card's open action. The callback receives the
+    /// artifact's absolute path, the same value the Artifacts list hands its
+    /// opener.
+    pub fn with_on_open_artifact<F: FnMut(String) + 'static>(mut self, callback: F) -> Self {
+        self.on_open_artifact = Some(Rc::new(RefCell::new(callback)));
+        self
+    }
+
     pub fn with_usage(mut self, usage: TokenUsage) -> Self {
         self.usage = usage;
         self
@@ -335,9 +398,75 @@ impl ChatView {
         self
     }
 
+    /// Set the live tasks and subagents the closing summary counts and its
+    /// popover lists. An empty list draws no summary row at all.
+    pub fn with_running_work(mut self, items: Vec<RunningWorkItem>) -> Self {
+        self.running_work = items;
+        self
+    }
+
+    /// Share the summary popover's open flag with the host, so a hover survives
+    /// the per-frame rebuild.
+    pub fn with_running_work_open(mut self, open: Rc<RefCell<bool>>) -> Self {
+        self.running_work_open = open;
+        self
+    }
+
+    /// Wire the popover's Stop control: it names the item's kind and id, and
+    /// the host stops that work and lets the next frame count what is left.
+    pub fn with_on_stop_running_work(
+        mut self,
+        callback: Rc<RefCell<dyn FnMut(RunningWorkKind, String) + 'static>>,
+    ) -> Self {
+        self.on_stop_running_work = Some(callback);
+        self
+    }
+
     /// Fork this conversation into a new one (the transcript footer's Fork).
     pub fn with_on_fork<F: FnMut() + 'static>(mut self, callback: F) -> Self {
         self.on_fork = Some(Rc::new(RefCell::new(callback)));
+        self
+    }
+
+    /// Lead every user bubble with the Side Question's origin: the main
+    /// conversation's text (already truncated) and the Show action that
+    /// reveals it. Wired only on the side panel's Agent transcript.
+    pub fn with_side_origin<F: FnMut() + 'static>(
+        mut self,
+        text: impl Into<String>,
+        on_show: F,
+    ) -> Self {
+        self.side_origin = Some(text.into());
+        self.on_show_origin = Some(Rc::new(RefCell::new(on_show)));
+        self
+    }
+
+    /// The extra footer action at the end of a Side Question transcript:
+    /// `Insert into main conversation`.
+    pub fn with_on_insert_into_main<F: FnMut() + 'static>(mut self, callback: F) -> Self {
+        self.on_insert_into_main = Some(Rc::new(RefCell::new(callback)));
+        self
+    }
+
+    /// The queued Side Question chip over the MAIN composer.
+    pub fn with_queued_insert(
+        mut self,
+        chip: Option<crate::elements::chat_composer::QueuedInsertChip>,
+    ) -> Self {
+        self.queued_insert = chip;
+        self
+    }
+
+    /// Dismiss the queued Side Question chip without sending it.
+    pub fn with_on_dismiss_queued_insert<F: FnMut() + 'static>(mut self, callback: F) -> Self {
+        self.on_dismiss_queued_insert = Some(Rc::new(RefCell::new(callback)));
+        self
+    }
+
+    /// Bring one message's row into view once the transcript has painted it.
+    /// The host reads `applied` back and drops the request.
+    pub fn with_reveal_message(mut self, reveal: Option<super::MessageReveal>) -> Self {
+        self.reveal = reveal;
         self
     }
 
@@ -440,12 +569,6 @@ impl ChatView {
         self
     }
 
-    /// A host-built project picker above the composer.
-    pub fn with_project_pill(mut self, pill: Box<dyn Element>) -> Self {
-        self.project_pill = Some(pill);
-        self
-    }
-
     /// Set the live turn-status footer's state (the app reads it from C1's live
     /// accessor). [`TurnStatus::Idle`] draws nothing and takes zero height.
     pub fn with_turn_status(mut self, status: TurnStatus) -> Self {
@@ -505,6 +628,26 @@ impl ChatView {
         self.composer_harness_items = items;
         self.composer_harness_menu_open = open;
         self.on_select_harness_item = Some(Rc::new(RefCell::new(callback)));
+        self
+    }
+
+    /// Share the composer environment tray's flyout state with the app.
+    pub fn with_composer_harness_submenu_state(
+        mut self,
+        index: Rc<RefCell<Option<usize>>>,
+        highlight: Rc<RefCell<usize>>,
+        keyboard: Rc<std::cell::Cell<bool>>,
+    ) -> Self {
+        self.composer_harness_submenu_index = Some(index);
+        self.composer_harness_submenu_highlight = Some(highlight);
+        self.composer_harness_submenu_keyboard = Some(keyboard);
+        self
+    }
+
+    /// The folder chip's label over the editor: the working directory's
+    /// display name. The menu below moves the pane to another folder.
+    pub fn with_composer_dir_label(mut self, label: impl Into<String>) -> Self {
+        self.composer_dir_label = Some(label.into());
         self
     }
 

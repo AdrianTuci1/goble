@@ -16,17 +16,27 @@ use goble_core::config::{
 };
 use goble_ui::theme::ThemePreset;
 
-use super::state::SettingsUiState;
+use super::state::{ConversationWidth, InterfaceLayout, SettingsUiState};
 
 /// The approval modes as the labels the composer writes.
 pub fn approval_modes() -> Vec<&'static str> {
     APPROVAL_MODES.to_vec()
 }
 
-/// The palette options: `(label, value)`; `Default` has no stored value and is
-/// the first option.
-pub fn palette_options() -> Vec<(String, Option<String>)> {
-    let mut options = vec![("Default base".to_string(), None)];
+/// The palette options: `(label, value)`; the default base has no stored value
+/// and is the first option. Its label follows the resolved mode, so a dark
+/// config reads "Default Dark" as in the Appearance reference.
+pub fn palette_options(state: &SettingsUiState) -> Vec<(String, Option<String>)> {
+    let dark = theme_bool(state, "dark", true);
+    let mut options = vec![(
+        if dark {
+            "Default Dark"
+        } else {
+            "Default Light"
+        }
+        .to_string(),
+        None,
+    )];
     for preset in ThemePreset::ALL {
         options.push((
             preset.display_name().to_string(),
@@ -73,6 +83,9 @@ pub fn app_bool(state: &SettingsUiState, key: &str, default: bool) -> bool {
         "auto_approve" => app.auto_approve.unwrap_or(default),
         "vim_mode" => app.vim_mode.unwrap_or(default),
         "send_immediately" => app.send_immediately.unwrap_or(default),
+        "seasonal_touches" => app.seasonal_touches.unwrap_or(default),
+        "context_quota_indicator" => app.context_quota_indicator.unwrap_or(default),
+        "screen_reader_mode" => app.screen_reader_mode.unwrap_or(default),
         _ => default,
     }
 }
@@ -83,8 +96,21 @@ pub fn app_text(state: &SettingsUiState, key: &str) -> String {
         "friendly_name" => app.friendly_name.unwrap_or_default(),
         "usage" => app.usage.unwrap_or_default(),
         "approval_mode" => app.approval_mode.unwrap_or_else(|| "manual".to_string()),
+        "interface_layout" => app
+            .interface_layout
+            .unwrap_or_else(|| InterfaceLayout::default().value().to_string()),
+        "font_family" => app.font_family.unwrap_or_else(|| "Google Sans".to_string()),
+        "conversation_width" => app
+            .conversation_width
+            .unwrap_or_else(|| "default".to_string()),
         _ => String::new(),
     }
+}
+
+/// The Interface Layout the stored config selects; an absent key is Software
+/// Engineering, the product default.
+pub fn interface_layout(state: &SettingsUiState) -> InterfaceLayout {
+    InterfaceLayout::from_value(&app_text(state, "interface_layout"))
 }
 
 pub fn app_i64(state: &SettingsUiState, key: &str, default: i64) -> i64 {
@@ -115,6 +141,8 @@ pub fn theme_text(state: &SettingsUiState, key: &str) -> Option<String> {
     let theme = theme(state);
     match key {
         "preset" => theme.preset,
+        "mode" => theme.mode,
+        "contrast" => theme.contrast,
         "accent" => theme.accent,
         "primary" => theme.primary,
         "secondary" => theme.secondary,
@@ -155,7 +183,8 @@ pub fn display_value(state: &SettingsUiState, path: &str) -> Option<String> {
     let key = segments.next()?;
     match section {
         "app" => match key {
-            "friendly_name" | "usage" | "approval_mode" => Some(app_text(state, key)),
+            "friendly_name" | "usage" | "approval_mode" | "interface_layout" | "font_family"
+            | "conversation_width" => Some(app_text(state, key)),
             "scroll_speed" => Some(app_i64(state, key, 50).to_string()),
             "font_size" => Some(app_f64(state, key, 1.0).to_string()),
             "telemetry"
@@ -164,7 +193,10 @@ pub fn display_value(state: &SettingsUiState, path: &str) -> Option<String> {
             | "auto_save_on_close"
             | "auto_approve"
             | "vim_mode"
-            | "send_immediately" => {
+            | "send_immediately"
+            | "seasonal_touches"
+            | "context_quota_indicator"
+            | "screen_reader_mode" => {
                 // The fallback is the schema's own default, so an absent key
                 // compares equal to it and offers no reset.
                 let fallback = schema_default(path)
@@ -279,17 +311,69 @@ pub fn number_op(path: &str, value: f32) -> ConfigOp {
 /// The palette's selected index for the stored preset.
 pub fn palette_index(state: &SettingsUiState) -> usize {
     let stored = theme_text(state, "preset").unwrap_or_default();
-    palette_options()
+    palette_options(state)
         .into_iter()
         .position(|(_, value)| value.as_deref().unwrap_or("") == stored)
         .unwrap_or(0)
 }
 
 /// The palette's stored value at `index`, as a select op.
-pub fn palette_select_op(path: &str, index: usize) -> ConfigOp {
-    let options = palette_options();
+pub fn palette_select_op(state: &SettingsUiState, path: &str, index: usize) -> ConfigOp {
+    let options = palette_options(state);
     let value = options.get(index).and_then(|(_, value)| value.clone());
     select_op(path, value.as_deref())
+}
+
+/// The Appearance theme segment: 0 System, 1 Light, 2 Dark.
+pub fn theme_mode_index(state: &SettingsUiState) -> usize {
+    match theme_text(state, "mode").unwrap_or_default().as_str() {
+        "system" => 0,
+        "light" => 1,
+        "dark" => 2,
+        _ if theme_bool(state, "dark", true) => 2,
+        _ => 1,
+    }
+}
+
+/// The Appearance contrast segment: 0 Default, 1 Strong.
+pub fn theme_contrast_index(state: &SettingsUiState) -> usize {
+    match theme_text(state, "contrast").unwrap_or_default().as_str() {
+        "strong" => 1,
+        _ => 0,
+    }
+}
+
+/// The Chat Layout conversation-width segment: 0 Narrow, 1 Default, 2 Wide,
+/// 3 Fill. An absent or unknown value is the product default.
+pub fn conversation_width_index(state: &SettingsUiState) -> usize {
+    match app_text(state, "conversation_width").as_str() {
+        "narrow" => 0,
+        "wide" => 2,
+        "fill" => 3,
+        _ => 1,
+    }
+}
+
+/// The Chat Layout width the stored config selects; an absent key is Default.
+pub fn conversation_width(state: &SettingsUiState) -> ConversationWidth {
+    ConversationWidth::from_value(&app_text(state, "conversation_width"))
+}
+
+/// The bundled interface font families. "Google Sans" is the product name for
+/// the bundled text face; Roboto and Hack are the other shipped families.
+pub fn font_options() -> Vec<String> {
+    ["Google Sans", "Roboto", "Hack"]
+        .into_iter()
+        .map(str::to_string)
+        .collect()
+}
+
+pub fn font_index(state: &SettingsUiState) -> usize {
+    let stored = app_text(state, "font_family");
+    font_options()
+        .iter()
+        .position(|option| option == &stored)
+        .unwrap_or(0)
 }
 
 /// The approval-mode's selected index.

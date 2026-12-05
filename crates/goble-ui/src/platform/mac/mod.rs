@@ -122,6 +122,82 @@ mod tests {
 
 /// Clip the window's content view to the native rounded-window shape.
 ///
+/// Allow/forbid dragging the window by its background. While a split handle is
+/// being dragged the background must not move the window; restore it on release.
+#[cfg(target_os = "macos")]
+pub fn set_window_movable(window: &winit::window::Window, movable: bool) {
+    use objc2::msg_send;
+    use objc2::runtime::AnyObject;
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
+        return;
+    };
+    // SAFETY: live NSWindow from winit; the setter is a plain AppKit property.
+    unsafe {
+        let ns_view = &*(appkit.ns_view.as_ptr() as *const AnyObject);
+        let ns_window: *mut AnyObject = msg_send![ns_view, window];
+        if !ns_window.is_null() {
+            let _: () = msg_send![ns_window, setMovableByWindowBackground: movable];
+        }
+    }
+}
+
+/// The standard macOS traffic lights, positioned like the reference desktop:
+/// Electron's `trafficLightPosition: { x: 16, y: 18 }` (top-left of the button
+/// group, 12 pt buttons with 20 pt spacing). AppKit places them from the
+/// titlebar's default centre; this moves each standard button's frame so the
+/// group's top edge sits 18 px below the window's top — at least 10 px lower
+/// than the default centre. Main-thread only; no-op off AppKit.
+#[cfg(target_os = "macos")]
+pub fn position_traffic_lights(window: &winit::window::Window) {
+    use objc2::msg_send;
+    use objc2::runtime::AnyObject;
+    use objc2_foundation::{NSPoint, NSRect};
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
+        return;
+    };
+    // SAFETY: winit hands us a live NSWindow; standardWindowButton: returns
+    // AppKit-owned buttons that outlive the call.
+    unsafe {
+        let ns_view = &*(appkit.ns_view.as_ptr() as *const AnyObject);
+        let ns_window: *mut AnyObject = msg_send![ns_view, window];
+        if ns_window.is_null() {
+            return;
+        }
+        // Reference constants (Electron trafficLightPosition plus the standard
+        // 12 pt button / 20 pt pitch): top-left group at (16, 18).
+        const X: f64 = 16.0;
+        const TOP: f64 = 18.0;
+        const PITCH: f64 = 20.0;
+        for index in 0..3isize {
+            let button: *mut AnyObject = msg_send![ns_window, standardWindowButton: index];
+            if button.is_null() {
+                continue;
+            }
+            let superview: *mut AnyObject = msg_send![button, superview];
+            if superview.is_null() {
+                continue;
+            }
+            let host: NSRect = msg_send![superview, frame];
+            let mut frame: NSRect = msg_send![button, frame];
+            frame.origin.x = X + PITCH * index as f64;
+            // Owner: the button CENTRE sits 18 px below the window top.
+            frame.origin.y = host.size.height - TOP - frame.size.height / 2.0;
+            let origin = NSPoint::new(frame.origin.x, frame.origin.y);
+            let _: () = msg_send![button, setFrameOrigin: origin];
+        }
+    }
+}
+
 /// A transparent-titlebar, full-size-content window still draws its content
 /// square into the frame corners. Masking the content view's layer with the
 /// window's corner radius is what makes the app end at the rounded border:

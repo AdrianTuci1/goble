@@ -8,7 +8,9 @@
 
 mod bubble;
 mod image;
+pub(crate) mod plan_card;
 mod quote_rail;
+mod shimmer;
 mod read_excerpt;
 #[cfg(test)]
 mod tests;
@@ -17,6 +19,7 @@ mod tool_body;
 mod tool_call;
 
 pub use bubble::ChatMessageBubble;
+pub use image::FileImageView;
 pub(crate) use quote_rail::QuoteRail;
 pub(crate) use tool_call::{tool_fold_targets, ToolFoldTarget};
 

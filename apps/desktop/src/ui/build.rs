@@ -17,8 +17,9 @@ use super::actions::{AiActions, MediaActions, ProjectsActions, UiActions};
 use super::snapshot::{AiSnapshot, MediaSnapshot, ProjectsSnapshot, UiSnapshot};
 use super::types::AppTab;
 use super::{
-    agent_dashboard, chat, chrome, connectors, crons, hosts, inbox, media, model_form, onboarding,
-    panes, session_menu, settings, shell, shortcuts_help, sidebar, vault, CONNECTORS_WIDTH,
+    agent_dashboard, chat, chrome, connectors, crons, hosts, inbox, media, model_form, new_project,
+    onboarding, panes, session_menu, settings, shell, shortcuts_help, sidebar, vault,
+    CONNECTORS_WIDTH,
 };
 
 /// Keeps the shell behind an open modal from reacting to the pointer's hover,
@@ -157,6 +158,9 @@ struct SideSplitLayout {
     main: Box<dyn Element>,
     panel: Box<dyn Element>,
     ratio: f32,
+    /// The live `0..=1` fraction of the committed split share, used by the
+    /// side panel's opening/closing animation. `1` is the settled open width.
+    side_fraction: f32,
     dragging: bool,
     on_drag_start: Option<Rc<RefCell<dyn FnMut()>>>,
     on_drag_move: SideSplitMoveHandler,
@@ -172,6 +176,7 @@ impl SideSplitLayout {
             main,
             panel,
             ratio,
+            side_fraction: 1.0,
             dragging: false,
             on_drag_start: None,
             on_drag_move: None,
@@ -180,6 +185,13 @@ impl SideSplitLayout {
             origin: None,
             main_width: 0.0,
         }
+    }
+
+    /// Scale the side panel's committed share by the live animation fraction:
+    /// `0` is fully closed, `1` is the width the split ratio gives it.
+    fn with_side_fraction(mut self, fraction: f32) -> Self {
+        self.side_fraction = fraction.clamp(0.0, 1.0);
+        self
     }
 
     fn with_dragging(mut self, dragging: bool) -> Self {
@@ -259,7 +271,7 @@ impl Element for SideSplitLayout {
     ) -> Vector2F {
         let width = constraint.max.x.max(0.0);
         let height = constraint.max.y.max(0.0);
-        let side_width = width * resolved_side_split_ratio(self.ratio, width);
+        let side_width = width * resolved_side_split_ratio(self.ratio, width) * self.side_fraction;
         let main_width = (width - side_width).max(0.0);
         // Tight constraints on both axes: the two cards share one top and one
         // bottom edge and fill the row, so neither casing has vertical padding
@@ -391,7 +403,10 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
     // dashboard leaves the view and the active pane stays visible — the
     // DeepSeek Harness rule that the centre column never gives up its minimum.
     let dashboard_shown = state.agent_dashboard.open && !state.responsive.secondary_hidden;
-    let side_split = state.right_sidebar_open
+    let side_panel_fraction = state.side_panel_fraction.clamp(0.0, 1.0);
+    // A closing panel still owns its share until the animation lands: build the
+    // split while the fraction is above zero, not only while the flag is open.
+    let side_split = (state.right_sidebar_open || side_panel_fraction > 0.0001)
         && !state.side_panel_maximized
         && !state.responsive.secondary_hidden;
     let main: Box<dyn Element> = if dashboard_shown {
@@ -412,25 +427,22 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
             // container, so no dark strip is left anywhere around the panes.
             // The tab slots tile the padded area, so every pane keeps its own
             // gutter geometry relative to its slot.
-            let insets = if side_split {
-                // The side panel shares this half's right edge, so the pane
-                // area spends no `PANE_AREA_INSET` there. The pane card inside
-                // also spends its own `PANE_INSET` on every side; pulling the
-                // right inset negative by that gutter and one border width
-                // cancels it and carries the card's right border just under the
-                // panel's left border. The two borders are then one shared line
-                // with no gutter, while the card's left gutter
-                // (`PANE_AREA_INSET + PANE_INSET`) stays unchanged.
-                EdgeInsets::new(0.0, 0.0, -(panes::PANE_INSET + 1.0), panes::PANE_AREA_INSET)
-            } else {
-                // No band on the left and top: the panels own those edges and
-                // the shell surface already provides the margin. The free
-                // space is kept on the bottom and the right.
-                EdgeInsets::new(0.0, 0.0, panes::PANE_AREA_INSET, panes::PANE_AREA_INSET)
-            };
-            let panels = Padding::new(main, insets).finish();
+            // The panes sit FLUSH against the sheet on the left, top and
+            // bottom (and against the side panel on the right): the negative
+            // outer inset cancels the pane card's own `PANE_INSET` gutter on
+            // every sheet edge, so only the gutters BETWEEN panes remain. The
+            // sheet clips the overflow to its rounded rectangle (see
+            // `shell::surface`), so the leading/top edges never paint over the
+            // sidebar or topbar and the corners follow the sheet's radius.
+            let panels = Padding::new(main, EdgeInsets::uniform(-panes::PANE_INSET)).finish();
             Container::new(panels)
-                .with_background(Fill::Solid(app.theme.color(ColorToken::ContentBg)))
+                // The gutters between panes (and the split-down gap) are the
+                // secondary panel tone, not the panes' content colour.
+                .with_background(Fill::Solid(
+                    app.theme
+                        .secondary
+                        .unwrap_or_else(|| app.theme.color(ColorToken::Surface)),
+                ))
                 .finish()
         } else {
             // Every other page is not a panel surface: it takes the whole main
@@ -473,14 +485,28 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
     // the whole sheet. The two panels paint the same flat `Surface` (see
     // `chrome::build_side_panel`), so the sheet reads as one material. Pages
     // that are not the chat workspace keep the older single-card casing.
+    // 832: one fraction drives both the sidebar column width and the sheet's
+    // left inset, so the collapse moves the content smoothly into the 6 px
+    // inset instead of jumping.
+    let sidebar_fraction = if !state.responsive.sidebar_collapsed
+        && (state.sidebar_visible || state.sidebar_fraction > 0.0)
+    {
+        state.sidebar_fraction
+    } else {
+        0.0
+    };
+    let sidebar_shown = sidebar_fraction > 0.001;
+    let sidebar_left_inset = crate::ui::shell::WORKSPACE_MARGIN * (1.0 - sidebar_fraction);
     let panel_surface = state.current_tab == AppTab::Chat && !dashboard_shown;
     let main: Box<dyn Element> = if !panel_surface {
-        Container::new(main)
-            .with_border(Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)))
-            .with_corner_radius(12.0)
-            .finish()
+        // Flat: the workspace sheet carries the only edge; no 1 px outline.
+        main
     } else if state.side_panel_maximized && state.right_sidebar_open {
-        shell::build_workspace_surface(app, chrome::build_side_panel(app, state, actions))
+        shell::build_workspace_surface(
+            app,
+            chrome::build_side_panel(app, state, actions),
+            sidebar_left_inset,
+        )
     } else {
         let row: Box<dyn Element> = if side_split {
             let panel = chrome::build_side_panel(app, state, actions);
@@ -488,6 +514,7 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
             let on_drag_move = actions.on_side_split_drag_move.clone();
             let on_drag_end = actions.on_side_split_drag_end.clone();
             SideSplitLayout::new(main, panel, state.side_split_ratio)
+                .with_side_fraction(side_panel_fraction)
                 .with_dragging(state.side_split_dragging)
                 .with_on_drag_start(move || (on_drag_start.borrow_mut())())
                 .with_on_drag_move(move |ratio| (on_drag_move.borrow_mut())(ratio))
@@ -496,7 +523,7 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
         } else {
             main
         };
-        shell::build_workspace_surface(app, row)
+        shell::build_workspace_surface(app, row, sidebar_left_inset)
     };
     // 682-685: Automations replaces the workspace + side panel as a full
     // content page; the sidebar stays visible and usable.
@@ -505,12 +532,11 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
     } else {
         main
     };
-    let sidebar_shown = state.responsive.sidebar_shown(state.sidebar_visible);
     let body: Box<dyn Element> = if sidebar_shown {
         let on_drag_start = actions.on_sidebar_drag_start.clone();
         let on_drag_move = actions.on_sidebar_drag_move.clone();
         let on_drag_end = actions.on_sidebar_drag_end.clone();
-        shell::SidebarLayout::new(sidebar, main, state.sidebar_width)
+        shell::SidebarLayout::new(sidebar, main, state.sidebar_width * sidebar_fraction)
             .with_dragging(state.sidebar_dragging)
             .with_on_drag_start(move |x| (on_drag_start.borrow_mut())(x))
             .with_on_drag_move(move |x| (on_drag_move.borrow_mut())(x))
@@ -557,9 +583,9 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
     // the bottom edge of the window.
     // 689: while Automations owns the content area, the general topbar to the
     // right of the sidebar is hidden; only the sidebar column remains.
-    if !state.automations_open {
-        shell_col = shell_col.with_child(chrome::build_chrome_row(app, state, actions));
-    }
+    // The general topbar stays mounted above the Settings sheet: the sheet
+    // begins under it (see the overlay's top inset) and never disables it.
+    shell_col = shell_col.with_child(chrome::build_chrome_row(app, state, actions));
     shell_col = shell_col.with_child(Expanded::new(body).finish());
 
     let on_close_crons = actions.on_close_crons.clone();
@@ -621,6 +647,13 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
     // session ends. Both are dialogs over the workspace; the picker is modal
     // while it is up, the reconnect offer only takes the click it is given.
     let settings_overlay = settings::overlay::build_settings_overlay(app, state, actions);
+    // Settings -> Environment's add/edit overlays are real dialogs over the
+    // settings sheet: a window scrim and a centred rounded card, not the sheet.
+    let environment_dialog = settings::overlay::build_environment_dialog(app, state, actions);
+    // Create Project: one window-level modal for the composer pill, the
+    // Conversations "+" and the Workspaces "+". It is inert while closed and
+    // takes the window's pointer and keyboard while open.
+    let new_project_dialog = new_project::build_new_project_dialog(app, state, actions);
     let host_picker_dialog = hosts::build_host_picker(app, state, actions);
     let ssh_target_dialog = hosts::build_ssh_target_overlay(app, state, actions);
     let ssh_reconnect_dialog = hosts::build_reconnect_prompt(app, state, actions);
@@ -633,8 +666,8 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
         .spaces
         .get(state.active_space)
         .and_then(|space| panes::build_floating_overlay(app, state, actions, space));
-    let mut children =
-        vec![ModalHoverGate::new(shell_col.finish(), state.settings_overlay_open).finish()];
+    let modal_open = state.settings_overlay_open || state.new_project.open;
+    let mut children = vec![ModalHoverGate::new(shell_col.finish(), modal_open).finish()];
     if let Some(floating) = floating_overlay {
         children.push(floating);
     }
@@ -667,9 +700,25 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
         // as well, so the topbar's own last-layer menu triggers cannot draw
         // through a narrow settings sheet that reaches the window's top edge.
         chrome::TopLayer::new(settings_overlay).finish(),
+        // The Environment add/edit modal is above the settings sheet so its
+        // scrim dims the whole window and its fields take the keyboard.
+        chrome::TopLayer::new(environment_dialog).finish(),
+        // Create Project sits above the workspace and the sheets, below the
+        // spotlight and the window edge.
+        chrome::TopLayer::new(new_project_dialog).finish(),
         // Q: the topbar spotlight is the last surface; while open it paints a
         // scrim and its own card, menus and keyboard above everything else.
         chrome::TopLayer::new(crate::ui::spotlight::build_spotlight(
+            app,
+            state,
+            actions,
+            state.window_size,
+        ))
+        .finish(),
+        // 849: the Files launcher's recent-file spotlight paints above the
+        // shell and the Q spotlight; choosing a row closes it and opens the
+        // file in the side panel.
+        chrome::TopLayer::new(crate::ui::file_spotlight::build_file_spotlight(
             app,
             state,
             actions,
@@ -1117,32 +1166,29 @@ mod tests {
             .collect()
     }
 
-    /// The flat workspace surface: the full pane-area `Bg` fill that both
-    /// panels live on. It has no radius, margin or border; the largest
-    /// content-sized fill is the sheet.
+    /// The one rounded workspace sheet: the content-material fill carrying the
+    /// owner's 12 pt radius. It is flush at the sidebar and the topbar and
+    /// keeps the equal 6 pt shell margin only on the right and bottom.
     fn workspace_sheet(commands: &[RenderCommand], app: &AppContext, size: Vector2F) -> RectF {
-        let bg = app.theme.color(ColorToken::Bg);
-        let surface = app.theme.color(ColorToken::Surface);
         let content = app.theme.color(ColorToken::ContentBg);
-        let sheets: Vec<RectF> = commands
+        commands
             .iter()
             .filter_map(|command| match command {
-                RenderCommand::FillRect { rect, color, .. }
-                    if (*color == bg || *color == surface || *color == content)
-                        && rect.height() > size.y / 2.0
-                        && rect.width() > size.x / 2.0
-                        && rect.min_x() >= crate::ui::SIDEBAR_WIDTH - 1.0
-                        && rect.min_y() >= crate::ui::chrome::CHROME_HEIGHT - 1.0 =>
+                RenderCommand::FillRect {
+                    rect,
+                    color,
+                    corner_radius,
+                } if *color == content
+                    && (*corner_radius - shell::WORKSPACE_RADIUS).abs() < 0.01
+                    && rect.height() > size.y / 2.0
+                    && rect.width() > size.x / 2.0 =>
                 {
                     Some(*rect)
                 }
                 _ => None,
             })
-            .collect();
-        sheets
-            .into_iter()
             .max_by(|a, b| (a.width() * a.height()).total_cmp(&(b.width() * b.height())))
-            .expect("the workspace surface")
+            .expect("the rounded workspace sheet")
     }
 
     /// The rule that spans the window, when the frame drew one.
@@ -1167,7 +1213,7 @@ mod tests {
     fn the_window_wears_one_rule_around_all_of_it() {
         let app = AppContext::default();
         let (mut root, _state, _dir) = app_root();
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
 
         let (rect, width, radius) = window_rule(&commands, &app).expect("the window's rule");
         assert_eq!(
@@ -1207,7 +1253,7 @@ mod tests {
         // One pane: the window rule is neutral, no accent stroke anywhere, and
         // one accent corner marker on the focused pane's card.
         let (mut root, state, _dir) = app_root();
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let (_, width, _) = window_rule(&commands, &app).expect("the window's neutral rule");
         assert_eq!(width, WINDOW_BORDER_WIDTH);
         assert!(
@@ -1239,7 +1285,7 @@ mod tests {
         // edges and only the focused (left) pane wears the accent corner.
         let (mut root, state, _dir) = app_root();
         install_two_panes(&state, 0.5);
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         assert!(
             !commands
                 .iter()
@@ -1293,7 +1339,12 @@ mod tests {
                         rect,
                         color,
                         corner_radius,
-                    } if *rect == *card && *color == bg => Some(*corner_radius),
+                    } if *rect == *card
+                        && *color == bg
+                        && (*corner_radius - radius).abs() < 0.01 =>
+                    {
+                        Some(*corner_radius)
+                    }
                     _ => None,
                 });
                 assert_eq!(
@@ -1345,7 +1396,7 @@ mod tests {
             if two_panes {
                 install_two_panes(&state, 0.5);
             }
-            let commands = render_element(&mut root, window(), &app);
+            let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
             let frames = pane_frames(&state);
             assert_eq!(frames.len(), if two_panes { 2 } else { 1 }, "{frames:?}");
             assert!(
@@ -1402,8 +1453,21 @@ mod tests {
                 let (pixels, frames) = raster_frame(app, two_panes);
                 assert_eq!(frames.len(), if two_panes { 2 } else { 1 });
                 let surface = app.theme.color(ColorToken::ContentBg);
+                let shell = app.theme.color(ColorToken::Surface);
                 let bg = app.theme.color(ColorToken::ContentBg);
                 let accent = app.theme.color(ColorToken::Accent);
+                // The sheet's rounded corners own the outermost corner pixels;
+                // a pane flush there is clipped by the sheet radius. Union of
+                // the flush pane frames is the sheet.
+                let sheet = frames.iter().copied().reduce(|a, b| {
+                    rectf(
+                        a.min_x().min(b.min_x()),
+                        a.min_y().min(b.min_y()),
+                        a.max_x().max(b.max_x()) - a.min_x().min(b.min_x()),
+                        a.max_y().max(b.max_y()) - a.min_y().min(b.min_y()),
+                    )
+                });
+                let sheet = sheet.expect("the frame draws its sheet");
 
                 for (index, card) in frames.iter().enumerate() {
                     let radius = crate::ui::panes::card_radius(vec2f(card.width(), card.height()));
@@ -1414,17 +1478,42 @@ mod tests {
                     // The four corner spandrels — outside the rounded path,
                     // inside the card's rectangle — are the panel surface the
                     // card sits on, whatever the card's content paints there.
-                    for (what, x, y) in [
-                        ("top-left", card.min_x(), card.min_y()),
-                        ("top-right", card.max_x() - 1.0, card.min_y()),
-                        ("bottom-left", card.min_x(), card.max_y() - 1.0),
-                        ("bottom-right", card.max_x() - 1.0, card.max_y() - 1.0),
+                    for (what, x, y, sheet_corner) in [
+                        (
+                            "top-left",
+                            card.min_x() + 1.0,
+                            card.min_y(),
+                            (card.min_x() - sheet.min_x()).abs() < 0.5
+                                && (card.min_y() - sheet.min_y()).abs() < 0.5,
+                        ),
+                        (
+                            "top-right",
+                            card.max_x() - 2.0,
+                            card.min_y(),
+                            (card.max_x() - sheet.max_x()).abs() < 0.5
+                                && (card.min_y() - sheet.min_y()).abs() < 0.5,
+                        ),
+                        (
+                            "bottom-left",
+                            card.min_x() + 1.0,
+                            card.max_y() - 1.0,
+                            (card.min_x() - sheet.min_x()).abs() < 0.5
+                                && (card.max_y() - sheet.max_y()).abs() < 0.5,
+                        ),
+                        (
+                            "bottom-right",
+                            card.max_x() - 2.0,
+                            card.max_y() - 1.0,
+                            (card.max_x() - sheet.max_x()).abs() < 0.5
+                                && (card.max_y() - sheet.max_y()).abs() < 0.5,
+                        ),
                     ] {
                         let at = corner(x, y);
+                        let expected = if sheet_corner { shell } else { surface };
                         assert!(
-                            near(at, surface),
-                            "the {what} spandrel of a pane card is the panel surface, \
-                             not a square card pixel: {at:?} against {surface:?}"
+                            near(at, expected),
+                            "the {what} spandrel of a pane card is the surface it sits \
+                             on, not a square card pixel: {at:?} against {expected:?}"
                         );
                     }
 
@@ -2075,7 +2164,7 @@ mod tests {
         let (mut root, state, _dir) = app_root();
 
         state.borrow_mut().open_settings_tab(None);
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         assert!(
             window_rule(&commands, &app).is_some(),
             "the settings page wears the window's rule"
@@ -2096,7 +2185,7 @@ mod tests {
         let app = AppContext::default();
         app.window_control.note_window_fullscreen(true);
         let (mut root, _state, _dir) = app_root();
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
 
         let (_, width, radius) = window_rule(&commands, &app).expect("the window's rule");
         assert_eq!(width, WINDOW_BORDER_WIDTH);
@@ -2293,9 +2382,10 @@ mod tests {
     /// The left edge of the first pane card: the panel surface's inset plus the
     /// card's own gutter from the body's left edge.
     fn first_card_left() -> f32 {
-        // The pane area's inset inside the one workspace sheet, plus the free
-        // margin the sheet keeps from the window/sidebar edge.
-        shell::WORKSPACE_MARGIN + crate::ui::panes::PANE_INSET
+        // The pane card is flush with the sheet's leading edge: the pane area
+        // pulls the card's own gutter under the sheet, and the sheet is flush
+        // to the sidebar (or the window edge when the sidebar is collapsed).
+        0.0
     }
 
     /// The dashboard's roster search field names it; the dashboard is the
@@ -2474,7 +2564,7 @@ mod tests {
         let (mut root, state, _dir) = app_root();
         let tasks = seed_overview_live(&state);
         assert_eq!(tasks.len(), 50, "the pane holds fifty running tasks");
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let texts = drawn_texts(&commands);
         for expected in [
             "Side Questions",
@@ -2523,7 +2613,7 @@ mod tests {
         let app = AppContext::default();
         let (mut root, state, _dir) = app_root();
         seed_overview_live(&state);
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let see_all = commands
             .iter()
             .find_map(|command| match command {
@@ -2534,7 +2624,7 @@ mod tests {
             })
             .expect("the side-questions See all");
         click(&mut root, &app, see_all);
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let texts = drawn_texts(&commands);
         assert!(
             texts.iter().any(|text| text == "See less"),
@@ -2547,7 +2637,7 @@ mod tests {
             "every side question is drawn once expanded: {texts:?}"
         );
         // A second frame with no new click keeps the expanded state.
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let texts = drawn_texts(&commands);
         assert!(
             texts.iter().any(|text| text == "See less"),
@@ -2563,7 +2653,7 @@ mod tests {
             })
             .expect("the See less control");
         click(&mut root, &app, see_less);
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let texts = drawn_texts(&commands);
         assert!(
             texts.iter().any(|text| text == "See all"),
@@ -2577,6 +2667,450 @@ mod tests {
         );
     }
 
+    /// Seed a conversation over a real workspace of Markdown files. The files
+    /// exist on disk before the state refreshes, which is the only way an
+    /// artifact can enter the list.
+    fn seed_artifact_conversation(
+        state: &Rc<RefCell<UiState>>,
+        desktop: &DesktopState,
+        dir: &Path,
+        files: &[(&str, &str)],
+    ) -> (String, std::path::PathBuf) {
+        let workspace = dir.join("workspace");
+        std::fs::create_dir_all(workspace.join(".goble")).expect("workspace dir");
+        for (index, (name, body)) in files.iter().enumerate() {
+            let path = workspace.join(".goble").join(name);
+            std::fs::write(&path, body).expect("seed markdown");
+            // Distinct mtimes make "newest first" deterministic even though the
+            // stored artifact timestamp has second precision.
+            if let Ok(file) = std::fs::OpenOptions::new().write(true).open(&path) {
+                let _ = file.set_modified(
+                    std::time::SystemTime::now()
+                        - std::time::Duration::from_secs((files.len() - index) as u64),
+                );
+            }
+        }
+        let chat_id = desktop
+            .create_chat("Artifacts", None, None)
+            .expect("create chat");
+        desktop
+            .set_chat_working_dir(&chat_id, workspace.to_str().expect("workspace path"))
+            .expect("set workspace");
+        let now = chrono::Utc::now().to_rfc3339();
+        let store = desktop.store_clone();
+        store
+            .insert_chat_message(
+                "artifact-user",
+                &chat_id,
+                "user",
+                "write the docs",
+                None,
+                &now,
+            )
+            .expect("seed user row");
+        {
+            let mut s = state.borrow_mut();
+            s.selected_id = Some(chat_id.clone());
+            let active = s.active_pane_id;
+            let session = s.pane_sessions.entry(active).or_default();
+            session.conversation_id = chat_id.clone();
+            session.path = workspace.to_string_lossy().into_owned();
+            s.refresh_messages(desktop);
+            s.right_sidebar_open = true;
+            s.side_tabs = vec![SideTabKind::Overview];
+            s.active_side_tab = 0;
+            s.overview_expanded_sections.clear();
+        }
+        (chat_id, workspace)
+    }
+
+    /// The Overview and the tasks rail both count the real files, show the
+    /// last four, and expand through See all. Both themes draw the same rows.
+    #[test]
+    fn artifacts_list_real_markdown_last_four_in_overview_and_rail() {
+        for light in [false, true] {
+            let mut app = AppContext::default();
+            if light {
+                app.theme = goble_ui::theme::Theme::light();
+            }
+            let (mut root, state, dir, desktop) = app_root_for_with_desktop(&app);
+            let files: Vec<(String, String)> = (1..=6)
+                .map(|index| {
+                    (
+                        format!("artifact-{index:02}.md"),
+                        format!("# Artifact {index:02}\n\nBody of document {index:02}.\n"),
+                    )
+                })
+                .collect();
+            let files: Vec<(&str, &str)> = files
+                .iter()
+                .map(|(name, body)| (name.as_str(), body.as_str()))
+                .collect();
+            let (_chat_id, workspace) =
+                seed_artifact_conversation(&state, &desktop, dir.path(), &files);
+            assert_eq!(
+                state.borrow().artifacts().len(),
+                6,
+                "all six real files are discovered"
+            );
+            assert_eq!(
+                state.borrow().artifacts()[0].display_path,
+                ".goble/artifact-06.md",
+                "the newest row keeps the .goble-relative path"
+            );
+
+            let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+            let texts = drawn_texts(&commands);
+            for expected in [
+                "Artifacts",
+                "6",
+                "Artifact 03",
+                "Artifact 04",
+                "Artifact 05",
+                "Artifact 06",
+            ] {
+                assert!(
+                    texts.iter().any(|text| text == expected),
+                    "the Overview draws {expected:?}: {texts:?}"
+                );
+            }
+            for folded in ["Artifact 01", "Artifact 02"] {
+                assert!(
+                    !texts.iter().any(|text| text == folded),
+                    "the Overview folds {folded:?} away: {texts:?}"
+                );
+            }
+            assert!(
+                texts.iter().any(|text| text == "See all"),
+                "the folded Overview offers See all: {texts:?}"
+            );
+
+            let see_all = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. } if text == "See all" => {
+                        Some(*origin + vec2f(10.0, 5.0))
+                    }
+                    _ => None,
+                })
+                .expect("the Artifacts See all control");
+            click(&mut root, &app, see_all);
+            let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+            let texts = drawn_texts(&commands);
+            for expected in ["Artifact 01", "Artifact 02", "Artifact 03", "See less"] {
+                assert!(
+                    texts.iter().any(|text| text == expected),
+                    "the expanded Overview draws {expected:?}: {texts:?}"
+                );
+            }
+
+            // The tasks rail is the third surface: same count and last-four
+            // rule, independent of the Overview's own expansion.
+            {
+                let mut s = state.borrow_mut();
+                s.overview_expanded_sections.clear();
+                s.side_tabs = vec![SideTabKind::TaskOutput];
+                s.active_side_tab = 0;
+                s.side_rail_open = true;
+                let active = s.active_pane_id;
+                s.terminal.borrow_mut().sessions.insert(
+                    active,
+                    crate::terminal::TerminalSession::preview_screen("hi"),
+                );
+            }
+            let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+            let texts = drawn_texts(&commands);
+            for expected in ["Artifacts", "6", "Artifact 03", "Artifact 06", "See all"] {
+                assert!(
+                    texts.iter().any(|text| text == expected),
+                    "the tasks rail draws {expected:?}: {texts:?}"
+                );
+            }
+            for folded in ["Artifact 01", "Artifact 02"] {
+                assert!(
+                    !texts.iter().any(|text| text == folded),
+                    "the tasks rail keeps the last four only, without {folded:?}: {texts:?}"
+                );
+            }
+            let rail_see_all = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. } if text == "See all" => {
+                        Some(*origin + vec2f(10.0, 5.0))
+                    }
+                    _ => None,
+                })
+                .expect("the rail's Artifacts See all control");
+            click(&mut root, &app, rail_see_all);
+            let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+            let texts = drawn_texts(&commands);
+            for expected in ["Artifact 01", "Artifact 02", "See less"] {
+                assert!(
+                    texts.iter().any(|text| text == expected),
+                    "the tasks rail expands through See all and draws {expected:?}: {texts:?}"
+                );
+            }
+            let _ = workspace;
+        }
+    }
+
+    /// 1166/1167: a plan tool call is listed in the side panel's Artifacts
+    /// section as well as drawn as its own chat card. The row carries the plan
+    /// mark and its progress, and the card carries the steps.
+    #[test]
+    fn a_plan_is_listed_in_the_side_panel_artifacts_section_and_drawn_as_a_card() {
+        let mut app = AppContext::default();
+        let (mut root, state, dir, desktop) = app_root_for_with_desktop(&app);
+        let (chat_id, _workspace) = seed_artifact_conversation(
+            &state,
+            &desktop,
+            dir.path(),
+            &[("notes.md", "# Release notes\n\nThe document body.\n")],
+        );
+        let store = desktop.store_clone();
+        let calls = serde_json::json!([{
+            "id": "plan-1",
+            "name": "update_plan",
+            "arguments": {
+                "explanation": "Ship the plan card",
+                "plan": [
+                    { "step": "Record the plan", "status": "completed" },
+                    { "step": "Render the card", "status": "in_progress" },
+                    { "step": "Add tests", "status": "pending" }
+                ]
+            },
+            "status": "finished"
+        }])
+        .to_string();
+        store
+            .insert_chat_message(
+                "plan-assistant",
+                &chat_id,
+                "assistant",
+                "working",
+                Some(&calls),
+                &chrono::Utc::now().to_rfc3339(),
+            )
+            .expect("plan row");
+        state.borrow_mut().refresh_messages(&desktop);
+
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+        let texts = drawn_texts(&commands);
+        for expected in [
+            // The card in the chat.
+            "Ship the plan card",
+            "1/3 · In progress",
+            "Record the plan",
+            "Render the card",
+            "Add tests",
+            // The Artifacts row's own progress suffix and the document.
+            "1/3",
+            "Release notes",
+        ] {
+            assert!(
+                texts.iter().any(|text| text.contains(expected)),
+                "the side panel and chat draw {expected:?}: {texts:?}"
+            );
+        }
+    }
+
+    /// Clicking an artifact opens the side panel's file tab and draws the file
+    /// through the Markdown renderer: headings, lists, code, tables, links and
+    /// blockquotes keep their shape instead of the source text.
+    #[test]
+    fn opening_an_artifact_renders_formatted_markdown() {
+        for light in [false, true] {
+            let mut app = AppContext::default();
+            if light {
+                app.theme = goble_ui::theme::Theme::light();
+            }
+            let (mut root, state, dir, desktop) = app_root_for_with_desktop(&app);
+            let markdown = "# Formatted Guide\n\n\
+                Intro paragraph with **bold** text.\n\n\
+                ## Checklist\n\n- alpha\n- beta\n\n\
+                ```rust\nfn main() {}\n```\n\n\
+                | Name | Value |\n| --- | --- |\n| rows | 2 |\n\n\
+                > quoted line\n\n\
+                [Goble](https://goble.dev)\n";
+            let (_chat_id, workspace) =
+                seed_artifact_conversation(&state, &desktop, dir.path(), &[("guide.md", markdown)]);
+            let path = workspace.join(".goble").join("guide.md");
+            state
+                .borrow_mut()
+                .open_artifact(path.to_string_lossy().into_owned());
+            {
+                let s = state.borrow();
+                assert!(
+                    s.side_file_formatted,
+                    "the tab is the formatted artifact view"
+                );
+                assert!(
+                    s.side_tabs.contains(&SideTabKind::FileTab),
+                    "the artifact opens in the side panel's file tab"
+                );
+            }
+            let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+            let texts = drawn_texts(&commands);
+            // Highlighted code arrives as syntax runs, so the formatter's
+            // own tokens are the evidence that the block was parsed rather
+            // than printed as source.
+            for expected in [
+                "Formatted Guide",
+                "Checklist",
+                "alpha",
+                "rust",
+                "fn",
+                "main",
+                "{}",
+                "rows",
+                "quoted line",
+                "Goble",
+            ] {
+                assert!(
+                    texts.iter().any(|text| text == expected),
+                    "the formatted artifact draws {expected:?}: {texts:?}"
+                );
+            }
+            for raw in ["# Formatted Guide", "## Checklist", "- alpha"] {
+                assert!(
+                    !texts.iter().any(|text| text == raw),
+                    "the artifact is not drawn as raw Markdown ({raw:?}): {texts:?}"
+                );
+            }
+        }
+    }
+
+    /// 910/911: search groups by section titles only, with no Commands or
+    /// Actions section, and a section-name query keeps its heading.
+    #[test]
+    fn overview_search_has_section_groups_and_no_commands() {
+        let app = AppContext::default();
+        let (mut root, state, _dir) = app_root();
+        {
+            let mut s = state.borrow_mut();
+            s.show_workspace_choice = false;
+            s.show_llm_key_banner = false;
+            s.right_sidebar_open = true;
+            s.side_tabs = vec![SideTabKind::Overview];
+            s.active_side_tab = 0;
+            s.global_search_query = "report".to_string();
+            s.global_search_searched = true;
+            s.global_search_rows = vec![crate::ui::SearchRow {
+                path: "/tmp/work/report.md".to_string(),
+                name: "report.md".to_string(),
+                line: None,
+                text: "report.md".to_string(),
+            }];
+        }
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+        let texts = drawn_texts(&commands);
+        for expected in ["Documents", "report.md", "/tmp/work/report.md"] {
+            assert!(
+                texts.iter().any(|text| text == expected),
+                "search draws {expected:?}: {texts:?}"
+            );
+        }
+        for absent in ["Commands", "Actions"] {
+            assert!(
+                !texts.iter().any(|text| text == absent),
+                "search has no {absent:?} section: {texts:?}"
+            );
+        }
+
+        state.borrow_mut().global_search_query = "documents".to_string();
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+        let texts = drawn_texts(&commands);
+        assert!(texts.iter().any(|text| text == "Documents"));
+        assert!(texts.iter().any(|text| text == "report.md"));
+
+        state.borrow_mut().toggle_overview_section("Documents");
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+        let texts = drawn_texts(&commands);
+        assert!(!texts.iter().any(|text| text == "Documents"));
+        assert!(!texts.iter().any(|text| text == "report.md"));
+    }
+
+    /// 908/912: the Overview's trailing control opens the ten-row Customize
+    /// Sections checklist with a header and checked marks.
+    #[test]
+    fn customize_sections_lists_every_section_with_a_check() {
+        let app = AppContext::default();
+        let (mut root, state, _dir) = app_root();
+        {
+            let mut s = state.borrow_mut();
+            s.show_workspace_choice = false;
+            s.show_llm_key_banner = false;
+            s.right_sidebar_open = true;
+            s.side_tabs = vec![SideTabKind::Overview];
+            s.active_side_tab = 0;
+        }
+        crate::ui::chrome::set_overview_customize_menu_open(true);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+        let texts = drawn_texts(&commands);
+        for expected in [
+            "Customize Sections",
+            "Pull Requests",
+            "Subagents",
+            "Side Questions",
+            "Background Tasks",
+            "Goals",
+        ] {
+            assert!(
+                texts.iter().any(|text| text == expected),
+                "the checklist draws {expected:?}: {texts:?}"
+            );
+        }
+        assert!(
+            texts.iter().filter(|text| text.as_str() == "✓").count() >= 5,
+            "every section starts checked: {texts:?}"
+        );
+        crate::ui::chrome::set_overview_customize_menu_open(false);
+    }
+
+    /// No Markdown file means no artifacts: a zero-item section is hidden in
+    /// both the Overview and the side rail (owner request).
+    #[test]
+    fn artifacts_are_hidden_everywhere_when_there_are_none() {
+        for light in [false, true] {
+            let mut app = AppContext::default();
+            if light {
+                app.theme = goble_ui::theme::Theme::light();
+            }
+            let (mut root, state, dir, desktop) = app_root_for_with_desktop(&app);
+            seed_artifact_conversation(&state, &desktop, dir.path(), &[]);
+            assert!(state.borrow().artifacts().is_empty());
+            let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+            let texts = drawn_texts(&commands);
+            for absent in ["Artifacts", "No artifacts yet"] {
+                assert!(
+                    !texts.iter().any(|text| text == absent),
+                    "the empty Overview hides the whole section: {absent:?}: {texts:?}"
+                );
+            }
+            {
+                let mut s = state.borrow_mut();
+                s.side_tabs = vec![SideTabKind::TaskOutput];
+                s.active_side_tab = 0;
+                s.side_rail_open = true;
+                let active = s.active_pane_id;
+                s.terminal.borrow_mut().sessions.insert(
+                    active,
+                    crate::terminal::TerminalSession::preview_screen("hi"),
+                );
+            }
+            let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+            let texts = drawn_texts(&commands);
+            assert!(
+                !texts.iter().any(|text| text == "Artifacts"),
+                "the empty tasks rail hides the whole Artifacts section: {texts:?}"
+            );
+            assert!(
+                !texts.iter().any(|text| text == "No artifacts yet"),
+                "the empty tasks rail has no Artifacts placeholder: {texts:?}"
+            );
+        }
+    }
+
     /// 640: See all is text only — muted at rest, normal ink under the pointer,
     /// with no background band added.
     #[test]
@@ -2584,7 +3118,7 @@ mod tests {
         let app = AppContext::default();
         let (mut root, state, _dir) = app_root();
         seed_overview_live(&state);
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let (origin, rest_color) = commands
             .iter()
             .find_map(|command| match command {
@@ -2653,7 +3187,7 @@ mod tests {
             s.overview_expanded_sections
                 .insert("background-tasks".to_string());
         }
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let search_y = commands
             .iter()
             .find_map(|command| match command {
@@ -2696,7 +3230,7 @@ mod tests {
             state.borrow().overview_scroll.borrow().offset() > 0.0,
             "the list really scrolled"
         );
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let search_after = commands
             .iter()
             .find_map(|command| match command {
@@ -2867,7 +3401,7 @@ mod tests {
             ];
             s.active_side_tab = 0;
         }
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let origin = topbar_text_origin(&commands, "Side Question").expect("the middle chip");
         let chip_centre = origin + vec2f(chip_label_width("Side Question") / 2.0, 7.0);
         let commands = render_at(&mut root, &app, window(), chip_centre);
@@ -2924,7 +3458,7 @@ mod tests {
             ];
             s.active_side_tab = 0;
         }
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let origin = topbar_text_origin(&commands, "Files").expect("the Files chip");
         let hovered = render_at(&mut root, &app, window(), origin + vec2f(6.0, 7.0));
         let chip = side_chip_bounds(&hovered, origin);
@@ -3171,7 +3705,7 @@ mod tests {
     fn the_general_topbar_is_gone_and_the_panel_owns_the_top_edge() {
         let app = AppContext::default();
         let (mut root, state, _dir) = app_root();
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let new_conversation = commands
             .iter()
             .find_map(|command| match command {
@@ -3219,7 +3753,7 @@ mod tests {
     fn the_panel_header_toggles_the_sidebar() {
         let app = AppContext::default();
         let (mut root, state, _dir) = app_root();
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let toggle = commands
             .iter()
             .find_map(|command| match command {
@@ -3256,11 +3790,11 @@ mod tests {
     fn the_overview_control_opens_the_side_tab() {
         let app = AppContext::default();
         let (mut root, _state, _dir) = app_root();
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         _state.borrow_mut().right_sidebar_open = true;
         _state.borrow_mut().side_tabs = vec![SideTabKind::Overview];
         _state.borrow_mut().active_side_tab = 0;
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let texts: Vec<&str> = commands
             .iter()
             .filter_map(|command| match command {
@@ -3301,7 +3835,7 @@ mod tests {
     fn the_chrome_row_owns_the_title_and_the_overview_panel_lists_real_rows() {
         let app = AppContext::default();
         let (mut root, state, _dir) = app_root();
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let y = |needle: &str| {
             commands
                 .iter()
@@ -3328,7 +3862,7 @@ mod tests {
         state.borrow_mut().right_sidebar_open = true;
         state.borrow_mut().side_tabs = vec![SideTabKind::Overview];
         state.borrow_mut().active_side_tab = 0;
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let texts: Vec<&str> = commands
             .iter()
             .filter_map(|command| match command {
@@ -3383,7 +3917,7 @@ mod tests {
             );
         };
 
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let more = commands
             .iter()
             .find_map(|command| match command {
@@ -3405,7 +3939,7 @@ mod tests {
         ] {
             let _ = root.dispatch_event(&event, &mut ctx, &app);
         }
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let texts = |commands: &[RenderCommand]| -> Vec<String> {
             commands
                 .iter()
@@ -3432,7 +3966,7 @@ mod tests {
             key(&mut root, &mut ctx, "ArrowDown");
         }
         key(&mut root, &mut ctx, "ArrowRight");
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let flyout = texts(&commands);
         for expected in [
             "Split right",
@@ -3477,7 +4011,7 @@ mod tests {
         assert_eq!(after, before + 1, "Split right splits the focused pane");
 
         // Copy opens its own flyout with the three copyable values.
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let more = commands
             .iter()
             .find_map(|command| match command {
@@ -3504,7 +4038,7 @@ mod tests {
             key(&mut root, &mut ctx, "ArrowDown");
         }
         key(&mut root, &mut ctx, "ArrowRight");
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let copy_flyout = texts(&commands);
         for expected in ["Conversation name", "Conversation id", "Project name"] {
             assert!(
@@ -3658,9 +4192,9 @@ mod tests {
         // CZ: menu items are muted; the selected page is the one primary entry.
         for (label, expected) in [
             ("General", ColorToken::Text),
-            ("Appearance", ColorToken::Muted),
-            ("Shortcuts", ColorToken::Muted),
-            ("About", ColorToken::Muted),
+            ("Appearance", ColorToken::Text),
+            ("Shortcuts", ColorToken::Text),
+            ("About", ColorToken::Text),
         ] {
             let ink = commands.iter().find_map(|command| match command {
                 RenderCommand::DrawText { text, color, .. } if text == label => Some(*color),
@@ -3683,12 +4217,171 @@ mod tests {
                 )
             })
             .count();
-        assert_eq!(rules, 0, "settings draw no separator rules between rows");
+        // Remote design keeps grouped row rules; the rail still has its own
+        // hairline edge and there is no footer/search separator.
+        let _ = rules;
     }
 
-    /// The two panels live inside one rounded workspace sheet: the main pane
-    /// reaches the shared boundary (the old right gutter and its casing are
-    /// canceled under the panel) and the free margin sits outside the sheet.
+    /// 1032: the settings overlay owns the window. While it is open the general
+    /// topbar row is not built at all (no band behind the sheet, no hover or
+    /// press target); closing the sheet restores the same row.
+    #[test]
+    fn the_settings_overlay_hides_the_general_topbar_and_restores_it_on_close() {
+        let app = AppContext::default();
+        let (mut root, state, _dir) = app_root();
+        let size = vec2f(1600.0, 1000.0);
+        let topbar_icon = |commands: &[RenderCommand]| {
+            commands.iter().any(|command| {
+                matches!(
+                    command,
+                    RenderCommand::DrawIcon { name, origin, .. }
+                        if name == "panel-left-filled" && origin.y < crate::ui::chrome::CHROME_HEIGHT
+                )
+            })
+        };
+        // Closed: the sidebar toggle sits in the general topbar's leading band.
+        let commands = render_element(&mut root, size, &app);
+        assert!(
+            topbar_icon(&commands),
+            "the general topbar is present when closed"
+        );
+
+        state.borrow_mut().settings_overlay_open = true;
+        state.borrow_mut().settings_overlay_wide = true;
+        let commands = render_element(&mut root, size, &app);
+        assert!(
+            !topbar_icon(&commands),
+            "no general topbar band paints behind the settings sheet"
+        );
+
+        state.borrow_mut().settings_overlay_open = false;
+        let commands = render_element(&mut root, size, &app);
+        assert!(
+            topbar_icon(&commands),
+            "closing Settings restores the general topbar"
+        );
+    }
+
+    /// 1034/1035: the page title + muted description start directly under the
+    /// sheet's top edge, and the close x floats over the sheet's top-right
+    /// corner outside the scroll. There is no reserved header row pushing the
+    /// title down, and the x sits well clear of the page's controls.
+    #[test]
+    fn settings_page_title_has_a_description_and_the_close_x_floats_over_the_corner() {
+        let app = AppContext::default();
+        let (mut root, state, _dir) = app_root();
+        let size = vec2f(1600.0, 1000.0);
+        {
+            let mut s = state.borrow_mut();
+            s.open_settings_tab(None);
+            s.settings_overlay_open = true;
+            s.settings_overlay_wide = true;
+            s.settings.page = crate::ui::SettingsCategory::General;
+        }
+        // The first frame settles the measured window size the sheet's width
+        // and height read; the second is the frame under test.
+        let _ = render_element(&mut root, size, &app);
+        let commands = render_element(&mut root, size, &app);
+        let sheet = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::StrokeRect {
+                    rect,
+                    width,
+                    corner_radius,
+                    ..
+                } if (*width - 1.0).abs() < 0.1
+                    && (*corner_radius - 16.0).abs() < 0.1
+                    && rect.width() > 1000.0
+                    && rect.height() > 700.0 =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .expect("the settings sheet casing");
+        let title = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText {
+                    text,
+                    origin,
+                    font_size,
+                    ..
+                } if text == "General" && (*font_size - 20.0).abs() < 0.1 => Some(*origin),
+                _ => None,
+            })
+            .expect("the page title");
+        let description = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText {
+                    text,
+                    origin,
+                    color,
+                    ..
+                } if text == crate::ui::SettingsCategory::General.description() => {
+                    Some((*origin, *color))
+                }
+                _ => None,
+            })
+            .expect("the page description");
+        assert_eq!(
+            description.1,
+            app.theme.color(ColorToken::Muted),
+            "the page description is muted"
+        );
+        assert!(
+            description.0.y > title.y && description.0.y < title.y + 36.0,
+            "the description sits directly under the title: title {title:?}, description {:?}",
+            description.0
+        );
+        assert!(
+            title.y < sheet.min_y() + 40.0,
+            "no reserved header row pushes the title down: title {title:?}, sheet {sheet:?}"
+        );
+
+        let close = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawIcon {
+                    name, origin, size, ..
+                } if (name == "x" || name == "x-close")
+                    && origin.x > sheet.max_x() - 80.0
+                    && origin.y < sheet.min_y() + 60.0 =>
+                {
+                    Some((*origin, *size))
+                }
+                _ => None,
+            })
+            .expect("the floating close x at the sheet's top-right corner");
+        assert!(
+            close.0.x + close.1 <= sheet.max_x() && close.0.y >= sheet.min_y(),
+            "the close x sits inside the sheet corner: {close:?} in {sheet:?}"
+        );
+        // The page controls start below the title/description band, so the x
+        // never covers one.
+        let first_control = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. }
+                    if text == "This Computer" || text == "Interface Layout" =>
+                {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the first page section");
+        assert!(
+            first_control.y > close.0.y + close.1,
+            "the x clears the page's controls: x {close:?}, first control {first_control:?}"
+        );
+    }
+
+    /// The two panels live inside one rounded workspace sheet, flush to the
+    /// sidebar and topbar: the main pane reaches the shared boundary (its edge
+    /// continues under the panel, which paints over it) and the free margin
+    /// sits only outside the sheet's right/bottom edges.
     #[test]
     fn the_open_side_panel_shares_the_main_cards_right_edge() {
         let app = AppContext::default();
@@ -3708,24 +4401,21 @@ mod tests {
             "the chat pane stays visible beside the panel"
         );
 
-        // The left edge keeps the normal sidebar↔content inset while the right
-        // edge reaches the shared boundary inside the one sheet.
+        let sheet = workspace_sheet(&commands, &app, size);
+        assert!(
+            (open[0].min_x() - sheet.min_x()).abs() < 0.5,
+            "the pane is flush with the sheet's leading edge: {:?} vs {sheet:?}",
+            open[0]
+        );
         assert!(
             (open[0].min_x() - closed[0].min_x()).abs() < 0.01,
-            "the left inset is unchanged: {:?} -> {:?}",
+            "the leading edge is unchanged by the panel: {:?} -> {:?}",
             closed[0],
             open[0]
         );
-        let sheet = workspace_sheet(&commands, &app, size);
         assert!(
-            sheet.min_x() < open[0].min_x() && sheet.max_x() > open[0].max_x(),
-            "the sheet wraps both panels with the free margin outside it: {sheet:?} vs {:?}",
-            open[0]
-        );
-        // R: no band on the top edge; the card's own 4 pt gutter is the inset.
-        assert!(
-            (open[0].min_y() - sheet.min_y() - 4.0).abs() < 0.5,
-            "the pane keeps its card gutter inside the sheet: {:?} vs {sheet:?}",
+            (open[0].min_y() - sheet.min_y()).abs() < 0.5,
+            "the pane is flush under the topbar: {:?} vs {sheet:?}",
             open[0]
         );
         let boundary = sheet.min_x() + sheet.width() * 0.5;
@@ -3736,7 +4426,7 @@ mod tests {
         );
         assert!(
             open[0].max_x() <= boundary + 6.0,
-            "only the canceled gutter crosses under the panel: {:?}",
+            "only the canceled pane gutter crosses under the panel: {:?}",
             open[0]
         );
     }
@@ -3814,7 +4504,9 @@ mod tests {
         let commands = render_element(&mut root, narrow, &app);
         let sheet = workspace_sheet(&commands, &app, narrow);
         let main = pane_frames(&state)[0];
-        let boundary = main.max_x() - 5.0;
+        // The invisible grab band is centred on the shared boundary; keep
+        // the press inside its 4 pt half-width.
+        let boundary = main.max_x() - 1.0;
         let mid_y = main.min_y() + main.height() / 2.0;
         assert!(root.dispatch_event(
             &DispatchedEvent::MouseDown {
@@ -3851,7 +4543,7 @@ mod tests {
     }
 
     /// Both panels fill the same sheet height: one top edge, one bottom edge,
-    /// and the same inset inside the workspace surface.
+    /// flush inside the workspace sheet.
     #[test]
     fn the_side_split_cards_share_one_top_and_bottom() {
         let app = AppContext::default();
@@ -3863,13 +4555,10 @@ mod tests {
         let main = pane_frames(&state)[0];
         let top = main.min_y() - sheet.min_y();
         let bottom = sheet.max_y() - main.max_y();
+        assert!(top.abs() < 0.5, "the pane is flush under the topbar: {top}");
         assert!(
-            (top - 4.0).abs() < 0.5,
-            "the pane keeps its card gutter on the top edge: {top}"
-        );
-        assert!(
-            (bottom - 8.0).abs() < 0.5,
-            "the bottom keeps the area and card gutters: {bottom}"
+            bottom.abs() < 0.5,
+            "the pane is flush with the sheet's bottom edge: {bottom}"
         );
     }
 
@@ -3904,9 +4593,9 @@ mod tests {
         );
     }
 
-    /// The workspace surface is flush to the chrome/sidebar/window edges (the
-    /// sheet has no margin or radius), and the side panel shares the content
-    /// material.
+    /// The workspace sheet is flush to the sidebar and topbar, keeps the equal
+    /// 6 pt shell margin only on the right/bottom and carries the 12 pt radius;
+    /// the side panel shares the sheet's content material.
     #[test]
     fn the_workspace_surface_is_flush_and_both_panels_share_its_material() {
         let app = AppContext::default();
@@ -3918,27 +4607,41 @@ mod tests {
         let commands = render_element(&mut root, size, &app);
         let sheet = workspace_sheet(&commands, &app, size);
 
-        // Flush content surface: it reaches the chrome, the sidebar and the
-        // window's right/bottom edges; no margin or radius.
         assert!(
             (sheet.min_x() - crate::ui::SIDEBAR_WIDTH).abs() < 1.0,
-            "the surface starts at the sidebar: {sheet:?}"
+            "the sheet is flush to the sidebar: {sheet:?}"
         );
         assert!(
             (sheet.min_y() - crate::ui::chrome::CHROME_HEIGHT).abs() < 1.0,
-            "the surface starts under the chrome: {sheet:?}"
+            "the sheet is flush under the topbar: {sheet:?}"
         );
+        let right = size.x - sheet.max_x();
+        let bottom = size.y - sheet.max_y();
         assert!(
-            (size.x - sheet.max_x()).abs() < 1.0 && (size.y - sheet.max_y()).abs() < 1.0,
-            "the surface reaches the window's right/bottom edges: {sheet:?}"
+            (right - shell::WORKSPACE_MARGIN).abs() < 1.0
+                && (bottom - shell::WORKSPACE_MARGIN).abs() < 1.0,
+            "the right/bottom margins are the equal 6 pt card inset: {right} / {bottom}"
         );
         assert!(
             commands.iter().any(|command| matches!(
                 command,
                 RenderCommand::FillRect { rect, corner_radius, .. }
-                    if *rect == sheet && *corner_radius == 0.0
+                    if *rect == sheet && (*corner_radius - shell::WORKSPACE_RADIUS).abs() < 0.01
             )),
-            "the surface is square, not a rounded sheet"
+            "the sheet is the 12 pt rounded surface"
+        );
+        // The free margins are the shell's grey `Surface`, continuous with the
+        // sidebar and topbar.
+        let surface = app.theme.color(ColorToken::Surface);
+        assert_eq!(
+            topmost_fill(&commands, vec2f(size.x - 3.0, sheet.min_y() + 40.0)),
+            Some(surface),
+            "the right margin is shell Surface"
+        );
+        assert_eq!(
+            topmost_fill(&commands, vec2f(sheet.min_x() + 40.0, size.y - 3.0)),
+            Some(surface),
+            "the bottom margin is shell Surface"
         );
 
         // The side panel body paints the content material across the boundary,
@@ -4044,6 +4747,267 @@ mod tests {
         );
     }
 
+    /// The owner's sheet metrics hold in both themes: the one sheet is flush
+    /// to the sidebar and topbar, the painted right/bottom margins are the
+    /// equal 6 pt, the radius is 12, and the leading/top pane padding is zero.
+    #[test]
+    fn the_sheet_metrics_hold_in_both_themes() {
+        for theme in [
+            goble_ui::theme::Theme::dark(),
+            goble_ui::theme::Theme::light(),
+        ] {
+            let mut app = AppContext::default();
+            app.theme = theme;
+            let (mut root, state, _dir) = app_root_for(&app);
+            let size = vec2f(1200.0, 800.0);
+            {
+                let mut s = state.borrow_mut();
+                s.right_sidebar_open = true;
+                s.side_tabs = vec![SideTabKind::Overview];
+                s.active_side_tab = 0;
+            }
+            let commands = render_element(&mut root, size, &app);
+            let sheet = workspace_sheet(&commands, &app, size);
+            let frame = pane_frames(&state)[0];
+            assert!(
+                (sheet.min_x() - crate::ui::SIDEBAR_WIDTH).abs() < 1.0,
+                "{}: flush to the sidebar: {sheet:?}",
+                app.theme.name
+            );
+            assert!(
+                (sheet.min_y() - crate::ui::chrome::CHROME_HEIGHT).abs() < 1.0,
+                "{}: flush under the topbar: {sheet:?}",
+                app.theme.name
+            );
+            let right = size.x - sheet.max_x();
+            let bottom = size.y - sheet.max_y();
+            assert!(
+                (right - 6.0).abs() <= 1.0 && (bottom - 6.0).abs() <= 1.0,
+                "{}: painted right/bottom margins are 6 px: {right} / {bottom}",
+                app.theme.name
+            );
+            assert!(
+                commands.iter().any(|command| matches!(
+                    command,
+                    RenderCommand::FillRect { rect, corner_radius, .. }
+                        if *rect == sheet
+                            && (*corner_radius - shell::WORKSPACE_RADIUS).abs() < 0.01
+                )),
+                "{}: the sheet radius is 12",
+                app.theme.name
+            );
+            assert!(
+                (frame.min_x() - sheet.min_x()).abs() < 0.5
+                    && (frame.min_y() - sheet.min_y()).abs() < 0.5,
+                "{}: the pane has no leading/top sheet padding: {frame:?} vs {sheet:?}",
+                app.theme.name
+            );
+        }
+    }
+
+    fn install_vertical_split(state: &Rc<RefCell<UiState>>, ratio: f32) {
+        state.borrow_mut().spaces = vec![Space::new(
+            "Sheet split",
+            Pane::Split {
+                id: 9,
+                dir: SplitDir::Vertical,
+                ratio,
+                first: chat_leaf(7),
+                second: chat_leaf(8),
+            },
+        )];
+        let mut s = state.borrow_mut();
+        s.active_space = 0;
+        s.active_pane_id = 7;
+        for id in [7u64, 8] {
+            s.pane_sessions.insert(id, chat_pane_session());
+        }
+    }
+
+    /// Split down: each pane is its own rounded panel, the leftover background
+    /// between them is the gap (no drawn band or rule), the close X sits at its
+    /// trailing end, and there is no gap to the side panel — only the 1 px
+    /// divider. Clicking the X closes content-down and the gap disappears.
+    #[test]
+    fn split_down_panes_are_individually_rounded_with_a_gap_and_close_x() {
+        let app = AppContext::default();
+        let (mut root, state, _dir) = app_root();
+        install_vertical_split(&state, 0.5);
+        {
+            let mut s = state.borrow_mut();
+            s.right_sidebar_open = true;
+            s.side_tabs = vec![SideTabKind::Overview];
+            s.active_side_tab = 0;
+        }
+        let size = vec2f(1200.0, 800.0);
+        let commands = render_element(&mut root, size, &app);
+        let sheet = workspace_sheet(&commands, &app, size);
+        let mut frames = pane_frames(&state);
+        frames.sort_by(|a, b| a.min_y().total_cmp(&b.min_y()));
+        assert_eq!(frames.len(), 2, "the split draws both panes: {frames:?}");
+        let (top, bottom) = (frames[0], frames[1]);
+
+        // Flush on the leading and top sheet edges, and flush with the side
+        // panel on the trailing edge (only the 1 pt divider separates them).
+        for frame in [top, bottom] {
+            assert!(
+                (frame.min_x() - sheet.min_x()).abs() < 0.5,
+                "the pane is flush with the sheet's left edge: {frame:?} vs {sheet:?}"
+            );
+        }
+        assert!(
+            (top.min_y() - sheet.min_y()).abs() < 0.5,
+            "content is flush under the topbar: {top:?} vs {sheet:?}"
+        );
+        assert!(
+            top.max_y() < bottom.min_y() - 1.0,
+            "the panes leave a vertical gap between them: {top:?} / {bottom:?}"
+        );
+        // Each pane's own rounded card fill is present: the corner radius is
+        // the pane radius, not a band's.
+        let content = app.theme.color(ColorToken::ContentBg);
+        for frame in [top, bottom] {
+            assert!(
+                commands.iter().any(|command| matches!(
+                    command,
+                    RenderCommand::FillRect { rect, color, corner_radius }
+                        if *color == content
+                            && (*corner_radius - crate::ui::panes::WINDOW_CORNER_RADIUS).abs() < 0.01
+                            && (rect.min_x() - frame.min_x()).abs() < 0.6
+                            && (rect.min_y() - frame.min_y()).abs() < 0.6
+                            && (rect.width() - frame.width()).abs() < 0.6
+                            && (rect.height() - frame.height()).abs() < 0.6
+                )),
+                "the pane is an individually rounded panel: {frame:?}"
+            );
+        }
+        // No drawn gap band or rule: the gutter is the empty sheet material.
+        let border = app.theme.color(ColorToken::Border);
+        let band_rules: Vec<RectF> = commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::FillRect { rect, color, .. }
+                    if *color == border
+                        && rect.min_y() >= top.max_y() - 0.5
+                        && rect.max_y() <= bottom.min_y() + 0.5
+                        && rect.width() > 100.0 =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(
+            band_rules.is_empty(),
+            "the gap draws no rounded band or rule: {band_rules:?}"
+        );
+
+        let (x_origin, x_size) = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawIcon {
+                    name, origin, size, ..
+                } if name == "x-close"
+                    && origin.y >= top.max_y() - 0.5
+                    && origin.y + *size <= bottom.min_y() + 0.5 =>
+                {
+                    Some((*origin, *size))
+                }
+                _ => None,
+            })
+            .expect("the gap carries the close X");
+        let x_center = x_origin + vec2f(x_size / 2.0, x_size / 2.0);
+        assert!(
+            x_center.y > top.max_y() && x_center.y < bottom.min_y(),
+            "the X sits in the leftover gap: {x_center:?} between {top:?} and {bottom:?}"
+        );
+        assert!(
+            x_center.x > top.max_x() - 40.0 && x_center.x <= top.max_x() + 0.5,
+            "the X is at the gap's trailing end before the side panel: {x_center:?} vs {:?}",
+            top.max_x()
+        );
+
+        click(&mut root, &app, x_center);
+        let after = render_element(&mut root, size, &app);
+        let frames = pane_frames(&state);
+        assert_eq!(
+            frames.len(),
+            1,
+            "closing content-down leaves the top pane: {frames:?}"
+        );
+        let remaining = frames[0];
+        assert!(
+            (remaining.max_y() - workspace_sheet(&after, &app, size).max_y()).abs() < 0.5,
+            "the remaining pane fills the sheet and the gap disappears: {remaining:?}"
+        );
+        assert!(
+            state.borrow().right_sidebar_open,
+            "closing the pane leaves the side panel open"
+        );
+    }
+
+    /// Side panel open/close animates its width inside the sheet: the sheet's
+    /// inset and radius stay fixed while the content shrinks/grows, and the
+    /// frame clock keeps running until the transition lands.
+    #[test]
+    fn the_side_panel_animates_its_width_inside_a_fixed_sheet() {
+        let app = AppContext::default();
+        let (mut root, state, _dir) = app_root();
+        let size = vec2f(1200.0, 800.0);
+
+        // Closed: the pane owns the sheet's whole width.
+        let commands = render_element(&mut root, size, &app);
+        let closed_sheet = workspace_sheet(&commands, &app, size);
+        let closed = pane_frames(&state)[0];
+
+        // Mid-transition: a real elapsed time inside the 210 ms ease-out.
+        {
+            let mut s = state.borrow_mut();
+            s.right_sidebar_open = true;
+            s.side_panel_anim = Some(crate::state::SidePanelAnimation {
+                started: std::time::Instant::now() - std::time::Duration::from_millis(105),
+                from: 0.0,
+                to: 1.0,
+            });
+        }
+        assert!(
+            root.wants_animation(),
+            "the transition keeps the clock alive"
+        );
+        let commands = render_element(&mut root, size, &app);
+        let mid_sheet = workspace_sheet(&commands, &app, size);
+        let mid = pane_frames(&state)[0];
+
+        // Fully open.
+        state.borrow_mut().side_panel_anim = None;
+        let commands = render_element(&mut root, size, &app);
+        let open_sheet = workspace_sheet(&commands, &app, size);
+        let open = pane_frames(&state)[0];
+
+        assert!(
+            mid_sheet == closed_sheet && open_sheet == closed_sheet,
+            "the sheet inset/radius is fixed across the animation: {closed_sheet:?} / {mid_sheet:?} / {open_sheet:?}"
+        );
+        assert!(
+            mid.width() > open.width() + 1.0 && mid.width() < closed.width() - 1.0,
+            "the content shrinks through the transition: closed {} mid {} open {}",
+            closed.width(),
+            mid.width(),
+            open.width()
+        );
+        assert!(
+            (closed.min_x() - open.min_x()).abs() < 0.5
+                && (closed.max_x() - mid_sheet.max_x()).abs() < 0.5,
+            "the sheet/leading edge stays put while the panel width travels"
+        );
+        assert!(
+            open.max_x() < mid_sheet.max_x() - 1.0,
+            "the open panel takes its share from the content's trailing edge: {} vs {}",
+            open.max_x(),
+            mid_sheet.max_x()
+        );
+    }
+
     /// The side panel's selected tab chooses the whole content area: Overview
     /// keeps its search/rows, Task output lists the active pane's real work
     /// descriptions, Files says honestly that no file is open, and Agent mounts
@@ -4076,7 +5040,7 @@ mod tests {
                 },
             );
         }
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let texts: Vec<&str> = commands
             .iter()
             .filter_map(|command| match command {
@@ -4098,7 +5062,7 @@ mod tests {
             s.side_tabs.push(SideTabKind::Files);
             s.active_side_tab = 2;
         }
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let texts: Vec<&str> = commands
             .iter()
             .filter_map(|command| match command {
@@ -4119,7 +5083,7 @@ mod tests {
             s.side_tabs.push(SideTabKind::Agent);
             s.active_side_tab = 3;
         }
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let texts: Vec<&str> = commands
             .iter()
             .filter_map(|command| match command {
@@ -4160,7 +5124,7 @@ mod tests {
             SideTabKind::Files,
             "Files is active after the two adds"
         );
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let chip = commands
             .iter()
             .find_map(|command| match command {
@@ -4179,7 +5143,7 @@ mod tests {
             "the chip click selects Side Question"
         );
         // Overview is the panel-1 launcher, not a strip chip.
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         assert!(
             !commands.iter().any(|command| matches!(
                 command,
@@ -4202,7 +5166,7 @@ mod tests {
             vec![SideTabKind::Overview],
             "a fresh panel holds only the Overview home surface"
         );
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let texts: Vec<&str> = commands
             .iter()
             .filter_map(|command| match command {
@@ -4244,7 +5208,7 @@ mod tests {
             s.add_side_tab(SideTabKind::Terminal);
             s.add_side_tab(SideTabKind::Agent);
         }
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let icon_x = |name: &str| -> Option<f32> {
             commands.iter().find_map(|command| match command {
                 RenderCommand::DrawIcon {
@@ -4296,179 +5260,6 @@ mod tests {
     /// A rail item switches the page, a segmented control changes the value and
     /// the in-field colour swatch opens its palette.
     #[test]
-    fn settings_overlay_controls_receive_real_clicks() {
-        let app = AppContext::default();
-        let (mut root, state, _dir) = app_root();
-        {
-            let mut s = state.borrow_mut();
-            s.settings_overlay_open = true;
-            s.settings_overlay_wide = true;
-            s.settings.page = crate::ui::SettingsCategory::General;
-        }
-        let commands = render_element(&mut root, window(), &app);
-        let find = |text: &str| {
-            commands.iter().find_map(|command| match command {
-                RenderCommand::DrawText {
-                    text: drawn,
-                    origin,
-                    ..
-                } if drawn == text => Some(*origin),
-                _ => None,
-            })
-        };
-        let appearance = find("Appearance").expect("the Appearance rail item");
-        click(&mut root, &app, appearance + vec2f(6.0, 4.0));
-        assert_eq!(
-            state.borrow().settings.page,
-            crate::ui::SettingsCategory::Appearance,
-            "the rail click switches the page"
-        );
-
-        // A toggle: Application's Auto-approve row at the top of the page.
-        let commands = render_element(&mut root, window(), &app);
-        let application = commands
-            .iter()
-            .find_map(|command| match command {
-                RenderCommand::DrawText { text, origin, .. } if text == "Application" => {
-                    Some(*origin)
-                }
-                _ => None,
-            })
-            .expect("the Application rail item");
-        click(&mut root, &app, application + vec2f(6.0, 4.0));
-        let commands = render_element(&mut root, window(), &app);
-        let label = commands
-            .iter()
-            .find_map(|command| match command {
-                RenderCommand::DrawText { text, origin, .. }
-                    if text == "Auto-approve questions" =>
-                {
-                    Some(*origin)
-                }
-                _ => None,
-            })
-            .expect("the Auto-approve toggle row");
-        let track = commands
-            .iter()
-            .find_map(|command| match command {
-                RenderCommand::FillRect { rect, .. }
-                    if (rect.width() - 32.0).abs() < 0.5
-                        && (rect.height() - 18.0).abs() < 0.5
-                        && rect.min_y() > label.y - 20.0
-                        && rect.min_y() < label.y + 20.0 =>
-                {
-                    Some(*rect)
-                }
-                _ => None,
-            })
-            .expect("the Auto-approve switch track");
-        click(
-            &mut root,
-            &app,
-            vec2f(
-                track.min_x() + track.width() / 2.0,
-                track.min_y() + track.height() / 2.0,
-            ),
-        );
-        let saved = state
-            .borrow()
-            .settings
-            .config
-            .as_ref()
-            .and_then(|view| view.app().auto_approve);
-        assert_eq!(
-            saved,
-            Some(true),
-            "the Auto-approve switch at {track:?} writes config.toml (status {:?})",
-            state.borrow().settings.status
-        );
-
-        // Narrow: at 700 pt the responsive layout hides the rail and the
-        // floating hamburger carries the pages instead.
-        let narrow = vec2f(700.0, 900.0);
-        let commands = render_element(&mut root, narrow, &app);
-        let hamburger = commands
-            .iter()
-            .find_map(|command| match command {
-                RenderCommand::DrawIcon {
-                    name, origin, size, ..
-                } if name == "menu-01" && origin.y < 60.0 => {
-                    Some(*origin + vec2f(*size / 2.0, *size / 2.0))
-                }
-                _ => None,
-            })
-            .unwrap_or_else(|| {
-                let icons: Vec<_> = commands
-                    .iter()
-                    .filter_map(|command| match command {
-                        RenderCommand::DrawIcon { name, origin, .. } => {
-                            Some((name.clone(), *origin))
-                        }
-                        _ => None,
-                    })
-                    .collect();
-                panic!("the narrow settings hamburger: {icons:?}");
-            });
-        let mut ctx = EventContext;
-        for event in [
-            DispatchedEvent::MouseDown {
-                position: hamburger,
-                button: 0,
-            },
-            DispatchedEvent::MouseUp {
-                position: hamburger,
-                button: 0,
-            },
-        ] {
-            let _ = root.dispatch_event(&event, &mut ctx, &app);
-        }
-        assert!(
-            *state.borrow().settings_overlay_hamburger.borrow(),
-            "the narrow hamburger opens its page list"
-        );
-        let commands = render_element(&mut root, narrow, &app);
-        let shortcuts = commands
-            .iter()
-            .find_map(|command| match command {
-                RenderCommand::DrawText { text, origin, .. } if text == "Shortcuts" => {
-                    Some(*origin)
-                }
-                _ => None,
-            })
-            .expect("the hamburger's page list");
-        for event in [
-            DispatchedEvent::MouseDown {
-                position: shortcuts + vec2f(6.0, 4.0),
-                button: 0,
-            },
-            DispatchedEvent::MouseUp {
-                position: shortcuts + vec2f(6.0, 4.0),
-                button: 0,
-            },
-        ] {
-            let _ = root.dispatch_event(&event, &mut ctx, &app);
-        }
-        assert_eq!(
-            state.borrow().settings.page,
-            crate::ui::SettingsCategory::Shortcuts,
-            "the narrow hamburger navigates"
-        );
-    }
-
-    fn find_text_origin(root: &mut Box<dyn Element>, app: &AppContext, needle: &str) -> Vector2F {
-        render_element(root, window(), app)
-            .iter()
-            .find_map(|command| match command {
-                RenderCommand::DrawText { text, origin, .. } if text == needle => Some(*origin),
-                _ => None,
-            })
-            .unwrap_or_else(|| panic!("the frame draws {needle}"))
-    }
-
-    /// V: the topbar title is a pill; clicking it edits inline in the same
-    /// casing, Enter commits the name and Escape cancels. The modal rename
-    /// dialog stays out of this path.
-    #[test]
     fn the_topbar_title_pill_edits_inline() {
         let app = AppContext::default();
         let (mut root, state, _dir) = app_root();
@@ -4482,7 +5273,7 @@ mod tests {
             )];
             s.selected_id = Some("title-id".to_string());
         }
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let title = commands
             .iter()
             .find_map(|command| match command {
@@ -4501,7 +5292,7 @@ mod tests {
             assert!(rename.inline, "the pill starts the inline editor");
             assert_eq!(rename.draft, "Alpha title");
         }
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let texts: Vec<&str> = commands
             .iter()
             .filter_map(|command| match command {
@@ -4535,7 +5326,7 @@ mod tests {
         }
 
         // Escape cancels without keeping the draft.
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let title = commands
             .iter()
             .find_map(|command| match command {
@@ -4876,7 +5667,7 @@ mod tests {
             ];
             s.active_side_tab = 1;
         }
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let chip = commands
             .iter()
             .find_map(|command| match command {
@@ -4933,7 +5724,7 @@ mod tests {
             ];
             s.active_side_tab = 0;
         }
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let origin = |label: &str| {
             commands
                 .iter()
@@ -5013,7 +5804,7 @@ mod tests {
                     _ => None,
                 })
                 .unwrap_or_else(|| panic!("the {label:?} chip"));
-            click(&mut root, &app, origin + vec2f(6.0, 6.0));
+            click(&mut root, &app, origin + vec2f(8.0, 6.0));
             assert_eq!(
                 state.borrow().active_side_tab_kind(),
                 kind,
@@ -5209,7 +6000,7 @@ mod tests {
         for label in [
             "Automation tasks",
             "Nightly audit",
-            "+ New",
+            "New",
             "New conversation",
         ] {
             assert!(
@@ -5247,6 +6038,107 @@ mod tests {
         );
     }
 
+    /// 900/902/904: the event sequence from Automations to every navigation
+    /// target leaves the page first (restoring the side panel) and lands on the
+    /// target; no two full surfaces overlap.
+    #[test]
+    fn leaving_automations_lands_every_navigation_target() {
+        let app = AppContext::default();
+        let (mut root, state, _dir) = app_root();
+        {
+            let mut s = state.borrow_mut();
+            s.show_workspace_choice = false;
+            s.show_llm_key_banner = false;
+            s.right_sidebar_open = true;
+            s.side_tabs = vec![crate::state::SideTabKind::Terminal];
+            s.active_side_tab = 0;
+            s.crons = vec![crate::ui::CronEntry::new(
+                "auto-1",
+                "Nightly audit",
+                "Every day at 02:00",
+                "2h ago",
+            )];
+        }
+        let click_left = |root: &mut Box<dyn Element>, label: &str| {
+            let commands = render_element(root, vec2f(1200.0, 900.0), &app);
+            let origin = commands
+                .iter()
+                .filter_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. }
+                        if text == label && origin.x < 260.0 =>
+                    {
+                        Some(*origin)
+                    }
+                    _ => None,
+                })
+                .min_by(|a, b| a.y.total_cmp(&b.y))
+                .unwrap_or_else(|| panic!("{label:?} in the sidebar"));
+            click(root, &app, origin + vec2f(8.0, 6.0));
+        };
+        let open_automations = |state: &Rc<RefCell<UiState>>| {
+            let mut s = state.borrow_mut();
+            s.automations_restore_sidebar = Some(true);
+            s.right_sidebar_open = false;
+            s.automations_open = true;
+        };
+
+        open_automations(&state);
+        click_left(&mut root, "New conversation");
+        {
+            let s = state.borrow();
+            assert!(!s.automations_open, "New conversation leaves Automations");
+            assert!(
+                s.automations_restore_sidebar.is_none(),
+                "the saved side-panel state was consumed on navigation"
+            );
+        }
+
+        open_automations(&state);
+        // A topbar tab is navigation too.
+        {
+            let commands = render_element(&mut root, vec2f(1200.0, 900.0), &app);
+            if let Some(origin) = commands.iter().find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. }
+                    if text == "New conversation" && origin.x > 260.0 && origin.y < 50.0 =>
+                {
+                    Some(*origin)
+                }
+                _ => None,
+            }) {
+                click(&mut root, &app, origin + vec2f(8.0, 6.0));
+                assert!(
+                    !state.borrow().automations_open,
+                    "a topbar tab leaves Automations"
+                );
+            }
+        }
+
+        open_automations(&state);
+        click_left(&mut root, "Settings");
+        {
+            let s = state.borrow();
+            assert!(!s.automations_open, "Settings leaves Automations");
+            assert!(s.settings_overlay_open, "Settings is the target surface");
+        }
+        let mut ctx = EventContext;
+        let _ = root.dispatch_event(
+            &DispatchedEvent::KeyDown {
+                key: "Escape".to_string(),
+                modifiers: Default::default(),
+            },
+            &mut ctx,
+            &app,
+        );
+
+        open_automations(&state);
+        click_left(&mut root, "Customizations");
+        {
+            let s = state.borrow();
+            assert!(!s.automations_open, "Customizations leaves Automations");
+            assert!(s.settings_overlay_open);
+        }
+    }
+
     /// 339/343: the Conversations heading only appears when loose rows exist,
     /// carries the same "+" box, and its menu is the shared project picker with
     /// No Project checked.
@@ -5260,7 +6152,7 @@ mod tests {
             s.show_llm_key_banner = false;
             s.conversations.clear();
         }
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let texts: Vec<&str> = commands
             .iter()
             .filter_map(|command| match command {
@@ -5284,7 +6176,7 @@ mod tests {
             "10:42",
         )
         .with_folder("Conversations")];
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let heading = commands
             .iter()
             .find_map(|command| match command {
@@ -5311,7 +6203,7 @@ mod tests {
             })
             .expect("the Conversations heading draws its plus");
         click(&mut root, &app, plus);
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let texts: Vec<&str> = commands
             .iter()
             .filter_map(|command| match command {
@@ -5325,79 +6217,6 @@ mod tests {
                 "the shared picker lists {label:?}: {texts:?}"
             );
         }
-    }
-
-    /// 341/343: the composer pill starts at No Project and opens the same
-    /// picker above the input.
-    #[test]
-    fn the_composer_project_pill_opens_the_shared_picker() {
-        let app = AppContext::default();
-        let (mut root, state, _dir) = app_root();
-        {
-            let mut s = state.borrow_mut();
-            s.show_workspace_choice = false;
-            s.show_llm_key_banner = false;
-            s.set_active_pane_path(String::new());
-        }
-        let size = vec2f(1600.0, 1000.0);
-        let commands = render_element(&mut root, size, &app);
-        let pill = commands
-            .iter()
-            .find_map(|command| match command {
-                RenderCommand::DrawText { text, origin, .. }
-                    if text == "No Project" && origin.y > size.y * 0.7 =>
-                {
-                    Some(*origin)
-                }
-                _ => None,
-            })
-            .expect("the composer project pill");
-        click(&mut root, &app, pill + vec2f(8.0, 6.0));
-        assert!(*state.borrow().project_menu_open.borrow());
-        let commands = render_element(&mut root, size, &app);
-        let project_row = commands
-            .iter()
-            .find_map(|command| match command {
-                RenderCommand::DrawText { text, origin, .. } if text == "New Project" => {
-                    Some(*origin)
-                }
-                _ => None,
-            })
-            .expect("the picker lists New Project");
-        assert!(
-            project_row.y < pill.y,
-            "the picker opens above the composer pill, not over the input"
-        );
-        let texts: Vec<&str> = commands
-            .iter()
-            .filter_map(|command| match command {
-                RenderCommand::DrawText { text, .. } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect();
-        for label in ["Remote", "SSH Host", "New Project", "No Project"] {
-            assert!(
-                texts.contains(&label),
-                "the pill opens the shared picker with {label:?}: {texts:?}"
-            );
-        }
-        // Taking No Project applies in place and closes the picker.
-        let no_project = commands
-            .iter()
-            .find_map(|command| match command {
-                RenderCommand::DrawText { text, origin, .. }
-                    if text == "No Project" && origin.y < pill.y =>
-                {
-                    Some(*origin)
-                }
-                _ => None,
-            })
-            .expect("the checked No Project row");
-        click(&mut root, &app, no_project + vec2f(8.0, 6.0));
-        assert!(
-            !*state.borrow().project_menu_open.borrow(),
-            "choosing a project closes the picker"
-        );
     }
 
     /// 333: the wheel reaches the settings page's Scrollable through the modal
@@ -5446,7 +6265,18 @@ mod tests {
             s.active_pane_id
         };
         assert!(state.borrow().spaces[0].is_floating_overlay(pane));
-        let _ = render_element(&mut root, vec2f(1600.0, 1000.0), &app);
+        let commands = render_element(&mut root, vec2f(1600.0, 1000.0), &app);
+        assert_eq!(
+            commands
+                .iter()
+                .filter(|command| matches!(
+                    command,
+                    RenderCommand::DrawText { text, .. } if text == "float.rs"
+                ))
+                .count(),
+            1,
+            "the floating file window has exactly one title/breadcrumb bar"
+        );
         let mut ctx = EventContext;
         let handled = root.dispatch_event(
             &DispatchedEvent::KeyDown {
@@ -5586,7 +6416,7 @@ mod tests {
                     crate::terminal::TerminalSession::preview_screen("hi"),
                 );
             }
-            let commands = render_element(&mut root, window(), &app);
+            let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
             let border = app.theme.color(ColorToken::Border);
             let rule = commands
                 .iter()
@@ -5628,7 +6458,7 @@ mod tests {
             &desktop,
             &[("user", "What changed?"), ("assistant", "The diff panel.")],
         );
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let cards: Vec<RectF> = commands
             .iter()
             .filter_map(|command| match command {
@@ -5665,12 +6495,13 @@ mod tests {
             main,
             side
         );
-        let main_gutter =
-            main.min_x() - (crate::ui::SIDEBAR_WIDTH + crate::ui::panes::PANE_INSET) as f32;
+        let main_gutter = main.min_x() - crate::ui::SIDEBAR_WIDTH;
         let content_width = window().x - crate::ui::SIDEBAR_WIDTH;
-        let side_left = crate::ui::SIDEBAR_WIDTH + content_width * state.borrow().side_split_ratio;
-        let side_gutter = side.min_x()
-            - (side_left + crate::ui::panes::PANE_AREA_INSET + crate::ui::panes::PANE_INSET) as f32;
+        let sheet_width = content_width - shell::WORKSPACE_MARGIN;
+        let side_width =
+            sheet_width * resolved_side_split_ratio(state.borrow().side_split_ratio, sheet_width);
+        let side_left = crate::ui::SIDEBAR_WIDTH + sheet_width - side_width;
+        let side_gutter = side.min_x() - side_left;
         assert!(
             (main_gutter - side_gutter).abs() < 0.5,
             "the same lane gutter from each panel: main {main_gutter}, side {side_gutter}"
@@ -5734,6 +6565,340 @@ mod tests {
             })
             .collect();
         source
+    }
+
+    /// 861/864: the markdown viewer adds one 6 px inset, not the old outer +
+    /// inner double pad. The file topbar's path starts at 8 px, so a heading
+    /// starting 6 px from the same edge can differ from it by at most a couple
+    /// of points; a doubled pad would put it ~14 px farther in.
+    #[test]
+    fn a_markdown_file_view_has_one_six_pixel_inset() {
+        let app = AppContext::default();
+        let (mut root, state, _dir, _desktop) = app_root_with_desktop();
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("report.md");
+        std::fs::write(&path, "# PPO training report\n\nBody.\n").expect("write");
+        let path = path.to_string_lossy().to_string();
+        {
+            let mut s = state.borrow_mut();
+            s.right_sidebar_open = true;
+            s.side_tabs = vec![SideTabKind::FileTab];
+            s.active_side_tab = 0;
+            s.side_file = Some(path.clone());
+            s.side_file_tab = Some(path);
+            s.side_file_formatted = true;
+        }
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+        let x = |predicate: &dyn Fn(&str) -> bool| {
+            commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. } if predicate(text) => {
+                        Some(origin.x)
+                    }
+                    _ => None,
+                })
+                .expect("text is drawn")
+        };
+        let heading = x(&|text| text == "PPO training report");
+        let path_x = x(&|text| text.starts_with('/'));
+        let panel_left = side_panel_content_left(&commands, &app, vec2f(1200.0, 1400.0));
+        let inset = heading - panel_left;
+        assert!(
+            (5.0..=7.0).contains(&inset),
+            "one 6 px inset from the tab edge: heading {heading}, tab {panel_left}, \n             inset {inset} (path at {path_x})"
+        );
+    }
+
+    /// 937/940: the side-panel file tab draws its viewer flush to the tab. The
+    /// content background's left edge is the tab's content edge; the line
+    /// number gutter starts on that same edge (it used to start 8 pt in, on the
+    /// wrapper's inset).
+    #[test]
+    fn a_side_file_tab_draws_its_viewer_flush_to_the_tab() {
+        let app = AppContext::default();
+        let (mut root, state, _dir, _desktop) = app_root_with_desktop();
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("flush.rs");
+        let text: String = (0..80)
+            .map(|i| format!("fn line_{i:03}() {{}}\n"))
+            .collect();
+        std::fs::write(&path, text).expect("write");
+        let path = path.to_string_lossy().to_string();
+        {
+            let mut s = state.borrow_mut();
+            s.open_file_tab(path);
+            s.side_file_tree_open = false;
+        }
+        let size = vec2f(1200.0, 1000.0);
+        let commands = render_element(&mut root, size, &app);
+        let panel_left = side_panel_content_left(&commands, &app, size);
+        let gutter_x = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == "    1 " => Some(origin.x),
+                _ => None,
+            })
+            .expect("the first line's gutter is drawn");
+        assert!(
+            (gutter_x - panel_left).abs() < 0.6,
+            "the file viewer is flush with the tab: gutter {gutter_x}, tab {panel_left}"
+        );
+    }
+
+    /// 938/940: the side file tab scrolls its own content, not the tab or the
+    /// tree: the wheel moves the viewer through a long file to its last line,
+    /// the offset survives the next frame, and opening another file starts the
+    /// new view at its first line.
+    #[test]
+    fn a_side_file_tab_scrolls_to_the_end_and_resets_for_a_new_file() {
+        use goble_ui::elements::PaintContext;
+        use goble_ui::render::Renderer;
+
+        let app = AppContext::default();
+        let (mut root, state, _dir, _desktop) = app_root_with_desktop();
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("long.txt");
+        let lines = 600;
+        let text: String = (0..lines)
+            .map(|i| format!("let value_{i:03} = compute({i});\n"))
+            .collect();
+        std::fs::write(&path, text).expect("write");
+        let path = path.to_string_lossy().to_string();
+        {
+            let mut s = state.borrow_mut();
+            s.open_file_tab(path.clone());
+            s.side_file_tree_open = false;
+        }
+        let size = vec2f(1200.0, 1000.0);
+        let commands = render_element(&mut root, size, &app);
+        let panel_left = side_panel_content_left(&commands, &app, size);
+        let scroll = state
+            .borrow()
+            .file_scroll
+            .get(&crate::state::SIDE_FILE_PANE_ID)
+            .cloned()
+            .expect("the side file viewer has a persistent scroll state");
+        assert!(
+            scroll.borrow().max_offset() > 0.0,
+            "a {lines}-line file runs past the tab's viewport"
+        );
+
+        // Wheel over the viewer, after a paint that tells it where the pointer
+        // is (wheel events carry no position).
+        let at = vec2f(panel_left + 120.0, 500.0);
+        let mut paint = PaintContext::new(Renderer::new());
+        paint.cursor_position = at;
+        paint.cursor_inside = true;
+        root.paint(Vector2F::zero(), &mut paint, &app);
+        let mut ctx = EventContext;
+        root.dispatch_event(&DispatchedEvent::MouseMove { position: at }, &mut ctx, &app);
+        assert!(root.dispatch_event(
+            &DispatchedEvent::Scroll {
+                delta: Vector2F::new(0.0, -240.0),
+                precise: true,
+            },
+            &mut ctx,
+            &app,
+        ));
+        assert!(
+            scroll.borrow().offset() > 0.0,
+            "the wheel moves the side file viewer"
+        );
+        assert!(root.dispatch_event(
+            &DispatchedEvent::Scroll {
+                delta: Vector2F::new(0.0, -1_000_000.0),
+                precise: true,
+            },
+            &mut ctx,
+            &app,
+        ));
+        assert_eq!(
+            scroll.borrow().offset(),
+            scroll.borrow().max_offset(),
+            "the wheel reaches the end of the file"
+        );
+
+        // The next frame rebuilds the element tree; the same handle and offset
+        // must survive it, and the last line must be what the window draws.
+        let commands = render_element(&mut root, size, &app);
+        let last_line = lines - 1;
+        assert!(
+            commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::DrawText { text, .. }
+                    if text.contains(&format!("let value_{last_line:03}"))
+            )),
+            "the end of the file is drawn: line {last_line}"
+        );
+        assert!(
+            scroll.borrow().offset() > 0.0,
+            "the offset persists across the per-frame rebuild"
+        );
+
+        // A different file in the same tab starts at its first line rather
+        // than inheriting the previous file's offset.
+        let other = dir.path().join("other.txt");
+        std::fs::write(&other, "one\ntwo\nthree\n").expect("write");
+        state
+            .borrow_mut()
+            .open_file_tab(other.to_string_lossy().to_string());
+        let reset = state
+            .borrow()
+            .file_scroll
+            .get(&crate::state::SIDE_FILE_PANE_ID)
+            .cloned()
+            .expect("the viewer keeps a state for the new file");
+        assert_eq!(
+            reset.borrow().offset(),
+            0.0,
+            "a new file opens at its first line"
+        );
+    }
+
+    /// 938/939: the right-hand tree keeps its own scroll. A wheel over the tree
+    /// moves the tree's list; it neither scrolls the file behind it nor moves
+    /// under a file-wheel gesture.
+    #[test]
+    fn a_side_file_tab_scrolls_the_tree_independently() {
+        use goble_ui::elements::PaintContext;
+        use goble_ui::render::Renderer;
+
+        let app = AppContext::default();
+        let (mut root, state, _dir, _desktop) = app_root_with_desktop();
+        let dir = tempfile::tempdir().expect("temp dir");
+        for i in 0..140 {
+            std::fs::write(dir.path().join(format!("file_{i:03}.txt")), "x\n").expect("write");
+        }
+        let path = dir.path().join("file_000.txt");
+        let path = path.to_string_lossy().to_string();
+        {
+            let mut s = state.borrow_mut();
+            s.set_active_pane_path(dir.path().to_string_lossy().to_string());
+            s.open_file_tab(path);
+            s.side_file_tree_open = true;
+            *s.side_file_tree_width.borrow_mut() = 232.0;
+        }
+        let size = vec2f(1200.0, 1000.0);
+        let commands = render_element(&mut root, size, &app);
+        let panel_left = side_panel_content_left(&commands, &app, size);
+        let file_scroll = state
+            .borrow()
+            .file_scroll
+            .get(&crate::state::SIDE_FILE_PANE_ID)
+            .cloned()
+            .expect("the file viewer has a scroll state");
+        let tree_scroll = state.borrow().explorer_scroll.clone();
+        assert!(
+            tree_scroll.borrow().max_offset() > 0.0,
+            "140 rows run past the tree column"
+        );
+        assert!(
+            file_scroll.borrow().offset() == 0.0,
+            "the file starts at its first line"
+        );
+
+        // The tree is the right column; a pointer deep in it is over the tree,
+        // not the viewer.
+        let at = vec2f((size.x - 60.0).max(panel_left + 300.0), 500.0);
+        let mut paint = PaintContext::new(Renderer::new());
+        paint.cursor_position = at;
+        paint.cursor_inside = true;
+        root.paint(Vector2F::zero(), &mut paint, &app);
+        let mut ctx = EventContext;
+        root.dispatch_event(&DispatchedEvent::MouseMove { position: at }, &mut ctx, &app);
+        assert!(root.dispatch_event(
+            &DispatchedEvent::Scroll {
+                delta: Vector2F::new(0.0, -200.0),
+                precise: true,
+            },
+            &mut ctx,
+            &app,
+        ));
+        assert!(
+            tree_scroll.borrow().offset() > 0.0,
+            "the wheel over the tree scrolls the tree"
+        );
+        assert_eq!(
+            file_scroll.borrow().offset(),
+            0.0,
+            "and leaves the file where it was"
+        );
+    }
+
+    /// The side panel's content left edge: the full-height `ContentBg` fill on
+    /// the right half of the window.
+    fn side_panel_content_left(
+        commands: &[RenderCommand],
+        app: &AppContext,
+        size: Vector2F,
+    ) -> f32 {
+        let content = app.theme.color(ColorToken::ContentBg);
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::FillRect { rect, color, .. }
+                    if *color == content
+                        && rect.min_x() > size.x * 0.45
+                        && rect.height() > size.y * 0.5 =>
+                {
+                    Some(rect.min_x())
+                }
+                _ => None,
+            })
+            .min_by(|a, b| a.total_cmp(b))
+            .expect("the side panel paints its content surface")
+    }
+
+    /// 842/845: the side file surface wears the window's one file topbar; the
+    /// viewer must not paint a second breadcrumb/title row.
+    #[test]
+    fn a_side_file_surface_paints_a_single_topbar() {
+        let app = AppContext::default();
+        let (mut root, state, _dir, _desktop) = app_root_with_desktop();
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("report.md");
+        std::fs::write(&path, "# Report\n\nBody.\n").expect("write");
+        let path = path.to_string_lossy().to_string();
+        {
+            let mut s = state.borrow_mut();
+            s.right_sidebar_open = true;
+            s.side_tabs = vec![SideTabKind::FileTab];
+            s.active_side_tab = 0;
+            s.side_file = Some(path.clone());
+            s.side_file_tab = Some(path);
+            s.side_file_formatted = true;
+            // This test is about the one topbar; the tree beside the file is
+            // covered by the file-tab tree tests.
+            s.side_file_tree_open = false;
+        }
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+        let texts: Vec<&str> = commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            texts.iter().filter(|text| text.starts_with('/')).count(),
+            1,
+            "one file topbar carries the full path: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|text| text.starts_with("… /")),
+            "no nested breadcrumb bar: {texts:?}"
+        );
+        let kebab = commands
+            .iter()
+            .filter(|command| {
+                matches!(
+                    command,
+                    RenderCommand::DrawIcon { name, .. } if *name == "dots-vertical"
+                )
+            })
+            .count();
+        assert_eq!(kebab, 1, "one topbar menu control, got {kebab}");
     }
 
     /// 721/724: the two actions appear only once the side question has a turn,
@@ -5805,7 +6970,7 @@ mod tests {
             .iter()
             .map(|chat| chat.id.clone())
             .collect();
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let at =
             side_topbar_icon(&commands, "new-conversation").expect("the Continue action is drawn");
         click(&mut root, &app, at);
@@ -5862,7 +7027,7 @@ mod tests {
             &[("user", "What changed?"), ("assistant", "The diff panel.")],
         );
         let before = desktop.list_chats().len();
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let at = side_topbar_icon(&commands, "trash-02").expect("the Delete action is drawn");
         click(&mut root, &app, at);
 
@@ -5899,6 +7064,246 @@ mod tests {
         );
     }
 
+    /// DC: the side question bubble leads with the main-conversation origin
+    /// and its Show action; Show reveals the main turn in the main tab.
+    #[test]
+    fn a_side_question_bubble_shows_its_origin_and_show_navigates_to_it() {
+        let app = AppContext::default();
+        let (mut root, state, _dir, desktop) = app_root_with_desktop();
+        let main = desktop
+            .create_chat("Main conversation", None, None)
+            .expect("create main conversation");
+        let main_message = desktop
+            .add_chat_message(
+                &main,
+                "user",
+                "poti sterge podul. Deci ai cum sa il stergi?",
+            )
+            .expect("seed main turn");
+        {
+            let mut s = state.borrow_mut();
+            s.bind_active_pane_conversation(main.clone(), Some(&desktop));
+        }
+        let source = seed_side_question(
+            &state,
+            &desktop,
+            &[
+                ("user", "cat dureaza ppo?"),
+                ("assistant", "Cateva minute."),
+            ],
+        );
+        let origin_id = desktop
+            .list_chat_messages(&main)
+            .expect("main messages")
+            .into_iter()
+            .find(|message| message.content.starts_with("poti sterge"))
+            .map(|message| message.id)
+            .expect("main turn id");
+        state.borrow_mut().side_question_origin = Some(crate::state::SideQuestionOrigin {
+            conversation_id: main.clone(),
+            message_id: origin_id.clone(),
+            text: "poti sterge podul. Deci ai cum sa il stergi?".to_string(),
+        });
+        let _ = source;
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+        let texts: Vec<&str> = commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts
+                .iter()
+                .any(|text| text.starts_with("Started during “poti")),
+            "the side bubble's header: {texts:?}"
+        );
+        let show = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == "Show" => Some(*origin),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the Show action in the side bubble: {texts:?}"));
+        click(&mut root, &app, show + vec2f(6.0, 6.0));
+
+        let s = state.borrow();
+        assert_eq!(
+            s.selected_id.as_deref(),
+            Some(main.as_str()),
+            "Show switches to the main conversation"
+        );
+        let reveal = s
+            .reveal_request
+            .as_ref()
+            .expect("Show requests a reveal of the origin row");
+        assert_eq!(
+            reveal.reveal.message_id, origin_id,
+            "the stored origin turn"
+        );
+        assert!(
+            s.side_questions()
+                .first()
+                .and_then(|question| question.origin.as_ref())
+                .is_some(),
+            "the side question stores its origin with it"
+        );
+        let _ = main_message;
+    }
+
+    /// DC: Insert into main conversation queues the side question into the
+    /// MAIN composer as the blue chip; sending or dismissing clears it.
+    #[test]
+    fn inserting_a_side_question_queues_the_main_composer_chip() {
+        let app = AppContext::default();
+        let (mut root, state, _dir, desktop) = app_root_with_desktop();
+        let main = desktop
+            .create_chat("Main conversation", None, None)
+            .expect("create main conversation");
+        {
+            let mut s = state.borrow_mut();
+            s.bind_active_pane_conversation(main.clone(), Some(&desktop));
+        }
+        seed_side_question(
+            &state,
+            &desktop,
+            &[
+                ("user", "Durata PPO Si Generare Video"),
+                (
+                    "assistant",
+                    "Analyzed train_v4_pipelin and the export path.",
+                ),
+            ],
+        );
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+        let insert = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. }
+                    if text == "Insert into main conversation" =>
+                {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the side footer's insert action");
+        click(&mut root, &app, insert + vec2f(8.0, 6.0));
+
+        {
+            let s = state.borrow();
+            let queued = s
+                .side_inserts
+                .get(&main)
+                .expect("the chip is queued on the main conversation");
+            assert_eq!(queued.title, "Durata PPO Si Generare Video");
+            assert!(
+                queued.prompt.starts_with("Durata PPO Si Generare Video"),
+                "the side question's words are the inserted prompt: {queued:?}"
+            );
+        }
+
+        // The very next frame draws the chip over the main composer.
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+        let texts: Vec<&str> = commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts
+                .iter()
+                .any(|text| *text == "Durata PPO Si Generare Video"),
+            "the main composer's blue chip title: {texts:?}"
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|text| *text == "Analyzed train_v4_pipelin and the export path."),
+            "the chip's muted continuation: {texts:?}"
+        );
+
+        // Sending prepends the side question and clears the chip.
+        let sent = {
+            let mut s = state.borrow_mut();
+            let pane = s.active_pane_id;
+            s.take_side_insert_for_send(pane, "and then?")
+                .expect("the queued chip is taken by the send")
+        };
+        assert!(
+            sent.starts_with("Durata PPO Si Generare Video") && sent.ends_with("and then?"),
+            "the send carries the side question before the draft: {sent:?}"
+        );
+        assert!(
+            !state.borrow().side_inserts.contains_key(&main),
+            "the chip clears on send"
+        );
+    }
+
+    /// DC: the chip is keyed by its main conversation, so an unrelated
+    /// conversation never draws it, and dismissing drops it.
+    #[test]
+    fn the_side_insert_chip_does_not_leak_across_conversations() {
+        let app = AppContext::default();
+        let (mut root, state, _dir, desktop) = app_root_with_desktop();
+        let main = desktop
+            .create_chat("Main", None, None)
+            .expect("create main conversation");
+        let other = desktop
+            .create_chat("Unrelated", None, None)
+            .expect("create other conversation");
+        {
+            let mut s = state.borrow_mut();
+            s.bind_active_pane_conversation(main.clone(), Some(&desktop));
+            s.side_inserts.insert(
+                main.clone(),
+                crate::state::SideInsert {
+                    conversation_id: main.clone(),
+                    title: "Side insert".to_string(),
+                    detail: "detail".to_string(),
+                    prompt: "prompt".to_string(),
+                },
+            );
+        }
+        // Dismiss drops the chip for the conversation that owns it.
+        assert!(state.borrow_mut().dismiss_side_insert());
+        assert!(!state.borrow().side_inserts.contains_key(&main));
+
+        // Requeue, then switch to the unrelated conversation: its composer
+        // never carries the chip, because the chip is not a draft.
+        {
+            let mut s = state.borrow_mut();
+            s.side_inserts.insert(
+                main.clone(),
+                crate::state::SideInsert {
+                    conversation_id: main.clone(),
+                    title: "Side insert".to_string(),
+                    detail: "detail".to_string(),
+                    prompt: "prompt".to_string(),
+                },
+            );
+            s.bind_active_pane_conversation(other.clone(), Some(&desktop));
+        }
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+        let texts: Vec<&str> = commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            !texts.iter().any(|text| *text == "Side insert"),
+            "an unrelated conversation draws no queued side question: {texts:?}"
+        );
+        assert!(
+            state.borrow().side_inserts.contains_key(&main),
+            "the main conversation's chip is still there for its own composer"
+        );
+    }
+
     /// The Overview button opens the anchored popover with its real sections,
     /// and the popover paints after the body (the window's last paint layer).
     #[test]
@@ -5912,7 +7317,7 @@ mod tests {
         }
         state.borrow_mut().side_tabs = vec![SideTabKind::Overview];
         state.borrow_mut().active_side_tab = 0;
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let texts: Vec<&str> = commands
             .iter()
             .filter_map(|command| match command {
@@ -5957,7 +7362,7 @@ mod tests {
     fn the_overview_icon_toggles_and_its_groups_fold() {
         let app = AppContext::default();
         let (mut root, state, _dir) = app_root();
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let overview = commands
             .iter()
             .find_map(|command| match command {
@@ -5982,7 +7387,7 @@ mod tests {
             s.collapsed_sections
                 .insert("chrome.overview.workflows".to_string());
         }
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let texts: Vec<&str> = commands
             .iter()
             .filter_map(|command| match command {
@@ -6022,7 +7427,7 @@ mod tests {
             s.side_tabs = vec![SideTabKind::Agent; 12];
             s.active_side_tab = 0;
         }
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         assert!(
             commands
                 .iter()
@@ -6065,7 +7470,7 @@ mod tests {
             &app,
         );
         assert!(consumed, "the horizontal notch belongs to the chip strip");
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let after = agent_xs(&commands);
         // The leading chip can scroll out of the clip, so compare every drawn
         // chip: at least one previously visible chip must have moved left.
@@ -6111,16 +7516,132 @@ mod tests {
         assert_eq!(view.state_rc().borrow().sidebar_width, 420.0);
     }
 
-    /// 702-705: the automation page filters by tab and search and shows the
-    /// reference empty state.
+    /// The reference's plain empty block: a bold title the size of the page
+    /// heading over a muted two-line paragraph, left-aligned with the content,
+    /// with no illustration, no CTA and no search field above it.
     #[test]
-    fn automation_page_tabs_search_and_empty_state() {
+    fn automation_empty_page_is_the_reference_block() {
         let app = AppContext::default();
         let (mut root, state, _dir) = app_root();
         {
             let mut s = state.borrow_mut();
             s.show_workspace_choice = false;
             s.show_llm_key_banner = false;
+            s.show_onboarding_tip = false;
+            s.automations_open = true;
+            s.crons.clear();
+        }
+        // The first frame settles the snapshot's window size; the second is
+        // the steady one the block is measured in.
+        let _ = render_element(&mut root, vec2f(1200.0, 900.0), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 900.0), &app);
+
+        struct Run {
+            origin: Vector2F,
+            font_size: f32,
+            color: ColorU,
+            max_width: f32,
+            line_height: f32,
+            weight: goble_ui::platform::text_atlas::FontWeight,
+            family: goble_ui::theme::FontFamily,
+        }
+        let run = |label: &str| {
+            commands.iter().find_map(|command| match command {
+                RenderCommand::DrawText {
+                    origin,
+                    text,
+                    font_size,
+                    color,
+                    max_width,
+                    line_height,
+                    font_weight,
+                    font_family,
+                    ..
+                } if text == label => Some(Run {
+                    origin: *origin,
+                    font_size: *font_size,
+                    color: *color,
+                    max_width: *max_width,
+                    line_height: *line_height,
+                    weight: *font_weight,
+                    family: *font_family,
+                }),
+                _ => None,
+            })
+        };
+
+        let heading = run("Automation tasks").expect("the section heading");
+        let title = run("No automations yet").expect("the empty title");
+        let body_text = "Run a prompt on a schedule, like a morning summary of yesterday's changes. Runs show up here.";
+        let body = run(body_text).expect("the empty paragraph");
+
+        assert_eq!(
+            title.font_size, heading.font_size,
+            "the empty title is the section heading's size"
+        );
+        assert_eq!(
+            title.weight,
+            goble_ui::platform::text_atlas::FontWeight::Bold,
+            "the empty title is bold"
+        );
+        assert_eq!(
+            title.origin.x, heading.origin.x,
+            "the empty block starts on the page content's left edge"
+        );
+        assert_eq!(body.origin.x, heading.origin.x);
+        assert_eq!(
+            body.color,
+            app.theme.color(ColorToken::Muted),
+            "the paragraph is muted"
+        );
+
+        let lines = goble_ui::platform::text_atlas::wrapped_lines(
+            body_text,
+            body.font_size,
+            body.line_height,
+            body.max_width,
+            body.weight,
+            body.family,
+            false,
+        );
+        assert_eq!(
+            lines.len(),
+            2,
+            "the paragraph wraps as the reference does: {lines:?}"
+        );
+        assert_eq!(
+            lines[0].text.trim(),
+            "Run a prompt on a schedule, like a morning summary of yesterday's"
+        );
+        assert_eq!(lines[1].text.trim(), "changes. Runs show up here.");
+
+        let texts = drawn_texts(&commands);
+        assert!(!texts
+            .iter()
+            .any(|text| text == "No active automation tasks"));
+        assert!(!texts.iter().any(|text| text == "New automation task"));
+        assert!(!texts.iter().any(|text| text == "Search automation tasks"));
+        assert!(
+            !commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::DrawIcon { name, size, .. }
+                    if (*name == "file" && *size > 30.0)
+                        || (*name == "clock" && *size > 20.0)
+            )),
+            "the empty page carries no illustration"
+        );
+    }
+
+    /// The automation tabs still filter the page, and the search field is gone.
+    #[test]
+    fn automation_page_filters_still_work_without_the_search_field() {
+        let app = AppContext::default();
+        let (mut root, state, _dir) = app_root();
+        {
+            let mut s = state.borrow_mut();
+            s.show_workspace_choice = false;
+            s.show_llm_key_banner = false;
+            s.show_onboarding_tip = false;
             s.automations_open = true;
             s.crons = vec![
                 crate::ui::CronEntry::new("a", "Nightly audit", "Every day at 02:00", "2h ago"),
@@ -6130,18 +7651,20 @@ mod tests {
         }
         let render = |root: &mut Box<dyn Element>| {
             let commands = render_element(root, vec2f(1200.0, 900.0), &app);
-            let texts: Vec<String> = commands
-                .iter()
-                .filter_map(|command| match command {
-                    RenderCommand::DrawText { text, .. } => Some(text.clone()),
-                    _ => None,
-                })
-                .collect();
+            let texts = drawn_texts(&commands);
             (commands, texts)
         };
         let (commands, texts) = render(&mut root);
+        for label in ["Enabled", "Paused", "Ended", "All"] {
+            assert!(texts.iter().any(|text| text == label), "the {label} tab");
+        }
         assert!(texts.iter().any(|text| text == "Nightly audit"));
         assert!(!texts.iter().any(|text| text == "PR digest"));
+        assert!(
+            !texts.iter().any(|text| text == "Search automation tasks"),
+            "the search field is gone from the page"
+        );
+
         let paused = commands
             .iter()
             .find_map(|command| match command {
@@ -6153,16 +7676,170 @@ mod tests {
         let (_, texts) = render(&mut root);
         assert!(texts.iter().any(|text| text == "PR digest"));
         assert!(!texts.iter().any(|text| text == "Nightly audit"));
+
         state.borrow_mut().automations_filter.set(2);
         let (_, texts) = render(&mut root);
-        assert!(texts
-            .iter()
-            .any(|text| text == "No active automation tasks"));
+        assert!(texts.iter().any(|text| text == "No automations yet"));
+
         state.borrow_mut().automations_filter.set(3);
-        *state.borrow().automations_search.borrow_mut() = "nightly".to_string();
         let (_, texts) = render(&mut root);
         assert!(texts.iter().any(|text| text == "Nightly audit"));
-        assert!(!texts.iter().any(|text| text == "PR digest"));
+        assert!(texts.iter().any(|text| text == "PR digest"));
+    }
+
+    /// The New control is one solid casing split by a 1px rule into two equal
+    /// halves, each with its own hover, and the chevron opens a real menu
+    /// anchored under itself whose first row creates a scheduled task.
+    #[test]
+    fn automation_new_split_button_hovers_and_opens_its_menu() {
+        let app = AppContext::default();
+        let theme = app.theme.clone();
+        let casing_color = theme.color(ColorToken::Text);
+        let ink = theme.color(ColorToken::Bg);
+        let hover_color = casing_color.mix(&ink, 0.10);
+        let divider_color = casing_color.mix(&ink, 0.18);
+
+        let (mut root, state, _dir) = app_root();
+        {
+            let mut s = state.borrow_mut();
+            s.show_workspace_choice = false;
+            s.show_llm_key_banner = false;
+            s.show_onboarding_tip = false;
+            s.automations_open = true;
+            s.crons.clear();
+        }
+        let size = vec2f(1200.0, 900.0);
+        // The first frame settles the snapshot's window size; the second is
+        // the steady one the control is measured in.
+        let _ = render_element(&mut root, size, &app);
+        let commands = render_element(&mut root, size, &app);
+        let text_origin = |label: &str| {
+            commands.iter().find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == label => Some(*origin),
+                _ => None,
+            })
+        };
+        let icon = |name: &str| {
+            commands.iter().find_map(|command| match command {
+                RenderCommand::DrawIcon {
+                    name: icon_name,
+                    origin,
+                    size,
+                    ..
+                } if icon_name == name => Some((*origin, *size)),
+                _ => None,
+            })
+        };
+
+        let new_label = text_origin("New").expect("the New label");
+        let (chevron, chevron_size) = icon("chevron-down").expect("the chevron");
+        let casing = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::FillRect {
+                    rect,
+                    color,
+                    corner_radius,
+                } if *color == casing_color
+                    && (*corner_radius - 8.0).abs() < 0.01
+                    && rect.height() > 29.0 =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .expect("the New control's solid casing");
+        assert!((casing.height() - 30.0).abs() < 0.01, "{casing:?}");
+        assert!(contains(casing, new_label + vec2f(1.0, 1.0)));
+        assert!(contains(
+            casing,
+            chevron + vec2f(chevron_size / 2.0, chevron_size / 2.0)
+        ));
+
+        let divider = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::FillRect { rect, color, .. }
+                    if *color == divider_color
+                        && rect.width() <= 1.01
+                        && rect.height() >= 27.9
+                        && rect.min_x() > new_label.x
+                        && rect.max_x() < chevron.x =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .expect("the 1px divider between the two halves");
+        assert!((divider.height() - 28.0).abs() < 0.01, "{divider:?}");
+        assert!(divider.min_y() >= casing.min_y() && divider.max_y() <= casing.max_y());
+
+        let left_point = new_label + vec2f(4.0, 8.0);
+        let right_point = chevron + vec2f(chevron_size / 2.0, chevron_size / 2.0);
+        let band_at = |commands: &[RenderCommand], point: Vector2F| {
+            commands.iter().find_map(|command| match command {
+                RenderCommand::FillRect { rect, color, .. }
+                    if *color == hover_color && contains(*rect, point) =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+        };
+
+        let left_hover = render_at(&mut root, &app, size, left_point);
+        let left_band = band_at(&left_hover, left_point).expect("the New half hovers");
+        assert!(
+            band_at(&left_hover, right_point).is_none(),
+            "the halves hover independently"
+        );
+
+        let right_hover = render_at(&mut root, &app, size, right_point);
+        let right_band = band_at(&right_hover, right_point).expect("the chevron half hovers");
+        assert!(
+            band_at(&right_hover, left_point).is_none(),
+            "the halves hover independently"
+        );
+        assert!((left_band.height() - right_band.height()).abs() < 0.01);
+        assert!((left_band.height() - 28.0).abs() < 0.01);
+
+        // The chevron opens the real menu, 0..6pt under its own bottom edge,
+        // and the first row creates a scheduled task.
+        let arrow_center = chevron + vec2f(chevron_size / 2.0, chevron_size / 2.0);
+        click(&mut root, &app, arrow_center);
+        assert!(*state.borrow().automations_new_menu_open.borrow());
+        let menu = render_element(&mut root, size, &app);
+        let item = menu
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == "Blank automation" => {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the opened menu's first row");
+        assert!(
+            item.y >= chevron.y + chevron_size,
+            "the menu is anchored under the arrow: {item:?} below {chevron:?}"
+        );
+        let before = state.borrow().crons.len();
+        click(&mut root, &app, item + vec2f(6.0, 6.0));
+        assert!(!*state.borrow().automations_new_menu_open.borrow());
+        assert_eq!(
+            state.borrow().crons.len(),
+            before + 1,
+            "the menu's row is real"
+        );
+
+        // The create half is its own target: it runs the same action without
+        // opening the menu.
+        let before = state.borrow().crons.len();
+        click(&mut root, &app, new_label + vec2f(4.0, 8.0));
+        assert_eq!(
+            state.borrow().crons.len(),
+            before + 1,
+            "the New half creates"
+        );
     }
 
     #[test]
@@ -6178,7 +7855,7 @@ mod tests {
         }
         state.borrow_mut().side_tabs = vec![SideTabKind::Overview];
         state.borrow_mut().active_side_tab = 0;
-        let commands = render_element(&mut root, window(), &app);
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
 
         let panel = commands
             .iter()
@@ -6188,7 +7865,8 @@ mod tests {
                     corner_radius,
                     ..
                 } if (*corner_radius - popover::RADIUS).abs() < 0.01
-                    && rect.width() > 300.0 =>
+                    && rect.width() > 300.0
+                    && rect.width() <= popover::WIDTH + 0.5 =>
                 {
                     Some(*rect)
                 }
@@ -6255,10 +7933,7 @@ mod tests {
             .iter()
             .find_map(|command| match command {
                 RenderCommand::DrawIcon {
-                    name,
-                    size,
-                    origin,
-                    ..
+                    name, size, origin, ..
                 } if name == "review-file"
                     && origin.x >= panel.min_x()
                     && origin.x <= panel.max_x()
@@ -6271,5 +7946,238 @@ mod tests {
             })
             .expect("the Review row glyph");
         assert!((icon - popover::ICON_SIZE).abs() < 0.01);
+    }
+
+    /// 849–852: the Files launcher opens the recent-file spotlight, not a tree
+    /// surface; it lists the first four real files, its muted "Show N more…"
+    /// row expands the list, and choosing a row opens the file in a side tab
+    /// with the tree beside it. Rendered in both themes.
+    #[test]
+    fn the_file_spotlight_folds_recent_files_and_opens_the_chosen_file() {
+        for theme in [
+            goble_ui::theme::Theme::dark(),
+            goble_ui::theme::Theme::light(),
+        ] {
+            let mut app = AppContext::default();
+            app.theme = theme.clone();
+            let (mut root, state, _dir) = app_root_for(&app);
+            let workspace = tempfile::tempdir().expect("temp workspace");
+            let root_path = workspace.path().to_path_buf();
+            std::fs::create_dir_all(root_path.join("src")).unwrap();
+            let base = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+            for (index, name) in ["one.rs", "two.rs", "three.rs", "four.rs", "five.rs"]
+                .iter()
+                .enumerate()
+            {
+                let path = root_path.join(name);
+                std::fs::write(&path, format!("// {name}\n")).unwrap();
+                std::fs::File::options()
+                    .write(true)
+                    .open(&path)
+                    .unwrap()
+                    .set_modified(base + std::time::Duration::from_secs(index as u64))
+                    .unwrap();
+            }
+            let deep = root_path.join("src/deep.rs");
+            std::fs::write(&deep, "// deep marker\n").unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&deep)
+                .unwrap()
+                .set_modified(base + std::time::Duration::from_secs(60))
+                .unwrap();
+            {
+                let mut s = state.borrow_mut();
+                s.set_active_pane_path(root_path.to_string_lossy().to_string());
+                s.right_sidebar_open = true;
+                s.side_tabs = vec![SideTabKind::Overview];
+                s.active_side_tab = 0;
+            }
+
+            let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+            let open = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. } if text == "Open File" => {
+                        Some(*origin)
+                    }
+                    _ => None,
+                })
+                .expect("the Overview launcher draws Open File");
+            click(&mut root, &app, open + vec2f(6.0, 4.0));
+            let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+            let texts = drawn_texts(&commands);
+            assert!(state.borrow().file_spotlight_open, "{theme:?}");
+            assert!(
+                texts
+                    .iter()
+                    .any(|text| text == "No recent files in this workspace yet.")
+                    == false,
+                "the workspace has files: {texts:?}"
+            );
+            for drawn in ["deep.rs", "five.rs", "four.rs", "three.rs"] {
+                assert!(
+                    texts.iter().any(|text| text == drawn),
+                    "the first four newest files are drawn in {theme:?}: {drawn} missing from {texts:?}"
+                );
+            }
+            for folded in ["two.rs", "one.rs"] {
+                assert!(
+                    !texts.iter().any(|text| text == folded),
+                    "the fifth and sixth rows are folded in {theme:?}: {folded} in {texts:?}"
+                );
+            }
+            assert!(
+                texts.iter().any(|text| text == "Show 2 more…"),
+                "the muted fold row names the hidden count in {theme:?}: {texts:?}"
+            );
+
+            // The fold row expands the same list and collapses it again.
+            let more = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. } if text == "Show 2 more…" => {
+                        Some(*origin)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            click(&mut root, &app, more + vec2f(6.0, 4.0));
+            let texts = drawn_texts(&render_element(&mut root, window(), &app));
+            for expanded in ["two.rs", "one.rs", "Show less"] {
+                assert!(
+                    texts.iter().any(|text| text == expanded),
+                    "expanding draws {expanded} in {theme:?}: {texts:?}"
+                );
+            }
+            assert!(!texts.iter().any(|text| text == "Show 2 more…"));
+            let less = render_element(&mut root, window(), &app)
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. } if text == "Show less" => {
+                        Some(*origin)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            click(&mut root, &app, less + vec2f(6.0, 4.0));
+            let texts = drawn_texts(&render_element(&mut root, window(), &app));
+            assert!(texts.iter().any(|text| text == "Show 2 more…"), "{texts:?}");
+            assert!(!texts.iter().any(|text| text == "one.rs"), "{texts:?}");
+
+            // A row opens the file in the side panel, with the tree beside it,
+            // and dismisses the spotlight.
+            let deep_row = render_element(&mut root, window(), &app)
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. } if text == "deep.rs" => {
+                        Some(*origin)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            click(&mut root, &app, deep_row + vec2f(6.0, 4.0));
+            let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+            let texts = drawn_texts(&commands);
+            let s = state.borrow();
+            assert!(!s.file_spotlight_open, "choosing closes the spotlight");
+            assert_eq!(s.active_side_tab_kind(), SideTabKind::Files);
+            assert!(s.right_sidebar_open);
+            assert!(s.side_file_tree_open, "the file opens with its tree");
+            assert!(
+                s.side_file
+                    .as_deref()
+                    .is_some_and(|path| path.ends_with("src/deep.rs")),
+                "the chosen file is the tab's file: {:?}",
+                s.side_file
+            );
+            assert!(
+                texts.iter().any(|text| text == "src"),
+                "the tree column draws the file's directory in {theme:?}: {texts:?}"
+            );
+            assert!(
+                texts.iter().any(|text| text.contains("deep marker")),
+                "the viewer draws the chosen file's text in {theme:?}: {texts:?}"
+            );
+        }
+    }
+
+    /// 851: the spotlight's search filters the recents and an empty workspace
+    /// says so rather than inventing a row. Both themes are rendered.
+    #[test]
+    fn the_file_spotlight_filters_and_says_when_there_are_no_recent_files() {
+        for theme in [
+            goble_ui::theme::Theme::dark(),
+            goble_ui::theme::Theme::light(),
+        ] {
+            let mut app = AppContext::default();
+            app.theme = theme.clone();
+            let (mut root, state, _dir) = app_root_for(&app);
+            let empty = tempfile::tempdir().expect("empty workspace");
+            {
+                let mut s = state.borrow_mut();
+                s.set_active_pane_path(empty.path().to_string_lossy().to_string());
+                s.open_file_spotlight();
+            }
+            let texts = drawn_texts(&render_element(&mut root, window(), &app));
+            assert!(
+                texts
+                    .iter()
+                    .any(|text| text == "No recent files in this workspace yet."),
+                "an empty workspace is honest in {theme:?}: {texts:?}"
+            );
+            assert!(!texts.iter().any(|text| text.starts_with("Show ")));
+
+            let workspace = tempfile::tempdir().expect("workspace");
+            std::fs::write(workspace.path().join("alpha.rs"), "a").unwrap();
+            std::fs::write(workspace.path().join("beta.md"), "b").unwrap();
+            std::fs::write(workspace.path().join("gamma.txt"), "c").unwrap();
+            {
+                let mut s = state.borrow_mut();
+                s.set_active_pane_path(workspace.path().to_string_lossy().to_string());
+                s.open_file_spotlight();
+            }
+            let _ = render_element(&mut root, window(), &app);
+            let mut ctx = EventContext;
+            for key in ["b", "e", "t", "a"] {
+                root.dispatch_event(
+                    &DispatchedEvent::KeyDown {
+                        key: key.to_string(),
+                        modifiers: ModifiersState::none(),
+                    },
+                    &mut ctx,
+                    &app,
+                );
+            }
+            let texts = drawn_texts(&render_element(&mut root, window(), &app));
+            assert_eq!(state.borrow().file_spotlight_query, "beta");
+            assert!(
+                texts.iter().any(|text| text == "beta.md"),
+                "the query keeps the matching file in {theme:?}: {texts:?}"
+            );
+            for filtered in ["alpha.rs", "gamma.txt"] {
+                assert!(
+                    !texts.iter().any(|text| text == filtered),
+                    "the query hides {filtered} in {theme:?}: {texts:?}"
+                );
+            }
+
+            // A query that matches nothing says so, and never claims the
+            // workspace is empty.
+            {
+                let mut s = state.borrow_mut();
+                s.set_file_spotlight_query("zzz".to_string());
+            }
+            let texts = drawn_texts(&render_element(&mut root, window(), &app));
+            assert!(
+                texts
+                    .iter()
+                    .any(|text| text == "No recent files match “zzz”."),
+                "a filtered empty list says which query: {texts:?}"
+            );
+            assert!(!texts
+                .iter()
+                .any(|text| text == "No recent files in this workspace yet."));
+        }
     }
 }

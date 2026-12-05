@@ -20,6 +20,7 @@ pub mod crons;
 pub mod diff_panel;
 pub mod explorer;
 pub mod file_menu;
+pub mod file_spotlight;
 pub mod file_view;
 pub mod global_search;
 pub mod harness;
@@ -27,6 +28,7 @@ pub mod hosts;
 pub mod inbox;
 pub mod media;
 pub mod model_form;
+pub mod new_project;
 pub mod onboarding;
 pub mod palette;
 pub mod panes;
@@ -37,6 +39,7 @@ pub mod reviewer;
 pub mod session_menu;
 pub mod shell;
 pub mod shortcuts_help;
+mod side_file;
 pub mod sidebar;
 pub mod space_bar;
 pub mod spotlight;
@@ -61,6 +64,10 @@ pub use actions::{
 };
 pub use build::{build_ui, BuildContext};
 pub use file_menu::FileMenuAction;
+pub use file_spotlight::FileSpotlightAction;
+pub use new_project::{
+    NewProjectAction, NewProjectDialog, NewProjectResource, NewProjectTab, NewProjectTarget,
+};
 pub use pane::{
     default_floating_rect, DropSide, FloatingDrag, FloatingDragMode, FloatingPane, LayoutKind,
     NavDir, Pane, PaneDropTarget, PaneKind, PaneRect, Space, SplitDir,
@@ -68,7 +75,8 @@ pub use pane::{
 pub use snapshot::{
     AiSnapshot, ComposerContext, MediaNode, MediaProject, MediaSession, MediaSnapshot,
     PaneChatSnapshot, ProjectEntry, ProjectSessionEntry, ProjectsSnapshot, SubAgentViewSnapshot,
-    UiSnapshot, WorkerPaneSnapshot, WorkflowViewSnapshot,
+    UiSnapshot, WorkerPaneSnapshot, WorkflowViewSnapshot, COMPOSER_CLEAR_PROJECT,
+    COMPOSER_NEW_PROJECT, COMPOSER_NEW_WORKTREE,
 };
 pub use tab_menu::{TabMenuAction, TabMenuTab};
 pub use types::{

@@ -9,6 +9,8 @@ use goble_sandbox::{
     sandbox_for, PreparedCommand, Sandbox, SandboxError, SandboxGuard, SandboxProfile,
 };
 
+use super::PermissionMode;
+
 /// A command that the harness can execute directly from a tool call.
 #[async_trait::async_trait]
 pub trait CommandRunner: Send + Sync {
@@ -102,7 +104,7 @@ impl SandboxedCommandRunner {
         )
         .await
         .context("command timed out")?
-        .context("failed to execute command")?;
+        .map_err(|error| anyhow::anyhow!("failed to execute command: {error}"))?;
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
         let body = format!("{stdout}{stderr}").trim().to_string();
@@ -156,7 +158,13 @@ impl SandboxedCommandRunner {
             .to_tokio_command()
             .output()
             .await
-            .map_err(Into::into)
+            .map_err(|error| {
+                anyhow::anyhow!(
+                    "failed to execute command `{}` in `{}`: {error}",
+                    command.program,
+                    command.cwd.display()
+                )
+            })
     }
 }
 
@@ -200,7 +208,26 @@ pub fn harness_sandbox_profile() -> SandboxProfile {
 /// harness/app process — so model calls stay unconfined. Callers can pass the
 /// result straight to [`SandboxedCommandRunner::with_sandbox`].
 pub fn harness_sandbox() -> Option<Box<dyn Sandbox>> {
-    let sb = sandbox_for(harness_sandbox_profile());
+    harness_sandbox_for(PermissionMode::Manual)
+}
+
+/// Build the sandbox the selected mode's commands run inside, or `None` when
+/// the mode is Full access or no backend is available.
+///
+/// The mission's approval gate remains the authority when the platform cannot
+/// apply a sandbox, so the policy never silently degrades to unapproved: the
+/// sandbox is defense in depth for the commands that do run.
+pub fn harness_sandbox_for(mode: PermissionMode) -> Option<Box<dyn Sandbox>> {
+    if !mode.uses_sandbox() {
+        return None;
+    }
+    // Containers without user namespaces cannot start bwrap; an explicit opt-out
+    // keeps the harness usable there with the runner's own gates.
+    if std::env::var("GOBLE_NO_SANDBOX").is_ok() {
+        return None;
+    }
+    let profile = harness_sandbox_profile();
+    let sb = sandbox_for(profile);
     match sb.prepare(&goble_sandbox::PreparedCommand::new("echo")) {
         Ok(()) => Some(sb),
         Err(SandboxError::UnsupportedLevel { .. })

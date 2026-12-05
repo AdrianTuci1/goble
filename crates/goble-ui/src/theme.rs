@@ -178,10 +178,52 @@ impl Theme {
         surface: Option<ColorU>,
     ) -> Self {
         self.primary = primary;
-        self.secondary = secondary;
         self.custom_accent = accent;
         self.bg = bg;
         self.surface = surface;
+        // Secondary is not a user channel any more: it is the near-background
+        // panel tone. A few percent of the CURRENT accent tints it toward the
+        // theme the user is on while it stays almost indistinguishable from the
+        // background. A stale `[theme] secondary` value is ignored.
+        let bg = bg.unwrap_or(self.colors.bg);
+        let fg = primary.unwrap_or(self.colors.text);
+        let accent_color = accent.unwrap_or_else(|| self.accent_color());
+        // A visible step away from the background (like the reference's
+        // #0e0e0e vs #000) plus a faint tint of the current accent.
+        let derived = bg.mix(&fg, 0.06).mix(&accent_color, 0.04);
+        self.secondary = Some(derived);
+        // Hover/selected are shifts of the chosen background, not fixed greys:
+        // they follow the user's theme hue and stay visible on the secondary
+        // rail and on popover surfaces.
+        self.colors.hover = derived.mix(&fg, 0.08);
+        self.colors.selected = derived.mix(&fg, 0.14);
+        let explicit_surface = self.surface.is_some();
+        if !explicit_surface {
+            self.surface = Some(derived);
+            self.colors.surface_raised = derived.mix(&fg, 0.06);
+            self.colors.border = derived.mix(&fg, 0.10);
+        }
+        self
+    }
+
+    /// Return a copy with the Appearance page's "Strong" contrast applied: the
+    /// foreground and muted text move further from the background, and borders
+    /// join them, so hairline structure stays legible.
+    pub fn with_contrast(mut self, strong: bool) -> Self {
+        if !strong {
+            return self;
+        }
+        let bg = self.color(ColorToken::Bg);
+        let bg_luma = |c: &ColorU| 0.2126 * c.r as f32 + 0.7152 * c.g as f32 + 0.0722 * c.b as f32;
+        let toward = if bg_luma(&bg) < 128.0 {
+            ColorU::new(255, 255, 255, 255)
+        } else {
+            ColorU::new(0, 0, 0, 255)
+        };
+        self.colors.text = self.colors.text.mix(&toward, 0.18);
+        self.colors.muted = self.colors.muted.mix(&self.colors.text, 0.25);
+        self.colors.border = self.colors.border.mix(&self.colors.text, 0.22);
+        self.colors.surface_raised = self.colors.surface_raised.mix(&toward, 0.04);
         self
     }
 
@@ -215,7 +257,7 @@ impl Theme {
             ColorToken::SurfaceRaised => self.colors.surface_raised,
             ColorToken::Border => self.colors.border,
             ColorToken::Text => self.primary.unwrap_or(self.colors.text),
-            ColorToken::Muted => self.secondary.unwrap_or(self.colors.muted),
+            ColorToken::Muted => self.colors.muted,
             ColorToken::Hover => self.colors.hover,
             ColorToken::Selected => self.colors.selected,
             ColorToken::Focus => self.colors.focus,
@@ -752,6 +794,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn secondary_is_derived_near_the_background_and_ignores_a_stale_value() {
+        let bg = ColorU::hex(0x101418);
+        let stale = ColorU::hex(0xff00ff);
+        let theme = Theme::dark().with_overrides(
+            None,
+            Some(stale),
+            None,
+            Some(bg),
+            None,
+        );
+        let secondary = theme.secondary.expect("derived secondary");
+        assert_ne!(secondary, stale, "the manual secondary is ignored");
+        assert_ne!(secondary, bg, "the split still has two tones");
+        let delta = (secondary.r as i32 - bg.r as i32).abs()
+            + (secondary.g as i32 - bg.g as i32).abs()
+            + (secondary.b as i32 - bg.b as i32).abs();
+        assert!(delta > 0 && delta < 80, "secondary stays near background: {delta}");
+        assert_eq!(
+            theme.color(ColorToken::Surface),
+            secondary,
+            "panels use the derived tone"
+        );
+        let moved = Theme::dark().with_overrides(
+            None,
+            None,
+            None,
+            Some(ColorU::hex(0x20262e)),
+            None,
+        );
+        assert_ne!(
+            moved.secondary.expect("derived secondary"),
+            secondary,
+            "changing the background recomputes secondary"
+        );
+    }
+
+    #[test]
     fn theme_default_is_dark() {
         let theme = Theme::default();
         assert_eq!(theme.name, "dark");
@@ -760,6 +839,24 @@ mod tests {
         assert!(
             theme.color(ColorToken::ContentBg).r < theme.color(ColorToken::Surface).r,
             "content is darker than the shell surface"
+        );
+    }
+
+    #[test]
+    fn strong_contrast_moves_text_and_borders_further_from_the_background() {
+        let normal = Theme::dark();
+        let strong = Theme::dark().with_contrast(true);
+        assert_ne!(
+            strong.color(ColorToken::Text),
+            normal.color(ColorToken::Text)
+        );
+        assert_ne!(
+            strong.color(ColorToken::Border),
+            normal.color(ColorToken::Border)
+        );
+        assert_eq!(
+            Theme::dark().with_contrast(false).color(ColorToken::Text),
+            normal.color(ColorToken::Text)
         );
     }
 

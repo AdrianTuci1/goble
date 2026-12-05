@@ -239,8 +239,10 @@ fn the_group_card_resolves_in_both_themes() {
             (*radius - SETTINGS_GROUP_RADIUS).abs() < 0.01 && rect.width() > 600.0
         })
         .map(|(_, color, _)| color);
-    assert!(dark_card.is_some() && light_card.is_some());
-    assert_ne!(dark_card, light_card, "the card fill follows the theme");
+    assert!(
+        dark_card.is_none() && light_card.is_none(),
+        "the group card is an empty casing, never a filled surface"
+    );
 }
 
 /// The switch is DSH/T3's rounded pill: a 32×18 full-radius track with a 14px

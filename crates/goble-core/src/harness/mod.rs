@@ -13,7 +13,7 @@
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use crate::llm::{CompletionResponse, LlmProvider};
 use crate::mcp_manager::McpManager;
@@ -38,6 +38,7 @@ mod entities;
 mod files;
 mod guide;
 mod mcp;
+mod permissions;
 mod presentation;
 pub mod remote;
 mod runner;
@@ -54,6 +55,10 @@ pub use detect::{
     launch_command, path_dirs, probe_version, resolve_command, resolve_command_in, resolve_harness,
     status, status_with_version, HarnessStatus, VERSION_PROBE_TIMEOUT,
 };
+pub use permissions::{
+    command_is_sensitive_or_external, parse_review_reply, review_command, CommandPolicy,
+    PermissionMode, ReviewDecision, REVIEW_POLICY,
+};
 pub use presentation::{
     edit_change_counts, edit_diffstat, is_hidden_tool, one_line, skill_name, string_argument,
     subagent_subject, tool_display_name, tool_kind_for, tool_row, web_search_sources, ToolKind,
@@ -64,7 +69,8 @@ pub use remote::{
     NATIVE_SESSION_ENV, REMOTE_HARNESSES,
 };
 pub use runner::{
-    harness_sandbox, harness_sandbox_profile, CommandRunner, MockCommandRunner, PaneSession,
+    harness_sandbox, harness_sandbox_for, harness_sandbox_profile, CommandRunner, MockCommandRunner,
+    PaneSession,
     RoutedCommandRunner, SandboxedCommandRunner,
 };
 pub use text_diff::{unified_diff, unified_diff_with_context, DIFF_CONTEXT};
@@ -79,6 +85,28 @@ pub(crate) use definitions::{
     harness_system_prompt, harness_tool_definitions, SPAWN_SUBAGENT_TOOL,
 };
 pub(crate) use dispatch::{arc_to_sender_ref, execute_tool_call, ToolTurnContext};
+
+/// The live permission preset, shared by the harness and the app's control.
+///
+/// A harness is built once per chat and then serves every turn; the user can
+/// switch presets between turns, so the cell is read at turn start instead of
+/// copied into the mission when the harness is built.
+#[derive(Clone, Debug)]
+struct PermissionModeCell(Arc<RwLock<PermissionMode>>);
+
+impl PermissionModeCell {
+    fn new(mode: PermissionMode) -> Self {
+        Self(Arc::new(RwLock::new(mode)))
+    }
+
+    fn load(&self) -> PermissionMode {
+        *self.0.read().unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    fn store(&self, mode: PermissionMode) {
+        *self.0.write().unwrap_or_else(|poison| poison.into_inner()) = mode;
+    }
+}
 
 pub struct Harness {
     store: Store,
@@ -96,6 +124,7 @@ pub struct Harness {
     docs_dir: PathBuf,
     reasoning_enabled: bool,
     auto_approve: bool,
+    permission_mode_cell: PermissionModeCell,
     web_search: WebSearchConfig,
     /// The model's context window, when the configuration states one. A turn
     /// that would fill it compacts its history first; `None` leaves the
@@ -127,6 +156,7 @@ impl Harness {
                 .unwrap_or_else(|_| PathBuf::from(".goble/docs/user-guide")),
             reasoning_enabled: false,
             auto_approve: false,
+            permission_mode_cell: PermissionModeCell::new(PermissionMode::default()),
             web_search: WebSearchConfig::default(),
             context_window: None,
             subagents: SubAgentRegistry::default(),
@@ -141,9 +171,39 @@ impl Harness {
     /// When set, a command tool runs without suspending on the approval gate.
     /// A question is not an approval: `ask_user` always suspends the turn and
     /// reaches the user, whatever this is set to.
+    ///
+    /// This is the legacy two-state switch. It selects the matching preset so
+    /// one policy is in force: on means Full access, off means Workspace Write.
     pub fn with_auto_approve(mut self, auto_approve: bool) -> Self {
+        let mode = if auto_approve {
+            PermissionMode::AlwaysApprove
+        } else {
+            PermissionMode::Manual
+        };
+        self.permission_mode_cell = PermissionModeCell::new(mode);
         self.auto_approve = auto_approve;
         self
+    }
+
+    /// Select the permission preset the turn runs under. This is the policy
+    /// the app sends with the turn: the mission consults it before every tool
+    /// body, and the command runner gets the matching sandbox.
+    pub fn with_permission_mode(mut self, mode: PermissionMode) -> Self {
+        self.permission_mode_cell = PermissionModeCell::new(mode);
+        self.auto_approve = matches!(mode, PermissionMode::AlwaysApprove);
+        self
+    }
+
+    /// Select the permission preset for subsequent turns. Shared harnesses
+    /// (one per chat) get the app's recorded choice this way, so a resumed
+    /// turn and a fresh turn run under the same policy.
+    pub fn set_permission_mode(&self, mode: PermissionMode) {
+        self.permission_mode_cell.store(mode);
+    }
+
+    /// The preset in force for the next turn.
+    pub fn permission_mode(&self) -> PermissionMode {
+        self.permission_mode_cell.load()
     }
 
     pub fn with_runner(mut self, runner: Arc<dyn CommandRunner>) -> Self {
@@ -286,6 +346,12 @@ impl Harness {
         provider: &str,
         model: &str,
     ) -> Pin<Box<dyn Stream<Item = HarnessEvent> + Send>> {
+        let permission_mode = self.permission_mode_cell.load();
+        log::info!(
+            "harness permission mode received: {} (chat {chat_id}, auto_approve={})",
+            permission_mode.label(),
+            self.auto_approve
+        );
         let events = crate::subagent_run::with_subagent_lifecycle(
             &self.subagents,
             crate::reasoning::run_mission_turn(
@@ -303,6 +369,7 @@ impl Harness {
                 model.to_string(),
                 self.reasoning_enabled,
                 self.auto_approve,
+                permission_mode,
                 self.web_search.clone(),
                 self.context_window,
                 self.subagent_host(),
@@ -346,6 +413,11 @@ impl Harness {
         provider: &str,
         model: &str,
     ) -> Pin<Box<dyn Stream<Item = HarnessEvent> + Send>> {
+        let permission_mode = self.permission_mode_cell.load();
+        log::info!(
+            "harness resume permission mode received: {} (chat {chat_id})",
+            permission_mode.label()
+        );
         let events = crate::subagent_run::with_subagent_lifecycle(
             &self.subagents,
             crate::reasoning::resume_mission_turn(
@@ -363,6 +435,7 @@ impl Harness {
                 provider.to_string(),
                 model.to_string(),
                 self.auto_approve,
+                permission_mode,
                 self.web_search.clone(),
                 self.context_window,
                 self.subagent_host(),
@@ -383,6 +456,11 @@ impl Harness {
         provider: &str,
         model: &str,
     ) -> Pin<Box<dyn Stream<Item = HarnessEvent> + Send>> {
+        let permission_mode = self.permission_mode_cell.load();
+        log::info!(
+            "harness command resume permission mode received: {} (chat {chat_id})",
+            permission_mode.label()
+        );
         let events = crate::subagent_run::with_subagent_lifecycle(
             &self.subagents,
             crate::reasoning::resume_command_turn(
@@ -400,6 +478,7 @@ impl Harness {
                 model.to_string(),
                 self.reasoning_enabled,
                 self.auto_approve,
+                permission_mode,
                 self.web_search.clone(),
                 self.context_window,
                 self.subagent_host(),

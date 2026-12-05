@@ -45,12 +45,12 @@ fn composer_keeps_value_and_attachments() {
     assert_eq!(composer.attachments(), &["doc.md".to_string()]);
 }
 
-/// The composer is **one** rounded card holding **one** input segment: the
-/// owner removed the directory/branch context band ("nu mai oferim composer
-/// dublu"), so there is no folder or branch control any more. The card is inset
-/// by the surface gutter, the segment by the card's casing, and the footer
-/// (attach, model) sits inside the segment under the editor. The instruction
-/// row is a fixed line under the card, aligned right, outside its surface.
+/// The composer is **one** rounded card holding a Pie-style context row over
+/// **one** input segment: the environment, folder and branch chips sit above the
+/// editor inside the card, the segment is inset by the card's casing, and the
+/// footer (attach, model) sits inside the segment under the editor. The
+/// instruction row is a fixed line under the card, aligned right, outside its
+/// surface.
 #[test]
 fn the_composer_card_is_one_rounded_input_segment() {
     use crate::elements::ShortcutHint;
@@ -65,9 +65,11 @@ fn the_composer_card_is_one_rounded_input_segment() {
     let mut composer = ChatComposer::new()
         .with_value("hi")
         .with_model_label("gpt-4o")
-        // Both labels are retired: the composer ignores them, so neither a
-        // folder nor a branch glyph may appear in the card.
-        .with_path_label("~/Projects/goble")
+        .with_context_above_editor(true)
+        // The Pie context row: where the turn runs, its folder and its branch.
+        .with_harness_label("This Computer")
+        .with_harness_icon("environment-computer")
+        .with_path_label("goble")
         .with_branch_label("main")
         .with_hints(vec![ShortcutHint::new(&["⌘", "↵"], "new conversation")])
         .with_on_attach(|| {})
@@ -132,7 +134,8 @@ fn the_composer_card_is_one_rounded_input_segment() {
         "the card and its segment are borderless (the small key caps are not the card): {commands:?}"
     );
 
-    // The folder and branch controls are gone from the composer entirely.
+    // The three quiet context chips are over the editor, and the attach
+    // control stays in the footer under it.
     let icons: Vec<&str> = commands
         .iter()
         .filter_map(|c| match c {
@@ -140,10 +143,17 @@ fn the_composer_card_is_one_rounded_input_segment() {
             _ => None,
         })
         .collect();
-    assert!(!icons.contains(&"folder"), "no folder control: {icons:?}");
     assert!(
-        !icons.contains(&"git-branch"),
-        "no branch control: {icons:?}"
+        icons.contains(&"environment-computer"),
+        "the environment chip draws its computer: {icons:?}"
+    );
+    assert!(
+        icons.contains(&"folder"),
+        "the folder chip draws its folder: {icons:?}"
+    );
+    assert!(
+        icons.contains(&"branch"),
+        "the branch chip draws its branch: {icons:?}"
     );
     assert!(
         icons.contains(&"plus"),
@@ -246,6 +256,7 @@ fn the_terminal_band_is_the_panes_full_width_bottom_band() {
     let banded = || {
         ChatComposer::new()
             .with_value("hi")
+            .with_context_above_editor(true)
             .with_path_label("~/Projects/goble")
             .with_branch_label("main")
             .with_hints(vec![ShortcutHint::new(&["⌘", "↵"], "new conversation")])
@@ -345,7 +356,13 @@ fn the_band_keeps_the_floating_cards_height_and_leaves_the_agent_card_alone() {
     let build = || {
         ChatComposer::new()
             .with_value("hi")
-            // Both surfaces ship the same fixed instruction row under the card.
+            .with_context_above_editor(true)
+            // Both surfaces carry the same three context chips and the same
+            // fixed instruction row under the card.
+            .with_harness_label("This Computer")
+            .with_harness_icon("environment-computer")
+            .with_path_label("goble")
+            .with_branch_label("main")
             .with_hints(vec![
                 ShortcutHint::new(&["↵"], "send"),
                 ShortcutHint::new(&["⌘", "↵"], "new conversation"),
@@ -411,12 +428,17 @@ fn the_band_keeps_the_floating_cards_height_and_leaves_the_agent_card_alone() {
         "the banded composer paints no floating card: {terminal_commands:?}"
     );
 
-    // The slash state no longer hides a context band: both surfaces keep the
-    // same card and the same height whether the draft is a command or not.
+    // The slash state keeps the context row: both surfaces keep the same card
+    // and the same height whether the draft is a command or not.
     let slash = |band: bool| {
         let mut composer = ChatComposer::new()
             .with_value("/")
             .with_focused(true)
+            .with_context_above_editor(true)
+            .with_harness_label("This Computer")
+            .with_harness_icon("environment-computer")
+            .with_path_label("goble")
+            .with_branch_label("main")
             .with_hints(vec![ShortcutHint::new(&["⌘", "↵"], "new conversation")])
             .with_slash_menu(
                 vec![SlashMenuItem::new("new", "Start a fresh conversation")],
@@ -441,7 +463,7 @@ fn the_band_keeps_the_floating_cards_height_and_leaves_the_agent_card_alone() {
     );
     assert_eq!(
         agent_slash, agent_size,
-        "the slash state does not change the card any more: no context band to hide"
+        "the slash state does not change the card: the context row stays"
     );
 }
 
@@ -560,20 +582,18 @@ fn a_rich_input_control_is_borderless_and_fills_on_hover() {
 }
 
 /// The controls that open a tray say so with the reference's trailing
-/// chevron-down. After the folder band's retirement only the model chip and the
-/// environment icon remain: the model chip points down when closed and flips up
-/// while its DSH card is open, and the retired directory/branch controls draw no
-/// chevron (and no glyph) at all.
+/// chevron-down: the three context chips (environment, folder, branch) each
+/// point down while closed, and the model seat draws no chevron of its own.
 #[test]
 fn the_menu_backed_controls_draw_a_trailing_chevron() {
     use crate::render::RenderCommand;
 
     let app = AppContext::default();
     let mut composer = ChatComposer::new()
-        // The retired controls: accepted, drawn nowhere.
-        .with_path_label("~/Projects/goble")
+        .with_context_above_editor(true)
+        .with_dir_label("goble")
         .with_dir_menu(
-            vec![PopupMenuItem::new("~/Projects/goble")],
+            vec![PopupMenuItem::new("goble")],
             Rc::new(RefCell::new(false)),
             |_| {},
         )
@@ -589,10 +609,10 @@ fn the_menu_backed_controls_draw_a_trailing_chevron() {
             Rc::new(RefCell::new(false)),
             |_| {},
         )
-        .with_harness_label("Local")
+        .with_harness_label("This Computer")
         .with_harness_icon("environment-computer")
         .with_harness_menu(
-            vec![PopupMenuItem::new("Local")],
+            vec![PopupMenuItem::new("This Computer")],
             Rc::new(RefCell::new(false)),
             |_| {},
         )
@@ -611,46 +631,127 @@ fn the_menu_backed_controls_draw_a_trailing_chevron() {
             .iter()
             .filter(|name| name.as_str() == "chevron-down")
             .count(),
-        0,
-        "the plain model selector draws no chevron: {icons:?}"
+        3,
+        "the three context chips each name their tray: {icons:?}"
     );
     assert!(
-        !icons
-            .iter()
-            .any(|name| name == "folder" || name == "git-branch"),
-        "the retired folder/branch controls draw no glyph: {icons:?}"
+        icons.iter().any(|name| name == "environment-computer")
+            && icons.iter().any(|name| name == "folder")
+            && icons.iter().any(|name| name == "branch"),
+        "the chips keep their leading glyphs: {icons:?}"
     );
-    assert_eq!(
-        icons
-            .iter()
-            .filter(|name| name.as_str() == "chevron-up")
-            .count(),
-        0,
-        "a closed model chip points down, DSH's trigger before its card opens: {icons:?}"
+    assert!(
+        !icons.iter().any(|name| name == "chevron-up"),
+        "a closed model chip does not point up: {icons:?}"
     );
-    // Open, the DSH chip flips its chevron up: the card above it is showing.
-    let mut opened = ChatComposer::new()
-        .with_model_label("gpt-4o")
-        .with_model_menu(
-            vec![PopupMenuItem::new("gpt-4o")],
-            Rc::new(RefCell::new(true)),
+}
+
+/// The context chips fit the pane's minimum width by wrapping, not by clipping
+/// or widening the composer: every run stays inside the width, and the long
+/// project name is ellipsized inside its own chip.
+#[test]
+fn the_context_chips_wrap_and_ellipsize_at_the_minimum_width() {
+    use crate::elements::chat_composer::COMPOSER_CONTEXT_ROW_HEIGHT;
+    use crate::render::RenderCommand;
+
+    const MIN_PANE: f32 = 360.0;
+    let app = AppContext::default();
+    let mut composer = ChatComposer::new()
+        .with_context_above_editor(true)
+        .with_harness_label("This Computer")
+        .with_harness_icon("environment-computer")
+        .with_dir_label("a-very-long-project-name-that-cannot-fit-any-chip")
+        .with_dir_menu(
+            vec![PopupMenuItem::new("a-very-long-project-name")],
+            Rc::new(RefCell::new(false)),
             |_| {},
-        );
-    let commands = paint_composer_in(&app, &mut opened, vec2f(760.0, 500.0)).1;
-    let opened_icons: Vec<String> = commands
+        )
+        .with_branch_label("feature/a-long-branch-name")
+        .with_branch_menu(
+            vec![PopupMenuItem::new("main")],
+            Rc::new(RefCell::new(false)),
+            |_| {},
+        )
+        .with_on_send(|_| {});
+    let (size, commands) = paint_composer_in(&app, &mut composer, vec2f(MIN_PANE, 700.0));
+    assert!(
+        size.x <= MIN_PANE + 0.01,
+        "the composer never grows past the pane: {size:?}"
+    );
+    let mut runs: Vec<(String, f32, f32)> = commands
         .iter()
-        .filter_map(|c| match c {
-            RenderCommand::DrawIcon { name, .. } => Some(name.clone()),
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. }
+                if text == "This Computer"
+                    || text == "feature/a-long-branch-name"
+                    || text.ends_with('…') =>
+            {
+                Some((text.clone(), origin.x, origin.y))
+            }
             _ => None,
         })
         .collect();
-    assert_eq!(
-        opened_icons
-            .iter()
-            .filter(|name| name.as_str() == "chevron-up")
-            .count(),
-        0,
-        "the plain selector never draws a chevron: {opened_icons:?}"
+    runs.sort_by(|a, b| a.2.total_cmp(&b.2));
+    assert!(
+        runs.iter().any(|(text, ..)| text.ends_with('…')),
+        "the long project/branch name ellipsizes instead of clipping: {runs:?}"
+    );
+    for (text, x, _) in &runs {
+        assert!(
+            *x < MIN_PANE,
+            "{text:?} is drawn inside the pane: {runs:?}"
+        );
+    }
+    let distinct_lines = runs
+        .iter()
+        .map(|(_, _, y)| (*y * 10.0).round() as i32)
+        .collect::<std::collections::BTreeSet<_>>();
+    assert!(
+        distinct_lines.len() > 1,
+        "at the minimum width the chips continue on another run: {runs:?}"
+    );
+    // A wrapped row is taller than the single-line context band.
+    assert!(
+        size.y > COMPOSER_CONTEXT_ROW_HEIGHT + 1.0,
+        "the segment grows to hold the wrapped row: {size:?}"
+    );
+}
+
+/// Without a project the chip reads "No Project" — not "Choose folder…" — and
+/// keeps its tray; the branch chip is simply absent.
+#[test]
+fn no_project_reads_no_project_and_hides_the_branch_chip() {
+    use crate::render::RenderCommand;
+
+    let app = AppContext::default();
+    let mut composer = ChatComposer::new()
+        .with_context_above_editor(true)
+        .with_harness_label("This Computer")
+        .with_harness_icon("environment-computer")
+        .with_dir_label("")
+        .with_dir_menu(
+            vec![PopupMenuItem::new("No Project")],
+            Rc::new(RefCell::new(false)),
+            |_| {},
+        )
+        .with_branch_label("")
+        .with_on_send(|_| {});
+    let commands = paint_composer_in(&app, &mut composer, vec2f(760.0, 500.0)).1;
+    let texts = drawn_texts(&commands);
+    assert!(
+        texts.iter().any(|text| *text == "No Project"),
+        "the project chip names the no-project state: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|text| *text == "Choose folder…"),
+        "the old choose-folder copy is gone: {texts:?}"
+    );
+    assert!(
+        !commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawIcon { name, .. } if name == "branch"
+        )),
+        "no branch glyph while there is no project: {commands:?}"
     );
 }
 
@@ -1080,8 +1181,8 @@ fn the_model_control_opens_the_models_the_host_draws() {
             _ => None,
         })
         .expect("the band is a panel of its own");
-    let expected_width = crate::elements::popover::WIDTH
-        .min(size.x - crate::elements::COMPOSER_CARD_GUTTER * 2.0);
+    let expected_width =
+        crate::elements::popover::WIDTH.min(size.x - crate::elements::COMPOSER_CARD_GUTTER * 2.0);
     assert!(
         (panel.width() - expected_width).abs() < 0.5
             && panel.min_x() >= crate::elements::COMPOSER_CARD_GUTTER - 0.5
@@ -2141,6 +2242,11 @@ fn the_instruction_row_is_a_fixed_line_under_the_card() {
     let shell = |hints: Vec<ShortcutHint>| {
         ChatComposer::new()
             .with_placeholder("Run any command")
+            .with_context_above_editor(true)
+            .with_harness_label("This Computer")
+            .with_harness_icon("environment-computer")
+            .with_path_label("goble")
+            .with_branch_label("main")
             .with_on_send(|_| {})
             // The surface always ships hints, the list is what comes and goes.
             .with_hints(hints)
@@ -2237,18 +2343,27 @@ fn the_terminal_and_agent_cards_are_the_same_height() {
 
     let app = AppContext::default();
     let context = |composer: ChatComposer| composer.with_on_send(|_| {});
-    // The terminal bar: the shell's command placeholder and the one
-    // instruction the command line answers (⌘↵ new conversation).
+    // The terminal bar: the shell's command placeholder, the same three
+    // context chips and the one instruction the command line answers (⌘↵ new
+    // conversation).
     let mut terminal = context(
         ChatComposer::new()
             .with_placeholder(crate::elements::chat_composer::TERMINAL_COMPOSER_PLACEHOLDER),
     )
+    .with_context_above_editor(true)
+    .with_harness_label("This Computer")
+    .with_harness_icon("environment-computer")
+    .with_path_label("goble")
+    .with_branch_label("main")
     .with_hints(vec![ShortcutHint::new(&["⌘", "↵"], "new conversation")]);
     // The agent input: the agent controls and its own three instructions, drawn
     // in the same fixed row under the card.
     let mut agent = context(ChatComposer::new())
+        .with_context_above_editor(true)
         .with_harness_label("This Computer")
         .with_harness_icon("environment-computer")
+        .with_path_label("goble")
+        .with_branch_label("main")
         .with_model_label("DeepSeek Flash")
         .with_on_attach(|| {})
         .with_hints(vec![
@@ -2874,54 +2989,8 @@ fn an_empty_enter_while_waiting_reports_a_submit() {
     );
 }
 
-/// The working-directory tray is capped and scrolls: a directory with more
-/// entries than the cap draws an eight-row window that clips what it cannot
-/// show, instead of a panel taller than the pane it opens into.
-#[test]
-fn the_retired_directory_menu_draws_nothing() {
-    use crate::elements::PanelScroll;
-    use crate::render::RenderCommand;
-    use crate::test_util::render_element;
-
-    let app = AppContext::default();
-    let items: Vec<PopupMenuItem> = (0..20)
-        .map(|i| PopupMenuItem::new(format!("dir-{i:02}")))
-        .collect();
-    let mut composer = Box::new(
-        ChatComposer::new()
-            .with_path_label("/work/project")
-            .with_dir_menu(items, Rc::new(RefCell::new(true)), |_| {})
-            .with_dir_menu_scroll(PanelScroll::new()),
-    ) as Box<dyn crate::elements::Element>;
-
-    let commands = render_element(&mut composer, vec2f(600.0, 700.0), &app);
-    let labels: Vec<String> = commands
-        .iter()
-        .filter_map(|command| match command {
-            RenderCommand::DrawText { text, .. } if text.starts_with("dir-") => Some(text.clone()),
-            _ => None,
-        })
-        .collect();
-    assert!(
-        labels.is_empty(),
-        "the retired directory tray draws no rows, even when its old flag is open: {labels:?}"
-    );
-    assert!(
-        !commands
-            .iter()
-            .any(|command| matches!(command, RenderCommand::ClipRect(_))),
-        "and no clipped tray window: {commands:?}"
-    );
-}
-
-/// The composer's controls are one compact strip: the footer's model label and
-/// its glyph-only controls share the pill's 24pt height, so the agent input and
-/// the shell bar space their buttons the same way. The directory and branch
-/// labels are gone with their band, so neither is drawn at any size.
-/// The composer's controls are one compact strip: the context band's pills and
-/// the footer's model and attach controls draw at the pill's 24pt height with
-/// the same 12px label, so the agent input and the shell bar space their
-/// buttons the same way.
+/// The folder chip opens the working-directory tray: its rows are the folders
+/// read from the pane's directory, drawn above the chip.
 #[test]
 fn the_rich_input_controls_share_one_compact_size() {
     use crate::elements::CONTEXT_PILL_HEIGHT;
@@ -2949,38 +3018,51 @@ fn the_rich_input_controls_share_one_compact_size() {
         (labels, texts)
     };
 
-    // The agent footer: its model label is the one text control left at the
-    // shared label size; the retired directory/branch labels never draw.
+    // The agent composer: the model label and the two context chips all read at
+    // the shared pill label size.
     let mut agent = ChatComposer::new()
+        .with_context_above_editor(true)
         .with_path_label("~/Projects/goble")
         .with_branch_label("terminal-first")
         .with_model_label("gpt-4o")
         .with_on_attach(|| {})
         .with_on_select_model(|| {});
     let (agent_labels, agent_texts) = painted(&mut agent);
-    assert_eq!(agent_labels, vec![crate::elements::CONTEXT_PILL_LABEL_SIZE]);
+    assert_eq!(
+        agent_labels,
+        vec![
+            crate::elements::CONTEXT_PILL_LABEL_SIZE,
+            crate::elements::CONTEXT_PILL_LABEL_SIZE,
+            crate::elements::CONTEXT_PILL_LABEL_SIZE,
+        ],
+        "the model and the two context chips share one label size"
+    );
     assert!(
-        !agent_texts
+        agent_texts
             .iter()
             .any(|text| text == "~/Projects/goble" || text == "terminal-first"),
-        "the retired context labels never draw: {agent_texts:?}"
+        "the context labels draw in the row: {agent_texts:?}"
     );
 
-    // The shell bar: no model control and no context pill, so it draws no
-    // control label at all.
+    // The shell bar has no model control but draws the same context chips.
     let mut shell = ChatComposer::new()
+        .with_context_above_editor(true)
         .with_path_label("~/Projects/goble")
         .with_branch_label("terminal-first");
     let (shell_labels, shell_texts) = painted(&mut shell);
-    assert!(
-        shell_labels.is_empty(),
-        "the shell bar draws no labels: {shell_labels:?}"
+    assert_eq!(
+        shell_labels,
+        vec![
+            crate::elements::CONTEXT_PILL_LABEL_SIZE,
+            crate::elements::CONTEXT_PILL_LABEL_SIZE,
+        ],
+        "the shell bar's folder and branch chips share the label size"
     );
     assert!(
-        !shell_texts
+        shell_texts
             .iter()
             .any(|text| text == "~/Projects/goble" || text == "terminal-first"),
-        "the shell bar draws no context labels: {shell_texts:?}"
+        "the shell bar draws the same context labels: {shell_texts:?}"
     );
     assert_eq!(
         CONTEXT_PILL_HEIGHT, 24.0,
@@ -3004,6 +3086,7 @@ fn the_reserved_bar_height_is_the_cards_own_height() {
     let mut composer = ChatComposer::new()
         .with_focused(true)
         .with_blur_on_outside_click(false)
+        .with_context_above_editor(true)
         .with_path_label("~/Projects/goble")
         .with_hints(vec![ShortcutHint::new(&["⌘", "↵"], "new conversation")])
         .with_on_change(|_| {})
@@ -3442,9 +3525,8 @@ fn a_long_model_chip_value_ellipsizes_inside_dshs_cap() {
     );
 }
 
-/// The single composer has no context band left to hide: a `/` draft draws the
-/// same one-card input as a plain draft (the slash popup is the host's, drawn
-/// above the card), and the retired directory/branch controls never appear.
+/// A `/` draft draws the same card — including the same three context chips —
+/// as a plain draft (the slash popup is the host's, drawn above the card).
 #[test]
 fn a_slash_draft_keeps_the_single_composer_intact() {
     use crate::elements::SlashMenuItem;
@@ -3455,8 +3537,11 @@ fn a_slash_draft_keeps_the_single_composer_intact() {
         ChatComposer::new()
             .with_value(value)
             .with_focused(true)
+            .with_context_above_editor(true)
             .with_harness_label("This Computer")
             .with_harness_icon("environment-computer")
+            .with_dir_label("goble")
+            .with_branch_label("main")
             .with_on_send(|_| {})
             .with_hints(vec![crate::elements::ShortcutHint::new(
                 &["⌘", "↵"],
@@ -3491,11 +3576,15 @@ fn a_slash_draft_keeps_the_single_composer_intact() {
     );
     for tokens in [&slash_frame, &plain_frame] {
         assert!(
-            !tokens.iter().any(|token| matches!(
-                token.as_str(),
-                "folder" | "branch" | "git-branch" | "This Computer"
-            )),
-            "the retired folder/branch band never draws: {tokens:?}"
+            tokens.iter().any(|token| token == "This Computer"),
+            "the environment chip stays over the slash draft: {tokens:?}"
+        );
+        assert!(
+            tokens.iter().any(|token| token == "goble")
+                && tokens.iter().any(|token| token == "main")
+                && tokens.iter().any(|token| token == "folder")
+                && tokens.iter().any(|token| token == "branch"),
+            "the folder and branch chips stay over the slash draft: {tokens:?}"
         );
     }
 
@@ -3513,9 +3602,9 @@ fn a_slash_draft_keeps_the_single_composer_intact() {
 }
 
 /// The two bands cannot be up together: opening the model card puts the draft's
-/// command band away, so the composer is the input segment plus one overlay. The
-/// slash draft keeps the context band hidden — the model card is the band that
-/// was opened, not a reason to bring the context controls back.
+/// command band away, so the composer is the input segment plus one overlay.
+/// The slash draft keeps the context row — the model card is the band that was
+/// opened, not a reason to drop the controls over the editor.
 #[test]
 fn opening_the_model_card_puts_the_slash_band_away() {
     use crate::elements::{
@@ -3541,6 +3630,7 @@ fn opening_the_model_card_puts_the_slash_band_away() {
     let mut composer = ChatComposer::new()
         .with_value("/")
         .with_focused(true)
+        .with_context_above_editor(true)
         .with_path_label("brindlepad-web")
         .with_model_label("Model One")
         .with_model_tray(tray)
@@ -3567,8 +3657,8 @@ fn opening_the_model_card_puts_the_slash_band_away() {
     let commands = paint_composer(&app, &mut composer);
     let tokens = drawn_texts(&commands);
     assert!(
-        !tokens.iter().any(|token| token == "brindlepad-web"),
-        "the context band stays hidden while the slash draft is active: {tokens:?}"
+        tokens.iter().any(|token| token == "brindlepad-web"),
+        "the context row stays over the slash draft: {tokens:?}"
     );
 }
 
@@ -3746,4 +3836,124 @@ fn the_model_chip_opens_the_dsh_card_above_it() {
         )),
         "the open chip points up: {commands:?}"
     );
+    /// 890: Home/End jump the slash card's selection to the first/last row, and
+    /// the composer keeps the keys (the draft is the filter field, not a text area
+    /// that would receive them).
+    #[test]
+    fn home_and_end_move_the_slash_cards_selection() {
+        use crate::elements::{EventContext, SlashMenuItem};
+        use crate::event::ModifiersState;
+
+        let app = AppContext::default();
+        let index = Rc::new(RefCell::new(0));
+        let dismissed = Rc::new(RefCell::new(false));
+        let mut composer = ChatComposer::new()
+            .with_value("/")
+            .with_focused(true)
+            .with_slash_menu(
+                vec![
+                    SlashMenuItem::new("help", "List the commands"),
+                    SlashMenuItem::new("clear", "Clear the transcript"),
+                    SlashMenuItem::new("new", "Start a conversation"),
+                ],
+                index.clone(),
+                dismissed,
+            )
+            .with_on_slash_move(|_| {})
+            .with_on_slash_accept(|_| {})
+            .with_on_slash_dismiss(|| {});
+        let _ = composer.layout(
+            SizeConstraint::loose(vec2f(600.0, 400.0)),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        let key = |name: &str| DispatchedEvent::KeyDown {
+            key: name.to_string(),
+            modifiers: ModifiersState::none(),
+        };
+        assert!(composer.dispatch_event(&key("End"), &mut EventContext::default(), &app));
+        assert_eq!(*index.borrow(), 2, "End takes the last command");
+        assert!(composer.dispatch_event(&key("Home"), &mut EventContext::default(), &app));
+        assert_eq!(*index.borrow(), 0, "Home takes the first command");
+        assert_eq!(composer.value(), "/", "the keys never became draft text");
+    }
+
+    /// 890: typing in the open model card's search field filters its list and does
+    /// not leak into the editor; Enter takes the filtered row through the host.
+    #[test]
+    fn typing_in_the_model_card_filters_without_reaching_the_editor() {
+        use crate::elements::{
+            ComposerModelTray, EventContext, ModelTrayHarness, ModelTrayModel, ModelTrayPane,
+            ModelTrayState,
+        };
+        use crate::event::ModifiersState;
+
+        let app = AppContext::default();
+        let tray_state = Rc::new(RefCell::new(ModelTrayState::default()));
+        let open = Rc::new(RefCell::new(true));
+        let chosen: Rc<RefCell<Vec<usize>>> = Rc::new(RefCell::new(Vec::new()));
+        let log = chosen.clone();
+        let tray = ComposerModelTray::new(
+            vec![ModelTrayHarness::new("goble", "Goble").with_models(vec![
+                ModelTrayModel::new("m1", "Model One"),
+                ModelTrayModel::new("m2", "Model Two"),
+            ])],
+            tray_state.clone(),
+            open.clone(),
+        )
+        .with_current("m1", "")
+        .with_on_select_model(move |row| log.borrow_mut().push(row));
+        let mut composer = ChatComposer::new()
+            .with_value("a draft")
+            .with_focused(true)
+            .with_model_tray(tray);
+        let _ = composer.layout(
+            SizeConstraint::loose(vec2f(600.0, 500.0)),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        let mut ctx = EventContext::default();
+        let key = |name: &str| DispatchedEvent::KeyDown {
+            key: name.to_string(),
+            modifiers: ModifiersState::none(),
+        };
+        assert!(composer.dispatch_event(&key("Enter"), &mut ctx, &app));
+        assert_eq!(tray_state.borrow().pane(), ModelTrayPane::Model);
+
+        // "2" is a search character, not editor text: it filters to Model Two.
+        assert!(
+            composer.dispatch_event(&key("2"), &mut ctx, &app),
+            "the open card takes the typed filter character"
+        );
+        assert_eq!(tray_state.borrow().search, "2");
+        assert_eq!(tray_state.borrow().row, 1, "the filtered row is Model Two");
+        assert_eq!(composer.value(), "a draft", "the editor never saw the key");
+
+        assert!(composer.dispatch_event(&key("Enter"), &mut ctx, &app));
+        assert_eq!(
+            chosen.borrow().as_slice(),
+            &[1],
+            "Enter takes the filtered catalogue row"
+        );
+        assert!(!*open.borrow(), "the pick closes the card");
+
+        // Backspace edits the search, not the draft; Escape still closes.
+        *open.borrow_mut() = true;
+        let _ = composer.layout(
+            SizeConstraint::loose(vec2f(600.0, 500.0)),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        assert!(composer.dispatch_event(&key("Backspace"), &mut ctx, &app));
+        assert_eq!(composer.value(), "a draft");
+        assert!(composer.dispatch_event(&key("Escape"), &mut ctx, &app));
+        assert_eq!(
+            tray_state.borrow().pane(),
+            ModelTrayPane::Root,
+            "Escape leaves the filtered model pane first"
+        );
+        assert!(composer.dispatch_event(&key("Escape"), &mut ctx, &app));
+        assert!(!*open.borrow(), "a second Escape puts the card away");
+    }
 }
+

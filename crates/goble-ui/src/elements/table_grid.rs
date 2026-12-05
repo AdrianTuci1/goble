@@ -53,9 +53,11 @@ impl TableGrid {
     /// the middle, so a cell keeps half of it on each side and the table's edge
     /// is as tight as its middle. A row is tighter than a column because a line
     /// of text already carries its own leading.
-    pub(crate) fn new(gap: f32) -> Self {
+    pub(crate) fn new(_gap: f32) -> Self {
         Self {
-            padding: EdgeInsets::new(gap / 2.0, gap / 4.0, gap / 2.0, gap / 4.0),
+            // 943: every table cell keeps real breathing room: 12 px sides and
+            // 8 px above/below, independent of the gap that sizes the grid.
+            padding: EdgeInsets::new(12.0, 8.0, 12.0, 8.0),
         }
     }
 

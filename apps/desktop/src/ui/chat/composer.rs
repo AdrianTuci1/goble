@@ -95,6 +95,14 @@ pub(crate) fn build_terminal_composer(
     // and the bar was built for this pane, so it says which one that is.
     let on_activate_for_stop = actions.on_pane_activate.clone();
     let on_activate_for_slash = actions.on_pane_activate.clone();
+    // The folder chip names the directory, not its whole path: the reference
+    // shows the project's last segment over the editor.
+    let folder_path = crate::state::display_path(&session.composer_path);
+    let folder_label = std::path::Path::new(&folder_path)
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| folder_path.clone());
 
     let mut composer = ChatComposer::new()
         .with_value(session.composer_draft.clone())
@@ -114,7 +122,7 @@ pub(crate) fn build_terminal_composer(
         // the output above it must not blur the editor.
         .with_blur_on_outside_click(false)
         .with_caret(controls.caret.clone())
-        .with_path_label(crate::state::display_path(&session.composer_path))
+        .with_dir_label(folder_label)
         // Where the pane's shell is, when the `ssh` line the user submitted
         // bound it to a host: the chip over the editor names it, and a local
         // shell draws no chip at all.
@@ -244,13 +252,47 @@ pub(crate) fn build_terminal_composer(
     // both belong to the agent view this bar opens with Cmd/Ctrl+Enter, which
     // shows the harness at the top and the model under its editor.
     if let Some(context) = state.composer_context.get(&pane_id) {
+        let on_select_harness = actions.on_select_harness.clone();
+        if !context.harness_label.trim().is_empty() {
+            let harness_ids = context.harness_ids.clone();
+            composer = composer
+                .with_harness_label(context.harness_label.clone())
+                .with_harness_icon(context.harness_icon);
+            if !context.harness_items.is_empty() {
+                composer = composer.with_harness_menu(
+                    context.harness_items.clone(),
+                    context.harness_menu_open.clone(),
+                    move |idx| {
+                        if let Some(id) = harness_ids.get(idx) {
+                            if !id.is_empty() {
+                                (on_select_harness.borrow_mut())(pane_id, id.clone());
+                            }
+                        }
+                    },
+                )
+                .with_harness_submenu_state(
+                    context.harness_submenu_index.clone(),
+                    context.harness_submenu_highlight.clone(),
+                    context.harness_submenu_keyboard.clone(),
+                );
+            }
+        }
         let dir_ids = context.dir_ids.clone();
         let on_select_dir = actions.on_select_dir.clone();
+        let on_bind_project = actions.on_bind_project.clone();
+        let on_clear_project = actions.on_clear_project.clone();
         composer = composer.with_dir_menu(
             context.dir_items.clone(),
             context.dir_menu_open.clone(),
             move |idx| {
-                if let Some(id) = dir_ids.get(idx) {
+                let Some(id) = dir_ids.get(idx) else {
+                    return;
+                };
+                if id.as_str() == crate::ui::COMPOSER_NEW_PROJECT {
+                    (on_bind_project.borrow_mut())();
+                } else if id.as_str() == crate::ui::COMPOSER_CLEAR_PROJECT {
+                    (on_clear_project.borrow_mut())();
+                } else {
                     (on_select_dir.borrow_mut())(pane_id, id.clone());
                 }
             },
@@ -267,7 +309,11 @@ pub(crate) fn build_terminal_composer(
                     context.branch_menu_open.clone(),
                     move |idx| {
                         if let Some(id) = branch_ids.get(idx) {
-                            (on_select_branch.borrow_mut())(pane_id, id.clone());
+                            // The header has no id; the worktree row carries
+                            // its own action, so only real branches route here.
+                            if !id.is_empty() && id != crate::ui::COMPOSER_NEW_WORKTREE {
+                                (on_select_branch.borrow_mut())(pane_id, id.clone());
+                            }
                         }
                     },
                 )

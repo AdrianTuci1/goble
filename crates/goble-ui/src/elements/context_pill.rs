@@ -10,15 +10,18 @@
 //! 12px label, and — when it opens a menu — a trailing chevron-down. A pill
 //! whose menu is open reads its label in `Text` instead of `Muted`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use crate::color::ColorU;
 use crate::elements::{
-    AppContext, Clipped, ComposerButton, ConstrainedBox, CrossAxisAlignment, Element, Flex, Icon,
-    PopupMenu, PopupMenuItem, PopupMenuPosition, Text, Tooltip, TooltipPosition,
-    COMPOSER_CONTROL_RADIUS,
+    AppContext, ComposerButton, ConstrainedBox, CrossAxisAlignment, Element, Flex, Icon,
+    LayoutContext, PaintContext, Point, PopupMenu, PopupMenuItem, PopupMenuPosition,
+    PopupMenuStyle, SizeConstraint, Text, Tooltip, TooltipPosition, COMPOSER_CONTROL_RADIUS,
 };
-use crate::theme::ColorToken;
+use crate::geometry::{vec2f, Vector2F};
+use crate::platform::text_atlas::{advance_width, measure_text_family, FontWeight};
+use crate::theme::{ColorToken, FontFamily};
 
 /// Height of a context pill. It matches the rich input's other footer
 /// controls — the model, the attach button, the stop control — so one row of
@@ -67,6 +70,16 @@ pub struct ContextPill {
     /// The widest the opened tray may be. `None` keeps [`PopupMenu`]'s default;
     /// the composer's branch tray asks for the reference's wider casing.
     menu_max_width: Option<f32>,
+    /// The app's type/casing scale for the tray.
+    menu_style: Option<PopupMenuStyle>,
+    /// The open flyout's parent row, its keyboard row and whether it was opened
+    /// from the keyboard. App-owned like the open flag, because the tree is
+    /// rebuilt every frame.
+    submenu_state: Option<(
+        Rc<RefCell<Option<usize>>>,
+        Rc<RefCell<usize>>,
+        Rc<Cell<bool>>,
+    )>,
 }
 
 impl ContextPill {
@@ -84,6 +97,8 @@ impl ContextPill {
             max_label_width: None,
             hover_fill: ColorToken::Hover,
             menu_max_width: None,
+            menu_style: None,
+            submenu_state: None,
         }
     }
 
@@ -148,6 +163,24 @@ impl ContextPill {
         self
     }
 
+    /// Use the app's type/casing scale for the tray.
+    pub fn with_menu_style(mut self, style: PopupMenuStyle) -> Self {
+        self.menu_style = Some(style);
+        self
+    }
+
+    /// Share the tray's flyout state with the app, so an open submenu (and the
+    /// keyboard row inside it) survives the per-frame rebuild.
+    pub fn with_submenu_state(
+        mut self,
+        index: Rc<RefCell<Option<usize>>>,
+        highlight: Rc<RefCell<usize>>,
+        keyboard: Rc<Cell<bool>>,
+    ) -> Self {
+        self.submenu_state = Some((index, highlight, keyboard));
+        self
+    }
+
     pub fn finish(self, app: &AppContext) -> Box<dyn Element> {
         let open = self.open.as_ref().is_some_and(|open| *open.borrow());
         // An open pill's label is the value in force: it reads in the text
@@ -158,31 +191,34 @@ impl ContextPill {
         } else {
             self.label_color
         };
-        let label = Text::new(self.label.clone())
-            .with_theme_color(label_color, app)
+        let label = EllipsizedLabel::new(self.label.clone(), app.theme.color(label_color))
             .with_font_size(CONTEXT_PILL_LABEL_SIZE)
-            .with_max_lines(1)
             .finish();
-        // A long path narrows to the cap instead of pushing the bar out of the
-        // pane; a short label just hugs its text.
+        // A long name narrows to the cap instead of pushing the row out of the
+        // pane (and draws the reference's ellipsis instead of clipping); a
+        // short label just hugs its text.
         let label: Box<dyn Element> = match self.max_label_width {
-            Some(width) => ConstrainedBox::new(Clipped::new(label).finish())
-                .with_max_width(width)
-                .finish(),
+            Some(width) => ConstrainedBox::new(label).with_max_width(width).finish(),
             None => label,
         };
-        let mut row = Flex::row()
+        // The icon sits 8pt from the label; the chevron sits tight against the
+        // label (4pt), the reference's chip chrome.
+        let mut lead = Flex::row()
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
-            .with_spacing(6.0);
+            .with_spacing(8.0);
         if let Some(icon) = self.icon {
-            row = row.with_child(
+            lead = lead.with_child(
                 Icon::new(icon)
                     .with_size(14.0)
                     .with_theme_color(ColorToken::Muted, app)
                     .finish(),
             );
         }
-        row = row.with_child(label);
+        lead = lead.with_child(label);
+        let mut row = Flex::row()
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(4.0)
+            .with_child(lead.finish());
         // A pill that opens a tray says so with the reference's trailing
         // chevron: the pill is still the trigger, and the chevron names the
         // direction the panel opens.
@@ -224,6 +260,12 @@ impl ContextPill {
         if let Some(width) = self.menu_max_width {
             menu = menu.with_max_width(width);
         }
+        if let Some(style) = self.menu_style {
+            menu = menu.with_style(style);
+        }
+        if let Some((index, highlight, keyboard)) = self.submenu_state {
+            menu = menu.with_submenu_state(index, highlight, keyboard);
+        }
         if let Some(open) = self.open {
             menu = menu.with_open(open);
         }
@@ -235,6 +277,131 @@ impl ContextPill {
         }
         menu.finish()
     }
+}
+
+/// A one-line label that draws the reference's ellipsis when the width it is
+/// given cannot hold it. `Text` wraps/clips at a width; a chip needs the `…`
+/// that says the name continues.
+struct EllipsizedLabel {
+    text: String,
+    font_size: f32,
+    color: ColorU,
+    shown: String,
+    measured: Option<Vector2F>,
+    origin: Option<Point>,
+}
+
+impl EllipsizedLabel {
+    fn new(text: String, color: ColorU) -> Self {
+        Self {
+            shown: text.clone(),
+            text,
+            font_size: CONTEXT_PILL_LABEL_SIZE,
+            color,
+            measured: None,
+            origin: None,
+        }
+    }
+
+    fn with_font_size(mut self, size: f32) -> Self {
+        self.font_size = size;
+        self
+    }
+
+    fn finish(self) -> Box<dyn Element> {
+        Box::new(self)
+    }
+}
+
+impl Element for EllipsizedLabel {
+    fn layout(
+        &mut self,
+        constraint: SizeConstraint,
+        _ctx: &mut LayoutContext,
+        _app: &AppContext,
+    ) -> Vector2F {
+        let max_width = constraint.max.x.max(0.0);
+        let natural = measure_text_family(
+            &self.text,
+            self.font_size,
+            1.2,
+            f32::INFINITY,
+            FontWeight::Regular,
+            FontFamily::System,
+            false,
+        );
+        self.shown = if natural.x > max_width {
+            ellipsize_to_width(&self.text, self.font_size, max_width)
+        } else {
+            self.text.clone()
+        };
+        let measured = measure_text_family(
+            &self.shown,
+            self.font_size,
+            1.2,
+            max_width,
+            FontWeight::Regular,
+            FontFamily::System,
+            false,
+        );
+        let size = vec2f(
+            measured.x.min(max_width).max(constraint.min.x),
+            measured.y.max(constraint.min.y).min(constraint.max.y),
+        );
+        self.measured = Some(size);
+        size
+    }
+
+    fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, _app: &AppContext) {
+        self.origin = Some(Point::from_vec2f(origin, Default::default()));
+        let Some(size) = self.measured else { return };
+        if let Some(renderer) = ctx.renderer.as_mut() {
+            renderer.draw_text_with_font(
+                origin,
+                self.shown.clone(),
+                self.font_size,
+                self.color,
+                size.x,
+                1.2,
+                FontWeight::Regular,
+                FontFamily::System,
+                false,
+            );
+        }
+    }
+
+    fn size(&self) -> Option<Vector2F> {
+        self.measured
+    }
+
+    fn origin(&self) -> Option<Point> {
+        self.origin
+    }
+}
+
+/// `text` cut to one line that fits `max_width`, with an ellipsis where it was
+/// cut.
+fn ellipsize_to_width(text: &str, font_size: f32, max_width: f32) -> String {
+    let ellipsis = advance_width("…", font_size, FontWeight::Regular, FontFamily::System, false);
+    let mut out = String::new();
+    let mut width = 0.0;
+    for ch in text.chars() {
+        let mut buffer = [0u8; 4];
+        let advance = advance_width(
+            ch.encode_utf8(&mut buffer),
+            font_size,
+            FontWeight::Regular,
+            FontFamily::System,
+            false,
+        );
+        if width + advance + ellipsis > max_width {
+            out.push('…');
+            return out;
+        }
+        out.push(ch);
+        width += advance;
+    }
+    out
 }
 
 #[cfg(test)]
@@ -333,5 +500,95 @@ mod tests {
             )),
             "a pill that opens nothing draws no chevron: {commands:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod gap_tests {
+    use super::*;
+    use crate::elements::{EventContext, LayoutContext, SizeConstraint};
+    use crate::geometry::vec2f;
+    use crate::platform::text_atlas::{advance_width, FontWeight};
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+    use crate::theme::FontFamily;
+
+    /// The label keeps the reference's tight trailing gap: the chevron sits 4pt
+    /// after the label, while the leading glyph and label stay 6pt apart.
+    #[test]
+    fn the_chevron_sits_four_points_after_the_label() {
+        let app = AppContext::default();
+        let mut pill = ContextPill::new("folder", "Project")
+            .with_menu(
+                vec![PopupMenuItem::new("Project")],
+                Rc::new(RefCell::new(false)),
+                |_| {},
+            )
+            .finish(&app);
+        let commands = render_element(&mut pill, vec2f(400.0, 80.0), &app);
+        let label = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == "Project" => Some(*origin),
+                _ => None,
+            })
+            .expect("the label draws");
+        let icon = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawIcon { name, origin, .. } if name == "folder" => Some(*origin),
+                _ => None,
+            })
+            .expect("the leading glyph draws");
+        let chevron = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawIcon { name, origin, .. } if name == "chevron-down" => {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the chevron draws");
+
+        assert!(
+            (label.x - (icon.x + 14.0) - 6.0).abs() < 0.01,
+            "glyph -> label is 6pt: icon {icon:?}, label {label:?}"
+        );
+        let text_width = advance_width(
+            "Project",
+            CONTEXT_PILL_LABEL_SIZE,
+            FontWeight::Regular,
+            FontFamily::System,
+            false,
+        );
+        let gap = chevron.x - (label.x + text_width);
+        assert!(
+            (gap - 4.0).abs() <= 1.0,
+            "label -> chevron is ~4pt: label {label:?} + {text_width}, chevron {chevron:?} (gap {gap})"
+        );
+
+        // A label longer than its cap is cut with an ellipsis, never clipped
+        // mid-glyph.
+        let mut capped = ContextPill::new("folder", "a-very-long-project-name-that-keeps-going")
+            .with_max_label_width(54.0)
+            .finish(&app);
+        let _ = capped.layout(
+            SizeConstraint::loose(vec2f(400.0, 80.0)),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        let commands = render_element(&mut capped, vec2f(400.0, 80.0), &app);
+        let drawn = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .expect("the capped label draws");
+        assert!(
+            drawn.ends_with('…') && drawn.len() < "a-very-long-project-name-that-keeps-going".len(),
+            "the long label is ellipsized: {drawn:?}"
+        );
+        let _ = EventContext::default();
     }
 }

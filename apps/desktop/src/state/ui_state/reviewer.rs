@@ -225,20 +225,23 @@ impl UiState {
         true
     }
 
-    /// 616: open a changed file in a dedicated side-panel file tab.
+    /// 616/848: open a changed file in the dedicated side-panel file tab, with
+    /// the workspace tree beside it. The file tab is the tab the Review rail
+    /// and the diff's hover already name, so the file opens there rather than
+    /// adding a second Files tab beside it.
     pub fn open_file_tab(&mut self, path: String) {
-        self.open_file_side(path.clone());
-        self.side_file_tab = Some(path);
-        if let Some(index) = self
-            .side_tabs
-            .iter()
-            .position(|tab| *tab == SideTabKind::FileTab)
-        {
-            self.active_side_tab = index;
-        } else {
-            self.side_tabs.push(SideTabKind::FileTab);
-            self.active_side_tab = self.side_tabs.len() - 1;
+        if self.side_file_tab.as_deref() != Some(path.as_str()) {
+            self.reset_file_scroll(crate::state::SIDE_FILE_PANE_ID);
         }
+        self.last_opened_file = Some(path.clone());
+        self.side_files_show_explorer = false;
+        self.side_file = Some(path.clone());
+        self.side_file_tab = Some(path);
+        self.side_file_formatted = false;
+        self.side_file_tree_open = true;
+        self.file_spotlight_open = false;
+        self.add_side_tab(SideTabKind::FileTab);
+        self.right_sidebar_open = true;
     }
 
     /// Dock the window floated above the active space's layout: the float

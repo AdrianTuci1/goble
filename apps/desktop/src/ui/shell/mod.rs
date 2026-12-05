@@ -17,5 +17,5 @@ mod tests;
 
 pub use content::build_main;
 pub use layout::SidebarLayout;
-pub use surface::{build_workspace_surface, WORKSPACE_MARGIN};
+pub use surface::{build_workspace_surface, WORKSPACE_MARGIN, WORKSPACE_RADIUS};
 pub use topbar::{build_topbar, TOPBAR_BOTTOM_BAND, TOPBAR_HEIGHT};

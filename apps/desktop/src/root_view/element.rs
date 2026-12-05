@@ -17,6 +17,10 @@ impl Element for RootView {
         ctx: &mut LayoutContext,
         app: &AppContext,
     ) -> Vector2F {
+        // 901: instrument the frame's UI-thread work. A frame over one 60 Hz
+        // budget is logged with what the frame was doing; navigation must not
+        // sit in that path doing keychain/worker/config IO.
+        let frame_started = std::time::Instant::now();
         // Apply the live theme (base dark/light + custom primary/secondary/
         // accent from the color wheel) before the tree is rebuilt this frame.
         self.apply_theme();
@@ -27,12 +31,28 @@ impl Element for RootView {
         if frame_width.is_finite() && frame_width > 0.0 {
             self.state.borrow_mut().update_responsive(frame_width);
         }
+        // Publish the window the frame is actually laying out into. Every
+        // floating surface (menus, the model card, tooltips) reads this to
+        // flip above/below and clamp inside the window; on a resize the same
+        // value changes and the open surface re-measures in this frame.
+        if constraint.max.x.is_finite() && constraint.max.y.is_finite() {
+            app.set_window_size(constraint.max);
+        }
         self.rebuild(app);
         // The frame being laid out is the one the request asked for.
         self.redraw_requested = false;
         let size = self.element.layout(constraint, ctx, app);
         let _ = self.hover_chips.layout(constraint, ctx, app);
         self.size = Some(size);
+        let elapsed = frame_started.elapsed();
+        if elapsed > std::time::Duration::from_millis(16) {
+            log::debug!(
+                target: "goble::frame",
+                "frame layout took {elapsed:?} at {:.0}x{:.0}",
+                size.x,
+                size.y
+            );
+        }
         size
     }
 
@@ -45,7 +65,8 @@ impl Element for RootView {
         // The cursor is re-decided from scratch every frame: without this reset
         // a resize cursor set by a split/lane over its handle would stick after
         // the pointer moved away (nothing else requests Default).
-        app.window_control.set_cursor(goble_ui::platform::window::CursorKind::Default);
+        app.window_control
+            .set_cursor(goble_ui::platform::window::CursorKind::Default);
         ctx.open_menu_surfaces = app.open_menus.surfaces();
         app.open_menus.begin_paint();
         // Paint-time hover is gated by the context, but a few cells are written
@@ -115,7 +136,18 @@ impl Element for RootView {
         if self.redraw_requested {
             return true;
         }
+        // 1031: keep the frame clock alive while the background integration
+        // detection pass is running, so its rows reach the Providers page as
+        // soon as the thread lands them instead of at the next idle beat.
+        if goble_core::integration::snapshot_all_pending() {
+            return true;
+        }
         let state = self.state.borrow();
+        // The side panel's opening/closing transition is a short width
+        // animation; it needs the active frame rate until it lands.
+        if state.side_panel_animating() || state.sidebar_animating() {
+            return true;
+        }
         // A finished turn's banner is put away by its own deadline, which is
         // only reached on a frame: keep the clock running until it has gone.
         if state.announcement.is_some() {
@@ -124,6 +156,12 @@ impl Element for RootView {
         // The session menu's toast is put away by its own deadline the same
         // way: keep the clock running until it has gone.
         if state.toast.is_some() {
+            return true;
+        }
+        // A Show request needs the frame that paints the row and the frame
+        // that scrolls to it; keep the clock live until the view reports the
+        // reveal applied.
+        if state.reveal_request.is_some() {
             return true;
         }
         let live = state.live_work();
@@ -238,10 +276,7 @@ impl Element for RootView {
                     return true;
                 }
                 if state.automations_open {
-                    state.automations_open = false;
-                    if let Some(open) = state.automations_restore_sidebar.take() {
-                        state.right_sidebar_open = open;
-                    }
+                    state.leave_automations();
                     self.redraw_requested = true;
                     return true;
                 }

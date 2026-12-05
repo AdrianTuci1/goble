@@ -73,7 +73,13 @@ fn seed(state: &mut UiState, desktop: &DesktopState) {
     // messages on its runtime so the shell preview shows a real conversation
     // rather than the empty state (no store chat is created here).
     state.pane_runtime.entry(pane).or_default().messages = messages;
-    state.refresh_settings(desktop);
+    // Warm the cache exactly as app startup does, then measure the cached open
+    // the sidebar/inbox/palette action performs. This is the preview's own
+    // instrumentation for 1031.
+    state.refresh_settings_all(desktop);
+    let open_started = std::time::Instant::now();
+    state.open_settings_tab(Some(desktop));
+    println!("[settings-profile] preview open={:?}", open_started.elapsed());
 }
 
 fn main() -> anyhow::Result<()> {
@@ -122,6 +128,23 @@ fn main() -> anyhow::Result<()> {
         "pub fn build() -> usize {\n    let panes = 2;\n    panes + 1\n}\n\npub fn layout() {\n    // new\n    render();\n}\n",
     )?;
     std::fs::write(repo_path.join("README.md"), "# Preview repo\n")?;
+    // A second, smaller workspace for the file-tab tree and the recent-file
+    // spotlight: six real files, so the spotlight has a "Show 2 more…" row and
+    // the tree has both a nested directory and root files.
+    let file_workspace = tempfile::tempdir()?;
+    let file_root = file_workspace.path();
+    std::fs::create_dir_all(file_root.join("src"))?;
+    std::fs::create_dir_all(file_root.join("docs"))?;
+    for (relative, body) in [
+        ("src/main.rs", "fn main() {\n    println!(\"hello\");\n}\n"),
+        ("src/app.rs", "pub struct App {\n    pub panes: usize,\n}\n"),
+        ("src/layout.rs", "pub fn layout() {}\n"),
+        ("README.md", "# File workspace\n\nA real preview directory.\n"),
+        ("Cargo.toml", "[package]\nname = \"preview\"\nversion = \"0.1.0\"\n"),
+        ("docs/design.md", "# Design notes\n"),
+    ] {
+        std::fs::write(file_root.join(relative), body)?;
+    }
     // A filtered run is how the settings pass is regenerated without paying
     // for every unrelated scene: `GOBLE_PREVIEW_FILTER=settings cargo run …`.
     let filter = std::env::var("GOBLE_PREVIEW_FILTER")
@@ -262,6 +285,30 @@ fn main() -> anyhow::Result<()> {
                 SettingsCategory::General,
             ),
             (
+                "side-file-tree",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "side-file-tree-collapsed",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "file-spotlight",
+                vec2f(1182.0, 667.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "file-spotlight-expanded",
+                vec2f(1182.0, 667.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
                 "sidebar-no-files",
                 vec2f(1600.0, 1000.0),
                 false,
@@ -275,6 +322,18 @@ fn main() -> anyhow::Result<()> {
             ),
             (
                 "side-question-empty",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "side-origin",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "side-insert-chip",
                 vec2f(1600.0, 1000.0),
                 false,
                 SettingsCategory::General,
@@ -448,6 +507,24 @@ fn main() -> anyhow::Result<()> {
                 SettingsCategory::General,
             ),
             (
+                "question-answers",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "question-answered-real",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "table-basic",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
                 "chat-tables",
                 vec2f(1600.0, 1000.0),
                 false,
@@ -478,6 +555,24 @@ fn main() -> anyhow::Result<()> {
                 SettingsCategory::General,
             ),
             (
+                "automations-split-rest",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "automations-split-hover",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "automations-split-menu",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
                 "settings-select-open",
                 vec2f(1600.0, 1000.0),
                 true,
@@ -491,6 +586,20 @@ fn main() -> anyhow::Result<()> {
             ),
             (
                 "settings-wide",
+                vec2f(1600.0, 1000.0),
+                true,
+                SettingsCategory::General,
+            ),
+            // TODO 1067-1070: the Interface Layout cards in both selected
+            // states (dark+light come from the outer theme loop).
+            (
+                "settings-interface-se",
+                vec2f(1600.0, 1000.0),
+                true,
+                SettingsCategory::General,
+            ),
+            (
+                "settings-interface-kw",
                 vec2f(1600.0, 1000.0),
                 true,
                 SettingsCategory::General,
@@ -514,6 +623,18 @@ fn main() -> anyhow::Result<()> {
                 SettingsCategory::Shortcuts,
             ),
             (
+                "settings-browser",
+                vec2f(1600.0, 1000.0),
+                true,
+                SettingsCategory::Connectors,
+            ),
+            (
+                "settings-browser-rules",
+                vec2f(1600.0, 1000.0),
+                true,
+                SettingsCategory::Connectors,
+            ),
+            (
                 "settings-long",
                 vec2f(1600.0, 1000.0),
                 true,
@@ -524,6 +645,66 @@ fn main() -> anyhow::Result<()> {
                 vec2f(1600.0, 1000.0),
                 true,
                 SettingsCategory::Shortcuts,
+            ),
+            (
+                "search-groups",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "overview-sections-hidden",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "customize-sections",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "artifacts-overview",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "file-code",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "file-binary",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "artifacts-open",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "artifacts-rail",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "new-conversation-hover",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "topbar-nav-back",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
             ),
             (
                 "side-automations",
@@ -634,9 +815,6 @@ fn main() -> anyhow::Result<()> {
                     continue;
                 }
             }
-                    continue;
-                }
-            }
             let app = AppContext {
                 theme: theme.clone(),
                 ..AppContext::default()
@@ -653,6 +831,10 @@ fn main() -> anyhow::Result<()> {
                 s.settings_overlay_open = settings;
                 s.settings.page = page;
                 s.settings_overlay_wide = size.x >= 900.0;
+                if name == "settings-interface-kw" {
+                    s.settings.interface_layout =
+                        goble_app::ui::settings::state::InterfaceLayout::KnowledgeWork;
+                }
                 if name.starts_with("split-") {
                     // Q/O: Review is a tab in panel 2; the main pane keeps its
                     // chat (or a file viewer), and the panel shows exactly one
@@ -891,11 +1073,36 @@ fn main() -> anyhow::Result<()> {
                     s.active_side_tab = 0;
                     s.side_file = Some(repo_path.join("src/lib.rs").to_string_lossy().to_string());
                 }
+                if name == "side-file-tree" || name == "side-file-tree-collapsed" {
+                    // 848: a file opened from the Review rail/diff lands in the
+                    // dedicated file tab with the workspace tree beside it.
+                    s.right_sidebar_open = true;
+                    s.side_split_ratio = 0.54;
+                    s.set_active_pane_path(file_root.to_string_lossy().to_string());
+                    s.open_file_tab(
+                        file_root.join("src/main.rs").to_string_lossy().to_string(),
+                    );
+                    *s.side_file_tree_width.borrow_mut() = 232.0;
+                    s.side_file_tree_open = name == "side-file-tree";
+                }
+                if name == "file-spotlight" || name == "file-spotlight-expanded" {
+                    // 849–851: the launcher opens the real recent-file list,
+                    // not a tree. The workspace has six files, so the folded
+                    // list draws four rows and the muted "Show 2 more…".
+                    s.set_active_pane_path(file_root.to_string_lossy().to_string());
+                    s.open_file_spotlight();
+                    s.file_spotlight_expanded = name.ends_with("expanded");
+                    s.file_spotlight_selected = 0;
+                }
                 if name == "sidebar-no-files" {
                     s.right_sidebar_open = false;
                     s.sidebar_visible = true;
                 }
-                if name == "side-agent" || name == "side-question" || name == "side-question-empty"
+                if name == "side-agent"
+                    || name == "side-question"
+                    || name == "side-question-empty"
+                    || name == "side-origin"
+                    || name == "side-insert-chip"
                 {
                     s.right_sidebar_open = true;
                     s.side_tabs = vec![
@@ -924,6 +1131,43 @@ fn main() -> anyhow::Result<()> {
                                      highlighted rows concatenate back to the source exactly.",
                             ),
                         ];
+                        if name == "side-origin" || name == "side-insert-chip" {
+                            let pane = s.active_pane_id;
+                            s.pane_sessions.entry(pane).or_default().conversation_id =
+                                "preview-main".to_string();
+                            s.side_question_origin = Some(goble_app::state::SideQuestionOrigin {
+                                conversation_id: "preview-main".to_string(),
+                                message_id: "preview-main-turn".to_string(),
+                                text: "poti sterge podul. Deci ai cum sa il stergi?".to_string(),
+                            });
+                            s.pane_runtime.entry(goble_app::state::SIDE_AGENT_PANE_ID).or_default().messages =
+                                vec![
+                                    ChatMessage::new(
+                                        ChatRole::User,
+                                        vec![ChatFragment::text(
+                                            "cat dureaza ppo si generarea videoclipului?",
+                                        )],
+                                    )
+                                    .with_identity("preview-side-q", 11),
+                                    ChatMessage::from_markdown(
+                                        ChatRole::Assistant,
+                                        "PPO durează câteva minute; randarea videoclipului depinde de rezoluție.",
+                                    )
+                                    .with_identity("preview-side-a", 12),
+                                ];
+                        }
+                        if name == "side-insert-chip" {
+                            s.side_inserts.insert(
+                                "preview-main".to_string(),
+                                goble_app::state::SideInsert {
+                                    conversation_id: "preview-main".to_string(),
+                                    title: "Durata PPO Și Generare Video".to_string(),
+                                    detail: "Analyzed train_v4_pipelin…".to_string(),
+                                    prompt: "cat dureaza ppo si generarea videoclipului?"
+                                        .to_string(),
+                                },
+                            );
+                        }
                     }
                 }
                 if name == "side-terminal" {
@@ -1105,14 +1349,150 @@ fn main() -> anyhow::Result<()> {
                     s.settings.shortcuts_recording = Some("Command palette".to_string());
                     s.settings.shortcuts_recorded = vec!["⌘".to_string(), "K".to_string()];
                 }
-                if name == "automations-empty" {
+                if name == "automations-empty"
+                    || name == "automations-split-hover"
+                    || name == "automations-split-menu"
+                {
                     s.automations_open = true;
                     s.right_sidebar_open = false;
                     s.crons.clear();
                 }
+                if name == "topbar-nav-back" {
+                    s.nav_back.push("previous-conversation".to_string());
+                    s.nav_forward.clear();
+                }
+                if name == "file-code" {
+                    let src = repo_path.join("src");
+                    std::fs::create_dir_all(&src)?;
+                    let file = src.join("main.rs");
+                    std::fs::write(&file, "fn main() {\n    println!(\"hello from the real code viewer\");\n}\n")?;
+                    let file = file.to_string_lossy().to_string();
+                    s.right_sidebar_open = true;
+                    s.open_artifact(file.clone());
+                    s.side_file_formatted = false;
+                }
+                if name == "file-binary" {
+                    let file = repo_path.join("data.bin");
+                    std::fs::write(&file, [0u8, 159, 146, 150, 0, 255, 1, 2, 3])?;
+                    let file = file.to_string_lossy().to_string();
+                    s.right_sidebar_open = true;
+                    s.open_artifact(file);
+                    s.side_file_formatted = false;
+                }
+                if name == "artifacts-open" {
+                    let docs = repo_path.join(".goble");
+                    std::fs::create_dir_all(&docs)?;
+                    // A normal workspace Markdown file that must NOT be listed.
+                    std::fs::write(repo_path.join("notes.md"), "# Project notes\n")?;
+                    let file = docs.join("report.md");
+                    std::fs::write(
+                        &file,
+                        "# PPO training report\n\n## Results\n\n- Reward rose 32%\n- KL stayed under target\n\n```bash\ncargo test -p goble-core\n```\n\n| run | reward |\n| --- | --- |\n| 1 | 0.42 |\n| 2 | 0.55 |\n",
+                    )?;
+                    let file = file.to_string_lossy().to_string();
+                    s.right_sidebar_open = true;
+                    if let Some(conversation) = s.selected_id.clone() {
+                        s.conversation_artifacts.insert(
+                            conversation.clone(),
+                            vec![goble_app::state::Artifact {
+                                path: file.clone(),
+                                display_path: ".goble/report.md".to_string(),
+                                conversation_id: conversation,
+                                title: "PPO training report".to_string(),
+                                preview: "Reward rose 32% and KL stayed under target.".to_string(),
+                                created_at: "2026-12-01T10:00:00Z".to_string(),
+                                updated_at: "2026-12-01T10:30:00Z".to_string(),
+                                source: goble_app::state::ArtifactSource::Workspace,
+                            }],
+                        );
+                    }
+                    s.open_artifact(file);
+                }
+                goble_app::ui::chrome::set_overview_customize_menu_open(
+                    name == "customize-sections",
+                );
+                if name == "customize-sections" {
+                    s.right_sidebar_open = true;
+                    s.side_tabs = vec![goble_app::state::SideTabKind::Overview];
+                    s.active_side_tab = 0;
+                    s.overview_hidden_sections
+                        .insert("Artifacts".to_string());
+                    s.overview_hidden_sections
+                        .insert("Links".to_string());
+                }
+                if name == "artifacts-overview"
+                    || name == "artifacts-rail"
+                    || name == "overview-sections-hidden"
+                {
+                    s.right_sidebar_open = true;
+                    s.side_tabs = vec![if name == "artifacts-rail" {
+                        goble_app::state::SideTabKind::TaskOutput
+                    } else {
+                        goble_app::state::SideTabKind::Overview
+                    }];
+                    s.active_side_tab = 0;
+                    if let Some(conversation) = s.selected_id.clone() {
+                        let goble_dir = repo_path.join(".goble");
+                        std::fs::create_dir_all(&goble_dir)?;
+                        // A normal workspace document that must NOT appear.
+                        std::fs::write(repo_path.join("notes.md"), "# Project notes\n")?;
+                        let titles = [
+                            "PPO training report",
+                            "CARLA evaluation notes",
+                            "Deployment checklist",
+                            "Reward ablation",
+                            "Dataset audit",
+                        ];
+                        let records = titles
+                            .iter()
+                            .enumerate()
+                            .map(|(index, title)| {
+                                let path = goble_dir.join(format!("{index}.md"));
+                                std::fs::write(&path, format!("# {title}\n")).expect("seed doc");
+                                goble_app::state::Artifact {
+                                    path: path.to_string_lossy().to_string(),
+                                    display_path: format!(".goble/{index}.md"),
+                                    conversation_id: conversation.clone(),
+                                    title: (*title).to_string(),
+                                    preview: format!("Preview for {title}."),
+                                    created_at: "2026-12-01T10:00:00Z".to_string(),
+                                    updated_at: format!("2026-12-01T10:3{index}:00Z"),
+                                    source: goble_app::state::ArtifactSource::Workspace,
+                                }
+                            })
+                            .collect();
+                        s.conversation_artifacts.insert(conversation, records);
+                    }
+                    if name == "search-groups" {
+                    s.right_sidebar_open = true;
+                    s.side_tabs = vec![goble_app::state::SideTabKind::Overview];
+                    s.active_side_tab = 0;
+                    s.global_search_query = "report".to_string();
+                    s.global_search_searched = true;
+                    s.global_search_rows = vec![
+                        goble_app::ui::SearchRow {
+                            path: "/workspace/.goble/report.md".to_string(),
+                            name: "report.md".to_string(),
+                            line: None,
+                            text: "report.md".to_string(),
+                        },
+                        goble_app::ui::SearchRow {
+                            path: "/workspace/.goble/audit.md".to_string(),
+                            name: "audit.md".to_string(),
+                            line: None,
+                            text: "audit.md".to_string(),
+                        },
+                    ];
+                }
+                if name == "overview-sections-hidden" {
+                        s.overview_hidden_sections
+                            .insert("Artifacts".to_string());
+                    }
+                }
                 if name == "side-automations"
                     || name == "automations-wide"
                     || name == "automations-narrow"
+                    || name == "automations-split-rest"
                 {
                     s.automations_open = true;
                     s.right_sidebar_open = false;
@@ -1150,6 +1530,20 @@ fn main() -> anyhow::Result<()> {
                         goble_app::state::SideTabKind::NewTab,
                     ];
                     s.active_side_tab = 1;
+                }
+                if name == "settings-browser-rules" {
+                    // The Edit sheet, pre-filled with saved rules so the
+                    // screenshot shows the real editor rather than an empty
+                    // panel.
+                    s.settings.form = Some(
+                        goble_app::ui::settings::SettingsForm::BrowserRules(Box::new(
+                            goble_app::ui::settings::state::BrowserRulesForm {
+                                allowed: "https://docs.example.com\nhttps://goble.dev".to_string(),
+                                denied: "https://docs.example.com/private".to_string(),
+                            },
+                        )),
+                    );
+                    s.settings.region = goble_app::ui::settings::SettingsRegion::Sheet;
                 }
                 if name == "settings-select-open" {
                     let (open, _) = s.settings.select_menu("app.approval_mode");
@@ -1331,11 +1725,21 @@ fn main() -> anyhow::Result<()> {
                                         Question::new(
                                             "Unde vrei să rulăm simulatorul CARLA live pentru closed-loop?",
                                             "(Recommended) Direct pe Modal GPU (L4 / L40S) cu container headless carlasim/carla:0.9.15 Vulkan co-locat cu policy_best.pt",
-                                        ),
+                                        )
+                                        .with_options(vec![
+                                            "Direct pe Modal GPU (L4 / L40S)".to_string(),
+                                            "Local, cu Vulkan headless".to_string(),
+                                            "Amânăm evaluarea live".to_string(),
+                                        ]),
                                         Question::new(
                                             "Ce strategie de closed-loop vrei să implementăm pornind de la Perception V2?",
                                             "(Recommended) Pipeline complet: CarlaLiveBackend + Eval live (baseline video) -> DAgger -> PPO RL cu penalizare KL",
-                                        ),
+                                        )
+                                        .with_options(vec![
+                                            "Pipeline complet (baseline video -> DAgger -> PPO RL)".to_string(),
+                                            "Doar DAgger, fără RL".to_string(),
+                                            "Doar baseline video".to_string(),
+                                        ]),
                                     ],
                                 )),
                                 ChatFragment::terminal_command(TerminalCommandCard::new(
@@ -1359,12 +1763,121 @@ fn main() -> anyhow::Result<()> {
                     s.chat_messages = messages.clone();
                     let pane = s.active_pane_id;
                     s.pane_runtime.entry(pane).or_default().messages = messages;
+                    s.pane_runtime.entry(pane).or_default().pending_command =
+                        Some(goble_ui::CommandProposalUi::new(
+                            "shell-approval",
+                            vec![
+                                "cargo test -p goble-ui --lib -- --nocapture --test-threads=1 the_command_block_and_actions_keep_the_card_inner_padding".to_string(),
+                                "cargo test -p goble-ui --lib -- --test-threads=1".to_string(),
+                            ],
+                            "/tmp/goble-work",
+                        ));
                     s.card_fold
                         .borrow_mut()
                         .insert("shell-command".to_string(), true);
                     s.card_fold
                         .borrow_mut()
                         .insert("shell-work".to_string(), true);
+                }
+                if name == "question-answered-real" {
+                    // The real chain: rows in the store, parsed through the
+                    // pane's MessageParseCache, drawn by the app's transcript.
+                    // The answer is the ask_user call's result, exactly as the
+                    // harness writes it after the user replies.
+                    let chat = desktop.create_chat("Staging deploy", None, None)?;
+                    let store = desktop.store_clone();
+                    store.insert_chat_message(
+                        "qa-user",
+                        &chat,
+                        "user",
+                        "Which environment should the release use?",
+                        None,
+                        "2026-01-01T00:00:00Z",
+                    )?;
+                    store.insert_chat_message(
+                        "qa-ask",
+                        &chat,
+                        "assistant",
+                        "",
+                        Some(
+                            r#"[{"id":"ask_1","name":"ask_user","arguments":{"question":"Which environment should the release use?","quick_replies":["staging","production"]},"status":"finished","result":"Answer to question 'Which environment should the release use?': staging"}]"#,
+                        ),
+                        "2026-01-01T00:00:01Z",
+                    )?;
+                    store.insert_chat_message(
+                        "qa-result",
+                        &chat,
+                        "tool",
+                        "ask_1\nAnswer to question 'Which environment should the release use?': staging",
+                        None,
+                        "2026-01-01T00:00:02Z",
+                    )?;
+                    store.insert_chat_message(
+                        "qa-reply",
+                        &chat,
+                        "assistant",
+                        "Staging it is. I will deploy from the staging pipeline.",
+                        None,
+                        "2026-01-01T00:00:03Z",
+                    )?;
+                    let pane = s.active_pane_id;
+                    s.selected_id = Some(chat.clone());
+                    s.pane_sessions.entry(pane).or_default().conversation_id = chat.clone();
+                    s.refresh_conversations(&desktop);
+                    s.refresh_messages(&desktop);
+                }
+                if name == "question-answers" {
+                    let messages = vec![
+                        ChatMessage::new(
+                            ChatRole::User,
+                            vec![ChatFragment::text("Which runtime and databases did we pick?")],
+                        ),
+                        ChatMessage::new(
+                            ChatRole::Assistant,
+                            vec![ChatFragment::questions(QuestionsCard::new(
+                                "question-answers",
+                                vec![
+                                    Question::new(
+                                        "Unde vrei să rulăm simulatorul CARLA live?",
+                                        "Alege mediul de evaluare.",
+                                    )
+                                    .with_options(vec![
+                                        "Modal GPU".into(),
+                                        "Local".into(),
+                                        "Amânăm".into(),
+                                    ])
+                                    .with_answer("Modal GPU"),
+                                    Question::new(
+                                        "Ce baze de date folosim?",
+                                        "Alege una sau mai multe.",
+                                    )
+                                    .with_options(vec![
+                                        "Postgres".into(),
+                                        "SQLite".into(),
+                                        "Redis".into(),
+                                    ])
+                                    .with_answer("Postgres, SQLite"),
+                                    Question::new(
+                                        "Orice altă cerință?",
+                                        "Scrie un răspuns liber.",
+                                    )
+                                    .with_answer("keep it small"),
+                                ],
+                            ))],
+                        ),
+                    ];
+                    s.chat_messages = messages.clone();
+                    let pane = s.active_pane_id;
+                    s.pane_runtime.entry(pane).or_default().messages = messages;
+                }
+                if name == "table-basic" {
+                    let messages = vec![ChatMessage::from_markdown(
+                        ChatRole::Assistant,
+                        "| Name | Value | Status |\n| --- | --- | --- |\n| alpha | 1 | ready |\n| beta | 2 | running |\n",
+                    )];
+                    s.chat_messages = messages.clone();
+                    let pane = s.active_pane_id;
+                    s.pane_runtime.entry(pane).or_default().messages = messages;
                 }
                 if name == "chat-tables" {
                     let messages = vec![ChatMessage::from_markdown(
@@ -1398,9 +1911,15 @@ fn main() -> anyhow::Result<()> {
                         ),
                     ];
                 }
-                if name == "automations-empty" {
+                if name == "automations-empty"
+                    || name == "automations-split-hover"
+                    || name == "automations-split-menu"
+                {
                     s.automations_open = true;
                     s.crons.clear();
+                }
+                if name == "automations-split-menu" {
+                    *s.automations_new_menu_open.borrow_mut() = true;
                 }
                 if name == "sidebar-no-conversations" {
                     s.conversations.clear();
@@ -1411,7 +1930,7 @@ fn main() -> anyhow::Result<()> {
                 {
                     s.conversations = vec![ConversationEntry::new(
                         "loose-preview",
-                        "Loose conversation",
+                        "Deploy Staging Pipeline",
                         "A conversation outside any project",
                         "10:42",
                     )
@@ -1553,6 +2072,50 @@ fn main() -> anyhow::Result<()> {
                     None,
                     &path,
                 );
+            }
+            if name == "new-conversation-hover" {
+                let commands = raster::render_commands(&mut root, size, &app);
+                if let Some(origin) = commands.iter().find_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. }
+                        if text == "New conversation" && origin.x < 220.0 =>
+                    {
+                        Some(*origin)
+                    }
+                    _ => None,
+                }) {
+                    let _ = raster::render_element_to_png_at(
+                        &assets,
+                        &app,
+                        &mut root,
+                        size.x,
+                        size.y,
+                        1.0,
+                        origin + vec2f(24.0, 8.0),
+                        None,
+                        &path,
+                    );
+                }
+            }
+            if name == "automations-split-hover" {
+                // The control is the split's own casing; the pointer on the
+                // label lights only the New half, which is what the shot is for.
+                let commands = raster::render_commands(&mut root, size, &app);
+                if let Some(origin) = commands.iter().find_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. } if text == "New" => Some(*origin),
+                    _ => None,
+                }) {
+                    let _ = raster::render_element_to_png_at(
+                        &assets,
+                        &app,
+                        &mut root,
+                        size.x,
+                        size.y,
+                        2.0,
+                        origin + vec2f(4.0, 10.0),
+                        None,
+                        &path,
+                    );
+                }
             }
             if name == "side-tabs-hover" {
                 // Paint once with the pointer on the Side Question chip, so the
@@ -1794,7 +2357,11 @@ fn main() -> anyhow::Result<()> {
                 // the open panel is after every pane and overlay.
                 let commands = raster::render_commands(&mut root, size, &app);
                 raster::rasterize_to_png(&assets, &app, &commands, size, 2.0, None, &path)?;
-            } else if name != "side-tabs-hover" && name != "conversation-title-hover" {
+            } else if name != "side-tabs-hover"
+                && name != "conversation-title-hover"
+                && name != "new-conversation-hover"
+                && name != "automations-split-hover"
+            {
                 // The hover shot already carries its pointer; a final
                 // pointer-free pass would overwrite the revealed X.
                 raster::render_element_to_png(

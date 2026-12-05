@@ -1,3 +1,4 @@
+use crate::elements::popover;
 use crate::elements::Text;
 use crate::elements::{
     AppContext, Container, EdgeInsets, Element, EventContext, Fill, LayoutContext, PaintContext,
@@ -110,13 +111,18 @@ impl Element for Tooltip {
         self.size = Some(child_size);
 
         // Measure the panel so it can be positioned on paint. The panel sizes
-        // to its content, clamped to a max width so long messages wrap.
+        // to its content, clamped to a max width so long messages wrap, and to
+        // the real window so a narrow window wraps rather than clips the chip.
+        let max_width = app
+            .window_size()
+            .map(|window| {
+                (window.x - popover::EDGE_MARGIN * 2.0)
+                    .max(0.0)
+                    .min(TOOLTIP_MAX_WIDTH)
+            })
+            .unwrap_or(TOOLTIP_MAX_WIDTH);
         let panel = self.panel.as_mut().expect("panel built");
-        let panel_size = panel.layout(
-            SizeConstraint::loose(vec2f(TOOLTIP_MAX_WIDTH, 200.0)),
-            ctx,
-            app,
-        );
+        let panel_size = panel.layout(SizeConstraint::loose(vec2f(max_width, 200.0)), ctx, app);
         self.panel_size = Some(panel_size);
         child_size
     }
@@ -143,15 +149,38 @@ impl Element for Tooltip {
             None => return,
         };
 
-        // Centered over the child horizontally, kept within the window.
-        let x = (origin.x + (child_size.x - panel_size.x) / 2.0).max(0.0);
-        let y = match self.position {
-            TooltipPosition::Above => origin.y - panel_size.y - TOOLTIP_GAP,
-            TooltipPosition::Below => origin.y + child_size.y + TOOLTIP_GAP,
-        }
-        .max(0.0);
+        // The chip is one more floating surface: it uses the shared placement
+        // rule, so a tooltip under a control near the window's bottom opens
+        // above it, one near the right edge flips left, and neither is clipped.
+        // With no window published the historical centre/edge clamp stands.
+        let at = match app.window_size() {
+            Some(window) => {
+                let preferred = match self.position {
+                    TooltipPosition::Above => popover::PlacementSide::Above,
+                    TooltipPosition::Below => popover::PlacementSide::Below,
+                };
+                let placed = popover::place(
+                    rectf(origin.x, origin.y, child_size.x, child_size.y),
+                    panel_size,
+                    rectf(0.0, 0.0, window.x, window.y),
+                    preferred,
+                    popover::PlacementAlign::Center,
+                    TOOLTIP_GAP,
+                );
+                vec2f(placed.rect.min_x(), placed.rect.min_y())
+            }
+            None => {
+                let x = (origin.x + (child_size.x - panel_size.x) / 2.0).max(0.0);
+                let y = match self.position {
+                    TooltipPosition::Above => origin.y - panel_size.y - TOOLTIP_GAP,
+                    TooltipPosition::Below => origin.y + child_size.y + TOOLTIP_GAP,
+                }
+                .max(0.0);
+                vec2f(x, y)
+            }
+        };
 
-        app.hover_chips.borrow_mut().push(vec2f(x, y), panel);
+        app.hover_chips.borrow_mut().push(at, panel);
     }
 
     fn size(&self) -> Option<Vector2F> {
@@ -281,6 +310,59 @@ mod tests {
         );
         assert!(rect.width() <= TOOLTIP_MAX_WIDTH);
         assert!(rect.height() <= 200.0);
+    }
+
+    /// 887/891: a tooltip under a control near the window's bottom-right flips
+    /// above it and is pulled left until the whole chip is inside the window.
+    #[test]
+    fn a_tooltip_near_the_bottom_right_flips_above_and_clamps_left() {
+        for theme in [crate::theme::Theme::dark(), crate::theme::Theme::light()] {
+            let app = AppContext {
+                theme,
+                ..AppContext::default()
+            };
+            app.set_window_size(vec2f(400.0, 300.0));
+            let mut tooltip = Tooltip::new(
+                child_box(),
+                "A tooltip message long enough to take the chip's full width",
+            );
+            let _ = tooltip.layout(
+                SizeConstraint::loose(vec2f(400.0, 300.0)),
+                &mut LayoutContext::default(),
+                &app,
+            );
+            let mut ctx = PaintContext::default();
+            ctx.cursor_position = vec2f(390.0, 275.0);
+            ctx.cursor_inside = true;
+            tooltip.paint(vec2f(370.0, 260.0), &mut ctx, &app);
+            assert_eq!(app.hover_chips.borrow().len(), 1, "the chip is queued");
+
+            let mut layer_ctx = PaintContext::default();
+            HoverChipLayer::new().paint(vec2f(0.0, 0.0), &mut layer_ctx, &app);
+            let commands = layer_ctx
+                .renderer
+                .take()
+                .map(|renderer| renderer.commands().to_vec())
+                .unwrap_or_default();
+            let bg = app.theme.color(ColorToken::SurfaceRaised);
+            let rect = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::FillRect { rect, color, .. } if *color == bg => Some(*rect),
+                    _ => None,
+                })
+                .expect("the chip box is drawn");
+            assert!(
+                rect.max_y() <= 260.0 - TOOLTIP_GAP + 0.01,
+                "the chip flipped above its child: {rect:?}"
+            );
+            assert!(
+                rect.max_x() <= 400.0 - popover::EDGE_MARGIN + 0.01,
+                "the chip is inside the trailing edge: {rect:?}"
+            );
+            assert!(rect.min_x() >= popover::EDGE_MARGIN - 0.01);
+            assert!(rect.min_y() >= popover::EDGE_MARGIN - 0.01);
+        }
     }
 
     #[test]

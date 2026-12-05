@@ -214,6 +214,21 @@ pub(crate) fn build_diff_pane(
         let hscroll = controls.diff_hscroll.clone();
         let visible = controls.diff_visible.clone();
         let sidebar = *controls.diff_sidebar.borrow();
+        // The pane's measured width places the one file-list rail; a review of
+        // a wide pane gets the 40% rail, a narrow one hides it. The first
+        // frame has no measured width yet, so it assumes a full pane (the
+        // frame after settles it).
+        let pane_width = state
+            .pane_bounds_prev
+            .get(&pane_id)
+            .map(|bounds| bounds.width())
+            .unwrap_or(1024.0);
+        let rail_width = if sidebar {
+            (pane_width * 0.40).clamp(200.0, 420.0)
+        } else {
+            0.0
+        };
+        let content_width = (pane_width - rail_width - if sidebar { 1.0 } else { 0.0 }).max(200.0);
         if commit_open {
             column = column.with_child(commit_bar(
                 app,
@@ -244,8 +259,8 @@ pub(crate) fn build_diff_pane(
                     controls.diff_list_scroll.clone(),
                     controls.diff_revert_confirm.clone(),
                     controls.diff_commit_focus.clone(),
-                    (state.window_size.x.max(1200.0) * 0.55).max(300.0),
-                    0.0,
+                    content_width,
+                    rail_width,
                 ))
                 .finish(),
             )

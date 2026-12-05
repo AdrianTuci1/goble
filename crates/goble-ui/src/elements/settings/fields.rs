@@ -730,8 +730,6 @@ const SEGMENT_TEXT_SIZE: f32 = SETTINGS_CONTROL_TEXT_SIZE;
 /// The control's inner padding and the 2px gap between segments.
 const SEGMENT_PADDING: f32 = 2.0;
 const SEGMENT_GAP: f32 = 2.0;
-/// The segment height inside the 32px control.
-const SEGMENT_HEIGHT: f32 = SETTINGS_CONTROL_HEIGHT - SEGMENT_PADDING * 2.0;
 /// The selected pill's radius (T3's `rounded-md`/`rounded-lg` register).
 const SEGMENT_RADIUS: f32 = 8.0;
 /// The control's own radius: the selected pill plus the 2px gutter.
@@ -739,6 +737,8 @@ const SEGMENT_CONTROL_RADIUS: f32 = 10.0;
 /// A segment's minimum width, and the horizontal room its label gets.
 const SEGMENT_MIN_WIDTH: f32 = 56.0;
 const SEGMENT_LABEL_PADDING: f32 = 14.0;
+/// An option's leading icon (the Appearance theme segment).
+const SEGMENT_ICON_SIZE: f32 = 15.0;
 
 /// A two-or-more-way switch: Queue / Send Immediately, On / Off, Compact /
 /// Comfortable. Equal-width segments sit in a 32px capsule; the selected one is
@@ -747,10 +747,28 @@ const SEGMENT_LABEL_PADDING: f32 = 14.0;
 /// current one.
 pub struct SettingsSegmented {
     options: Vec<String>,
+    /// One leading icon per option; an empty label with an icon draws the icon
+    /// alone (the Appearance theme segment).
+    icons: Vec<&'static str>,
+    /// Draw the icons without their labels (the label remains in the model for
+    /// accessibility and tests).
+    icon_only: bool,
+    /// Draw each option as an equal circular disc inside the pill track
+    /// (the Appearance theme triple) instead of a full-height rounded segment.
+    circular_segments: bool,
     selected: usize,
     focused: bool,
     disabled: bool,
     width: Option<f32>,
+    /// The control's height (and, minus its 2pt gutter, the pill's). The
+    /// Settings rows use the standard 32; a dialog can ask for a capsule.
+    height: f32,
+    /// The control's outer corner radius and the selected pill's own.
+    control_radius: f32,
+    segment_radius: f32,
+    /// The label size and the leading glyph's size.
+    label_size: f32,
+    icon_size: f32,
     on_change: Option<CycleCallback>,
     size: Option<Vector2F>,
     origin: Option<Point>,
@@ -760,14 +778,43 @@ impl SettingsSegmented {
     pub fn new(options: impl IntoIterator<Item = impl Into<String>>) -> Self {
         Self {
             options: options.into_iter().map(Into::into).collect(),
+            icons: Vec::new(),
+            icon_only: false,
+            circular_segments: false,
             selected: 0,
             focused: false,
             disabled: false,
             width: None,
+            height: SETTINGS_CONTROL_HEIGHT,
+            control_radius: SEGMENT_CONTROL_RADIUS,
+            segment_radius: SEGMENT_RADIUS,
+            label_size: SEGMENT_TEXT_SIZE,
+            icon_size: SEGMENT_ICON_SIZE,
             on_change: None,
             size: None,
             origin: None,
         }
+    }
+
+    /// Leading icons, one per option, drawn before the label (or alone when
+    /// the label is empty).
+    pub fn with_icons(mut self, icons: impl IntoIterator<Item = &'static str>) -> Self {
+        self.icons = icons.into_iter().collect();
+        self
+    }
+
+    /// Draw the option's icon alone, without its label.
+    pub fn icon_only(mut self, icon_only: bool) -> Self {
+        self.icon_only = icon_only;
+        self
+    }
+
+    /// Draw the options as equal circular discs inset from the pill track. An
+    /// icon-only theme control uses one 32pt disc per mode; the selected and
+    /// hovered discs are circles, not capsules.
+    pub fn with_circular_segments(mut self) -> Self {
+        self.circular_segments = true;
+        self
     }
 
     pub fn with_selected(mut self, index: usize) -> Self {
@@ -792,6 +839,33 @@ impl SettingsSegmented {
         self
     }
 
+    /// The control's height. The selected pill fills it minus the two-point
+    /// gutter, so the capsule look follows from the height and radii.
+    pub fn with_height(mut self, height: f32) -> Self {
+        self.height = height.max(24.0);
+        self
+    }
+
+    /// The outer control and selected-pill corner radii. A dialog's full-width
+    /// segmented control passes a capsule (`height / 2`); Settings keeps the
+    /// 10/8 register.
+    pub fn with_segment_radii(mut self, control: f32, segment: f32) -> Self {
+        self.control_radius = control.max(0.0);
+        self.segment_radius = segment.max(0.0);
+        self
+    }
+
+    /// The option labels' and leading glyphs' sizes.
+    pub fn with_label_size(mut self, label_size: f32) -> Self {
+        self.label_size = label_size.max(1.0);
+        self
+    }
+
+    pub fn with_icon_size(mut self, icon_size: f32) -> Self {
+        self.icon_size = icon_size.max(0.0);
+        self
+    }
+
     pub fn with_on_change<F: FnMut(usize) + 'static>(mut self, callback: F) -> Self {
         self.on_change = Some(Rc::new(RefCell::new(callback)));
         self
@@ -803,20 +877,35 @@ impl SettingsSegmented {
 
     fn segment_width(&self) -> f32 {
         let count = self.options.len().max(1) as f32;
-        let longest = self
-            .options
-            .iter()
-            .map(|label| {
-                advance_width(
-                    label,
-                    SEGMENT_TEXT_SIZE,
-                    FontWeight::Medium,
-                    FontFamily::System,
-                    false,
-                )
-            })
-            .fold(0.0, f32::max);
-        let natural = (longest + SEGMENT_LABEL_PADDING * 2.0).max(SEGMENT_MIN_WIDTH);
+        let longest = if self.icon_only {
+            0.0
+        } else {
+            self.options
+                .iter()
+                .map(|label| {
+                    advance_width(
+                        label,
+                        self.label_size,
+                        FontWeight::Medium,
+                        FontFamily::System,
+                        false,
+                    )
+                })
+                .fold(0.0, f32::max)
+        };
+        let natural = if self.circular_segments {
+            // The disc is the full inner height: a 32pt circle in the 36pt
+            // track the Appearance row asks for.
+            (self.height - SEGMENT_PADDING * 2.0).max(0.0)
+        } else {
+            (longest + SEGMENT_LABEL_PADDING * 2.0)
+                .max(SEGMENT_MIN_WIDTH)
+                .max(if self.icons.is_empty() {
+                    0.0
+                } else {
+                    self.icon_size + SEGMENT_LABEL_PADDING * 2.0
+                })
+        };
         match self.width {
             Some(width) => {
                 ((width - SEGMENT_PADDING * 2.0 - SEGMENT_GAP * (count - 1.0)) / count).max(0.0)
@@ -859,7 +948,7 @@ impl Element for SettingsSegmented {
         _ctx: &mut LayoutContext,
         _app: &AppContext,
     ) -> Vector2F {
-        let size = vec2f(self.total_width(), SETTINGS_CONTROL_HEIGHT);
+        let size = vec2f(self.total_width(), self.height);
         self.size = Some(size);
         size
     }
@@ -868,6 +957,14 @@ impl Element for SettingsSegmented {
         self.origin = Some(Point::from_vec2f(origin, Default::default()));
         let size = self.size.unwrap_or(Vector2F::zero());
         let segment_width = self.segment_width();
+        let segment_height = (self.height - SEGMENT_PADDING * 2.0).max(0.0);
+        // Circular choices fill as discs: the selected/hovered shape is the
+        // collision between the equal square and the track's inner height.
+        let inner_radius = if self.circular_segments {
+            segment_width.min(segment_height) / 2.0
+        } else {
+            self.segment_radius
+        };
         let disabled = self.disabled;
         let selected_index = self.selected;
         let focused = self.focused;
@@ -881,7 +978,7 @@ impl Element for SettingsSegmented {
                     x,
                     origin.y + SEGMENT_PADDING,
                     segment_width,
-                    SEGMENT_HEIGHT,
+                    segment_height,
                 ))
             })
             .collect();
@@ -895,7 +992,7 @@ impl Element for SettingsSegmented {
             } else {
                 control_fill(app)
             };
-            renderer.fill_rounded_rect(control, fill, SEGMENT_CONTROL_RADIUS);
+            renderer.fill_rounded_rect(control, fill, self.control_radius);
             renderer.stroke_rect(
                 control,
                 if disabled {
@@ -904,11 +1001,11 @@ impl Element for SettingsSegmented {
                     control_border(app)
                 },
                 1.0,
-                SEGMENT_CONTROL_RADIUS,
+                self.control_radius,
             );
             for index in 0..self.options.len() {
                 let x = origin.x + SEGMENT_PADDING + index as f32 * (segment_width + SEGMENT_GAP);
-                let segment = rectf(x, origin.y + SEGMENT_PADDING, segment_width, SEGMENT_HEIGHT);
+                let segment = rectf(x, origin.y + SEGMENT_PADDING, segment_width, segment_height);
                 let selected = index == selected_index;
                 let hovered = hovered[index];
                 let segment_fill = if selected {
@@ -927,9 +1024,9 @@ impl Element for SettingsSegmented {
                     None
                 };
                 if let Some(color) = segment_fill {
-                    renderer.fill_rounded_rect(segment, color, SEGMENT_RADIUS);
+                    renderer.fill_rounded_rect(segment, color, inner_radius);
                 }
-                if selected {
+                if selected && !self.circular_segments {
                     renderer.stroke_rect(
                         segment,
                         if disabled {
@@ -938,7 +1035,7 @@ impl Element for SettingsSegmented {
                             control_border(app)
                         },
                         1.0,
-                        SEGMENT_RADIUS,
+                        inner_radius,
                     );
                 }
             }
@@ -948,13 +1045,13 @@ impl Element for SettingsSegmented {
                     ring,
                     app.theme.color(ColorToken::Focus),
                     2.0,
-                    SEGMENT_CONTROL_RADIUS + 2.0,
+                    self.control_radius + 2.0,
                 );
             }
         }
         for (index, label) in self.options.iter().enumerate() {
             let x = origin.x + SEGMENT_PADDING + index as f32 * (segment_width + SEGMENT_GAP);
-            let segment = rectf(x, origin.y + SEGMENT_PADDING, segment_width, SEGMENT_HEIGHT);
+            let segment = rectf(x, origin.y + SEGMENT_PADDING, segment_width, segment_height);
             let selected = index == selected_index;
             let hovered = hovered[index];
             let color = if disabled {
@@ -964,8 +1061,9 @@ impl Element for SettingsSegmented {
             } else {
                 app.theme.color(ColorToken::Muted)
             };
+            let icon = self.icons.get(index).copied();
             let mut text = Text::new(label.clone())
-                .with_font_size(SEGMENT_TEXT_SIZE)
+                .with_font_size(self.label_size)
                 .with_line_height(1.4)
                 .with_weight(FontWeight::Medium)
                 .with_max_lines(1)
@@ -973,18 +1071,46 @@ impl Element for SettingsSegmented {
                 .finish();
             let max_width = (segment_width - 8.0).max(0.0);
             let text_size = text.layout(
-                SizeConstraint::loose(vec2f(max_width, SEGMENT_HEIGHT)),
+                SizeConstraint::loose(vec2f(max_width, segment_height)),
                 &mut LayoutContext::default(),
                 app,
             );
-            text.paint(
-                vec2f(
-                    segment.min_x() + (segment_width - text_size.x).max(0.0) / 2.0,
-                    segment.min_y() + (SEGMENT_HEIGHT - text_size.y).max(0.0) / 2.0,
-                ),
-                ctx,
-                app,
-            );
+            let icon_width = if icon.is_some() {
+                self.icon_size + if label.is_empty() { 0.0 } else { 6.0 }
+            } else {
+                0.0
+            };
+            let group_width = icon_width + text_size.x;
+            let start_x = segment.min_x() + (segment_width - group_width).max(0.0) / 2.0;
+            if let Some(icon) = icon {
+                let mut icon = Icon::new(icon)
+                    .with_size(self.icon_size)
+                    .with_color(color)
+                    .finish();
+                let _ = icon.layout(
+                    SizeConstraint::tight(vec2f(self.icon_size, self.icon_size)),
+                    &mut LayoutContext::default(),
+                    app,
+                );
+                icon.paint(
+                    vec2f(
+                        start_x,
+                        segment.min_y() + (segment_height - self.icon_size) / 2.0,
+                    ),
+                    ctx,
+                    app,
+                );
+            }
+            if !label.is_empty() && !self.icon_only {
+                text.paint(
+                    vec2f(
+                        start_x + icon_width,
+                        segment.min_y() + (segment_height - text_size.y).max(0.0) / 2.0,
+                    ),
+                    ctx,
+                    app,
+                );
+            }
         }
     }
 
@@ -1079,6 +1205,16 @@ pub struct SettingsButton {
     destructive: bool,
     ghost: bool,
     icon_only: bool,
+    /// Draw a fully rounded pill instead of the 8px rounded rectangle. The
+    /// destructive confirmation's two actions are pills in the reference.
+    pill: bool,
+    /// An explicit label/icon colour, overriding the variant's default ink. A
+    /// primary button over the accent uses this to keep white text in both
+    /// themes.
+    ink: Option<ColorU>,
+    /// An explicit primary fill, so a reference's blue action stays blue even
+    /// when the active theme's accent is another hue.
+    fill: Option<ColorU>,
     height: f32,
     disabled: bool,
     focused: bool,
@@ -1097,6 +1233,9 @@ impl SettingsButton {
             destructive: false,
             ghost: false,
             icon_only: false,
+            pill: false,
+            ink: None,
+            fill: None,
             height: SETTINGS_BUTTON_HEIGHT,
             disabled: false,
             focused: false,
@@ -1142,6 +1281,26 @@ impl SettingsButton {
     /// Draw just the icon, as a square button.
     pub fn icon_only(mut self) -> Self {
         self.icon_only = true;
+        self
+    }
+
+    /// Draw a fully rounded pill rather than the standard 8px rounded
+    /// rectangle. Used by the Environment delete confirmation's actions.
+    pub fn pill(mut self) -> Self {
+        self.pill = true;
+        self
+    }
+
+    /// Override the label and icon colour. Used by the Environment page's
+    /// accent buttons, whose white ink is the same in both themes.
+    pub fn with_ink(mut self, ink: ColorU) -> Self {
+        self.ink = Some(ink);
+        self
+    }
+
+    /// Override the primary variant's fill.
+    pub fn with_fill(mut self, fill: ColorU) -> Self {
+        self.fill = Some(fill);
         self
     }
 
@@ -1192,6 +1351,8 @@ impl SettingsButton {
     fn icon_color(&self, app: &AppContext) -> ColorU {
         if self.disabled {
             app.theme.color(ColorToken::Muted)
+        } else if let Some(ink) = self.ink {
+            ink
         } else if self.primary {
             app.theme.color(ColorToken::Bg)
         } else if self.destructive {
@@ -1231,6 +1392,11 @@ impl Element for SettingsButton {
         self.origin = Some(Point::from_vec2f(origin, Default::default()));
         let size = self.size.unwrap_or_else(|| vec2f(self.height, self.height));
         let rect = rectf(origin.x, origin.y, size.x, size.y);
+        let corner_radius = if self.pill {
+            size.y * 0.5
+        } else {
+            BUTTON_RADIUS
+        };
         let hovered = !self.disabled && (self.state.hover || ctx.hovered(rect));
         let pressed = !self.disabled && self.state.is_active();
         let bg = app.theme.color(ColorToken::Bg);
@@ -1240,12 +1406,15 @@ impl Element for SettingsButton {
                 Some(control_border(app).mix(&bg, 0.5)),
             )
         } else if self.primary {
+            let base = self
+                .fill
+                .unwrap_or_else(|| app.theme.color(ColorToken::Accent));
             let fill = if pressed {
-                mix(app, ColorToken::Accent, ColorToken::Bg, 0.18)
+                base.mix(&app.theme.color(ColorToken::Bg), 0.18)
             } else if hovered {
-                mix(app, ColorToken::Accent, ColorToken::Text, 0.08)
+                base.mix(&app.theme.color(ColorToken::Text), 0.08)
             } else {
-                app.theme.color(ColorToken::Accent)
+                base
             };
             (Some(fill), None)
         } else if self.destructive {
@@ -1281,14 +1450,16 @@ impl Element for SettingsButton {
         };
         if let Some(renderer) = ctx.renderer.as_mut() {
             if let Some(fill) = fill {
-                renderer.fill_rounded_rect(rect, fill, BUTTON_RADIUS);
+                renderer.fill_rounded_rect(rect, fill, corner_radius);
             }
             if let Some(border) = border {
-                renderer.stroke_rect(rect, border, 1.0, BUTTON_RADIUS);
+                renderer.stroke_rect(rect, border, 1.0, corner_radius);
             }
         }
         let ink = if self.disabled {
             app.theme.color(ColorToken::Muted)
+        } else if let Some(ink) = self.ink {
+            ink
         } else if self.primary {
             app.theme.color(ColorToken::Bg)
         } else if self.destructive {
@@ -1347,7 +1518,7 @@ impl Element for SettingsButton {
                     ring,
                     app.theme.color(ColorToken::Focus),
                     2.0,
-                    BUTTON_RADIUS + 2.0,
+                    corner_radius + 2.0,
                 );
             }
         }
@@ -1579,6 +1750,40 @@ mod tests {
                 RenderCommand::FillRect { corner_radius, .. } if (*corner_radius - SEGMENT_RADIUS).abs() < 0.01
             )),
             "the selected segment is an 8px pill"
+        );
+    }
+
+    #[test]
+    fn circular_theme_segments_are_32pt_discs_inset_in_the_pill() {
+        let app = app();
+        let mut segmented: Box<dyn Element> = Box::new(
+            SettingsSegmented::new(["System", "Light", "Dark"])
+                .with_icons(["monitor", "sun", "moon"])
+                .icon_only(true)
+                .with_circular_segments()
+                .with_height(36.0)
+                .with_segment_radii(18.0, 16.0)
+                .with_selected(2),
+        );
+        let commands = render_element(&mut segmented, vec2f(300.0, 80.0), &app);
+        let size = segmented.size().unwrap();
+        // 3 equal 32pt discs, 2pt inset on both sides, 2pt gaps: one 36pt
+        // pill track. The disc is one radius-16 fill.
+        assert_eq!(size, vec2f(104.0, 36.0));
+        assert!(
+            commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::FillRect { corner_radius, .. } if (*corner_radius - 16.0).abs() < 0.01
+            )),
+            "the selected theme circle has a 16px radius (32px diameter)"
+        );
+        // The track itself is the one rounded pill.
+        assert!(
+            commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::FillRect { corner_radius, .. } if (*corner_radius - 18.0).abs() < 0.01
+            )),
+            "the track is a 36px pill"
         );
     }
 

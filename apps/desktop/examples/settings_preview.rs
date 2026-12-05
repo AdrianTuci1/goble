@@ -24,6 +24,7 @@ use goble_app::state::UiState;
 use goble_app::ui::settings::state::{HostForm, ModelForm, SettingsForm};
 use goble_app::ui::settings::SettingsRegion;
 use goble_app::ui::SettingsCategory;
+use goble_core::config::{ConfigFile, ConfigOp, ConfigValue};
 use goble_core::store::Store;
 use goble_desktop_service::{DesktopState, ThreadStore};
 use goble_ui::elements::{AppContext, Element, LayoutContext, PaintContext, SizeConstraint};
@@ -160,7 +161,7 @@ fn main() -> anyhow::Result<()> {
             s.open_settings_tab(Some(&desktop));
             s.settings_set_page(*page);
             s.settings.region = goble_app::ui::settings::SettingsRegion::Rail;
-            s.refresh_settings(&desktop);
+            s.refresh_settings_all(&desktop);
         }
         let mut root: Box<dyn Element> = Box::new(view);
         // One frame settles the pane sizes, the snapshot and the live theme;
@@ -208,11 +209,21 @@ fn main() -> anyhow::Result<()> {
             s.open_settings_tab(Some(&desktop));
             s.settings_set_page(page);
             s.settings.region = goble_app::ui::settings::SettingsRegion::Rail;
-            s.refresh_settings(&desktop);
+            s.refresh_settings_all(&desktop);
             // After the refresh, so the light choice is the one rendered: the
             // refresh re-reads the dark base from the seeded config.
             s.settings_dark_mode = false;
             s.theme_preset = Some("goble-day".to_string());
+            if page == SettingsCategory::Appearance {
+                // The page's Theme segment reads the config projection; a
+                // light screenshot must select Light, not keep the file's
+                // seeded dark base.
+                if let Some(view) = s.settings.config.as_mut() {
+                    view.sections.theme.dark = Some(false);
+                    view.sections.theme.mode = Some("light".to_string());
+                    view.sections.theme.preset = None;
+                }
+            }
         }
         let mut root: Box<dyn Element> = Box::new(view);
         let app = prepare(&mut root, &app_context, size);
@@ -273,6 +284,156 @@ fn main() -> anyhow::Result<()> {
         }
         s.settings.region = SettingsRegion::Sheet;
     })?;
+    render_appearance_previews(&assets, &desktop, size)?;
+    Ok(())
+}
+
+/// The Appearance reference scenes: full dark and light pages with the
+/// default palette, then the accent colour popover open and after its close
+/// applied a new colour.
+fn render_appearance_previews(
+    assets: &raster::PreviewAssets,
+    desktop: &Arc<DesktopState>,
+    size: Vector2F,
+) -> anyhow::Result<()> {
+    let full = vec2f(size.x, 1500.0);
+    // Default Dark: no preset and no channel overrides, mode dark.
+    apply_appearance_ops(
+        desktop,
+        &[
+            ConfigOp::unset(&["theme", "preset"]),
+            ConfigOp::unset(&["theme", "accent"]),
+            ConfigOp::unset(&["theme", "primary"]),
+            ConfigOp::unset(&["theme", "secondary"]),
+            ConfigOp::unset(&["theme", "bg"]),
+            ConfigOp::unset(&["theme", "surface"]),
+            ConfigOp::set(&["theme", "mode"], ConfigValue::Str("dark".to_string())),
+            ConfigOp::set(&["theme", "dark"], ConfigValue::Bool(true)),
+            ConfigOp::set(
+                &["theme", "contrast"],
+                ConfigValue::Str("default".to_string()),
+            ),
+        ],
+    )?;
+    render_scene_on(
+        assets,
+        desktop,
+        full,
+        "appearance-full-dark",
+        SettingsCategory::Appearance,
+        0.0,
+        |_| {},
+    )?;
+    // System mode: the heading names the selected mode even though the live
+    // base follows the system (dark here).
+    apply_appearance_ops(
+        desktop,
+        &[
+            ConfigOp::set(&["theme", "mode"], ConfigValue::Str("system".to_string())),
+            ConfigOp::set(&["theme", "dark"], ConfigValue::Bool(true)),
+        ],
+    )?;
+    render_scene_on(
+        assets,
+        desktop,
+        full,
+        "appearance-full-system",
+        SettingsCategory::Appearance,
+        0.0,
+        |_| {},
+    )?;
+    // Full light page: the segment selects Light and the live theme follows.
+    apply_appearance_ops(
+        desktop,
+        &[
+            ConfigOp::set(&["theme", "mode"], ConfigValue::Str("light".to_string())),
+            ConfigOp::set(&["theme", "dark"], ConfigValue::Bool(false)),
+        ],
+    )?;
+    render_scene_on(
+        assets,
+        desktop,
+        full,
+        "appearance-full-light",
+        SettingsCategory::Appearance,
+        0.0,
+        |_| {},
+    )?;
+    // The continuation: Code Preview open under the palette card, followed by
+    // the Advanced Settings fold, Chat Layout and Accessibility. Dark and light
+    // prove the syntax panel and the continuation cards read in both modes.
+    let continuation = vec2f(size.x, 1600.0);
+    render_scene_on(
+        assets,
+        desktop,
+        continuation,
+        "appearance-continuation-light",
+        SettingsCategory::Appearance,
+        0.0,
+        |s| s.settings.code_preview_open = true,
+    )?;
+    apply_appearance_ops(
+        desktop,
+        &[
+            ConfigOp::set(&["theme", "mode"], ConfigValue::Str("dark".to_string())),
+            ConfigOp::set(&["theme", "dark"], ConfigValue::Bool(true)),
+        ],
+    )?;
+    render_scene_on(
+        assets,
+        desktop,
+        continuation,
+        "appearance-continuation-dark",
+        SettingsCategory::Appearance,
+        0.0,
+        |s| s.settings.code_preview_open = true,
+    )?;
+    apply_appearance_ops(
+        desktop,
+        &[
+            ConfigOp::set(&["theme", "mode"], ConfigValue::Str("dark".to_string())),
+            ConfigOp::set(&["theme", "dark"], ConfigValue::Bool(true)),
+        ],
+    )?;
+    render_scene_on(
+        assets,
+        desktop,
+        full,
+        "appearance-popover-open",
+        SettingsCategory::Appearance,
+        0.0,
+        |s| {
+            *s.settings.color_palette_menu.borrow_mut() = Some(0);
+            *s.settings.color_preview.borrow_mut() =
+                Some((0, goble_ui::color::ColorU::hex(0xe0552f)));
+        },
+    )?;
+    // Commit the preview through the real service, exactly as the popover's
+    // close does, then render the settled page with the new swatch and hex.
+    apply_appearance_ops(
+        desktop,
+        &[ConfigOp::set(
+            &["theme", "accent"],
+            ConfigValue::Str("#e0552f".to_string()),
+        )],
+    )?;
+    render_scene_on(
+        assets,
+        desktop,
+        full,
+        "appearance-popover-closed",
+        SettingsCategory::Appearance,
+        0.0,
+        |_| {},
+    )?;
+    Ok(())
+}
+
+fn apply_appearance_ops(desktop: &Arc<DesktopState>, ops: &[ConfigOp]) -> anyhow::Result<()> {
+    let view = desktop.settings_document();
+    desktop
+        .apply_setting_ops(ConfigFile::Config, ops, Some(&view.revision))
+        .map_err(anyhow::Error::from)?;
     Ok(())
 }
 
@@ -341,7 +502,7 @@ fn render_scene_on(
         s.open_settings_tab(Some(desktop));
         s.settings_set_page(page);
         s.settings.region = SettingsRegion::Rail;
-        s.refresh_settings(desktop);
+        s.refresh_settings_all(desktop);
         mutate(&mut s);
     }
     let mut root: Box<dyn Element> = Box::new(view);

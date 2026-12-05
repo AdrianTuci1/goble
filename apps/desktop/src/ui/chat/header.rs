@@ -1226,16 +1226,17 @@ mod tests {
                 );
             }
 
-            // The panel surface AROUND the card is the content material; the
-            // shell/topbar keeps the grey `Surface`.
+            // The pane is flush with the sheet's leading edge, so the pixels
+            // just left of it are the shell/sidebar's grey `Surface` — the
+            // sheet keeps its margin only on the right/bottom.
             let outside_card = vec2f(
                 pane.min_x() - PANE_INSET / 2.0,
                 pane.min_y() + pane.height() / 2.0,
             );
             assert_eq!(
                 topmost_fill(&cmds, outside_card),
-                Some(app.theme.color(ColorToken::ContentBg)),
-                "the panel surface around the card is ContentBg: {outside_card:?}"
+                Some(app.theme.color(ColorToken::Surface)),
+                "the shell left of the flush sheet is Surface: {outside_card:?}"
             );
         }
 

@@ -902,3 +902,142 @@ fn hidden_tool_calls_are_counted_by_no_surface() {
         "the footer does not count a hidden lookup either"
     );
 }
+
+/// The closing footer's running-work summary reads the same live work the pane's
+/// dock holds: its in-flight tasks and its running children, with the names and
+/// status the popover cards state.
+#[test]
+fn the_running_work_summary_names_the_panes_tasks_and_children() {
+    let mut state = UiState::mock();
+    state.begin_turn(1);
+    state.apply_tool_event(&goble_desktop_service::ToolCallEvent {
+        chat_id: "c1".into(),
+        id: "call-task".into(),
+        name: "run_command".into(),
+        arguments: serde_json::json!({ "command": "cargo test -p goble-ui" }),
+        status: ToolCallStatus::Running,
+        result: None,
+    });
+    state.apply_subagent_spawned(&goble_desktop_service::SubAgentSpawnedEvent {
+        chat_id: "c1".into(),
+        subagent_id: "conv-child-1".into(),
+        subagent_type: "reviewer".into(),
+        description: "audit the migration".into(),
+        parent_call_id: "call-spawn".into(),
+        run_in_background: true,
+    });
+    state.apply_subagent_progress(&goble_desktop_service::SubAgentProgressEvent {
+        chat_id: "c1".into(),
+        subagent_id: "conv-child-1".into(),
+        status: "running".into(),
+        activity: "reading the schema".into(),
+        turns: 1,
+        tool_calls: 2,
+        tokens: 300,
+        duration_ms: 4_200,
+    });
+
+    let items = state.running_work_items(1);
+    assert_eq!(items.len(), 2, "one task and one child: {items:?}");
+    assert_eq!(items[0].kind, goble_ui::RunningWorkKind::Task);
+    assert!(
+        items[0].name.contains("cargo test"),
+        "the task is named by its family's row: {:?}",
+        items[0].name
+    );
+    assert!(
+        items[0].status.starts_with("running"),
+        "a task states that it runs: {:?}",
+        items[0].status
+    );
+    assert_eq!(items[1].kind, goble_ui::RunningWorkKind::SubAgent);
+    assert_eq!(items[1].name, "audit the migration");
+    assert!(
+        items[1].status.starts_with("reading the schema"),
+        "the child names its own activity: {:?}",
+        items[1].status
+    );
+    assert_eq!(
+        goble_ui::elements::chat_content::summary_label(&items).as_deref(),
+        Some("1 task and 1 subagent running")
+    );
+
+    // Ending the child (the app's own stop path) leaves the task's count alone;
+    // ending the task through the popover's action clears the pane's work and
+    // settles the turn, so the next frame draws no summary.
+    state.cancel_sub_agent(1, "conv-child-1");
+    assert_eq!(state.running_work_items(1).len(), 1);
+    assert_eq!(
+        goble_ui::elements::chat_content::summary_label(&state.running_work_items(1)).as_deref(),
+        Some("1 task running")
+    );
+
+    let state = std::rc::Rc::new(std::cell::RefCell::new(state));
+    let actions = crate::actions::make_actions(
+        std::rc::Rc::clone(&state),
+        None,
+        std::rc::Rc::new(std::cell::RefCell::new(crate::media::MediaState::mock())),
+        goble_ui::platform::WindowControl::default(),
+        std::rc::Rc::new(std::cell::RefCell::new(1.0)),
+    );
+    (actions.on_stop_running_work.borrow_mut())(
+        1,
+        goble_ui::RunningWorkKind::Task,
+        "call-task".into(),
+    );
+    {
+        let state = state.borrow();
+        assert!(
+            state.running_work_items(1).is_empty(),
+            "the stopped task is gone from the summary"
+        );
+        let snapshot = state.pane_chat_snapshot();
+        let pane = snapshot.get(&1).expect("the mock pane");
+        assert!(!pane.agent_busy, "stopping the task settles the turn");
+        assert!(
+            pane.running_work.is_empty(),
+            "the next frame the transcript reads draws no summary"
+        );
+    }
+}
+
+/// A child's own Stop cancels only that child: the parent's task stays running,
+/// and the summary the next frame counts still names it.
+#[test]
+fn the_summaries_subagent_stop_leaves_the_parents_task_alone() {
+    let mut state = UiState::mock();
+    state.begin_turn(1);
+    state.apply_tool_event(&goble_desktop_service::ToolCallEvent {
+        chat_id: "c1".into(),
+        id: "call-task".into(),
+        name: "run_command".into(),
+        arguments: serde_json::json!({ "command": "cargo test" }),
+        status: ToolCallStatus::Running,
+        result: None,
+    });
+    state.apply_subagent_spawned(&goble_desktop_service::SubAgentSpawnedEvent {
+        chat_id: "c1".into(),
+        subagent_id: "conv-child-1".into(),
+        subagent_type: "reviewer".into(),
+        description: "audit the migration".into(),
+        parent_call_id: "call-spawn".into(),
+        run_in_background: true,
+    });
+
+    let state = std::rc::Rc::new(std::cell::RefCell::new(state));
+    let actions = crate::actions::make_actions(
+        std::rc::Rc::clone(&state),
+        None,
+        std::rc::Rc::new(std::cell::RefCell::new(crate::media::MediaState::mock())),
+        goble_ui::platform::WindowControl::default(),
+        std::rc::Rc::new(std::cell::RefCell::new(1.0)),
+    );
+    (actions.on_stop_running_work.borrow_mut())(
+        1,
+        goble_ui::RunningWorkKind::SubAgent,
+        "conv-child-1".into(),
+    );
+    let items = state.borrow().running_work_items(1);
+    assert_eq!(items.len(), 1, "the parent task is still live: {items:?}");
+    assert_eq!(items[0].kind, goble_ui::RunningWorkKind::Task);
+}

@@ -8,15 +8,16 @@ pub use button::{Button, ButtonVariant};
 pub use caption::Caption;
 pub use caret::{caret_beam, CaretShape, CARET_HEIGHT};
 pub use chat_composer::{
-    ChatComposer, CommandProposalUi, DiffFileStat, DiffSummary, AGENT_COMPOSER_BOTTOM_GUTTER,
-    COMPOSER_CARD_GUTTER, COMPOSER_CARD_INSET, COMPOSER_CARD_RADIUS, COMPOSER_EDITOR_MAX_HEIGHT,
-    COMPOSER_EDITOR_MIN_HEIGHT, COMPOSER_FOOTER_GAP, COMPOSER_FOOTER_HEIGHT,
-    COMPOSER_INPUT_MIN_HEIGHT, COMPOSER_INPUT_RADIUS, COMPOSER_SEND_SIZE,
+    ChatComposer, CommandProposalUi, DiffFileStat, DiffSummary, QueuedInsertChip,
+    AGENT_COMPOSER_BOTTOM_GUTTER, COMPOSER_CARD_GUTTER, COMPOSER_CARD_INSET, COMPOSER_CARD_RADIUS,
+    COMPOSER_EDITOR_MAX_HEIGHT, COMPOSER_EDITOR_MIN_HEIGHT, COMPOSER_FOOTER_GAP,
+    COMPOSER_FOOTER_HEIGHT, COMPOSER_INPUT_MIN_HEIGHT, COMPOSER_INPUT_RADIUS, COMPOSER_SEND_SIZE,
 };
 pub use chat_content::{
-    tool_fold_key, ChatAction, ChatFragment, ChatFragmentKind, ChatMessage, ChatRole,
-    SubAgentPanel, SubAgentRow, SubAgentRowStatus, ToolCall, ToolDisplayMode, WorkDock, WorkGroup,
-    WorkRow, WorkSection,
+    tool_fold_key, ChatAction, ChatArtifact, ChatFragment, ChatFragmentKind, ChatMessage, ChatPlan,
+    ChatRole, PlanStep, PlanStepStatus, RunningWorkItem, RunningWorkKind, RunningWorkPanelState, RunningWorkSummary, SubAgentPanel,
+    SubAgentRow, SubAgentRowStatus, ToolCall, ToolDisplayMode, WorkDock, WorkGroup, WorkRow,
+    WorkSection,
 };
 pub use chat_header::ChatHeader;
 pub use chat_layout::{ChatLayout, CHAT_RIGHT_SIDEBAR_WIDTH};
@@ -35,7 +36,7 @@ pub use diff::{
     ReviewTabFile, ReviewTabHeader, ReviewTabState, SplitDiffRow, SplitRow,
 };
 pub mod markdown;
-pub use chat_message_bubble::ChatMessageBubble;
+pub use chat_message_bubble::{ChatMessageBubble, FileImageView};
 pub use checkbox::Checkbox;
 pub use chip::Chip;
 pub use clipped::Clipped;
@@ -62,19 +63,23 @@ pub use drawer::{Drawer, DrawerAnchor};
 pub use dropdown_menu::{DropdownItem, DropdownMenu};
 pub use empty::Empty;
 pub use expanded::Expanded;
-pub use file_icon::{file_icon, file_icon_name};
+pub use file_icon::{file_icon, file_icon_name, FileTypeIcon};
 pub use flex::Flex;
 pub use header::Header;
+pub use history::HistoryLoadStatus;
 pub use hover_button::HoverButton;
 pub use hover_chip::{HoverChipLayer, HoverChipRegistry};
 pub use hover_row::HoverRow;
 pub(crate) use icon::icon_atlas_name;
 pub use icon::{Icon, IconName};
 pub use icon_button::IconButton;
-pub use inline_text::{resolve_span as resolve_inline_span, InlineText, TextSpan};
+pub use inline_text::{
+    code_chip_background, resolve_span as resolve_inline_span, InlineText, TextSpan,
+};
 pub use key_handler::KeyHandler;
 pub use label::{Label, LabelSize};
 pub use markdown::parse_markdown;
+pub use memo::MemoizedElement;
 pub use modal::Modal;
 pub use model_tray::{
     handle_tray_key, level_label, ComposerModelTray, ModelTray, ModelTrayBounds, ModelTrayHarness,
@@ -85,12 +90,14 @@ pub use padding::Padding;
 pub use page::Page;
 pub use pointer_menu::PointerMenu;
 pub use popup_menu::{
-    PanelScroll, PopupMenu, PopupMenuItem, PopupMenuPosition, MENU_MAX_VISIBLE_ROWS,
+    PanelScroll, PopupMenu, PopupMenuItem, PopupMenuPosition, PopupMenuSearch, PopupMenuStyle,
+    MENU_MAX_VISIBLE_ROWS,
 };
 pub use progress_bar::ProgressBar;
 pub use quick_action_button::QuickActionButton;
 pub use rect::Rect;
 pub use right_panel::RightPanel;
+pub use row_cache::ChatRowCache;
 pub use running_indicator::{RunningIndicator, SPINNER_FRAMES};
 pub use scrollable::{ScrollState, Scrollable};
 pub use search_input::SearchInput;
@@ -129,8 +136,8 @@ pub use text::Text;
 pub use text_area::{LineRuns, TextArea};
 pub use text_input::TextInput;
 pub use text_selection::{
-    RunMetrics, SelectableLine, SelectableText, SelectedFragment, SelectionPoint, SelectionRun,
-    TranscriptSelection,
+    RunMetrics, SelectableLine, SelectableText, SelectedFragment, SelectionMove, SelectionPoint,
+    SelectionRun, TranscriptSelection,
 };
 pub use thread_list_item::ThreadListItem;
 pub use titlebar::TitleBar;
@@ -317,6 +324,12 @@ pub struct AppContext {
     /// and the app state that mirrors it see the same state. See
     /// [`OpenMenus`](crate::elements::OpenMenus).
     pub open_menus: OpenMenus,
+    /// The window's logical size in points, published by the root view before
+    /// the tree lays out and by the platform before a frame. Shared (`Rc`) so a
+    /// menu rebuilt deep in the tree can re-measure, flip and clamp against the
+    /// real window on a resize instead of the local box a pane gave it. A zero
+    /// size means "not known yet" (an element laid out loose in a test).
+    pub window_size: Rc<Cell<Vector2F>>,
 }
 
 impl Default for AppContext {
@@ -329,6 +342,7 @@ impl Default for AppContext {
             scroll_moves: Rc::new(Cell::new(0)),
             pointer_down: Rc::new(Cell::new(false)),
             open_menus: OpenMenus::default(),
+            window_size: Rc::new(Cell::new(Vector2F::zero())),
         }
     }
 }
@@ -337,6 +351,21 @@ impl AppContext {
     /// The window's one open-menu state.
     pub fn menus(&self) -> &OpenMenus {
         &self.open_menus
+    }
+
+    /// The window's logical size, when the host has measured one. A zero axis
+    /// means the frame has not published a size yet.
+    pub fn window_size(&self) -> Option<Vector2F> {
+        let size = self.window_size.get();
+        (size.x > 0.0 && size.y > 0.0).then_some(size)
+    }
+
+    /// Publish the window's logical size for the menus and hover cards that
+    /// flip and clamp against it.
+    pub fn set_window_size(&self, size: Vector2F) {
+        if size.x.is_finite() && size.y.is_finite() && size.x > 0.0 && size.y > 0.0 {
+            self.window_size.set(size);
+        }
     }
 }
 
@@ -743,6 +772,8 @@ pub mod file_icon;
 pub mod flex;
 pub mod group_chat_message;
 pub mod group_chat_message_group;
+mod history;
+mod memo;
 pub use group_chat_message::GroupChatMessage;
 pub use group_chat_message_group::GroupChatMessageGroup;
 pub mod header;
@@ -767,6 +798,7 @@ pub mod progress_bar;
 pub mod quick_action_button;
 pub mod rect;
 pub mod right_panel;
+mod row_cache;
 pub mod running_indicator;
 pub mod scrollable;
 pub mod search_input;

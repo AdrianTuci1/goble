@@ -189,6 +189,12 @@ pub struct ConfigFieldSpec {
 /// composer's mode control writes (`goble_ui::ApprovalMode::label`).
 pub const APPROVAL_MODES: &[&str] = &["always-approve", "manual", "plan", "auto-review"];
 
+/// The two Settings → General interface layouts. The stored value is the
+/// kebab-case key; absent means Software Engineering (the product default).
+pub const INTERFACE_LAYOUTS: &[&str] = &["knowledge-work", "software-engineering"];
+/// The conversation column widths Settings → Appearance offers.
+pub const CONVERSATION_WIDTHS: &[&str] = &["narrow", "default", "wide", "fill"];
+
 /// The static field table. One source of truth for the UI rows and for what a
 /// write of that path may contain.
 pub const FIELDS: &[ConfigFieldSpec] = &[
@@ -258,9 +264,54 @@ pub const FIELDS: &[ConfigFieldSpec] = &[
         secret: false,
     },
     ConfigFieldSpec {
+        path: &["app", "font_family"],
+        label: "Font",
+        description: "The interface font, from the bundled families.",
+        kind: FieldKind::Text,
+        default: Some("Google Sans"),
+        page: SettingsPage::Appearance,
+        secret: false,
+    },
+    ConfigFieldSpec {
+        path: &["app", "seasonal_touches"],
+        label: "Seasonal touches",
+        description: "Small holiday details through Jan 1.",
+        kind: FieldKind::Bool,
+        default: Some("false"),
+        page: SettingsPage::Appearance,
+        secret: false,
+    },
+    ConfigFieldSpec {
         path: &["app", "auto_save_on_close"],
         label: "Save on close",
         description: "Save a file pane's edits instead of asking.",
+        kind: FieldKind::Bool,
+        default: Some("false"),
+        page: SettingsPage::Appearance,
+        secret: false,
+    },
+    ConfigFieldSpec {
+        path: &["app", "conversation_width"],
+        label: "Conversation width",
+        description: "Configure the maximum width of the conversation panel.",
+        kind: FieldKind::Enum(CONVERSATION_WIDTHS),
+        default: Some("default"),
+        page: SettingsPage::Appearance,
+        secret: false,
+    },
+    ConfigFieldSpec {
+        path: &["app", "context_quota_indicator"],
+        label: "Context and quota indicator",
+        description: "Show how full the context window is next to the send button. Click it for a breakdown and to see your model quota.",
+        kind: FieldKind::Bool,
+        default: Some("false"),
+        page: SettingsPage::Appearance,
+        secret: false,
+    },
+    ConfigFieldSpec {
+        path: &["app", "screen_reader_mode"],
+        label: "Screen reader mode",
+        description: "Optimize the interface and terminal output for screen readers.",
         kind: FieldKind::Bool,
         default: Some("false"),
         page: SettingsPage::Appearance,
@@ -294,6 +345,24 @@ pub const FIELDS: &[ConfigFieldSpec] = &[
         secret: false,
     },
     ConfigFieldSpec {
+        path: &["app", "interface_layout"],
+        label: "Interface layout",
+        description: "The simplified Knowledge Work or full Software Engineering interface.",
+        kind: FieldKind::Enum(INTERFACE_LAYOUTS),
+        default: Some("software-engineering"),
+        page: SettingsPage::General,
+        secret: false,
+    },
+    ConfigFieldSpec {
+        path: &["app", "reduce_motion"],
+        label: "Reduce motion",
+        description: "Stop ambient motion in the interface.",
+        kind: FieldKind::Bool,
+        default: Some("false"),
+        page: SettingsPage::Appearance,
+        secret: false,
+    },
+    ConfigFieldSpec {
         path: &["app", "vim_mode"],
         label: "Vim mode",
         description: "Modal editing in the rich input.",
@@ -309,6 +378,24 @@ pub const FIELDS: &[ConfigFieldSpec] = &[
         description: "The built-in dark or light scheme.",
         kind: FieldKind::Bool,
         default: Some("true"),
+        page: SettingsPage::Appearance,
+        secret: false,
+    },
+    ConfigFieldSpec {
+        path: &["theme", "mode"],
+        label: "Theme",
+        description: "System, Light or Dark.",
+        kind: FieldKind::Enum(&["system", "light", "dark"]),
+        default: Some("dark"),
+        page: SettingsPage::Appearance,
+        secret: false,
+    },
+    ConfigFieldSpec {
+        path: &["theme", "contrast"],
+        label: "Contrast",
+        description: "Default, or a stronger text and border contrast.",
+        kind: FieldKind::Enum(&["default", "strong"]),
+        default: Some("default"),
         page: SettingsPage::Appearance,
         secret: false,
     },
@@ -1370,12 +1457,21 @@ fn app_view(app: &crate::config::AppConfig) -> AppView {
         auto_approve: app.auto_approve,
         vim_mode: app.vim_mode,
         send_immediately: app.send_immediately,
+        interface_layout: app.interface_layout.clone(),
+        reduce_motion: app.reduce_motion,
+        font_family: app.font_family.clone(),
+        seasonal_touches: app.seasonal_touches,
+        conversation_width: app.conversation_width.clone(),
+        context_quota_indicator: app.context_quota_indicator,
+        screen_reader_mode: app.screen_reader_mode,
     }
 }
 
 fn theme_view(theme: &crate::config::ThemeConfig) -> ThemeView {
     ThemeView {
         dark: Some(theme.dark),
+        mode: theme.mode.clone(),
+        contrast: theme.contrast.clone(),
         preset: theme.preset.clone(),
         accent: theme.accent.clone(),
         primary: theme.primary.clone(),

@@ -8,7 +8,9 @@ use std::sync::Arc;
 
 use chrono::Utc;
 
-use crate::harness::{ChatToolCall, CommandDecision, HarnessEvent, ThinkingMode, ToolCallStatus};
+use crate::harness::{
+    ChatToolCall, CommandDecision, HarnessEvent, PermissionMode, ThinkingMode, ToolCallStatus,
+};
 use crate::llm::{
     CompletionRequest, CompletionStreamEvent, LlmProvider, LlmToolCall, Message, Role,
 };
@@ -461,7 +463,10 @@ async fn turn_suspends_on_command() -> (Store, String, Arc<RecordingRunner>, Vec
     let harness = Harness::new(store.clone())
         .with_llm(llm)
         .with_runner(runner.clone())
-        .with_workspace_dir("/tmp/workspace");
+        .with_workspace_dir("/tmp/workspace")
+        // These tests exercise the suspension mechanics; Requires review is
+        // the mode where every command asks.
+        .with_permission_mode(PermissionMode::AutoReview);
     let events: Vec<_> = harness
         .run_turn(&chat_id, "run echo hi", "mock", "mock")
         .collect()
@@ -1042,7 +1047,9 @@ async fn test_a_suspended_batch_keeps_only_the_call_it_stopped_on() {
             },
         ],
     );
-    let harness = Harness::new(store.clone()).with_llm(llm);
+    let harness = Harness::new(store.clone())
+        .with_llm(llm)
+        .with_permission_mode(PermissionMode::AutoReview);
     let events: Vec<_> = harness
         .run_turn(&chat_id, "where am I?", "mock", "mock")
         .collect()

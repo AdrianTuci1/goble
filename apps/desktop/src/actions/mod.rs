@@ -11,7 +11,7 @@
 //! itself (`make_actions`).
 
 mod make_actions;
-mod pane_ops;
+pub(crate) mod pane_ops;
 pub(crate) mod prompt;
 pub mod settings_actions;
 

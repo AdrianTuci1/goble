@@ -18,11 +18,14 @@ const MARK_PNG: &[u8] = include_bytes!("../../assets/icons/harness-goble.png");
 /// background. A bar that names the native harness carries the octopus only —
 /// the square is the app's frame, and a chip is not the app.
 const OCTOPUS_PNG: &[u8] = include_bytes!("../../assets/icons/goble-octopus.png");
+/// The same octopus at low opacity, for the welcome surface's watermark.
+const FADED_OCTOPUS_PNG: &[u8] = include_bytes!("../../assets/icons/goble-octopus-faded.png");
 
 /// The texture's source key. One mark, one key; the renderer caches the
 /// uploaded texture under it and leaves it alone across frames.
 const MARK_SOURCE: &str = "harness-goble-mark";
 const OCTOPUS_SOURCE: &str = "harness-goble-octopus";
+const FADED_OCTOPUS_SOURCE: &str = "harness-goble-octopus-faded";
 
 struct Pixels {
     width: u32,
@@ -55,12 +58,18 @@ fn octopus_pixels() -> &'static Pixels {
     PIXELS.get_or_init(|| decode(OCTOPUS_PNG))
 }
 
+fn faded_octopus_pixels() -> &'static Pixels {
+    static PIXELS: OnceLock<Pixels> = OnceLock::new();
+    PIXELS.get_or_init(|| decode(FADED_OCTOPUS_PNG))
+}
+
 /// The Goble app mark, drawn as the full-colour artwork.
 pub struct AppMark {
     size: f32,
     /// Whether the mark is drawn with the app's square frame or as the octopus
     /// alone.
     frameless: bool,
+    faded: bool,
     layout_size: Option<Vector2F>,
     origin: Option<Point>,
 }
@@ -70,6 +79,7 @@ impl AppMark {
         Self {
             size,
             frameless: false,
+            faded: false,
             layout_size: None,
             origin: None,
         }
@@ -81,13 +91,27 @@ impl AppMark {
         Self {
             size,
             frameless: true,
+            faded: false,
+            layout_size: None,
+            origin: None,
+        }
+    }
+
+    /// The octopus as a faint watermark (the welcome surface).
+    pub fn faded_octopus(size: f32) -> Self {
+        Self {
+            size,
+            frameless: true,
+            faded: true,
             layout_size: None,
             origin: None,
         }
     }
 
     fn artwork(&self) -> (&'static str, &'static Pixels) {
-        if self.frameless {
+        if self.faded {
+            (FADED_OCTOPUS_SOURCE, faded_octopus_pixels())
+        } else if self.frameless {
             (OCTOPUS_SOURCE, octopus_pixels())
         } else {
             (MARK_SOURCE, pixels())

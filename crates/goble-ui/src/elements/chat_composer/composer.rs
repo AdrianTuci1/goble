@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use super::band::BandCard;
@@ -9,11 +9,13 @@ use crate::elements::conversation_list_item::truncate_with_ellipsis;
 use crate::elements::model_tray::MODEL_MENU_VIEWPORT_INSET;
 use crate::elements::text::measure_text;
 use crate::elements::{
-    popover, harness_bar_mark, AppContext, ApprovalMode, Border, ComposerButton, ComposerModelTray,
+    harness_bar_mark, popover, AppContext, ApprovalMode, Border, ComposerButton, ComposerModelTray,
     ConstrainedBox, Container, ContextPill, CrossAxisAlignment, DiffSummary, EdgeInsets, Element,
-    Empty, Expanded, Fill, Flex, Icon, LayoutContext, MainAxisSize, ModelTrayBounds, ModelTrayKey,
+    Empty, EventContext, Expanded, Fill, Flex, Icon, LayoutContext, MainAxisSize, ModelTrayBounds,
+    ModelTrayKey,
     Padding, PaintContext, PanelScroll, PillTraySide, Point, PopupMenu, PopupMenuItem,
-    PopupMenuPosition, ShortcutHint, SizeConstraint, SlashMenuItem, Spacer, Text, TextArea,
+    PopupMenuPosition, PopupMenuStyle, ShortcutHint, SizeConstraint, SlashMenuItem, Spacer, Text,
+    TextArea,
     Tooltip, TooltipPosition, Wrap, COMPOSER_CONTROL_RADIUS, CONTEXT_PILL_HEIGHT,
     CONTEXT_PILL_LABEL_SIZE,
 };
@@ -45,6 +47,19 @@ pub const TERMINAL_COMPOSER_PLACEHOLDER: &str = "Run any command";
 /// [`CONTEXT_PILL_HEIGHT`], the pill's own.
 const CONTROL_TEXT_SIZE: f32 = CONTEXT_PILL_LABEL_SIZE;
 const CONTROL_H_PAD: f32 = 8.0;
+
+/// The context row's height: one 24pt quiet chip per control, like Pie's
+/// environment / folder / branch row over the editor.
+pub const COMPOSER_CONTEXT_ROW_HEIGHT: f32 = CONTEXT_PILL_HEIGHT;
+/// The air between the context row and the input segment under it.
+pub const COMPOSER_CONTEXT_ROW_GAP: f32 = 6.0;
+/// The horizontal inset of the context row inside the composer card. The
+/// reference row starts 12pt in from the card's inner edge, not the field's
+/// 16pt text inset.
+pub const COMPOSER_CONTEXT_ROW_INSET: f32 = 12.0;
+/// The height a context-bearing composer adds over the bare input card.
+pub const COMPOSER_CONTEXT_BAND_HEIGHT: f32 =
+    COMPOSER_CONTEXT_ROW_HEIGHT + COMPOSER_CONTEXT_ROW_GAP;
 
 /// The composer card's corner radius. The card is the rounded panel every
 /// surface draws — agent chat, shell bar, thread view, custom harness. The
@@ -106,11 +121,10 @@ pub const COMPOSER_HINTS_ROW_HEIGHT: f32 = 13.2;
 /// under it. The row is part of the composer's own height but outside the card,
 /// so the card keeps its measured height whatever the hints say.
 pub const COMPOSER_HINTS_GAP: f32 = 6.0;
-/// The height of the floating composer card without instructions: the 12pt
-/// surface gutter under the card, the card's own 6pt casing, the input segment
-/// and the other 6pt casing. There is no context band any more — the owner
-/// removed the directory/branch controls, so the card is one input segment
-/// (owner: "nu mai oferim composer dublu").
+/// The height of the floating composer card without instructions or a context
+/// row: the 12pt surface gutter under the card, the card's own 6pt casing, the
+/// input segment and the other 6pt casing. A composer that draws the Pie-style
+/// context row adds [`COMPOSER_CONTEXT_BAND_HEIGHT`] over this.
 pub const COMPOSER_CARD_RESERVED_HEIGHT: f32 =
     COMPOSER_CARD_GUTTER + COMPOSER_CARD_INSET * 2.0 + COMPOSER_INPUT_MIN_HEIGHT;
 /// The height a host reserves for the whole rich input: the card plus the fixed
@@ -121,13 +135,31 @@ pub const COMPOSER_CARD_RESERVED_HEIGHT: f32 =
 /// band form lays out the same height (the folded gutter becomes
 /// [`COMPOSER_BAND_BOTTOM_INSET`], which pays for the same row), so a terminal
 /// bar and an agent input are identical in height.
-pub const COMPOSER_BAR_RESERVED_HEIGHT: f32 =
-    COMPOSER_CARD_RESERVED_HEIGHT + COMPOSER_HINTS_GAP + COMPOSER_HINTS_ROW_HEIGHT;
+pub const COMPOSER_BAR_RESERVED_HEIGHT: f32 = COMPOSER_CARD_RESERVED_HEIGHT
+    + COMPOSER_CONTEXT_BAND_HEIGHT
+    + COMPOSER_HINTS_GAP
+    + COMPOSER_HINTS_ROW_HEIGHT;
 /// The environment menu is wider than the other dropdowns: its rows carry a
-/// description line under the label ("Clones this repo in a cloud
-/// environment…"), and the reference shows it cut with an ellipsis on one line
-/// rather than wrapped inside the row.
-const ENVIRONMENT_MENU_WIDTH: f32 = 308.0;
+/// description line under the label ("Runs in a cloud environment"), and the
+/// reference shows it on one line rather than wrapped inside the row.
+const ENVIRONMENT_MENU_WIDTH: f32 = 300.0;
+/// The SSH flyout's reference casing is wider than the environment menu: the
+/// search field, the two group headings and the host rows share one column.
+const SSH_MENU_WIDTH: f32 = 286.0;
+/// The project tray is a short list of project rows.
+const PROJECT_MENU_WIDTH: f32 = 262.0;
+/// The branch tray carries the project header, the branch rows and the
+/// two-line "Work in a New Worktree" action.
+const BRANCH_MENU_WIDTH: f32 = 300.0;
+/// The gap between two context chips, and between two wrapped runs of them.
+/// The reference keeps the chips tight so all three fit at the minimum width.
+pub const CONTEXT_CHIP_GAP: f32 = 4.0;
+pub const CONTEXT_CHIP_ROW_GAP: f32 = 2.0;
+/// The widest a single chip's label may grow before it ellipsizes. One long
+/// name never pushes a chip (or the row) past the pane.
+const CONTEXT_ENVIRONMENT_LABEL_MAX: f32 = 150.0;
+const CONTEXT_PROJECT_LABEL_MAX: f32 = 160.0;
+const CONTEXT_BRANCH_LABEL_MAX: f32 = 116.0;
 
 /// DSH's trigger cap (`.trigger { max-width: 360px }`): the chip never grows
 /// past it. A longer model name ellipsizes, and the effort gives its space up
@@ -214,6 +246,26 @@ enum AttachAction {
     Voice,
 }
 
+/// A queued insertion from a Side Question, drawn as a tinted blue chip over
+/// the MAIN conversation's composer. The chip is information plus a dismiss:
+/// the prompt itself is carried by the host and merged into the next send.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QueuedInsertChip {
+    /// The short side-question title, drawn in the accent blue.
+    pub title: String,
+    /// The muted continuation or truncation under it.
+    pub detail: String,
+}
+
+impl QueuedInsertChip {
+    pub fn new(title: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            detail: detail.into(),
+        }
+    }
+}
+
 pub struct ChatComposer {
     pub(super) value: Rc<RefCell<String>>,
     /// Where the editor's insertion beam sits (a character index into `value`).
@@ -222,6 +274,11 @@ pub struct ChatComposer {
     caret: Rc<RefCell<usize>>,
     placeholder: String,
     attachments: Vec<String>,
+    /// A queued Side Question insertion over the editor: the tinted blue chip
+    /// the MAIN composer shows until it is sent or dismissed.
+    queued_insert: Option<QueuedInsertChip>,
+    /// Fires when the queued insertion's own dismiss is pressed.
+    on_dismiss_queued_insert: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
     model_label: Option<String>,
     /// The CLI harness the draft goes to, when this pane runs a custom harness:
     /// the footer draws its mark in place of the model and approval controls,
@@ -280,7 +337,32 @@ pub struct ChatComposer {
     harness_icon: &'static str,
     harness_menu_items: Vec<PopupMenuItem>,
     harness_menu_open: Rc<RefCell<bool>>,
+    /// The open environment flyout's parent row, its keyboard row and whether
+    /// it was opened from the keyboard. App-owned so the SSH submenu survives
+    /// the per-frame rebuild.
+    harness_submenu_index: Option<Rc<RefCell<Option<usize>>>>,
+    harness_submenu_highlight: Option<Rc<RefCell<usize>>>,
+    harness_submenu_keyboard: Option<Rc<Cell<bool>>>,
     on_select_harness_item: Option<Rc<RefCell<dyn FnMut(usize) + 'static>>>,
+    /// Whether the Pie-style context row over the editor is drawn. Hosts that
+    /// still call `with_context_above_editor(true)` opt in; the row appears
+    /// only when the host wired a label or a menu for at least one chip.
+    context_row: bool,
+    /// The folder chip: the working directory's display name and the tray that
+    /// moves the pane to another folder. The same app-owned plumbing the old
+    /// folder band used, now drawn as one quiet chip.
+    dir_label: String,
+    dir_menu_items: Vec<PopupMenuItem>,
+    dir_menu_open: Rc<RefCell<bool>>,
+    dir_menu_highlight: Rc<RefCell<Option<usize>>>,
+    on_select_dir_item: Option<Rc<RefCell<dyn FnMut(usize) + 'static>>>,
+    /// The branch chip: the current git branch and its tray. Empty outside a
+    /// repository, which hides the chip (the folder still shows).
+    branch_label: String,
+    branch_menu_items: Vec<PopupMenuItem>,
+    branch_menu_open: Rc<RefCell<bool>>,
+    branch_menu_highlight: Rc<RefCell<Option<usize>>>,
+    on_select_branch_item: Option<Rc<RefCell<dyn FnMut(usize) + 'static>>>,
     /// The command the harness is waiting on an approval for (A6). The approval
     /// card itself is drawn by the transcript at the end of the agent's output;
     /// the composer keeps the proposal so its keys answer the decision.
@@ -458,6 +540,8 @@ impl ChatComposer {
             caret: Rc::new(RefCell::new(0)),
             placeholder: String::from(AGENT_COMPOSER_PLACEHOLDER),
             attachments: Vec::new(),
+            queued_insert: None,
+            on_dismiss_queued_insert: None,
             model_label: None,
             agent_harness: None,
             focused: false,
@@ -510,7 +594,21 @@ impl ChatComposer {
             harness_icon: "environment-computer",
             harness_menu_items: Vec::new(),
             harness_menu_open: Rc::new(RefCell::new(false)),
+            harness_submenu_index: None,
+            harness_submenu_highlight: None,
+            harness_submenu_keyboard: None,
             on_select_harness_item: None,
+            context_row: false,
+            dir_label: String::new(),
+            dir_menu_items: Vec::new(),
+            dir_menu_open: Rc::new(RefCell::new(false)),
+            dir_menu_highlight: Rc::new(RefCell::new(None)),
+            on_select_dir_item: None,
+            branch_label: String::new(),
+            branch_menu_items: Vec::new(),
+            branch_menu_open: Rc::new(RefCell::new(false)),
+            branch_menu_highlight: Rc::new(RefCell::new(None)),
+            on_select_branch_item: None,
             proposal: None,
             proposal_selected: Rc::new(RefCell::new(0)),
             on_decision: None,
@@ -539,6 +637,20 @@ impl ChatComposer {
         self
     }
 
+    /// Queue a Side Question insertion above the editor. The chip is the
+    /// MAIN conversation's own reminder that the next send carries the side
+    /// question; the footer below stays untouched.
+    pub fn with_queued_insert(mut self, chip: Option<QueuedInsertChip>) -> Self {
+        self.queued_insert = chip;
+        self
+    }
+
+    /// Dismiss the queued insertion without sending it.
+    pub fn with_on_dismiss_queued_insert<F: FnMut() + 'static>(mut self, callback: F) -> Self {
+        self.on_dismiss_queued_insert = Some(Rc::new(RefCell::new(callback)));
+        self
+    }
+
     /// Name the CLI harness this pane's draft goes to. A custom harness owns
     /// its own model and approval policy, so its mark is the footer's only
     /// agent control; the model and approval switchers are the native agent's
@@ -553,13 +665,17 @@ impl ChatComposer {
         self
     }
 
-    /// Retired: the owner removed the directory control from the composer, so
-    /// the shared input no longer has a folder band ("nu mai oferim control pe
-    /// foldere"). The call sites still pass their labels while the surrounding
-    /// lanes are reworked; they are accepted and ignored here.
-    #[doc(hidden)]
-    pub fn with_path_label(self, _path: impl Into<String>) -> Self {
+    /// The folder chip's label: the working directory's display name, drawn
+    /// quiet and muted over the editor. The old folder band's label, now a
+    /// single chip in the unified context row.
+    pub fn with_dir_label(mut self, label: impl Into<String>) -> Self {
+        self.dir_label = label.into();
         self
+    }
+
+    /// Alias for [`Self::with_dir_label`], kept for the shell bar's call site.
+    pub fn with_path_label(self, path: impl Into<String>) -> Self {
+        self.with_dir_label(path)
     }
 
     /// Retired with [`Self::with_path_label`]: the single composer names no
@@ -601,53 +717,72 @@ impl ChatComposer {
         self
     }
 
-    /// Retired: the working-directory dropdown left the composer with the
-    /// folder band. Accepted and ignored so the call sites keep compiling.
-    #[doc(hidden)]
-    pub fn with_dir_menu<F: FnMut(usize) + 'static>(
-        self,
-        _items: Vec<PopupMenuItem>,
-        _open: Rc<RefCell<bool>>,
-        callback: F,
+    /// Share the environment tray's flyout state with the app, so the SSH Host
+    /// submenu stays open across the per-frame rebuild and the keyboard can
+    /// walk into it.
+    pub fn with_harness_submenu_state(
+        mut self,
+        index: Rc<RefCell<Option<usize>>>,
+        highlight: Rc<RefCell<usize>>,
+        keyboard: Rc<Cell<bool>>,
     ) -> Self {
-        let _ = callback;
+        self.harness_submenu_index = Some(index);
+        self.harness_submenu_highlight = Some(highlight);
+        self.harness_submenu_keyboard = Some(keyboard);
         self
     }
 
-    /// Retired with [`Self::with_dir_menu`].
+    /// The folder chip's dropdown: the rows the host read from the machine and
+    /// the callback a picked row goes through. The composer only draws the tray;
+    /// moving the pane is the app's action.
+    pub fn with_dir_menu<F: FnMut(usize) + 'static>(
+        mut self,
+        items: Vec<PopupMenuItem>,
+        open: Rc<RefCell<bool>>,
+        callback: F,
+    ) -> Self {
+        self.dir_menu_items = items;
+        self.dir_menu_open = open;
+        self.on_select_dir_item = Some(Rc::new(RefCell::new(callback)));
+        self
+    }
+
+    /// Share the folder tray's scroll offset with the host.
     #[doc(hidden)]
     pub fn with_dir_menu_scroll(self, _scroll: PanelScroll) -> Self {
         self
     }
 
-    /// Retired with [`Self::with_dir_menu`].
-    #[doc(hidden)]
-    pub fn with_dir_menu_highlight(self, _highlight: Rc<RefCell<Option<usize>>>) -> Self {
+    /// Share the folder tray's keyboard highlight with the host.
+    pub fn with_dir_menu_highlight(mut self, highlight: Rc<RefCell<Option<usize>>>) -> Self {
+        self.dir_menu_highlight = highlight;
         self
     }
 
-    /// Retired: the branch control left the composer with the folder band.
-    /// Accepted and ignored.
-    #[doc(hidden)]
-    pub fn with_branch_label(self, _label: impl Into<String>) -> Self {
+    /// The branch chip's label. An empty label hides the chip entirely, which
+    /// is what a folder outside a git repository passes.
+    pub fn with_branch_label(mut self, label: impl Into<String>) -> Self {
+        self.branch_label = label.into();
         self
     }
 
-    /// Retired with [`Self::with_branch_label`].
-    #[doc(hidden)]
+    /// The branch chip's dropdown: the repository's branches and the callback a
+    /// picked row goes through.
     pub fn with_branch_menu<F: FnMut(usize) + 'static>(
-        self,
-        _items: Vec<PopupMenuItem>,
-        _open: Rc<RefCell<bool>>,
+        mut self,
+        items: Vec<PopupMenuItem>,
+        open: Rc<RefCell<bool>>,
         callback: F,
     ) -> Self {
-        let _ = callback;
+        self.branch_menu_items = items;
+        self.branch_menu_open = open;
+        self.on_select_branch_item = Some(Rc::new(RefCell::new(callback)));
         self
     }
 
-    /// Retired with [`Self::with_branch_label`].
-    #[doc(hidden)]
-    pub fn with_branch_menu_highlight(self, _highlight: Rc<RefCell<Option<usize>>>) -> Self {
+    /// Share the branch tray's keyboard highlight with the host.
+    pub fn with_branch_menu_highlight(mut self, highlight: Rc<RefCell<Option<usize>>>) -> Self {
+        self.branch_menu_highlight = highlight;
         self
     }
 
@@ -760,6 +895,14 @@ impl ChatComposer {
                 *self.model_index.borrow_mut() = target;
                 true
             }
+            "Home" | "End" => {
+                let len = self.model_menu_items.len();
+                if len == 0 {
+                    return true;
+                }
+                *self.model_index.borrow_mut() = if key == "Home" { 0 } else { len - 1 };
+                true
+            }
             // Cmd/Ctrl+Enter is the host's own gesture (a new conversation), so
             // it falls through to the editor even with the band up.
             "Enter" | "Tab" if !modifiers.command && !modifiers.ctrl && !modifiers.shift => {
@@ -812,6 +955,7 @@ impl ChatComposer {
         ) {
             ModelTrayKey::Ignored => false,
             ModelTrayKey::Moved
+            | ModelTrayKey::Filtered
             | ModelTrayKey::DrillModel
             | ModelTrayKey::DrillEffort
             | ModelTrayKey::Back => true,
@@ -871,6 +1015,18 @@ impl ChatComposer {
                 } else {
                     selected.saturating_sub(1)
                 };
+                *self.slash_index.borrow_mut() = target;
+                if let Some(cb) = self.on_slash_move.clone() {
+                    (cb.borrow_mut())(target);
+                }
+                true
+            }
+            "Home" | "End" => {
+                let len = self.slash_items.len();
+                if len == 0 {
+                    return true;
+                }
+                let target = if key == "Home" { 0 } else { len - 1 };
                 *self.slash_index.borrow_mut() = target;
                 if let Some(cb) = self.on_slash_move.clone() {
                     (cb.borrow_mut())(target);
@@ -969,10 +1125,14 @@ impl ChatComposer {
         self
     }
 
-    /// Kept for hosts that still pass it: the unified composer card always
-    /// draws its context band over the input segment, so the flag changes
-    /// nothing. The terminal bar and the agent input are the same card.
-    pub fn with_context_above_editor(self, _above: bool) -> Self {
+    /// Draw the Pie-style context row over the editor: environment, folder and
+    /// branch as three quiet dropdown chips. The row is only painted when the
+    /// host both opts in here and wired at least one chip, so a bare composer
+    /// stays one input card; a host that turns the row off keeps every label
+    /// and tray wired but draws no row (the chat view retires it once the
+    /// transcript has its first message).
+    pub fn with_context_above_editor(mut self, above: bool) -> Self {
+        self.context_row = above;
         self
     }
 
@@ -1384,42 +1544,146 @@ impl ChatComposer {
         )
     }
 
-    /// The environment control in the composer's footer: icon-only, naming
-    /// where the draft's turn runs (a computer, a cloud). The owner allowed the
-    /// old top-band pill to move down here, so the single composer keeps the
-    /// environment without a second context row. The host's label is the
-    /// tooltip, and the tray opens leftwards from the control's edge.
-    fn environment_control(&self, app: &AppContext) -> Option<Box<dyn Element>> {
-        let label = self
+    /// The Pie-style context row over the editor: where the turn runs, which
+    /// folder it runs in and (inside a repository) which branch. Each control is
+    /// one quiet [`ContextPill`]: muted 13pt label, 14pt leading glyph, a 6pt
+    /// gap and a 12pt chevron, with no border or fill at rest and a hover band.
+    ///
+    /// The row is left-aligned with an even gap, the reference's three chips.
+    /// The host owns every value and every tray; an empty folder or branch
+    /// simply leaves that chip out, so a no-git folder shows two chips and a
+    /// pane with no host context shows none.
+    fn context_row(&self, app: &AppContext) -> Option<Box<dyn Element>> {
+        // The host decides whether this surface introduces a conversation with
+        // the row at all; a host that turned it off keeps every label and menu
+        // wired but draws none of them. (The chat view retires the row once the
+        // transcript has its first message, so the same rich composer stays.)
+        if !self.context_row {
+            return None;
+        }
+        // The row is the card's inner width less the row's own 12pt inset on
+        // each side. A single label may use all of it; three chips that no
+        // longer fit wrap onto another line, and a name too long even for a
+        // line of its own is cut with an ellipsis instead of pushing the card
+        // out of the pane.
+        let available = self
+            .layout_width
+            .map(|width| {
+                (width - COMPOSER_CARD_INSET * 2.0 - COMPOSER_CONTEXT_ROW_INSET * 2.0).max(0.0)
+            })
+            .filter(|width| width.is_finite());
+        let label_cap = available.map(|width| (width - 52.0).max(36.0));
+        let mut chips: Vec<Box<dyn Element>> = Vec::new();
+        // The Pie popovers' own measured scale: 14pt labels, 12pt descriptions,
+        // a darker `Surface` casing and the reference's `SurfaceRaised` hover
+        // band. The `…` names in the chip stay one line.
+        let menu_style = PopupMenuStyle {
+            submenu_width: Some(SSH_MENU_WIDTH),
+            ..PopupMenuStyle::popover()
+        };
+        if let Some(label) = self
             .harness_label
             .clone()
-            .filter(|label| !label.trim().is_empty())?;
-        let icon = ComposerButton::new(
-            Icon::new(self.harness_icon)
-                .with_size(16.0)
-                .with_theme_color(ColorToken::Muted, app)
-                .finish(),
-        )
-        .with_height(CONTEXT_PILL_HEIGHT)
-        .with_h_pad(6.0)
-        .with_radius(COMPOSER_CONTROL_RADIUS)
-        .finish();
-        let trigger = Tooltip::new(icon, format!("Environment · {label}"))
-            .with_position(TooltipPosition::Above)
+            .filter(|label| !label.trim().is_empty())
+        {
+            let mut chip = ContextPill::new(self.harness_icon, label)
+                .with_tooltip("Where this turn runs")
+                .with_max_label_width(label_cap.unwrap_or(CONTEXT_ENVIRONMENT_LABEL_MAX));
+            if let Some(cb) = self.on_select_harness_item.clone() {
+                chip = chip
+                    .with_menu(
+                        self.harness_menu_items.clone(),
+                        self.harness_menu_open.clone(),
+                        move |idx| (cb.borrow_mut())(idx),
+                    )
+                    .with_tray_side(PillTraySide::Above)
+                    .with_menu_style(menu_style)
+                    .with_menu_max_width(ENVIRONMENT_MENU_WIDTH);
+                if let (Some(index), Some(highlight), Some(keyboard)) = (
+                    self.harness_submenu_index.clone(),
+                    self.harness_submenu_highlight.clone(),
+                    self.harness_submenu_keyboard.clone(),
+                ) {
+                    chip = chip.with_submenu_state(index, highlight, keyboard);
+                }
+            }
+            chips.push(chip.finish(app));
+        }
+        // The project chip is always one of the three: when no project is
+        // bound it says "No Project" rather than inviting a folder choice.
+        if self.on_select_dir_item.is_some() || !self.dir_label.trim().is_empty() {
+            let label = if self.dir_label.trim().is_empty() {
+                "No Project".to_string()
+            } else {
+                self.dir_label.clone()
+            };
+            let mut chip = ContextPill::new("folder", label.clone())
+                .with_tooltip("Project")
+                .with_max_label_width(label_cap.unwrap_or(CONTEXT_PROJECT_LABEL_MAX));
+            if label == "No Project" {
+                chip = chip.without_icon();
+            }
+            if let Some(cb) = self.on_select_dir_item.clone() {
+                chip = chip
+                    .with_menu(
+                        self.dir_menu_items.clone(),
+                        self.dir_menu_open.clone(),
+                        move |idx| (cb.borrow_mut())(idx),
+                    )
+                    .with_highlight_index(self.dir_menu_highlight.clone())
+                    .with_tray_side(PillTraySide::Above)
+                    .with_menu_style(menu_style)
+                    .with_menu_max_width(PROJECT_MENU_WIDTH);
+            }
+            chips.push(chip.finish(app));
+        }
+        let has_project = !self.dir_label.trim().is_empty();
+        if has_project && !self.branch_label.trim().is_empty() {
+            let mut chip = ContextPill::new("branch", self.branch_label.clone())
+                .with_tooltip("Git branch")
+                .with_max_label_width(label_cap.unwrap_or(CONTEXT_BRANCH_LABEL_MAX));
+            if let Some(cb) = self.on_select_branch_item.clone() {
+                chip = chip
+                    .with_menu(
+                        self.branch_menu_items.clone(),
+                        self.branch_menu_open.clone(),
+                        move |idx| (cb.borrow_mut())(idx),
+                    )
+                    .with_highlight_index(self.branch_menu_highlight.clone())
+                    .with_tray_side(PillTraySide::Above)
+                    .with_menu_style(menu_style)
+                    .with_menu_max_width(BRANCH_MENU_WIDTH);
+            }
+            chips.push(chip.finish(app));
+        }
+        if chips.is_empty() {
+            return None;
+        }
+        let row = Wrap::row()
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(CONTEXT_CHIP_GAP)
+            .with_run_spacing(CONTEXT_CHIP_ROW_GAP)
+            .with_children(chips)
             .finish();
-        let Some(cb) = self.on_select_harness_item.clone() else {
-            return Some(trigger);
-        };
+        let row = Padding::new(
+            row,
+            EdgeInsets::new(COMPOSER_CONTEXT_ROW_INSET, 0.0, COMPOSER_CONTEXT_ROW_INSET, 0.0),
+        )
+        .finish();
+        // The chips' trays are popovers, not in-flow children: while one is
+        // open the whole row rides the frame's last-painted layer so the input
+        // segment below cannot cover the tray (the SSH flyout is taller than the
+        // composer). The element still lays out and dispatches where it sits.
         Some(
-            PopupMenu::new(trigger, self.harness_menu_items.clone())
-                .with_open(self.harness_menu_open.clone())
-                // The control lives at the footer's trailing end, so the tray
-                // opens above it and grows leftwards (end-aligned), keeping the
-                // whole casing inside the composer card.
-                .with_position(PopupMenuPosition::AboveEnd)
-                .with_max_width(ENVIRONMENT_MENU_WIDTH)
-                .with_on_select(move |idx| (cb.borrow_mut())(idx))
-                .finish(),
+            DeferredContextRow::new(
+                row,
+                vec![
+                    self.harness_menu_open.clone(),
+                    self.dir_menu_open.clone(),
+                    self.branch_menu_open.clone(),
+                ],
+            )
+            .finish(),
         )
     }
 
@@ -1501,7 +1765,7 @@ impl ChatComposer {
             .with_spacing(4.0)
             .with_child(
                 Text::new(text)
-                    .with_theme_color(ColorToken::Muted, app)
+                    .with_theme_color(ColorToken::Text, app)
                     .with_font_size(CONTROL_TEXT_SIZE)
                     .finish(),
             );
@@ -1621,6 +1885,7 @@ impl ChatComposer {
                     mode.display_description()
                 ))
                 .with_tray_side(PillTraySide::Above)
+                .with_menu_style(PopupMenuStyle::popover())
                 .with_menu_max_width(popover::WIDTH);
         if let Some(cb) = self.on_select_approval_mode.clone() {
             let items = ApprovalMode::DISPLAY_ORDER
@@ -1927,6 +2192,71 @@ impl ChatComposer {
         .finish()
     }
 
+    /// The queued Side Question insertion: a tinted blue rounded chip with
+    /// the side-question glyph, the short title in the accent ink, the muted
+    /// continuation under it, and its own dismiss. It sits over the editor and
+    /// leaves the composer's footer exactly as it was.
+    fn queued_insert_row(&self, chip: &QueuedInsertChip, app: &AppContext) -> Box<dyn Element> {
+        let accent = app.theme.color(ColorToken::Accent);
+        let muted = app.theme.color(ColorToken::Muted);
+        // A tint of the accent, never a second surface: the chip reads as
+        // "queued context", not as another field.
+        let tint = app.theme.color(ColorToken::ContentBg).mix(&accent, 0.18);
+        let mut row = Flex::row()
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(6.0)
+            .with_child(
+                Icon::new("side-question")
+                    .with_size(14.0)
+                    .with_color(accent)
+                    .finish(),
+            )
+            .with_child(
+                ConstrainedBox::new(
+                    Flex::column()
+                        .with_main_axis_size(MainAxisSize::Min)
+                        .with_cross_axis_alignment(CrossAxisAlignment::Start)
+                        .with_child(
+                            Text::new(chip.title.clone())
+                                .with_color(accent)
+                                .with_font_size(CONTROL_TEXT_SIZE)
+                                .with_max_lines(1)
+                                .finish(),
+                        )
+                        .with_child(
+                            Text::new(chip.detail.clone())
+                                .with_color(muted)
+                                .with_font_size(CONTROL_TEXT_SIZE)
+                                .with_max_lines(1)
+                                .finish(),
+                        )
+                        .finish(),
+                )
+                .with_max_width(360.0)
+                .finish(),
+            );
+        if let Some(callback) = self.on_dismiss_queued_insert.clone() {
+            row = row.with_child(
+                ComposerButton::new(
+                    Icon::new("x-close")
+                        .with_size(12.0)
+                        .with_color(muted)
+                        .finish(),
+                )
+                .with_height(18.0)
+                .with_h_pad(3.0)
+                .with_radius(9.0)
+                .with_on_click(move || (callback.borrow_mut())())
+                .finish(),
+            );
+        }
+        Container::new(row.finish())
+            .with_background(Fill::Solid(tint))
+            .with_corner_radius(COMPOSER_CONTROL_RADIUS)
+            .with_padding(EdgeInsets::new(8.0, 5.0, 8.0, 5.0))
+            .finish()
+    }
+
     /// Rebuild the rich-input tree.
     ///
     /// One card, two segments, whichever surface this is: the **context band**
@@ -1981,6 +2311,9 @@ impl ChatComposer {
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
             .with_main_axis_size(MainAxisSize::Min)
             .with_spacing(COMPOSER_FOOTER_GAP);
+        if let Some(chip) = &self.queued_insert {
+            input = input.with_child(self.queued_insert_row(chip, app));
+        }
         if !self.attachments.is_empty() {
             let mut attachment_row = Wrap::row()
                 .with_cross_axis_alignment(CrossAxisAlignment::Center)
@@ -2096,15 +2429,21 @@ impl ChatComposer {
             .finish();
 
         // One composer, one card, one fixed instruction row under it. The card
-        // is the input segment in its casing; the row is right-aligned under
-        // the card, outside its painted surface, so no draft, hint or wrap can
-        // change the card's height.
+        // holds the Pie-style context row over the input segment; the row is
+        // right-aligned under the card, outside its painted surface, so no
+        // draft, hint or wrap can change the card's height.
+        let context = self.context_row(app);
         let card: Box<dyn Element> = match self.band_bottom_radius {
             Some(panel_radius) => {
                 let mut inner = Flex::column()
                     .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-                    .with_main_axis_size(MainAxisSize::Min)
-                    .with_child(input_segment);
+                    .with_main_axis_size(MainAxisSize::Min);
+                if let Some(context) = context {
+                    inner = inner
+                        .with_spacing(COMPOSER_CONTEXT_ROW_GAP)
+                        .with_child(context);
+                }
+                inner = inner.with_child(input_segment);
                 if let Some(hints) = self.instructions_row(app) {
                     inner = inner.with_spacing(COMPOSER_HINTS_GAP).with_child(
                         // The band's own casing is 6; six more points put the
@@ -2115,7 +2454,17 @@ impl ChatComposer {
                 self.into_band(inner.finish(), app, panel_radius)
             }
             None => {
-                let card = self.into_card(input_segment, app);
+                let body = match context {
+                    Some(context) => Flex::column()
+                        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+                        .with_main_axis_size(MainAxisSize::Min)
+                        .with_spacing(COMPOSER_CONTEXT_ROW_GAP)
+                        .with_child(context)
+                        .with_child(input_segment)
+                        .finish(),
+                    None => input_segment,
+                };
+                let card = self.into_card(body, app);
                 match self.instructions_row(app) {
                     Some(hints) => Flex::column()
                         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
@@ -2367,5 +2716,76 @@ impl Element for ChatComposer {
             }
         }
         false
+    }
+}
+
+/// A context row whose open popover must paint above the composer's input
+/// segment. It lays out and dispatches in place; while any tray is open it is
+/// queued on [`AppContext::hover_chips`] (the frame's last layer) instead of
+/// painting in child order.
+struct DeferredContextRow {
+    inner: Rc<RefCell<Box<dyn Element>>>,
+    open: Vec<Rc<RefCell<bool>>>,
+    size: Option<Vector2F>,
+    origin: Option<Point>,
+}
+
+impl DeferredContextRow {
+    fn new(inner: Box<dyn Element>, open: Vec<Rc<RefCell<bool>>>) -> Self {
+        Self {
+            inner: Rc::new(RefCell::new(inner)),
+            open,
+            size: None,
+            origin: None,
+        }
+    }
+
+    fn finish(self) -> Box<dyn Element> {
+        Box::new(self)
+    }
+
+    fn is_open(&self) -> bool {
+        self.open.iter().any(|flag| *flag.borrow())
+    }
+}
+
+impl Element for DeferredContextRow {
+    fn layout(
+        &mut self,
+        constraint: SizeConstraint,
+        ctx: &mut LayoutContext,
+        app: &AppContext,
+    ) -> Vector2F {
+        let size = self.inner.borrow_mut().layout(constraint, ctx, app);
+        self.size = Some(size);
+        size
+    }
+
+    fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, app: &AppContext) {
+        self.origin = Some(Point::from_vec2f(origin, Default::default()));
+        if self.is_open() {
+            app.hover_chips
+                .borrow_mut()
+                .push_shared(origin, Rc::clone(&self.inner));
+        } else {
+            self.inner.borrow_mut().paint(origin, ctx, app);
+        }
+    }
+
+    fn size(&self) -> Option<Vector2F> {
+        self.size
+    }
+
+    fn origin(&self) -> Option<Point> {
+        self.origin
+    }
+
+    fn dispatch_event(
+        &mut self,
+        event: &DispatchedEvent,
+        ctx: &mut EventContext,
+        app: &AppContext,
+    ) -> bool {
+        self.inner.borrow_mut().dispatch_event(event, ctx, app)
     }
 }

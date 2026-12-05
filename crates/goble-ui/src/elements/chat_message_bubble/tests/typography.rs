@@ -162,8 +162,8 @@ fn every_chat_surface_draws_dsh_type() {
     assert_eq!(weight, FontWeight::Regular);
     assert_eq!(run_family, family);
 
-    // A tool row: 13 / 24, regular, quiet ink, prose family, and no leading
-    // glyph at all — DSH's plain nested text row.
+    // A tool row: the body's 14 / 24, regular, quiet ink, prose family, and no
+    // leading glyph at all — DSH's plain nested text row.
     let (commands, _) = paint_tool_calls(vec![call(
         "credentials",
         r#"{"agent_id":"researcher"}"#,
@@ -179,8 +179,8 @@ fn every_chat_surface_draws_dsh_type() {
         "the tool row draws no glyph, got {commands:?}"
     );
     let (size, line, color, weight, run_family) = runmatching(&commands, "credentials");
-    approx("tool row size", size, 13.0);
-    approx("tool row line", line, chat_typography::ROW_LH);
+    approx("tool row size", size, 14.0);
+    approx("tool row line", line, chat_typography::BODY_LH);
     assert_eq!(
         color,
         app.theme.color(ColorToken::Muted),
@@ -276,10 +276,20 @@ fn the_user_bubble_is_right_aligned_and_capped() {
         band.0.max_x(),
         width - chat_typography::USER_BUBBLE_RIGHT_INSET,
     );
-    approx(
-        "the narrow lane's 82% cap",
-        band.0.width(),
-        chat_typography::user_bubble_max_width(width),
+    // The narrow lane takes the 82% cap rather than the 70.2% one. The
+    // bubble hugs its long prompt up to that cap; exact glyph advances can
+    // leave the final word on the line under the cap instead of a rounded-up
+    // pixel per character past it.
+    let narrow_cap = chat_typography::user_bubble_max_width(width);
+    assert!(
+        band.0.width() <= narrow_cap + 0.01,
+        "the narrow lane never passes its 82% cap: {} against {narrow_cap}",
+        band.0.width()
+    );
+    assert!(
+        band.0.width() > narrow_cap * 0.9,
+        "the long prompt fills most of its cap rather than falling back to 70.2%: {} against {narrow_cap}",
+        band.0.width()
     );
     approx("the user bubble's radius", band.1, 20.0);
     // The long prompt wraps, so its height is a whole number of 14 / 22 lines
@@ -332,7 +342,7 @@ fn the_user_bubble_is_right_aligned_and_capped() {
             ..
         } = command
         {
-            let advance = crate::platform::text_atlas::advance_width(
+            let advance = crate::platform::text_atlas::advance_width_exact(
                 text,
                 *font_size,
                 *font_weight,
@@ -356,7 +366,7 @@ fn the_user_bubble_is_right_aligned_and_capped() {
             ..
         } = command
         {
-            let advance = crate::platform::text_atlas::advance_width(
+            let advance = crate::platform::text_atlas::advance_width_exact(
                 text,
                 *font_size,
                 *font_weight,
@@ -438,9 +448,8 @@ fn settings_remain_the_source_of_truth() {
 
     // Appearance overrides: both ink channels are read through the theme.
     let primary = ColorU::new(10, 20, 30, 255);
-    let secondary = ColorU::new(200, 180, 160, 255);
     let mut app = AppContext::default();
-    app.theme = Theme::dark().with_overrides(Some(primary), Some(secondary), None, None, None);
+    app.theme = Theme::dark().with_overrides(Some(primary), None, None, None, None);
     let (commands, _) = fragments_commands(
         &app,
         ChatRole::Assistant,
@@ -462,8 +471,8 @@ fn settings_remain_the_source_of_truth() {
     let commands = paint_bubble_at(&mut bubble, &app, width);
     assert_eq!(
         runmatching(&commands, "credentials").2,
-        secondary,
-        "the process-row ink follows the Appearance override"
+        app.theme.colors.muted,
+        "the process-row ink keeps the palette's muted tone; Secondary is a panel tone"
     );
 
     // Palette switch: light and a preset resolve their own tokens.
@@ -672,7 +681,7 @@ fn a_tool_row_is_twenty_four_high_with_no_leading_mark() {
     );
 
     let (words_origin, words_size, words_lh) = run_containing(&commands, "credentials");
-    approx("the words' font size", words_size, 13.0);
+    approx("the words' font size", words_size, 14.0);
     approx(
         "the words' line box is DSH's 24 px",
         words_size * words_lh,
@@ -743,8 +752,8 @@ fn the_code_banner_has_its_own_line_height() {
 fn the_tool_body_card_sits_four_px_under_its_row() {
     let app = AppContext::default();
     let call = call(
-        "read_file",
-        r#"{"path":"src/lib.rs"}"#,
+        "run_command",
+        r#"{"command":"cargo test -p goble-ui"}"#,
         ToolCallStatus::Finished,
         Some("fn main() {}\n"),
     );
@@ -757,23 +766,22 @@ fn the_tool_body_card_sits_four_px_under_its_row() {
         fold,
         600.0,
     );
-    let words_y = run_containing(&commands, "Read").0.y;
+    let words_y = run_containing(&commands, "Run").0.y;
     let card_radius = chat_typography::card_radius(&app);
     let card = commands
         .iter()
         .find_map(|command| match command {
-            RenderCommand::FillRect {
+            RenderCommand::StrokeRect {
                 rect,
-                color,
+                width,
                 corner_radius,
-            } if *color == app.theme.color(ColorToken::SurfaceRaised)
-                && (*corner_radius - card_radius).abs() < 0.01 =>
-            {
+                ..
+            } if (*width - 1.0).abs() < 1e-5 && (*corner_radius - card_radius).abs() < 0.01 => {
                 Some(*rect)
             }
             _ => None,
         })
-        .expect("the expanded body is drawn on a card");
+        .expect("the expanded body is drawn in a flat card");
     approx(
         "the card starts 4 px under the row's 24 px line",
         card.min_y() - words_y,

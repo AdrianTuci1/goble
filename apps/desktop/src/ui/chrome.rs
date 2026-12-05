@@ -385,7 +385,7 @@ pub fn build_chrome_row(
             .with_select_all(rename.select_all)
             .with_plain(true)
             .with_font_size(14.5)
-            .with_font_weight(FontWeight::Medium)
+            .with_font_weight(FontWeight::Regular)
             .with_on_change(move |value| (on_change.borrow_mut())(value))
             .with_on_submit(move || (on_submit.borrow_mut())())
             .with_on_focus_change(move |focused| {
@@ -449,7 +449,7 @@ pub fn build_chrome_row(
             Clipped::new(
                 Text::new(truncate_label(&name, max_chars))
                     .with_font_size(14.5)
-                    .with_weight(FontWeight::Medium)
+                    .with_weight(FontWeight::Regular)
                     .with_theme_color(ColorToken::Text, app)
                     .with_max_lines(1)
                     .finish(),

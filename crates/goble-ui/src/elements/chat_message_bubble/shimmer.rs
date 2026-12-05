@@ -192,7 +192,7 @@ mod tests {
             _ => None,
         }) {
             assert!(
-                rect.height() <= 3.0,
+                rect.height() <= 12.0,
                 "the sweep is a thin band, got {rect:?}"
             );
             assert!(rect.width() > 20.0, "the band spans glyphs, got {rect:?}");

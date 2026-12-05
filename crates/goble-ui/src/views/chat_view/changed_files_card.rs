@@ -229,6 +229,8 @@ fn file_row(
             .finish(),
     )
     .with_padding(EdgeInsets::default())
+    // The row is a shortcut to Review, not a surface: no hover band.
+    .with_quiet_hover()
     .with_on_click(move || (on_review.borrow_mut())())
     .finish()
 }

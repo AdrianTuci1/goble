@@ -417,11 +417,16 @@ pub fn build_chrome_row(
             + 12.0;
         // The editor uses the SAME narrowed box as the resting title; at a
         // narrow width it must not jump to a wide minimum.
-        let editor_width = if state.window_size.x > 0.0 {
+        let available = if state.window_size.x > 0.0 {
             (state.window_size.x - sidebar_width - reserved).max(40.0)
         } else {
             360.0
         };
+        // Match the resting pill's VISIBLE width (truncated label + its 10pt
+        // insets), not the whole free slot.
+        let max_chars = (available / 8.5).floor() as usize;
+        let shown_chars = rename.draft.chars().count().min(max_chars).max(1);
+        let editor_width = (shown_chars as f32 * 8.5 + 20.0).min(available);
         let editor = ConstrainedBox::new(editor)
             .with_width(editor_width)
             .with_height(26.0)

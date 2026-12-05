@@ -400,8 +400,24 @@ pub fn build_chrome_row(
         let editor = Container::new(input)
             .with_padding(EdgeInsets::new(10.0, 1.5, 10.0, 0.0))
             .finish();
+        let panel_open_now = state.right_sidebar_open || state.side_panel_fraction > 0.0001;
+        let controls = if !state.active_conversation_empty {
+            2 + usize::from(!panel_open_now)
+        } else {
+            0
+        };
+        let update_w = if state.update.available.is_some() || state.update.ready_version.is_some() {
+            110.0
+        } else {
+            0.0
+        };
+        let reserved = controls as f32 * CONTROL_BUTTON_SIZE
+            + (controls as f32 + 1.0) * CONTROL_SPACING
+            + update_w
+            + 12.0;
+        let editor_width = (state.window_size.x - state.sidebar_width - reserved).max(120.0);
         let editor = ConstrainedBox::new(editor)
-            .with_max_width(360.0)
+            .with_width(editor_width)
             .with_height(26.0)
             .finish();
         let key = actions.on_session_rename_commit.clone();

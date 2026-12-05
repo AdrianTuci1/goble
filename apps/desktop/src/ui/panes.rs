@@ -865,7 +865,7 @@ impl PaneCard {
         Self {
             content,
             fill: pane_surface(app),
-            backdrop: app.theme.color(ColorToken::Surface),
+            backdrop: app.theme.secondary.unwrap_or_else(|| app.theme.color(ColorToken::Surface)),
             size: None,
             origin: None,
         }

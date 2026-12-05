@@ -542,7 +542,7 @@ fn workspaces_header(
         // The current choice reads in the web's accent cyan, as bright as its
         // neighbours' white labels (the shared casing's dimmer Accent is kept
         // for the composer menus).
-        .with_selected_color(ColorToken::Focus)
+        .with_selected_color(ColorToken::Text)
         // The current popover scale, with the airier 12pt row padding the
         // checklist-style view menu uses. Hover/selected fills and the section
         // labels are theme tokens, so both modes follow the running theme.

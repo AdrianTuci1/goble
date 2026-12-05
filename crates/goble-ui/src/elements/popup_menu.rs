@@ -2159,12 +2159,20 @@ impl PopupMenuItemView {
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
             .with_spacing(8.0);
         if let Some(icon_name) = self.icon.clone() {
-            line = line.with_child(
-                Icon::new(icon_name)
-                    .with_size(self.icon_size)
-                    .with_theme_color(ColorToken::Muted, app)
-                    .finish(),
-            );
+            let icon = Icon::new(icon_name)
+                .with_size(self.icon_size)
+                .with_theme_color(ColorToken::Muted, app)
+                .finish();
+            let icon = if self.description.is_some() {
+                crate::elements::Padding::new(
+                    icon,
+                    crate::elements::EdgeInsets::new(0.0, 8.0, 0.0, 0.0),
+                )
+                .finish()
+            } else {
+                icon
+            };
+            line = line.with_child(icon);
         }
         match self.diff {
             // A changed file's row keeps the path on the left and its counts
@@ -2214,12 +2222,20 @@ impl PopupMenuItemView {
         // changed-file row still gets it — the counts sit before it — so the
         // file selector can show which file the comparison is for.
         if self.selected && !self.disabled {
-            line = line.with_child(
-                Icon::new("check")
-                    .with_size(14.0)
-                    .with_theme_color(ColorToken::Text, app)
-                    .finish(),
-            );
+            let check = Icon::new("check")
+                .with_size(14.0)
+                .with_theme_color(ColorToken::Text, app)
+                .finish();
+            let check = if self.description.is_some() {
+                crate::elements::Padding::new(
+                    check,
+                    crate::elements::EdgeInsets::new(0.0, 8.0, 0.0, 0.0),
+                )
+                .finish()
+            } else {
+                check
+            };
+            line = line.with_child(check);
         }
         let mut content = Flex::column()
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)

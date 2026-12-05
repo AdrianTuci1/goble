@@ -185,6 +185,27 @@ impl Theme {
         self
     }
 
+    /// Return a copy with the Appearance page's "Strong" contrast applied: the
+    /// foreground and muted text move further from the background, and borders
+    /// join them, so hairline structure stays legible.
+    pub fn with_contrast(mut self, strong: bool) -> Self {
+        if !strong {
+            return self;
+        }
+        let bg = self.color(ColorToken::Bg);
+        let bg_luma = |c: &ColorU| 0.2126 * c.r as f32 + 0.7152 * c.g as f32 + 0.0722 * c.b as f32;
+        let toward = if bg_luma(&bg) < 128.0 {
+            ColorU::new(255, 255, 255, 255)
+        } else {
+            ColorU::new(0, 0, 0, 255)
+        };
+        self.colors.text = self.colors.text.mix(&toward, 0.18);
+        self.colors.muted = self.colors.muted.mix(&self.colors.text, 0.25);
+        self.colors.border = self.colors.border.mix(&self.colors.text, 0.22);
+        self.colors.surface_raised = self.colors.surface_raised.mix(&toward, 0.04);
+        self
+    }
+
     /// Resolve the accent color to a concrete [`ColorU`].
     pub fn accent_color(&self) -> ColorU {
         self.accent.color()
@@ -760,6 +781,24 @@ mod tests {
         assert!(
             theme.color(ColorToken::ContentBg).r < theme.color(ColorToken::Surface).r,
             "content is darker than the shell surface"
+        );
+    }
+
+    #[test]
+    fn strong_contrast_moves_text_and_borders_further_from_the_background() {
+        let normal = Theme::dark();
+        let strong = Theme::dark().with_contrast(true);
+        assert_ne!(
+            strong.color(ColorToken::Text),
+            normal.color(ColorToken::Text)
+        );
+        assert_ne!(
+            strong.color(ColorToken::Border),
+            normal.color(ColorToken::Border)
+        );
+        assert_eq!(
+            Theme::dark().with_contrast(false).color(ColorToken::Text),
+            normal.color(ColorToken::Text)
         );
     }
 

@@ -743,12 +743,16 @@ pub struct AppView {
     pub send_immediately: Option<bool>,
     pub interface_layout: Option<String>,
     pub reduce_motion: Option<bool>,
+    pub font_family: Option<String>,
+    pub seasonal_touches: Option<bool>,
 }
 
 /// `[theme]` as the UI reads it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ThemeView {
     pub dark: Option<bool>,
+    pub mode: Option<String>,
+    pub contrast: Option<String>,
     pub preset: Option<String>,
     pub accent: Option<String>,
     pub primary: Option<String>,

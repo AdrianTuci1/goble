@@ -99,7 +99,9 @@ pub fn build_settings_pane(
         settings,
         actions,
         Some(page.label()),
-        Some(page.description()),
+        // The Appearance reference has no subtitle: the title and the two
+        // cards carry the page.
+        (page != crate::ui::SettingsCategory::Appearance).then_some(page.description()),
         None,
     );
     let footer = render_footer(app, settings);

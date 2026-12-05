@@ -355,6 +355,9 @@ fn handle(
         SettingsAction::ToggleThemeSelect(open) => {
             state.settings.theme_select_open = open;
         }
+        SettingsAction::ToggleCodePreview(open) => {
+            state.settings.code_preview_open = open;
+        }
         SettingsAction::EditHarness(id) => {
             let status = state
                 .settings
@@ -1719,12 +1722,46 @@ fn set_select(state: &mut UiState, desktop: Option<&Arc<DesktopState>>, path: &s
             // Picking a palette is the whole base, so the five channel
             // overrides are dropped with it: the page then shows the palette as
             // the preset defines it, exactly like the old theme picker.
-            let mut ops = vec![fields::palette_select_op("theme.preset", index)];
+            let mut ops = vec![fields::palette_select_op(
+                &state.settings,
+                "theme.preset",
+                index,
+            )];
             for key in ["accent", "primary", "secondary", "bg", "surface"] {
                 ops.push(fields::reset_op(&format!("theme.{key}")));
             }
             state.settings.theme_select_open = false;
             write_ops(state, desktop, ConfigFile::Config, ops);
+            return;
+        }
+        "theme.mode" => {
+            // The segment is System/Light/Dark. `[theme] dark` stays the
+            // resolved base for older readers and for System; `mode` records
+            // the user's choice so it reloads exactly.
+            let (mode, dark) = match index {
+                0 => ("system", state.settings_dark_mode),
+                1 => ("light", false),
+                _ => ("dark", true),
+            };
+            let ops = vec![
+                fields::select_op("theme.mode", Some(mode)),
+                fields::bool_op("theme.dark", dark),
+            ];
+            write_ops(state, desktop, ConfigFile::Config, ops);
+            return;
+        }
+        "theme.contrast" => {
+            let value = if index == 1 { "strong" } else { "default" };
+            let op = fields::select_op("theme.contrast", Some(value));
+            write_ops(state, desktop, ConfigFile::Config, vec![op]);
+            return;
+        }
+        "app.font_family" => {
+            let value = fields::font_options().get(index).cloned();
+            if let Some(value) = value {
+                let op = fields::select_op("app.font_family", Some(&value));
+                write_ops(state, desktop, ConfigFile::Config, vec![op]);
+            }
             return;
         }
         "app.font_size" => {

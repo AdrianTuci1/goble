@@ -85,6 +85,13 @@ impl UiState {
             }
             overlay_in_flight(&mut rt.messages, &rt.in_flight_tools);
         }
+        // A plan is an artifact as well as a card: a live plan call updates the
+        // Artifacts list in the same frame, without waiting for the store's
+        // next re-read. A newer plan call replaces the standing list.
+        if goble_ui::elements::chat_content::ChatPlan::is_plan_tool(&call.name) {
+            let arguments = serde_json::to_string(&call.arguments).unwrap_or_default();
+            self.record_plan_update(&call.chat_id, pane_id, &call.id, &arguments);
+        }
         // A finished write is the moment a document appears or changes, so
         // the artifact list is refreshed from that tool call immediately: the
         // next frame draws it without waiting for the store's turn re-read.

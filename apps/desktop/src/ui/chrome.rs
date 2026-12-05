@@ -3967,12 +3967,13 @@ fn artifact_row(
     on_open: Rc<RefCell<dyn FnMut(String)>>,
 ) -> Box<dyn Element> {
     let path = artifact.path.clone();
-    let line = Flex::row()
+    let is_plan = artifact.plan.is_some();
+    let mut line = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(10.0)
         .with_child(
-            Icon::new("file")
+            Icon::new(if is_plan { "flat-list" } else { "file" })
                 .with_size(15.0)
                 .with_theme_color(ColorToken::Muted, app)
                 .finish(),
@@ -3986,8 +3987,19 @@ fn artifact_row(
                     .finish(),
             )
             .finish(),
-        )
-        .finish();
+        );
+    // A plan row states its progress, not a file path: the steps live in the
+    // artifact record and the chat card, and the row's click focuses that card.
+    if let Some(plan) = &artifact.plan {
+        line = line.with_child(
+            Text::new(format!("{}/{}", plan.done_count(), plan.total()))
+                .with_font_size(11.0)
+                .with_theme_color(ColorToken::Muted, app)
+                .with_max_lines(1)
+                .finish(),
+        );
+    }
+    let line = line.finish();
     HoverRow::new(line)
         .with_padding(EdgeInsets::new(6.0, 4.0, 6.0, 4.0))
         .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)

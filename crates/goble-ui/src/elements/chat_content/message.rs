@@ -1,5 +1,6 @@
 use super::artifact::ChatArtifact;
 use super::fragment::ChatFragment;
+use super::plan::ChatPlan;
 use super::tool_call::ToolCall;
 
 /// The role of a chat message participant.
@@ -49,6 +50,11 @@ pub struct ChatMessage {
     /// Tool invocations attached to an assistant message (the calls the agent
     /// made during this turn). Empty for user and tool-result rows.
     pub tool_calls: Vec<ToolCall>,
+    /// The plan this turn's plan tool produced, when it produced one. It is
+    /// parsed from the turn's own calls (the newest `update_plan`/`todo_write`
+    /// /`exit_plan_mode` call) and drawn as its own card, separate from the
+    /// tool chain and the changed-files card.
+    pub plan: Option<ChatPlan>,
     /// The `.goble` documents this turn created, newest first. Empty on a turn
     /// that wrote none, and on every message before the turn that did: the
     /// closing artifact card is per turn, never a conversation-wide list.
@@ -83,6 +89,7 @@ impl ChatMessage {
             author_name: None,
             timestamp: None,
             tool_calls: Vec::new(),
+            plan: None,
             artifacts: Vec::new(),
             id: None,
             revision: 0,
@@ -108,8 +115,24 @@ impl ChatMessage {
     }
 
     pub fn with_tool_calls(mut self, tool_calls: Vec<ToolCall>) -> Self {
+        // A plan is a projection of the calls, so attaching calls is also the
+        // one place every constructor (a stored row, a live overlay, a test)
+        // derives it. The last plan call is the standing list.
+        self.plan = ChatPlan::from_tool_calls(&tool_calls);
         self.tool_calls = tool_calls;
         self
+    }
+
+    /// Re-derive the plan after the tool calls were changed in place (a live
+    /// overlay updates a call's status/arguments). Returns whether the plan
+    /// changed, which also restamps the row's revision.
+    pub fn refresh_plan(&mut self) -> bool {
+        let plan = ChatPlan::from_tool_calls(&self.tool_calls);
+        if plan == self.plan {
+            return false;
+        }
+        self.plan = plan;
+        true
     }
 
     /// The `.goble` documents this turn created, newest first.

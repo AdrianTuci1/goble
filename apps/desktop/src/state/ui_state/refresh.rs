@@ -93,6 +93,13 @@ impl UiState {
     /// formatted Markdown rather than the ordinary text editor. The tab still
     /// names the real file, so every other file control keeps working.
     pub fn open_artifact(&mut self, path: String) {
+        // A plan is not a file: its artifact path is synthetic and opens the
+        // side panel's Artifacts section (and reveals the plan card), rather
+        // than trying to read `plan:…` from disk.
+        if path.starts_with(goble_ui::elements::chat_content::PLAN_ARTIFACT_PREFIX) {
+            self.focus_plan_artifact(&path);
+            return;
+        }
         if self.side_file_tab.as_deref() != Some(path.as_str()) {
             self.reset_file_scroll(super::SIDE_FILE_PANE_ID);
         }

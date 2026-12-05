@@ -17,6 +17,7 @@ mod about;
 mod advanced;
 mod agent;
 mod appearance;
+mod browser;
 mod connectors;
 mod environments;
 mod general;
@@ -41,7 +42,7 @@ pub fn page_model(page: super::super::SettingsCategory, state: &SettingsUiState)
         C::General => general::page(state),
         C::Appearance => appearance::page(state),
         C::Providers => providers::page(state),
-        C::Connectors => connectors::page(state),
+        C::Connectors => browser::page(state),
         C::Agent => agent::page(state),
         C::Environments => environments::page(state),
         C::Hosts => hosts::page(state),
@@ -259,6 +260,7 @@ pub fn form_section(state: &SettingsUiState) -> Option<SectionModel> {
         SettingsForm::Connector(form) => Some(connectors::connector_form_section(state, form)),
         SettingsForm::Host(form) => Some(hosts::host_form_section(state, form)),
         SettingsForm::Harness(form) => Some(providers::harness_form_section(state, form)),
+        SettingsForm::BrowserRules(form) => Some(browser::rules_form_section(state, form)),
     }
 }
 

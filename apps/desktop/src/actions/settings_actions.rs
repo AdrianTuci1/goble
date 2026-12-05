@@ -36,8 +36,9 @@ use crate::ui::settings::fields;
 use crate::ui::settings::model::ControlModel;
 use crate::ui::settings::pages;
 use crate::ui::settings::state::{
-    ConnectorForm, HarnessForm, HarnessFormField, HostForm, ModelForm, ModelFormField,
-    ModelFormToggle, SettingsAction, SettingsActions, SettingsForm, SettingsUiState, StatusKind,
+    BrowserRulesForm, ConnectorForm, HarnessForm, HarnessFormField, HostForm, ModelForm,
+    ModelFormField, ModelFormToggle, SettingsAction, SettingsActions, SettingsForm,
+    SettingsUiState, StatusKind,
 };
 use crate::ui::SettingsCategory;
 
@@ -80,6 +81,56 @@ fn handle(
                 vec![fields::bool_op("app.send_immediately", value)],
             );
         }
+        SettingsAction::BrowserSetOpenLinks(index) => {
+            state.settings.browser_open_links = index.min(1);
+            let label = if state.settings.browser_open_links == 0 {
+                "External Browser"
+            } else {
+                "Built-in Browser"
+            };
+            state
+                .settings
+                .set_status(StatusKind::Success, format!("Links open in {label}."));
+        }
+        SettingsAction::BrowserChangeDownloadDir => {
+            // The picker is modal and answers before the next frame. A build
+            // with no native chooser says so instead of inventing a path.
+            match goble_ui::platform::current::pick_directory() {
+                Some(path) => state.settings.set_browser_download_dir(path),
+                None => {
+                    state.settings.browser_download_status = Some((
+                        StatusKind::Warning,
+                        "No directory picker is available in this build.".to_string(),
+                    ));
+                    state.settings.set_status(
+                        StatusKind::Warning,
+                        "No directory picker is available in this build.",
+                    );
+                }
+            }
+        }
+        SettingsAction::BrowserClearHistory => {
+            let (history, autocomplete) = state.settings.clear_browser_activity();
+            let text = if history == 0 && autocomplete == 0 {
+                "Browsing history and autocomplete were already empty.".to_string()
+            } else {
+                format!(
+                    "Cleared {history} visited URL{} and {autocomplete} autocomplete suggestion{}.",
+                    if history == 1 { "" } else { "s" },
+                    if autocomplete == 1 { "" } else { "s" },
+                )
+            };
+            state.settings.browser_history_status = Some((StatusKind::Success, text.clone()));
+            state.settings.set_status(StatusKind::Success, text);
+        }
+        SettingsAction::BrowserEditRules => {
+            let form = BrowserRulesForm::from_state(&state.settings);
+            state.settings.clear_draft("browser-rules.allowed");
+            state.settings.clear_draft("browser-rules.denied");
+            state.settings.form = Some(SettingsForm::BrowserRules(Box::new(form)));
+            open_sheet(state);
+        }
+        SettingsAction::BrowserSaveRules => save_browser_rules(state),
         SettingsAction::Navigate(page) => {
             state.settings_set_page(page);
             state.settings.region = crate::ui::settings::SettingsRegion::Rail;
@@ -1252,6 +1303,7 @@ fn is_form_field(id: &str) -> bool {
         || id.starts_with("connector-form.")
         || id.starts_with("host-form.")
         || id.starts_with("harness-form.")
+        || id.starts_with("browser-rules.")
 }
 
 fn set_select(state: &mut UiState, desktop: Option<&Arc<DesktopState>>, path: &str, index: usize) {
@@ -1405,6 +1457,7 @@ fn clear_all_form_drafts(state: &mut UiState) {
     clear_form_drafts(state, "model-form.");
     clear_form_drafts(state, "connector-form.");
     clear_form_drafts(state, "host-form.");
+    clear_form_drafts(state, "browser-rules.");
 }
 
 fn model_form_id(field: ModelFormField) -> &'static str {
@@ -1491,6 +1544,16 @@ fn update_form_draft(state: &mut UiState, id: &str, value: &str) {
                 form.args = value;
             }
         }
+        "browser-rules.allowed" => {
+            if let Some(SettingsForm::BrowserRules(form)) = state.settings.form.as_mut() {
+                form.allowed = value;
+            }
+        }
+        "browser-rules.denied" => {
+            if let Some(SettingsForm::BrowserRules(form)) = state.settings.form.as_mut() {
+                form.denied = value;
+            }
+        }
         "host-form.name" => {
             if let Some(SettingsForm::Host(form)) = state.settings.form.as_mut() {
                 form.name = value;
@@ -1518,6 +1581,42 @@ fn update_form_draft(state: &mut UiState, id: &str, value: &str) {
         }
         _ => {}
     }
+}
+
+/// Save the browser subagent's URL rules from the open sheet, then close it and
+/// report what was stored on the Browser Subagent row.
+fn save_browser_rules(state: &mut UiState) {
+    let Some(SettingsForm::BrowserRules(form)) = state.settings.form.clone() else {
+        return;
+    };
+    let allowed = parse_rule_lines(&form.allowed);
+    let denied = parse_rule_lines(&form.denied);
+    state.settings.browser_rules_allowed = allowed;
+    state.settings.browser_rules_denied = denied;
+    let text = format!(
+        "Saved {} allowed and {} denied browser rules.",
+        state.settings.browser_rules_allowed.len(),
+        state.settings.browser_rules_denied.len(),
+    );
+    state.settings.browser_rules_status = Some((StatusKind::Success, text.clone()));
+    state.settings.set_status(StatusKind::Success, text);
+    close_sheet(state);
+}
+
+/// One non-empty, trimmed rule per line; duplicates are collapsed so saving the
+/// same draft twice does not double a rule.
+fn parse_rule_lines(text: &str) -> Vec<String> {
+    let mut rules: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if !rules.iter().any(|rule| rule == line) {
+            rules.push(line.to_string());
+        }
+    }
+    rules
 }
 
 /// A toggle that belongs to an open form is handled here and answers `Some`.

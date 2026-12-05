@@ -24,8 +24,8 @@ use super::prompt::{
 };
 use crate::media::MediaState;
 use crate::state::{
-    default_pane_path, routing_to_str, DiffGitResult, InboxKind, SideTabAction, SpaceMenu,
-    SpacePressRun, UiState, MULTI_CLICK_INTERVAL_MS, NEW_CONVERSATION_TITLE,
+    default_pane_path, routing_to_str, DiffGitResult, InboxKind, SideTabAction, SideTabKind,
+    SpaceMenu, SpacePressRun, UiState, MULTI_CLICK_INTERVAL_MS, NEW_CONVERSATION_TITLE,
 };
 use crate::terminal::{classify_input, InputClass};
 use crate::ui::color_picker::ColorTarget;
@@ -569,6 +569,7 @@ pub fn make_actions(
     let on_unlock_cluster = Rc::clone(&state);
     let on_add_authorized_key = Rc::clone(&state);
     let on_remove_authorized_key = Rc::clone(&state);
+    let on_open_url = Rc::clone(&state);
     let on_config_llm_key = Rc::clone(&state);
     let on_open_config_file = Rc::clone(&state);
     let on_open_models_settings = Rc::clone(&state);
@@ -4527,9 +4528,24 @@ pub fn make_actions(
                 state.settings_workers.retain(|w| w.0 != id);
             }
         })),
-        // A link clicked in the transcript: hand it to the guarded external
-        // opener, which refuses every non-http(s) scheme.
+        // A link clicked in the transcript follows the Browser page's
+        // "Open links in" choice: the guarded external opener by default, or
+        // the built-in side-panel Browser tab. Both paths refuse every
+        // non-http(s) scheme first.
         on_open_url: Rc::new(RefCell::new(move |url: String| {
+            if crate::state::web_scheme(&url).is_none() {
+                log::warn!("transcript link not opened: refusing non-http(s) URL: {url}");
+                return;
+            }
+            let opens_in_built_in = on_open_url.borrow().settings.browser_open_links == 1;
+            if opens_in_built_in {
+                let mut state = on_open_url.borrow_mut();
+                *state.browser_url.borrow_mut() = url.clone();
+                state.settings.record_browser_visit(&url);
+                state.add_side_tab(SideTabKind::Browser);
+                state.right_sidebar_open = true;
+                return;
+            }
             if let Err(e) = crate::state::open_external_url(&url) {
                 log::warn!("transcript link not opened: {e}");
             }

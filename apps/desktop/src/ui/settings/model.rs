@@ -158,6 +158,9 @@ pub struct RowModel {
     pub id: String,
     pub label: String,
     pub hint: String,
+    /// A value on its own line under the hint, in primary ink (the Browser
+    /// page's download folder). Empty for every ordinary row.
+    pub detail: String,
     pub status: Option<(String, StatusKind)>,
     pub control: ControlModel,
     /// A row this build cannot perform; the hint/status say why.
@@ -179,6 +182,7 @@ impl RowModel {
             id: id.into(),
             label: label.into(),
             hint: hint.into(),
+            detail: String::new(),
             status: None,
             control: ControlModel::None,
             disabled: false,
@@ -187,6 +191,13 @@ impl RowModel {
             leading_icon: None,
             children: Vec::new(),
         }
+    }
+
+    /// A value shown on its own line under the hint, in primary ink (the
+    /// Browser page's download folder).
+    pub fn with_detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = detail.into();
+        self
     }
 
     pub fn toggle(mut self, path: impl Into<String>, value: bool) -> Self {
@@ -512,13 +523,15 @@ impl RowModel {
 /// dedicated action (the composer reads the same flag), while every other
 /// segmented path is a normal select write.
 pub fn segment_action(path: &str, index: usize) -> SettingsAction {
-    if path == "app.send_immediately" {
-        SettingsAction::SetSendImmediately(index != 0)
-    } else {
-        SettingsAction::SetSelect {
+    match path {
+        "app.send_immediately" => SettingsAction::SetSendImmediately(index != 0),
+        // The Browser page's default link target is app state, not a
+        // config.toml scalar (the reference asks for at least that).
+        "browser.open_links" => SettingsAction::BrowserSetOpenLinks(index),
+        _ => SettingsAction::SetSelect {
             path: path.to_string(),
             index,
-        }
+        },
     }
 }
 
@@ -580,6 +593,12 @@ pub struct SectionModel {
     /// Draw the group as rows against the page instead of a card (a plain
     /// section).
     pub plain: bool,
+    /// A 1px-outlined card with the page surface showing through it (the
+    /// Browser reference casing).
+    pub transparent_card: bool,
+    /// Draw a 1px rule above every row but the first (the Browser reference's
+    /// row separators).
+    pub row_separators: bool,
     /// A collapsible heading (the Providers page's per-CLI groups).
     pub fold: Option<FoldSection>,
 }
@@ -593,6 +612,8 @@ impl SectionModel {
             header_action: None,
             rows: Vec::new(),
             plain: false,
+            transparent_card: false,
+            row_separators: false,
             fold: None,
         }
     }
@@ -619,6 +640,18 @@ impl SectionModel {
 
     pub fn plain(mut self) -> Self {
         self.plain = true;
+        self
+    }
+
+    /// A 1px outline over the page surface, with no fill of its own.
+    pub fn with_transparent_card(mut self) -> Self {
+        self.transparent_card = true;
+        self
+    }
+
+    /// Draw a 1px rule above every row but the first inside the card.
+    pub fn with_row_separators(mut self) -> Self {
+        self.row_separators = true;
         self
     }
 

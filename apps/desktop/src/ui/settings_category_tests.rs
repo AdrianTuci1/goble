@@ -172,7 +172,7 @@ fn every_page_renders_from_a_real_config_file() {
         (SettingsCategory::General, "Friendly name"),
         (SettingsCategory::Appearance, "Colors & themes"),
         (SettingsCategory::Providers, "Models"),
-        (SettingsCategory::Connectors, "MCP servers"),
+        (SettingsCategory::Connectors, "Built-in Browser"),
         (SettingsCategory::Agent, "Approval"),
         (SettingsCategory::Environments, "Add a group"),
         (SettingsCategory::Hosts, "Saved hosts"),
@@ -1139,6 +1139,11 @@ fn general_rows_draw_short_muted_descriptions_in_the_left_column() {
 #[test]
 fn every_settings_page_has_a_five_to_seven_word_header_description() {
     for page in SettingsCategory::ALL {
+        // EB supersedes the 5-7-word rule for Settings → Browser: the owner
+        // supplied the reference page's exact (longer) description.
+        if *page == SettingsCategory::Connectors {
+            continue;
+        }
         let description = page.description().trim();
         assert!(!description.is_empty(), "page {page:?} has no description");
         let words = description.split_whitespace().count();
@@ -1156,6 +1161,11 @@ fn every_settings_page_has_a_five_to_seven_word_header_description() {
 fn every_settings_description_is_five_to_seven_words() {
     let fixture = Fixture::new(SEEDED_CONFIG);
     for page in SettingsCategory::ALL {
+        // The Browser reference's hints are supplied verbatim and are longer
+        // than the 5-7-word house style; the Browser test pins them exactly.
+        if *page == SettingsCategory::Connectors {
+            continue;
+        }
         let model = fixture.model(*page);
         for section in &model.sections {
             for row in &section.rows {
@@ -1183,4 +1193,313 @@ fn every_settings_description_is_five_to_seven_words() {
             }
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Settings → Browser (TODO 1040-1042)
+// ---------------------------------------------------------------------------
+
+/// The page is the reference composition: the Browser title/description, two
+/// cards, and the exact rows/buttons the photo shows.
+#[test]
+fn browser_page_matches_the_reference_composition() {
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    assert_eq!(SettingsCategory::Connectors.label(), "Browser");
+    assert_eq!(
+        SettingsCategory::Connectors.description(),
+        "Configure built-in browser, link opening, and browser subagent preferences."
+    );
+
+    let page = fixture.model(SettingsCategory::Connectors);
+    assert_eq!(page.sections.len(), 2, "two cards, no MCP/file tail");
+    let builtin = &page.sections[0];
+    assert_eq!(builtin.id, "builtin-browser");
+    assert_eq!(builtin.title, "Built-in Browser");
+    assert!(builtin.transparent_card, "1px border, transparent interior");
+    assert!(builtin.row_separators, "rows are separated as in the photo");
+    assert_eq!(
+        builtin
+            .rows
+            .iter()
+            .map(|row| row.label.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Open links in", "Download location", "Browsing history"]
+    );
+
+    let open_links = &builtin.rows[0];
+    assert_eq!(
+        open_links.hint,
+        "Choose where links open by default when clicked."
+    );
+    match &open_links.control {
+        ControlModel::Segmented {
+            options, selected, ..
+        } => {
+            assert_eq!(
+                options,
+                &vec![
+                    "External Browser".to_string(),
+                    "Built-in Browser".to_string()
+                ]
+            );
+            assert_eq!(*selected, 0);
+        }
+        other => panic!("Open links in is a segmented control: {other:?}"),
+    }
+
+    let download = &builtin.rows[1];
+    assert_eq!(
+        download.hint,
+        "Folder where files downloaded in the built-in browser are saved."
+    );
+    assert!(
+        download.detail.ends_with("Downloads"),
+        "{}",
+        download.detail
+    );
+    match &download.control {
+        ControlModel::Buttons(actions) => {
+            assert_eq!(actions[0].label, "Change…");
+            assert_eq!(actions[0].action, SettingsAction::BrowserChangeDownloadDir);
+        }
+        other => panic!("Change is a button: {other:?}"),
+    }
+
+    let history = &builtin.rows[2];
+    assert_eq!(
+        history.hint,
+        "Clear visited URLs and autocomplete suggestions from the built-in browser."
+    );
+    match &history.control {
+        ControlModel::Buttons(actions) => {
+            assert_eq!(actions[0].label, "Clear");
+            assert_eq!(actions[0].action, SettingsAction::BrowserClearHistory);
+        }
+        other => panic!("Clear is a button: {other:?}"),
+    }
+
+    let subagent = &page.sections[1];
+    assert_eq!(subagent.id, "browser-subagent");
+    assert_eq!(subagent.title, "Browser Subagent");
+    assert!(subagent.transparent_card);
+    assert_eq!(subagent.rows.len(), 1);
+    assert_eq!(subagent.rows[0].label, "Browser actuation rules");
+    assert_eq!(
+        subagent.rows[0].hint,
+        "Configure allowed and denied URLs for the browser subagent. It runs in the built-in browser, so no separate browser install is needed."
+    );
+    match &subagent.rows[0].control {
+        ControlModel::Buttons(actions) => {
+            assert_eq!(actions[0].label, "Edit");
+            assert_eq!(actions[0].action, SettingsAction::BrowserEditRules);
+        }
+        other => panic!("Edit is a button: {other:?}"),
+    }
+
+    // The page draws the reference copy, not the old unavailable/MCP prose.
+    let commands = fixture.drawn_text(SettingsCategory::Connectors);
+    for needle in [
+        "Built-in Browser",
+        "Open links in",
+        "External Browser",
+        "Built-in Browser",
+        "Download location",
+        "Browsing history",
+        "Browser Subagent",
+        "Browser actuation rules",
+        "Change…",
+        "Clear",
+        "Edit",
+    ] {
+        assert!(
+            commands.iter().any(|text| text == needle),
+            "the Browser page draws {needle:?}; got {commands:?}"
+        );
+    }
+    assert!(!commands.iter().any(|text| text == "MCP servers"));
+    let path = fixture.state.borrow().settings.browser_download_dir.clone();
+    assert!(
+        commands.iter().any(|text| text == &path),
+        "the download path is drawn on its own line: {commands:?}"
+    );
+}
+
+/// The segmented choice is app state: it dispatches, survives the frame
+/// rebuild, and comes back selected on the next page model.
+#[test]
+fn browser_link_target_persists_in_app_state() {
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    fixture.dispatch(SettingsAction::BrowserSetOpenLinks(1));
+    {
+        let state = fixture.state.borrow();
+        assert_eq!(state.settings.browser_open_links, 1);
+        assert_eq!(
+            state.settings.status,
+            Some((
+                StatusKind::Success,
+                "Links open in Built-in Browser.".to_string()
+            ))
+        );
+    }
+    let row = fixture.row(SettingsCategory::Connectors, "browser.open_links");
+    assert_eq!(pages::control_text(&row), "Built-in Browser");
+
+    fixture.dispatch(SettingsAction::BrowserSetOpenLinks(0));
+    assert_eq!(fixture.state.borrow().settings.browser_open_links, 0);
+    let row = fixture.row(SettingsCategory::Connectors, "browser.open_links");
+    assert_eq!(pages::control_text(&row), "External Browser");
+}
+
+/// Clear empties the real live lists and reports a short status on the row.
+#[test]
+fn browser_clear_empties_live_history_and_autocomplete() {
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    {
+        let mut state = fixture.state.borrow_mut();
+        state
+            .settings
+            .record_browser_visit("https://example.com/docs");
+        state
+            .settings
+            .record_browser_visit("https://goble.dev/releases");
+        let activity = state.settings.browser_activity.borrow();
+        assert_eq!(activity.history.len(), 2);
+        assert_eq!(activity.autocomplete.len(), 2);
+    }
+    fixture.dispatch(SettingsAction::BrowserClearHistory);
+    {
+        let state = fixture.state.borrow();
+        let activity = state.settings.browser_activity.borrow();
+        assert!(activity.history.is_empty(), "{}", activity.history.len());
+        assert!(activity.autocomplete.is_empty());
+        let (kind, text) = state
+            .settings
+            .browser_history_status
+            .as_ref()
+            .expect("Clear reports on the history row");
+        assert_eq!(*kind, StatusKind::Success);
+        assert!(text.contains("Cleared 2 visited URLs"), "{text}");
+    }
+    // The status reaches the rendered row.
+    let row = fixture.row(SettingsCategory::Connectors, "browser.browsing_history");
+    assert!(row
+        .status
+        .as_ref()
+        .is_some_and(|(_, kind)| *kind == StatusKind::Success));
+}
+
+/// The path is its own line and Change updates it; in this headless build the
+/// platform picker answers None, and the row says so rather than inventing a
+/// folder.
+#[test]
+fn browser_download_location_updates_and_reports_a_missing_picker() {
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    fixture
+        .state
+        .borrow_mut()
+        .settings
+        .set_browser_download_dir("/tmp/goble-downloads");
+    {
+        let row = fixture.row(SettingsCategory::Connectors, "browser.download_location");
+        assert_eq!(row.detail, "/tmp/goble-downloads");
+        assert!(row
+            .status
+            .as_ref()
+            .is_some_and(|(text, kind)| {
+                *kind == StatusKind::Success && text.contains("/tmp/goble-downloads")
+            }));
+    }
+    // The real action asks the platform picker. A target with no chooser must
+    // not silently change the path.
+    fixture.dispatch(SettingsAction::BrowserChangeDownloadDir);
+    {
+        let state = fixture.state.borrow();
+        assert_eq!(
+            state.settings.browser_download_dir, "/tmp/goble-downloads",
+            "a cancelled/unavailable picker leaves the path alone"
+        );
+        assert!(state
+            .settings
+            .browser_download_status
+            .as_ref()
+            .is_some_and(
+                |(kind, text)| *kind == StatusKind::Warning && text.contains("No directory picker")
+            ));
+    }
+}
+
+/// Edit opens the rules editor sheet; Save round-trips one rule per line and
+/// closes the sheet.
+#[test]
+fn browser_edit_opens_rules_editor_and_save_round_trips() {
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    fixture.dispatch(SettingsAction::BrowserEditRules);
+    {
+        let state = fixture.state.borrow();
+        assert!(matches!(
+            state.settings.form.as_ref(),
+            Some(SettingsForm::BrowserRules(_))
+        ));
+        assert_eq!(
+            state.settings.region,
+            SettingsRegion::Sheet,
+            "the sheet owns the keyboard"
+        );
+    }
+    let sheet = {
+        let state = fixture.state.borrow();
+        pages::form_section(&state.settings).expect("the rules sheet is open")
+    };
+    assert_eq!(sheet.title, "Browser actuation rules");
+    assert!(sheet
+        .rows
+        .iter()
+        .any(|row| row.id == "browser-rules.allowed"));
+    assert!(sheet
+        .rows
+        .iter()
+        .any(|row| row.id == "browser-rules.denied"));
+
+    fixture.dispatch(SettingsAction::SetDraft {
+        id: "browser-rules.allowed".to_string(),
+        value: "https://allowed.example\nhttps://second.example".to_string(),
+    });
+    fixture.dispatch(SettingsAction::SetDraft {
+        id: "browser-rules.denied".to_string(),
+        value: "https://allowed.example/private".to_string(),
+    });
+    fixture.dispatch(SettingsAction::BrowserSaveRules);
+    {
+        let state = fixture.state.borrow();
+        assert!(state.settings.form.is_none(), "Save closes the sheet");
+        assert_eq!(
+            state.settings.browser_rules_allowed,
+            vec![
+                "https://allowed.example".to_string(),
+                "https://second.example".to_string()
+            ]
+        );
+        assert_eq!(
+            state.settings.browser_rules_denied,
+            vec!["https://allowed.example/private".to_string()]
+        );
+        let (kind, text) = state
+            .settings
+            .browser_rules_status
+            .as_ref()
+            .expect("saving reports on the rules row");
+        assert_eq!(*kind, StatusKind::Success);
+        assert!(text.contains("2 allowed and 1 denied"), "{text}");
+    }
+    // Reopening pre-fills the saved rules.
+    fixture.dispatch(SettingsAction::BrowserEditRules);
+    let state = fixture.state.borrow();
+    let Some(SettingsForm::BrowserRules(form)) = state.settings.form.as_ref() else {
+        panic!("the editor reopens");
+    };
+    assert_eq!(
+        form.allowed,
+        "https://allowed.example\nhttps://second.example"
+    );
+    assert_eq!(form.denied, "https://allowed.example/private");
 }

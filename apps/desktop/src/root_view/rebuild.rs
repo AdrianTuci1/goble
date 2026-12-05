@@ -520,10 +520,20 @@ impl RootView {
             // follows. This copy is the frame before, and it is what a pane's
             // content reads to adapt to the width it is drawn at.
             let pane_bounds_prev = s.pane_bounds.borrow().clone();
-            let (browser_title, browser_favicon) = {
+            let (browser_title, browser_favicon, browser_page_url) = {
                 let meta = s.browser_meta.borrow();
-                (meta.title.clone(), meta.favicon.clone())
+                (
+                    meta.title.clone(),
+                    meta.favicon.clone(),
+                    meta.page_url.clone(),
+                )
             };
+            // Settings → Browser keeps the live visit history; the WebView's
+            // committed page is the real source, and the shared cell makes this
+            // write reach the settings state without a mutable borrow.
+            if !browser_page_url.is_empty() {
+                s.settings.record_browser_visit(&browser_page_url);
+            }
             UiSnapshot {
                 current_tab: s.current_tab,
                 conversations: s.conversations.clone(),

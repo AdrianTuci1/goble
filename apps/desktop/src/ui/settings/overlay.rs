@@ -10,7 +10,9 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use goble_ui::elements::settings::{SettingsNav, SettingsNavGroup, SettingsNavItem};
+use goble_ui::elements::settings::{
+    SettingsNav, SettingsNavGroup, SettingsNavItem, SETTINGS_SHEET_WIDTH,
+};
 use goble_ui::elements::{
     AppContext, Border, ConstrainedBox, Container, CrossAxisAlignment, Dialog, Divider, EdgeInsets,
     Element, Empty, Expanded, Fill, Flex, Icon, MainAxisAlignment, MainAxisSize, PopupMenu,
@@ -94,6 +96,16 @@ fn overlay_content(
         (window_width - OVERLAY_MARGIN).min(OVERLAY_MAX_WIDTH)
     };
     let rail_width = if narrow { 0.0 } else { RAIL_WIDTH };
+    // An open form (the Browser subagent's rules editor, a model/connector
+    // sheet) floats over the page's trailing edge. It must not squeeze the
+    // page: the reference page keeps its full width behind the editor, and the
+    // floating close x moves left of the sheet so neither control overlaps.
+    let form_section = super::pages::form_section(settings);
+    let form_width = if form_section.is_some() {
+        SETTINGS_SHEET_WIDTH
+    } else {
+        0.0
+    };
     let page_width = (sheet_width - rail_width).max(0.0);
     let available = (sheet_width - rail_width - 48.0).max(220.0);
     // The page's own title ("General", "Appearance", …) is primary ink inside
@@ -182,7 +194,10 @@ fn overlay_content(
         page_stack = page_stack.with_overlay(menu, vec2f(10.0, 8.0));
     }
     let page_column = page_stack
-        .with_overlay(close_button, vec2f((page_width - 44.0).max(8.0), 8.0))
+        .with_overlay(
+            close_button,
+            vec2f((page_width - form_width - 44.0).max(8.0), 8.0),
+        )
         .finish();
 
     let mut row = Flex::row()
@@ -192,14 +207,30 @@ fn overlay_content(
         row = row.with_child(overlay_rail(app, state, actions));
     }
     row = row.with_child(Expanded::new(page_column).finish());
-    let row = if narrow {
+    let row: Box<dyn Element> = if narrow {
         row.finish()
     } else {
         ConstrainedBox::new(row.finish())
             .with_height((state.window_size.y * 0.82).max(480.0))
             .finish()
     };
-    Container::new(row)
+    // The settings side sheet was previously only mounted by the old pane
+    // builder; the overlay owns the surface now, so a form opened from this
+    // page (including Browser → Edit) must appear here too. It floats over the
+    // page's trailing edge instead of narrowing the whole page.
+    let content: Box<dyn Element> = if let Some(section) = form_section {
+        let sheet = render::render_side_sheet(app, &section, settings, &actions.settings);
+        Stack::new()
+            .with_children(vec![row])
+            .with_overlay(
+                sheet,
+                vec2f((sheet_width - SETTINGS_SHEET_WIDTH).max(0.0), 0.0),
+            )
+            .finish()
+    } else {
+        row
+    };
+    Container::new(content)
         .with_background(Fill::Solid(app.theme.color(ColorToken::ContentBg)))
         .with_border(
             goble_ui::elements::Border::all(1.0)

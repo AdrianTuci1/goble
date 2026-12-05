@@ -404,7 +404,7 @@ impl SettingsCategory {
             SettingsCategory::General => "General",
             SettingsCategory::Appearance => "Appearance",
             SettingsCategory::Providers => "Providers",
-            SettingsCategory::Connectors => "Connectors",
+            SettingsCategory::Connectors => "Browser",
             SettingsCategory::Agent => "Agent",
             SettingsCategory::Environments => "Environments",
             SettingsCategory::Hosts => "Hosts",
@@ -424,7 +424,9 @@ impl SettingsCategory {
             SettingsCategory::General => "Agent execution, delivery and permissions",
             SettingsCategory::Appearance => "Theme, palette, text scale and editor",
             SettingsCategory::Providers => "Models and agent CLIs on this machine",
-            SettingsCategory::Connectors => "MCP servers that extend the agent",
+            SettingsCategory::Connectors => {
+                "Configure built-in browser, link opening, and browser subagent preferences."
+            }
             SettingsCategory::Agent => "Approval policy, input mode and remote",
             SettingsCategory::Environments => "Environment variable groups for conversations",
             SettingsCategory::Hosts => "Saved SSH hosts and local connections",
@@ -446,6 +448,9 @@ impl SettingsCategory {
             "Environment" => Some(Self::Environments),
             "Connections" => Some(Self::Hosts),
             "Models" => Some(Self::Providers),
+            // The page was called Connectors before the Browser redesign; an
+            // old layout still opens it.
+            "Connectors" => Some(Self::Connectors),
             label => Self::ALL.iter().copied().find(|page| page.label() == label),
         }
     }

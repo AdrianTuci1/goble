@@ -467,10 +467,10 @@ pub fn build_chrome_row(
             .with_hover_token(ColorToken::Selected)
             // Same total vertical padding: the text sits 3px higher inside the
             // pill without changing the pill's box.
-            // No right padding: the row's own control gap is the whole space
-            // between the pill and the three-dot button.
-            .with_padding(EdgeInsets::new(10.0, 5.0, 0.0, 7.0))
-            .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
+            // The pill stretches to the More chip; the text keeps the same
+            // small inset on both sides.
+            .with_padding(EdgeInsets::new(10.0, 5.0, 10.0, 7.0))
+            .with_corner_radius(6.0)
             .with_on_click(move || (on_start.borrow_mut())(id.clone()))
             .finish();
         let pill = ConstrainedBox::new(pill).with_height(26.0).finish();
@@ -478,9 +478,9 @@ pub fn build_chrome_row(
             .with_position(TooltipPosition::Below)
             .finish();
         Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
-            .with_child(pill)
-            .with_child(Spacer::new().finish())
+            .with_child(Expanded::new(pill).finish())
             .finish()
     };
     let on_rename = actions.on_inline_title_rename.clone();

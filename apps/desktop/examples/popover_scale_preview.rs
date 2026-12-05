@@ -164,7 +164,20 @@ fn apply_scenario(name: &str, state: &mut UiState, repo_path: &Path) {
             let pane = state.active_pane_id;
             *state.pane_controls_mut(pane).approval_menu_open.borrow_mut() = true;
         }
-        "more" => *state.chrome_more_open.borrow_mut() = true,
+        "more" => {
+            // The More control sits in the chat topbar, which an empty pane
+            // does not draw: give the pane a message so the control exists.
+            let pane = state.active_pane_id;
+            state.pane_runtime.entry(pane).or_default().messages.push(
+                goble_ui::elements::chat_content::ChatMessage::new(
+                    goble_ui::elements::chat_content::ChatRole::Assistant,
+                    vec![goble_ui::elements::chat_content::ChatFragment::text(
+                        "Ready when you are.",
+                    )],
+                ),
+            );
+            *state.chrome_more_open.borrow_mut() = true;
+        }
         "review-uncommitted" => {
             setup_review(state, repo_path);
             *state.review_uncommitted_open.borrow_mut() = true;
@@ -290,6 +303,12 @@ fn main() -> anyhow::Result<()> {
         .canonicalize()?;
     let assets = raster::PreviewAssets::load(&assets_dir)?;
     let work = tempfile::tempdir()?;
+    // `--only=view-options,permissions` renders just those sheets, for a quick
+    // pass while polishing one popover.
+    let only: Option<Vec<String>> = std::env::args()
+        .skip(1)
+        .find_map(|arg| arg.strip_prefix("--only=").map(str::to_string))
+        .map(|list| list.split(',').map(str::trim).map(str::to_string).collect());
 
     // A deterministic git tree for the review/commit popovers.
     let repo = tempfile::tempdir()?;
@@ -372,6 +391,10 @@ fn main() -> anyhow::Result<()> {
                 apply_scenario(scenario, &mut s, &repo_path);
             }
             let mut root: Box<dyn Element> = Box::new(view);
+            // Two frames: the first publishes the window size into the app
+            // state, so a menu whose cap reads `state.window_size` is measured
+            // against the real window instead of the initial zero.
+            let _ = raster::render_commands(&mut root, WINDOW, &scene_app);
             let mut commands = raster::render_commands(&mut root, WINDOW, &scene_app);
             if let Some(row) = hover_label(scenario) {
                 if let Some(at) = commands.iter().find_map(|command| match command {
@@ -408,6 +431,11 @@ fn main() -> anyhow::Result<()> {
             overview_card.height()
         );
         for scenario in scenarios {
+            if let Some(only) = only.as_ref() {
+                if !only.iter().any(|name| name == scenario) {
+                    continue;
+                }
+            }
             let (target, card) = render(scenario, &app)?;
             let image = side_by_side(&overview, &target, 24, background);
             let path = out_dir.join(format!("popover-scale-{scenario}-{label}.png"));

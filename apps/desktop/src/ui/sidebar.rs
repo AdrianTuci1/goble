@@ -300,7 +300,7 @@ fn agents_view(
         app,
         state,
         actions,
-        "sliders",
+        "dots-horizontal",
         "Customizations",
         "sidebar.customizations",
     );

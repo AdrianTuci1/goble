@@ -265,6 +265,112 @@ pub struct VaultState {
     pub new_value: String,
 }
 
+/// One saved global network secret: the name and routing metadata are visible
+/// on the page, the value is write-only and only ever shown masked.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NetworkSecretEntry {
+    pub name: String,
+    /// The secret itself. It is kept only in the settings state (the desktop
+    /// service has no global-network-secret store in this build); the list
+    /// paints it masked and never hands it back to a field.
+    pub value: String,
+    /// Comma- or space-separated hosts the proxy may inject the secret into.
+    pub allowed_hosts: String,
+    /// `0` = Bearer, `1` = Basic, `2` = API key header.
+    pub auth_format: usize,
+    /// The fake environment value the proxy swaps for the real secret.
+    pub placeholder_env: String,
+}
+
+/// One saved global environment variable. Its value is available to code in
+/// every environment, so the card paints it masked just like a secret.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EnvironmentVariableEntry {
+    pub name: String,
+    pub key: String,
+    pub value: String,
+}
+
+/// The Add Network Secret overlay's typed fields.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NetworkSecretForm {
+    /// The name of the entry being edited; `None` adds a new one.
+    pub editing: Option<String>,
+    pub name: String,
+    pub value: String,
+    pub allowed_hosts: String,
+    pub auth_format: usize,
+    pub placeholder_env: String,
+    /// A validation sentence shown above the footer.
+    pub error: Option<String>,
+}
+
+/// The Add Environment Variable overlay's typed fields.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EnvironmentVariableForm {
+    pub editing: Option<String>,
+    pub name: String,
+    pub key: String,
+    pub value: String,
+    pub error: Option<String>,
+}
+
+/// Which environment overlay is open, if any. The overlay is a modal dialog,
+/// not the settings side sheet: it owns the window with a scrim.
+#[derive(Clone, Debug, PartialEq)]
+pub enum EnvironmentModal {
+    Secret(NetworkSecretForm),
+    Variable(EnvironmentVariableForm),
+}
+
+/// The auth formats the Add Network Secret select offers, in order.
+pub const NETWORK_SECRET_AUTH_FORMATS: [&str; 3] = ["Bearer", "Basic", "API key header"];
+
+/// The field an environment overlay's typed value belongs to. The focus and
+/// draft ids are derived here, so the form and the modal cannot disagree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EnvironmentField {
+    SecretName,
+    SecretValue,
+    AllowedHosts,
+    PlaceholderEnv,
+    VariableName,
+    VariableKey,
+    VariableValue,
+}
+
+impl EnvironmentField {
+    pub fn id(self) -> &'static str {
+        match self {
+            EnvironmentField::SecretName => "environment-secret.name",
+            EnvironmentField::SecretValue => "environment-secret.value",
+            EnvironmentField::AllowedHosts => "environment-secret.hosts",
+            EnvironmentField::PlaceholderEnv => "environment-secret.placeholder",
+            EnvironmentField::VariableName => "environment-variable.name",
+            EnvironmentField::VariableKey => "environment-variable.key",
+            EnvironmentField::VariableValue => "environment-variable.value",
+        }
+    }
+
+    /// The fields in the order Tab/Enter walks them (and the order of the
+    /// reference forms).
+    pub fn in_modal(modal: &EnvironmentModal) -> &'static [EnvironmentField] {
+        match modal {
+            EnvironmentModal::Secret(_) => &[
+                EnvironmentField::SecretName,
+                EnvironmentField::SecretValue,
+                EnvironmentField::AllowedHosts,
+                EnvironmentField::PlaceholderEnv,
+            ],
+            EnvironmentModal::Variable(_) => &[
+                EnvironmentField::VariableName,
+                EnvironmentField::VariableKey,
+                EnvironmentField::VariableValue,
+            ],
+        }
+    }
+}
+
 /// The page-space rectangles of the Appearance page's two menu triggers.
 ///
 /// The menus themselves are drawn by the page-level overlay layer
@@ -389,6 +495,11 @@ pub struct SettingsUiState {
     pub env_var_value: String,
     /// The Secrets page's vault.
     pub vault: VaultState,
+    /// Settings -> Environment: the saved global network secrets and
+    /// environment variables, plus the open Add/Edit overlay.
+    pub network_secrets: Vec<NetworkSecretEntry>,
+    pub environment_variables: Vec<EnvironmentVariableEntry>,
+    pub environment_modal: Option<EnvironmentModal>,
     /// `~/.ssh` as read for the Hosts page's read-only section.
     pub ssh_hosts: Option<goble_core::ssh_hosts::SshHosts>,
     /// The home directory the `~/.ssh` read uses; tests point it at a fixture,
@@ -487,6 +598,9 @@ impl Default for SettingsUiState {
             env_var_name: String::new(),
             env_var_value: String::new(),
             vault: VaultState::default(),
+            network_secrets: Vec::new(),
+            environment_variables: Vec::new(),
+            environment_modal: None,
             ssh_hosts: None,
             ssh_home_override: None,
             test_results: BTreeMap::new(),
@@ -721,6 +835,25 @@ impl SettingsUiState {
             .unwrap_or(0)
     }
 
+    /// Focus the next (`+1`) or previous (`-1`) field of the open environment
+    /// overlay. The overlay is modal, so Tab walks its fields only.
+    pub fn step_environment_field(&mut self, delta: i32) {
+        let Some(modal) = self.environment_modal.as_ref() else {
+            return;
+        };
+        let fields = EnvironmentField::in_modal(modal);
+        if fields.is_empty() {
+            return;
+        }
+        let current = self
+            .focused_field
+            .as_deref()
+            .and_then(|id| fields.iter().position(|field| field.id() == id))
+            .unwrap_or(0);
+        let next = (current as i32 + delta.signum()).rem_euclid(fields.len() as i32);
+        self.focused_field = Some(fields[next as usize].id().to_string());
+    }
+
     /// The app-owned open flag and menu id for a plain select, keyed by its
     /// control path. The cell is created on first use and kept for the life of
     /// the settings state, so a per-frame element rebuild reads the same flag.
@@ -749,6 +882,7 @@ fn select_menu_id(path: &str) -> MenuId {
         "remote.mode" => "settings.select.remote.mode",
         "models.default" => "settings.select.models.default",
         "connector-form.transport" => "settings.select.connector-form.transport",
+        "environment-form.auth" => "settings.select.environment-form.auth",
         _ => DEFAULT_MENU_ID,
     }
 }
@@ -968,6 +1102,36 @@ pub enum SettingsAction {
     VaultAdd,
     VaultDelete(String),
     VaultLock,
+
+    // ---- Environment (global network secrets + variables) ---------------
+    /// Open the Add Network Secret overlay with empty fields.
+    EnvOpenSecret,
+    /// Open the Add Network Secret overlay prefilled for editing `name`.
+    EnvEditSecret(String),
+    /// Delete one saved network secret.
+    EnvDeleteSecret(String),
+    /// Open the Add Environment Variable overlay with empty fields.
+    EnvOpenVariable,
+    /// Open the Add Environment Variable overlay prefilled for editing `key`.
+    EnvEditVariable(String),
+    /// Delete one saved environment variable.
+    EnvDeleteVariableByKey(String),
+    /// Type into one field of the open environment overlay.
+    EnvModalField {
+        field: EnvironmentField,
+        value: String,
+    },
+    /// A field of the open environment overlay gained (`Some`) or lost
+    /// (`None`) the caret.
+    EnvModalFocus(Option<EnvironmentField>),
+    /// Pick the auth format in the Add Network Secret overlay.
+    EnvModalAuthFormat(usize),
+    /// Fill the open overlay from the clipboard's `KEY=VALUE` line(s).
+    EnvPasteEnv,
+    /// Validate and save the open overlay.
+    EnvSaveModal,
+    /// Close the open overlay without saving.
+    EnvCloseModal,
 
     // ---- agent setup ----------------------------------------------------
     /// Open the agent-led Remote setup conversation (asks for what is missing

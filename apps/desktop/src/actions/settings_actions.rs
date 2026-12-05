@@ -36,9 +36,9 @@ use crate::ui::settings::fields;
 use crate::ui::settings::model::ControlModel;
 use crate::ui::settings::pages;
 use crate::ui::settings::state::{
-    BrowserRulesForm, ConnectorForm, HarnessForm, HarnessFormField, HostForm, ModelForm,
-    ModelFormField, ModelFormToggle, SettingsAction, SettingsActions, SettingsForm,
-    SettingsUiState, StatusKind,
+    BrowserRulesForm, ConnectorForm, EnvironmentField, EnvironmentModal, EnvironmentVariableForm,
+    HarnessForm, HarnessFormField, HostForm, ModelForm, ModelFormField, ModelFormToggle,
+    NetworkSecretForm, SettingsAction, SettingsActions, SettingsForm, SettingsUiState, StatusKind,
 };
 use crate::ui::SettingsCategory;
 
@@ -137,6 +137,7 @@ fn handle(
             state.settings.row_index = 0;
             state.settings.focused_field = None;
             state.settings.theme_select_open = false;
+            state.settings.environment_modal = None;
             state.settings.close_select_menus();
             state.settings.scroll.borrow_mut().reset();
             // The Providers page's accounts and per-CLI folds read live PATH
@@ -1063,6 +1064,283 @@ fn handle(
                 .settings
                 .set_status(StatusKind::Muted, "Vault locked for this session.");
         }
+        // ---- Environment (global network secrets + variables) ----------
+        SettingsAction::EnvOpenSecret => {
+            state.settings.environment_modal =
+                Some(EnvironmentModal::Secret(NetworkSecretForm::default()));
+            state.settings.focused_field = Some(EnvironmentField::SecretName.id().to_string());
+            state.settings.close_select_menus();
+        }
+        SettingsAction::EnvEditSecret(name) => {
+            let existing = state
+                .settings
+                .network_secrets
+                .iter()
+                .find(|entry| entry.name == name)
+                .cloned();
+            let Some(entry) = existing else {
+                state
+                    .settings
+                    .set_status(StatusKind::Error, format!("No saved secret named {name}."));
+                return;
+            };
+            state.settings.environment_modal = Some(EnvironmentModal::Secret(NetworkSecretForm {
+                editing: Some(entry.name.clone()),
+                name: entry.name,
+                value: entry.value,
+                allowed_hosts: entry.allowed_hosts,
+                auth_format: entry.auth_format,
+                placeholder_env: entry.placeholder_env,
+                error: None,
+            }));
+            state.settings.focused_field = Some(EnvironmentField::SecretName.id().to_string());
+            state.settings.close_select_menus();
+        }
+        SettingsAction::EnvDeleteSecret(name) => {
+            state
+                .settings
+                .network_secrets
+                .retain(|entry| entry.name != name);
+            state
+                .settings
+                .set_status(StatusKind::Success, format!("Deleted the secret {name}."));
+        }
+        SettingsAction::EnvOpenVariable => {
+            state.settings.environment_modal =
+                Some(EnvironmentModal::Variable(EnvironmentVariableForm::default()));
+            state.settings.focused_field = Some(EnvironmentField::VariableName.id().to_string());
+            state.settings.close_select_menus();
+        }
+        SettingsAction::EnvEditVariable(key) => {
+            let existing = state
+                .settings
+                .environment_variables
+                .iter()
+                .find(|entry| entry.key == key)
+                .cloned();
+            let Some(entry) = existing else {
+                state.settings.set_status(
+                    StatusKind::Error,
+                    format!("No saved environment variable named {key}."),
+                );
+                return;
+            };
+            state.settings.environment_modal =
+                Some(EnvironmentModal::Variable(EnvironmentVariableForm {
+                    editing: Some(entry.key.clone()),
+                    name: entry.name,
+                    key: entry.key,
+                    value: entry.value,
+                    error: None,
+                }));
+            state.settings.focused_field = Some(EnvironmentField::VariableName.id().to_string());
+            state.settings.close_select_menus();
+        }
+        SettingsAction::EnvDeleteVariableByKey(key) => {
+            state
+                .settings
+                .environment_variables
+                .retain(|entry| entry.key != key);
+            state.settings.set_status(
+                StatusKind::Success,
+                format!("Deleted the environment variable {key}."),
+            );
+        }
+        SettingsAction::EnvModalField { field, value } => {
+            let Some(modal) = state.settings.environment_modal.as_mut() else {
+                return;
+            };
+            match (modal, field) {
+                (EnvironmentModal::Secret(form), EnvironmentField::SecretName) => {
+                    form.name = value;
+                    form.error = None;
+                }
+                (EnvironmentModal::Secret(form), EnvironmentField::SecretValue) => {
+                    form.value = value;
+                    form.error = None;
+                }
+                (EnvironmentModal::Secret(form), EnvironmentField::AllowedHosts) => {
+                    form.allowed_hosts = value;
+                    form.error = None;
+                }
+                (EnvironmentModal::Secret(form), EnvironmentField::PlaceholderEnv) => {
+                    form.placeholder_env = value;
+                    form.error = None;
+                }
+                (EnvironmentModal::Variable(form), EnvironmentField::VariableName) => {
+                    form.name = value;
+                    form.error = None;
+                }
+                (EnvironmentModal::Variable(form), EnvironmentField::VariableKey) => {
+                    form.key = value;
+                    form.error = None;
+                }
+                (EnvironmentModal::Variable(form), EnvironmentField::VariableValue) => {
+                    form.value = value;
+                    form.error = None;
+                }
+                _ => {}
+            }
+        }
+        SettingsAction::EnvModalFocus(field) => {
+            state.settings.focused_field = field.map(|field| field.id().to_string());
+        }
+        SettingsAction::EnvModalAuthFormat(index) => {
+            if let Some(EnvironmentModal::Secret(form)) = state.settings.environment_modal.as_mut() {
+                form.auth_format = index.min(crate::ui::settings::state::NETWORK_SECRET_AUTH_FORMATS.len() - 1);
+            }
+        }
+        SettingsAction::EnvPasteEnv => {
+            let Some(modal) = state.settings.environment_modal.clone() else {
+                return;
+            };
+            let pasted = crate::clipboard::system_clipboard()
+                .borrow_mut()
+                .read()
+                .unwrap_or_default();
+            let Some((key, value)) = parse_env_variable(&pasted) else {
+                if let Some(modal) = state.settings.environment_modal.as_mut() {
+                    match modal {
+                        EnvironmentModal::Secret(form) => {
+                            form.error =
+                                Some("The clipboard has no KEY=VALUE line to paste.".to_string())
+                        }
+                        EnvironmentModal::Variable(form) => {
+                            form.error =
+                                Some("The clipboard has no KEY=VALUE line to paste.".to_string())
+                        }
+                    }
+                }
+                return;
+            };
+            match modal {
+                EnvironmentModal::Secret(form) => {
+                    if let Some(EnvironmentModal::Secret(live)) =
+                        state.settings.environment_modal.as_mut()
+                    {
+                        live.name = key.clone();
+                        live.value = value;
+                        live.placeholder_env = key;
+                        live.error = None;
+                    }
+                    let _ = form;
+                }
+                EnvironmentModal::Variable(form) => {
+                    if let Some(EnvironmentModal::Variable(live)) =
+                        state.settings.environment_modal.as_mut()
+                    {
+                        live.name = key.clone();
+                        live.key = key;
+                        live.value = value;
+                        live.error = None;
+                    }
+                    let _ = form;
+                }
+            }
+        }
+        SettingsAction::EnvSaveModal => {
+            let Some(modal) = state.settings.environment_modal.clone() else {
+                return;
+            };
+            match modal {
+                EnvironmentModal::Secret(form) => {
+                    let name = form.name.trim().to_string();
+                    let value = form.value.clone();
+                    let hosts = form.allowed_hosts.trim().to_string();
+                    if name.is_empty() || value.is_empty() || hosts.is_empty() {
+                        if let Some(EnvironmentModal::Secret(live)) =
+                            state.settings.environment_modal.as_mut()
+                        {
+                            live.error = Some(
+                                "Name, secret value and at least one allowed host are required."
+                                    .to_string(),
+                            );
+                        }
+                        return;
+                    }
+                    let entry = crate::ui::settings::state::NetworkSecretEntry {
+                        name: name.clone(),
+                        value,
+                        allowed_hosts: hosts,
+                        auth_format: form.auth_format,
+                        placeholder_env: form.placeholder_env.trim().to_string(),
+                    };
+                    match form.editing.as_deref() {
+                        Some(old) => {
+                            if let Some(existing) = state
+                                .settings
+                                .network_secrets
+                                .iter_mut()
+                                .find(|entry| entry.name == old)
+                            {
+                                *existing = entry;
+                            } else {
+                                state.settings.network_secrets.push(entry);
+                            }
+                        }
+                        None => state.settings.network_secrets.push(entry),
+                    }
+                    state.settings.environment_modal = None;
+                    state.settings.focused_field = None;
+                    state.settings.close_select_menus();
+                    state
+                        .settings
+                        .set_status(StatusKind::Success, format!("Saved the secret {name}."));
+                }
+                EnvironmentModal::Variable(form) => {
+                    let name = form.name.trim().to_string();
+                    let key = form.key.trim().to_string();
+                    let value = form.value.clone();
+                    if name.is_empty() || key.is_empty() || value.is_empty() {
+                        if let Some(EnvironmentModal::Variable(live)) =
+                            state.settings.environment_modal.as_mut()
+                        {
+                            live.error =
+                                Some("Name, key and value are required.".to_string());
+                        }
+                        return;
+                    }
+                    if key.chars().any(char::is_whitespace) {
+                        if let Some(EnvironmentModal::Variable(live)) =
+                            state.settings.environment_modal.as_mut()
+                        {
+                            live.error =
+                                Some("The key cannot contain spaces.".to_string());
+                        }
+                        return;
+                    }
+                    let entry =
+                        crate::ui::settings::state::EnvironmentVariableEntry { name, key: key.clone(), value };
+                    match form.editing.as_deref() {
+                        Some(old) => {
+                            if let Some(existing) = state
+                                .settings
+                                .environment_variables
+                                .iter_mut()
+                                .find(|entry| entry.key == old)
+                            {
+                                *existing = entry;
+                            } else {
+                                state.settings.environment_variables.push(entry);
+                            }
+                        }
+                        None => state.settings.environment_variables.push(entry),
+                    }
+                    state.settings.environment_modal = None;
+                    state.settings.focused_field = None;
+                    state.settings.close_select_menus();
+                    state.settings.set_status(
+                        StatusKind::Success,
+                        format!("Saved the environment variable {key}."),
+                    );
+                }
+            }
+        }
+        SettingsAction::EnvCloseModal => {
+            state.settings.environment_modal = None;
+            state.settings.focused_field = None;
+            state.settings.close_select_menus();
+        }
         SettingsAction::SetupRemoteWithAgent => {
             crate::actions::make_actions::open_setup_conversation(
                 state,
@@ -1098,6 +1376,39 @@ fn handle(
         state.settings.update_view = state.update_view.clone();
         let _ = desktop;
     }
+}
+
+/// The first `KEY=VALUE` line in pasted text (a `.env` line, with optional
+/// `export`, quotes or a leading `#` skipped). Shared with the modal's Paste
+/// .env action and pinned by a test.
+pub(crate) fn parse_env_variable(text: &str) -> Option<(String, String)> {
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let line = line.strip_prefix("export ").unwrap_or(line).trim();
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        if key.is_empty()
+            || key.contains(char::is_whitespace)
+            || !key.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+        {
+            continue;
+        }
+        let mut value = value.trim().to_string();
+        if value.len() >= 2 {
+            let first = value.chars().next().unwrap_or('\0');
+            let last = value.chars().last().unwrap_or('\0');
+            if (first == '"' && last == '"') || (first == '\'' && last == '\'') {
+                value = value[1..value.len() - 1].to_string();
+            }
+        }
+        return Some((key.to_string(), value));
+    }
+    None
 }
 
 fn page_model(state: &UiState) -> crate::ui::settings::pages::PageModel {

@@ -652,6 +652,9 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
     // session ends. Both are dialogs over the workspace; the picker is modal
     // while it is up, the reconnect offer only takes the click it is given.
     let settings_overlay = settings::overlay::build_settings_overlay(app, state, actions);
+    // Settings -> Environment's add/edit overlays are real dialogs over the
+    // settings sheet: a window scrim and a centred rounded card, not the sheet.
+    let environment_dialog = settings::overlay::build_environment_dialog(app, state, actions);
     let host_picker_dialog = hosts::build_host_picker(app, state, actions);
     let ssh_target_dialog = hosts::build_ssh_target_overlay(app, state, actions);
     let ssh_reconnect_dialog = hosts::build_reconnect_prompt(app, state, actions);
@@ -698,6 +701,9 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
         // as well, so the topbar's own last-layer menu triggers cannot draw
         // through a narrow settings sheet that reaches the window's top edge.
         chrome::TopLayer::new(settings_overlay).finish(),
+        // The Environment add/edit modal is above the settings sheet so its
+        // scrim dims the whole window and its fields take the keyboard.
+        chrome::TopLayer::new(environment_dialog).finish(),
         // Q: the topbar spotlight is the last surface; while open it paints a
         // scrim and its own card, menus and keyboard above everything else.
         chrome::TopLayer::new(crate::ui::spotlight::build_spotlight(

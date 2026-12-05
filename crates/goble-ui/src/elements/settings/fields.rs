@@ -1079,6 +1079,13 @@ pub struct SettingsButton {
     destructive: bool,
     ghost: bool,
     icon_only: bool,
+    /// An explicit label/icon colour, overriding the variant's default ink. A
+    /// primary button over the accent uses this to keep white text in both
+    /// themes.
+    ink: Option<ColorU>,
+    /// An explicit primary fill, so a reference's blue action stays blue even
+    /// when the active theme's accent is another hue.
+    fill: Option<ColorU>,
     height: f32,
     disabled: bool,
     focused: bool,
@@ -1097,6 +1104,8 @@ impl SettingsButton {
             destructive: false,
             ghost: false,
             icon_only: false,
+            ink: None,
+            fill: None,
             height: SETTINGS_BUTTON_HEIGHT,
             disabled: false,
             focused: false,
@@ -1142,6 +1151,19 @@ impl SettingsButton {
     /// Draw just the icon, as a square button.
     pub fn icon_only(mut self) -> Self {
         self.icon_only = true;
+        self
+    }
+
+    /// Override the label and icon colour. Used by the Environment page's
+    /// accent buttons, whose white ink is the same in both themes.
+    pub fn with_ink(mut self, ink: ColorU) -> Self {
+        self.ink = Some(ink);
+        self
+    }
+
+    /// Override the primary variant's fill.
+    pub fn with_fill(mut self, fill: ColorU) -> Self {
+        self.fill = Some(fill);
         self
     }
 
@@ -1192,6 +1214,8 @@ impl SettingsButton {
     fn icon_color(&self, app: &AppContext) -> ColorU {
         if self.disabled {
             app.theme.color(ColorToken::Muted)
+        } else if let Some(ink) = self.ink {
+            ink
         } else if self.primary {
             app.theme.color(ColorToken::Bg)
         } else if self.destructive {
@@ -1240,12 +1264,13 @@ impl Element for SettingsButton {
                 Some(control_border(app).mix(&bg, 0.5)),
             )
         } else if self.primary {
+            let base = self.fill.unwrap_or_else(|| app.theme.color(ColorToken::Accent));
             let fill = if pressed {
-                mix(app, ColorToken::Accent, ColorToken::Bg, 0.18)
+                base.mix(&app.theme.color(ColorToken::Bg), 0.18)
             } else if hovered {
-                mix(app, ColorToken::Accent, ColorToken::Text, 0.08)
+                base.mix(&app.theme.color(ColorToken::Text), 0.08)
             } else {
-                app.theme.color(ColorToken::Accent)
+                base
             };
             (Some(fill), None)
         } else if self.destructive {
@@ -1289,6 +1314,8 @@ impl Element for SettingsButton {
         }
         let ink = if self.disabled {
             app.theme.color(ColorToken::Muted)
+        } else if let Some(ink) = self.ink {
+            ink
         } else if self.primary {
             app.theme.color(ColorToken::Bg)
         } else if self.destructive {

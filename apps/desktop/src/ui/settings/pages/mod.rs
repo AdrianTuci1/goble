@@ -6,7 +6,7 @@
 //! `goble_core::config::SettingsPage` enumerates):
 //!
 //! General · Appearance · Providers · Connectors · Agent · Environments ·
-//! Hosts · Secrets · Shortcuts · Updates · Advanced · About.
+//! Hosts · Environment · Shortcuts · Updates · Advanced · About.
 //!
 //! A row this build cannot perform is rendered disabled with an honest status
 //! line ("Not available in this build · no OAuth sign-in"), never hidden and
@@ -19,11 +19,11 @@ mod agent;
 mod appearance;
 mod browser;
 mod connectors;
+pub mod environment;
 mod environments;
 mod general;
 mod hosts;
 mod providers;
-mod secrets;
 mod shortcuts;
 mod updates;
 
@@ -46,7 +46,7 @@ pub fn page_model(page: super::super::SettingsCategory, state: &SettingsUiState)
         C::Agent => agent::page(state),
         C::Environments => environments::page(state),
         C::Hosts => hosts::page(state),
-        C::Secrets => secrets::page(state),
+        C::Secrets => environment::page(state),
         C::Shortcuts => shortcuts::page(state),
         C::Updates => updates::page(state),
         C::Advanced => advanced::page(state),

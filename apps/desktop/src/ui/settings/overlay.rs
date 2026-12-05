@@ -38,6 +38,35 @@ const OVERLAY_NARROW: f32 = 740.0;
 /// grey column and its hairline edge line up exactly.
 const RAIL_WIDTH: f32 = 200.0;
 
+/// Build the Environment add/edit modal. It is a real dialog over the window
+/// (scrim + centred rounded card), not the settings side sheet, and it is
+/// inert when the settings sheet or the modal is closed.
+pub fn build_environment_dialog(
+    app: &AppContext,
+    state: &UiSnapshot,
+    actions: &UiActions,
+) -> Box<dyn Element> {
+    let panel = if state.settings_overlay_open {
+        pages::environment::render_modal(app, &state.settings, &actions.settings)
+    } else {
+        None
+    };
+    let Some(panel) = panel else {
+        return Dialog::new(goble_ui::elements::Empty::new().finish())
+            .with_open(false)
+            .finish();
+    };
+    let dispatch = actions.settings.dispatch.clone();
+    Dialog::new(panel)
+        .with_open(true)
+        .with_width(530.0)
+        .with_close_on_escape(true)
+        .with_on_close(move || {
+            (dispatch.borrow_mut())(SettingsAction::EnvCloseModal)
+        })
+        .finish()
+}
+
 /// Build the settings overlay. A closed overlay is a zero-size inert dialog.
 pub fn build_settings_overlay(
     app: &AppContext,
@@ -339,7 +368,7 @@ fn photo_nav(
         items.push(SettingsNavItem::new(*label));
     }
     let rest = [
-        ("Secrets", SettingsCategory::Secrets),
+        ("Environment", SettingsCategory::Secrets),
         ("Updates", SettingsCategory::Updates),
         ("Advanced", SettingsCategory::Advanced),
         ("About", SettingsCategory::About),

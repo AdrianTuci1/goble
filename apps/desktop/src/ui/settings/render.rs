@@ -34,7 +34,7 @@ use goble_ui::theme::ColorToken;
 use crate::ui::SettingsCategory;
 
 use super::model::{
-    ActionModel, ActionStyle, ControlModel, PageModel, PageSearch, RowModel, SectionModel,
+    ActionModel, ActionStyle, ControlModel, PageBody, PageModel, PageSearch, RowModel, SectionModel,
 };
 use super::state::{SettingsAction, SettingsActions, SettingsUiState as State, StatusKind};
 
@@ -319,6 +319,15 @@ pub fn render_page_content_with(
     }
     if let Some(notice) = settings.notice.as_ref() {
         children.push(render_notice(app, notice, actions));
+    }
+    // The Environment page is the DSH composition: two heading rows with count
+    // badges and blue actions, explanatory copy and one empty/list card each.
+    // It is element-built rather than forced through the label/control row
+    // model; the page marker keeps the standard pages untouched.
+    if model.body == PageBody::Environment {
+        children.push(super::pages::environment::render_body(
+            app, settings, actions,
+        ));
     }
     let mut slot = 0usize;
     let section_count = model.sections.len();

@@ -208,6 +208,13 @@ impl TerminalSession {
         }
     }
 
+    /// Attach a writer in a test, so what the pane sends the shell can be
+    /// asserted byte for byte without a pty.
+    #[cfg(test)]
+    pub(crate) fn set_test_writer(&mut self, writer: Box<dyn Write + Send>) {
+        self.writer = Some(writer);
+    }
+
     /// A screen with no pty behind it, for the headless preview harnesses: the
     /// drawer's real PTY path is exercised by the app and the terminal tests,
     /// while an example has no daemon to start and should still render the

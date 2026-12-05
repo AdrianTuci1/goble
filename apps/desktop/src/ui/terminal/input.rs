@@ -1,8 +1,10 @@
 //! Routing the pane's keys and pointer events to the pty and its own scrollback.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::Instant;
 
-use goble_terminal::{KeyEncoder, MouseAction, TermMode};
+use goble_terminal::{KeyEncoder, MouseAction, MouseButton, TermMode};
 use goble_ui::elements::interactive::contains;
 use goble_ui::event::ModifiersState;
 use goble_ui::geometry::Vector2F;
@@ -10,7 +12,8 @@ use goble_ui::Element;
 
 use crate::terminal::{
     classify_copy_key, classify_find_key, classify_key, is_copy_mode_chord, mouse_report,
-    update_input_mirror, CopyAction, FindAction, TerminalKeyAction, TerminalMode,
+    shift_selection_motion, update_input_mirror, CopyAction, FindAction, TerminalKeyAction,
+    TerminalMode,
 };
 
 use super::surface::row_pitch;
@@ -93,21 +96,82 @@ impl TerminalView {
             }
             return;
         }
-        let Some(cell) = self.cell_at(position) else {
-            return;
-        };
         if self.dragging_selection() {
-            if let Some(cell) = self.selection_cell((cell.0, cell.1)) {
-                self.terminal
-                    .borrow_mut()
-                    .extend_selection(self.pane_id, cell);
+            if let Some(cell) = self.cell_at(position) {
+                if let Some(cell) = self.selection_cell(cell) {
+                    self.terminal
+                        .borrow_mut()
+                        .extend_selection(self.pane_id, cell);
+                }
             }
             return;
         }
+        // A primary press only becomes a selection once the pointer has
+        // travelled: a click focuses the pane and leaves no caret or slot, and
+        // the drag starts at the point the button went down.
+        if self.pressed == Some(MouseButton::Left) {
+            if let Some(origin) = self.press_position {
+                if (position - origin).length() > super::DRAG_THRESHOLD {
+                    let started = if self.cell_at(origin).is_some() {
+                        self.begin_mouse_selection(origin)
+                    } else {
+                        self.begin_block_mouse_selection(origin)
+                    };
+                    if started {
+                        self.press_position = None;
+                        if self.dragging_block_selection() {
+                            if let Some(cell) = self.block_cell_at(position) {
+                                self.terminal
+                                    .borrow_mut()
+                                    .extend_block_selection(self.pane_id, cell);
+                            }
+                        } else if self.dragging_selection() {
+                            if let Some(cell) = self.cell_at(position) {
+                                if let Some(cell) = self.selection_cell(cell) {
+                                    self.terminal
+                                        .borrow_mut()
+                                        .extend_selection(self.pane_id, cell);
+                                }
+                            }
+                        }
+                        return;
+                    }
+                }
+            }
+        }
+        let Some(cell) = self.cell_at(position) else {
+            return;
+        };
         match self.pressed {
             Some(button) => self.report_mouse(MouseAction::Drag(button), cell),
             None => self.report_mouse(MouseAction::Move, cell),
         }
+    }
+
+    /// Open the pane's right-click menu at `position`, snapshotting the system
+    /// clipboard so the Paste row's enabled state and its action agree. The
+    /// menu claims the window's one open-menu slot, so a press outside it or
+    /// Escape dismisses it through the same path as every other popover.
+    pub(super) fn open_context_menu(
+        &mut self,
+        app: &goble_ui::elements::AppContext,
+        position: Vector2F,
+    ) {
+        let terminal = Rc::clone(&self.terminal);
+        let pane_id = self.pane_id;
+        let close: goble_ui::elements::MenuClose = Rc::new(RefCell::new(move || {
+            terminal.borrow_mut().close_context_menu(pane_id);
+        }));
+        // Claim the window's one open-menu slot first: opening closes the
+        // previous menu through its close handle, which must not clear the
+        // menu being opened here.
+        app.open_menus.open(super::TERMINAL_CONTEXT_MENU_ID, close);
+        let clipboard = crate::clipboard::paste_text();
+        self.terminal.borrow_mut().open_context_menu(
+            self.pane_id,
+            (position.x, position.y),
+            clipboard,
+        );
     }
 
     /// Whether a mouse drag is currently extending a cell selection.
@@ -301,10 +365,45 @@ impl TerminalView {
                 (self.on_copy.borrow_mut())(text);
                 return true;
             }
+            // No selection: Ctrl+C is the shell's SIGINT. The caller lets the
+            // key fall through to the pty encoder.
             return false;
         }
 
+        let copy_active = self.terminal.borrow().copy_active(self.pane_id);
         let find_open = self.terminal.borrow().find_open(self.pane_id);
+
+        // Cmd/Ctrl+V pastes the clipboard into the shell's input. The rich
+        // input owns its own paste when it has the keyboard, so this path is
+        // the grid's and the modal shell surface's.
+        if cmd
+            && !modifiers.shift
+            && !modifiers.alt
+            && key.eq_ignore_ascii_case("v")
+            && !self.composer_focused
+            && !find_open
+            && !copy_active
+        {
+            let text = crate::clipboard::paste_text().unwrap_or_default();
+            if !text.is_empty() {
+                self.terminal
+                    .borrow_mut()
+                    .paste_into_shell(self.pane_id, &text);
+            }
+            return true;
+        }
+
+        // A shell pane keeps no click caret, but Shift+arrows grow a selection
+        // that already exists. With none, the key is the program's.
+        if !self.composer_focused && !find_open && !copy_active {
+            if let Some(motion) = shift_selection_motion(key, modifiers) {
+                return self
+                    .terminal
+                    .borrow_mut()
+                    .extend_selection_with_motion(self.pane_id, motion);
+            }
+        }
+
         if find_open {
             let field_focused = self
                 .terminal
@@ -329,13 +428,17 @@ impl TerminalView {
             return true;
         }
 
-        let copy_active = self.terminal.borrow().copy_active(self.pane_id);
         if !copy_active {
             return false;
         }
         match classify_copy_key(key, modifiers) {
             CopyAction::Move(motion) => {
                 self.terminal.borrow_mut().move_copy(self.pane_id, motion);
+            }
+            CopyAction::Select(motion) => {
+                self.terminal
+                    .borrow_mut()
+                    .select_copy_motion(self.pane_id, motion);
             }
             CopyAction::Visual => self.terminal.borrow_mut().toggle_copy_visual(self.pane_id),
             CopyAction::Yank => {

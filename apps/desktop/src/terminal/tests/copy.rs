@@ -38,6 +38,24 @@ fn copy_mode_moves_and_yanks_a_visual_line() {
 }
 
 #[test]
+fn a_shifted_motion_anchors_and_grows_copy_modes_selection() {
+    let mut registry = TerminalRegistry::default();
+    registry.sessions.insert(1, session("one\r\ntwo", 20, 4));
+    registry.enter_copy_mode(1);
+    registry.move_copy(1, CopyMotion::Top);
+    registry.move_copy(1, CopyMotion::LineStart);
+    assert!(registry.pane_ui(1).unwrap().copy.visual.is_none());
+
+    registry.select_copy_motion(1, CopyMotion::Right);
+    assert_eq!(
+        registry.copy_mode_yank_text(1).as_deref(),
+        Some("on"),
+        "the first shifted motion anchors at the cursor and moves its end"
+    );
+    assert!(registry.pane_ui(1).unwrap().copy.visual.is_some());
+}
+
+#[test]
 fn a_mouse_selection_copies_the_cells_it_covers() {
     let mut registry = TerminalRegistry::default();
     registry.sessions.insert(1, session("hello world", 20, 4));

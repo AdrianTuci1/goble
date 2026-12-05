@@ -32,6 +32,9 @@ pub struct Dialog {
     /// When set, the panel fills the constraint minus this inset all round and
     /// `width` is ignored.
     inset: Option<f32>,
+    /// Space kept free at the top (the window's own chrome) so the dialog does
+    /// not cover or capture the topbar.
+    top_inset: f32,
     on_close: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
     /// Whether Escape closes it. Off by default: the shortcuts panel and
     /// onboarding handle Escape themselves before a dialog would.
@@ -52,6 +55,7 @@ impl Dialog {
             open: false,
             width: DIALOG_DEFAULT_WIDTH,
             inset: None,
+            top_inset: 0.0,
             on_close: None,
             close_on_escape: false,
             size: None,
@@ -76,6 +80,13 @@ impl Dialog {
     /// of being a centered box of `width`. `width` is then ignored.
     pub fn with_inset(mut self, inset: f32) -> Self {
         self.inset = Some(inset.max(0.0));
+        self
+    }
+
+    /// Reserve `top` points at the top of the window (the general topbar) and
+    /// lay the dialog out in the remaining area.
+    pub fn with_top_inset(mut self, top: f32) -> Self {
+        self.top_inset = top.max(0.0);
         self
     }
 
@@ -104,20 +115,24 @@ impl Element for Dialog {
             self.panel_size = Vector2F::zero();
             return Vector2F::zero();
         }
+        let area = vec2f(
+            constraint.max.x,
+            (constraint.max.y - self.top_inset).max(0.0),
+        );
         if let Some(inset) = self.inset {
             // Inset mode: the panel is the window surface minus a small margin,
             // anchored at the top-left rather than centered.
             let inset = inset
                 .min(constraint.max.x * 0.5)
                 .min(constraint.max.y * 0.5);
-            let panel_width = (constraint.max.x - inset * 2.0).max(0.0);
-            let panel_height = (constraint.max.y - inset * 2.0).max(0.0);
+            let panel_width = (area.x - inset * 2.0).max(0.0);
+            let panel_height = (area.y - inset * 2.0).max(0.0);
             let panel_constraint = SizeConstraint::new(
                 vec2f(panel_width, panel_height),
                 vec2f(panel_width, panel_height),
             );
             self.child.layout(panel_constraint, ctx, app);
-            self.panel_origin = vec2f(inset, inset);
+            self.panel_origin = vec2f(inset, self.top_inset + inset);
             self.panel_size = vec2f(panel_width, panel_height);
             let size = vec2f(constraint.max.x, constraint.max.y);
             self.size = Some(size);
@@ -126,13 +141,13 @@ impl Element for Dialog {
         let panel_width = self.width.min(constraint.max.x).max(0.0);
         // Force the panel to the dialog width so the form fields fill it, and
         // cap the height so a tall panel stays centered on screen.
-        let max_height = (constraint.max.y * 0.9).max(0.0);
+        let max_height = (area.y * 0.9).max(0.0);
         let panel_constraint =
             SizeConstraint::new(vec2f(panel_width, 0.0), vec2f(panel_width, max_height));
         let child_size = self.child.layout(panel_constraint, ctx, app);
         self.panel_origin = vec2f(
             ((constraint.max.x - panel_width) * 0.5).max(0.0),
-            ((constraint.max.y - child_size.y) * 0.5).max(0.0),
+            self.top_inset + ((area.y - child_size.y) * 0.5).max(0.0),
         );
         self.panel_size = vec2f(panel_width, child_size.y);
         let size = vec2f(constraint.max.x, constraint.max.y);
@@ -147,7 +162,10 @@ impl Element for Dialog {
         }
         let size = self.size.unwrap_or(Vector2F::zero());
         if let Some(renderer) = ctx.renderer.as_mut() {
-            let backdrop = RectF::new(PointF::new(origin.x, origin.y), Size2F::new(size.x, size.y));
+            let backdrop = RectF::new(
+                PointF::new(origin.x, origin.y + self.top_inset),
+                Size2F::new(size.x, (size.y - self.top_inset).max(0.0)),
+            );
             renderer.fill_rounded_rect(backdrop, BACKDROP_COLOR, 0.0);
         }
         let child_origin = vec2f(
@@ -179,7 +197,10 @@ impl Element for Dialog {
             None => return false,
         };
         let full_bounds = match self.bounds() {
-            Some(b) => b,
+            Some(b) => RectF::new(
+                PointF::new(b.min_x(), b.min_y() + self.top_inset),
+                Size2F::new(b.width(), (b.height() - self.top_inset).max(0.0)),
+            ),
             None => return false,
         };
         let panel_bounds = RectF::new(

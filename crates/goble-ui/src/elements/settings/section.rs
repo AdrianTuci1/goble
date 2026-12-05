@@ -81,7 +81,7 @@ impl SettingsSection {
             footer: None,
             plain: false,
             transparent_card: false,
-            row_separators: false,
+            row_separators: true,
             fold: None,
             compact: false,
             built: None,

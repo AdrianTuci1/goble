@@ -95,6 +95,8 @@ pub fn build_settings_overlay(
     } else {
         (width - OVERLAY_MARGIN).min(OVERLAY_MAX_WIDTH)
     });
+    // Keep the general topbar visible and interactive above the sheet.
+    let dialog = dialog.with_top_inset(crate::ui::chrome::CHROME_HEIGHT);
     if narrow {
         dialog.with_inset(8.0).finish()
     } else {
@@ -484,14 +486,14 @@ fn layout_cards(app: &AppContext, narrow: bool, available: f32) -> Box<dyn Eleme
     let knowledge = card(
         "Knowledge Work",
         "Simplified interface for research, writing, and everyday tasks.",
-        "briefcase",
+        "folder",
         false,
         card_width,
     );
     let software = card(
         "Software Engineering",
         "Full interface for coding, developer tools, and managing agents.",
-        "wrench",
+        "code",
         true,
         card_width,
     );

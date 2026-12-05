@@ -87,8 +87,8 @@ impl Element for Shimmer {
             )
         } else {
             (
-                ColorU::new(255, 255, 255, 12),
-                ColorU::new(255, 255, 255, 28),
+                ColorU::new(255, 255, 255, 20),
+                ColorU::new(255, 255, 255, 52),
             )
         };
         let bounds = rectf(origin.x, origin.y, size.x, size.y);
@@ -127,6 +127,12 @@ impl Element for Shimmer {
     ) -> bool {
         self.child.dispatch_event(event, ctx, app)
     }
+
+    fn wants_animation(&self) -> bool {
+        // Without this the app can stop presenting frames and the phase never
+        // advances, leaving a static band (or none).
+        self.enabled
+    }
 }
 
 /// The band's own rectangle for a text box at `origin`, exposed to tests so the
@@ -135,7 +141,7 @@ pub(super) fn band_rects(origin: Vector2F, size: Vector2F, phase: f32) -> (RectF
     let phase = phase.rem_euclid(1.0);
     let travel = size.x + size.x * 0.6;
     let lead = -size.x * 0.55 + phase * travel;
-    let band_h = (size.y * 0.10).clamp(1.0, 2.0);
+    let band_h = (size.y * 0.42).clamp(3.0, 9.0);
     let y = origin.y + (size.y - band_h) * 0.5;
     (
         rectf(origin.x + lead, y, size.x * 0.55, band_h),

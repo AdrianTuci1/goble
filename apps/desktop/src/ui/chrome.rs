@@ -615,6 +615,30 @@ pub fn build_chrome_row(
             )
             .finish(),
         );
+    // The update offer sits first in the trailing group, before More/Overview:
+    // a compact accent pill with equal space above and below its label, shown
+    // only when an update is actually available.
+    if state.update.available.is_some() || state.update.ready_version.is_some() {
+        let dispatch = actions.settings.dispatch.clone();
+        let label = Text::new("Update now")
+            .with_font_size(12.0)
+            .with_weight(FontWeight::Medium)
+            .with_theme_color(ColorToken::Text, app)
+            .finish();
+        let pill = Container::new(label)
+            .with_background(Fill::Solid(app.theme.color(ColorToken::Accent)))
+            .with_corner_radius(12.0)
+            .with_padding(EdgeInsets::new(10.0, 3.0, 10.0, 3.0))
+            .finish();
+        let update = HoverRow::new(pill)
+            .with_padding(EdgeInsets::default())
+            .with_quiet_hover()
+            .with_on_click(move || {
+                (dispatch.borrow_mut())(crate::ui::settings::state::SettingsAction::InstallUpdate)
+            })
+            .finish();
+        main_section = main_section.with_child(update);
+    }
     // Panel 1's trailing controls are always its own two icons — the More menu
     // and the Overview launcher — whether the side panel is open or closed.
     // An empty conversation is the welcome surface: it carries no More,

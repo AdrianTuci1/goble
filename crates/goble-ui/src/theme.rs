@@ -188,7 +188,9 @@ impl Theme {
         let bg = bg.unwrap_or(self.colors.bg);
         let fg = primary.unwrap_or(self.colors.text);
         let accent_color = accent.unwrap_or_else(|| self.accent_color());
-        let derived = bg.mix(&accent_color, 0.035);
+        // A visible step away from the background (like the reference's
+        // #0e0e0e vs #000) plus a faint tint of the current accent.
+        let derived = bg.mix(&fg, 0.05).mix(&accent_color, 0.04);
         self.secondary = Some(derived);
         let explicit_surface = self.surface.is_some();
         if !explicit_surface {

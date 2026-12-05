@@ -1079,6 +1079,9 @@ pub struct SettingsButton {
     destructive: bool,
     ghost: bool,
     icon_only: bool,
+    /// Draw a fully rounded pill instead of the 8px rounded rectangle. The
+    /// destructive confirmation's two actions are pills in the reference.
+    pill: bool,
     /// An explicit label/icon colour, overriding the variant's default ink. A
     /// primary button over the accent uses this to keep white text in both
     /// themes.
@@ -1104,6 +1107,7 @@ impl SettingsButton {
             destructive: false,
             ghost: false,
             icon_only: false,
+            pill: false,
             ink: None,
             fill: None,
             height: SETTINGS_BUTTON_HEIGHT,
@@ -1151,6 +1155,13 @@ impl SettingsButton {
     /// Draw just the icon, as a square button.
     pub fn icon_only(mut self) -> Self {
         self.icon_only = true;
+        self
+    }
+
+    /// Draw a fully rounded pill rather than the standard 8px rounded
+    /// rectangle. Used by the Environment delete confirmation's actions.
+    pub fn pill(mut self) -> Self {
+        self.pill = true;
         self
     }
 
@@ -1255,6 +1266,11 @@ impl Element for SettingsButton {
         self.origin = Some(Point::from_vec2f(origin, Default::default()));
         let size = self.size.unwrap_or_else(|| vec2f(self.height, self.height));
         let rect = rectf(origin.x, origin.y, size.x, size.y);
+        let corner_radius = if self.pill {
+            size.y * 0.5
+        } else {
+            BUTTON_RADIUS
+        };
         let hovered = !self.disabled && (self.state.hover || ctx.hovered(rect));
         let pressed = !self.disabled && self.state.is_active();
         let bg = app.theme.color(ColorToken::Bg);
@@ -1264,7 +1280,9 @@ impl Element for SettingsButton {
                 Some(control_border(app).mix(&bg, 0.5)),
             )
         } else if self.primary {
-            let base = self.fill.unwrap_or_else(|| app.theme.color(ColorToken::Accent));
+            let base = self
+                .fill
+                .unwrap_or_else(|| app.theme.color(ColorToken::Accent));
             let fill = if pressed {
                 base.mix(&app.theme.color(ColorToken::Bg), 0.18)
             } else if hovered {
@@ -1306,10 +1324,10 @@ impl Element for SettingsButton {
         };
         if let Some(renderer) = ctx.renderer.as_mut() {
             if let Some(fill) = fill {
-                renderer.fill_rounded_rect(rect, fill, BUTTON_RADIUS);
+                renderer.fill_rounded_rect(rect, fill, corner_radius);
             }
             if let Some(border) = border {
-                renderer.stroke_rect(rect, border, 1.0, BUTTON_RADIUS);
+                renderer.stroke_rect(rect, border, 1.0, corner_radius);
             }
         }
         let ink = if self.disabled {
@@ -1374,7 +1392,7 @@ impl Element for SettingsButton {
                     ring,
                     app.theme.color(ColorToken::Focus),
                     2.0,
-                    BUTTON_RADIUS + 2.0,
+                    corner_radius + 2.0,
                 );
             }
         }

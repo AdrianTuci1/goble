@@ -189,6 +189,10 @@ pub struct ConfigFieldSpec {
 /// composer's mode control writes (`goble_ui::ApprovalMode::label`).
 pub const APPROVAL_MODES: &[&str] = &["always-approve", "manual", "plan", "auto-review"];
 
+/// The two Settings → General interface layouts. The stored value is the
+/// kebab-case key; absent means Software Engineering (the product default).
+pub const INTERFACE_LAYOUTS: &[&str] = &["knowledge-work", "software-engineering"];
+
 /// The static field table. One source of truth for the UI rows and for what a
 /// write of that path may contain.
 pub const FIELDS: &[ConfigFieldSpec] = &[
@@ -290,6 +294,15 @@ pub const FIELDS: &[ConfigFieldSpec] = &[
         description: "Send a prompt immediately while a turn runs instead of queueing it.",
         kind: FieldKind::Bool,
         default: Some("false"),
+        page: SettingsPage::General,
+        secret: false,
+    },
+    ConfigFieldSpec {
+        path: &["app", "interface_layout"],
+        label: "Interface layout",
+        description: "The simplified Knowledge Work or full Software Engineering interface.",
+        kind: FieldKind::Enum(INTERFACE_LAYOUTS),
+        default: Some("software-engineering"),
         page: SettingsPage::General,
         secret: false,
     },
@@ -1370,6 +1383,7 @@ fn app_view(app: &crate::config::AppConfig) -> AppView {
         auto_approve: app.auto_approve,
         vim_mode: app.vim_mode,
         send_immediately: app.send_immediately,
+        interface_layout: app.interface_layout.clone(),
     }
 }
 

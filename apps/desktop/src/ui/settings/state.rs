@@ -47,6 +47,39 @@ pub enum StatusKind {
     Error,
 }
 
+/// Settings → General's interface layout. The two cards write the same
+/// preference the `[app] interface_layout` key stores; absent config means
+/// [`InterfaceLayout::SoftwareEngineering`], the product default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum InterfaceLayout {
+    /// The simplified interface for research, writing and everyday tasks.
+    KnowledgeWork,
+    /// The full interface for coding, developer tools and managing agents.
+    #[default]
+    SoftwareEngineering,
+}
+
+impl InterfaceLayout {
+    /// The cards in draw order (left to right).
+    pub const ALL: [Self; 2] = [Self::KnowledgeWork, Self::SoftwareEngineering];
+
+    /// The stored `app.interface_layout` value.
+    pub fn value(self) -> &'static str {
+        match self {
+            Self::KnowledgeWork => "knowledge-work",
+            Self::SoftwareEngineering => "software-engineering",
+        }
+    }
+
+    /// Read the stored value; an absent or unknown value is the default.
+    pub fn from_value(value: &str) -> Self {
+        match value.trim() {
+            "knowledge-work" => Self::KnowledgeWork,
+            _ => Self::SoftwareEngineering,
+        }
+    }
+}
+
 /// A one-line notice above the page: the file changed on disk, the write
 /// conflicted, the probe returned something. Cleared by the next successful
 /// action; never carries a secret.
@@ -321,6 +354,15 @@ pub struct EnvironmentVariableForm {
 pub enum EnvironmentModal {
     Secret(NetworkSecretForm),
     Variable(EnvironmentVariableForm),
+    /// The confirmation for deleting a saved network secret by name. The
+    /// entry is untouched until `EnvConfirmDelete`.
+    DeleteSecret(String),
+    /// The confirmation for deleting a saved environment variable. `key` is
+    /// the stable identity; `name` is the display name the body quotes.
+    DeleteVariable {
+        key: String,
+        name: String,
+    },
 }
 
 /// The auth formats the Add Network Secret select offers, in order.
@@ -367,6 +409,9 @@ impl EnvironmentField {
                 EnvironmentField::VariableKey,
                 EnvironmentField::VariableValue,
             ],
+            // The confirmation has no editable field: x/Cancel dismiss and
+            // Delete confirms, so Tab must not move a caret behind the modal.
+            EnvironmentModal::DeleteSecret(_) | EnvironmentModal::DeleteVariable { .. } => &[],
         }
     }
 }
@@ -396,6 +441,9 @@ pub struct SettingsUiState {
     pub page: SettingsCategory,
     /// Execution preference: queue while busy (default) or send immediately.
     pub send_immediately: bool,
+    /// Settings → General: Knowledge Work or Software Engineering (the
+    /// default). Loaded from `app.interface_layout`; the cards write it back.
+    pub interface_layout: InterfaceLayout,
     /// Settings → Browser: 0 = External Browser, 1 = Built-in Browser. App
     /// state, like the reference's "at least the chosen mode" contract.
     pub browser_open_links: usize,
@@ -555,6 +603,7 @@ impl Default for SettingsUiState {
         Self {
             page: SettingsCategory::General,
             send_immediately: false,
+            interface_layout: InterfaceLayout::default(),
             browser_open_links: 0,
             browser_download_dir: default_download_dir(),
             browser_activity: Rc::new(RefCell::new(BrowserActivity::default())),
@@ -920,6 +969,8 @@ pub enum SettingsAction {
     // ---- navigation and focus ------------------------------------------
     Navigate(SettingsCategory),
     SetSendImmediately(bool),
+    /// Settings → General: select one of the two Interface Layout cards.
+    SetInterfaceLayout(InterfaceLayout),
     /// Settings → Browser: the default place links open (0 external, 1 built-in).
     BrowserSetOpenLinks(usize),
     /// Settings → Browser: open the platform directory picker for downloads.
@@ -1108,13 +1159,14 @@ pub enum SettingsAction {
     EnvOpenSecret,
     /// Open the Add Network Secret overlay prefilled for editing `name`.
     EnvEditSecret(String),
-    /// Delete one saved network secret.
+    /// Ask to delete one saved network secret: opens the confirmation modal.
     EnvDeleteSecret(String),
     /// Open the Add Environment Variable overlay with empty fields.
     EnvOpenVariable,
     /// Open the Add Environment Variable overlay prefilled for editing `key`.
     EnvEditVariable(String),
-    /// Delete one saved environment variable.
+    /// Ask to delete one saved environment variable: opens the confirmation
+    /// modal.
     EnvDeleteVariableByKey(String),
     /// Type into one field of the open environment overlay.
     EnvModalField {
@@ -1132,6 +1184,8 @@ pub enum SettingsAction {
     EnvSaveModal,
     /// Close the open overlay without saving.
     EnvCloseModal,
+    /// Delete the entry named by the open confirmation, then close it.
+    EnvConfirmDelete,
 
     // ---- agent setup ----------------------------------------------------
     /// Open the agent-led Remote setup conversation (asks for what is missing

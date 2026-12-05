@@ -37,8 +37,9 @@ use crate::ui::settings::model::ControlModel;
 use crate::ui::settings::pages;
 use crate::ui::settings::state::{
     BrowserRulesForm, ConnectorForm, EnvironmentField, EnvironmentModal, EnvironmentVariableForm,
-    HarnessForm, HarnessFormField, HostForm, ModelForm, ModelFormField, ModelFormToggle,
-    NetworkSecretForm, SettingsAction, SettingsActions, SettingsForm, SettingsUiState, StatusKind,
+    HarnessForm, HarnessFormField, HostForm, InterfaceLayout, ModelForm, ModelFormField,
+    ModelFormToggle, NetworkSecretForm, SettingsAction, SettingsActions, SettingsForm,
+    SettingsUiState, StatusKind,
 };
 use crate::ui::SettingsCategory;
 
@@ -79,6 +80,24 @@ fn handle(
                 desktop,
                 ConfigFile::Config,
                 vec![fields::bool_op("app.send_immediately", value)],
+            );
+        }
+        SettingsAction::SetInterfaceLayout(layout) => {
+            // Show the choice at once; without a service the page still
+            // reflects it and the notice says the file was not touched.
+            state.settings.interface_layout = layout;
+            let Some(desktop) = desktop else {
+                no_service(state);
+                return;
+            };
+            write_ops(
+                state,
+                desktop,
+                ConfigFile::Config,
+                vec![fields::select_op(
+                    "app.interface_layout",
+                    Some(layout.value()),
+                )],
             );
         }
         SettingsAction::BrowserSetOpenLinks(index) => {
@@ -1097,17 +1116,16 @@ fn handle(
             state.settings.close_select_menus();
         }
         SettingsAction::EnvDeleteSecret(name) => {
-            state
-                .settings
-                .network_secrets
-                .retain(|entry| entry.name != name);
-            state
-                .settings
-                .set_status(StatusKind::Success, format!("Deleted the secret {name}."));
+            // The row's Delete opens the confirmation; the entry is only
+            // removed by EnvConfirmDelete.
+            state.settings.environment_modal = Some(EnvironmentModal::DeleteSecret(name));
+            state.settings.focused_field = None;
+            state.settings.close_select_menus();
         }
         SettingsAction::EnvOpenVariable => {
-            state.settings.environment_modal =
-                Some(EnvironmentModal::Variable(EnvironmentVariableForm::default()));
+            state.settings.environment_modal = Some(EnvironmentModal::Variable(
+                EnvironmentVariableForm::default(),
+            ));
             state.settings.focused_field = Some(EnvironmentField::VariableName.id().to_string());
             state.settings.close_select_menus();
         }
@@ -1137,14 +1155,49 @@ fn handle(
             state.settings.close_select_menus();
         }
         SettingsAction::EnvDeleteVariableByKey(key) => {
-            state
+            let existing = state
                 .settings
                 .environment_variables
-                .retain(|entry| entry.key != key);
-            state.settings.set_status(
-                StatusKind::Success,
-                format!("Deleted the environment variable {key}."),
-            );
+                .iter()
+                .find(|entry| entry.key == key)
+                .map(|entry| entry.name.clone());
+            let Some(name) = existing else {
+                state.settings.set_status(
+                    StatusKind::Error,
+                    format!("No saved environment variable named {key}."),
+                );
+                return;
+            };
+            state.settings.environment_modal = Some(EnvironmentModal::DeleteVariable { key, name });
+            state.settings.focused_field = None;
+            state.settings.close_select_menus();
+        }
+        SettingsAction::EnvConfirmDelete => {
+            let modal = state.settings.environment_modal.clone();
+            let (deleted, message) = match modal {
+                Some(EnvironmentModal::DeleteSecret(name)) => {
+                    state
+                        .settings
+                        .network_secrets
+                        .retain(|entry| entry.name != name);
+                    (true, format!("Deleted the secret {name}."))
+                }
+                Some(EnvironmentModal::DeleteVariable { key, name }) => {
+                    state
+                        .settings
+                        .environment_variables
+                        .retain(|entry| entry.key != key);
+                    (true, format!("Deleted the environment variable {name}."))
+                }
+                _ => (false, String::new()),
+            };
+            if !deleted {
+                return;
+            }
+            state.settings.environment_modal = None;
+            state.settings.focused_field = None;
+            state.settings.close_select_menus();
+            state.settings.set_status(StatusKind::Success, message);
         }
         SettingsAction::EnvModalField { field, value } => {
             let Some(modal) = state.settings.environment_modal.as_mut() else {
@@ -1186,8 +1239,10 @@ fn handle(
             state.settings.focused_field = field.map(|field| field.id().to_string());
         }
         SettingsAction::EnvModalAuthFormat(index) => {
-            if let Some(EnvironmentModal::Secret(form)) = state.settings.environment_modal.as_mut() {
-                form.auth_format = index.min(crate::ui::settings::state::NETWORK_SECRET_AUTH_FORMATS.len() - 1);
+            if let Some(EnvironmentModal::Secret(form)) = state.settings.environment_modal.as_mut()
+            {
+                form.auth_format =
+                    index.min(crate::ui::settings::state::NETWORK_SECRET_AUTH_FORMATS.len() - 1);
             }
         }
         SettingsAction::EnvPasteEnv => {
@@ -1209,6 +1264,8 @@ fn handle(
                             form.error =
                                 Some("The clipboard has no KEY=VALUE line to paste.".to_string())
                         }
+                        EnvironmentModal::DeleteSecret(_)
+                        | EnvironmentModal::DeleteVariable { .. } => {}
                     }
                 }
                 return;
@@ -1236,6 +1293,7 @@ fn handle(
                     }
                     let _ = form;
                 }
+                EnvironmentModal::DeleteSecret(_) | EnvironmentModal::DeleteVariable { .. } => {}
             }
         }
         SettingsAction::EnvSaveModal => {
@@ -1295,8 +1353,7 @@ fn handle(
                         if let Some(EnvironmentModal::Variable(live)) =
                             state.settings.environment_modal.as_mut()
                         {
-                            live.error =
-                                Some("Name, key and value are required.".to_string());
+                            live.error = Some("Name, key and value are required.".to_string());
                         }
                         return;
                     }
@@ -1304,13 +1361,15 @@ fn handle(
                         if let Some(EnvironmentModal::Variable(live)) =
                             state.settings.environment_modal.as_mut()
                         {
-                            live.error =
-                                Some("The key cannot contain spaces.".to_string());
+                            live.error = Some("The key cannot contain spaces.".to_string());
                         }
                         return;
                     }
-                    let entry =
-                        crate::ui::settings::state::EnvironmentVariableEntry { name, key: key.clone(), value };
+                    let entry = crate::ui::settings::state::EnvironmentVariableEntry {
+                        name,
+                        key: key.clone(),
+                        value,
+                    };
                     match form.editing.as_deref() {
                         Some(old) => {
                             if let Some(existing) = state
@@ -1334,6 +1393,7 @@ fn handle(
                         format!("Saved the environment variable {key}."),
                     );
                 }
+                EnvironmentModal::DeleteSecret(_) | EnvironmentModal::DeleteVariable { .. } => {}
             }
         }
         SettingsAction::EnvCloseModal => {
@@ -1394,7 +1454,9 @@ pub(crate) fn parse_env_variable(text: &str) -> Option<(String, String)> {
         let key = key.trim();
         if key.is_empty()
             || key.contains(char::is_whitespace)
-            || !key.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            || !key
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
         {
             continue;
         }

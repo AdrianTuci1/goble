@@ -192,8 +192,8 @@ Appearance with the colour palette open, Shortcuts, narrow; no general topbar,
 the muted "Settings" heading inside the one grey rail column, each page's title
 with a short muted description directly under it, and a floating close x over
 the sheet's top-right corner; Settings → Environment is also captured empty, with
-both add overlays and with saved masked rows, dark and light —
-`environment-{empty,add-secret,add-variable,saved}-{dark,light}.png`), the diff
+both add overlays, the delete confirmation and saved masked rows, dark and
+light — `environment-{empty,add-secret,add-variable,delete-secret,delete-variable,saved}-{dark,light}.png`), the diff
 reviewer, the floating file window (also over the sidebar and side panel, with
 no tiled duplicate) and the changed-files card. Next to them: the DSH-style right-aligned user bubble and
 inline image message (`chat-parity-*`), the slash menu floating above an

@@ -8,7 +8,7 @@
 mod raster;
 
 use std::cell::RefCell;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -26,8 +26,6 @@ use goble_ui::geometry::Vector2F;
 use goble_ui::render::{RenderCommand, Renderer};
 use goble_ui::vec2f;
 
-const OUT_DIR: &str = "/tmp/goble-work/out";
-const PREVIEW_DIR: &str = "docs/design/previews";
 const SCALE: f32 = 2.0;
 
 const CONFIG: &str = r#"[app]
@@ -47,7 +45,11 @@ name = "DeepSeek V4 Flash"
 api_key = "sk-preview"
 "#;
 
-fn paint_frame(app: &AppContext, root: &mut Box<dyn Element>, size: Vector2F) -> Vec<RenderCommand> {
+fn paint_frame(
+    app: &AppContext,
+    root: &mut Box<dyn Element>,
+    size: Vector2F,
+) -> Vec<RenderCommand> {
     let _ = root.layout(
         SizeConstraint::loose(size),
         &mut LayoutContext::default(),
@@ -74,6 +76,7 @@ fn prepare(
 fn render_scene(
     assets: &raster::PreviewAssets,
     desktop: &Arc<DesktopState>,
+    preview_dir: &Path,
     size: Vector2F,
     scene: &str,
     dark: bool,
@@ -106,17 +109,16 @@ fn render_scene(
         .filter(|command| matches!(command, RenderCommand::DrawText { .. }))
         .count();
     let theme = if dark { "dark" } else { "light" };
-    let out = Path::new(PREVIEW_DIR).join(format!("environment-{scene}-{theme}.png"));
+    let out = preview_dir.join(format!("environment-{scene}-{theme}.png"));
     raster::render_element_to_png(&assets, &app, &mut root, size.x, size.y, SCALE, None, &out)?;
-    println!(
-        "{scene} · {theme} · {texts} text runs · {}",
-        out.display()
-    );
+    println!("{scene} · {theme} · {texts} text runs · {}", out.display());
     Ok(())
 }
 
 fn main() -> anyhow::Result<()> {
-    std::fs::create_dir_all(OUT_DIR)?;
+    let preview_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/design/previews")
+        .canonicalize()?;
     let assets_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../crates/goble-ui/assets")
         .canonicalize()?;
@@ -132,18 +134,35 @@ fn main() -> anyhow::Result<()> {
     let size = vec2f(1440.0, 900.0);
 
     for dark in [true, false] {
-        render_scene(&assets, &desktop, size, "empty", dark, |_| {})?;
-        render_scene(&assets, &desktop, size, "add-secret", dark, |s| {
-            s.settings.environment_modal =
-                Some(EnvironmentModal::Secret(NetworkSecretForm::default()));
-            s.settings.focused_field = Some(EnvironmentField::SecretName.id().to_string());
-        })?;
-        render_scene(&assets, &desktop, size, "add-variable", dark, |s| {
-            s.settings.environment_modal =
-                Some(EnvironmentModal::Variable(EnvironmentVariableForm::default()));
-            s.settings.focused_field = Some(EnvironmentField::VariableName.id().to_string());
-        })?;
-        render_scene(&assets, &desktop, size, "saved", dark, |s| {
+        render_scene(&assets, &desktop, &preview_dir, size, "empty", dark, |_| {})?;
+        render_scene(
+            &assets,
+            &desktop,
+            &preview_dir,
+            size,
+            "add-secret",
+            dark,
+            |s| {
+                s.settings.environment_modal =
+                    Some(EnvironmentModal::Secret(NetworkSecretForm::default()));
+                s.settings.focused_field = Some(EnvironmentField::SecretName.id().to_string());
+            },
+        )?;
+        render_scene(
+            &assets,
+            &desktop,
+            &preview_dir,
+            size,
+            "add-variable",
+            dark,
+            |s| {
+                s.settings.environment_modal = Some(EnvironmentModal::Variable(
+                    EnvironmentVariableForm::default(),
+                ));
+                s.settings.focused_field = Some(EnvironmentField::VariableName.id().to_string());
+            },
+        )?;
+        render_scene(&assets, &desktop, &preview_dir, size, "saved", dark, |s| {
             s.settings.network_secrets = vec![
                 NetworkSecretEntry {
                     name: "Service API Key".to_string(),
@@ -170,7 +189,6 @@ fn main() -> anyhow::Result<()> {
 
     // Keep the tempdir alive until every frame has been painted.
     drop(dir);
-    let out = PathBuf::from(OUT_DIR);
-    println!("done · {}", out.display());
+    println!("done · {}", preview_dir.display());
     Ok(())
 }

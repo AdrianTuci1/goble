@@ -1715,6 +1715,18 @@ fn the_environment_overlays_draw_the_reference_forms() {
             )),
             "the modal has a scrim"
         );
+        // The modal card is the app's rounded-16, 1px-border primitive.
+        assert!(
+            commands.iter().any(|command| matches!(
+                command,
+                goble_ui::render::RenderCommand::StrokeRect {
+                    width,
+                    corner_radius,
+                    ..
+                } if (*width - 1.0).abs() < 0.01 && (*corner_radius - 16.0).abs() < 0.01
+            )),
+            "the modal card is a rounded-16 1px-border surface"
+        );
     }
 
     fixture.dispatch(SettingsAction::EnvCloseModal);
@@ -1832,4 +1844,21 @@ fn pasting_a_dotenv_line_fills_the_modal_fields() {
         Some(("APP_ENV".to_string(), "production".to_string()))
     );
     assert_eq!(crate::actions::settings_actions::parse_env_variable("nope"), None);
+
+    // The modal's Paste .env action reads the clipboard and fills the fields.
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    crate::clipboard::copy_text("APP_ENV='production'");
+    fixture.dispatch(SettingsAction::EnvOpenVariable);
+    fixture.dispatch(SettingsAction::EnvPasteEnv);
+    {
+        let state = fixture.state.borrow();
+        match state.settings.environment_modal.as_ref() {
+            Some(crate::ui::settings::state::EnvironmentModal::Variable(form)) => {
+                assert_eq!(form.key, "APP_ENV");
+                assert_eq!(form.value, "production");
+                assert_eq!(form.name, "APP_ENV");
+            }
+            other => panic!("the variable overlay is open: {other:?}"),
+        }
+    }
 }

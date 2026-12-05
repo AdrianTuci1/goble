@@ -137,6 +137,7 @@ fn handle(
             state.settings.row_index = 0;
             state.settings.focused_field = None;
             state.settings.theme_select_open = false;
+            state.settings.environment_modal = None;
             state.settings.close_select_menus();
             state.settings.scroll.borrow_mut().reset();
             // The Providers page's accounts and per-CLI folds read live PATH

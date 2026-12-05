@@ -12,9 +12,7 @@
 use std::rc::Rc;
 
 use goble_ui::color::ColorU;
-use goble_ui::elements::settings::{
-    SettingsButton, SettingsSelect, SettingsTextField,
-};
+use goble_ui::elements::settings::{SettingsButton, SettingsSelect, SettingsTextField};
 use goble_ui::elements::{
     AppContext, Border, Container, CrossAxisAlignment, Divider, EdgeInsets, Element, Empty, Fill,
     Flex, Icon, IconButton, MainAxisAlignment, MainAxisSize, Text, TextArea,
@@ -25,11 +23,13 @@ use goble_ui::theme::ColorToken;
 
 use crate::ui::settings::model::{PageBody, PageModel};
 use crate::ui::settings::state::{
-    EnvironmentField, EnvironmentModal, EnvironmentVariableForm, NetworkSecretForm,
-    SettingsAction, SettingsActions, SettingsUiState, NETWORK_SECRET_AUTH_FORMATS,
+    EnvironmentField, EnvironmentModal, EnvironmentVariableForm, NetworkSecretForm, SettingsAction,
+    SettingsActions, SettingsUiState, NETWORK_SECRET_AUTH_FORMATS,
 };
 
-/// The page title's muted orientation line (the reference copy, verbatim).
+/// The page title's muted orientation line (the reference copy, verbatim). The
+/// settings test asserts the page description is this exact sentence.
+#[allow(dead_code)]
 pub const PAGE_DESCRIPTION: &str =
     "Configure global network secrets and environment variables for your cloud environments.";
 
@@ -60,12 +60,7 @@ pub fn render_body(
         app,
         "Network secrets",
         settings.network_secrets.len(),
-        action_button(
-            app,
-            "+ Add secret",
-            SettingsAction::EnvOpenSecret,
-            actions,
-        ),
+        action_button(app, "+ Add secret", SettingsAction::EnvOpenSecret, actions),
     ));
     children.push(gap(8.0));
     children.push(muted_line(
@@ -152,9 +147,9 @@ pub fn render_body(
                 (dispatch_edit.borrow_mut())(SettingsAction::EnvEditVariable(edit_key.clone()))
             };
             let delete = move || {
-                (dispatch_delete.borrow_mut())(
-                    SettingsAction::EnvDeleteVariableByKey(delete_key.clone()),
-                )
+                (dispatch_delete.borrow_mut())(SettingsAction::EnvDeleteVariableByKey(
+                    delete_key.clone(),
+                ))
             };
             rows.push(saved_row(
                 app,
@@ -305,7 +300,6 @@ fn saved_row(
         .finish();
     goble_ui::elements::HoverRow::new(content)
         .with_padding(EdgeInsets::new(16.0, 12.0, 12.0, 12.0))
-        .with_hover_inset(EdgeInsets::new(1.0, -1.0, 1.0, -1.0))
         .with_corner_radius(12.0)
         .finish()
 }
@@ -411,9 +405,7 @@ fn title_row(app: &AppContext, title: &str, actions: &SettingsActions) -> Box<dy
                     .finish(),
             )
             .with_size(vec2f(26.0, 26.0))
-            .with_on_click(move || {
-                (dispatch.borrow_mut())(SettingsAction::EnvCloseModal)
-            })
+            .with_on_click(move || (dispatch.borrow_mut())(SettingsAction::EnvCloseModal))
             .finish(),
         )
         .finish()
@@ -447,11 +439,7 @@ fn field_label(app: &AppContext, label: &str) -> Box<dyn Element> {
         .finish()
 }
 
-fn field_block(
-    app: &AppContext,
-    label: &str,
-    field: Box<dyn Element>,
-) -> Box<dyn Element> {
+fn field_block(app: &AppContext, label: &str, field: Box<dyn Element>) -> Box<dyn Element> {
     Flex::column()
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
         .with_spacing(6.0)
@@ -483,10 +471,7 @@ fn text_field(
         .with_placeholder(placeholder.to_string())
         .with_focused(focused)
         .with_on_change(move |value| {
-            (change_dispatch.borrow_mut())(SettingsAction::EnvModalField {
-                field,
-                value,
-            })
+            (change_dispatch.borrow_mut())(SettingsAction::EnvModalField { field, value })
         })
         .with_on_focus_change(move |focused| {
             (focus_dispatch.borrow_mut())(SettingsAction::EnvModalFocus(if focused {
@@ -552,7 +537,13 @@ fn secret_form(
     children.push(field_block(
         app,
         "Name",
-        text_field(settings, actions, EnvironmentField::SecretName, &form.name, "e.g. Service API Key"),
+        text_field(
+            settings,
+            actions,
+            EnvironmentField::SecretName,
+            &form.name,
+            "e.g. Service API Key",
+        ),
     ));
     children.push(gap(14.0));
     children.push(field_block(
@@ -672,7 +663,13 @@ fn variable_form(
     children.push(field_block(
         app,
         "Key",
-        text_field(settings, actions, EnvironmentField::VariableKey, &form.key, "APP_ENV"),
+        text_field(
+            settings,
+            actions,
+            EnvironmentField::VariableKey,
+            &form.key,
+            "APP_ENV",
+        ),
     ));
     children.push(gap(14.0));
     children.push(field_label(app, "Value"));
@@ -706,18 +703,14 @@ fn footer(
     };
     let cancel = SettingsButton::new("Cancel")
         .with_height(32.0)
-        .with_on_click(move || {
-            (cancel_dispatch.borrow_mut())(SettingsAction::EnvCloseModal)
-        })
+        .with_on_click(move || (cancel_dispatch.borrow_mut())(SettingsAction::EnvCloseModal))
         .finish();
     let save = SettingsButton::new(save_label)
         .primary()
         .with_height(32.0)
         .with_fill(ACCENT_BLUE)
         .with_ink(ACCENT_INK)
-        .with_on_click(move || {
-            (save_dispatch.borrow_mut())(SettingsAction::EnvSaveModal)
-        })
+        .with_on_click(move || (save_dispatch.borrow_mut())(SettingsAction::EnvSaveModal))
         .finish();
     Flex::row()
         .with_main_axis_size(MainAxisSize::Max)

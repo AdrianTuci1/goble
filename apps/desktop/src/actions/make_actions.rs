@@ -3189,7 +3189,9 @@ pub fn make_actions(
             eprintln!("[settings-profile] open={:?} (models)", started.elapsed());
         })),
         on_close_settings_overlay: Rc::new(RefCell::new(move || {
-            on_close_settings_overlay.borrow_mut().settings_overlay_open = false;
+            let mut state = on_close_settings_overlay.borrow_mut();
+            state.settings_overlay_open = false;
+            state.settings.environment_modal = None;
         })),
         on_toggle_side_panel_maximized: Rc::new(RefCell::new(move || {
             let mut state = on_toggle_side_panel_maximized.borrow_mut();

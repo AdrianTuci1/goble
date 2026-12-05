@@ -225,16 +225,6 @@ impl UiState {
                 .map(|w| (w.id.clone(), w.name.clone(), w.url.clone(), w.paired))
                 .collect();
         }
-        if matches!(self.settings.page, crate::ui::SettingsCategory::Secrets) {
-            self.settings.vault.unlocked = desktop.is_vault_unlocked();
-            if self.settings.vault.unlocked {
-                self.settings.vault.secrets = desktop
-                    .list_vault_secrets()
-                    .into_iter()
-                    .map(|secret| (secret.key, secret.updated_at))
-                    .collect();
-            }
-        }
         self.settings.update_view = self.update_view.clone();
         let heavy_done = profile.elapsed();
         if self.settings.shortcuts.is_empty() {

@@ -483,7 +483,22 @@ pub fn build_agent_chat(
     } else {
         with_inline_terminal(session.messages.clone(), &state.terminal, pane_id)
     };
+    let sidebar_w = if state.responsive.sidebar_shown(state.sidebar_visible) {
+        state.sidebar_width
+    } else {
+        0.0
+    };
+    let panel_w = if state.right_sidebar_open {
+        state.window_size.x * state.side_panel_fraction
+    } else {
+        0.0
+    };
+    let available = goble_ui::geometry::vec2f(
+        (state.window_size.x - sidebar_w - panel_w).max(0.0),
+        (state.window_size.y - crate::ui::chrome::CHROME_HEIGHT - 140.0).max(0.0),
+    );
     let mut chat = ChatView::new()
+        .with_empty_available(available)
         .with_header(header)
         // A viewer pane leads its transcript with the worker connection's own
         // state — what the worker streamed is the whole of what this pane has,

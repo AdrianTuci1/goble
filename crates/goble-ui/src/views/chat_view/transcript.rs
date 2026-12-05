@@ -1140,45 +1140,50 @@ impl ChatView {
         // (the cloud agent) may add one.
         let subtitle = self.empty_subtitle.clone();
 
+        let available = self.empty_available.unwrap_or(app.window_size.get());
+        let known = available.x > 0.0 && available.y > 0.0;
+        // Not enough width for the greeting: drop the text. Not enough height:
+        // drop the text and the mark.
+        let show_text = !known || (available.x >= 320.0 && available.y >= 180.0);
+        let show_logo = !known || (available.x >= 180.0 && available.y >= 540.0);
         let mut content = Flex::column()
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
             .with_spacing(spacing);
         if let Some(icon) = self.empty_icon {
-            content = content.with_child(
-                Icon::new(icon)
-                    .with_size(28.0)
-                    .with_theme_color(ColorToken::Muted, app)
-                    .finish(),
-            );
-        } else {
-            // A faint watermark, no frame: the welcome surface is the page
-            // itself, like the reference desktop. It is hidden when the window
-            // is at (or close to) the minimum height, where it would crowd the
-            // greeting.
-            let window_height = app.window_size.get().y;
-            if window_height <= 0.0 || window_height >= 540.0 {
-                content = content.with_child(AppMark::faded_octopus(125.0).finish());
-            }
-        }
-        let mut content = content.with_child(
-            Padding::new(
-                // Bound the greeting so it wraps to a second line on a narrow
-                // pane instead of measuring its full natural width.
-                ConstrainedBox::new(
-                    Text::new(title)
-                        .with_theme_color(ColorToken::Text, app)
-                        .with_font_size(24.0)
-                        .with_weight(FontWeight::Medium)
-                        .with_max_lines(2)
+            if show_text {
+                content = content.with_child(
+                    Icon::new(icon)
+                        .with_size(28.0)
+                        .with_theme_color(ColorToken::Muted, app)
                         .finish(),
+                );
+            }
+        } else if show_logo {
+            // A faint watermark, no frame: the welcome surface is the page
+            // itself, like the reference desktop.
+            content = content.with_child(AppMark::faded_octopus(125.0).finish());
+        }
+        if show_text {
+            content = content.with_child(
+                Padding::new(
+                    // Bound the greeting so it wraps to a second line on a
+                    // narrow pane instead of measuring its full natural width.
+                    ConstrainedBox::new(
+                        Text::new(title)
+                            .with_theme_color(ColorToken::Text, app)
+                            .with_font_size(24.0)
+                            .with_weight(FontWeight::Medium)
+                            .with_max_lines(2)
+                            .finish(),
+                    )
+                    .with_max_width(560.0)
+                    .finish(),
+                    EdgeInsets::new(0.0, 18.0, 0.0, 0.0),
                 )
-                .with_max_width(560.0)
                 .finish(),
-                EdgeInsets::new(0.0, 18.0, 0.0, 0.0),
-            )
-            .finish(),
-        );
-        if let Some(subtitle) = subtitle {
+            );
+        }
+        if let Some(subtitle) = subtitle.filter(|_| show_text) {
             content = content.with_child(
                 ConstrainedBox::new(
                     Text::new(subtitle)
@@ -1191,10 +1196,14 @@ impl ChatView {
                 .finish(),
             );
         }
-        let content = content.finish();
         // Keep the mark + greeting from being squeezed out when the pane is
         // short: the block holds its own minimum height.
-        let content = ConstrainedBox::new(content).with_min_height(168.0).finish();
+        let content = content.finish();
+        let content = if show_text || show_logo {
+            ConstrainedBox::new(content).with_min_height(168.0).finish()
+        } else {
+            content
+        };
 
         // No border, no card: the mark and words sit on the conversation page,
         // a third down from the chrome, with the composer owning the bottom.

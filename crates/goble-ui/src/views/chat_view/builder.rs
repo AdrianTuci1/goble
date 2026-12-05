@@ -286,6 +286,13 @@ impl ChatView {
         self
     }
 
+    /// The pane's content size (from the app's window/sidebar/panel layout),
+    /// used to hide the welcome text and mark when they cannot fit.
+    pub fn with_empty_available(mut self, size: crate::geometry::Vector2F) -> Self {
+        self.empty_available = Some(size);
+        self
+    }
+
     pub fn with_empty_state(
         mut self,
         title: impl Into<String>,

@@ -146,6 +146,9 @@ pub struct ChatView {
     on_copy_terminal: Option<Rc<RefCell<dyn FnMut(String) + 'static>>>,
     empty_title: Option<String>,
     empty_subtitle: Option<String>,
+    /// The pane's own content size, when the app knows it, so the welcome can
+    /// drop its text/logo on panes too narrow or too short to hold them.
+    empty_available: Option<Vector2F>,
     /// The glyph the empty state leads with, above its title: a pane that
     /// starts on a kind of work (a cloud agent) names that with a mark.
     empty_icon: Option<&'static str>,
@@ -424,6 +427,7 @@ impl ChatView {
             on_copy_terminal: None,
             empty_title: None,
             empty_subtitle: None,
+            empty_available: None,
             empty_icon: None,
             composer_placeholder: None,
             composer_value: Rc::new(RefCell::new(String::new())),

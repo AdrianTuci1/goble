@@ -175,6 +175,10 @@ pub struct PopupMenuItem {
     pub description: Option<String>,
     /// A right-aligned key chip (DSH menu shortcut), e.g. `⌘ Space`.
     pub shortcut: Option<String>,
+    /// A right-aligned muted value that is not a shortcut (the resource menu's
+    /// "Not connected"). Unlike `shortcut` it keeps the menu's system face and
+    /// label size, so it reads as a state beside the label.
+    pub trailing: Option<String>,
     /// Draw the panel's 1px pane separator above this row. The reference's
     /// branch menu separates the branches from "Work in a New Worktree" with
     /// it; `None` keeps the row in the ordinary flow.
@@ -207,6 +211,7 @@ impl std::fmt::Debug for PopupMenuItem {
             .field("selected", &self.selected)
             .field("disabled", &self.disabled)
             .field("shortcut", &self.shortcut)
+            .field("trailing", &self.trailing)
             .field("children", &self.children.len())
             .finish()
     }
@@ -222,6 +227,7 @@ impl PopupMenuItem {
             diff: None,
             description: None,
             shortcut: None,
+            trailing: None,
             separator_before: false,
             children: Vec::new(),
             header: false,
@@ -260,6 +266,13 @@ impl PopupMenuItem {
     /// Right-align a key-chip shortcut on the row.
     pub fn with_shortcut(mut self, shortcut: impl Into<String>) -> Self {
         self.shortcut = Some(shortcut.into());
+        self
+    }
+
+    /// A right-aligned muted value beside the label (the resource menu's
+    /// connection state).
+    pub fn with_trailing(mut self, trailing: impl Into<String>) -> Self {
+        self.trailing = Some(trailing.into());
         self
     }
 
@@ -601,6 +614,14 @@ impl PopupMenu {
     /// room than the default item list.
     pub fn with_max_width(mut self, width: f32) -> Self {
         self.max_width = width;
+        self
+    }
+
+    /// The row labels' size. The default is the shared Overview scale; a
+    /// dialog's full-width resource menu asks for its reference's 14pt row.
+    pub fn with_label_size(mut self, size: f32) -> Self {
+        let size = size.max(1.0);
+        self.style.label_size = size;
         self
     }
 
@@ -1088,6 +1109,8 @@ impl PopupMenu {
                 child.diff,
                 child.description.clone(),
                 child.shortcut.clone(),
+                child.trailing.clone(),
+                self.style.label_size,
                 false,
                 child.header,
                 self.selected_color.unwrap_or(ColorToken::Accent),
@@ -1474,6 +1497,7 @@ impl PopupMenu {
             let diff = item.diff;
             let description = item.description.clone();
             let shortcut = item.shortcut.clone();
+            let trailing = item.trailing.clone();
             let has_children = item.has_children();
             let header = item.header;
             let item_search = item.search.clone();
@@ -1491,6 +1515,8 @@ impl PopupMenu {
                 diff,
                 description,
                 shortcut,
+                trailing,
+                self.style.label_size,
                 has_children,
                 header,
                 self.selected_color.unwrap_or(ColorToken::Accent),
@@ -1939,6 +1965,7 @@ struct PopupMenuItemView {
     /// A muted second line under the label, when the item has one.
     description: Option<String>,
     shortcut: Option<String>,
+    trailing: Option<String>,
     /// Whether this row opens a submenu (draws the trailing chevron).
     submenu: bool,
     /// A quiet group heading or the branch menu's project header.
@@ -1977,13 +2004,15 @@ impl PopupMenuItemView {
         diff: Option<PopupMenuDiff>,
         description: Option<String>,
         shortcut: Option<String>,
+        trailing: Option<String>,
+        label_size: f32,
         submenu: bool,
         header: bool,
         selected_color: ColorToken,
         max_width: f32,
         corner_radius: f32,
         height: f32,
-        label_size: f32,
+        label_size_style: f32,
         description_size: f32,
         hover_fill: Option<ColorToken>,
         icon_size: f32,
@@ -1999,13 +2028,14 @@ impl PopupMenuItemView {
             diff,
             description,
             shortcut,
+            trailing,
             submenu,
             header,
             selected_color,
             max_width,
             corner_radius,
             height,
-            label_size,
+            label_size: label_size_style,
             description_size,
             hover_fill,
             icon_size,
@@ -2108,6 +2138,16 @@ impl PopupMenuItemView {
                     .with_font_family(FontFamily::Mono)
                     .with_font_size(11.0)
                     .with_line_height(16.0 / 11.0)
+                    .with_theme_color(ColorToken::Muted, app)
+                    .finish(),
+            );
+        }
+        if let Some(trailing) = self.trailing.clone() {
+            // A state, not a key: the menu's own system face at the label size,
+            // in the muted ink, at the trailing edge.
+            line = line.with_child(
+                Text::new(trailing)
+                    .with_font_size(self.label_size)
                     .with_theme_color(ColorToken::Muted, app)
                     .finish(),
             );

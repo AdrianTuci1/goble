@@ -152,6 +152,11 @@ const ICON_FILES: &[(&str, &[u8])] = &[
     icon_bytes!("folder-slash", "folder-slash.svg"),
     icon_bytes!("branch-plus", "branch-plus.svg"),
     icon_bytes!("history", "history.svg"),
+    // The New Project dialog's Remote resource picker: Google Drive and
+    // GitHub, the two providers the reference lists with their connection
+    // state.
+    icon_bytes!("google-drive", "google-drive.svg"),
+    icon_bytes!("github", "github.svg"),
     // The harness a conversation runs on, one mark per provider family. They
     // lead the sidebar's conversation cards; the unfamiliar ones are the same
     // brand marks the providers publish, reduced to a silhouette because the
@@ -599,8 +604,7 @@ mod tests {
     /// 665: brand file marks keep their own colours instead of the atlas tint.
     #[test]
     fn file_type_icons_keep_their_colours() {
-        let (width, height, data) =
-            colored_icon("file-python").expect("python file icon");
+        let (width, height, data) = colored_icon("file-python").expect("python file icon");
         assert!(width > 0 && height > 0);
         assert!(
             data.chunks_exact(4).any(|pixel| {

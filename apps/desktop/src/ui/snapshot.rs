@@ -810,6 +810,8 @@ pub struct UiSnapshot {
     pub add_medium_draft: String,
     /// Whether the add-medium dialog's text field is focused.
     pub add_medium_focused: bool,
+    /// The Create Project modal's state (open, tab, target, resource tray).
+    pub new_project: crate::ui::new_project::NewProjectDialog,
     /// App-owned open flag for the terminal pane's "Run agent" menu, so the
     /// popup survives the per-frame element rebuild.
     pub terminal_run_agent_menu_open: Rc<RefCell<bool>>,

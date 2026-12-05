@@ -639,7 +639,9 @@ impl UiState {
             file_spotlight_query: String::new(),
             file_spotlight_expanded: false,
             file_spotlight_selected: 0,
-            file_spotlight_scroll: std::rc::Rc::new(std::cell::RefCell::new(ScrollState::default())),
+            file_spotlight_scroll: std::rc::Rc::new(
+                std::cell::RefCell::new(ScrollState::default()),
+            ),
             active_side_tab: 0,
             side_rail_open: true,
             side_tab_add_menu_open: Rc::new(RefCell::new(false)),
@@ -684,6 +686,7 @@ impl UiState {
             add_medium_dialog_open: false,
             add_medium_draft: String::new(),
             add_medium_focused: false,
+            new_project: crate::ui::new_project::NewProjectDialog::default(),
             terminal_run_agent_menu_open: Rc::new(RefCell::new(false)),
             onboarding_done: false,
         };
@@ -1649,7 +1652,11 @@ mod tests {
         assert!(fraction > 0.0 && fraction < 1.0, "mid collapse: {fraction}");
         let inset = crate::ui::shell::WORKSPACE_MARGIN * (1.0 - fraction);
         assert!(inset > 0.0 && inset < crate::ui::shell::WORKSPACE_MARGIN);
-        assert_eq!(state.side_panel_fraction(), 1.0, "the side panel is untouched");
+        assert_eq!(
+            state.side_panel_fraction(),
+            1.0,
+            "the side panel is untouched"
+        );
     }
 
     /// The card's status is the owning pane's own state: a running turn (and a

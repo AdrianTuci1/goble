@@ -47,6 +47,12 @@ pub enum ToastKind {
     /// cannot be opened here. The notice says so rather than opening a local
     /// shell and pretending it is remote.
     RemoteUnavailable,
+    /// The Create Project dialog's Remote resource is not connected in this
+    /// build; the row reports it instead of doing nothing.
+    ResourceNotConnected { resource: String },
+    /// The branch menu's "Work in a New Worktree" could not create one; the
+    /// branch is left untouched and the reason is shown.
+    WorktreeFailed { reason: String },
 }
 
 impl ToastKind {
@@ -68,6 +74,12 @@ impl ToastKind {
                 "This remote workspace is not available: its SSH target could not be resolved."
                     .to_string()
             }
+            Self::ResourceNotConnected { resource } => {
+                format!("{resource} is not connected yet.")
+            }
+            Self::WorktreeFailed { reason } => {
+                format!("Couldn’t create a worktree: {reason}")
+            }
         }
     }
 
@@ -81,6 +93,8 @@ impl ToastKind {
                 | Self::ArchiveFailed
                 | Self::RevealFailed
                 | Self::RemoteUnavailable
+                | Self::ResourceNotConnected { .. }
+                | Self::WorktreeFailed { .. }
         )
     }
 
@@ -102,7 +116,9 @@ impl ToastKind {
             Self::ArchivedNotOpenable
             | Self::ArchiveFailed
             | Self::RevealFailed
-            | Self::RemoteUnavailable => BLOCKED_TOAST,
+            | Self::RemoteUnavailable
+            | Self::ResourceNotConnected { .. }
+            | Self::WorktreeFailed { .. } => BLOCKED_TOAST,
         }
     }
 }

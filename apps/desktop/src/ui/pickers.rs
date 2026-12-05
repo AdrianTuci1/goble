@@ -490,6 +490,10 @@ fn untracked_detail(root: &Path, path: &str) -> GitDiffFile {
     file
 }
 
+/// The branch menu's "Work in a New Worktree" row id. It is not a branch, so
+/// the selection handler recognises it before the checkout path.
+pub(crate) const NEW_WORKTREE_ROW: &str = "\u{0}goble-new-worktree";
+
 /// The repository root `cwd` sits in, or `None` outside a work tree.
 pub(crate) fn repo_root(cwd: &str) -> Option<PathBuf> {
     if cwd.trim().is_empty() {

@@ -502,3 +502,93 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod gap_tests {
+    use super::*;
+    use crate::elements::{EventContext, LayoutContext, SizeConstraint};
+    use crate::geometry::vec2f;
+    use crate::platform::text_atlas::{advance_width, FontWeight};
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+    use crate::theme::FontFamily;
+
+    /// The label keeps the reference's tight trailing gap: the chevron sits 4pt
+    /// after the label, while the leading glyph and label stay 6pt apart.
+    #[test]
+    fn the_chevron_sits_four_points_after_the_label() {
+        let app = AppContext::default();
+        let mut pill = ContextPill::new("folder", "Project")
+            .with_menu(
+                vec![PopupMenuItem::new("Project")],
+                Rc::new(RefCell::new(false)),
+                |_| {},
+            )
+            .finish(&app);
+        let commands = render_element(&mut pill, vec2f(400.0, 80.0), &app);
+        let label = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == "Project" => Some(*origin),
+                _ => None,
+            })
+            .expect("the label draws");
+        let icon = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawIcon { name, origin, .. } if name == "folder" => Some(*origin),
+                _ => None,
+            })
+            .expect("the leading glyph draws");
+        let chevron = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawIcon { name, origin, .. } if name == "chevron-down" => {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the chevron draws");
+
+        assert!(
+            (label.x - (icon.x + 14.0) - 6.0).abs() < 0.01,
+            "glyph -> label is 6pt: icon {icon:?}, label {label:?}"
+        );
+        let text_width = advance_width(
+            "Project",
+            CONTEXT_PILL_LABEL_SIZE,
+            FontWeight::Regular,
+            FontFamily::System,
+            false,
+        );
+        let gap = chevron.x - (label.x + text_width);
+        assert!(
+            (gap - 4.0).abs() <= 1.0,
+            "label -> chevron is ~4pt: label {label:?} + {text_width}, chevron {chevron:?} (gap {gap})"
+        );
+
+        // A label longer than its cap is cut with an ellipsis, never clipped
+        // mid-glyph.
+        let mut capped = ContextPill::new("folder", "a-very-long-project-name-that-keeps-going")
+            .with_max_label_width(54.0)
+            .finish(&app);
+        let _ = capped.layout(
+            SizeConstraint::loose(vec2f(400.0, 80.0)),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        let commands = render_element(&mut capped, vec2f(400.0, 80.0), &app);
+        let drawn = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .expect("the capped label draws");
+        assert!(
+            drawn.ends_with('…') && drawn.len() < "a-very-long-project-name-that-keeps-going".len(),
+            "the long label is ellipsized: {drawn:?}"
+        );
+        let _ = EventContext::default();
+    }
+}

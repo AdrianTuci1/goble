@@ -1145,6 +1145,9 @@ pub struct UiState {
     pub add_medium_draft: String,
     /// Whether the add-medium dialog's text field is focused.
     pub add_medium_focused: bool,
+    /// The Create Project modal: open/tab/target and the Remote resource tray.
+    /// App-owned so it survives the per-frame element rebuild.
+    pub new_project: crate::ui::new_project::NewProjectDialog,
     /// App-owned open flag for the terminal pane's "Run agent" menu.
     pub terminal_run_agent_menu_open: Rc<RefCell<bool>>,
     /// Whether the user has completed (or dismissed) the first-run flow. Kept

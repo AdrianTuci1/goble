@@ -1561,6 +1561,18 @@ impl ChatComposer {
         if !self.context_row {
             return None;
         }
+        // The row is the card's inner width less the row's own 12pt inset on
+        // each side. A single label may use all of it; three chips that no
+        // longer fit wrap onto another line, and a name too long even for a
+        // line of its own is cut with an ellipsis instead of pushing the card
+        // out of the pane.
+        let available = self
+            .layout_width
+            .map(|width| {
+                (width - COMPOSER_CARD_INSET * 2.0 - COMPOSER_CONTEXT_ROW_INSET * 2.0).max(0.0)
+            })
+            .filter(|width| width.is_finite());
+        let label_cap = available.map(|width| (width - 52.0).max(36.0));
         let mut chips: Vec<Box<dyn Element>> = Vec::new();
         // The Pie popovers' own measured scale: 14pt labels, 12pt descriptions,
         // a darker `Surface` casing and the reference's `SurfaceRaised` hover
@@ -1583,7 +1595,7 @@ impl ChatComposer {
         {
             let mut chip = ContextPill::new(self.harness_icon, label)
                 .with_tooltip("Where this turn runs")
-                .with_max_label_width(CONTEXT_ENVIRONMENT_LABEL_MAX);
+                .with_max_label_width(label_cap.unwrap_or(CONTEXT_ENVIRONMENT_LABEL_MAX));
             if let Some(cb) = self.on_select_harness_item.clone() {
                 chip = chip
                     .with_menu(
@@ -1614,7 +1626,7 @@ impl ChatComposer {
             };
             let mut chip = ContextPill::new("folder", label)
                 .with_tooltip("Project")
-                .with_max_label_width(CONTEXT_PROJECT_LABEL_MAX);
+                .with_max_label_width(label_cap.unwrap_or(CONTEXT_PROJECT_LABEL_MAX));
             if let Some(cb) = self.on_select_dir_item.clone() {
                 chip = chip
                     .with_menu(
@@ -1629,10 +1641,11 @@ impl ChatComposer {
             }
             chips.push(chip.finish(app));
         }
-        if !self.branch_label.trim().is_empty() {
+        let has_project = !self.dir_label.trim().is_empty();
+        if has_project && !self.branch_label.trim().is_empty() {
             let mut chip = ContextPill::new("branch", self.branch_label.clone())
                 .with_tooltip("Git branch")
-                .with_max_label_width(CONTEXT_BRANCH_LABEL_MAX);
+                .with_max_label_width(label_cap.unwrap_or(CONTEXT_BRANCH_LABEL_MAX));
             if let Some(cb) = self.on_select_branch_item.clone() {
                 chip = chip
                     .with_menu(
@@ -1650,10 +1663,6 @@ impl ChatComposer {
         if chips.is_empty() {
             return None;
         }
-        // Wrap, not a one-line row: at the pane's minimum width the three chips
-        // continue on the next run inside the same segment instead of clipping
-        // or widening the composer. A too-long name is ellipsized inside its
-        // own chip by the label cap above.
         let row = Wrap::row()
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
             .with_spacing(CONTEXT_CHIP_GAP)

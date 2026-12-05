@@ -445,6 +445,7 @@ fn a_folder_without_git_hides_the_branch_chip() {
     );
 }
 
+<<<<<<< HEAD
 /// EH: the environment popover is the reference's three places, and SSH Host
 /// opens the searchable flyout with Recent / SSH Config groups and the
 /// Connect action. Typing filters the host rows.
@@ -596,12 +597,68 @@ fn no_project_clears_the_project_and_hides_the_branch_chip() {
 /// touching the repository's own checkout.
 #[test]
 fn work_in_a_new_worktree_leaves_the_checkout_untouched() {
+=======
+/// The project chip's New Project row opens the Create Project modal; Skip
+/// closes it without touching the project.
+#[test]
+fn the_project_menu_opens_the_create_project_dialog_and_skip_closes_it() {
+    let (desktop, _dir) = common::desktop_state();
+    let (mut root, _state, app) = mount(&desktop);
+    let commands = frame(&mut root, &app);
+    let project = composer_text(&commands, "No Project").expect("the empty project chip");
+    click(&mut root, &app, project + vec2f(8.0, 6.0));
+    let commands = frame(&mut root, &app);
+    let new_project = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. } if text == "New Project" => Some(*origin),
+            _ => None,
+        })
+        .expect("the project menu offers New Project");
+    click(&mut root, &app, new_project + vec2f(8.0, 6.0));
+    let commands = frame(&mut root, &app);
+    let texts = drawn_texts(&commands);
+    for label in [
+        "Create Project",
+        "This Computer",
+        "Select Folder(s)",
+        "Add Folder",
+        "Skip",
+    ] {
+        assert!(
+            texts.iter().any(|text| *text == label),
+            "the modal shows {label:?}: {texts:?}"
+        );
+    }
+    let skip = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. } if text == "Skip" => Some(*origin),
+            _ => None,
+        })
+        .expect("the Skip button");
+    click(&mut root, &app, skip + vec2f(2.0, 4.0));
+    let commands = frame(&mut root, &app);
+    assert!(
+        !drawn_texts(&commands)
+            .iter()
+            .any(|text| *text == "Create Project"),
+        "Skip closes the modal"
+    );
+}
+
+/// Choosing No Project clears the folder and hides the branch chip; the project
+/// chip reads "No Project" and the environment chip stays.
+#[test]
+fn no_project_clears_the_folder_and_hides_the_branch_chip() {
+>>>>>>> 868dff64 (feat(project): create-project modal and fit composer context chips)
     let (desktop, dir) = common::desktop_state();
     let repo = dir.path().join("fsd-carla");
     if !make_repo(&repo, "main") {
         return;
     }
     let (mut root, state, app) = mount(&desktop);
+<<<<<<< HEAD
     {
         let mut s = state.borrow_mut();
         s.set_active_pane_path(repo.to_string_lossy().to_string());
@@ -682,3 +739,55 @@ fn a_chosen_ssh_host_persists_in_the_recent_list() {
     }
     let _ = frame(&mut root, &app);
 }
+=======
+    state
+        .borrow_mut()
+        .set_active_pane_path(repo.to_string_lossy().to_string());
+    let commands = frame(&mut root, &app);
+    assert!(
+        composer_text(&commands, "fsd-carla").is_some()
+            && composer_text(&commands, "main").is_some(),
+        "the bound project shows its folder and branch"
+    );
+
+    let folder = composer_text(&commands, "fsd-carla").expect("the project chip");
+    click(&mut root, &app, folder + vec2f(8.0, 6.0));
+    let commands = frame(&mut root, &app);
+    let no_project = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. } if text == "No Project" => Some(*origin),
+            _ => None,
+        })
+        .expect("the project menu offers No Project");
+    click(&mut root, &app, no_project + vec2f(8.0, 6.0));
+
+    let commands = frame(&mut root, &app);
+    let texts = drawn_texts(&commands);
+    assert!(
+        composer_text(&commands, "No Project").is_some(),
+        "the chip reads No Project: {texts:?}"
+    );
+    assert!(
+        composer_text(&commands, "main").is_none(),
+        "the branch chip is hidden: {texts:?}"
+    );
+    let bottom_icons: Vec<&str> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawIcon { name, origin, .. } if origin.y > window().y * 0.6 => {
+                Some(name.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !bottom_icons.contains(&"branch"),
+        "no branch glyph is drawn: {bottom_icons:?}"
+    );
+    assert!(
+        bottom_icons.contains(&"environment-computer") && bottom_icons.contains(&"folder"),
+        "environment and project remain: {bottom_icons:?}"
+    );
+}
+>>>>>>> 868dff64 (feat(project): create-project modal and fit composer context chips)

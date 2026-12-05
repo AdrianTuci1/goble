@@ -17,8 +17,9 @@ use super::actions::{AiActions, MediaActions, ProjectsActions, UiActions};
 use super::snapshot::{AiSnapshot, MediaSnapshot, ProjectsSnapshot, UiSnapshot};
 use super::types::AppTab;
 use super::{
-    agent_dashboard, chat, chrome, connectors, crons, hosts, inbox, media, model_form, onboarding,
-    panes, session_menu, settings, shell, shortcuts_help, sidebar, vault, CONNECTORS_WIDTH,
+    agent_dashboard, chat, chrome, connectors, crons, hosts, inbox, media, model_form, new_project,
+    onboarding, panes, session_menu, settings, shell, shortcuts_help, sidebar, vault,
+    CONNECTORS_WIDTH,
 };
 
 /// Keeps the shell behind an open modal from reacting to the pointer's hover,
@@ -516,11 +517,7 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
         } else {
             main
         };
-        shell::build_workspace_surface(
-            app,
-            row,
-            sidebar_left_inset,
-        )
+        shell::build_workspace_surface(app, row, sidebar_left_inset)
     };
     // 682-685: Automations replaces the workspace + side panel as a full
     // content page; the sidebar stays visible and usable.
@@ -533,11 +530,7 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
         let on_drag_start = actions.on_sidebar_drag_start.clone();
         let on_drag_move = actions.on_sidebar_drag_move.clone();
         let on_drag_end = actions.on_sidebar_drag_end.clone();
-        shell::SidebarLayout::new(
-            sidebar,
-            main,
-            state.sidebar_width * sidebar_fraction,
-        )
+        shell::SidebarLayout::new(sidebar, main, state.sidebar_width * sidebar_fraction)
             .with_dragging(state.sidebar_dragging)
             .with_on_drag_start(move |x| (on_drag_start.borrow_mut())(x))
             .with_on_drag_move(move |x| (on_drag_move.borrow_mut())(x))
@@ -651,6 +644,10 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
     // Settings -> Environment's add/edit overlays are real dialogs over the
     // settings sheet: a window scrim and a centred rounded card, not the sheet.
     let environment_dialog = settings::overlay::build_environment_dialog(app, state, actions);
+    // Create Project: one window-level modal for the composer pill, the
+    // Conversations "+" and the Workspaces "+". It is inert while closed and
+    // takes the window's pointer and keyboard while open.
+    let new_project_dialog = new_project::build_new_project_dialog(app, state, actions);
     let host_picker_dialog = hosts::build_host_picker(app, state, actions);
     let ssh_target_dialog = hosts::build_ssh_target_overlay(app, state, actions);
     let ssh_reconnect_dialog = hosts::build_reconnect_prompt(app, state, actions);
@@ -663,8 +660,8 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
         .spaces
         .get(state.active_space)
         .and_then(|space| panes::build_floating_overlay(app, state, actions, space));
-    let mut children =
-        vec![ModalHoverGate::new(shell_col.finish(), state.settings_overlay_open).finish()];
+    let modal_open = state.settings_overlay_open || state.new_project.open;
+    let mut children = vec![ModalHoverGate::new(shell_col.finish(), modal_open).finish()];
     if let Some(floating) = floating_overlay {
         children.push(floating);
     }
@@ -700,6 +697,9 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
         // The Environment add/edit modal is above the settings sheet so its
         // scrim dims the whole window and its fields take the keyboard.
         chrome::TopLayer::new(environment_dialog).finish(),
+        // Create Project sits above the workspace and the sheets, below the
+        // spotlight and the window edge.
+        chrome::TopLayer::new(new_project_dialog).finish(),
         // Q: the topbar spotlight is the last surface; while open it paints a
         // scrim and its own card, menus and keyboard above everything else.
         chrome::TopLayer::new(crate::ui::spotlight::build_spotlight(
@@ -4237,20 +4237,24 @@ mod tests {
         let title = commands
             .iter()
             .find_map(|command| match command {
-                RenderCommand::DrawText { text, origin, font_size, .. }
-                    if text == "General" && (*font_size - 20.0).abs() < 0.1 =>
-                {
-                    Some(*origin)
-                }
+                RenderCommand::DrawText {
+                    text,
+                    origin,
+                    font_size,
+                    ..
+                } if text == "General" && (*font_size - 20.0).abs() < 0.1 => Some(*origin),
                 _ => None,
             })
             .expect("the page title");
         let description = commands
             .iter()
             .find_map(|command| match command {
-                RenderCommand::DrawText { text, origin, color, .. }
-                    if text == crate::ui::SettingsCategory::General.description() =>
-                {
+                RenderCommand::DrawText {
+                    text,
+                    origin,
+                    color,
+                    ..
+                } if text == crate::ui::SettingsCategory::General.description() => {
                     Some((*origin, *color))
                 }
                 _ => None,
@@ -4274,10 +4278,11 @@ mod tests {
         let close = commands
             .iter()
             .find_map(|command| match command {
-                RenderCommand::DrawIcon { name, origin, size, .. }
-                    if (name == "x" || name == "x-close")
-                        && origin.x > sheet.max_x() - 80.0
-                        && origin.y < sheet.min_y() + 60.0 =>
+                RenderCommand::DrawIcon {
+                    name, origin, size, ..
+                } if (name == "x" || name == "x-close")
+                    && origin.x > sheet.max_x() - 80.0
+                    && origin.y < sheet.min_y() + 60.0 =>
                 {
                     Some((*origin, *size))
                 }
@@ -6820,10 +6825,12 @@ mod tests {
         );
         let kebab = commands
             .iter()
-            .filter(|command| matches!(
-                command,
-                RenderCommand::DrawIcon { name, .. } if *name == "dots-vertical"
-            ))
+            .filter(|command| {
+                matches!(
+                    command,
+                    RenderCommand::DrawIcon { name, .. } if *name == "dots-vertical"
+                )
+            })
             .count();
         assert_eq!(kebab, 1, "one topbar menu control, got {kebab}");
     }
@@ -7678,7 +7685,10 @@ mod tests {
             .expect("the New control's solid casing");
         assert!((casing.height() - 30.0).abs() < 0.01, "{casing:?}");
         assert!(contains(casing, new_label + vec2f(1.0, 1.0)));
-        assert!(contains(casing, chevron + vec2f(chevron_size / 2.0, chevron_size / 2.0)));
+        assert!(contains(
+            casing,
+            chevron + vec2f(chevron_size / 2.0, chevron_size / 2.0)
+        ));
 
         let divider = commands
             .iter()
@@ -7878,7 +7888,10 @@ mod tests {
     /// with the tree beside it. Rendered in both themes.
     #[test]
     fn the_file_spotlight_folds_recent_files_and_opens_the_chosen_file() {
-        for theme in [goble_ui::theme::Theme::dark(), goble_ui::theme::Theme::light()] {
+        for theme in [
+            goble_ui::theme::Theme::dark(),
+            goble_ui::theme::Theme::light(),
+        ] {
             let mut app = AppContext::default();
             app.theme = theme.clone();
             let (mut root, state, _dir) = app_root_for(&app);
@@ -7930,7 +7943,10 @@ mod tests {
             let texts = drawn_texts(&commands);
             assert!(state.borrow().file_spotlight_open, "{theme:?}");
             assert!(
-                texts.iter().any(|text| text == "No recent files in this workspace yet.") == false,
+                texts
+                    .iter()
+                    .any(|text| text == "No recent files in this workspace yet.")
+                    == false,
                 "the workspace has files: {texts:?}"
             );
             for drawn in ["deep.rs", "five.rs", "four.rs", "three.rs"] {
@@ -7954,9 +7970,7 @@ mod tests {
             let more = commands
                 .iter()
                 .find_map(|command| match command {
-                    RenderCommand::DrawText { text, origin, .. }
-                        if text == "Show 2 more…" =>
-                    {
+                    RenderCommand::DrawText { text, origin, .. } if text == "Show 2 more…" => {
                         Some(*origin)
                     }
                     _ => None,
@@ -8005,7 +8019,9 @@ mod tests {
             assert!(s.right_sidebar_open);
             assert!(s.side_file_tree_open, "the file opens with its tree");
             assert!(
-                s.side_file.as_deref().is_some_and(|path| path.ends_with("src/deep.rs")),
+                s.side_file
+                    .as_deref()
+                    .is_some_and(|path| path.ends_with("src/deep.rs")),
                 "the chosen file is the tab's file: {:?}",
                 s.side_file
             );
@@ -8024,7 +8040,10 @@ mod tests {
     /// says so rather than inventing a row. Both themes are rendered.
     #[test]
     fn the_file_spotlight_filters_and_says_when_there_are_no_recent_files() {
-        for theme in [goble_ui::theme::Theme::dark(), goble_ui::theme::Theme::light()] {
+        for theme in [
+            goble_ui::theme::Theme::dark(),
+            goble_ui::theme::Theme::light(),
+        ] {
             let mut app = AppContext::default();
             app.theme = theme.clone();
             let (mut root, state, _dir) = app_root_for(&app);
@@ -8036,7 +8055,9 @@ mod tests {
             }
             let texts = drawn_texts(&render_element(&mut root, window(), &app));
             assert!(
-                texts.iter().any(|text| text == "No recent files in this workspace yet."),
+                texts
+                    .iter()
+                    .any(|text| text == "No recent files in this workspace yet."),
                 "an empty workspace is honest in {theme:?}: {texts:?}"
             );
             assert!(!texts.iter().any(|text| text.starts_with("Show ")));
@@ -8083,7 +8104,9 @@ mod tests {
             }
             let texts = drawn_texts(&render_element(&mut root, window(), &app));
             assert!(
-                texts.iter().any(|text| text == "No recent files match “zzz”."),
+                texts
+                    .iter()
+                    .any(|text| text == "No recent files match “zzz”."),
                 "a filtered empty list says which query: {texts:?}"
             );
             assert!(!texts
@@ -8091,5 +8114,4 @@ mod tests {
                 .any(|text| text == "No recent files in this workspace yet."));
         }
     }
-
 }

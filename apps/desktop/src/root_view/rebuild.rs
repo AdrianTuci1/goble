@@ -983,11 +983,7 @@ impl RootView {
                 global_search_scroll: s.global_search_scroll.clone(),
                 side_questions: s.side_questions(),
                 artifacts: s.artifacts(),
-                overview_hidden_sections: s
-                    .overview_hidden_sections
-                    .iter()
-                    .cloned()
-                    .collect(),
+                overview_hidden_sections: s.overview_hidden_sections.iter().cloned().collect(),
                 overview_expanded_sections: {
                     let mut keys: Vec<String> =
                         s.overview_expanded_sections.iter().cloned().collect();
@@ -1022,6 +1018,7 @@ impl RootView {
                 add_medium_dialog_open: s.add_medium_dialog_open,
                 add_medium_draft: s.add_medium_draft.clone(),
                 add_medium_focused: s.add_medium_focused,
+                new_project: s.new_project.clone(),
                 terminal_run_agent_menu_open: s.terminal_run_agent_menu_open.clone(),
                 file_scroll: s.file_scroll.clone(),
                 file_hscroll: s.file_hscroll.clone(),

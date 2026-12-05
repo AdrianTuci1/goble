@@ -13,6 +13,7 @@ use super::tab_menu::TabMenuAction;
 use super::types::{
     AppTab, ArchivedFilter, OnboardingAction, SettingsCategory, SidebarView, WorkspaceRouting,
 };
+use super::NewProjectAction;
 use crate::state::DiffReviewState;
 use crate::state::SideTabAction;
 
@@ -248,8 +249,7 @@ pub struct UiActions {
     /// Stop one item the transcript's running-work popover lists, carrying the
     /// pane, the item's kind and its id (a tool call's id, or a child's
     /// conversation id).
-    pub on_stop_running_work:
-        Rc<RefCell<dyn FnMut(u64, goble_ui::RunningWorkKind, String)>>,
+    pub on_stop_running_work: Rc<RefCell<dyn FnMut(u64, goble_ui::RunningWorkKind, String)>>,
     /// Leave the child view `pane_id` shows and put the pane back on the
     /// conversation it came from; the child's card stays in the block list.
     pub on_close_sub_agent: Rc<RefCell<dyn FnMut(u64)>>,
@@ -416,6 +416,10 @@ pub struct UiActions {
     pub on_new_project_conversation: Rc<RefCell<dyn FnMut()>>,
     /// Clear the active conversation's project (the pill's No Project row).
     pub on_clear_project: Rc<RefCell<dyn FnMut()>>,
+    /// The Create Project modal's one dispatcher: open it, change tab, pick a
+    /// folder/resource, or close it. The host owns the platform picker and the
+    /// project update.
+    pub on_new_project: Rc<RefCell<dyn FnMut(NewProjectAction)>>,
     /// A workspace row's New-session control: start a conversation inside that
     /// workspace's directory (DSH's `ProjectRow` create action).
     pub on_sidebar_workspace_new_session: Rc<RefCell<dyn FnMut(String, String)>>,
@@ -453,8 +457,7 @@ pub struct UiActions {
     /// Y/849: the "Open File" launcher opens the recent-file spotlight.
     pub on_open_files_tab: Rc<RefCell<dyn FnMut()>>,
     /// 849: one dispatch for the recent-file spotlight (open, query, choose).
-    pub on_file_spotlight:
-        Rc<RefCell<dyn FnMut(crate::ui::file_spotlight::FileSpotlightAction)>>,
+    pub on_file_spotlight: Rc<RefCell<dyn FnMut(crate::ui::file_spotlight::FileSpotlightAction)>>,
     /// 848: show or hide the tree column beside a side-panel file.
     pub on_toggle_side_file_tree: Rc<RefCell<dyn FnMut()>>,
     /// 285: open the workspace file explorer from the Files side tab.

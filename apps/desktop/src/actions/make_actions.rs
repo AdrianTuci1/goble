@@ -32,9 +32,9 @@ use crate::ui::color_picker::ColorTarget;
 use crate::ui::pickers::{change_directory_command, checkout_branch_command};
 use crate::ui::{
     AgentDashboardAction, AppTab, ArchivedFilter, CronEntry, DiffPanelAction, FileMenuAction,
-    FloatingDrag, FloatingDragMode, LayoutKind, NavDir, OnboardingAction, Pane, PaneKind,
-    SettingsCategory, SideChatAction, SidebarView, Space, SplitDir, TabMenuAction, UiActions,
-    WorkspaceRouting,
+    FloatingDrag, FloatingDragMode, LayoutKind, NavDir, NewProjectAction, NewProjectResource,
+    NewProjectTarget, OnboardingAction, Pane, PaneKind, SettingsCategory, SideChatAction,
+    SidebarView, Space, SplitDir, TabMenuAction, UiActions, WorkspaceRouting,
 };
 
 /// Answer the question the pane's turn is suspended on, resuming it through the
@@ -368,6 +368,7 @@ pub fn make_actions(
     let on_create_medium = Rc::clone(&media);
     let create_medium_new_project = Rc::clone(&on_create_medium);
     let on_select_branch = Rc::clone(&state);
+    let desktop_select_branch = desktop.clone();
     let on_stop = Rc::clone(&state);
     let on_open_sub_agent = Rc::clone(&state);
     let on_stop_sub_agent = Rc::clone(&state);
@@ -571,6 +572,9 @@ pub fn make_actions(
     let on_add_authorized_key = Rc::clone(&state);
     let on_remove_authorized_key = Rc::clone(&state);
     let on_open_url = Rc::clone(&state);
+    let on_new_project = Rc::clone(&state);
+    let desktop_new_project = desktop.clone();
+    let media_new_project = Rc::clone(&media);
     let on_config_llm_key = Rc::clone(&state);
     let on_open_config_file = Rc::clone(&state);
     let on_open_models_settings = Rc::clone(&state);
@@ -1114,64 +1118,64 @@ pub fn make_actions(
                     SpotlightAction::Activate => {
                         state.leave_automations();
                         match state.spotlight.scope {
-                        crate::ui::spotlight::SpotlightScope::Conversations => {
-                            let rows =
-                                filtered_conversations(&state.conversations, &state.spotlight);
-                            let id = rows
-                                .get(state.spotlight.selected)
-                                .map(|entry| entry.id.clone());
-                            state.spotlight.open = false;
-                            state.spotlight.focused = false;
-                            if let Some(id) = id {
-                                state.open_conversation_from_sidebar(id, desktop.as_deref());
+                            crate::ui::spotlight::SpotlightScope::Conversations => {
+                                let rows =
+                                    filtered_conversations(&state.conversations, &state.spotlight);
+                                let id = rows
+                                    .get(state.spotlight.selected)
+                                    .map(|entry| entry.id.clone());
+                                state.spotlight.open = false;
+                                state.spotlight.focused = false;
+                                if let Some(id) = id {
+                                    state.open_conversation_from_sidebar(id, desktop.as_deref());
+                                }
+                            }
+                            crate::ui::spotlight::SpotlightScope::Commands => {
+                                let query = state.spotlight.query.to_lowercase();
+                                let rows: Vec<(String, String)> = crate::ui::spotlight::commands()
+                                    .into_iter()
+                                    .filter(|(name, description)| {
+                                        query.is_empty()
+                                            || name.to_lowercase().contains(&query)
+                                            || description.to_lowercase().contains(&query)
+                                    })
+                                    .map(|(name, description)| {
+                                        (name.to_string(), description.to_string())
+                                    })
+                                    .collect();
+                                let name = rows
+                                    .get(state.spotlight.selected)
+                                    .map(|(name, _)| name.clone());
+                                state.spotlight.open = false;
+                                state.spotlight.focused = false;
+                                match name.as_deref() {
+                                    Some("Toggle sidebar") => {
+                                        state.sidebar_visible = !state.sidebar_visible;
+                                    }
+                                    Some("Open Settings") => {
+                                        state.open_settings_tab(None);
+                                        state.settings_overlay_open = true;
+                                    }
+                                    Some("Review changes") => {
+                                        let pane = state.active_pane_id;
+                                        let file = None;
+                                        crate::actions::pane_ops::open_diff_pane(
+                                            &mut state,
+                                            pane,
+                                            file,
+                                            desktop.as_ref(),
+                                        );
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            crate::ui::spotlight::SpotlightScope::Projects
+                            | crate::ui::spotlight::SpotlightScope::Files => {
+                                state.spotlight.open = false;
+                                state.spotlight.focused = false;
                             }
                         }
-                        crate::ui::spotlight::SpotlightScope::Commands => {
-                            let query = state.spotlight.query.to_lowercase();
-                            let rows: Vec<(String, String)> = crate::ui::spotlight::commands()
-                                .into_iter()
-                                .filter(|(name, description)| {
-                                    query.is_empty()
-                                        || name.to_lowercase().contains(&query)
-                                        || description.to_lowercase().contains(&query)
-                                })
-                                .map(|(name, description)| {
-                                    (name.to_string(), description.to_string())
-                                })
-                                .collect();
-                            let name = rows
-                                .get(state.spotlight.selected)
-                                .map(|(name, _)| name.clone());
-                            state.spotlight.open = false;
-                            state.spotlight.focused = false;
-                            match name.as_deref() {
-                                Some("Toggle sidebar") => {
-                                    state.sidebar_visible = !state.sidebar_visible;
-                                }
-                                Some("Open Settings") => {
-                                    state.open_settings_tab(None);
-                                    state.settings_overlay_open = true;
-                                }
-                                Some("Review changes") => {
-                                    let pane = state.active_pane_id;
-                                    let file = None;
-                                    crate::actions::pane_ops::open_diff_pane(
-                                        &mut state,
-                                        pane,
-                                        file,
-                                        desktop.as_ref(),
-                                    );
-                                }
-                                _ => {}
-                            }
-                        }
-                        crate::ui::spotlight::SpotlightScope::Projects
-                        | crate::ui::spotlight::SpotlightScope::Files => {
-                            state.spotlight.open = false;
-                            state.spotlight.focused = false;
-                        }
-                        }
-                    },
+                    }
                 }
             },
         )) as Rc<RefCell<dyn FnMut(crate::ui::spotlight::SpotlightAction)>>
@@ -1730,6 +1734,41 @@ pub fn make_actions(
         // is still the user's choice.
         on_select_branch: Rc::new(RefCell::new(move |pane_id: u64, branch: String| {
             let mut state = on_select_branch.borrow_mut();
+            if branch == crate::ui::pickers::NEW_WORKTREE_ROW {
+                // The reference's last branch row: a linked worktree under the
+                // app home, checked out on its own branch, so the current
+                // checkout is never touched. The pane follows it and the
+                // branch chip re-reads the new worktree's branch.
+                let cwd = state
+                    .pane_sessions
+                    .get(&pane_id)
+                    .map(|session| session.path.clone())
+                    .unwrap_or_default();
+                let root = goble_core::app_home::GobleHome::locate()
+                    .map(|home| home.worktrees_dir())
+                    .map_err(|error| error.to_string());
+                let created = root.and_then(|root| create_linked_worktree(&cwd, &root));
+                match created {
+                    Ok(path) => {
+                        state.set_pane_path(pane_id, path.clone());
+                        if let (Some(chat), Some(desktop)) = (
+                            state.pane_conversation_id(pane_id),
+                            desktop_select_branch.as_ref(),
+                        ) {
+                            if let Err(e) = desktop.set_chat_working_dir(&chat, &path) {
+                                log::warn!("set_chat_working_dir failed: {e}");
+                            }
+                        }
+                    }
+                    Err(reason) => {
+                        log::warn!("worktree create failed: {reason}");
+                        state.show_toast(crate::state::ToastKind::WorktreeFailed { reason });
+                    }
+                }
+                let flag = state.pane_controls(pane_id).branch_menu_open.clone();
+                *flag.borrow_mut() = false;
+                return;
+            }
             let has_shell = state.terminal.borrow().sessions.contains_key(&pane_id);
             if has_shell {
                 run_terminal_command(
@@ -1822,28 +1861,26 @@ pub fn make_actions(
         // own, so the action cancels the turn that owns it and clears the
         // pane's live work (the state method says why the siblings go too).
         on_stop_running_work: Rc::new(RefCell::new(
-            move |pane_id: u64, kind: goble_ui::RunningWorkKind, id: String| {
-                match kind {
-                    goble_ui::RunningWorkKind::SubAgent => {
-                        if let Some(desktop) = desktop_stop_running_work.as_deref() {
-                            let _ = desktop.cancel_chat_turn(&id);
-                        }
-                        on_stop_running_work
-                            .borrow_mut()
-                            .cancel_sub_agent(pane_id, &id);
+            move |pane_id: u64, kind: goble_ui::RunningWorkKind, id: String| match kind {
+                goble_ui::RunningWorkKind::SubAgent => {
+                    if let Some(desktop) = desktop_stop_running_work.as_deref() {
+                        let _ = desktop.cancel_chat_turn(&id);
                     }
-                    goble_ui::RunningWorkKind::Task => {
-                        let chat_id = on_stop_running_work
-                            .borrow()
-                            .pane_conversation_id(pane_id)
-                            .unwrap_or_default();
-                        if let (Some(desktop), false) =
-                            (desktop_stop_running_work.as_deref(), chat_id.is_empty())
-                        {
-                            let _ = desktop.cancel_chat_turn(&chat_id);
-                        }
-                        on_stop_running_work.borrow_mut().stop_task(pane_id, &id);
+                    on_stop_running_work
+                        .borrow_mut()
+                        .cancel_sub_agent(pane_id, &id);
+                }
+                goble_ui::RunningWorkKind::Task => {
+                    let chat_id = on_stop_running_work
+                        .borrow()
+                        .pane_conversation_id(pane_id)
+                        .unwrap_or_default();
+                    if let (Some(desktop), false) =
+                        (desktop_stop_running_work.as_deref(), chat_id.is_empty())
+                    {
+                        let _ = desktop.cancel_chat_turn(&chat_id);
                     }
+                    on_stop_running_work.borrow_mut().stop_task(pane_id, &id);
                 }
             },
         )),
@@ -2671,18 +2708,14 @@ pub fn make_actions(
             let state = Rc::clone(&state);
             let desktop = desktop.clone();
             Rc::new(RefCell::new(move || {
-                let _ = state
-                    .borrow_mut()
-                    .navigate_back(desktop.as_deref());
+                let _ = state.borrow_mut().navigate_back(desktop.as_deref());
             }))
         },
         on_nav_forward: {
             let state = Rc::clone(&state);
             let desktop = desktop.clone();
             Rc::new(RefCell::new(move || {
-                let _ = state
-                    .borrow_mut()
-                    .navigate_forward(desktop.as_deref());
+                let _ = state.borrow_mut().navigate_forward(desktop.as_deref());
             }))
         },
         on_toggle_sidebar: Rc::new(RefCell::new(move || {
@@ -2887,6 +2920,65 @@ pub fn make_actions(
                 }
             }
         })),
+        // Create Project: one dispatcher for the modal. The picker and the
+        // durable project write live here; the dialog itself only reports a
+        // gesture. A completed Add Folder/Add Resource closes the dialog and
+        // updates the project; Skip/X close it without touching anything.
+        on_new_project: Rc::new(RefCell::new(move |action: NewProjectAction| {
+            let mut state = on_new_project.borrow_mut();
+            match action {
+                NewProjectAction::Open(target) => state.open_new_project_dialog(target),
+                NewProjectAction::Close => state.close_new_project_dialog(),
+                NewProjectAction::SelectTab(tab) => state.new_project.select_tab(tab),
+                NewProjectAction::AddPath => {
+                    let target = state.new_project.target;
+                    let Some(path) = goble_ui::platform::current::pick_directory() else {
+                        return;
+                    };
+                    state.close_new_project_dialog();
+                    complete_new_project(
+                        &mut state,
+                        desktop_new_project.as_ref(),
+                        &media_new_project,
+                        target,
+                        path,
+                    );
+                }
+                NewProjectAction::SelectResource(resource) => match resource {
+                    NewProjectResource::UploadFiles => {
+                        let target = state.new_project.target;
+                        let Some(file) = goble_ui::platform::current::pick_file() else {
+                            return;
+                        };
+                        let path = std::path::Path::new(&file)
+                            .parent()
+                            .map(|parent| parent.to_string_lossy().to_string())
+                            .filter(|parent| !parent.trim().is_empty())
+                            .unwrap_or(file);
+                        state.close_new_project_dialog();
+                        complete_new_project(
+                            &mut state,
+                            desktop_new_project.as_ref(),
+                            &media_new_project,
+                            target,
+                            path,
+                        );
+                    }
+                    NewProjectResource::GoogleDrive | NewProjectResource::GitHub => {
+                        state.show_toast(crate::state::ToastKind::ResourceNotConnected {
+                            resource: resource.label().to_string(),
+                        });
+                    }
+                },
+                NewProjectAction::LearnMore => {
+                    if let Err(e) =
+                        crate::state::open_external_url("https://goble.dev/docs/remote-resources")
+                    {
+                        log::warn!("Learn more link not opened: {e}");
+                    }
+                }
+            }
+        })),
         // A workspace row's New-session control: a conversation in that
         // workspace's directory, so its card lands under the workspace's folder
         // group (which is the directory's last segment).
@@ -2999,16 +3091,10 @@ pub fn make_actions(
                 match action {
                     FileSpotlightAction::Open => state.open_file_spotlight(),
                     FileSpotlightAction::Close => state.close_file_spotlight(),
-                    FileSpotlightAction::Query(query) => {
-                        state.set_file_spotlight_query(query)
-                    }
+                    FileSpotlightAction::Query(query) => state.set_file_spotlight_query(query),
                     FileSpotlightAction::Move(step) => state.move_file_spotlight(step),
-                    FileSpotlightAction::Activate(index) => {
-                        state.activate_file_spotlight(index)
-                    }
-                    FileSpotlightAction::ToggleExpanded => {
-                        state.toggle_file_spotlight_expanded()
-                    }
+                    FileSpotlightAction::Activate(index) => state.activate_file_spotlight(index),
+                    FileSpotlightAction::ToggleExpanded => state.toggle_file_spotlight_expanded(),
                 }
             },
         )),
@@ -4717,6 +4803,47 @@ pub(crate) fn open_setup_conversation(
 /// in the matching sidebar folder. Shared by the sidebar's "New conversation"
 /// row (with the subject typed there) and the topbar menu's "New Agent" (with
 /// the placeholder): both open the same surface.
+/// Complete the Create Project dialog for `target`: the composer binds the
+/// active conversation, Conversations starts a new one, and Projects adopts the
+/// folder as a workspace. All three persist the chosen directory.
+fn complete_new_project(
+    state: &mut UiState,
+    desktop: Option<&Arc<DesktopState>>,
+    media: &Rc<RefCell<MediaState>>,
+    target: NewProjectTarget,
+    path: String,
+) {
+    state.leave_automations();
+    match target {
+        NewProjectTarget::Composer => {
+            state.set_active_pane_path(path.clone());
+            if let (Some(chat), Some(desktop)) = (
+                state.pane_conversation_id(state.active_pane_id),
+                desktop.as_ref(),
+            ) {
+                if let Err(e) = desktop.set_chat_working_dir(&chat, &path) {
+                    log::warn!("set_chat_working_dir failed: {e}");
+                }
+            }
+        }
+        NewProjectTarget::Conversations => {
+            create_conversation_space(state, media, desktop, NEW_CONVERSATION_TITLE, None);
+            let pane = state.active_pane_id;
+            state.set_active_pane_path(path.clone());
+            if let (Some(chat), Some(desktop)) =
+                (state.pane_conversation_id(pane), desktop.as_ref())
+            {
+                if let Err(e) = desktop.set_chat_working_dir(&chat, &path) {
+                    log::warn!("set_chat_working_dir failed: {e}");
+                }
+            }
+        }
+        NewProjectTarget::Projects => {
+            let _ = state.add_workspace(&path, desktop.map(|desktop| &**desktop));
+        }
+    }
+}
+
 fn create_conversation_space(
     state: &mut UiState,
     media: &Rc<RefCell<MediaState>>,
@@ -4923,6 +5050,56 @@ fn run_git_job(cwd: &str, job: GitJob) -> Result<String, String> {
     }
 }
 
+/// Create a linked git worktree of the repository `cwd` sits in, under
+/// `worktrees_root`, on a fresh branch. The current checkout is not touched:
+/// `git worktree add` writes the repository's metadata and a second checkout.
+/// The new worktree's absolute path is the success value.
+pub(crate) fn create_linked_worktree(
+    cwd: &str,
+    worktrees_root: &std::path::Path,
+) -> Result<String, String> {
+    let root = crate::ui::pickers::repo_root(cwd)
+        .ok_or_else(|| "the current folder is not a git repository".to_string())?;
+    let repo_name = root
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| "repo".to_string());
+    let slug: String = repo_name
+        .chars()
+        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
+        .collect();
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or(0);
+    std::fs::create_dir_all(worktrees_root)
+        .map_err(|error| format!("could not create the worktrees folder: {error}"))?;
+    let root_text = root.to_string_lossy().to_string();
+    for attempt in 0..64u32 {
+        let suffix = if attempt == 0 {
+            String::new()
+        } else {
+            format!("-{attempt}")
+        };
+        let dest = worktrees_root.join(format!("{slug}-{stamp}{suffix}"));
+        if dest.exists() {
+            continue;
+        }
+        let branch = format!("goble/{slug}-{stamp}{suffix}");
+        let dest_text = dest.to_string_lossy().to_string();
+        let output = git(
+            &root_text,
+            &["worktree", "add", "-b", &branch, &dest_text, "HEAD"],
+        )?;
+        if output.status.success() {
+            return Ok(dest_text);
+        }
+        return Err(git_failure(&output));
+    }
+    Err("could not find a free worktree name".to_string())
+}
+
 /// Push the checked-out branch. A branch that was never pushed has no
 /// upstream; the first push creates one. Any other refusal is reported as it
 /// came.
@@ -4999,4 +5176,90 @@ fn run_global_search(state: &mut UiState) {
     // the band on every keystroke.
     state.global_search_searched = false;
     state.global_search_error = None;
+}
+
+#[cfg(test)]
+mod worktree_tests {
+    use super::*;
+
+    fn git(cwd: &std::path::Path, args: &[&str]) -> bool {
+        Command::new("git")
+            .arg("-C")
+            .arg(cwd)
+            .args(args)
+            .output()
+            .map(|output| output.status.success())
+            .unwrap_or(false)
+    }
+
+    /// The branch menu's Work in a New Worktree row creates a linked checkout
+    /// under the worktrees root and leaves the repository's current checkout
+    /// on its original branch.
+    #[test]
+    fn a_new_worktree_leaves_the_checkout_untouched() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let repo = dir.path().join("fsd-carla");
+        std::fs::create_dir_all(&repo).expect("repo dir");
+        if !git(&repo, &["init", "--initial-branch=main"]) {
+            return; // no git on this machine
+        }
+        if !git(
+            &repo,
+            &[
+                "-c",
+                "user.email=test@example.com",
+                "-c",
+                "user.name=Test",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "init",
+            ],
+        ) {
+            return;
+        }
+        let before = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .expect("git head");
+        let root = dir.path().join("worktrees");
+        let worktree = create_linked_worktree(&repo.to_string_lossy(), &root)
+            .expect("the worktree is created");
+        let worktree = std::path::PathBuf::from(worktree);
+        assert!(
+            worktree.is_dir(),
+            "the linked checkout exists: {worktree:?}"
+        );
+        assert!(
+            worktree.join(".git").exists(),
+            "the linked checkout has its own git pointer: {worktree:?}"
+        );
+        assert_ne!(worktree, repo, "the current checkout is not reused");
+
+        // The original repository still points at main and the same commit.
+        let branch = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(["branch", "--show-current"])
+            .output()
+            .expect("git branch");
+        assert_eq!(
+            String::from_utf8_lossy(&branch.stdout).trim(),
+            "main",
+            "the current checkout is untouched"
+        );
+        let after = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .expect("git head");
+        assert_eq!(
+            before.stdout, after.stdout,
+            "the checkout's HEAD did not move"
+        );
+        assert!(git(&repo, &["worktree", "list"]));
+    }
 }

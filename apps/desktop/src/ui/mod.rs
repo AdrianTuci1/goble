@@ -28,6 +28,7 @@ pub mod hosts;
 pub mod inbox;
 pub mod media;
 pub mod model_form;
+pub mod new_project;
 pub mod onboarding;
 pub mod palette;
 pub mod panes;
@@ -64,6 +65,9 @@ pub use actions::{
 pub use build::{build_ui, BuildContext};
 pub use file_menu::FileMenuAction;
 pub use file_spotlight::FileSpotlightAction;
+pub use new_project::{
+    NewProjectAction, NewProjectDialog, NewProjectResource, NewProjectTab, NewProjectTarget,
+};
 pub use pane::{
     default_floating_rect, DropSide, FloatingDrag, FloatingDragMode, FloatingPane, LayoutKind,
     NavDir, Pane, PaneDropTarget, PaneKind, PaneRect, Space, SplitDir,

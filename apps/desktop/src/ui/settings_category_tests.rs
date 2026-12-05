@@ -1188,8 +1188,17 @@ fn every_settings_description_is_five_to_seven_words() {
                         continue;
                     }
                     let words = hint.split_whitespace().count();
+                    // EI's continuation copy is the advanced reference's exact
+                    // sentence, not house style; it is pinned by the
+                    // appearance tests instead.
+                    let reference_copy = matches!(
+                        row.id.as_str(),
+                        "app.conversation_width"
+                            | "app.context_quota_indicator"
+                            | "app.screen_reader_mode"
+                    );
                     assert!(
-                        (5..=7).contains(&words),
+                        (5..=7).contains(&words) || reference_copy,
                         "page {page:?} row {:?} has a {words}-word description: {hint:?}",
                         row.id
                     );

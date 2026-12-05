@@ -116,15 +116,21 @@ impl ConversationWidth {
         }
     }
 
-    /// The fixed content-column width the lane uses for this choice. `Fill`
-    /// turns the lane off entirely (the conversation takes the whole pane).
+    /// The fixed content-column width the lane uses for this choice. `Default`
+    /// keeps the lane's responsive 64% ratio (`None`), and `Fill` is handled by
+    /// [`Self::fills_pane`] rather than by a width.
     pub fn content_lane_width(self) -> Option<f32> {
         match self {
             Self::Narrow => Some(680.0),
-            Self::Default => Some(820.0),
+            Self::Default => None,
             Self::Wide => Some(1120.0),
             Self::Fill => None,
         }
+    }
+
+    /// Whether the conversation takes the whole pane with no centred lane.
+    pub fn fills_pane(self) -> bool {
+        matches!(self, Self::Fill)
     }
 }
 

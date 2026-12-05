@@ -294,6 +294,7 @@ pub fn build_agent_chat(
         .get(&pane_id)
         .copied()
         .or(conversation_width.content_lane_width());
+    let lane_enabled = !conversation_width.fills_pane();
     // The window's single chrome row owns the title and actions now; the panel
     // starts directly under it with no second header row.
     let header: Box<dyn Element> = goble_ui::elements::Empty::new()
@@ -681,7 +682,7 @@ pub fn build_agent_chat(
         ))
     };
     let pane_dragging = state.content_lane_drag_pane == Some(pane_id);
-    if content_lane_pref.is_some() {
+    if lane_enabled {
         chat = chat.with_content_lane(
             content_lane_pref,
             pane_dragging,

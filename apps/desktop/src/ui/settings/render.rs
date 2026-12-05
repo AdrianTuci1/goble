@@ -1381,6 +1381,32 @@ mod tests {
     }
 
     #[test]
+    fn the_code_preview_runs_carry_syntax_colors() {
+        let app = AppContext::default();
+        let lines = typescript_preview_lines(&app);
+        assert_eq!(
+            lines[0][0].color,
+            app.theme.color(ColorToken::Muted),
+            "the comment is the muted run"
+        );
+        assert_eq!(
+            lines[1][0].color,
+            app.theme.color(ColorToken::Accent),
+            "const is the keyword run"
+        );
+        assert_eq!(
+            lines[1][6].color,
+            app.theme.color(ColorToken::Focus),
+            "the string type is the type run"
+        );
+        assert_eq!(
+            lines[2][2].color,
+            app.theme.color(ColorToken::Success),
+            "the template literal is the string run"
+        );
+    }
+
+    #[test]
     fn the_rail_footer_names_you_and_the_local_workspace() {
         let app = AppContext::default();
         let state = State::default();

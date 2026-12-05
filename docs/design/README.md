@@ -188,10 +188,13 @@ heading with its new-chat "+" and shared project menu, the Automations panel
 (tasks and empty, switch on/off), the no-model announcement and the turn-driven
 scroll rail hover, the terminal rail with prev/next and per-window close, the
 square+hue colour control, the composer's model and permission trays, Settings
-(with an open select above later rows, integrations, General, Appearance with its in-field swatch,
-Appearance with the colour palette open, Shortcuts, narrow; no general topbar,
-the muted "Settings" heading inside the one grey rail column, each page's title
-with a short muted description directly under it, and a floating close x over
+(with an open select above later rows, integrations, General, Appearance in
+System/Light/Dark modes with the circular theme triple and mode-named palette
+section, the Appearance continuation with Code Preview open and the Chat
+Layout/Accessibility cards, Appearance with the colour palette open, Shortcuts,
+narrow; no general topbar, the muted "Settings" heading inside the one grey rail
+column, each page's title with a short muted description directly under it, and
+a floating close x over
 the sheet's top-right corner; Settings → Environment is also captured empty, with
 both add overlays, the delete confirmation and saved masked rows, dark and
 light — `environment-{empty,add-secret,add-variable,delete-secret,delete-variable,saved}-{dark,light}.png`), the diff

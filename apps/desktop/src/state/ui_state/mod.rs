@@ -926,6 +926,13 @@ pub struct UiState {
     pub automations_new_menu_open: Rc<RefCell<bool>>,
     /// Keyboard row in the Automations popover (`crons.len()` = New automation).
     pub automations_highlight: usize,
+    /// Whether the Customizations page owns the content area. It is its own
+    /// full page (not the Settings overlay) and is exclusive with Automations
+    /// and Settings.
+    pub customizations_open: bool,
+    /// The side-panel open state to restore when Customizations closes, the
+    /// same bookkeeping the Automations page keeps.
+    pub customizations_restore_sidebar: Option<bool>,
     /// Whether the composer's project pill menu is up.
     pub project_menu_open: Rc<RefCell<bool>>,
     /// The chat transcript's changed-files card fold, shared across rebuilds.
@@ -1176,6 +1183,74 @@ impl UiState {
         self.automations_open = false;
         if let Some(open) = self.automations_restore_sidebar.take() {
             self.right_sidebar_open = open;
+        }
+    }
+
+    /// Close the Customizations page and restore the side panel it hid. It is
+    /// navigation, so every route that leaves a full page calls this (through
+    /// [`Self::leave_content_pages`]) before it lands.
+    pub fn leave_customizations(&mut self) {
+        if !self.customizations_open {
+            return;
+        }
+        self.customizations_open = false;
+        if let Some(open) = self.customizations_restore_sidebar.take() {
+            self.right_sidebar_open = open;
+        }
+    }
+
+    /// Leave both full content-area pages. Every navigation target calls this
+    /// first, so Automations, Customizations and the Settings overlay can
+    /// never be open together.
+    pub fn leave_content_pages(&mut self) {
+        self.leave_automations();
+        self.leave_customizations();
+    }
+
+    /// Open the Automations page. It is exclusive with the Customizations page
+    /// and the Settings sheet: both are closed before it takes the content
+    /// area, and the side panel it hides is remembered for the close.
+    pub fn open_automations(&mut self) {
+        self.leave_customizations();
+        self.settings_overlay_open = false;
+        self.settings.environment_modal = None;
+        self.automations_restore_sidebar = Some(self.right_sidebar_open);
+        self.right_sidebar_open = false;
+        self.automations_open = true;
+        self.automations_highlight = usize::MAX;
+    }
+
+    /// The sidebar row's click: open the page, or close it when it already owns
+    /// the content area.
+    pub fn toggle_automations(&mut self) {
+        if self.automations_open {
+            self.leave_automations();
+        } else {
+            self.open_automations();
+        }
+        self.automations_highlight = usize::MAX;
+    }
+
+    /// Open the Customizations page. It is exclusive with the other full
+    /// surfaces: Automations is left (restoring the panel it hid) and the
+    /// Settings sheet / its environment dialog are closed before the page
+    /// takes the content area.
+    pub fn open_customizations(&mut self) {
+        self.leave_automations();
+        self.settings_overlay_open = false;
+        self.settings.environment_modal = None;
+        self.customizations_restore_sidebar = Some(self.right_sidebar_open);
+        self.right_sidebar_open = false;
+        self.customizations_open = true;
+    }
+
+    /// The sidebar row's click: open the page, or close it when it already owns
+    /// the content area.
+    pub fn toggle_customizations(&mut self) {
+        if self.customizations_open {
+            self.leave_customizations();
+        } else {
+            self.open_customizations();
         }
     }
 }

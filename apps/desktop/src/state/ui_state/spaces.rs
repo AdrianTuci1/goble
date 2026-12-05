@@ -392,6 +392,9 @@ impl UiState {
         // 1031: opening Settings is a cached, instant flag flip. Startup already
         // warmed the file/theme/model state, and integration detection runs on
         // its own thread; the open path must not read files or probe CLIs.
+        // Settings is exclusive with the full Customizations page: close it and
+        // restore the side panel it hid before the sheet draws.
+        self.leave_customizations();
         let started = std::time::Instant::now();
         self.current_tab = AppTab::Chat;
         self.settings_overlay_open = true;

@@ -480,6 +480,7 @@ pub fn make_actions(
     let on_cron_trigger = Rc::clone(&state);
     let on_cron_toggle = Rc::clone(&state);
     let on_toggle_automations = Rc::clone(&state);
+    let on_toggle_customizations = Rc::clone(&state);
     let desktop_cron_toggle = desktop.clone();
     let on_sidebar_drag_start = Rc::clone(&state);
     let on_sidebar_drag_move = Rc::clone(&state);
@@ -1116,7 +1117,7 @@ pub fn make_actions(
                         }
                     }
                     SpotlightAction::Activate => {
-                        state.leave_automations();
+                        state.leave_content_pages();
                         match state.spotlight.scope {
                             crate::ui::spotlight::SpotlightScope::Conversations => {
                                 let rows =
@@ -1207,7 +1208,7 @@ pub fn make_actions(
             let mut state = on_create_submit.borrow_mut();
             // Navigating out of Automations closes its page: the sidebar stays
             // usable while it is open, so New conversation must leave it.
-            state.leave_automations();
+            state.leave_content_pages();
             // The subject the row was given names the conversation from the
             // start; a blank one means the user clicked the row directly, so the
             // conversation opens on the placeholder, which the agent replaces
@@ -1230,7 +1231,7 @@ pub fn make_actions(
             let mut state = on_select_conversation.borrow_mut();
             // Picking a conversation from the sidebar leaves the Automations
             // page: the page is content, the sidebar is navigation.
-            state.leave_automations();
+            state.leave_content_pages();
             // An archived row is not openable: it raises the notice instead of
             // navigating. Every other row opens a tab of its own in the top bar
             // (or brings the one already showing it forward).
@@ -1238,7 +1239,7 @@ pub fn make_actions(
         })),
         on_select_tab: Rc::new(RefCell::new(move |tab: AppTab| {
             let mut state = on_select_tab.borrow_mut();
-            state.leave_automations();
+            state.leave_content_pages();
             state.current_tab = tab;
         })),
         on_composer_change: Rc::new(RefCell::new(move |value: String| {
@@ -1712,7 +1713,7 @@ pub fn make_actions(
                 return;
             }
             if path == crate::ui::pickers::NO_PROJECT_ROW {
-                state.leave_automations();
+                state.leave_content_pages();
                 state.set_pane_path(pane_id, String::new());
                 let flag = state.pane_controls(pane_id).dir_menu_open.clone();
                 *flag.borrow_mut() = false;
@@ -2896,7 +2897,7 @@ pub fn make_actions(
                 return;
             };
             let mut state = on_bind_project.borrow_mut();
-            state.leave_automations();
+            state.leave_content_pages();
             state.set_active_pane_path(path.clone());
             if let Some(chat) = state.pane_conversation_id(state.active_pane_id) {
                 if let Some(desktop) = desktop_bind_project.as_ref() {
@@ -2911,7 +2912,7 @@ pub fn make_actions(
                 return;
             };
             let mut state = on_new_project_conversation.borrow_mut();
-            state.leave_automations();
+            state.leave_content_pages();
             create_conversation_space(
                 &mut state,
                 &create_medium_new_project,
@@ -2931,7 +2932,7 @@ pub fn make_actions(
         })),
         on_clear_project: Rc::new(RefCell::new(move || {
             let mut state = on_clear_project.borrow_mut();
-            state.leave_automations();
+            state.leave_content_pages();
             state.set_active_pane_path(String::new());
             if let Some(chat) = state.pane_conversation_id(state.active_pane_id) {
                 if let Some(desktop) = desktop_clear_project.as_ref() {
@@ -3006,7 +3007,7 @@ pub fn make_actions(
         on_sidebar_workspace_new_session: Rc::new(RefCell::new(
             move |path: String, target: String| {
                 let mut state = on_sidebar_workspace_new_session.borrow_mut();
-                state.leave_automations();
+                state.leave_content_pages();
                 if target.starts_with("ssh:") {
                     let Some(host) = state.ssh_workspace_host(&target) else {
                         state.show_toast(crate::state::ToastKind::RemoteUnavailable);
@@ -3153,7 +3154,7 @@ pub fn make_actions(
         })),
         on_workspace_click: Rc::new(RefCell::new(move |index: usize| {
             let mut state = on_workspace_click.borrow_mut();
-            state.leave_automations();
+            state.leave_content_pages();
             if index >= state.spaces.len() {
                 return;
             }
@@ -3302,7 +3303,7 @@ pub fn make_actions(
             // Opening Settings (or Customizations, which shares this action)
             // leaves the Automations page first: the two surfaces must never
             // overlap, and the sidebar stays navigation.
-            state.leave_automations();
+            state.leave_content_pages();
             // 1031: cached open. The files were read at startup and a write
             // refreshes them; integration detection runs on its own thread.
             state.open_settings_tab(None);
@@ -3310,7 +3311,7 @@ pub fn make_actions(
         on_open_models_settings: Rc::new(RefCell::new(move || {
             let started = std::time::Instant::now();
             let mut state = on_open_models_settings.borrow_mut();
-            state.leave_automations();
+            state.leave_content_pages();
             state.settings.page = crate::ui::SettingsCategory::Providers;
             state.settings_overlay_open = true;
             state.settings.region = crate::ui::settings::SettingsRegion::Rail;
@@ -3620,16 +3621,14 @@ pub fn make_actions(
         })),
         on_toggle_automations: Rc::new(RefCell::new(move || {
             let mut state = on_toggle_automations.borrow_mut();
-            if state.automations_open {
-                if let Some(open) = state.automations_restore_sidebar.take() {
-                    state.right_sidebar_open = open;
-                }
-            } else {
-                state.automations_restore_sidebar = Some(state.right_sidebar_open);
-                state.right_sidebar_open = false;
-            }
-            state.automations_open = !state.automations_open;
-            state.automations_highlight = usize::MAX;
+            state.toggle_automations();
+        })),
+        // The sidebar's Customizations row opens its OWN content page, not the
+        // Settings overlay. The page is intentionally empty; the point is that
+        // it owns the content area exactly as Automations does.
+        on_toggle_customizations: Rc::new(RefCell::new(move || {
+            let mut state = on_toggle_customizations.borrow_mut();
+            state.toggle_customizations();
         })),
         on_cron_toggle: Rc::new(RefCell::new(move |id: String, enabled: bool| {
             let mut state = on_cron_toggle.borrow_mut();
@@ -4834,7 +4833,7 @@ fn complete_new_project(
     target: NewProjectTarget,
     path: String,
 ) {
-    state.leave_automations();
+    state.leave_content_pages();
     match target {
         NewProjectTarget::Composer => {
             state.set_active_pane_path(path.clone());

@@ -601,6 +601,8 @@ pub struct UiActions {
     pub on_cron_toggle: Rc<RefCell<dyn FnMut(String, bool)>>,
     /// Toggle the sidebar's Automations popover.
     pub on_toggle_automations: Rc<RefCell<dyn FnMut()>>,
+    /// Toggle the sidebar's own Customizations page (not Settings).
+    pub on_toggle_customizations: Rc<RefCell<dyn FnMut()>>,
     /// Begin dragging the sidebar divider at the given pointer x.
     pub on_sidebar_drag_start: Rc<RefCell<dyn FnMut(f32)>>,
     /// Move the divider while dragging, given the pointer x.

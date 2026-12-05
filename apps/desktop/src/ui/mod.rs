@@ -17,6 +17,7 @@ pub mod chrome;
 pub mod color_picker;
 pub mod connectors;
 pub mod crons;
+pub mod customizations;
 pub mod diff_panel;
 pub mod explorer;
 pub mod file_menu;

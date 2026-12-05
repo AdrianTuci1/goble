@@ -219,25 +219,6 @@ fn traffic_lights(app: &AppContext) -> Box<dyn Element> {
     ConstrainedBox::new(row.finish()).with_height(24.0).finish()
 }
 
-/// One of the sidebar's plain top-level rows (Automations, Customizations).
-fn sidebar_action(
-    _app: &AppContext,
-    state: &UiSnapshot,
-    actions: &UiActions,
-    icon: &'static str,
-    label: &'static str,
-    key: &'static str,
-) -> Box<dyn Element> {
-    let on_settings = actions.on_settings.clone();
-    SidebarActionRow::new(icon, label)
-        .with_paint_inset(0.0)
-        .with_label_color(ColorToken::Text)
-        .with_hovered(is_hovered(state, key))
-        .with_hover_cell(state.sidebar_hover_row.clone(), key)
-        .with_on_click(move || (on_settings.borrow_mut())())
-        .finish()
-}
-
 /// The conversation view: search, the Workspaces header and its rows.
 fn agents_view(
     app: &AppContext,
@@ -296,14 +277,15 @@ fn agents_view(
         .with_hover_cell(state.sidebar_hover_row.clone(), "sidebar.automations")
         .with_on_click(move || (on_automations.borrow_mut())())
         .finish();
-    let customizations = sidebar_action(
-        app,
-        state,
-        actions,
-        "apps-add",
-        "Customizations",
-        "sidebar.customizations",
-    );
+    let on_customizations = actions.on_toggle_customizations.clone();
+    let customizations = SidebarActionRow::new("dots-horizontal", "Customizations")
+        .with_selected(state.customizations_open)
+        .with_paint_inset(0.0)
+        .with_label_color(ColorToken::Text)
+        .with_hovered(is_hovered(state, "sidebar.customizations"))
+        .with_hover_cell(state.sidebar_hover_row.clone(), "sidebar.customizations")
+        .with_on_click(move || (on_customizations.borrow_mut())())
+        .finish();
     let on_settings = actions.on_settings.clone();
     let settings = SidebarActionRow::new("settings", "Settings")
         .with_label_color(ColorToken::Text)

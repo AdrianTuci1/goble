@@ -555,6 +555,18 @@ fn main() -> anyhow::Result<()> {
                 SettingsCategory::General,
             ),
             (
+                "customizations-empty",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "customizations-narrow",
+                vec2f(760.0, 900.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
                 "automations-split-rest",
                 vec2f(1600.0, 1000.0),
                 false,
@@ -1357,6 +1369,11 @@ fn main() -> anyhow::Result<()> {
                     s.right_sidebar_open = false;
                     s.crons.clear();
                 }
+                if name == "customizations-empty" || name == "customizations-narrow" {
+                    // The real state path: open the page and close the other
+                    // full surfaces, so the shot is the click's steady state.
+                    s.open_customizations();
+                }
                 if name == "topbar-nav-back" {
                     s.nav_back.push("previous-conversation".to_string());
                     s.nav_forward.clear();
@@ -1403,6 +1420,8 @@ fn main() -> anyhow::Result<()> {
                                 created_at: "2026-12-01T10:00:00Z".to_string(),
                                 updated_at: "2026-12-01T10:30:00Z".to_string(),
                                 source: goble_app::state::ArtifactSource::Workspace,
+                                plan: None,
+                                message_id: None,
                             }],
                         );
                     }
@@ -1458,6 +1477,8 @@ fn main() -> anyhow::Result<()> {
                                     created_at: "2026-12-01T10:00:00Z".to_string(),
                                     updated_at: format!("2026-12-01T10:3{index}:00Z"),
                                     source: goble_app::state::ArtifactSource::Workspace,
+                                    plan: None,
+                                    message_id: None,
                                 }
                             })
                             .collect();

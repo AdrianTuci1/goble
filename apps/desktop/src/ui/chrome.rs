@@ -769,9 +769,9 @@ pub fn build_chrome_row(
     // No rule between the sidebar and the conversation title (owner): the
     // sheet and the title's own gap do the separating.
     let _ = sidebar_shown;
-    // 771: Automations only hides the CONTENT topbar. The sidebar column's own
-    // strip (traffic lights, nav, search) stays.
-    if state.automations_open {
+    // 771: Automations/Customizations only hide the CONTENT topbar. The
+    // sidebar column's own strip (traffic lights, nav, search) stays.
+    if state.automations_open || state.customizations_open {
         // 771: only the sidebar-width strip is chrome. The rest of the row is
         // the page's own background, so the content reads as owning the area.
         let sidebar_bar = ConstrainedBox::new(

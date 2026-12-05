@@ -65,6 +65,7 @@ fn the_composer_card_is_one_rounded_input_segment() {
     let mut composer = ChatComposer::new()
         .with_value("hi")
         .with_model_label("gpt-4o")
+        .with_context_above_editor(true)
         // The Pie context row: where the turn runs, its folder and its branch.
         .with_harness_label("This Computer")
         .with_harness_icon("environment-computer")
@@ -255,6 +256,7 @@ fn the_terminal_band_is_the_panes_full_width_bottom_band() {
     let banded = || {
         ChatComposer::new()
             .with_value("hi")
+            .with_context_above_editor(true)
             .with_path_label("~/Projects/goble")
             .with_branch_label("main")
             .with_hints(vec![ShortcutHint::new(&["⌘", "↵"], "new conversation")])
@@ -354,6 +356,7 @@ fn the_band_keeps_the_floating_cards_height_and_leaves_the_agent_card_alone() {
     let build = || {
         ChatComposer::new()
             .with_value("hi")
+            .with_context_above_editor(true)
             // Both surfaces carry the same three context chips and the same
             // fixed instruction row under the card.
             .with_harness_label("This Computer")
@@ -425,12 +428,13 @@ fn the_band_keeps_the_floating_cards_height_and_leaves_the_agent_card_alone() {
         "the banded composer paints no floating card: {terminal_commands:?}"
     );
 
-    // The slash state no longer hides a context band: both surfaces keep the
-    // same card and the same height whether the draft is a command or not.
+    // The slash state keeps the context row: both surfaces keep the same card
+    // and the same height whether the draft is a command or not.
     let slash = |band: bool| {
         let mut composer = ChatComposer::new()
             .with_value("/")
             .with_focused(true)
+            .with_context_above_editor(true)
             .with_harness_label("This Computer")
             .with_harness_icon("environment-computer")
             .with_path_label("goble")
@@ -459,7 +463,7 @@ fn the_band_keeps_the_floating_cards_height_and_leaves_the_agent_card_alone() {
     );
     assert_eq!(
         agent_slash, agent_size,
-        "the slash state does not change the card any more: no context band to hide"
+        "the slash state does not change the card: the context row stays"
     );
 }
 
@@ -586,6 +590,7 @@ fn the_menu_backed_controls_draw_a_trailing_chevron() {
 
     let app = AppContext::default();
     let mut composer = ChatComposer::new()
+        .with_context_above_editor(true)
         .with_dir_label("goble")
         .with_dir_menu(
             vec![PopupMenuItem::new("goble")],
@@ -2128,6 +2133,7 @@ fn the_instruction_row_is_a_fixed_line_under_the_card() {
     let shell = |hints: Vec<ShortcutHint>| {
         ChatComposer::new()
             .with_placeholder("Run any command")
+            .with_context_above_editor(true)
             .with_harness_label("This Computer")
             .with_harness_icon("environment-computer")
             .with_path_label("goble")
@@ -2235,6 +2241,7 @@ fn the_terminal_and_agent_cards_are_the_same_height() {
         ChatComposer::new()
             .with_placeholder(crate::elements::chat_composer::TERMINAL_COMPOSER_PLACEHOLDER),
     )
+    .with_context_above_editor(true)
     .with_harness_label("This Computer")
     .with_harness_icon("environment-computer")
     .with_path_label("goble")
@@ -2243,6 +2250,7 @@ fn the_terminal_and_agent_cards_are_the_same_height() {
     // The agent input: the agent controls and its own three instructions, drawn
     // in the same fixed row under the card.
     let mut agent = context(ChatComposer::new())
+        .with_context_above_editor(true)
         .with_harness_label("This Computer")
         .with_harness_icon("environment-computer")
         .with_path_label("goble")
@@ -2886,6 +2894,7 @@ fn the_directory_menu_lists_the_folders() {
         .collect();
     let mut composer = Box::new(
         ChatComposer::new()
+            .with_context_above_editor(true)
             .with_path_label("/work/project")
             .with_dir_menu(items, Rc::new(RefCell::new(true)), |_| {})
             .with_dir_menu_scroll(PanelScroll::new()),
@@ -2944,6 +2953,7 @@ fn the_rich_input_controls_share_one_compact_size() {
     // The agent composer: the model label and the two context chips all read at
     // the shared pill label size.
     let mut agent = ChatComposer::new()
+        .with_context_above_editor(true)
         .with_path_label("~/Projects/goble")
         .with_branch_label("terminal-first")
         .with_model_label("gpt-4o")
@@ -2968,6 +2978,7 @@ fn the_rich_input_controls_share_one_compact_size() {
 
     // The shell bar has no model control but draws the same context chips.
     let mut shell = ChatComposer::new()
+        .with_context_above_editor(true)
         .with_path_label("~/Projects/goble")
         .with_branch_label("terminal-first");
     let (shell_labels, shell_texts) = painted(&mut shell);
@@ -3007,6 +3018,7 @@ fn the_reserved_bar_height_is_the_cards_own_height() {
     let mut composer = ChatComposer::new()
         .with_focused(true)
         .with_blur_on_outside_click(false)
+        .with_context_above_editor(true)
         .with_path_label("~/Projects/goble")
         .with_hints(vec![ShortcutHint::new(&["⌘", "↵"], "new conversation")])
         .with_on_change(|_| {})
@@ -3457,6 +3469,7 @@ fn a_slash_draft_keeps_the_single_composer_intact() {
         ChatComposer::new()
             .with_value(value)
             .with_focused(true)
+            .with_context_above_editor(true)
             .with_harness_label("This Computer")
             .with_harness_icon("environment-computer")
             .with_dir_label("goble")
@@ -3549,6 +3562,7 @@ fn opening_the_model_card_puts_the_slash_band_away() {
     let mut composer = ChatComposer::new()
         .with_value("/")
         .with_focused(true)
+        .with_context_above_editor(true)
         .with_path_label("brindlepad-web")
         .with_model_label("Model One")
         .with_model_tray(tray)

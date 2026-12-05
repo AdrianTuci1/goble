@@ -2,8 +2,12 @@
 //! environment, folder and branch as three quiet chips over the editor, in
 //! dark and light, plus the branch dropdown open.
 //!
+//! EG adds the existing-conversation counterpart: the first message retires
+//! the context row while the same rich composer stays, so the two scenes show
+//! what changes and what does not.
+//!
 //! Usage: cargo run -p goble-app --example composer_context_preview
-//! Output: docs/design/previews/composer-context-{new,branch-menu}-{dark,light}.png
+//! Output: docs/design/previews/composer-context-{new,existing,branch-menu}-{dark,light}.png
 
 #[path = "../../../crates/goble-ui/examples/composer_preview/raster.rs"]
 mod raster;
@@ -128,6 +132,25 @@ fn render_scene(
         mutate(&mut s);
     }
     let mut root: Box<dyn Element> = Box::new(view);
+    // The existing-conversation scene is one real message in the pane's own
+    // conversation: the same surface and the same rich composer, with only the
+    // context row retired (EG). It is added through the store and re-read the
+    // way the app's `chat:updated` refresh does, so the preview is the state the
+    // frame after a first send actually draws.
+    if scene == "existing" {
+        let chat = state
+            .borrow()
+            .pane_conversation_id(state.borrow().active_pane_id)
+            .expect("the preview pane is bound to a conversation");
+        desktop
+            .add_chat_message(
+                &chat,
+                "user",
+                "Summarize the failing tests in this repository.",
+            )
+            .expect("seed the first message");
+        state.borrow_mut().refresh_messages(desktop);
+    }
     let app = prepare(&mut root, &app_context, size);
     let commands = paint_frame(&app, &mut root, size);
     let texts = commands
@@ -160,6 +183,8 @@ fn main() -> anyhow::Result<()> {
     desktop.set_config_path(config);
     let size = vec2f(1440.0, 900.0);
 
+    // The empty scenes first, on the untouched store: the new conversation and
+    // its branch dropdown both need the context row the empty transcript draws.
     for dark in [true, false] {
         render_scene(&assets, &desktop, &preview_dir, size, "new", dark, |s| {
             s.set_active_pane_path(repo.clone());
@@ -176,6 +201,26 @@ fn main() -> anyhow::Result<()> {
                 let pane = s.active_pane_id;
                 let flag = s.pane_controls_mut(pane).branch_menu_open.clone();
                 *flag.borrow_mut() = true;
+            },
+        )?;
+    }
+    // EG: the same conversation with its first message — the context row is
+    // gone, the rich composer (editor, attach, model, footer) is not. Each run
+    // starts from a fresh conversation so the scene is exactly one message,
+    // never a longer transcript left by the previous theme.
+    for dark in [true, false] {
+        render_scene(
+            &assets,
+            &desktop,
+            &preview_dir,
+            size,
+            "existing",
+            dark,
+            |s| {
+                s.set_active_pane_path(repo.clone());
+                let pane = s.active_pane_id;
+                s.bind_pane_new_conversation(pane, Some(&desktop));
+                s.refresh_messages(&desktop);
             },
         )?;
     }

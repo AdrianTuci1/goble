@@ -5716,3 +5716,110 @@ fn the_main_composer_draws_the_blue_side_insert_chip() {
     }
     assert_eq!(*dismissed.borrow(), 1, "the chip's dismiss fires");
 }
+
+/// EG: the Pie-style context row (environment / folder / branch) belongs to an
+/// empty conversation. With one message the same rich composer stays — editor,
+/// draft, model seat and attach control all draw exactly as they did — but the
+/// context row is gone, and a fresh transcript draws it again.
+#[test]
+fn the_context_row_is_only_drawn_while_the_conversation_is_empty() {
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+
+    let app = AppContext::default();
+    let width = 600.0;
+    let height = 520.0;
+    let message = ChatMessage::new(ChatRole::User, vec![ChatFragment::text("first prompt")]);
+
+    let build = |messages: Vec<ChatMessage>| {
+        ChatView::new()
+            .with_messages(messages)
+            .with_composer_harness_label("This Computer")
+            .with_composer_harness_icon("environment-computer")
+            .with_composer_dir_label("fsd-carla")
+            .with_composer_branch_label("main")
+            .with_composer_model_label("DeepSeek Flash")
+            .with_composer_value("keep this draft")
+            .with_queued_prompt(Some("queued follow-up".to_string()))
+            .with_composer_on_attach(|| {})
+            .finish()
+    };
+
+    // The empty conversation: the three quiet chips lead the composer.
+    let mut empty = build(Vec::new());
+    let empty_commands = render_element(&mut empty, vec2f(width, height), &app);
+    let empty_texts: Vec<&str> = empty_commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    for chip in ["This Computer", "fsd-carla", "main"] {
+        assert!(
+            empty_texts.iter().any(|text| *text == chip),
+            "the empty conversation draws the {chip:?} context chip: {empty_texts:?}"
+        );
+    }
+
+    // One message: only the context row retires; the rest of the rich composer
+    // (draft, model seat, attach) is unchanged.
+    let mut existing = build(vec![message]);
+    let existing_commands = render_element(&mut existing, vec2f(width, height), &app);
+    let existing_texts: Vec<&str> = existing_commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    for chip in ["This Computer", "fsd-carla", "main"] {
+        assert!(
+            !existing_texts.iter().any(|text| *text == chip),
+            "the one-message conversation retires the {chip:?} context chip: {existing_texts:?}"
+        );
+    }
+    for kept in ["keep this draft", "DeepSeek Flash"] {
+        assert!(
+            existing_texts.iter().any(|text| *text == kept),
+            "the rest of the composer keeps {kept:?}: {existing_texts:?}"
+        );
+    }
+    assert!(
+        existing_texts
+            .iter()
+            .any(|text| text.contains("queued follow-up")),
+        "the queued prompt survives the row's retirement: {existing_texts:?}"
+    );
+    let plus = |commands: &[RenderCommand]| {
+        commands.iter().any(
+            |command| matches!(command, RenderCommand::DrawIcon { name, .. } if *name == "plus"),
+        )
+    };
+    assert!(
+        plus(&empty_commands),
+        "the empty conversation's composer carries its attach control"
+    );
+    assert!(
+        plus(&existing_commands),
+        "the existing conversation's composer keeps its attach control"
+    );
+
+    // A new/empty transcript shows the row again, with no duplicate anywhere.
+    let mut fresh = build(Vec::new());
+    let fresh_commands = render_element(&mut fresh, vec2f(width, height), &app);
+    let fresh_texts: Vec<&str> = fresh_commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    for chip in ["This Computer", "fsd-carla", "main"] {
+        assert_eq!(
+            fresh_texts.iter().filter(|text| **text == chip).count(),
+            1,
+            "a new/empty conversation draws exactly one {chip:?} chip: {fresh_texts:?}"
+        );
+    }
+}

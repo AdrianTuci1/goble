@@ -1085,7 +1085,10 @@ impl ChatComposer {
 
     /// Draw the Pie-style context row over the editor: environment, folder and
     /// branch as three quiet dropdown chips. The row is only painted when the
-    /// host wired at least one chip, so a bare composer stays one input card.
+    /// host both opts in here and wired at least one chip, so a bare composer
+    /// stays one input card; a host that turns the row off keeps every label
+    /// and tray wired but draws no row (the chat view retires it once the
+    /// transcript has its first message).
     pub fn with_context_above_editor(mut self, above: bool) -> Self {
         self.context_row = above;
         self
@@ -1509,6 +1512,13 @@ impl ChatComposer {
     /// simply leaves that chip out, so a no-git folder shows two chips and a
     /// pane with no host context shows none.
     fn context_row(&self, app: &AppContext) -> Option<Box<dyn Element>> {
+        // The host decides whether this surface introduces a conversation with
+        // the row at all; a host that turned it off keeps every label and menu
+        // wired but draws none of them. (The chat view retires the row once the
+        // transcript has its first message, so the same rich composer stays.)
+        if !self.context_row {
+            return None;
+        }
         let mut chips: Vec<Box<dyn Element>> = Vec::new();
         if let Some(label) = self
             .harness_label

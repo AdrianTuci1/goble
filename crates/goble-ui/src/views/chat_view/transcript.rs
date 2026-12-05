@@ -2244,7 +2244,14 @@ impl ChatView {
             // terminal pane's bar is built from this same widget in this same
             // order, so switching a pane between the shell and its agent view
             // moves nothing but the text in the editor.
-            .with_context_above_editor(true)
+            //
+            // The Pie-style context row (environment / folder / branch) only
+            // introduces a conversation that has not started: it is drawn over
+            // the editor while the transcript is empty and retires as soon as
+            // the first message exists. Everything else about the composer —
+            // editor, attach, model, effort, teamwork, footer and hints — is
+            // the same rich card in both states.
+            .with_context_above_editor(self.messages.is_empty())
             // The agent bar is the pane's bottom surface, like the shell bar:
             // it spans the pane instead of carrying a gutter of its own, so
             // both surfaces space the input the same way.

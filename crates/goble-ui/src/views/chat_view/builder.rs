@@ -562,12 +562,6 @@ impl ChatView {
         self
     }
 
-    /// A host-built project picker above the composer.
-    pub fn with_project_pill(mut self, pill: Box<dyn Element>) -> Self {
-        self.project_pill = Some(pill);
-        self
-    }
-
     /// Set the live turn-status footer's state (the app reads it from C1's live
     /// accessor). [`TurnStatus::Idle`] draws nothing and takes zero height.
     pub fn with_turn_status(mut self, status: TurnStatus) -> Self {
@@ -627,6 +621,13 @@ impl ChatView {
         self.composer_harness_items = items;
         self.composer_harness_menu_open = open;
         self.on_select_harness_item = Some(Rc::new(RefCell::new(callback)));
+        self
+    }
+
+    /// The folder chip's label over the editor: the working directory's
+    /// display name. The menu below moves the pane to another folder.
+    pub fn with_composer_dir_label(mut self, label: impl Into<String>) -> Self {
+        self.composer_dir_label = Some(label.into());
         self
     }
 

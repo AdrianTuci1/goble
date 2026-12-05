@@ -170,18 +170,6 @@ fn notice_for(
     }
 }
 
-/// What the composer's directory control reads for this pane.
-///
-/// A viewer pane has no local working directory — its conversation runs on a
-/// worker — so it names where the work actually runs instead of drawing this
-/// machine's path under a conversation that is not on it.
-fn composer_path(session: &PaneChatSnapshot) -> String {
-    match &session.worker {
-        Some(worker) => worker.location_label(),
-        None => crate::state::display_path(&session.composer_path),
-    }
-}
-
 /// Run a composer gesture after focusing the pane its control belongs to.
 ///
 /// The app's composer actions resolve the pane through `active_pane_id` when
@@ -596,7 +584,6 @@ pub fn build_agent_chat(
         .with_composer_clipboard(actions.clipboard.clone())
         // The transcript's own fold key (`e`) is the active pane's too.
         .with_pane_active(active)
-        .with_composer_path(composer_path(&session))
         .with_composer_ssh_session(ssh_session)
         .with_composer_attachments(session.composer_attachments.clone())
         .with_composer_stop_visible(session.agent_busy)
@@ -817,11 +804,12 @@ pub fn build_agent_chat(
         let dir_ids = context.dir_ids.clone();
         chat = chat
             .with_composer_harness_label(context.harness_label.clone())
-            .with_composer_harness_icon(context.harness_icon);
-        // Only a conversation that runs on a worker chooses its environment
-        // here; a local pane names the environment it already runs on and
-        // draws no menu for it.
-        if session.worker.is_some() {
+            .with_composer_harness_icon(context.harness_icon)
+            .with_composer_dir_label(context.dir_label.clone());
+        // Every pane chooses the environment it runs on: a local pane can move
+        // to a configured worker, and a worker pane can come back. The rows are
+        // the environments the app has, so the menu is never a dead end.
+        if !context.harness_items.is_empty() {
             let harness_ids = context.harness_ids.clone();
             chat = chat.with_composer_harness_menu(
                 context.harness_items.clone(),
@@ -898,20 +886,6 @@ pub fn build_agent_chat(
     // shell behind. A pane with neither passes `None`.
     if let Some(on_escape) = on_escape {
         chat = chat.with_on_escape(move || (on_escape.borrow_mut())());
-    }
-    // 341: the conversation's project pill sits above the composer. The side
-    // panel's reserved conversation has no project of its own.
-    if pane_id != crate::state::SIDE_AGENT_PANE_ID {
-        // BF: the selector is for the conversation's first turn only. Once a
-        // turn exists (or the user has typed), the band stays but the selector
-        // is gone, so the composer never jumps.
-        let show_project = session.messages.is_empty() && session.composer_draft.trim().is_empty();
-        let pill = if show_project {
-            crate::ui::chat::project_pill::build_project_pill(app, state, actions, pane_id)
-        } else {
-            crate::ui::chat::project_pill::project_pill_placeholder()
-        };
-        chat = chat.with_project_pill(pill);
     }
     // The right "agent panel" (routines + scheduled tasks) is now a floating
     // overlay layered over the whole app in `build_ui`, not a docked sidebar

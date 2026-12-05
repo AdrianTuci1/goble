@@ -2302,8 +2302,8 @@ impl ChatView {
         if let Some(label) = self.composer_model_label.clone() {
             composer = composer.with_model_label(label);
         }
-        if let Some(path) = self.composer_path.clone() {
-            composer = composer.with_path_label(path);
+        if let Some(label) = self.composer_dir_label.clone() {
+            composer = composer.with_dir_label(label);
         }
         // The host a bound shell session is on, named over the editor with the
         // directory and branch it belongs beside (S2). A local session draws
@@ -2485,13 +2485,6 @@ impl ChatView {
             // the answer settles it. The turn-status row stays as the mark
             // that the turn is suspended.
             if !waiting {
-                if let Some(pill) = self.project_pill.take() {
-                    // Same gutter as the transcript's text, so the pill lines up
-                    // with the conversation column instead of the pane edge.
-                    column = column.with_child(
-                        Padding::new(pill, EdgeInsets::new(15.0, 0.0, 15.0, 0.0)).finish(),
-                    );
-                }
                 let composer: Box<dyn Element> = match slash_panel {
                     Some(panel) => ComposerOverlay::new(composer, Some(panel))
                         // Keep the exact anchor the in-flow band had: the

@@ -45,7 +45,7 @@ pub(crate) fn items(
         rows.push(PopupMenuItem {
             selected: no_project_selected,
             ..PopupMenuItem::new("No Project")
-                .with_icon("file")
+                .with_icon("folder-off")
                 .with_separator_before()
         });
     }

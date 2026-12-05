@@ -1617,9 +1617,12 @@ impl ChatComposer {
             } else {
                 self.dir_label.clone()
             };
-            let mut chip = ContextPill::new("folder", label)
+            let mut chip = ContextPill::new("folder", label.clone())
                 .with_tooltip("Project")
                 .with_max_label_width(label_cap.unwrap_or(CONTEXT_PROJECT_LABEL_MAX));
+            if label == "No Project" {
+                chip = chip.without_icon();
+            }
             if let Some(cb) = self.on_select_dir_item.clone() {
                 chip = chip
                     .with_menu(

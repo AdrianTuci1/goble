@@ -288,6 +288,7 @@ const ICON_FILES: &[(&str, &[u8])] = &[
     icon_bytes!("pin", "pin.svg"),
     icon_bytes!("archive-arrow-down", "archive-arrow-down.svg"),
     icon_bytes!("download", "download.svg"),
+    icon_bytes!("folder-off", "folder-off.svg"),
     icon_bytes!("square-split-horizontal", "square-split-horizontal.svg"),
     icon_bytes!("files", "files.svg"),
     icon_bytes!("terminal-square", "terminal-square.svg"),

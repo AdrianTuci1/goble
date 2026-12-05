@@ -178,10 +178,24 @@ impl Theme {
         surface: Option<ColorU>,
     ) -> Self {
         self.primary = primary;
-        self.secondary = secondary;
         self.custom_accent = accent;
         self.bg = bg;
         self.surface = surface;
+        // Secondary is not a user channel any more: it is the near-background
+        // panel tone derived from the background and the foreground. Mixing
+        // only ~6% toward the text keeps the split secondary|background barely
+        // visible but never a different hue. A stale `[theme] secondary` value
+        // passed here is ignored, so the derived tone always wins.
+        let bg = bg.unwrap_or(self.colors.bg);
+        let fg = primary.unwrap_or(self.colors.text);
+        let derived = bg.mix(&fg, 0.06);
+        self.secondary = Some(derived);
+        let explicit_surface = self.surface.is_some();
+        if !explicit_surface {
+            self.surface = Some(derived);
+            self.colors.surface_raised = derived.mix(&fg, 0.06);
+            self.colors.border = derived.mix(&fg, 0.10);
+        }
         self
     }
 
@@ -236,7 +250,7 @@ impl Theme {
             ColorToken::SurfaceRaised => self.colors.surface_raised,
             ColorToken::Border => self.colors.border,
             ColorToken::Text => self.primary.unwrap_or(self.colors.text),
-            ColorToken::Muted => self.secondary.unwrap_or(self.colors.muted),
+            ColorToken::Muted => self.colors.muted,
             ColorToken::Hover => self.colors.hover,
             ColorToken::Selected => self.colors.selected,
             ColorToken::Focus => self.colors.focus,
@@ -771,6 +785,43 @@ impl ColorU {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn secondary_is_derived_near_the_background_and_ignores_a_stale_value() {
+        let bg = ColorU::hex(0x101418);
+        let stale = ColorU::hex(0xff00ff);
+        let theme = Theme::dark().with_overrides(
+            None,
+            Some(stale),
+            None,
+            Some(bg),
+            None,
+        );
+        let secondary = theme.secondary.expect("derived secondary");
+        assert_ne!(secondary, stale, "the manual secondary is ignored");
+        assert_ne!(secondary, bg, "the split still has two tones");
+        let delta = (secondary.r as i32 - bg.r as i32).abs()
+            + (secondary.g as i32 - bg.g as i32).abs()
+            + (secondary.b as i32 - bg.b as i32).abs();
+        assert!(delta > 0 && delta < 48, "secondary stays near background: {delta}");
+        assert_eq!(
+            theme.color(ColorToken::Surface),
+            secondary,
+            "panels use the derived tone"
+        );
+        let moved = Theme::dark().with_overrides(
+            None,
+            None,
+            None,
+            Some(ColorU::hex(0x20262e)),
+            None,
+        );
+        assert_ne!(
+            moved.secondary.expect("derived secondary"),
+            secondary,
+            "changing the background recomputes secondary"
+        );
+    }
 
     #[test]
     fn theme_default_is_dark() {

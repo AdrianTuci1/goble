@@ -506,6 +506,24 @@ mod tests {
                 if path == "app.screen_reader_mode"
         ));
     }
+
+    #[test]
+    fn secondary_is_not_a_user_editable_channel() {
+        let model = page(&SettingsUiState::default());
+        assert!(
+            !model
+                .interactive_rows()
+                .iter()
+                .any(|row| row.id == "theme.secondary" || row.id.contains("secondary")),
+            "Secondary is derived from Background and has no row"
+        );
+        for key in ["theme.bg", "theme.primary", "theme.accent"] {
+            assert!(
+                model.interactive_rows().iter().any(|row| row.id == key),
+                "{key} stays editable"
+            );
+        }
+    }
 }
 
 trait TextValue {

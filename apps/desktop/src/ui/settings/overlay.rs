@@ -409,39 +409,47 @@ fn photo_nav(
 /// this build, so the selected state is presented as the product default rather
 /// than hidden behind a dead toggle.
 fn layout_cards(app: &AppContext, narrow: bool, available: f32) -> Box<dyn Element> {
-    let card_height = 120.0;
+    let card_height = 138.0;
     let gap = 8.0;
     let card_width = if narrow {
         available
     } else {
         ((available - gap) / 2.0).max(120.0)
     };
-    let card = |title: &str, icon: &'static str, selected: bool, width: f32| -> Box<dyn Element> {
+    let card = |title: &str,
+                description: &str,
+                icon: &'static str,
+                selected: bool,
+                width: f32|
+     -> Box<dyn Element> {
         let content = Flex::column()
             .with_main_axis_alignment(MainAxisAlignment::Center)
             .with_cross_axis_alignment(CrossAxisAlignment::Start)
-            .with_spacing(6.0)
+            .with_spacing(8.0)
             .with_child(
-                Container::new(
-                    Icon::new(icon)
-                        .with_size(18.0)
-                        .with_theme_color(ColorToken::Text, app)
-                        .finish(),
-                )
-                .with_padding(EdgeInsets::uniform(8.0))
-                .with_background(Fill::Solid(app.theme.color(ColorToken::SurfaceRaised)))
-                .with_border(
-                    Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)),
-                )
-                .with_corner_radius(10.0)
-                .finish(),
+                Icon::new(icon)
+                    .with_size(18.0)
+                    .with_theme_color(ColorToken::Text, app)
+                    .finish(),
             )
             .with_child(
                 Text::new(title)
-                    .with_font_size(14.0)
+                    .with_font_size(16.0)
                     .with_weight(FontWeight::Medium)
                     .with_theme_color(ColorToken::Text, app)
                     .finish(),
+            )
+            .with_child(
+                ConstrainedBox::new(
+                    Text::new(description)
+                        .with_font_size(13.0)
+                        .with_line_height(1.4)
+                        .with_theme_color(ColorToken::Muted, app)
+                        .with_max_lines(2)
+                        .finish(),
+                )
+                .with_max_width(width - 28.0)
+                .finish(),
             )
             .finish();
         // A fixed-size spacer gives the card its longer/wider box; the content
@@ -461,7 +469,7 @@ fn layout_cards(app: &AppContext, narrow: bool, available: f32) -> Box<dyn Eleme
             .with_background(Fill::Solid(app.theme.color(if selected {
                 ColorToken::Selected
             } else {
-                ColorToken::SurfaceRaised
+                ColorToken::Bg
             })))
             .with_border(
                 Border::all(1.0).with_border_color(app.theme.color(if selected {
@@ -473,8 +481,20 @@ fn layout_cards(app: &AppContext, narrow: bool, available: f32) -> Box<dyn Eleme
             .with_corner_radius(12.0)
             .finish()
     };
-    let knowledge = card("Knowledge Work", "folder", false, card_width);
-    let software = card("Software Engineering", "code", true, card_width);
+    let knowledge = card(
+        "Knowledge Work",
+        "Simplified interface for research, writing, and everyday tasks.",
+        "briefcase",
+        false,
+        card_width,
+    );
+    let software = card(
+        "Software Engineering",
+        "Full interface for coding, developer tools, and managing agents.",
+        "wrench",
+        true,
+        card_width,
+    );
     let cards: Box<dyn Element> = if narrow {
         Flex::column()
             .with_main_axis_size(MainAxisSize::Min)

@@ -314,19 +314,13 @@ impl SettingsSection {
             if self.plain {
                 children.push(content);
             } else {
-                let background = if self.transparent_card {
-                    crate::elements::Fill::None
-                } else {
-                    crate::elements::Fill::Solid(group_fill(app))
-                };
-                let border = if self.transparent_card {
-                    app.theme.color(ColorToken::Border)
-                } else {
-                    group_border(app)
-                };
+                // Every settings card is an empty casing: a 1 px border and
+                // the rows' own separators, never a fill.
                 let card = crate::elements::Container::new(content)
-                    .with_background(background)
-                    .with_border(crate::elements::Border::all(1.0).with_border_color(border))
+                    .with_border(
+                        crate::elements::Border::all(1.0)
+                            .with_border_color(app.theme.color(ColorToken::Border)),
+                    )
                     .with_corner_radius(SETTINGS_GROUP_RADIUS)
                     .finish();
                 children.push(card);

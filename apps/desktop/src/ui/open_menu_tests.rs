@@ -16,11 +16,12 @@ use std::sync::Arc;
 use goble_core::store::Store;
 use goble_desktop_service::{DesktopState, ThreadStore};
 use goble_ui::elements::{
-    AppContext, Element, EventContext, LayoutContext, PaintContext, SizeConstraint,
+    AppContext, ApprovalMode, Element, EventContext, LayoutContext, PaintContext, SizeConstraint,
 };
 use goble_ui::event::{DispatchedEvent, ModifiersState};
 use goble_ui::geometry::{vec2f, Vector2F};
 use goble_ui::render::{RenderCommand, Renderer};
+use goble_ui::theme::{ColorToken, Theme};
 
 use crate::root_view::RootView;
 use crate::state::{SpaceMenu, UiState};
@@ -289,6 +290,328 @@ fn the_sidebar_view_options_menu_registers_isolates_hover_and_closes() {
         !*state.borrow().sidebar_menu_open.borrow(),
         "choosing a row closes the menu"
     );
+}
+
+/// 1177: the sidebar view-options panel uses the current popover scale — a
+/// 12pt-radius, 1px-border `Surface` casing, labelled groups, a trailing check
+/// per active option, and 12pt of vertical padding per row — and its row hover
+/// follows the running theme. Both themes are checked.
+#[test]
+fn the_view_options_popover_uses_the_current_design_in_both_themes() {
+    for theme in [Theme::dark(), Theme::light()] {
+        let app = AppContext {
+            theme: theme.clone(),
+            ..AppContext::default()
+        };
+        app.set_window_size(window());
+        let (mut root, _state, _desktop, _dir) = seeded(&app);
+        let commands = open_sidebar_view_options(&mut root, &app);
+
+        for label in ["Group by", "Order by", "Filter sessions"] {
+            assert!(
+                text_origin(&commands, label).is_some(),
+                "the menu labels its {label:?} group"
+            );
+        }
+
+        // The casing: rounded 12, a 1px Border rule, painted on Surface.
+        let (panel, border, width) = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::StrokeRect {
+                    rect,
+                    color,
+                    width,
+                    corner_radius,
+                } if (*corner_radius - 12.0).abs() < 0.01
+                    && rect.width() >= 160.0
+                    && rect.height() > 300.0 =>
+                {
+                    Some((*rect, *color, *width))
+                }
+                _ => None,
+            })
+            .expect("the view-options panel draws its casing");
+        assert!((width - 1.0).abs() < 0.01, "the casing is one pixel");
+        assert_eq!(
+            border,
+            app.theme.color(ColorToken::Border),
+            "the casing follows the theme's border token"
+        );
+        assert!(
+            panel.min_x() >= 0.0
+                && panel.min_y() >= 0.0
+                && panel.max_x() <= window().x
+                && panel.max_y() <= window().y,
+            "the whole panel stays inside the window: {panel:?}"
+        );
+        // One check marks each group's current choice.
+        let checks = commands
+            .iter()
+            .filter(|command| {
+                matches!(command, RenderCommand::DrawIcon { name, .. } if name == "check")
+            })
+            .count();
+        assert!(
+            checks >= 3,
+            "each active option carries its check: {checks}"
+        );
+
+        // The 12pt vertical padding: two described rows are one content block
+        // plus 12pt of padding and the shared 2pt row gap apart (14pt label +
+        // 2pt gap + 12pt description + 12pt pad + 2pt gap).
+        let folder_y = text_origin(&commands, "Folder").expect("the Folder row").y;
+        let flat_y = text_origin(&commands, "Flat list")
+            .expect("the Flat list row")
+            .y;
+        let expected = 14.0 * 1.2 + 2.0 + 12.0 * 1.2 + 12.0 + 2.0;
+        assert!(
+            (flat_y - folder_y - expected).abs() < 0.6,
+            "the rows carry the current popover rhythm: {:.1} vs {expected:.1}",
+            flat_y - folder_y
+        );
+
+        // Hovering a row raises a theme-token band behind it. The menu starts on
+        // the selected row, so moving the pointer to `Flat list` adds a second.
+        let bands = |commands: &[RenderCommand]| {
+            commands
+                .iter()
+                .filter(|command| {
+                    matches!(
+                        command,
+                        RenderCommand::FillRect { color, corner_radius, .. }
+                            if *color == app.theme.color(ColorToken::SurfaceRaised)
+                                && (*corner_radius - 8.0).abs() < 0.01
+                    )
+                })
+                .count()
+        };
+        let before = bands(&commands);
+        let flat = text_origin(&commands, "Flat list").expect("the Flat list row");
+        let hovered = frame(&mut root, &app, Some(flat + vec2f(8.0, 6.0)));
+        assert!(
+            bands(&hovered) > before,
+            "the pointer row takes the SurfaceRaised hover band"
+        );
+    }
+}
+
+/// 1177: every option applies on the press and closes the menu — grouping,
+/// ordering and the archived filter alike.
+#[test]
+fn every_view_option_applies_immediately_and_closes() {
+    let app = AppContext::default();
+    let (mut root, state, _desktop, _dir) = seeded(&app);
+
+    let pick = |root: &mut Box<dyn Element>, label: &str| {
+        let commands = open_sidebar_view_options(root, &app);
+        let at = text_origin(&commands, label).unwrap_or_else(|| panic!("{label:?} row"));
+        click(root, &app, at + vec2f(4.0, 4.0));
+        assert!(
+            !*state.borrow().sidebar_menu_open.borrow(),
+            "choosing {label:?} closes the menu"
+        );
+    };
+
+    pick(&mut root, "Folder");
+    assert!(
+        !*state.borrow().sidebar_flat_list.borrow(),
+        "folder applied"
+    );
+    pick(&mut root, "Manual order");
+    assert!(
+        !*state.borrow().sidebar_recent_first.borrow(),
+        "manual order applied"
+    );
+    pick(&mut root, "Recent first");
+    assert!(
+        *state.borrow().sidebar_recent_first.borrow(),
+        "recent order applied"
+    );
+    pick(&mut root, "Show archived");
+    assert_eq!(
+        state.borrow().archived_filter(),
+        crate::ui::ArchivedFilter::Show
+    );
+    pick(&mut root, "Archived only");
+    assert_eq!(
+        state.borrow().archived_filter(),
+        crate::ui::ArchivedFilter::Only
+    );
+    pick(&mut root, "Hide archived");
+    assert_eq!(
+        state.borrow().archived_filter(),
+        crate::ui::ArchivedFilter::Default
+    );
+    // Flat list replaces the Projects header (and with it the sliders control),
+    // so it is the last choice this walk makes.
+    pick(&mut root, "Flat list");
+    assert!(
+        *state.borrow().sidebar_flat_list.borrow(),
+        "flat list applied"
+    );
+}
+
+/// 1178: the approval-mode card is the same current popover as the rest — a
+/// rounded 12, 1px `Surface` casing, 14/12 mode rows with icons and
+/// descriptions, a check on the mode in force, opening above the composer and
+/// inside the window. Choosing a mode updates the composer chip and the pane's
+/// harness policy on the same press.
+#[test]
+fn the_approval_popover_opens_above_the_composer_and_applies_the_mode() {
+    for theme in [Theme::dark(), Theme::light()] {
+        let app = AppContext {
+            theme: theme.clone(),
+            ..AppContext::default()
+        };
+        app.set_window_size(window());
+        let (mut root, state, _desktop, _dir) = seeded(&app);
+        let pane = state.borrow().active_pane_id;
+        *state
+            .borrow_mut()
+            .pane_controls_mut(pane)
+            .approval_menu_open
+            .borrow_mut() = true;
+        let commands = frame(&mut root, &app, None);
+
+        // The four modes, in display order, with their icons and short copy.
+        for mode in ApprovalMode::DISPLAY_ORDER {
+            assert!(
+                text_origin(&commands, mode.display_label()).is_some(),
+                "{:?} is listed",
+                mode
+            );
+            assert!(
+                text_origin(&commands, mode.display_description()).is_some(),
+                "{:?} carries its description",
+                mode
+            );
+            assert!(
+                commands.iter().any(|command| matches!(
+                    command,
+                    RenderCommand::DrawIcon { name, .. } if name == mode.icon()
+                )),
+                "{:?} carries its icon",
+                mode
+            );
+        }
+        assert!(
+            commands.iter().any(
+                |command| matches!(command, RenderCommand::DrawIcon { name, .. } if name == "check")
+            ),
+            "the current mode carries the trailing check"
+        );
+
+        let (panel, border, width) = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::StrokeRect {
+                    rect,
+                    color,
+                    width,
+                    corner_radius,
+                } if (*corner_radius - 12.0).abs() < 0.01
+                    && rect.width() >= 160.0
+                    && rect.height() > 150.0 =>
+                {
+                    Some((*rect, *color, *width))
+                }
+                _ => None,
+            })
+            .expect("the approval card draws its casing");
+        assert!((width - 1.0).abs() < 0.01, "the casing is one pixel");
+        assert_eq!(
+            border,
+            app.theme.color(ColorToken::Border),
+            "the casing follows the theme's border token"
+        );
+        assert!(
+            panel.min_x() >= 0.0
+                && panel.min_y() >= 0.0
+                && panel.max_x() <= window().x
+                && panel.max_y() <= window().y,
+            "the whole card stays inside the window: {panel:?}"
+        );
+
+        // The chip is the same label below the card: the card opens above the
+        // composer control, never over or past the window's bottom edge.
+        let chip_y = commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. }
+                    if text == ApprovalMode::Manual.display_label() =>
+                {
+                    Some(origin.y)
+                }
+                _ => None,
+            })
+            .max_by(|left, right| left.total_cmp(right))
+            .expect("the composer chip draws its mode");
+        assert!(
+            chip_y > panel.max_y(),
+            "the card opens above the composer chip: chip {chip_y}, card ends {}",
+            panel.max_y()
+        );
+
+        // Hovering a row raises the theme's hover band.
+        let bands = |commands: &[RenderCommand]| {
+            commands
+                .iter()
+                .filter(|command| {
+                    matches!(
+                        command,
+                        RenderCommand::FillRect { color, corner_radius, .. }
+                            if *color == app.theme.color(ColorToken::SurfaceRaised)
+                                && (*corner_radius - 8.0).abs() < 0.01
+                    )
+                })
+                .count()
+        };
+        let before = bands(&commands);
+        let auto =
+            text_origin(&commands, ApprovalMode::Plan.display_label()).expect("the Auto row");
+        let hovered = frame(&mut root, &app, Some(auto + vec2f(8.0, 6.0)));
+        assert!(
+            bands(&hovered) > before,
+            "the pointer's approval row takes the SurfaceRaised band"
+        );
+
+        // Pick Auto: the chip and the pane's harness policy update immediately,
+        // and the card closes.
+        click(&mut root, &app, auto + vec2f(4.0, 4.0));
+        assert_eq!(
+            state.borrow().approval_mode,
+            ApprovalMode::Plan,
+            "the app's approval mode follows the pick"
+        );
+        assert_eq!(
+            state.borrow().pane_controls(pane).approval_mode,
+            ApprovalMode::Plan,
+            "the pane's harness policy follows the pick"
+        );
+        assert!(
+            !*state
+                .borrow()
+                .pane_controls(pane)
+                .approval_menu_open
+                .borrow(),
+            "the card closes after the pick"
+        );
+        let after = frame(&mut root, &app, None);
+        assert!(
+            !text_origin(&after, ApprovalMode::AutoReview.display_label()).is_some(),
+            "the closed card no longer draws its rows"
+        );
+        assert!(
+            text_origin(&after, ApprovalMode::Plan.display_label()).is_some(),
+            "the composer chip now reads the chosen mode"
+        );
+        assert_ne!(
+            state.borrow().approval_mode,
+            ApprovalMode::Manual,
+            "the choice is not the old mode"
+        );
+    }
 }
 
 /// Open a session row's "..." tray, the way a pointer on the row and a press on

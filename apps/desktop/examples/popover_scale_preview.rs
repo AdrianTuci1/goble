@@ -19,9 +19,9 @@ use goble_app::root_view::RootView;
 use goble_app::state::{SideTabKind, UiState};
 use goble_core::store::Store;
 use goble_desktop_service::{DesktopState, ThreadStore};
-use goble_ui::elements::{AppContext, Element};
-use goble_ui::geometry::{RectF, Vector2F};
-use goble_ui::render::RenderCommand;
+use goble_ui::elements::{AppContext, Element, LayoutContext, PaintContext, SizeConstraint};
+use goble_ui::geometry::{vec2f, RectF, Vector2F};
+use goble_ui::render::{RenderCommand, Renderer};
 use goble_ui::theme::Theme;
 use goble_ui::ConversationEntry;
 use image::{Rgba, RgbaImage};
@@ -160,7 +160,7 @@ fn apply_scenario(name: &str, state: &mut UiState, repo_path: &Path) {
                 .borrow_mut()
                 .level = 0;
         }
-        "permissions" => {
+        "permissions" | "permissions-hover" => {
             let pane = state.active_pane_id;
             *state.pane_controls_mut(pane).approval_menu_open.borrow_mut() = true;
         }
@@ -173,7 +173,7 @@ fn apply_scenario(name: &str, state: &mut UiState, repo_path: &Path) {
             setup_review(state, repo_path);
             *state.review_commit_open.borrow_mut() = true;
         }
-        "view-options" => {
+        "view-options" | "view-options-hover" => {
             *state.sidebar_menu_open.borrow_mut() = true;
         }
         "add-workspace" => {
@@ -222,6 +222,38 @@ fn popover_card(commands: &[RenderCommand]) -> Option<RectF> {
         }
         _ => None,
     })
+}
+
+/// The row a hover preview parks the pointer on, when a scenario asks for one.
+fn hover_label(scenario: &str) -> Option<&'static str> {
+    match scenario {
+        "view-options-hover" => Some("Flat list"),
+        "permissions-hover" => Some("Auto"),
+        _ => None,
+    }
+}
+
+/// Paint the whole app once with the pointer at `at`, so the row under it takes
+/// its live hover band. The first pass (without a pointer) already measured the
+/// menu and registered its surface; this pass is the next frame's paint.
+fn render_with_cursor(
+    root: &mut Box<dyn Element>,
+    app: &AppContext,
+    at: Vector2F,
+) -> Vec<RenderCommand> {
+    let _ = root.layout(
+        SizeConstraint::loose(WINDOW),
+        &mut LayoutContext::default(),
+        app,
+    );
+    let mut ctx = PaintContext::new(Renderer::new());
+    ctx.cursor_position = at;
+    ctx.cursor_inside = true;
+    root.paint(vec2f(0.0, 0.0), &mut ctx, app);
+    ctx.renderer
+        .take()
+        .map(|renderer| renderer.commands().to_vec())
+        .unwrap_or_default()
 }
 
 fn crop_scaled(
@@ -300,10 +332,12 @@ fn main() -> anyhow::Result<()> {
         "effort-claude",
         "effort-gpt",
         "permissions",
+        "permissions-hover",
         "more",
         "review-uncommitted",
         "commit-menu",
         "view-options",
+        "view-options-hover",
         "add-workspace",
         "session-tray",
         "slash-menu",
@@ -319,11 +353,18 @@ fn main() -> anyhow::Result<()> {
             Rgba([c.r, c.g, c.b, 255])
         };
         let render = |scenario: &str, app: &AppContext| -> anyhow::Result<(RgbaImage, RectF)> {
+            // Every scenario gets its own window state: the open-menu registry
+            // and the window size belong to one app, and a menu left open by
+            // the previous preview must not shadow the next one.
+            let scene_app = AppContext {
+                theme: app.theme.clone(),
+                ..AppContext::default()
+            };
             let desktop = Arc::new(DesktopState::new(
                 Store::open_in_memory()?,
                 ThreadStore::new(work.path())?,
             ));
-            let view = RootView::new(app, &desktop, None);
+            let view = RootView::new(&scene_app, &desktop, None);
             let state = view.state_rc();
             {
                 let mut s = state.borrow_mut();
@@ -331,13 +372,25 @@ fn main() -> anyhow::Result<()> {
                 apply_scenario(scenario, &mut s, &repo_path);
             }
             let mut root: Box<dyn Element> = Box::new(view);
-            let commands = raster::render_commands(&mut root, WINDOW, app);
+            let mut commands = raster::render_commands(&mut root, WINDOW, &scene_app);
+            if let Some(row) = hover_label(scenario) {
+                if let Some(at) = commands.iter().find_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. } if text == row => {
+                        Some(*origin + vec2f(16.0, 8.0))
+                    }
+                    _ => None,
+                }) {
+                    commands = render_with_cursor(&mut root, &scene_app, at);
+                } else {
+                    panic!("{scenario} ({row}) draws no row to hover");
+                }
+            }
             let card = popover_card(&commands)
                 .unwrap_or_else(|| panic!("{scenario} ({label}) draws no popover"));
             let full_path = work.path().join(format!("{scenario}-{label}.png"));
             raster::rasterize_to_png(
                 &assets,
-                app,
+                &scene_app,
                 &commands,
                 WINDOW,
                 SCALE,

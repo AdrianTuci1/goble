@@ -24,8 +24,8 @@ use goble_ui::elements::conversation_list_item::{
 use goble_ui::elements::{
     popover, AgentCardUi, AppContext, Axis, ConstrainedBox, Container, ConversationEntry,
     CrossAxisAlignment, EdgeInsets, Element, Empty, Expanded, Fill, Flex, HoverRow, MainAxisSize,
-    Padding, PopupMenu, PopupMenuItem, PopupMenuPosition, Scrollable, SearchInput, Spacer, Text,
-    Tooltip, TooltipPosition,
+    Padding, PopupMenu, PopupMenuItem, PopupMenuPosition, PopupMenuStyle, Scrollable, SearchInput,
+    Spacer, Text, Tooltip, TooltipPosition,
 };
 use goble_ui::geometry::vec2f;
 use goble_ui::theme::{ColorToken, SpacingToken};
@@ -460,56 +460,74 @@ fn workspaces_header(
     let flat_now = *flat_cell.borrow();
     let recent_now = *recent_cell.borrow();
     let archived_now = state.sidebar_archived_filter;
+    // DSH keeps three labelled groups in this menu. Every row carries its own
+    // action, so a click applies the choice and closes the panel in one frame;
+    // the section labels themselves are non-selectable.
+    let folder_flat = flat_cell.clone();
+    let list_flat = flat_cell.clone();
+    let recent_on = recent_cell.clone();
+    let manual_on = recent_cell.clone();
+    let hide_archived = actions.on_archived_filter_change.clone();
+    let show_archived = actions.on_archived_filter_change.clone();
+    let only_archived = actions.on_archived_filter_change.clone();
     let items = vec![
+        PopupMenuItem::new("Group by").as_header(),
         PopupMenuItem {
             selected: !flat_now,
             ..PopupMenuItem::new("Folder")
                 .with_icon("folder-close")
                 .with_description("Group by folder")
+                .with_on_select(move || *folder_flat.borrow_mut() = false)
         },
         PopupMenuItem {
             selected: flat_now,
             ..PopupMenuItem::new("Flat list")
                 .with_icon("flat-list")
                 .with_description("One list, no folder headers")
+                .with_on_select(move || *list_flat.borrow_mut() = true)
         },
+        PopupMenuItem::new("Order by")
+            .as_header()
+            .with_separator_before(),
         PopupMenuItem {
             selected: recent_now,
             ..PopupMenuItem::new("Recent first")
                 .with_icon("clock")
                 .with_description("Newest first")
+                .with_on_select(move || *recent_on.borrow_mut() = true)
         },
         PopupMenuItem {
             selected: !recent_now,
             ..PopupMenuItem::new("Manual order")
                 .with_icon("chevrons-up-down")
                 .with_description("Drag rows to reorder")
+                .with_on_select(move || *manual_on.borrow_mut() = false)
         },
-        // The archived filter: DSH keeps it in the same view-options menu,
-        // under the grouping/order choices and in its own group.
+        PopupMenuItem::new("Filter sessions")
+            .as_header()
+            .with_separator_before(),
         PopupMenuItem {
             selected: archived_now == ArchivedFilter::Default,
             ..PopupMenuItem::new("Hide archived")
                 .with_icon("archive-off")
                 .with_description(ArchivedFilter::Default.description())
-                .with_separator_before()
+                .with_on_select(move || (hide_archived.borrow_mut())(ArchivedFilter::Default))
         },
         PopupMenuItem {
             selected: archived_now == ArchivedFilter::Show,
             ..PopupMenuItem::new("Show archived")
                 .with_icon("layers-three-01")
                 .with_description(ArchivedFilter::Show.description())
+                .with_on_select(move || (show_archived.borrow_mut())(ArchivedFilter::Show))
         },
         PopupMenuItem {
             selected: archived_now == ArchivedFilter::Only,
             ..PopupMenuItem::new("Archived only")
                 .with_icon("archive-check")
                 .with_description(ArchivedFilter::Only.description())
+                .with_on_select(move || (only_archived.borrow_mut())(ArchivedFilter::Only))
         },
     ];
-    let menu_flat = state.sidebar_flat_list.clone();
-    let menu_recent = state.sidebar_recent_first.clone();
-    let menu_archived = actions.on_archived_filter_change.clone();
     let settings_trigger = SidebarIconButton::new(SIDEBAR_ICON_SLIDERS)
         .with_button_size(SIDEBAR_HEADER_BUTTON)
         .with_icon_size(SIDEBAR_HEADER_ICON)
@@ -525,20 +543,14 @@ fn workspaces_header(
         // neighbours' white labels (the shared casing's dimmer Accent is kept
         // for the composer menus).
         .with_selected_color(ColorToken::Focus)
+        // The current popover scale, with the airier 12pt row padding the
+        // checklist-style view menu uses. Hover/selected fills and the section
+        // labels are theme tokens, so both modes follow the running theme.
+        .with_style(PopupMenuStyle::popover().with_row_padding_y(12.0))
         .with_position(PopupMenuPosition::BelowEnd)
         // The view-options panel is a menu like every other: the window's
         // open-menu registry knows it under this id.
         .with_menu_id("sidebar.view-options")
-        .with_on_select(move |index| match index {
-            0 => *menu_flat.borrow_mut() = false,
-            1 => *menu_flat.borrow_mut() = true,
-            2 => *menu_recent.borrow_mut() = true,
-            3 => *menu_recent.borrow_mut() = false,
-            4 => (menu_archived.borrow_mut())(ArchivedFilter::Default),
-            5 => (menu_archived.borrow_mut())(ArchivedFilter::Show),
-            6 => (menu_archived.borrow_mut())(ArchivedFilter::Only),
-            _ => {}
-        })
         .finish();
     let settings = DeferredOverlay::new(settings, menu_open).finish();
 

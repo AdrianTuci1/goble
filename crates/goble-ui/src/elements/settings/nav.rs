@@ -277,7 +277,7 @@ impl SettingsNav {
             .with_selected(selected)
             // On the secondary rail the default hover is nearly the rail's
             // own tone; lift it to the border step so the pointer reads.
-            .with_hover_token(crate::theme::ColorToken::Border)
+            .with_hover_token(crate::theme::ColorToken::Selected)
             .with_padding(crate::elements::EdgeInsets::new(
                 6.0,
                 SETTINGS_NAV_ROW_INSET,

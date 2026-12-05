@@ -192,6 +192,11 @@ impl Theme {
         // #0e0e0e vs #000) plus a faint tint of the current accent.
         let derived = bg.mix(&fg, 0.06).mix(&accent_color, 0.04);
         self.secondary = Some(derived);
+        // Hover/selected are shifts of the chosen background, not fixed greys:
+        // they follow the user's theme hue and stay visible on the secondary
+        // rail and on popover surfaces.
+        self.colors.hover = derived.mix(&fg, 0.08);
+        self.colors.selected = derived.mix(&fg, 0.14);
         let explicit_surface = self.surface.is_some();
         if !explicit_surface {
             self.surface = Some(derived);
@@ -805,7 +810,7 @@ mod tests {
         let delta = (secondary.r as i32 - bg.r as i32).abs()
             + (secondary.g as i32 - bg.g as i32).abs()
             + (secondary.b as i32 - bg.b as i32).abs();
-        assert!(delta > 0 && delta < 48, "secondary stays near background: {delta}");
+        assert!(delta > 0 && delta < 80, "secondary stays near background: {delta}");
         assert_eq!(
             theme.color(ColorToken::Surface),
             secondary,

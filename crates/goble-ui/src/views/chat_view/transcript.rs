@@ -1200,9 +1200,20 @@ impl ChatView {
             );
         }
         // Keep the mark + greeting from being squeezed out when the pane is
-        // short: the block holds its own minimum height.
+        // short: the block holds its own minimum height. The welcome sits on a
+        // panel tone derived from the current background, so it follows the
+        // theme the user picks.
         let content = content.finish();
         let content = if show_text || show_logo {
+            let panel = app
+                .theme
+                .secondary
+                .unwrap_or_else(|| app.theme.color(ColorToken::Surface));
+            let content = Container::new(content)
+                .with_background(Fill::Solid(panel))
+                .with_corner_radius(24.0)
+                .with_padding(EdgeInsets::new(32.0, 24.0, 32.0, 24.0))
+                .finish();
             ConstrainedBox::new(content).with_min_height(168.0).finish()
         } else {
             content

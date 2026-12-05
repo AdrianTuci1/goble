@@ -53,6 +53,13 @@ pub struct SettingsSection {
     /// holds a theme library draws its own surface, so it asks for a bare
     /// heading instead (T3's `variant="plain"`).
     plain: bool,
+    /// A card with the page surface showing through it: the Browser reference
+    /// asks for a 1px outline and a transparent interior.
+    transparent_card: bool,
+    /// Draw a 1px rule above every row but the first, inside the card. The
+    /// reference Browser cards carry row separators; the rest of Settings keeps
+    /// the flat, rule-free treatment it was corrected to.
+    row_separators: bool,
     /// The fold's open state and toggle callback; `None` is an ordinary,
     /// always-open section.
     fold: Option<FoldHeader>,
@@ -73,6 +80,8 @@ impl SettingsSection {
             rows: Vec::new(),
             footer: None,
             plain: false,
+            transparent_card: false,
+            row_separators: false,
             fold: None,
             compact: false,
             built: None,
@@ -120,6 +129,19 @@ impl SettingsSection {
 
     pub fn is_plain(&self) -> bool {
         self.plain
+    }
+
+    /// Draw the card as a 1px outline over the page surface, with no fill of
+    /// its own (the Browser reference's exact casing).
+    pub fn with_transparent_card(mut self) -> Self {
+        self.transparent_card = true;
+        self
+    }
+
+    /// Draw a 1px rule above every row but the first inside the card.
+    pub fn with_row_separators(mut self) -> Self {
+        self.row_separators = true;
+        self
     }
 
     /// Draw the section as a fold: the heading becomes the trigger and the rows
@@ -266,7 +288,7 @@ impl SettingsSection {
                 // A rule above every row but the first, and above the footer.
                 cells.push(Box::new(RowCell {
                     row,
-                    rule_above: index > 0,
+                    rule_above: self.row_separators && index > 0,
                     size: None,
                     origin: None,
                 }));
@@ -283,11 +305,19 @@ impl SettingsSection {
             if self.plain {
                 children.push(content);
             } else {
+                let background = if self.transparent_card {
+                    crate::elements::Fill::None
+                } else {
+                    crate::elements::Fill::Solid(group_fill(app))
+                };
+                let border = if self.transparent_card {
+                    app.theme.color(ColorToken::Border)
+                } else {
+                    group_border(app)
+                };
                 let card = crate::elements::Container::new(content)
-                    .with_background(crate::elements::Fill::Solid(group_fill(app)))
-                    .with_border(
-                        crate::elements::Border::all(1.0).with_border_color(group_border(app)),
-                    )
+                    .with_background(background)
+                    .with_border(crate::elements::Border::all(1.0).with_border_color(border))
                     .with_corner_radius(SETTINGS_GROUP_RADIUS)
                     .finish();
                 children.push(card);
@@ -336,9 +366,14 @@ impl Element for RowCell {
     fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, app: &AppContext) {
         self.origin = Some(Point::from_vec2f(origin, Default::default()));
         self.row.paint(origin, ctx, app);
-        // L: settings carry no row separator rules; the card casing and the
-        // row spacing do the grouping.
-        let _ = (self.rule_above, self.size, app);
+        // L: ordinary settings carry no row separator rules; a section that
+        // asks for them (the Browser reference cards) draws a full-width 1px
+        // rule across the row's top edge.
+        if self.rule_above {
+            if let (Some(size), Some(renderer)) = (self.size, ctx.renderer.as_mut()) {
+                renderer.fill_rect(rectf(origin.x, origin.y, size.x, 1.0), row_rule(app));
+            }
+        }
     }
 
     fn size(&self) -> Option<Vector2F> {

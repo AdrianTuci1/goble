@@ -120,6 +120,10 @@ pub const SETTINGS_ROW_LABEL_SIZE: f32 = 14.0;
 pub const SETTINGS_ROW_HINT_SIZE: f32 = 12.0;
 /// A row's description line box (`leading-normal`, 1.5 × 12 = 18).
 pub const SETTINGS_ROW_HINT_LINE_HEIGHT: f32 = 18.0;
+/// A row's detail line (a path or value shown on its own line under the
+/// description): 14/regular primary ink, as the reference Browser page draws
+/// the download folder.
+pub const SETTINGS_ROW_DETAIL_SIZE: f32 = 14.0;
 /// The description's width cap: a short sentence under the label, never a
 /// paragraph spanning the page. The label column still gives it whatever room
 /// is left beside the control; this only stops a wide sheet from stretching it.

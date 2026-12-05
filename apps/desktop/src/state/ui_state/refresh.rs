@@ -275,9 +275,12 @@ impl UiState {
         if new_browser {
             // 1015/1017: a newly opened Browser starts with no title or icon.
             // The page's own handlers fill both in once it loads.
-            self.browser_meta
-                .borrow_mut()
-                .start_page(&self.browser_url.borrow().clone());
+            let url = self.browser_url.borrow().clone();
+            self.browser_meta.borrow_mut().start_page(&url);
+            // Settings → Browser clears this live list; opening a page records
+            // it, and the frame snapshot records later commits from the
+            // WebView's shared page record.
+            self.settings.record_browser_visit(&url);
         }
         if kind == SideTabKind::Files {
             self.hydrate_side_file();

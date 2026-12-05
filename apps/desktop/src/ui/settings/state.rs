@@ -156,6 +156,93 @@ pub struct HarnessForm {
     pub enabled: bool,
 }
 
+/// The built-in browser's live history and autocomplete suggestions. The app
+/// records a page when the native view commits it; the Settings → Browser page
+/// clears it. The handle is shared by the app state and the frame snapshot, so
+/// a clear takes effect on the next frame without a rebuild of the state.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BrowserActivity {
+    /// Visited http(s) URLs, newest first.
+    pub history: Vec<String>,
+    /// Hostnames offered as autocomplete suggestions, newest first.
+    pub autocomplete: Vec<String>,
+    /// The last recorded URL. It is kept across a clear so the page that is
+    /// still open does not immediately reappear in a history the user just
+    /// emptied.
+    pub last_url: String,
+}
+
+impl BrowserActivity {
+    /// The most visits kept; a history is a convenience, not a log.
+    pub const MAX_HISTORY: usize = 50;
+    /// The most autocomplete hosts kept.
+    pub const MAX_AUTOCOMPLETE: usize = 20;
+
+    /// Record a committed page. Only an http(s) URL with a host is recorded,
+    /// duplicate visits move to the front, and the lists are bounded.
+    pub fn record(&mut self, url: &str) {
+        let url = url.trim();
+        if !is_browsable_url(url) || self.last_url == url {
+            return;
+        }
+        self.last_url = url.to_string();
+        self.history.retain(|seen| seen != url);
+        self.history.insert(0, url.to_string());
+        self.history.truncate(Self::MAX_HISTORY);
+        if let Some(host) = host_of(url) {
+            self.autocomplete.retain(|seen| seen != &host);
+            self.autocomplete.insert(0, host);
+            self.autocomplete.truncate(Self::MAX_AUTOCOMPLETE);
+        }
+    }
+
+    /// Empty both lists. `last_url` deliberately survives.
+    pub fn clear(&mut self) {
+        self.history.clear();
+        self.autocomplete.clear();
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.history.is_empty() && self.autocomplete.is_empty()
+    }
+}
+
+fn is_browsable_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    let rest = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"));
+    let Some(rest) = rest else {
+        return false;
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    !host.is_empty() && !host.contains(' ')
+}
+
+fn host_of(url: &str) -> Option<String> {
+    let rest = url.split_once("://").map(|(_, rest)| rest)?;
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("").trim();
+    (!host.is_empty()).then(|| host.to_string())
+}
+
+/// The actuation-rules editor's draft: one URL rule per line. The page and the
+/// side sheet share the type so the sheet's fields and the saved state cannot
+/// drift.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BrowserRulesForm {
+    pub allowed: String,
+    pub denied: String,
+}
+
+impl BrowserRulesForm {
+    pub fn from_state(state: &SettingsUiState) -> Self {
+        Self {
+            allowed: state.browser_rules_allowed.join("\n"),
+            denied: state.browser_rules_denied.join("\n"),
+        }
+    }
+}
+
 /// Which form is open, if any.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SettingsForm {
@@ -163,6 +250,8 @@ pub enum SettingsForm {
     Connector(Box<ConnectorForm>),
     Host(Box<HostForm>),
     Harness(Box<HarnessForm>),
+    /// Settings → Browser: the browser subagent's allowed/denied URL rules.
+    BrowserRules(Box<BrowserRulesForm>),
 }
 
 /// What the Secret page's vault section shows.
@@ -201,6 +290,25 @@ pub struct SettingsUiState {
     pub page: SettingsCategory,
     /// Execution preference: queue while busy (default) or send immediately.
     pub send_immediately: bool,
+    /// Settings → Browser: 0 = External Browser, 1 = Built-in Browser. App
+    /// state, like the reference's "at least the chosen mode" contract.
+    pub browser_open_links: usize,
+    /// The folder the built-in browser saves downloads in, shown on its own
+    /// line on the page. Defaults to the user's Downloads folder.
+    pub browser_download_dir: String,
+    /// The built-in browser's live visits and autocomplete suggestions. Shared
+    /// with the frame snapshot so `Clear` empties the real lists.
+    pub browser_activity: Rc<RefCell<BrowserActivity>>,
+    /// The browser subagent's allowed URL rules.
+    pub browser_rules_allowed: Vec<String>,
+    /// The browser subagent's denied URL rules.
+    pub browser_rules_denied: Vec<String>,
+    /// Feedback under the Browsing history row after a Clear.
+    pub browser_history_status: Option<(StatusKind, String)>,
+    /// Feedback under the Download location row after a Change.
+    pub browser_download_status: Option<(StatusKind, String)>,
+    /// Feedback under the Browser actuation rules row after a save.
+    pub browser_rules_status: Option<(StatusKind, String)>,
     /// `config.toml` as the service projects it (redacted).
     pub config: Option<ConfigView>,
     /// `environment.toml`.
@@ -336,6 +444,14 @@ impl Default for SettingsUiState {
         Self {
             page: SettingsCategory::General,
             send_immediately: false,
+            browser_open_links: 0,
+            browser_download_dir: default_download_dir(),
+            browser_activity: Rc::new(RefCell::new(BrowserActivity::default())),
+            browser_rules_allowed: Vec::new(),
+            browser_rules_denied: Vec::new(),
+            browser_history_status: None,
+            browser_download_status: None,
+            browser_rules_status: None,
             config: None,
             environment: None,
             hosts: None,
@@ -543,6 +659,30 @@ impl SettingsUiState {
         self.status = Some((kind, text.into()));
     }
 
+    /// Record a page the built-in browser committed. Called from the frame
+    /// snapshot (the WebView's shared page record) and from opening the tab.
+    pub fn record_browser_visit(&self, url: &str) {
+        self.browser_activity.borrow_mut().record(url);
+    }
+
+    /// Clear the live visits and autocomplete suggestions, returning
+    /// `(history, autocomplete)` counts for the status line.
+    pub fn clear_browser_activity(&mut self) -> (usize, usize) {
+        let mut activity = self.browser_activity.borrow_mut();
+        let counts = (activity.history.len(), activity.autocomplete.len());
+        activity.clear();
+        counts
+    }
+
+    /// Set the download folder and report it on the row.
+    pub fn set_browser_download_dir(&mut self, path: impl Into<String>) {
+        self.browser_download_dir = path.into();
+        self.browser_download_status = Some((
+            StatusKind::Success,
+            format!("Downloads save to {}.", self.browser_download_dir),
+        ));
+    }
+
     pub fn notice(&mut self, kind: StatusKind, text: impl Into<String>) {
         self.notice = Some(SettingsNotice {
             kind,
@@ -646,6 +786,16 @@ pub enum SettingsAction {
     // ---- navigation and focus ------------------------------------------
     Navigate(SettingsCategory),
     SetSendImmediately(bool),
+    /// Settings → Browser: the default place links open (0 external, 1 built-in).
+    BrowserSetOpenLinks(usize),
+    /// Settings → Browser: open the platform directory picker for downloads.
+    BrowserChangeDownloadDir,
+    /// Settings → Browser: empty the live visits and autocomplete suggestions.
+    BrowserClearHistory,
+    /// Settings → Browser: open the browser subagent's URL-rules editor.
+    BrowserEditRules,
+    /// Settings → Browser: save the URL-rules editor and close it.
+    BrowserSaveRules,
     FocusRail,
     FocusPage,
     FocusSearch(bool),
@@ -903,5 +1053,50 @@ mod tests {
             !Rc::ptr_eq(&open, &other),
             "the map has one cell per control path"
         );
+    }
+
+    #[test]
+    fn browser_activity_records_bounded_unique_visits_and_clear_keeps_last_page() {
+        let mut state = SettingsUiState::default();
+        state.record_browser_visit("https://example.com/a");
+        state.record_browser_visit("https://goble.dev/releases");
+        state.record_browser_visit("https://example.com/a");
+        {
+            let activity = state.browser_activity.borrow();
+            assert_eq!(
+                activity.history,
+                vec![
+                    "https://example.com/a".to_string(),
+                    "https://goble.dev/releases".to_string()
+                ],
+                "a repeat moves to the front, once"
+            );
+            assert_eq!(activity.autocomplete[0], "example.com");
+        }
+        // A non-web scheme/string is never recorded.
+        state.record_browser_visit("javascript:alert(1)");
+        state.record_browser_visit("not a url");
+        assert_eq!(state.browser_activity.borrow().history.len(), 2);
+        let (history, autocomplete) = state.clear_browser_activity();
+        assert_eq!((history, autocomplete), (2, 2));
+        assert!(state.browser_activity.borrow().is_empty());
+        // The page still open does not pop back into the just-cleared list.
+        state.record_browser_visit("https://example.com/a");
+        assert!(state.browser_activity.borrow().is_empty());
+        state.record_browser_visit("https://example.com/b");
+        assert_eq!(state.browser_activity.borrow().history.len(), 1);
+    }
+}
+
+/// The honest default download folder: the user's home Downloads directory.
+/// Windows spells the home variable differently; a home-less process falls back
+/// to the conventional `~/Downloads`.
+fn default_download_dir() -> String {
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
+    match home {
+        Some(home) => home.join("Downloads").display().to_string(),
+        None => "~/Downloads".to_string(),
     }
 }

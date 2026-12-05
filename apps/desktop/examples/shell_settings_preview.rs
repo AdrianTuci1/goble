@@ -609,6 +609,18 @@ fn main() -> anyhow::Result<()> {
                 SettingsCategory::Shortcuts,
             ),
             (
+                "settings-browser",
+                vec2f(1600.0, 1000.0),
+                true,
+                SettingsCategory::Connectors,
+            ),
+            (
+                "settings-browser-rules",
+                vec2f(1600.0, 1000.0),
+                true,
+                SettingsCategory::Connectors,
+            ),
+            (
                 "settings-long",
                 vec2f(1600.0, 1000.0),
                 true,
@@ -1500,6 +1512,20 @@ fn main() -> anyhow::Result<()> {
                         goble_app::state::SideTabKind::NewTab,
                     ];
                     s.active_side_tab = 1;
+                }
+                if name == "settings-browser-rules" {
+                    // The Edit sheet, pre-filled with saved rules so the
+                    // screenshot shows the real editor rather than an empty
+                    // panel.
+                    s.settings.form = Some(
+                        goble_app::ui::settings::SettingsForm::BrowserRules(Box::new(
+                            goble_app::ui::settings::state::BrowserRulesForm {
+                                allowed: "https://docs.example.com\nhttps://goble.dev".to_string(),
+                                denied: "https://docs.example.com/private".to_string(),
+                            },
+                        )),
+                    );
+                    s.settings.region = goble_app::ui::settings::SettingsRegion::Sheet;
                 }
                 if name == "settings-select-open" {
                     let (open, _) = s.settings.select_menu("app.approval_mode");

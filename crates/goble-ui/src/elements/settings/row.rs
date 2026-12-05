@@ -29,9 +29,9 @@ use crate::theme::ColorToken;
 
 use super::{
     dim, mix, text_color, FocusOutline, SETTINGS_FOCUS_RING_INSET, SETTINGS_FOCUS_RING_RADIUS,
-    SETTINGS_FOCUS_RING_WIDTH, SETTINGS_ROW_CONTROL_GAP, SETTINGS_ROW_HINT_LINE_HEIGHT,
-    SETTINGS_ROW_HINT_MAX_WIDTH, SETTINGS_ROW_HINT_SIZE, SETTINGS_ROW_H_PADDING,
-    SETTINGS_ROW_LABEL_SIZE, SETTINGS_ROW_TEXT_GAP, SETTINGS_ROW_V_PADDING,
+    SETTINGS_FOCUS_RING_WIDTH, SETTINGS_ROW_CONTROL_GAP, SETTINGS_ROW_DETAIL_SIZE,
+    SETTINGS_ROW_HINT_LINE_HEIGHT, SETTINGS_ROW_HINT_MAX_WIDTH, SETTINGS_ROW_HINT_SIZE,
+    SETTINGS_ROW_H_PADDING, SETTINGS_ROW_LABEL_SIZE, SETTINGS_ROW_TEXT_GAP, SETTINGS_ROW_V_PADDING,
 };
 
 /// The width below which a row stacks its control under the label instead of
@@ -102,6 +102,9 @@ impl SettingsRowStatus {
 pub struct SettingsRow {
     label: String,
     hint: String,
+    /// A value shown on its own line under the description, in primary ink
+    /// (the Browser page's download folder). Empty for an ordinary row.
+    detail: String,
     status: Option<SettingsRowStatus>,
     control: Option<Box<dyn Element>>,
     /// A full-width body drawn under the label/control band: a fold's rows, a
@@ -128,6 +131,7 @@ impl SettingsRow {
         Self {
             label: label.into(),
             hint: hint.into(),
+            detail: String::new(),
             status: None,
             control: None,
             body: None,
@@ -146,6 +150,13 @@ impl SettingsRow {
     /// The control on the row's right.
     pub fn with_control(mut self, control: Box<dyn Element>) -> Self {
         self.control = Some(control);
+        self
+    }
+
+    /// A value on its own line under the description, drawn in primary ink at
+    /// the label size (the Browser page's download folder).
+    pub fn with_detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = detail.into();
         self
     }
 
@@ -262,6 +273,24 @@ impl SettingsRow {
                 .finish();
             text_column.push(
                 crate::elements::Container::new(hint)
+                    .with_padding(crate::elements::EdgeInsets::new(
+                        SETTINGS_ROW_TEXT_GAP,
+                        0.0,
+                        0.0,
+                        0.0,
+                    ))
+                    .finish(),
+            );
+        }
+        if !self.detail.is_empty() {
+            let detail = Text::new(self.detail.clone())
+                .with_font_size(SETTINGS_ROW_DETAIL_SIZE)
+                .with_line_height((SETTINGS_ROW_HINT_LINE_HEIGHT + 2.0) / SETTINGS_ROW_DETAIL_SIZE)
+                .with_color(label_color)
+                .with_max_lines(1)
+                .finish();
+            text_column.push(
+                crate::elements::Container::new(detail)
                     .with_padding(crate::elements::EdgeInsets::new(
                         SETTINGS_ROW_TEXT_GAP,
                         0.0,

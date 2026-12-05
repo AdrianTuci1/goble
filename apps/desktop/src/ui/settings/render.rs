@@ -430,6 +430,12 @@ fn render_section(
     if section.plain {
         element = element.plain();
     }
+    if section.transparent_card {
+        element = element.with_transparent_card();
+    }
+    if section.row_separators {
+        element = element.with_row_separators();
+    }
     if let Some(fold) = section.fold.as_ref() {
         let dispatch = actions.dispatch.clone();
         let forwarded = fold.action.clone();
@@ -475,6 +481,9 @@ fn render_row(
     // crosses into it (the row element expands only the text column).
     let mut element =
         SettingsRow::new(app, row.label.clone(), row.hint.clone()).with_focused(row_ring);
+    if !row.detail.is_empty() {
+        element = element.with_detail(row.detail.clone());
+    }
     if let Some(swatch) = row.swatch {
         element = element.with_swatch(swatch);
     }
@@ -914,6 +923,9 @@ fn render_sheet_row(
     // crosses into it (the row element expands only the text column).
     let mut element =
         SettingsRow::new(app, row.label.clone(), row.hint.clone()).with_focused(row_ring);
+    if !row.detail.is_empty() {
+        element = element.with_detail(row.detail.clone());
+    }
     if let Some(swatch) = row.swatch {
         element = element.with_swatch(swatch);
     }

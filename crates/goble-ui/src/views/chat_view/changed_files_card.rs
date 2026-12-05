@@ -28,9 +28,9 @@ const HAIRLINE: f32 = 1.0;
 const TITLE_SIZE: f32 = 14.0;
 const ROW_SIZE: f32 = 13.0;
 const ROW_LINE: f32 = 20.0;
-const ROW_PAD_X: f32 = 14.0;
+const ROW_PAD_X: f32 = 16.0;
 const ROW_PAD_Y: f32 = 6.0;
-const HEADER_PAD_Y: f32 = 4.0;
+const HEADER_PAD_Y: f32 = 7.0;
 
 pub(super) fn build_changed_files_card(
     app: &AppContext,
@@ -118,16 +118,17 @@ fn build_header(
     // The ENTIRE header is one hover/click target: both columns (title and
     // Review) and its full height. The text gets a small inset; Review is a
     // compact button inside the same band.
-    // The hover band covers the title column only: hovering Review must not
-    // light the header (the button carries its own hover).
-    let left_column = Flex::row()
+    // The whole header (both columns, Review included) is one hover band.
+    let content = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_child(left)
+        .with_spacing(8.0)
+        .with_child(Expanded::new(left).finish())
+        .with_child(review_button(app, on_review))
         .finish();
-    let header_left = {
+    let header = {
         let expanded = expanded.clone();
-        let mut row = HoverRow::new(left_column)
+        let mut row = HoverRow::new(content)
             .with_padding(EdgeInsets::new(
                 ROW_PAD_X,
                 HEADER_PAD_Y,
@@ -147,13 +148,7 @@ fn build_header(
         }
         row.finish()
     };
-    let content = Flex::row()
-        .with_main_axis_size(MainAxisSize::Max)
-        .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_child(Expanded::new(header_left).finish())
-        .with_child(review_button(app, on_review))
-        .finish();
-    Container::new(content).finish()
+    Container::new(header).finish()
 }
 
 fn review_button(app: &AppContext, on_review: Rc<RefCell<dyn FnMut()>>) -> Box<dyn Element> {
@@ -183,10 +178,10 @@ fn review_button(app: &AppContext, on_review: Rc<RefCell<dyn FnMut()>>) -> Box<d
         .with_padding(EdgeInsets::new(3.0, 6.0, 3.0, 6.0))
         .finish();
     HoverRow::new(pill)
-        // Hovering the button keeps the header's band continuous.
+        // The header's band is the hover; the button stays inside it.
         .with_padding(EdgeInsets::default())
         .with_corner_radius(7.0)
-        .with_hover_token(ColorToken::Selected)
+        .with_quiet_hover()
         .with_on_click(move || (on_review.borrow_mut())())
         .finish()
 }

@@ -13,7 +13,7 @@ use goble_ui::elements::interactive::contains;
 use goble_ui::elements::{
     popover, AppContext, Axis, Border, ConstrainedBox, Container, CrossAxisAlignment, Divider,
     EdgeInsets, Element, Empty, EventContext, Expanded, Fill, Flex, HoverRow, Icon, KeyHandler,
-    LayoutContext, MainAxisAlignment, MainAxisSize, MenuId, MenuPointer, PaintContext, Point, PopupMenu,
+    LayoutContext, MainAxisAlignment, MainAxisSize, MenuId, MenuPointer, Padding, PaintContext, Point, PopupMenu,
     PopupMenuItem, PopupMenuPosition, ScrollState, Scrollable, SearchInput, SizeConstraint, Spacer,
     Stack, Text, TextInput, Tooltip, TooltipPosition, TopbarButton,
 };
@@ -742,12 +742,18 @@ pub fn build_chrome_row(
                 .finish(),
             )
             .finish();
+        // The band reads as an indented rounded sheet, like the workspace
+        // content: the same Surface, a 12pt radius and the shell's trailing
+        // inset.
         let row = Container::new(row)
             .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
-            .with_border(
-                Border::bottom(1.0).with_border_color(app.theme.color(ColorToken::Border)),
-            )
+            .with_corner_radius(crate::ui::shell::WORKSPACE_RADIUS)
             .finish();
+        let row = Padding::new(
+            row,
+            EdgeInsets::new(0.0, 0.0, crate::ui::shell::WORKSPACE_MARGIN, 0.0),
+        )
+        .finish();
         return ConstrainedBox::new(row)
             .with_height(CHROME_HEIGHT)
             .finish();

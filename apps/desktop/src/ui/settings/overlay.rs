@@ -160,7 +160,9 @@ fn overlay_content(
         settings,
         &actions.settings,
         Some(page.label()),
-        Some(page.description()),
+        // The Appearance reference has no subtitle: the title and the two
+        // cards carry the page.
+        (page != crate::ui::SettingsCategory::Appearance).then_some(page.description()),
         lead,
     );
     // K: no topbar and no reserved close row inside the settings content. The

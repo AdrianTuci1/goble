@@ -44,7 +44,6 @@ const PALETTE_MENU_ID: MenuId = "settings.appearance.palette";
 const TRIGGER_HEIGHT: f32 = 32.0;
 const THEME_TRIGGER_WIDTH: f32 = 240.0;
 const PALETTE_TRIGGER_WIDTH: f32 = 196.0;
-const SWATCH_TRIGGER: f32 = 24.0;
 const PANEL_WIDTH: f32 = 288.0;
 const PANEL_PADDING: f32 = 10.0;
 const PANEL_GAP: f32 = 6.0;
@@ -147,6 +146,14 @@ pub fn channel_color(state: &SettingsUiState, key: &str) -> ColorU {
             return color;
         }
     }
+    // The Appearance reference's Default Dark palette. It is the value the
+    // page shows for an unset channel; a named preset and a stored override
+    // both take precedence over it.
+    if preset_of(state).is_none() {
+        if let Some(color) = reference_default(key) {
+            return color;
+        }
+    }
     let scheme = active_scheme(state);
     match key {
         "primary" => scheme.text,
@@ -155,6 +162,16 @@ pub fn channel_color(state: &SettingsUiState, key: &str) -> ColorU {
         "bg" => scheme.bg,
         "surface" => scheme.surface,
         _ => scheme.text,
+    }
+}
+
+/// The three swatches the reference draws for the unset Default Dark palette.
+fn reference_default(key: &str) -> Option<ColorU> {
+    match key {
+        "bg" => Some(ColorU::hex(0x000000)),
+        "primary" => Some(ColorU::hex(0xffffff)),
+        "accent" => Some(ColorU::hex(0x2f71e3)),
+        _ => None,
     }
 }
 
@@ -249,18 +266,43 @@ fn open_theme_menu(state: &SettingsUiState, actions: &SettingsActions) {
     set_draft(actions, theme_highlight_draft(), selected.to_string());
 }
 
-fn close_palette_menu(state: &SettingsUiState, actions: &SettingsActions) {
-    let channel = state.color_palette_menu.borrow_mut().take();
-    if let Some(channel) = channel {
-        set_draft(actions, &hex_focus_draft(channel), "");
+/// Apply the colour chosen in the popover, if any, then close it. Closing is
+/// the commit gesture: Escape, a re-click on the trigger, the panel's X and an
+/// outside press all run this, so a colour is never left as a preview.
+fn commit_palette_on_close(state: &SettingsUiState, actions: &SettingsActions) {
+    let Some(channel) = *state.color_palette_menu.borrow() else {
+        return;
+    };
+    let (path, key) = channel_pair(channel);
+    // A live picker drag is the freshest value; otherwise a typed-but-not-
+    // submitted hex draft is. No draft and no preview means nothing changed.
+    let preview = state
+        .color_preview
+        .borrow()
+        .and_then(|(target, color)| (target == channel).then(|| color.to_hex_string()));
+    let _stored = fields::theme_text(state, key).unwrap_or_default();
+    let draft = state.draft(&path, "").to_string();
+    let typed = ColorU::from_hex(&draft).map(|color| color.to_hex_string());
+    let value = preview.or(typed);
+    if let Some(value) = value {
+        dispatch(
+            actions,
+            SettingsAction::SetText {
+                path: path.clone(),
+                value,
+            },
+        );
+        dispatch(actions, SettingsAction::ClearColorPreview);
+        dispatch(actions, SettingsAction::ClearField { id: path.clone() });
     }
-    dispatch(
-        actions,
-        SettingsAction::SetDraft {
-            id: "appearance.palette.open".to_string(),
-            value: String::new(),
-        },
-    );
+    set_draft(actions, &hex_focus_draft(channel), "");
+    set_draft(actions, "appearance.palette.open", "");
+    *state.color_palette_menu.borrow_mut() = None;
+}
+
+fn close_palette_menu(state: &SettingsUiState, actions: &SettingsActions) {
+    commit_palette_on_close(state, actions);
+    *state.color_palette_menu.borrow_mut() = None;
 }
 
 fn open_palette_menu(
@@ -328,7 +370,7 @@ impl ThemeSelectControl {
         self.options
             .get(self.selected)
             .cloned()
-            .unwrap_or_else(|| "Default base".to_string())
+            .unwrap_or_else(|| "Default Dark".to_string())
     }
 
     fn toggle(&mut self) {
@@ -509,8 +551,9 @@ pub fn theme_select_control(
     ))
 }
 
-/// A channel's row control: the editable hex field plus the colour square that
-/// opens the palette. The panel is drawn by [`AppearanceMenuLayer`].
+/// A channel's row control: the reference's swatch + hex pill. The whole pill
+/// is the popover trigger; the popover owns the actual colour editing, and its
+/// close is the commit. The panel is drawn by [`AppearanceMenuLayer`].
 pub struct ColorPaletteControl {
     path: String,
     channel: usize,
@@ -519,11 +562,9 @@ pub struct ColorPaletteControl {
     open: bool,
     focused: bool,
     disabled: bool,
-    hex_focused: bool,
     anchors: Rc<RefCell<AppearanceMenuAnchors>>,
     state: SettingsUiState,
     actions: SettingsActions,
-    field: Option<Box<dyn Element>>,
     size: Option<Vector2F>,
     origin: Option<Point>,
 }
@@ -540,7 +581,6 @@ impl ColorPaletteControl {
         disabled: bool,
         focused: bool,
     ) -> Self {
-        let hex_focused = state.draft(&hex_focus_draft(channel), "") == "1";
         Self {
             path: path.to_string(),
             channel,
@@ -549,79 +589,23 @@ impl ColorPaletteControl {
             open: *state.color_palette_menu.borrow() == Some(channel),
             focused,
             disabled,
-            hex_focused,
             anchors: Rc::clone(&state.appearance_anchors),
             state: state.clone(),
             actions: actions.clone(),
-            field: None,
             size: None,
             origin: None,
         }
     }
 
-    /// The swatch sits INSIDE the hex input, at its leading edge: the field
-    /// draws a leading box and the swatch fills it, so the value starts after
-    /// the square instead of the square sitting beside the row title.
-    fn swatch_rect(&self, origin: Vector2F) -> RectF {
-        const FIELD_INSET: f32 = 10.0;
-        rectf(
-            origin.x + FIELD_INSET,
-            origin.y + (TRIGGER_HEIGHT - SWATCH_TRIGGER) / 2.0,
-            SWATCH_TRIGGER,
-            SWATCH_TRIGGER,
-        )
-    }
-
-    fn field_mut(&mut self, app: &AppContext) -> &mut Box<dyn Element> {
-        if self.field.is_none() {
-            let id_change = self.path.clone();
-            let id_submit = self.path.clone();
-            let focus_id = hex_focus_draft(self.channel);
-            let change_dispatch = self.actions.dispatch.clone();
-            let submit_dispatch = self.actions.dispatch.clone();
-            let focus_dispatch = self.actions.dispatch.clone();
-            let placeholder = if self.value.trim().is_empty() {
-                self.color.to_hex_string()
-            } else {
-                "#rrggbb".to_string()
-            };
-            let field = SettingsTextField::new()
-                .with_value(self.value.clone())
-                .with_placeholder(placeholder)
-                .with_width(PALETTE_TRIGGER_WIDTH)
-                // Reserve the leading box the swatch paints into; the text
-                // starts after it, inside the same input casing.
-                .with_leading(
-                    goble_ui::elements::Empty::new().finish(),
-                    SWATCH_TRIGGER + 8.0,
-                )
-                .with_focused(self.hex_focused && !self.disabled)
-                .with_disabled(self.disabled)
-                .with_on_change(move |value| {
-                    (change_dispatch.borrow_mut())(SettingsAction::SetDraft {
-                        id: id_change.clone(),
-                        value,
-                    });
-                })
-                .with_on_submit(move || {
-                    (submit_dispatch.borrow_mut())(SettingsAction::CommitField {
-                        id: id_submit.clone(),
-                    });
-                })
-                .with_on_focus_change(move |focused| {
-                    (focus_dispatch.borrow_mut())(SettingsAction::SetDraft {
-                        id: focus_id.clone(),
-                        value: if focused {
-                            "1".to_string()
-                        } else {
-                            String::new()
-                        },
-                    });
-                });
-            let _ = app;
-            self.field = Some(field.finish());
+    /// The colour the pill shows: a live preview while the picker is open,
+    /// otherwise the committed channel colour.
+    fn display_color(&self) -> ColorU {
+        if let Some((target, color)) = *self.state.color_preview.borrow() {
+            if target == self.channel {
+                return color;
+            }
         }
-        self.field.as_mut().unwrap()
+        self.color
     }
 
     fn toggle(&mut self) {
@@ -631,7 +615,7 @@ impl ColorPaletteControl {
         } else {
             let selected = palette_swatches(&self.state)
                 .iter()
-                .position(|entry| entry.hex == self.color.to_hex_string())
+                .position(|entry| entry.hex == self.display_color().to_hex_string())
                 .unwrap_or(0);
             open_palette_menu(&self.state, &self.actions, self.channel, selected);
             self.open = true;
@@ -642,13 +626,11 @@ impl ColorPaletteControl {
 impl Element for ColorPaletteControl {
     fn layout(
         &mut self,
-        constraint: SizeConstraint,
-        ctx: &mut LayoutContext,
-        app: &AppContext,
+        _constraint: SizeConstraint,
+        _ctx: &mut LayoutContext,
+        _app: &AppContext,
     ) -> Vector2F {
-        let field = self.field_mut(app);
-        let field_size = field.layout(constraint, ctx, app);
-        let size = vec2f(PALETTE_TRIGGER_WIDTH, TRIGGER_HEIGHT.max(field_size.y));
+        let size = vec2f(PALETTE_TRIGGER_WIDTH, TRIGGER_HEIGHT);
         self.size = Some(size);
         size
     }
@@ -658,35 +640,91 @@ impl Element for ColorPaletteControl {
         let size = self
             .size
             .unwrap_or(vec2f(PALETTE_TRIGGER_WIDTH, TRIGGER_HEIGHT));
-        // The palette is anchored to the in-field swatch, so the flip/clamp
-        // maths places it under the square rather than under the whole row.
+        // The popover anchors under the whole pill, the same control the user
+        // re-clicks to dismiss it.
         self.anchors
             .borrow_mut()
             .palette
-            .insert(self.channel, self.swatch_rect(origin));
+            .insert(self.channel, rectf(origin.x, origin.y, size.x, size.y));
 
-        let field = self.field_mut(app);
-        field.paint(origin, ctx, app);
-
-        let swatch = self.swatch_rect(origin);
         let fill = if self.disabled {
             app.theme
                 .color(ColorToken::SurfaceRaised)
                 .mix(&app.theme.color(ColorToken::Bg), 0.5)
         } else {
-            self.color
+            app.theme
+                .color(ColorToken::SurfaceRaised)
+                .mix(&app.theme.color(ColorToken::Bg), 0.45)
         };
         let border = if self.open || (self.focused && !self.disabled) {
             app.theme.color(ColorToken::Focus)
+        } else if self.disabled {
+            app.theme
+                .color(ColorToken::Border)
+                .mix(&app.theme.color(ColorToken::Bg), 0.5)
         } else {
             app.theme
                 .color(ColorToken::Border)
-                .mix(&app.theme.color(ColorToken::Text), 0.2)
+                .mix(&app.theme.color(ColorToken::Text), 0.08)
         };
         if let Some(renderer) = ctx.renderer.as_mut() {
-            renderer.fill_rounded_rect(swatch, fill, 4.0);
-            renderer.stroke_rect(swatch, border, if self.open { 2.0 } else { 1.0 }, 4.0);
+            let rect = rectf(origin.x, origin.y, size.x, size.y);
+            renderer.fill_rounded_rect(rect, fill, SETTINGS_CONTROL_RADIUS);
+            renderer.stroke_rect(rect, border, 1.0, SETTINGS_CONTROL_RADIUS);
         }
+
+        let color = if self.disabled {
+            app.theme
+                .color(ColorToken::SurfaceRaised)
+                .mix(&app.theme.color(ColorToken::Bg), 0.5)
+        } else {
+            self.display_color()
+        };
+        let swatch = rectf(
+            origin.x + 8.0,
+            origin.y + (size.y - 20.0) / 2.0,
+            20.0,
+            20.0,
+        );
+        if let Some(renderer) = ctx.renderer.as_mut() {
+            renderer.fill_rounded_rect(swatch, color, 5.0);
+            renderer.stroke_rect(
+                swatch,
+                app.theme
+                    .color(ColorToken::Border)
+                    .mix(&app.theme.color(ColorToken::Text), 0.2),
+                1.0,
+                5.0,
+            );
+        }
+        let hex = self.value.trim().to_string();
+        let hex = if hex.starts_with('#') {
+            hex
+        } else if hex.is_empty() {
+            self.display_color().to_hex_string()
+        } else {
+            format!("#{hex}")
+        };
+        let text_color = if self.disabled {
+            app.theme.color(ColorToken::Muted)
+        } else {
+            app.theme.color(ColorToken::Text)
+        };
+        let mut label = Text::new(hex)
+            .with_font_size(13.0)
+            .with_line_height(1.4)
+            .with_color(text_color)
+            .finish();
+        let inner = SizeConstraint::loose(vec2f((size.x - 46.0).max(0.0), size.y));
+        let label_size = label.layout(inner, &mut LayoutContext::default(), app);
+        label.paint(
+            vec2f(
+                origin.x + 34.0,
+                origin.y + (size.y - label_size.y).max(0.0) / 2.0,
+            ),
+            ctx,
+            app,
+        );
     }
 
     fn size(&self) -> Option<Vector2F> {
@@ -700,8 +738,8 @@ impl Element for ColorPaletteControl {
     fn dispatch_event(
         &mut self,
         event: &DispatchedEvent,
-        ctx: &mut EventContext,
-        app: &AppContext,
+        _ctx: &mut EventContext,
+        _app: &AppContext,
     ) -> bool {
         if self.disabled {
             return false;
@@ -709,33 +747,36 @@ impl Element for ColorPaletteControl {
         let Some(bounds) = self.bounds() else {
             return false;
         };
-        if let DispatchedEvent::MouseDown { position, button } = event {
-            let point = goble_ui::geometry::PointF::new(position.x, position.y);
-            let origin = vec2f(bounds.min_x(), bounds.min_y());
-            if *button == 0 && self.swatch_rect(origin).contains(point) {
-                self.toggle();
-                return true;
+        match event {
+            DispatchedEvent::MouseDown { position, button } if *button == 0 => {
+                if bounds.contains(goble_ui::geometry::PointF::new(position.x, position.y)) {
+                    self.toggle();
+                    true
+                } else {
+                    false
+                }
             }
-        }
-        // The hex field is the row's real text control; a click or a key it
-        // takes must not be re-read as the swatch toggle.
-        if self.field_mut(app).dispatch_event(event, ctx, app) {
-            return true;
-        }
-        if let DispatchedEvent::KeyDown { key, modifiers } = event {
-            if modifiers.command || modifiers.ctrl || modifiers.alt {
-                return false;
+            DispatchedEvent::KeyDown { key, modifiers } => {
+                if modifiers.command || modifiers.ctrl || modifiers.alt {
+                    return false;
+                }
+                if !self.open
+                    && matches!(
+                        key.as_str(),
+                        "ArrowDown" | "ArrowUp" | "Enter" | " " | "Space"
+                    )
+                {
+                    self.toggle();
+                    return true;
+                }
+                false
             }
-            if !self.open && self.focused && matches!(key.as_str(), "ArrowDown" | "ArrowUp") {
-                self.toggle();
-                return true;
-            }
+            _ => false,
         }
-        false
     }
 }
 
-/// Build a channel row's hex field + swatch trigger.
+/// Build a channel row's swatch+hex trigger.
 #[allow(clippy::too_many_arguments)]
 pub fn color_palette_control(
     state: &SettingsUiState,
@@ -884,6 +925,7 @@ impl AppearanceMenuLayer {
 
     fn close_handle(&self) -> MenuClose {
         let actions = self.actions.clone();
+        let state = self.state.clone();
         let theme_open = Rc::clone(&self.theme_open);
         let palette_open = Rc::clone(&self.palette_open);
         let is_theme = matches!(self.kind, MenuKind::Theme { .. });
@@ -892,10 +934,8 @@ impl AppearanceMenuLayer {
                 *theme_open.borrow_mut() = false;
                 dispatch(&actions, SettingsAction::ToggleThemeSelect(false));
             } else {
-                let channel = palette_open.borrow_mut().take();
-                if let Some(channel) = channel {
-                    set_draft(&actions, &hex_focus_draft(channel), "");
-                }
+                commit_palette_on_close(&state, &actions);
+                *palette_open.borrow_mut() = None;
             }
         }))
     }
@@ -1074,10 +1114,9 @@ impl AppearanceMenuLayer {
                         *self.theme_open.borrow_mut() = false;
                         dispatch(&self.actions, SettingsAction::ToggleThemeSelect(false));
                     }
-                    MenuKind::Palette { channel, .. } => {
-                        let channel = *channel;
+                    MenuKind::Palette { .. } => {
+                        commit_palette_on_close(&self.state, &self.actions);
                         *self.palette_open.borrow_mut() = None;
-                        set_draft(&self.actions, &hex_focus_draft(channel), "");
                     }
                 }
                 true
@@ -1267,7 +1306,7 @@ pub fn appearance_menu_layer(
         }));
     }
     if theme_menu_open(state) {
-        let options = fields::palette_options()
+        let options = fields::palette_options(state)
             .into_iter()
             .map(|(label, _)| label)
             .collect::<Vec<_>>();
@@ -1516,18 +1555,16 @@ fn palette_panel(
     channel: usize,
     label: &str,
     value: &str,
-    entries: &[PaletteSwatch],
-    selected: Option<usize>,
-    highlight: usize,
+    _entries: &[PaletteSwatch],
+    _selected: Option<usize>,
+    _highlight: usize,
     hex_focused: bool,
     state: SettingsUiState,
     actions: SettingsActions,
 ) -> Box<dyn Element> {
     let path = path.to_string();
-    let close_dispatch = actions.dispatch.clone();
-    let close_focus = actions.dispatch.clone();
-    let palette_open = Rc::clone(&state.color_palette_menu);
-    let close_channel = channel;
+    let close_state = state.clone();
+    let close_actions = actions.clone();
     let header = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_main_axis_alignment(MainAxisAlignment::SpaceBetween)
@@ -1548,15 +1585,7 @@ fn palette_panel(
             )
             .with_size(vec2f(20.0, 20.0))
             .with_on_click(move || {
-                *palette_open.borrow_mut() = None;
-                (close_focus.borrow_mut())(SettingsAction::SetDraft {
-                    id: hex_focus_draft(close_channel),
-                    value: String::new(),
-                });
-                (close_dispatch.borrow_mut())(SettingsAction::SetDraft {
-                    id: "appearance.palette.open".to_string(),
-                    value: String::new(),
-                });
+                close_palette_menu(&close_state, &close_actions);
             })
             .finish(),
         )
@@ -1994,6 +2023,31 @@ mod click_tests {
     use goble_ui::elements::{EventContext, LayoutContext, PaintContext, SizeConstraint};
     use goble_ui::event::DispatchedEvent;
 
+    fn record_actions() -> (SettingsActions, Rc<RefCell<Vec<SettingsAction>>>) {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&log);
+        let actions = SettingsActions::new(move |action| {
+            sink.borrow_mut().push(action);
+        });
+        (actions, log)
+    }
+
+    fn key(key: &str) -> DispatchedEvent {
+        DispatchedEvent::KeyDown {
+            key: key.to_string(),
+            modifiers: Default::default(),
+        }
+    }
+
+    fn paint_menu(menu: &mut Box<dyn Element>, app: &AppContext) {
+        menu.layout(
+            SizeConstraint::loose(vec2f(900.0, 600.0)),
+            &mut LayoutContext::default(),
+            app,
+        );
+        menu.paint(vec2f(0.0, 0.0), &mut PaintContext::default(), app);
+    }
+
     #[test]
     fn the_channel_swatch_opens_the_palette_and_records_its_anchor() {
         let state = SettingsUiState::default();
@@ -2017,8 +2071,8 @@ mod click_tests {
         control.paint(vec2f(40.0, 10.0), &mut PaintContext::default(), &app);
         assert!(state.appearance_anchors.borrow().palette.contains_key(&0));
         let mut ctx = EventContext::default();
-        // The swatch is at the hex field's leading edge now.
-        let at = vec2f(40.0 + 10.0 + SWATCH_TRIGGER / 2.0, 10.0 + 16.0);
+        // The whole swatch+hex pill is the trigger.
+        let at = vec2f(40.0 + 20.0, 10.0 + 16.0);
         assert!(control.dispatch_event(
             &DispatchedEvent::MouseDown {
                 position: at,
@@ -2038,7 +2092,7 @@ mod click_tests {
         let mut control = ThemeSelectControl::new(
             &state,
             &actions,
-            vec!["Default base".to_string(), "Goble Night".to_string()],
+            vec!["Default Dark".to_string(), "Goble Night".to_string()],
             0,
             None,
             false,
@@ -2072,6 +2126,31 @@ mod render_tests {
     use goble_ui::render::RenderCommand;
     use goble_ui::test_util::render_element;
 
+    fn record_actions() -> (SettingsActions, Rc<RefCell<Vec<SettingsAction>>>) {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&log);
+        let actions = SettingsActions::new(move |action| {
+            sink.borrow_mut().push(action);
+        });
+        (actions, log)
+    }
+
+    fn key(key: &str) -> DispatchedEvent {
+        DispatchedEvent::KeyDown {
+            key: key.to_string(),
+            modifiers: Default::default(),
+        }
+    }
+
+    fn paint_menu(menu: &mut Box<dyn Element>, app: &AppContext) {
+        menu.layout(
+            SizeConstraint::loose(vec2f(900.0, 600.0)),
+            &mut LayoutContext::default(),
+            app,
+        );
+        menu.paint(vec2f(0.0, 0.0), &mut PaintContext::default(), app);
+    }
+
     fn draw_texts(
         state: &SettingsUiState,
         actions: &SettingsActions,
@@ -2086,6 +2165,43 @@ mod render_tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn escape_closes_the_palette_and_keeps_the_last_preview() {
+        let state = SettingsUiState::default();
+        *state.color_palette_menu.borrow_mut() = Some(0);
+        *state.color_preview.borrow_mut() = Some((0, ColorU::hex(0x445566)));
+        state
+            .appearance_anchors
+            .borrow_mut()
+            .palette
+            .insert(0, rectf(40.0, 40.0, PALETTE_TRIGGER_WIDTH, TRIGGER_HEIGHT));
+        let (actions, log) = record_actions();
+        let app = AppContext::default();
+        let mut menu = appearance_menu_layer(&app, &state, &actions).expect("palette menu");
+        paint_menu(&mut menu, &app);
+        let mut ctx = EventContext::default();
+        assert!(menu.dispatch_event(&key("Escape"), &mut ctx, &app));
+        assert!(
+            state.color_palette_menu.borrow().is_none(),
+            "Escape closes the popover"
+        );
+        assert!(
+            log.borrow().iter().any(|action| matches!(
+                action,
+                SettingsAction::SetText { path, value }
+                    if path == "theme.accent" && value == "#445566"
+            )),
+            "the last selection is applied on close: {:?}",
+            log.borrow()
+        );
+        assert!(
+            log.borrow()
+                .iter()
+                .any(|action| matches!(action, SettingsAction::ClearColorPreview)),
+            "the preview becomes a committed value"
+        );
     }
 
     #[test]
@@ -2125,6 +2241,7 @@ mod render_tests {
 mod file_tests {
     use super::*;
     use crate::actions::settings_actions::make_settings_actions;
+    use crate::ui::settings::model::ControlModel;
     use crate::media::MediaState;
     use crate::state::UiState;
     use goble_core::store::Store;
@@ -2206,5 +2323,191 @@ mod file_tests {
         assert!(!text.contains("accent ="), "{text}");
         assert!(!text.contains("primary ="), "{text}");
         let _ = state;
+    }
+
+
+    #[test]
+    fn closing_the_palette_applies_the_preview_and_reload_keeps_it() {
+        let (_dir, desktop, state, actions) = fixture("[theme]\ndark = true\n");
+        // Open the accent popover and pick a colour in it. Closing is the
+        // commit gesture, not a cancel.
+        *state.borrow().settings.color_palette_menu.borrow_mut() = Some(0);
+        *state.borrow().settings.color_preview.borrow_mut() =
+            Some((0, ColorU::hex(0x12ab34)));
+        {
+            let settings = state.borrow().settings.clone();
+            commit_palette_on_close(&settings, &actions);
+        }
+        assert!(state.borrow().settings.color_palette_menu.borrow().is_none());
+        assert!(state.borrow().settings.color_preview.borrow().is_none());
+        assert_eq!(
+            crate::ui::settings::fields::theme_text(&state.borrow().settings, "accent"),
+            Some("#12ab34".to_string()),
+            "the preview is written on close"
+        );
+        let text = std::fs::read_to_string(
+            desktop
+                .settings_path(goble_core::config::ConfigFile::Config)
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(text.contains("accent = \"#12ab34\""), "{text}");
+
+        // Reloading from the file keeps the committed value.
+        state.borrow_mut().refresh_settings_all(&desktop);
+        assert_eq!(
+            crate::ui::settings::fields::theme_text(&state.borrow().settings, "accent"),
+            Some("#12ab34".to_string())
+        );
+    }
+
+    #[test]
+    fn closing_the_palette_after_typing_hex_keeps_the_last_selection() {
+        let (_dir, desktop, state, actions) = fixture("[theme]\ndark = true\n");
+        *state.borrow().settings.color_palette_menu.borrow_mut() = Some(1);
+        // The popover's hex field writes a draft per keystroke; Escape (or a
+        // re-click) closes and must still apply it.
+        actions.dispatch(SettingsAction::SetDraft {
+            id: "theme.primary".to_string(),
+            value: "#abcdef".to_string(),
+        });
+        {
+            let settings = state.borrow().settings.clone();
+            commit_palette_on_close(&settings, &actions);
+        }
+        assert_eq!(
+            crate::ui::settings::fields::theme_text(&state.borrow().settings, "primary"),
+            Some("#abcdef".to_string())
+        );
+        let text = std::fs::read_to_string(
+            desktop
+                .settings_path(goble_core::config::ConfigFile::Config)
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(text.contains("primary = \"#abcdef\""), "{text}");
+        assert!(state.borrow().settings.color_palette_menu.borrow().is_none());
+    }
+
+    #[test]
+    fn theme_mode_and_contrast_apply_live_and_persist_after_reload() {
+        let (_dir, desktop, state, actions) = fixture("[theme]\ndark = true\n");
+        actions.dispatch(SettingsAction::SetSelect {
+            path: "theme.mode".to_string(),
+            index: 1,
+        });
+        assert!(
+            !state.borrow().settings_dark_mode,
+            "Light applies to the running state"
+        );
+        assert_eq!(
+            crate::ui::settings::fields::theme_text(&state.borrow().settings, "mode"),
+            Some("light".to_string())
+        );
+        actions.dispatch(SettingsAction::SetSelect {
+            path: "theme.contrast".to_string(),
+            index: 1,
+        });
+        assert_eq!(
+            crate::ui::settings::fields::theme_contrast_index(&state.borrow().settings),
+            1
+        );
+        let text = std::fs::read_to_string(
+            desktop
+                .settings_path(goble_core::config::ConfigFile::Config)
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(text.contains("mode = \"light\""), "{text}");
+        assert!(text.contains("contrast = \"strong\""), "{text}");
+
+        state.borrow_mut().refresh_settings_all(&desktop);
+        assert_eq!(
+            crate::ui::settings::fields::theme_text(&state.borrow().settings, "mode"),
+            Some("light".to_string())
+        );
+        assert_eq!(
+            crate::ui::settings::fields::theme_contrast_index(&state.borrow().settings),
+            1
+        );
+    }
+
+
+    #[test]
+    fn selecting_a_preset_applies_live_and_reset_restores_the_reference_defaults() {
+        let (_dir, desktop, state, actions) =
+            fixture("[theme]\ndark = true\naccent = \"#ff8800\"\nprimary = \"#abcdef\"\n");
+        actions.dispatch(SettingsAction::SetSelect {
+            path: "theme.preset".to_string(),
+            index: 1,
+        });
+        {
+            let state = state.borrow();
+            assert_eq!(state.theme_preset.as_deref(), Some("goble-night"));
+            assert!(state.theme_accent.is_none(), "the preset drops the overrides");
+            assert!(state.theme_primary.is_none());
+        }
+        let page = crate::ui::settings::pages::page_model(
+            crate::ui::SettingsCategory::Appearance,
+            &state.borrow().settings,
+        );
+        let preset = page
+            .sections
+            .iter()
+            .flat_map(|section| section.rows.iter())
+            .find(|row| row.id == "theme.preset")
+            .expect("preset row");
+        assert!(
+            matches!(
+                &preset.control,
+                ControlModel::Select { selected, options, .. }
+                    if options.get(*selected).map(String::as_str) == Some("Goble Night")
+            ),
+            "{:?}",
+            preset.control
+        );
+
+        actions.dispatch(SettingsAction::ResetThemeColours);
+        {
+            let state = state.borrow();
+            assert!(state.theme_preset.is_none(), "reset clears the preset");
+            assert!(state.theme_accent.is_none());
+            assert!(state.theme_primary.is_none());
+        }
+        let page = crate::ui::settings::pages::page_model(
+            crate::ui::SettingsCategory::Appearance,
+            &state.borrow().settings,
+        );
+        let hex = |id: &str| {
+            let row = page
+                .sections
+                .iter()
+                .flat_map(|section| section.rows.iter())
+                .find(|row| row.id == id)
+                .expect("channel row");
+            match &row.control {
+                ControlModel::Text { value, .. } => value.clone(),
+                other => panic!("{id} is a colour row: {other:?}"),
+            }
+        };
+        assert_eq!(hex("theme.bg"), "#000000");
+        assert_eq!(hex("theme.primary"), "#ffffff");
+        assert_eq!(hex("theme.accent"), "#2f71e3");
+        let text = std::fs::read_to_string(
+            desktop
+                .settings_path(goble_core::config::ConfigFile::Config)
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(!text.contains("preset ="), "{text}");
+        assert!(!text.contains("accent ="), "{text}");
+        assert!(!text.contains("primary ="), "{text}");
+
+        state.borrow_mut().refresh_settings_all(&desktop);
+        assert!(state.borrow().theme_preset.is_none());
+        assert_eq!(
+            crate::ui::settings::fields::theme_text(&state.borrow().settings, "accent"),
+            None
+        );
     }
 }

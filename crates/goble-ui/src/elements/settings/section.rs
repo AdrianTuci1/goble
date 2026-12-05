@@ -66,6 +66,8 @@ pub struct SettingsSection {
     /// The DSH fold header's compact type (14/500) instead of the page
     /// section's 16/600.
     compact: bool,
+    /// Draw the card alone: the page's own title already names this section.
+    hide_title: bool,
     built: Option<Box<dyn Element>>,
     size: Option<Vector2F>,
     origin: Option<Point>,
@@ -84,6 +86,7 @@ impl SettingsSection {
             row_separators: true,
             fold: None,
             compact: false,
+            hide_title: false,
             built: None,
             size: None,
             origin: None,
@@ -124,6 +127,12 @@ impl SettingsSection {
     /// Skip the card: draw the heading and the rows against the page itself.
     pub fn plain(mut self) -> Self {
         self.plain = true;
+        self
+    }
+
+    /// Draw the group card without a section heading.
+    pub fn without_title(mut self) -> Self {
+        self.hide_title = true;
         self
     }
 
@@ -288,7 +297,11 @@ impl SettingsSection {
                 )
                 .finish();
         }
-        let mut children: Vec<Box<dyn Element>> = vec![header];
+        let mut children: Vec<Box<dyn Element>> = if self.hide_title {
+            Vec::new()
+        } else {
+            vec![header]
+        };
         if fold_open && (!self.rows.is_empty() || self.footer.is_some()) {
             let mut cells: Vec<Box<dyn Element>> = Vec::new();
             let mut rows = std::mem::take(&mut self.rows);
@@ -326,7 +339,9 @@ impl SettingsSection {
                 children.push(card);
             }
         }
-        let gap = if self.plain {
+        let gap = if self.hide_title {
+            0.0
+        } else if self.plain {
             8.0
         } else if self.fold.is_some() {
             6.0

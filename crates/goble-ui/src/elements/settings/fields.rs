@@ -739,6 +739,8 @@ const SEGMENT_CONTROL_RADIUS: f32 = 10.0;
 /// A segment's minimum width, and the horizontal room its label gets.
 const SEGMENT_MIN_WIDTH: f32 = 56.0;
 const SEGMENT_LABEL_PADDING: f32 = 14.0;
+/// An option's leading icon (the Appearance theme segment).
+const SEGMENT_ICON_SIZE: f32 = 15.0;
 
 /// A two-or-more-way switch: Queue / Send Immediately, On / Off, Compact /
 /// Comfortable. Equal-width segments sit in a 32px capsule; the selected one is
@@ -747,6 +749,12 @@ const SEGMENT_LABEL_PADDING: f32 = 14.0;
 /// current one.
 pub struct SettingsSegmented {
     options: Vec<String>,
+    /// One leading icon per option; an empty label with an icon draws the icon
+    /// alone (the Appearance theme segment).
+    icons: Vec<&'static str>,
+    /// Draw the icons without their labels (the label remains in the model for
+    /// accessibility and tests).
+    icon_only: bool,
     selected: usize,
     focused: bool,
     disabled: bool,
@@ -760,6 +768,8 @@ impl SettingsSegmented {
     pub fn new(options: impl IntoIterator<Item = impl Into<String>>) -> Self {
         Self {
             options: options.into_iter().map(Into::into).collect(),
+            icons: Vec::new(),
+            icon_only: false,
             selected: 0,
             focused: false,
             disabled: false,
@@ -768,6 +778,19 @@ impl SettingsSegmented {
             size: None,
             origin: None,
         }
+    }
+
+    /// Leading icons, one per option, drawn before the label (or alone when
+    /// the label is empty).
+    pub fn with_icons(mut self, icons: impl IntoIterator<Item = &'static str>) -> Self {
+        self.icons = icons.into_iter().collect();
+        self
+    }
+
+    /// Draw the option's icon alone, without its label.
+    pub fn icon_only(mut self, icon_only: bool) -> Self {
+        self.icon_only = icon_only;
+        self
     }
 
     pub fn with_selected(mut self, index: usize) -> Self {
@@ -803,20 +826,29 @@ impl SettingsSegmented {
 
     fn segment_width(&self) -> f32 {
         let count = self.options.len().max(1) as f32;
-        let longest = self
-            .options
-            .iter()
-            .map(|label| {
-                advance_width(
-                    label,
-                    SEGMENT_TEXT_SIZE,
-                    FontWeight::Medium,
-                    FontFamily::System,
-                    false,
-                )
-            })
-            .fold(0.0, f32::max);
-        let natural = (longest + SEGMENT_LABEL_PADDING * 2.0).max(SEGMENT_MIN_WIDTH);
+        let longest = if self.icon_only {
+            0.0
+        } else {
+            self.options
+                .iter()
+                .map(|label| {
+                    advance_width(
+                        label,
+                        SEGMENT_TEXT_SIZE,
+                        FontWeight::Medium,
+                        FontFamily::System,
+                        false,
+                    )
+                })
+                .fold(0.0, f32::max)
+        };
+        let natural = (longest + SEGMENT_LABEL_PADDING * 2.0)
+            .max(SEGMENT_MIN_WIDTH)
+            .max(if self.icons.is_empty() {
+                0.0
+            } else {
+                SEGMENT_ICON_SIZE + SEGMENT_LABEL_PADDING * 2.0
+            });
         match self.width {
             Some(width) => {
                 ((width - SEGMENT_PADDING * 2.0 - SEGMENT_GAP * (count - 1.0)) / count).max(0.0)
@@ -964,6 +996,7 @@ impl Element for SettingsSegmented {
             } else {
                 app.theme.color(ColorToken::Muted)
             };
+            let icon = self.icons.get(index).copied();
             let mut text = Text::new(label.clone())
                 .with_font_size(SEGMENT_TEXT_SIZE)
                 .with_line_height(1.4)
@@ -977,14 +1010,42 @@ impl Element for SettingsSegmented {
                 &mut LayoutContext::default(),
                 app,
             );
-            text.paint(
-                vec2f(
-                    segment.min_x() + (segment_width - text_size.x).max(0.0) / 2.0,
-                    segment.min_y() + (SEGMENT_HEIGHT - text_size.y).max(0.0) / 2.0,
-                ),
-                ctx,
-                app,
-            );
+            let icon_width = if icon.is_some() {
+                SEGMENT_ICON_SIZE + if label.is_empty() { 0.0 } else { 6.0 }
+            } else {
+                0.0
+            };
+            let group_width = icon_width + text_size.x;
+            let start_x = segment.min_x() + (segment_width - group_width).max(0.0) / 2.0;
+            if let Some(icon) = icon {
+                let mut icon = Icon::new(icon)
+                    .with_size(SEGMENT_ICON_SIZE)
+                    .with_color(color)
+                    .finish();
+                let _ = icon.layout(
+                    SizeConstraint::tight(vec2f(SEGMENT_ICON_SIZE, SEGMENT_ICON_SIZE)),
+                    &mut LayoutContext::default(),
+                    app,
+                );
+                icon.paint(
+                    vec2f(
+                        start_x,
+                        segment.min_y() + (SEGMENT_HEIGHT - SEGMENT_ICON_SIZE) / 2.0,
+                    ),
+                    ctx,
+                    app,
+                );
+            }
+            if !label.is_empty() && !self.icon_only {
+                text.paint(
+                    vec2f(
+                        start_x + icon_width,
+                        segment.min_y() + (SEGMENT_HEIGHT - text_size.y).max(0.0) / 2.0,
+                    ),
+                    ctx,
+                    app,
+                );
+            }
         }
     }
 

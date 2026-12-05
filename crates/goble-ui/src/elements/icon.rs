@@ -145,7 +145,10 @@ pub(crate) fn icon_atlas_name(name: IconName) -> IconName {
         "stop" | "stop-generation" => "stop",
         "arrow-up" | "send-up" => "arrow-up",
         "inbox" | "inbox-01" | "mail" => "inbox-01",
-        "computer" | "monitor" | "agentmode" => "agentmode",
+        "monitor" | "display" | "follow-system" => "monitor",
+        "sun" | "light-mode" => "sun",
+        "moon" | "dark-mode" => "moon",
+        "computer" | "agentmode" => "agentmode",
         "conversation-local" | "agent-local" | "avatar-local" | "local-agent" => {
             "conversation-local"
         }

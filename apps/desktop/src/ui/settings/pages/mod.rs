@@ -288,6 +288,9 @@ pub fn control_text(row: &RowModel) -> String {
         ControlModel::Segmented {
             options, selected, ..
         } => options.get(*selected).cloned().unwrap_or_default(),
+        ControlModel::Disclosure { open, .. } => {
+            if *open { "Open".to_string() } else { "Closed".to_string() }
+        }
         ControlModel::ReadOnly { text } => text.clone(),
         ControlModel::KeyChips { keys, action, .. } => {
             let mut text = keys.join(" + ");

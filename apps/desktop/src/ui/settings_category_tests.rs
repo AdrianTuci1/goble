@@ -178,7 +178,7 @@ fn every_page_renders_from_a_real_config_file() {
     let fixture = Fixture::new(SEEDED_CONFIG);
     let expected: &[(SettingsCategory, &str)] = &[
         (SettingsCategory::General, "Friendly name"),
-        (SettingsCategory::Appearance, "Colors & themes"),
+        (SettingsCategory::Appearance, "Dark Theme"),
         (SettingsCategory::Providers, "Models"),
         (SettingsCategory::Connectors, "Built-in Browser"),
         (SettingsCategory::Agent, "Approval"),

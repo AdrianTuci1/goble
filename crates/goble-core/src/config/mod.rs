@@ -288,6 +288,13 @@ pub struct AppConfig {
     /// Whether ambient motion (spinners, the running-tool shimmer) is off.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reduce_motion: Option<bool>,
+    /// The interface font family: `Google Sans` (the bundled default), or one
+    /// of the other bundled families (`Roboto`, `Hack`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_family: Option<String>,
+    /// Small holiday details through Jan 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seasonal_touches: Option<bool>,
 }
 
 impl AppConfig {
@@ -696,6 +703,13 @@ impl Default for McpServerConfig {
 pub struct ThemeConfig {
     #[serde(default = "default_true")]
     pub dark: bool,
+    /// System / Light / Dark. Absent derives the mode from `dark`, so an old
+    /// file keeps its exact appearance.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    /// `default` or `strong`, the Appearance page's contrast boost.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub contrast: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub accent: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -718,6 +732,8 @@ impl Default for ThemeConfig {
     fn default() -> Self {
         Self {
             dark: true,
+            mode: None,
+            contrast: None,
             accent: None,
             primary: None,
             secondary: None,

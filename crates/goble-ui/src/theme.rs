@@ -185,6 +185,27 @@ impl Theme {
         self
     }
 
+    /// Return a copy with the Appearance page's "Strong" contrast applied: the
+    /// foreground and muted text move further from the background, and borders
+    /// join them, so hairline structure stays legible.
+    pub fn with_contrast(mut self, strong: bool) -> Self {
+        if !strong {
+            return self;
+        }
+        let bg = self.color(ColorToken::Bg);
+        let bg_luma = |c: &ColorU| 0.2126 * c.r as f32 + 0.7152 * c.g as f32 + 0.0722 * c.b as f32;
+        let toward = if bg_luma(&bg) < 128.0 {
+            ColorU::new(255, 255, 255, 255)
+        } else {
+            ColorU::new(0, 0, 0, 255)
+        };
+        self.colors.text = self.colors.text.mix(&toward, 0.18);
+        self.colors.muted = self.colors.muted.mix(&self.colors.text, 0.25);
+        self.colors.border = self.colors.border.mix(&self.colors.text, 0.22);
+        self.colors.surface_raised = self.colors.surface_raised.mix(&toward, 0.04);
+        self
+    }
+
     /// Resolve the accent color to a concrete [`ColorU`].
     pub fn accent_color(&self) -> ColorU {
         self.accent.color()

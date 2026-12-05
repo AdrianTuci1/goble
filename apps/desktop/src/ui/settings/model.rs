@@ -130,6 +130,12 @@ pub enum ControlModel {
     },
     /// The row's actions, in draw order. `Enter` runs the first one.
     Buttons(Vec<ActionModel>),
+    /// A disclosure row: a chevron that opens or closes a body under the row
+    /// (the Appearance page's Code Preview).
+    Disclosure {
+        open: bool,
+        disabled: bool,
+    },
     /// A row with no control at all (a status or explanation row).
     None,
 }
@@ -142,6 +148,7 @@ impl ControlModel {
             | ControlModel::Segmented { disabled, .. }
             | ControlModel::Text { disabled, .. } => !disabled,
             ControlModel::Slider { .. } => true,
+            ControlModel::Disclosure { disabled, .. } => !disabled,
             ControlModel::KeyChips { action, .. } => {
                 action.as_ref().is_some_and(|action| !action.disabled)
             }
@@ -171,6 +178,11 @@ pub struct RowModel {
     pub swatch: Option<ColorU>,
     /// A leading icon before the label (integration identity rows).
     pub leading_icon: Option<&'static str>,
+    /// One leading icon per segment for an icon segmented control (the
+    /// Appearance theme row). Empty for a text-only segmented control.
+    pub segment_icons: Vec<&'static str>,
+    /// Whether an icon segmented control hides its labels.
+    pub segment_icon_only: bool,
     /// A full-width child block under the row (a form, a nested list). It is
     /// not itself focusable; the form's rows are.
     pub children: Vec<RowModel>,
@@ -189,6 +201,8 @@ impl RowModel {
             reset: None,
             swatch: None,
             leading_icon: None,
+            segment_icons: Vec::new(),
+            segment_icon_only: false,
             children: Vec::new(),
         }
     }
@@ -253,6 +267,23 @@ impl RowModel {
             path: path.into(),
             selected: selected.min(options.len().saturating_sub(1)),
             options,
+            disabled: self.disabled,
+        };
+        self
+    }
+
+    /// Leading icons for a segmented control, one per option (the Appearance
+    /// theme segment draws monitor/sun/moon and no labels).
+    pub fn with_segment_icons(mut self, icons: impl IntoIterator<Item = &'static str>) -> Self {
+        self.segment_icons = icons.into_iter().collect();
+        self.segment_icon_only = !self.segment_icons.is_empty();
+        self
+    }
+
+    /// A disclosure row: a chevron control that opens a preview body.
+    pub fn disclosure(mut self, open: bool) -> Self {
+        self.control = ControlModel::Disclosure {
+            open,
             disabled: self.disabled,
         };
         self
@@ -404,6 +435,10 @@ impl RowModel {
                 configured,
                 disabled: true,
             },
+            ControlModel::Disclosure { open, .. } => ControlModel::Disclosure {
+                open,
+                disabled: true,
+            },
             other => other,
         };
         self
@@ -450,6 +485,8 @@ impl RowModel {
                 }
             }
             ControlModel::Slider { .. } => None,
+            ControlModel::Disclosure { open, disabled } => (!*disabled)
+                .then_some(SettingsAction::ToggleCodePreview(!*open)),
             ControlModel::KeyChips { action, .. } => action
                 .as_ref()
                 .filter(|action| !action.disabled)
@@ -601,6 +638,9 @@ pub struct SectionModel {
     pub row_separators: bool,
     /// A collapsible heading (the Providers page's per-CLI groups).
     pub fold: Option<FoldSection>,
+    /// Draw the card without its section heading: the page's own title already
+    /// names it (the Appearance reference's first card).
+    pub hide_title: bool,
 }
 
 impl SectionModel {
@@ -615,11 +655,18 @@ impl SectionModel {
             transparent_card: false,
             row_separators: false,
             fold: None,
+            hide_title: false,
         }
     }
 
     pub fn with_description(mut self, description: impl Into<String>) -> Self {
         self.description = description.into();
+        self
+    }
+
+    /// Draw the card without its heading (the page title is the heading).
+    pub fn without_title(mut self) -> Self {
+        self.hide_title = true;
         self
     }
 

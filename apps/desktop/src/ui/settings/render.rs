@@ -436,6 +436,9 @@ fn render_section(
     if let Some(action) = section.header_action.as_ref() {
         element = element.with_header_action(action_button(app, action, actions));
     }
+    if section.hide_title {
+        element = element.without_title();
+    }
     if section.plain {
         element = element.plain();
     }
@@ -510,11 +513,18 @@ fn render_row(
                 element.with_status(SettingsRowStatus::new(text.clone(), row_status_kind(*kind)));
         }
     }
-    if let Some(reset) = row.reset.as_ref() {
+    // The Appearance preset keeps its back-arrow beside the select (the
+    // reference puts it in the control column), so that row's reset rides in
+    // `render_control` instead of the label line.
+    let reset_in_control = row.id == "theme.preset";
+    if let Some(reset) = row.reset.as_ref().filter(|_| !reset_in_control) {
         element = element.with_reset(reset_button(app, reset, actions));
     }
     if let Some(control) = render_control(app, row, settings, actions, focused, false) {
         element = element.with_control(control);
+    }
+    if row.id == "theme.code_preview" && settings.code_preview_open {
+        element = element.with_body(code_preview_body(app));
     }
     if !row.children.is_empty() {
         let mut child_slot = *slot;
@@ -584,15 +594,20 @@ fn render_control(
             // dropdown lives at page level: its panel has to paint after the
             // rows it covers. Every other select keeps the shared control.
             if path == "theme.preset" {
-                let swatch = options.get(*selected).and_then(|label| {
-                    goble_ui::theme::ThemePreset::ALL
-                        .into_iter()
-                        .find(|preset| preset.display_name() == label)
-                        .map(|preset| preset.accent())
+                // The reference keeps the reset back-arrow immediately before
+                // the preset select, so both live in the control column.
+                let select = color_palette::theme_select_control(
+                    settings, actions, options, *selected, None, *disabled, focused,
+                );
+                return Some(match row.reset.as_ref() {
+                    Some(reset) => Flex::row()
+                        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                        .with_spacing(8.0)
+                        .with_child(reset_button(app, reset, actions))
+                        .with_child(select)
+                        .finish(),
+                    None => select,
                 });
-                return Some(color_palette::theme_select_control(
-                    settings, actions, options, *selected, swatch, *disabled, focused,
-                ));
             }
             let path = path.clone();
             // The open flag is app-owned, keyed by the control path: the tree is
@@ -637,6 +652,8 @@ fn render_control(
             let path = path.clone();
             let dispatch = dispatch.clone();
             SettingsSegmented::new(options.clone())
+                .with_icons(row.segment_icons.iter().copied())
+                .icon_only(row.segment_icon_only)
                 .with_selected(*selected)
                 .with_disabled(*disabled)
                 .with_focused(focused)
@@ -740,6 +757,21 @@ fn render_control(
                 .with_child(slider_output(app, output))
                 .with_child(slider)
                 .finish()
+        }
+        ControlModel::Disclosure { open, .. } => {
+            let forward = dispatch.clone();
+            let next = !*open;
+            IconButton::new(
+                Icon::new(if *open { "chevron-down" } else { "chevron-right" })
+                    .with_size(13.0)
+                    .with_theme_color(ColorToken::Muted, app)
+                    .finish(),
+            )
+            .with_size(vec2f(24.0, 24.0))
+            .with_on_click(move || {
+                (forward.borrow_mut())(SettingsAction::ToggleCodePreview(next));
+            })
+            .finish()
         }
         ControlModel::KeyChips {
             keys,
@@ -1048,6 +1080,41 @@ fn action_button(
         .with_on_click(move || {
             (dispatch.borrow_mut())(forwarded.clone());
         })
+        .finish()
+}
+
+/// The Appearance page's Code Preview disclosure body: a compact code sample
+/// painted with the same tokens as the rest of the page, in the terminal face.
+fn code_preview_body(app: &AppContext) -> Box<dyn Element> {
+    let lines = [
+        "// goble appearance",
+        "theme = \"dark\"",
+        "accent = \"#2f71e3\"",
+        "font   = \"Google Sans\"",
+        "size   = 14",
+    ];
+    let mut column = Flex::column()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .with_spacing(3.0);
+    for line in lines {
+        column = column.with_child(
+            Text::new(line)
+                .with_font_size(12.0)
+                .with_line_height(1.5)
+                .with_font_family(goble_ui::theme::FontFamily::Mono)
+                .with_color(app.theme.color(ColorToken::Muted))
+                .finish(),
+        );
+    }
+    Container::new(column.finish())
+        .with_padding(goble_ui::elements::EdgeInsets::uniform(12.0))
+        .with_background(Fill::Solid(app.theme.color(ColorToken::SurfaceRaised)))
+        .with_border(
+            goble_ui::elements::Border::all(1.0)
+                .with_border_color(app.theme.color(ColorToken::Border)),
+        )
+        .with_corner_radius(8.0)
         .finish()
 }
 

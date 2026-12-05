@@ -262,6 +262,24 @@ pub const FIELDS: &[ConfigFieldSpec] = &[
         secret: false,
     },
     ConfigFieldSpec {
+        path: &["app", "font_family"],
+        label: "Font",
+        description: "The interface font, from the bundled families.",
+        kind: FieldKind::Text,
+        default: Some("Google Sans"),
+        page: SettingsPage::Appearance,
+        secret: false,
+    },
+    ConfigFieldSpec {
+        path: &["app", "seasonal_touches"],
+        label: "Seasonal touches",
+        description: "Small holiday details through Jan 1.",
+        kind: FieldKind::Bool,
+        default: Some("false"),
+        page: SettingsPage::Appearance,
+        secret: false,
+    },
+    ConfigFieldSpec {
         path: &["app", "auto_save_on_close"],
         label: "Save on close",
         description: "Save a file pane's edits instead of asking.",
@@ -331,6 +349,24 @@ pub const FIELDS: &[ConfigFieldSpec] = &[
         description: "The built-in dark or light scheme.",
         kind: FieldKind::Bool,
         default: Some("true"),
+        page: SettingsPage::Appearance,
+        secret: false,
+    },
+    ConfigFieldSpec {
+        path: &["theme", "mode"],
+        label: "Theme",
+        description: "System, Light or Dark.",
+        kind: FieldKind::Enum(&["system", "light", "dark"]),
+        default: Some("dark"),
+        page: SettingsPage::Appearance,
+        secret: false,
+    },
+    ConfigFieldSpec {
+        path: &["theme", "contrast"],
+        label: "Contrast",
+        description: "Default, or a stronger text and border contrast.",
+        kind: FieldKind::Enum(&["default", "strong"]),
+        default: Some("default"),
         page: SettingsPage::Appearance,
         secret: false,
     },
@@ -1394,12 +1430,16 @@ fn app_view(app: &crate::config::AppConfig) -> AppView {
         send_immediately: app.send_immediately,
         interface_layout: app.interface_layout.clone(),
         reduce_motion: app.reduce_motion,
+        font_family: app.font_family.clone(),
+        seasonal_touches: app.seasonal_touches,
     }
 }
 
 fn theme_view(theme: &crate::config::ThemeConfig) -> ThemeView {
     ThemeView {
         dark: Some(theme.dark),
+        mode: theme.mode.clone(),
+        contrast: theme.contrast.clone(),
         preset: theme.preset.clone(),
         accent: theme.accent.clone(),
         primary: theme.primary.clone(),

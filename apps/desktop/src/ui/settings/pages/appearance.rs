@@ -1,25 +1,29 @@
-//! Settings → Appearance: the colour-theme dropdown, the five channel
-//! overrides (each with a swatch that opens the palette), the interface text
-//! scale, and the editor's save-on-close choice.
+//! Settings → Appearance, in the reference's two-card shape.
 //!
-//! The theme row is a real `Select`: its trigger names the palette in force and
-//! the renderer draws an anchored menu of every preset (the current one checked)
-//! through the page-level overlay. Each channel row keeps the editable hex field
-//! and puts a colour square beside it; the square opens an anchored palette of
-//! the active theme's own colours plus the preset accents, with a hex entry and a
-//! reset. Every choice goes through the same document actions as the other
-//! rows (`SetSelect`, `SetText`, `Reset`), so the revision fence, comment
-//! preservation and file-backed truth hold here too. There is no HSV wheel.
+//! The first card is the appearance switches: a monitor/sun/moon theme
+//! segment (System/Light/Dark), the Default/Strong contrast segment, the
+//! bundled-font select, the 12/14/16px size select and the seasonal-touches
+//! switch. The second card is the dark palette: the preset select with its
+//! reset back-arrow, the three channel swatches (Background/Foreground/Accent)
+//! that open the colour popover, and a Code Preview disclosure.
+//!
+//! Every row is the ordinary settings model, so the renderer, keyboard and
+//! writes stay on the same path as the rest of the pages. The colour rows use
+//! the `Text` control shape only because the popover is anchored where the hex
+//! value is drawn; the renderer paints them as the reference's swatch+hex pill
+//! and keeps the actual hex editing inside the popover.
 
 use goble_core::config::ConfigFile;
-use goble_ui::color::ColorU;
-use goble_ui::theme::{Theme, ThemePreset};
+use goble_ui::theme::ThemePreset;
 
 use super::super::fields;
-use super::super::model::{ActionModel, PageModel, RowModel, SectionModel};
+use super::super::model::{ControlModel, PageModel, RowModel, SectionModel};
 use super::super::render::color_palette;
 use super::super::state::{SettingsAction, SettingsUiState, StatusKind};
-use super::{problem_section, slider_row, text_row, toggle_row};
+use super::{problem_section, toggle_row};
+
+/// The appearance page's size choices, in pixels. 14 is the default.
+pub const FONT_SIZES: [u32; 3] = [12, 14, 16];
 
 pub fn page(state: &SettingsUiState) -> PageModel {
     let mut sections = Vec::new();
@@ -27,145 +31,123 @@ pub fn page(state: &SettingsUiState) -> PageModel {
         sections.push(problems);
     }
 
-    // The palette: a real select, rendered as a trigger + anchored menu by the
-    // page overlay. The options are the built-in default plus ThemePreset::ALL;
-    // selecting one writes `theme.preset` and drops the five channel overrides.
-    let options = fields::palette_options();
-    let selected = fields::palette_index(state);
-    let labels: Vec<String> = options.iter().map(|(label, _)| label.clone()).collect();
-    let mut theme_row = RowModel::new(
-        "theme.preset",
-        "Colour theme",
-        "The palette every colour starts from.",
-    )
-    .select("theme.preset", labels, selected);
+    // The first card has no heading of its own: the page title above it is the
+    // reference's "Appearance" label.
+    let mut appearance = SectionModel::new("appearance", "Appearance").without_title();
+
+    let mut theme_row = RowModel::new("appearance.theme", "Theme", "")
+        .segmented(
+            "theme.mode",
+            vec![
+                "System".to_string(),
+                "Light".to_string(),
+                "Dark".to_string(),
+            ],
+            fields::theme_mode_index(state),
+        )
+        .with_segment_icons(["monitor", "sun", "moon"]);
     if state.file_read_only() {
         theme_row = theme_row.disabled();
     }
-    let mut theme_section = SectionModel::new("theme", "Colors & themes")
-        .with_description("A palette sets the base colours.")
-        .with_row(theme_row);
-    if !state.file_read_only() {
-        theme_section = theme_section.with_header_action(ActionModel::new(
-            "Restore defaults",
-            SettingsAction::ResetThemeColours,
-        ));
-    }
-    sections.push(theme_section);
+    appearance = appearance.with_row(theme_row);
 
-    // The five channels, each a real `[theme]` key. The hex field is the same
-    // text control every other page uses; the swatch next to it opens the
-    // anchored palette.
-    let mut channels = SectionModel::new("theme-channels", "Colour channels")
-        .with_description("Each channel overrides one palette colour.");
-    for (key, label, hint) in channel_rows() {
+    let mut contrast = RowModel::new("appearance.contrast", "Contrast", "").segmented(
+        "theme.contrast",
+        vec!["Default".to_string(), "Strong".to_string()],
+        fields::theme_contrast_index(state),
+    );
+    if state.file_read_only() {
+        contrast = contrast.disabled();
+    }
+    appearance = appearance.with_row(contrast);
+
+    let mut font = RowModel::new("appearance.font", "Font", "").select(
+        "app.font_family",
+        fields::font_options(),
+        fields::font_index(state),
+    );
+    if state.file_read_only() {
+        font = font.disabled();
+    }
+    appearance = appearance.with_row(font);
+
+    let scale = fields::app_f64(state, "font_size", 1.0) as f32;
+    let current = (scale * 14.0).round() as u32;
+    let selected = FONT_SIZES
+        .iter()
+        .position(|size| *size == current)
+        .unwrap_or(1);
+    let mut font_size = RowModel::new("appearance.font_size", "Font size", "").select(
+        "app.font_size",
+        FONT_SIZES.iter().map(|size| format!("{size}px")).collect(),
+        selected,
+    );
+    if state.file_read_only() {
+        font_size = font_size.disabled();
+    }
+    appearance = appearance.with_row(font_size);
+
+    appearance = appearance.with_row(toggle_row(
+        state,
+        "app.seasonal_touches",
+        "Seasonal touches",
+        "Small holiday details through Jan 1",
+        false,
+    ));
+    sections.push(appearance);
+
+    // The dark palette card. The preset row always offers its reset
+    // back-arrow, exactly as the reference draws it; the reset restores the
+    // Default base and clears the channel overrides.
+    let mut dark = SectionModel::new("dark-theme", "Dark Theme");
+    let options: Vec<String> = fields::palette_options(state)
+        .into_iter()
+        .map(|(label, _)| label)
+        .collect();
+    let selected = fields::palette_index(state);
+    let mut preset = RowModel::new("theme.preset", "Preset", "")
+        .select("theme.preset", options, selected)
+    .with_reset(SettingsAction::ResetThemeColours);
+    if state.file_read_only() {
+        preset = preset.disabled();
+    }
+    dark = dark.with_row(preset);
+
+    for (key, label) in [
+        ("bg", "Background"),
+        ("primary", "Foreground"),
+        ("accent", "Accent"),
+    ] {
         let path = format!("theme.{key}");
-        let stored = fields::theme_text(state, key);
-        let value = stored.clone().unwrap_or_default();
-        let color = color_palette::channel_color(state, key);
-        let mut row = text_row(state, &path, label, hint, value, "#rrggbb").with_status(
-            StatusKind::Muted,
-            if stored.is_some() {
-                "Overridden in config.toml".to_string()
-            } else {
-                format!("Using the palette's {}", label.to_lowercase())
-            },
-        );
-        if stored.is_some() {
-            row = row.with_reset(SettingsAction::Reset { path: path.clone() });
-        }
+        let value = color_palette::channel_color(state, key).to_hex_string();
+        let mut row = RowModel::new(path.clone(), label, "")
+            .text(&path, value, "#rrggbb")
+            .with_status(StatusKind::Muted, "");
         if state.file_read_only() {
             row = row.disabled();
         }
-        channels = channels.with_row(row);
+        dark = dark.with_row(row);
     }
-    sections.push(channels);
 
-    sections.push(
-        SectionModel::new("text", "Text")
-            .with_row({
-                const SIZES: [u32; 3] = [12, 14, 16];
-                let scale = fields::app_f64(state, "font_size", 1.0) as f32;
-                let current = (scale * 14.0).round() as u32;
-                let selected = SIZES
-                    .iter()
-                    .position(|size| *size == current)
-                    .unwrap_or(1);
-                let labels = SIZES.iter().map(|size| format!("{size} px")).collect();
-                let mut row = RowModel::new(
-                    "app.font_size",
-                    "Font size",
-                    "How large interface text appears.",
-                )
-                .select("app.font_size", labels, selected);
-                if state.file_read_only() {
-                    row = row.disabled();
-                }
-                row
-            })
-            .with_row(toggle_row(
-                state,
-                "app.auto_save_on_close",
-                "Save on close",
-                "Save file edits when closing.",
-                false,
-            ))
-            .with_row(toggle_row(
-                state,
-                "app.reduce_motion",
-                "Reduce motion",
-                "Stop ambient motion in the interface.",
-                false,
-            )),
+    dark = dark.with_row(
+        RowModel::new("theme.code_preview", "Code Preview", "")
+            .disclosure(state.code_preview_open),
     );
-    sections.push(
-        SectionModel::new("files", "This file").with_row(super::open_file_row(
-            ConfigFile::Config,
-            "config.toml",
-            &state.file_line(),
-        )),
-    );
+    sections.push(dark);
+
     PageModel::new(sections)
 }
 
-/// The five channels in the order the page names them:
-/// `(stored key, label, hint)`.
-fn channel_rows() -> Vec<(&'static str, &'static str, &'static str)> {
-    vec![
-        (
-            "accent",
-            "Accent",
-            "The brand colour for focus and actions.",
-        ),
-        ("primary", "Primary", "The main foreground text colour."),
-        (
-            "secondary",
-            "Secondary",
-            "Muted foreground for descriptions and status.",
-        ),
-        ("bg", "Background", "The window and page background."),
-        (
-            "surface",
-            "Surface",
-            "The raised surface behind cards and panes.",
-        ),
-    ]
-}
-
-/// A palette's swatch: the preset's accent, or the built-in base's accent for
-/// the "Default base" choice.
-fn palette_swatch(state: &SettingsUiState, index: usize) -> Option<ColorU> {
-    let options = fields::palette_options();
+/// The appearance page's theme presets, exposed for the page's structure tests
+/// and for the popover's swatch lookup.
+pub fn preset_swatch(state: &SettingsUiState, index: usize) -> Option<goble_ui::color::ColorU> {
+    let options = fields::palette_options(state);
     if let Some(Some(value)) = options.get(index).map(|(_, value)| value.as_deref()) {
         if let Some(preset) = ThemePreset::from_key(value) {
             return Some(preset.accent());
         }
     }
-    Some(if fields::theme_bool(state, "dark", true) {
-        Theme::dark().accent_color()
-    } else {
-        Theme::light().accent_color()
-    })
+    Some(color_palette::channel_color(state, "accent"))
 }
 
 #[cfg(test)]
@@ -173,46 +155,192 @@ mod tests {
     use super::*;
     use crate::ui::settings::model::ControlModel;
 
-    #[test]
-    fn the_theme_row_is_a_select_of_the_presets_and_the_wheel_is_gone() {
-        let state = SettingsUiState::default();
-        let model = page(&state);
-        let theme = model
+    fn row<'a>(model: &'a PageModel, id: &str) -> &'a RowModel {
+        model
             .sections
             .iter()
             .flat_map(|section| section.rows.iter())
-            .find(|row| row.id == "theme.preset")
-            .expect("the theme row");
-        match &theme.control {
-            ControlModel::Select { path, options, .. } => {
-                assert_eq!(path, "theme.preset");
-                assert!(options.iter().any(|option| option == "Goble Night"));
-                assert!(options.iter().any(|option| option == "Tokyo Night"));
-            }
-            other => panic!("the theme row is a select, got {other:?}"),
-        }
-        assert!(
-            !model
-                .interactive_rows()
-                .iter()
-                .any(|row| row.id == "theme.color-wheel"),
-            "the HSV wheel is not on the page"
-        );
-        for key in ["accent", "primary", "secondary", "bg", "surface"] {
-            let row = model
+            .find(|row| row.id == id)
+            .unwrap_or_else(|| panic!("the {id} row"))
+    }
+
+    #[test]
+    fn the_reference_rows_are_on_the_page_in_order() {
+        let state = SettingsUiState::default();
+        let model = page(&state);
+        assert_eq!(
+            model
                 .sections
                 .iter()
-                .flat_map(|section| section.rows.iter())
-                .find(|row| row.id == format!("theme.{key}"))
-                .unwrap_or_else(|| panic!("the {key} channel row"));
-            assert!(
-                row.swatch.is_none(),
-                "the {key} swatch lives inside its hex field, not beside the title"
-            );
-            assert!(
-                matches!(row.control, ControlModel::Text { .. }),
-                "the {key} row keeps a real hex field"
-            );
+                .map(|section| section.title.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Appearance", "Dark Theme"]
+        );
+        assert!(model.sections[0].hide_title);
+        assert_eq!(
+            model.sections[0]
+                .rows
+                .iter()
+                .map(|row| row.label.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "Theme",
+                "Contrast",
+                "Font",
+                "Font size",
+                "Seasonal touches"
+            ]
+        );
+        assert_eq!(
+            model.sections[1]
+                .rows
+                .iter()
+                .map(|row| row.label.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "Preset",
+                "Background",
+                "Foreground",
+                "Accent",
+                "Code Preview"
+            ]
+        );
+    }
+
+    #[test]
+    fn theme_and_contrast_are_icon_and_text_segments() {
+        let state = SettingsUiState::default();
+        let model = page(&state);
+        let theme = row(&model, "appearance.theme");
+        assert_eq!(theme.segment_icons, vec!["monitor", "sun", "moon"]);
+        match &theme.control {
+            ControlModel::Segmented {
+                path,
+                options,
+                selected,
+                ..
+            } => {
+                assert_eq!(path, "theme.mode");
+                assert_eq!(options, &vec!["System", "Light", "Dark"]);
+                assert_eq!(*selected, 2, "the dark config selects Dark");
+            }
+            other => panic!("Theme is segmented: {other:?}"),
+        }
+        let contrast = row(&model, "appearance.contrast");
+        assert!(contrast.segment_icons.is_empty());
+        assert!(matches!(
+            &contrast.control,
+            ControlModel::Segmented { path, .. } if path == "theme.contrast"
+        ));
+    }
+
+    #[test]
+    fn font_and_size_are_selects_with_the_reference_values() {
+        let state = SettingsUiState::default();
+        let model = page(&state);
+        match &row(&model, "appearance.font").control {
+            ControlModel::Select {
+                path,
+                options,
+                selected,
+                ..
+            } => {
+                assert_eq!(path, "app.font_family");
+                assert_eq!(selected, &0);
+                assert_eq!(options.first().map(String::as_str), Some("Google Sans"));
+                assert!(options.iter().any(|option| option == "Roboto"));
+                assert!(options.iter().any(|option| option == "Hack"));
+            }
+            other => panic!("Font is a select: {other:?}"),
+        }
+        match &row(&model, "appearance.font_size").control {
+            ControlModel::Select {
+                path,
+                options,
+                selected,
+                ..
+            } => {
+                assert_eq!(path, "app.font_size");
+                assert_eq!(options, &vec!["12px", "14px", "16px"]);
+                assert_eq!(*selected, 1);
+            }
+            other => panic!("Font size is a select: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn seasonal_touches_is_a_toggle_with_the_reference_hint() {
+        let state = SettingsUiState::default();
+        let model = page(&state);
+        let seasonal = row(&model, "app.seasonal_touches");
+        assert_eq!(seasonal.hint, "Small holiday details through Jan 1");
+        assert!(matches!(
+            seasonal.control,
+            ControlModel::Toggle { ref path, .. } if path == "app.seasonal_touches"
+        ));
+    }
+
+    #[test]
+    fn the_dark_theme_rows_are_swatch_controls_with_default_hex_values() {
+        let state = SettingsUiState::default();
+        let model = page(&state);
+        for (id, label) in [
+            ("theme.bg", "Background"),
+            ("theme.primary", "Foreground"),
+            ("theme.accent", "Accent"),
+        ] {
+            let row = row(&model, id);
+            assert_eq!(row.label, label);
+            match &row.control {
+                ControlModel::Text { value, .. } => {
+                    assert!(value.starts_with('#'), "{id} shows hex: {value}");
+                    assert_eq!(value.len(), 7);
+                }
+                other => panic!("{label} is a colour control: {other:?}"),
+            }
+        }
+        assert_eq!(
+            row(&model, "theme.bg")
+                .control
+                .text_value()
+                .unwrap_or_default(),
+            "#000000"
+        );
+        assert_eq!(
+            row(&model, "theme.primary")
+                .control
+                .text_value()
+                .unwrap_or_default(),
+            "#ffffff"
+        );
+    }
+
+    #[test]
+    fn the_preset_row_always_has_its_reset_and_the_disclosure_starts_closed() {
+        let state = SettingsUiState::default();
+        let model = page(&state);
+        let preset = row(&model, "theme.preset");
+        assert_eq!(
+            preset.reset,
+            Some(SettingsAction::ResetThemeColours),
+            "the reference keeps the back-arrow even on the default preset"
+        );
+        assert!(matches!(
+            row(&model, "theme.code_preview").control,
+            ControlModel::Disclosure { open: false, .. }
+        ));
+    }
+}
+
+trait TextValue {
+    fn text_value(&self) -> Option<String>;
+}
+
+impl TextValue for ControlModel {
+    fn text_value(&self) -> Option<String> {
+        match self {
+            ControlModel::Text { value, .. } => Some(value.clone()),
+            _ => None,
         }
     }
 }

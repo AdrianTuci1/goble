@@ -516,6 +516,8 @@ pub struct SettingsUiState {
     pub integrations: Vec<goble_core::integration::IntegrationSnapshot>,
     /// Whether the Appearance page's theme-preset list is open.
     pub theme_select_open: bool,
+    /// Whether the Appearance page's Code Preview disclosure is open.
+    pub code_preview_open: bool,
     /// The theme menu's open flag, shared with the element that owns it. The
     /// element tree is rebuilt every frame, so the flag has to outlive one
     /// build; the plain `theme_select_open` above remains the state action's
@@ -636,6 +638,7 @@ impl Default for SettingsUiState {
             harnesses: Vec::new(),
             integrations: Vec::new(),
             theme_select_open: false,
+            code_preview_open: false,
             theme_select_menu: Rc::new(RefCell::new(false)),
             color_picker_drag: Rc::new(RefCell::new(None)),
             color_preview: Rc::new(RefCell::new(None)),
@@ -1071,6 +1074,8 @@ pub enum SettingsAction {
     // ---- appearance -----------------------------------------------------
     /// Open or close the theme-preset list.
     ToggleThemeSelect(bool),
+    /// Open or close the Code Preview disclosure.
+    ToggleCodePreview(bool),
 
     // ---- models ---------------------------------------------------------
     NewModel,

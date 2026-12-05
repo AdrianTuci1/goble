@@ -733,8 +733,10 @@ pub fn build_chrome_row(
             .with_child(sidebar_bar)
             .with_child(
                 Expanded::new(
+                    // The band stays the general topbar's Surface; only the
+                    // title and its trailing controls are absent.
                     Container::new(Empty::new().finish())
-                        .with_background(Fill::Solid(app.theme.color(ColorToken::Bg)))
+                        .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
                         .finish(),
                 )
                 .finish(),

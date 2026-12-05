@@ -300,7 +300,7 @@ fn agents_view(
         app,
         state,
         actions,
-        "dots-horizontal",
+        "apps-add",
         "Customizations",
         "sidebar.customizations",
     );

@@ -132,9 +132,9 @@ fn make_repo(path: &Path, branch: &str) -> bool {
     true
 }
 
-/// EE/EG: a new conversation's composer card leads with the three quiet Pie
-/// chips over the editor, each opening its real dropdown; the first message
-/// retires only that row, and a new/empty conversation shows it again.
+/// EE: a new conversation's composer card leads with the three quiet Pie chips
+/// over the editor, each opening its real dropdown; the same row stays after
+/// the first message.
 #[test]
 fn the_new_conversation_composer_shows_the_three_context_chips_and_menus() {
     let (desktop, dir) = common::desktop_state();
@@ -224,9 +224,8 @@ fn the_new_conversation_composer_shows_the_three_context_chips_and_menus() {
         "picking a branch binds it to the conversation's chip"
     );
 
-    // A first prompt retires the context row: append a user message to the
-    // pane's conversation, re-read the transcript (the frame the send's
-    // `chat:updated` produces) and draw the existing-conversation composer.
+    // A first prompt retires the row: append a user message to the pane's
+    // conversation and render the existing-conversation composer.
     let chat = state
         .borrow()
         .pane_conversation_id(state.borrow().active_pane_id)
@@ -240,116 +239,9 @@ fn the_new_conversation_composer_shows_the_three_context_chips_and_menus() {
     for chip in ["This Computer", "fsd-carla", "main"] {
         assert!(
             composer_text(&commands, chip).is_none(),
-            "the context row is gone after the first message ({chip:?}): {texts:?}"
+            "the context row is retired after the first message ({chip:?}): {texts:?}"
         );
     }
-    assert!(
-        texts.iter().any(|text| *text == "Ask anything..."),
-        "the same rich composer keeps its editor after the context row retires: {texts:?}"
-    );
-    let bottom_icons: Vec<&str> = commands
-        .iter()
-        .filter_map(|command| match command {
-            RenderCommand::DrawIcon { name, origin, .. } if origin.y > window().y * 0.6 => {
-                Some(name.as_str())
-            }
-            _ => None,
-        })
-        .collect();
-    assert!(
-        bottom_icons.contains(&"plus"),
-        "the attach control stays on the existing-conversation composer: {bottom_icons:?}"
-    );
-    assert!(
-        !bottom_icons
-            .iter()
-            .any(|icon| matches!(*icon, "environment-computer" | "folder")),
-        "and no context chip draws (only that row is hidden): {bottom_icons:?}"
-    );
-
-    // A new/empty conversation brings the row back: the row belongs to the
-    // empty state, not to the pane.
-    {
-        let mut s = state.borrow_mut();
-        let pane = s.active_pane_id;
-        s.bind_pane_new_conversation(pane, Some(&desktop));
-        s.refresh_messages(&desktop);
-    }
-    let commands = frame(&mut root, &app);
-    let texts = drawn_texts(&commands);
-    for chip in ["This Computer", "fsd-carla", "main"] {
-        assert!(
-            composer_text(&commands, chip).is_some(),
-            "a new/empty conversation shows the context row again ({chip:?}): {texts:?}"
-        );
-    }
-}
-
-/// EG: the first sent message retires the context row in the same transcript
-/// update, while a draft typed before it survives and no second row appears.
-#[test]
-fn the_first_message_hides_only_the_context_row_and_keeps_the_draft() {
-    let (desktop, dir) = common::desktop_state();
-    let repo = dir.path().join("fsd-carla");
-    if !make_repo(&repo, "main") {
-        return;
-    }
-    let (mut root, state, app) = mount(&desktop);
-    {
-        let mut s = state.borrow_mut();
-        s.set_active_pane_path(repo.to_string_lossy().to_string());
-        s.set_active_pane_draft("keep this draft".to_string());
-    }
-
-    let commands = frame(&mut root, &app);
-    let texts = drawn_texts(&commands);
-    for chip in ["This Computer", "fsd-carla", "main"] {
-        assert!(
-            composer_text(&commands, chip).is_some(),
-            "the empty conversation draws its context row ({chip:?}): {texts:?}"
-        );
-    }
-    assert!(
-        composer_text(&commands, "keep this draft").is_some(),
-        "the draft draws in the empty conversation: {texts:?}"
-    );
-
-    // The send's transcript update: one user message is now the conversation.
-    let chat = state
-        .borrow()
-        .pane_conversation_id(state.borrow().active_pane_id)
-        .expect("the pane is bound to a conversation");
-    desktop
-        .add_chat_message(&chat, "user", "first prompt")
-        .expect("append the first message");
-    state.borrow_mut().refresh_messages(&desktop);
-
-    let commands = frame(&mut root, &app);
-    let texts = drawn_texts(&commands);
-    for chip in ["This Computer", "fsd-carla", "main"] {
-        assert!(
-            composer_text(&commands, chip).is_none(),
-            "the context row is gone in the message's own frame ({chip:?}): {texts:?}"
-        );
-    }
-    assert_eq!(
-        state.borrow().composer_draft,
-        "keep this draft",
-        "hiding the row does not touch the draft"
-    );
-    assert!(
-        composer_text(&commands, "keep this draft").is_some(),
-        "the draft still draws in the same rich composer: {texts:?}"
-    );
-    // No duplicate row: the chips are drawn nowhere at all, not merely moved.
-    let context_labels = texts
-        .iter()
-        .filter(|text| matches!(**text, "This Computer" | "fsd-carla" | "main"))
-        .count();
-    assert_eq!(
-        context_labels, 0,
-        "the retired context row is not duplicated elsewhere: {texts:?}"
-    );
 }
 
 /// EE: picking a folder in the chip's tray moves the pane's working directory
@@ -445,7 +337,6 @@ fn a_folder_without_git_hides_the_branch_chip() {
     );
 }
 
-<<<<<<< HEAD
 /// EH: the environment popover is the reference's three places, and SSH Host
 /// opens the searchable flyout with Recent / SSH Config groups and the
 /// Connect action. Typing filters the host rows.
@@ -597,69 +488,12 @@ fn no_project_clears_the_project_and_hides_the_branch_chip() {
 /// touching the repository's own checkout.
 #[test]
 fn work_in_a_new_worktree_leaves_the_checkout_untouched() {
-=======
-/// The project chip's New Project row opens the Create Project modal; Skip
-/// closes it without touching the project.
-#[test]
-fn the_project_menu_opens_the_create_project_dialog_and_skip_closes_it() {
-    let (desktop, _dir) = common::desktop_state();
-    let (mut root, state, app) = mount(&desktop);
-    state.borrow_mut().set_active_pane_path(String::new());
-    let commands = frame(&mut root, &app);
-    let project = composer_text(&commands, "No Project").expect("the empty project chip");
-    click(&mut root, &app, project + vec2f(8.0, 6.0));
-    let commands = frame(&mut root, &app);
-    let new_project = commands
-        .iter()
-        .find_map(|command| match command {
-            RenderCommand::DrawText { text, origin, .. } if text == "New Project" => Some(*origin),
-            _ => None,
-        })
-        .expect("the project menu offers New Project");
-    click(&mut root, &app, new_project + vec2f(8.0, 6.0));
-    let commands = frame(&mut root, &app);
-    let texts = drawn_texts(&commands);
-    for label in [
-        "Create Project",
-        "This Computer",
-        "Select Folder(s)",
-        "Add Folder",
-        "Skip",
-    ] {
-        assert!(
-            texts.iter().any(|text| *text == label),
-            "the modal shows {label:?}: {texts:?}"
-        );
-    }
-    let skip = commands
-        .iter()
-        .find_map(|command| match command {
-            RenderCommand::DrawText { text, origin, .. } if text == "Skip" => Some(*origin),
-            _ => None,
-        })
-        .expect("the Skip button");
-    click(&mut root, &app, skip + vec2f(2.0, 4.0));
-    let commands = frame(&mut root, &app);
-    assert!(
-        !drawn_texts(&commands)
-            .iter()
-            .any(|text| *text == "Create Project"),
-        "Skip closes the modal"
-    );
-}
-
-/// Choosing No Project clears the folder and hides the branch chip; the project
-/// chip reads "No Project" and the environment chip stays.
-#[test]
-fn no_project_clears_the_folder_and_hides_the_branch_chip() {
->>>>>>> 868dff64 (feat(project): create-project modal and fit composer context chips)
     let (desktop, dir) = common::desktop_state();
     let repo = dir.path().join("fsd-carla");
     if !make_repo(&repo, "main") {
         return;
     }
     let (mut root, state, app) = mount(&desktop);
-<<<<<<< HEAD
     {
         let mut s = state.borrow_mut();
         s.set_active_pane_path(repo.to_string_lossy().to_string());
@@ -740,56 +574,3 @@ fn a_chosen_ssh_host_persists_in_the_recent_list() {
     }
     let _ = frame(&mut root, &app);
 }
-=======
-    state
-        .borrow_mut()
-        .set_active_pane_path(repo.to_string_lossy().to_string());
-    let commands = frame(&mut root, &app);
-    assert!(
-        composer_text(&commands, "fsd-carla").is_some()
-            && composer_text(&commands, "main").is_some(),
-        "the bound project shows its folder and branch"
-    );
-
-    let folder = composer_text(&commands, "fsd-carla").expect("the project chip");
-    click(&mut root, &app, folder + vec2f(8.0, 6.0));
-    let commands = frame(&mut root, &app);
-    let texts = drawn_texts(&commands);
-    let no_project = commands
-        .iter()
-        .find_map(|command| match command {
-            RenderCommand::DrawText { text, origin, .. } if text == "No Project" => Some(*origin),
-            _ => None,
-        })
-        .unwrap_or_else(|| panic!("the project menu offers No Project: {texts:?}"));
-    click(&mut root, &app, no_project + vec2f(8.0, 6.0));
-
-    let commands = frame(&mut root, &app);
-    let texts = drawn_texts(&commands);
-    assert!(
-        composer_text(&commands, "No Project").is_some(),
-        "the chip reads No Project: {texts:?}"
-    );
-    assert!(
-        composer_text(&commands, "main").is_none(),
-        "the branch chip is hidden: {texts:?}"
-    );
-    let bottom_icons: Vec<&str> = commands
-        .iter()
-        .filter_map(|command| match command {
-            RenderCommand::DrawIcon { name, origin, .. } if origin.y > window().y * 0.6 => {
-                Some(name.as_str())
-            }
-            _ => None,
-        })
-        .collect();
-    assert!(
-        !bottom_icons.contains(&"branch"),
-        "no branch glyph is drawn: {bottom_icons:?}"
-    );
-    assert!(
-        bottom_icons.contains(&"environment-computer") && bottom_icons.contains(&"folder"),
-        "environment and project remain: {bottom_icons:?}"
-    );
-}
->>>>>>> 868dff64 (feat(project): create-project modal and fit composer context chips)

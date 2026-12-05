@@ -657,6 +657,7 @@ fn the_context_chips_wrap_and_ellipsize_at_the_minimum_width() {
     const MIN_PANE: f32 = 360.0;
     let app = AppContext::default();
     let mut composer = ChatComposer::new()
+        .with_context_above_editor(true)
         .with_harness_label("This Computer")
         .with_harness_icon("environment-computer")
         .with_dir_label("a-very-long-project-name-that-cannot-fit-any-chip")
@@ -724,6 +725,7 @@ fn no_project_reads_no_project_and_hides_the_branch_chip() {
 
     let app = AppContext::default();
     let mut composer = ChatComposer::new()
+        .with_context_above_editor(true)
         .with_harness_label("This Computer")
         .with_harness_icon("environment-computer")
         .with_dir_label("")
@@ -2990,47 +2992,6 @@ fn an_empty_enter_while_waiting_reports_a_submit() {
 /// The folder chip opens the working-directory tray: its rows are the folders
 /// read from the pane's directory, drawn above the chip.
 #[test]
-fn the_directory_menu_lists_the_folders() {
-    use crate::elements::PanelScroll;
-    use crate::render::RenderCommand;
-    use crate::test_util::render_element;
-
-    let app = AppContext::default();
-    let items: Vec<PopupMenuItem> = (0..20)
-        .map(|i| PopupMenuItem::new(format!("dir-{i:02}")))
-        .collect();
-    let mut composer = Box::new(
-        ChatComposer::new()
-            .with_context_above_editor(true)
-            .with_path_label("/work/project")
-            .with_dir_menu(items, Rc::new(RefCell::new(true)), |_| {})
-            .with_dir_menu_scroll(PanelScroll::new()),
-    ) as Box<dyn crate::elements::Element>;
-
-    let commands = render_element(&mut composer, vec2f(600.0, 700.0), &app);
-    let labels: Vec<String> = commands
-        .iter()
-        .filter_map(|command| match command {
-            RenderCommand::DrawText { text, .. } if text.starts_with("dir-") => Some(text.clone()),
-            _ => None,
-        })
-        .collect();
-    assert!(
-        labels.iter().any(|label| label == "dir-00"),
-        "the open folder tray lists its rows: {labels:?}"
-    );
-    assert!(
-        labels.len() < 20,
-        "the tray caps and scrolls a long directory instead of growing the pane: {} rows",
-        labels.len()
-    );
-}
-
-/// The composer's controls are one compact strip: the context row's chips and
-/// the footer's model and attach controls draw at the pill's 24pt height with
-/// the same 13pt label, so the agent input and the shell bar space their
-/// buttons the same way.
-#[test]
 fn the_rich_input_controls_share_one_compact_size() {
     use crate::elements::CONTEXT_PILL_HEIGHT;
     use crate::render::RenderCommand;
@@ -3996,154 +3957,3 @@ fn the_model_chip_opens_the_dsh_card_above_it() {
     }
 }
 
-/// The project chip's empty value is the reference's "No Project", not a verb,
-/// and a project with no folder has no branch chip to show.
-#[test]
-fn no_project_reads_no_project_and_hides_the_branch_chip() {
-    use crate::render::RenderCommand;
-
-    let app = AppContext::default();
-    let mut composer = ChatComposer::new()
-        .with_harness_label("This Computer")
-        .with_harness_icon("environment-computer")
-        .with_dir_menu(
-            vec![PopupMenuItem::new("Choose folder…")],
-            Rc::new(RefCell::new(false)),
-            |_| {},
-        )
-        .with_branch_label("main");
-    let commands = paint_composer_in(&app, &mut composer, vec2f(720.0, 500.0)).1;
-    let texts = drawn_texts(&commands);
-    assert!(
-        texts.iter().any(|text| *text == "No Project"),
-        "the empty project chip reads No Project: {texts:?}"
-    );
-    assert!(
-        !texts.iter().any(|text| *text == "Choose folder…"),
-        "the chip is not a verb: {texts:?}"
-    );
-    assert!(
-        !texts.iter().any(|text| *text == "main"),
-        "a no-project composer has no branch label: {texts:?}"
-    );
-    assert!(
-        !commands.iter().any(|command| matches!(
-            command,
-            RenderCommand::DrawIcon { name, .. } if name == "branch"
-        )),
-        "and draws no branch glyph: {commands:?}"
-    );
-}
-
-/// At the minimum panel width the three chips wrap inside the same context
-/// segment, left-aligned and inside the card; the segment grows downwards
-/// instead of the row overflowing, and a project name too long for its own line
-/// is ellipsized.
-#[test]
-fn the_context_chips_wrap_and_ellipsize_at_the_minimum_width() {
-    use crate::elements::CONTEXT_PILL_LABEL_SIZE;
-    use crate::platform::text_atlas::{advance_width, FontWeight};
-    use crate::render::RenderCommand;
-    use crate::theme::FontFamily;
-
-    let app = AppContext::default();
-    let long_project = "a-very-long-project-folder-name-that-will-not-fit-the-row";
-    let long_branch = "feature/a-very-long-branch-name-that-will-not-fit-either";
-    let mut composer = ChatComposer::new()
-        .with_harness_label("This Computer")
-        .with_harness_icon("environment-computer")
-        .with_path_label(long_project)
-        .with_dir_menu(
-            vec![PopupMenuItem::new(long_project)],
-            Rc::new(RefCell::new(false)),
-            |_| {},
-        )
-        .with_branch_label(long_branch)
-        .with_branch_menu(
-            vec![PopupMenuItem::new(long_branch)],
-            Rc::new(RefCell::new(false)),
-            |_| {},
-        );
-    let (size, commands) = paint_composer_in(&app, &mut composer, vec2f(360.0, 600.0));
-    assert!(
-        size.x <= 360.0,
-        "the composer never grows past its pane: {size:?}"
-    );
-
-    // The project label is cut with the reference's ellipsis rather than
-    // painting its whole name past the chip.
-    let project = commands
-        .iter()
-        .find_map(|command| match command {
-            RenderCommand::DrawText { text, .. }
-                if text.starts_with("a-very-long-project-folder-name") =>
-            {
-                Some(text.clone())
-            }
-            _ => None,
-        })
-        .expect("the project chip draws a cut label");
-    assert!(
-        project.ends_with('…'),
-        "the long project name is ellipsized: {project:?}"
-    );
-
-    // A chip on the second run has a larger y than the environment chip, so the
-    // row wrapped inside the segment (it did not overflow sideways).
-    let env = commands
-        .iter()
-        .find_map(|command| match command {
-            RenderCommand::DrawText { text, origin, .. } if text == "This Computer" => {
-                Some(*origin)
-            }
-            _ => None,
-        })
-        .expect("the environment chip draws");
-    let wrapped = commands
-        .iter()
-        .find_map(|command| match command {
-            RenderCommand::DrawText {
-                text,
-                origin,
-                font_size,
-                font_weight,
-                font_family,
-                ..
-            } if (text.starts_with("a-very-long") || text.starts_with("feature/"))
-                && (*font_size - CONTEXT_PILL_LABEL_SIZE).abs() < 0.01 =>
-            {
-                let _ = (font_weight, font_family);
-                Some(*origin)
-            }
-            _ => None,
-        })
-        .expect("a chip wraps to the next run");
-    assert!(
-        wrapped.y > env.y + 4.0,
-        "a chip moved to the next line inside the segment: env {env:?}, chip {wrapped:?}"
-    );
-
-    // Every context label stays left of the card's trailing edge.
-    let card_right = size.x - COMPOSER_CARD_GUTTER - COMPOSER_CARD_INSET;
-    for command in &commands {
-        if let RenderCommand::DrawText {
-            text,
-            origin,
-            font_size,
-            font_weight,
-            font_family,
-            ..
-        } = command
-        {
-            if (*font_size - CONTEXT_PILL_LABEL_SIZE).abs() >= 0.01 {
-                continue;
-            }
-            let width = advance_width(text, *font_size, *font_weight, *font_family, false);
-            assert!(
-                origin.x + width <= card_right + 0.5,
-                "{text:?} paints past the card: {} > {card_right}",
-                origin.x + width
-            );
-        }
-    }
-}

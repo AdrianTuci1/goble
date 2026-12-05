@@ -584,11 +584,9 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
     // the bottom edge of the window.
     // 689: while Automations owns the content area, the general topbar to the
     // right of the sidebar is hidden; only the sidebar column remains.
-    // Settings owns the window while open: the general topbar is not built,
-    // so it can neither paint nor take input behind the settings surface.
-    if !state.settings_overlay_open {
-        shell_col = shell_col.with_child(chrome::build_chrome_row(app, state, actions));
-    }
+    // The general topbar stays mounted above the Settings sheet: the sheet
+    // begins under it (see the overlay's top inset) and never disables it.
+    shell_col = shell_col.with_child(chrome::build_chrome_row(app, state, actions));
     shell_col = shell_col.with_child(Expanded::new(body).finish());
 
     let on_close_crons = actions.on_close_crons.clone();

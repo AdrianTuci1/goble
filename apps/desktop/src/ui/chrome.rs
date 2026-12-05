@@ -620,13 +620,31 @@ pub fn build_chrome_row(
     // only when an update is actually available.
     if state.update.available.is_some() || state.update.ready_version.is_some() {
         let dispatch = actions.settings.dispatch.clone();
-        let label = Text::new("Update now")
-            .with_font_size(12.0)
-            .with_weight(FontWeight::Medium)
-            .with_theme_color(ColorToken::Text, app)
+        let label = Flex::row()
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(6.0)
+            .with_child(
+                Text::new("Update now")
+                    .with_font_size(12.0)
+                    .with_weight(FontWeight::Medium)
+                    .with_theme_color(ColorToken::Text, app)
+                    .finish(),
+            )
+            .with_child(
+                Icon::new("download")
+                    .with_size(14.0)
+                    .with_theme_color(ColorToken::Text, app)
+                    .finish(),
+            )
             .finish();
+        // The live accent (a custom one from Settings, else the preset's own
+        // accent), not the neutral UI token.
+        let accent = app
+            .theme
+            .custom_accent
+            .unwrap_or_else(|| app.theme.accent.color());
         let pill = Container::new(label)
-            .with_background(Fill::Solid(app.theme.color(ColorToken::Accent)))
+            .with_background(Fill::Solid(accent))
             .with_corner_radius(12.0)
             .with_padding(EdgeInsets::new(10.0, 3.0, 10.0, 3.0))
             .finish();

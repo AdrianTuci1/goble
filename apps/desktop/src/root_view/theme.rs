@@ -21,12 +21,24 @@ impl RootView {
         let s = self.state.borrow();
         // The System choice has no portable OS hook in this build, so it keeps
         // the stored dark base; Light and Dark force their own scheme.
-        let dark = match fields::theme_text(&s.settings, "mode").as_deref() {
-            Some("light") => false,
-            Some("dark") => true,
-            _ => s.settings_dark_mode,
+        let forced_dark = match fields::theme_text(&s.settings, "mode").as_deref() {
+            Some("light") => Some(false),
+            Some("dark") => Some(true),
+            _ => None,
         };
-        let mut theme = match s.theme_preset.as_deref().and_then(ThemePreset::from_key) {
+        let dark = forced_dark.unwrap_or(s.settings_dark_mode);
+        let preset = s
+            .theme_preset
+            .as_deref()
+            .and_then(ThemePreset::from_key)
+            // An explicit Light/Dark choice wins over a preset of the other
+            // lightness, so the Theme segment always changes the running UI.
+            .filter(|preset| {
+                forced_dark
+                    .map(|dark| (*preset == ThemePreset::GobleDay) != dark)
+                    .unwrap_or(true)
+            });
+        let mut theme = match preset {
             Some(preset) => Theme::preset(preset),
             None if dark => Theme::dark(),
             None => Theme::light(),

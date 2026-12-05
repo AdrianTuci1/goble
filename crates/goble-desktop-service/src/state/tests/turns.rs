@@ -5,7 +5,8 @@ use goble_core::harness::ToolCallStatus;
 use crate::state::turns::build_chat_turn;
 
 use super::{
-    command_suspension, command_suspension_with_runner, tmp_state, tool_messages, wait_for_bus_event,
+    command_suspension, command_suspension_with_runner, tmp_state, tool_messages,
+    wait_for_bus_event,
 };
 
 /// The token totals a conversation's model calls reported are readable from the
@@ -58,9 +59,9 @@ fn a_turn_logs_the_selected_permission_mode_it_sent_to_the_harness() {
         .expect("the mode-aware turn starts");
     let logs = state.get_logs();
     assert!(
-        logs.iter().any(|entry| entry
-            .message
-            .contains("permission: turn on") && entry.message.ends_with("uses plan")),
+        logs.iter()
+            .any(|entry| entry.message.contains("permission: turn on")
+                && entry.message.ends_with("uses plan")),
         "the app logs the mode it sent to the harness: {logs:?}"
     );
 }
@@ -84,7 +85,10 @@ fn run_chat_turn_unregistered_harness_errors() {
         None,
         Some("nope"),
     );
-    assert!(err.is_err(), "an unregistered harness must error, not run locally");
+    assert!(
+        err.is_err(),
+        "an unregistered harness must error, not run locally"
+    );
 }
 
 #[test]
@@ -214,7 +218,11 @@ fn a_sub_agent_lifecycle_sequence_is_emitted_with_its_fields_intact() {
     assert_eq!(finished[0]["subagent_id"], "child-1");
     assert_eq!(finished[0]["status"], "completed");
     assert_eq!(finished[0]["output"], "all good");
-    assert_eq!(finished[0].get("error"), None, "a completion carries no error");
+    assert_eq!(
+        finished[0].get("error"),
+        None,
+        "a completion carries no error"
+    );
     assert_eq!(finished[0]["duration_ms"], 900);
     assert_eq!(finished[0]["turns"], 3);
     assert_eq!(finished[0]["tool_calls"], 2);
@@ -427,9 +435,9 @@ fn run_chat_turn_runs_registered_byoh_harness() {
                 {
                     saw_reply = true;
                 }
-                goble_daemon_protocol::DaemonEvent::TraceFinished { session_id: sid, .. }
-                    if sid == &session_id =>
-                {
+                goble_daemon_protocol::DaemonEvent::TraceFinished {
+                    session_id: sid, ..
+                } if sid == &session_id => {
                     break;
                 }
                 _ => {}
@@ -569,5 +577,26 @@ fn chat_turn_carries_selected_medium_and_project() {
     assert_eq!(
         turn.permission_mode, "plan",
         "the turn carries the selected approval mode, not a service default"
+    );
+}
+
+/// The composer's Teamwork switch is app state persisted in the settings
+/// store, not a transient composer cell: the value set by one frame is read by
+/// the next rebuild and by the next turn's harness construction.
+#[test]
+fn agent_teamwork_round_trips_through_the_settings_store() {
+    let (_dir, state) = tmp_state();
+    assert!(!state.get_agent_teamwork(), "teamwork starts off");
+    state.set_agent_teamwork(true).expect("persist teamwork on");
+    assert!(
+        state.get_agent_teamwork(),
+        "the next read sees the persisted on"
+    );
+    state
+        .set_agent_teamwork(false)
+        .expect("persist teamwork off");
+    assert!(
+        !state.get_agent_teamwork(),
+        "the next read sees the persisted off"
     );
 }

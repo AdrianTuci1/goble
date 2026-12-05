@@ -617,6 +617,8 @@ impl UiState {
             automations_filter: std::rc::Rc::new(std::cell::Cell::new(0)),
             automations_new_menu_open: std::rc::Rc::new(std::cell::RefCell::new(false)),
             automations_highlight: 0,
+            customizations_open: false,
+            customizations_restore_sidebar: None,
             project_menu_open: Rc::new(RefCell::new(false)),
             changed_files_open: Rc::new(RefCell::new(false)),
             settings_overlay_open: false,

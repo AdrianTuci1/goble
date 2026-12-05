@@ -41,7 +41,9 @@ const MAX_EXPLANATION_WORDS: usize = 10;
 
 /// The output-token cap for the title request. A subject is a handful of words,
 /// so the auxiliary call stays cheap next to the turn it describes.
-pub const MAX_TITLE_TOKENS: u32 = 48;
+// Reasoning models spend part of this on hidden reasoning; the visible title
+// is still a few words. The old 48-token cap produced empty answers.
+pub const MAX_TITLE_TOKENS: u32 = 512;
 
 /// Sampling temperature for the title request: a little variation without
 /// drifting into commentary.
@@ -699,7 +701,7 @@ mod tests {
         assert_eq!(request.provider, "openai");
         assert_eq!(request.model, "gpt-4o-mini");
         assert_eq!(request.max_tokens, Some(MAX_TITLE_TOKENS));
-        assert!(request.max_tokens.expect("a cap") <= 64);
+        assert!(request.max_tokens.expect("a cap") <= 512);
         assert!(request.tools.is_empty());
         assert_eq!(
             request.messages[0].role,

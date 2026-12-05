@@ -17,9 +17,9 @@ use super::actions::{AiActions, MediaActions, ProjectsActions, UiActions};
 use super::snapshot::{AiSnapshot, MediaSnapshot, ProjectsSnapshot, UiSnapshot};
 use super::types::AppTab;
 use super::{
-    agent_dashboard, chat, chrome, connectors, crons, hosts, inbox, media, model_form, new_project,
-    onboarding, panes, session_menu, settings, shell, shortcuts_help, sidebar, vault,
-    CONNECTORS_WIDTH,
+    agent_dashboard, chat, chrome, connectors, crons, customizations, hosts, inbox, media,
+    model_form, new_project, onboarding, panes, session_menu, settings, shell, shortcuts_help,
+    sidebar, vault, CONNECTORS_WIDTH,
 };
 
 /// Keeps the shell behind an open modal from reacting to the pointer's hover,
@@ -526,9 +526,12 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
         shell::build_workspace_surface(app, row, sidebar_left_inset)
     };
     // 682-685: Automations replaces the workspace + side panel as a full
-    // content page; the sidebar stays visible and usable.
+    // content page; the sidebar stays visible and usable. Customizations is
+    // the same kind of page and exclusive with it, so only one can be drawn.
     let main: Box<dyn Element> = if state.automations_open {
         crons::build_automations_page(app, state, actions)
+    } else if state.customizations_open {
+        customizations::build_customizations_page(app, state, actions)
     } else {
         main
     };
@@ -4757,7 +4760,7 @@ mod tests {
             goble_ui::theme::Theme::light(),
         ] {
             let mut app = AppContext::default();
-            app.theme = theme;
+            app.theme = theme.clone();
             let (mut root, state, _dir) = app_root_for(&app);
             let size = vec2f(1200.0, 800.0);
             {
@@ -5244,7 +5247,9 @@ mod tests {
             })
             .expect("the Side Question chip");
         let plus = icon_x("plus").expect("the add button");
-        let menu = icon_x("panel-right-outline").expect("the side-panel toggle");
+        let menu = icon_x("panel-right-filled")
+            .or_else(|| icon_x("panel-right-outline"))
+            .expect("the side-panel toggle");
         assert!(terminal < side_question, "the chips keep strip order");
         assert!(
             plus > side_question,
@@ -5253,6 +5258,50 @@ mod tests {
         assert!(
             menu - plus > 20.0,
             "the + stays left of the trailing icons: plus {plus}, menu {menu}"
+        );
+    }
+
+    /// 1199: with the tab row full, the `+` stops 20–30 px before the
+    /// window-control group and the controls are never pushed off the bar.
+    #[test]
+    fn the_add_button_stops_before_the_controls_when_the_strip_is_full() {
+        let app = AppContext::default();
+        let (mut root, state, _dir) = app_root();
+        {
+            let mut s = state.borrow_mut();
+            s.right_sidebar_open = true;
+            for kind in [
+                SideTabKind::Terminal,
+                SideTabKind::Files,
+                SideTabKind::Browser,
+                SideTabKind::Agent,
+                SideTabKind::Review,
+                SideTabKind::Terminal,
+            ] {
+                s.add_side_tab(kind);
+            }
+        }
+        let commands = render_element(&mut root, vec2f(1100.0, 900.0), &app);
+        let icon_x = |name: &str| -> Option<f32> {
+            commands.iter().find_map(|command| match command {
+                RenderCommand::DrawIcon {
+                    name: drawn,
+                    origin,
+                    ..
+                } if *drawn == name && origin.y < crate::ui::chrome::CHROME_HEIGHT => {
+                    Some(origin.x)
+                }
+                _ => None,
+            })
+        };
+        let plus = icon_x("plus").expect("the add button");
+        let menu = icon_x("panel-right-filled")
+            .or_else(|| icon_x("panel-right-outline"))
+            .expect("the side-panel toggle");
+        let gap = menu - plus;
+        assert!(
+            gap > 20.0 && gap < 120.0,
+            "the + stays clear of the controls when the strip is full: {gap}"
         );
     }
 
@@ -5367,6 +5416,339 @@ mod tests {
             s.conversations[0].name, "Beta title",
             "Escape keeps the name"
         );
+    }
+
+    /// 1217-1220: the inline editor is one clipped line. Entry selects the
+    /// whole title once and pins the view at its beginning; Right/End scroll a
+    /// long title to its end and Home returns to the start; a later frame with
+    /// the same state does not re-select. Dark and light.
+    #[test]
+    fn the_inline_title_selects_once_and_scrolls_with_the_caret() {
+        let title = "Logic Pro MCP Control and Deep House Production Session with Arrangement Notes";
+        for theme in [goble_ui::theme::Theme::dark(), goble_ui::theme::Theme::light()] {
+            let mut app = AppContext::default();
+            app.theme = theme.clone();
+            let (mut root, state, _dir) = app_root_for(&app);
+            {
+                let mut s = state.borrow_mut();
+                s.conversations = vec![goble_ui::ConversationEntry::new(
+                    "title-id",
+                    title,
+                    "",
+                    "1d",
+                )];
+                s.selected_id = Some("title-id".to_string());
+            }
+            let size = vec2f(900.0, 700.0);
+            let commands = render_element(&mut root, size, &app);
+            let origin = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText { origin, text, .. }
+                        if text.starts_with("Logic Pro") && origin.y < crate::ui::chrome::CHROME_HEIGHT =>
+                    {
+                        Some(*origin)
+                    }
+                    _ => None,
+                })
+                .expect("the resting topbar title");
+            click(&mut root, &app, origin + vec2f(4.0, 4.0));
+
+            let commands = render_element(&mut root, size, &app);
+            let clip = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::ClipRect(rect)
+                        if rect.min_y() < crate::ui::chrome::CHROME_HEIGHT
+                            && rect.width() > 20.0
+                            && rect.height() < 28.0 =>
+                    {
+                        Some(*rect)
+                    }
+                    _ => None,
+                })
+                .expect("the one-line title viewport");
+            let run = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText {
+                        origin,
+                        text,
+                        max_width,
+                        ..
+                    } if text.starts_with("Logic Pro") && origin.y < crate::ui::chrome::CHROME_HEIGHT => {
+                        Some((*origin, *max_width))
+                    }
+                    _ => None,
+                })
+                .expect("the title run");
+            assert!(
+                run.1.is_infinite(),
+                "the title stays one unwrapped line ({theme:?})"
+            );
+            assert!(
+                (run.0.x - clip.min_x()).abs() < 0.5,
+                "entry shows the beginning of the title ({theme:?}): {:?} vs {clip:?}",
+                run.0
+            );
+            {
+                let s = state.borrow();
+                let rename = s.sidebar_rename.as_ref().expect("the inline editor");
+                assert!(rename.select_all, "entry selects the title once ({theme:?})");
+                assert_eq!(rename.scroll, 0.0, "entry starts at offset 0 ({theme:?})");
+                assert_eq!(
+                    rename.caret,
+                    title.chars().count(),
+                    "entry keeps the selection's insertion point at the end ({theme:?})"
+                );
+            }
+
+            // Right-arrow clears the one-time selection and reveals the end.
+            let mut ctx = EventContext::default();
+            let _ = root.dispatch_event(
+                &DispatchedEvent::KeyDown {
+                    key: "ArrowRight".to_string(),
+                    modifiers: Default::default(),
+                },
+                &mut ctx,
+                &app,
+            );
+            let (caret, scroll, selected) = {
+                let s = state.borrow();
+                let rename = s.sidebar_rename.as_ref().unwrap();
+                (rename.caret, rename.scroll, rename.select_all)
+            };
+            assert!(!selected, "the selection is cleared after the move ({theme:?})");
+            assert_eq!(caret, title.chars().count(), "Right lands at the end ({theme:?})");
+            assert!(scroll > 0.0, "the field scrolls to show the end ({theme:?})");
+
+            let commands = render_element(&mut root, size, &app);
+            let clip = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::ClipRect(rect)
+                        if rect.min_y() < crate::ui::chrome::CHROME_HEIGHT
+                            && rect.width() > 20.0
+                            && rect.height() < 28.0 =>
+                    {
+                        Some(*rect)
+                    }
+                    _ => None,
+                })
+                .expect("the one-line viewport");
+            let beam = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::FillRect { rect, color, .. }
+                        if *color == app.theme.color(ColorToken::Focus)
+                            && (rect.width() - 1.0).abs() < 0.5
+                            && rect.height() > 10.0 =>
+                    {
+                        Some(*rect)
+                    }
+                    _ => None,
+                })
+                .expect("the title caret");
+            assert!(
+                beam.min_x() >= clip.min_x() - 0.5 && beam.max_x() <= clip.max_x() + 0.5,
+                "the end caret is visible inside the clipped box ({theme:?}): \
+                 {beam:?} vs {clip:?}"
+            );
+
+            // A later frame from the same state is not re-selected.
+            let _ = render_element(&mut root, size, &app);
+            assert!(
+                !state
+                    .borrow()
+                    .sidebar_rename
+                    .as_ref()
+                    .unwrap()
+                    .select_all,
+                "select_all does not come back every frame ({theme:?})"
+            );
+
+            // Home returns to the start with offset 0.
+            let _ = root.dispatch_event(
+                &DispatchedEvent::KeyDown {
+                    key: "Home".to_string(),
+                    modifiers: Default::default(),
+                },
+                &mut ctx,
+                &app,
+            );
+            let (caret, scroll) = {
+                let s = state.borrow();
+                let rename = s.sidebar_rename.as_ref().unwrap();
+                (rename.caret, rename.scroll)
+            };
+            assert_eq!(caret, 0, "Home lands at the start ({theme:?})");
+            assert_eq!(scroll, 0.0, "Home clears the scroll ({theme:?})");
+            let commands = render_element(&mut root, size, &app);
+            let clip = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::ClipRect(rect)
+                        if rect.min_y() < crate::ui::chrome::CHROME_HEIGHT
+                            && rect.width() > 20.0
+                            && rect.height() < 28.0 =>
+                    {
+                        Some(*rect)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            let start = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText { origin, text, .. }
+                        if text.starts_with("Logic Pro")
+                            && origin.y < crate::ui::chrome::CHROME_HEIGHT =>
+                    {
+                        Some(*origin)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            assert!(
+                (start.x - clip.min_x()).abs() < 0.5,
+                "Home shows the beginning again ({theme:?}): {start:?} vs {clip:?}"
+            );
+
+            // End scrolls back to the far end.
+            let _ = root.dispatch_event(
+                &DispatchedEvent::KeyDown {
+                    key: "End".to_string(),
+                    modifiers: Default::default(),
+                },
+                &mut ctx,
+                &app,
+            );
+            let (caret, scroll) = {
+                let s = state.borrow();
+                let rename = s.sidebar_rename.as_ref().unwrap();
+                (rename.caret, rename.scroll)
+            };
+            assert_eq!(caret, title.chars().count(), "End lands at the end ({theme:?})");
+            assert!(scroll > 0.0, "End scrolls the field ({theme:?})");
+        }
+    }
+
+    /// 1220/1221: the editor keeps the resting pill's width exactly, and in a
+    /// narrow window its clipped text stops before the More control. Dark and
+    /// light.
+    #[test]
+    fn the_inline_title_matches_the_pill_and_never_reaches_more() {
+        let title = "Logic Pro MCP Control and Deep House Production Session with Arrangement Notes";
+        for theme in [goble_ui::theme::Theme::dark(), goble_ui::theme::Theme::light()] {
+            let mut app = AppContext::default();
+            app.theme = theme.clone();
+            let (mut root, state, _dir) = app_root_for(&app);
+            {
+                let mut s = state.borrow_mut();
+                s.conversations = vec![goble_ui::ConversationEntry::new(
+                    "title-id",
+                    title,
+                    "",
+                    "1d",
+                )];
+                s.selected_id = Some("title-id".to_string());
+                let pane = s.active_pane_id;
+                s.pane_runtime.entry(pane).or_default().messages = vec![
+                    ChatMessage::new(ChatRole::User, vec![ChatFragment::text("Hello")]),
+                ];
+            }
+            let size = vec2f(760.0, 600.0);
+            let commands = render_element(&mut root, size, &app);
+            let origin = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText { origin, text, .. }
+                        if text.starts_with("Logic Pro") && origin.y < crate::ui::chrome::CHROME_HEIGHT =>
+                    {
+                        Some(*origin)
+                    }
+                    _ => None,
+                })
+                .expect("the resting title");
+            // Hovering draws the resting pill's rounded band, whose width is
+            // the width the editor must keep.
+            let hovered = render_at(&mut root, &app, size, origin + vec2f(4.0, 4.0));
+            let pill = hovered
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::FillRect { rect, color, .. }
+                        if *color == app.theme.color(ColorToken::Selected)
+                            && rect.min_y() < crate::ui::chrome::CHROME_HEIGHT
+                            && rect.height() > 20.0
+                            && rect.height() < 30.0
+                            && rect.width() > 20.0 =>
+                    {
+                        Some(*rect)
+                    }
+                    _ => None,
+                })
+                .expect("the hovered resting pill");
+
+            click(&mut root, &app, origin + vec2f(4.0, 4.0));
+            let commands = render_element(&mut root, size, &app);
+            let clip = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::ClipRect(rect)
+                        if rect.min_y() < crate::ui::chrome::CHROME_HEIGHT
+                            && rect.width() > 20.0
+                            && rect.height() < 28.0 =>
+                    {
+                        Some(*rect)
+                    }
+                    _ => None,
+                })
+                .expect("the editor viewport");
+            assert!(
+                ((clip.width() + 20.0) - pill.width()).abs() < 1.5,
+                "the editor is the resting pill's width ({theme:?}): \
+                 editor {:.1} vs pill {:.1}",
+                clip.width() + 20.0,
+                pill.width()
+            );
+            let more = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawIcon { origin, name, .. }
+                        if name == "ellipsis-vertical" && origin.y < crate::ui::chrome::CHROME_HEIGHT =>
+                    {
+                        Some(*origin)
+                    }
+                    _ => None,
+                })
+                .expect("the More button");
+            assert!(
+                clip.max_x() + 10.0 < more.x,
+                "the clipped title stops before More in a narrow window ({theme:?}): \
+                 clip ends {:.1}, More glyph at {:.1}",
+                clip.max_x() + 10.0,
+                more.x
+            );
+            let run = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText {
+                        origin,
+                        text,
+                        max_width,
+                        ..
+                    } if text.starts_with("Logic Pro") && origin.y < crate::ui::chrome::CHROME_HEIGHT => {
+                        Some((*origin, *max_width))
+                    }
+                    _ => None,
+                })
+                .expect("the edited title");
+            assert!(run.1.is_infinite(), "the edited title is one line ({theme:?})");
+            assert!(
+                run.0.x >= clip.min_x() - 0.5,
+                "the title starts inside its clip ({theme:?})"
+            );
+        }
     }
 
     /// 203/206: the open review panel's trailing cluster is exactly the More
@@ -6135,7 +6517,219 @@ mod tests {
         {
             let s = state.borrow();
             assert!(!s.automations_open, "Customizations leaves Automations");
-            assert!(s.settings_overlay_open);
+            assert!(
+                s.customizations_open,
+                "Customizations is its own page, not Settings"
+            );
+            assert!(
+                !s.settings_overlay_open,
+                "Customizations does not open the Settings overlay"
+            );
+            assert_eq!(
+                s.customizations_restore_sidebar,
+                Some(true),
+                "opening Customizations remembers the side-panel state"
+            );
+        }
+    }
+
+    /// EW: the sidebar Customizations row uses the DSH More glyph (three
+    /// horizontal dots), and its click opens the app's own intentionally empty
+    /// page — not Settings. The general topbar band stays with no title and no
+    /// trailing controls, exactly as it does while Automations owns the page.
+    #[test]
+    fn customizations_row_uses_the_more_glyph_and_opens_the_empty_page() {
+        let app = AppContext::default();
+        let (mut root, state, _dir) = app_root();
+        let size = vec2f(1200.0, 900.0);
+        let _ = render_element(&mut root, size, &app);
+        let commands = render_element(&mut root, size, &app);
+        let label = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. }
+                    if text == "Customizations" && origin.x < 260.0 =>
+                {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the Customizations row");
+        assert!(
+            commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::DrawIcon { name, origin, .. }
+                    if name == "dots-horizontal"
+                        && origin.x < 260.0
+                        && (origin.y - label.y).abs() < 24.0
+            )),
+            "the Customizations row leads with the three-dot More glyph"
+        );
+
+        click(&mut root, &app, label + vec2f(8.0, 6.0));
+        {
+            let s = state.borrow();
+            assert!(s.customizations_open, "the row opens its own page");
+            assert!(
+                !s.settings_overlay_open,
+                "Customizations is not the Settings overlay"
+            );
+            assert!(!s.automations_open, "the two pages are exclusive");
+            assert_eq!(
+                s.customizations_restore_sidebar,
+                Some(false),
+                "opening remembers the side-panel state to restore"
+            );
+        }
+
+        // The first frame after the click settles the page; the next is the
+        // steady one the empty state is measured in.
+        let _ = render_element(&mut root, size, &app);
+        let commands = render_element(&mut root, size, &app);
+        let texts = drawn_texts(&commands);
+        assert!(
+            texts.iter().any(|text| text == "No customizations yet"),
+            "the empty state title: {texts:?}"
+        );
+        assert!(
+            texts.iter()
+                .any(|text| text == crate::ui::customizations::CUSTOMIZATIONS_HINT),
+            "the muted one-line hint: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|text| text == "Automation tasks"),
+            "the Automations page is not drawn underneath"
+        );
+
+        // The topbar band is present but empty on the content side: no panel
+        // title and none of the trailing controls.
+        let sidebar_width = state.borrow().sidebar_width;
+        let topbar_content: Vec<String> = commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { origin, text, .. }
+                    if origin.y < crate::ui::chrome::CHROME_HEIGHT
+                        && origin.x > sidebar_width =>
+                {
+                    Some(format!("text {text:?}"))
+                }
+                RenderCommand::DrawIcon { origin, name, .. }
+                    if origin.y < crate::ui::chrome::CHROME_HEIGHT
+                        && origin.x > sidebar_width =>
+                {
+                    Some(format!("icon {name:?}"))
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(
+            topbar_content.is_empty(),
+            "the content topbar shows no title or right controls: {topbar_content:?}"
+        );
+        let surface = app.theme.color(ColorToken::Surface);
+        assert!(
+            commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::FillRect { rect, color, .. }
+                    if *color == surface
+                        && rect.min_y() <= 0.5
+                        && rect.max_y() >= crate::ui::chrome::CHROME_HEIGHT - 0.5
+                        && rect.max_x() > sidebar_width + 100.0
+            )),
+            "the general topbar's Surface band still spans the content area"
+        );
+    }
+
+    /// EW: Customizations is exclusive with Automations and Settings in both
+    /// directions, and picking a conversation from the sidebar returns to the
+    /// conversation (closing the page and restoring the side panel it hid).
+    #[test]
+    fn customizations_is_exclusive_and_a_conversation_click_returns() {
+        let app = AppContext::default();
+        let (mut root, state, _dir) = app_root();
+        let size = vec2f(1200.0, 900.0);
+        {
+            let mut s = state.borrow_mut();
+            s.right_sidebar_open = true;
+            s.conversations = vec![goble_ui::elements::ConversationEntry::new(
+                "customizations-chat",
+                "Plan the launch",
+                "A conversation outside the page",
+                "now",
+            )];
+        }
+        let click_sidebar = |root: &mut Box<dyn Element>, label: &str| {
+            let commands = render_element(root, size, &app);
+            let origin = commands
+                .iter()
+                .filter_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. }
+                        if text == label && origin.x < 260.0 =>
+                    {
+                        Some(*origin)
+                    }
+                    _ => None,
+                })
+                .min_by(|a, b| a.y.total_cmp(&b.y))
+                .unwrap_or_else(|| panic!("{label:?} in the sidebar"));
+            click(root, &app, origin + vec2f(8.0, 6.0));
+        };
+
+        click_sidebar(&mut root, "Customizations");
+        {
+            let s = state.borrow();
+            assert!(s.customizations_open);
+            assert_eq!(s.customizations_restore_sidebar, Some(true));
+            assert!(!s.right_sidebar_open, "the page hides the side panel");
+        }
+
+        // Opening Settings closes Customizations.
+        state.borrow_mut().open_settings_tab(None);
+        {
+            let s = state.borrow();
+            assert!(!s.customizations_open, "Settings closes Customizations");
+            assert!(s.settings_overlay_open, "Settings is the target surface");
+        }
+
+        // Opening Customizations closes the Settings sheet.
+        state.borrow_mut().toggle_customizations();
+        {
+            let s = state.borrow();
+            assert!(s.customizations_open);
+            assert!(!s.settings_overlay_open, "the Settings sheet is closed");
+        }
+
+        // Opening Automations closes Customizations.
+        state.borrow_mut().toggle_automations();
+        {
+            let s = state.borrow();
+            assert!(s.automations_open, "Automations owns the page");
+            assert!(!s.customizations_open, "Customizations is closed");
+        }
+
+        // ... and opening Customizations closes Automations.
+        state.borrow_mut().toggle_customizations();
+        {
+            let s = state.borrow();
+            assert!(s.customizations_open);
+            assert!(!s.automations_open);
+        }
+
+        // Selecting a conversation is navigation: the page closes, the side
+        // panel comes back and the conversation is the surface on screen.
+        click_sidebar(&mut root, "Plan the launch");
+        {
+            let s = state.borrow();
+            assert!(
+                !s.customizations_open,
+                "a conversation click closes Customizations"
+            );
+            assert_eq!(s.customizations_restore_sidebar, None);
+            assert_eq!(
+                s.selected_id.as_deref(),
+                Some("customizations-chat"),
+                "the conversation is the surface on screen"
+            );
         }
     }
 

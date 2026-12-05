@@ -383,6 +383,8 @@ pub struct UiActions {
     pub on_inline_title_rename: Rc<RefCell<dyn FnMut(String)>>,
     /// The Rename dialog's draft changed.
     pub on_session_rename_draft: Rc<RefCell<dyn FnMut(String)>>,
+    /// The inline title editor's caret/scroll/selection changed.
+    pub on_session_rename_caret: Rc<RefCell<dyn FnMut(usize, f32, bool)>>,
     /// Commit the Rename dialog (Enter or its Rename button).
     pub on_session_rename_commit: Rc<RefCell<dyn FnMut()>>,
     /// Cancel the Rename dialog (Escape or its backdrop).
@@ -601,6 +603,8 @@ pub struct UiActions {
     pub on_cron_toggle: Rc<RefCell<dyn FnMut(String, bool)>>,
     /// Toggle the sidebar's Automations popover.
     pub on_toggle_automations: Rc<RefCell<dyn FnMut()>>,
+    /// Toggle the sidebar's own Customizations page (not Settings).
+    pub on_toggle_customizations: Rc<RefCell<dyn FnMut()>>,
     /// Begin dragging the sidebar divider at the given pointer x.
     pub on_sidebar_drag_start: Rc<RefCell<dyn FnMut(f32)>>,
     /// Move the divider while dragging, given the pointer x.

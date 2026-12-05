@@ -565,6 +565,24 @@ pub fn build_agent_chat(
                 }
             }
         })
+        // A changed-file row opens its file in the side panel's file tab. The
+        // diff stores repository-relative paths, so resolve them against the
+        // pane's working directory; an absolute path is used as it is.
+        .with_on_open_changed_file({
+            let open = actions.on_open_file_side.clone();
+            let cwd = session.composer_path.clone();
+            move |path: String| {
+                let resolved = if std::path::Path::new(&path).is_absolute() {
+                    path
+                } else {
+                    std::path::Path::new(&cwd)
+                        .join(&path)
+                        .to_string_lossy()
+                        .to_string()
+                };
+                (open.borrow_mut())(resolved);
+            }
+        })
         // The end-of-turn artifact card opens through the Artifacts list's own
         // action: one opener for every surface that shows a `.goble` document.
         .with_on_open_artifact({
@@ -599,7 +617,21 @@ pub fn build_agent_chat(
         .with_on_action(chat_action_relay(
             on_open_url,
             actions.on_copy_terminal.clone(),
-            actions.on_explorer_file_click.clone(),
+            {
+                let open = actions.on_open_file_side.clone();
+                let cwd = session.composer_path.clone();
+                Rc::new(std::cell::RefCell::new(move |path: String| {
+                    let resolved = if std::path::Path::new(&path).is_absolute() {
+                        path
+                    } else {
+                        std::path::Path::new(&cwd)
+                            .join(&path)
+                            .to_string_lossy()
+                            .to_string()
+                    };
+                    (open.borrow_mut())(resolved);
+                })) as Rc<std::cell::RefCell<dyn FnMut(String)>>
+            },
             Some(on_open_sub_agent.clone()),
             Some(on_stop_sub_agent.clone()),
             Some(on_stop_tool),
@@ -778,6 +810,13 @@ pub fn build_agent_chat(
             });
             chat = chat.with_composer_model_tray(tray);
         }
+        // The footer's own teamwork switch: one real, persisted app-wide mode.
+        {
+            let on_toggle_teamwork = actions.on_toggle_agent_teamwork.clone();
+            chat = chat.with_composer_teamwork(state.agent_teamwork, move |enabled| {
+                (on_toggle_teamwork.borrow_mut())(enabled);
+            });
+        }
         // The approval policy is the native agent's too: a CLI harness decides
         // its own approvals, so the always-approve control would write a
         // setting nothing in the conversation reads.
@@ -814,6 +853,9 @@ pub fn build_agent_chat(
             .with_on_fork(move || (on_fork.borrow_mut())(pane_id));
     }
     if pane_id == crate::state::SIDE_AGENT_PANE_ID {
+        // A side question is a quick aside, not a workspace: no environment /
+        // project / branch row, even while it is empty.
+        chat = chat.with_context_row(false);
         // The side question's provenance: each user bubble leads with the main
         // turn it started from, and the footer carries the queue-into-main
         // action beside Fork and Usage.
@@ -1953,7 +1995,6 @@ mod composer_wiring_tests {
         );
     }
 }
-
 
 /// The height `pane_id` gets inside a possibly split-down pane tree.
 fn pane_content_height(pane: &crate::ui::Pane, target: u64, total: f32) -> f32 {

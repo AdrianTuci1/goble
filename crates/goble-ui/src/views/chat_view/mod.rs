@@ -25,8 +25,8 @@ use goble_core::harness::CommandDecision;
 use goble_core::llm::TokenUsage;
 use goble_core::ssh_command::SshSession;
 
-mod builder;
 mod artifact_card;
+mod builder;
 mod changed_files_card;
 mod composer_overlay;
 mod element;
@@ -182,6 +182,8 @@ pub struct ChatView {
     changed_files_open: Rc<RefCell<bool>>,
     /// Opens the existing review pane from the turn's changed-files card.
     on_review_changes: Option<Rc<RefCell<dyn FnMut()>>>,
+    /// A changed-file row opens that file in the side panel's file tab.
+    on_open_changed_file: Option<Rc<RefCell<dyn FnMut(String)>>>,
     /// Opens the `.goble` document an end-of-turn artifact card names.
     on_open_artifact: Option<Rc<RefCell<dyn FnMut(String)>>>,
     /// Whether the usage pill's details panel is open. App-owned so it survives
@@ -251,6 +253,10 @@ pub struct ChatView {
     /// and their thinking levels) instead of one flat list. `None` keeps the
     /// flat band.
     composer_model_tray: Option<ComposerModelTray>,
+    /// The app's persisted agent-teamwork mode and the callback a footer press
+    /// reports to. `None` leaves the composer's switch out.
+    composer_teamwork: Option<bool>,
+    on_composer_teamwork: Option<Rc<RefCell<dyn FnMut(bool) + 'static>>>,
     /// The composer's attach (`+`) card: its app-owned open flag and keyboard
     /// highlight. `None` on a view that leaves the cell with the composer's own
     /// (short-lived) session — the app always passes one so the card survives
@@ -374,6 +380,9 @@ pub struct ChatView {
     /// header above it keeps the full pane width. `false` — a standalone view
     /// or an element test — leaves the whole view at the width it is given.
     content_lane: bool,
+    /// Draw the composer's context row (environment/project/branch) while the
+    /// conversation is empty. A side question keeps it off.
+    context_row: bool,
     /// The committed content width for this view's pane, if the user dragged
     /// the lane's invisible edge there. `None` leaves the view on the lane's
     /// aspect-ratio width (the host owns this per pane).
@@ -437,6 +446,7 @@ impl ChatView {
             composer_anchor: Rc::new(RefCell::new(None)),
             changed_files_open: Rc::new(RefCell::new(false)),
             on_review_changes: None,
+            on_open_changed_file: None,
             on_open_artifact: None,
             usage: TokenUsage::default(),
             usage_last_call: None,
@@ -468,6 +478,8 @@ impl ChatView {
             composer_model_index: Rc::new(RefCell::new(0)),
             on_select_model_item: None,
             composer_model_tray: None,
+            composer_teamwork: None,
+            on_composer_teamwork: None,
             composer_attach_menu_open: None,
             composer_attach_menu_highlight: None,
             composer_harness_label: None,
@@ -532,6 +544,7 @@ impl ChatView {
             show_composer: true,
             on_escape: None,
             content_lane: false,
+            context_row: true,
             content_lane_pref: None,
             content_lane_dragging: false,
             content_lane_drag_edge: None,

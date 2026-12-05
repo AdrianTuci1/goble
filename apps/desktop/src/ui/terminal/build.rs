@@ -9,14 +9,14 @@ use goble_terminal::SearchMatch;
 use goble_ui::elements::terminal_block::terminal_filter_bar;
 use goble_ui::elements::{
     AppContext, Axis, Container, CrossAxisAlignment, Divider, EdgeInsets, Element, Empty, Expanded,
-    Fill, Flex, MainAxisAlignment, MainAxisSize, Scrollable, SearchInput, SizeConstraint, Stack,
-    TerminalBlockCursor, TerminalBlockPlumbing, TerminalCursorShape, TerminalFilter,
-    TerminalTextSelection, TerminalTextStyle, Text, TopbarButton,
+    Fill, Flex, MainAxisAlignment, MainAxisSize, PopupMenu, PopupMenuItem, Scrollable, SearchInput,
+    SizeConstraint, Stack, TerminalBlockCursor, TerminalBlockPlumbing, TerminalCursorShape,
+    TerminalFilter, TerminalTextSelection, TerminalTextStyle, Text, TopbarButton,
 };
 use goble_ui::geometry::Vector2F;
 use goble_ui::theme::{ColorToken, FontFamily, SpacingToken};
 
-use crate::terminal::{Cell, FindBar, Selection, TerminalMode, TerminalRegistry};
+use crate::terminal::{Cell, ContextMenu, FindBar, Selection, TerminalMode, TerminalRegistry};
 use crate::ui::chat;
 
 use super::blocks::{section_data, styled_section_data};
@@ -503,6 +503,7 @@ impl TerminalView {
                 .with_text_style(TerminalTextStyle::new(FONT_SIZE, LINE_HEIGHT)),
             pressed: None,
             last_cell: None,
+            press_position: None,
             pointer: None,
             root: None,
             size: None,
@@ -697,12 +698,11 @@ impl TerminalView {
                 .with_cell_pixels(cell_width().round(), row_pitch.round())
                 .with_geometry(Rc::clone(&self.geometry))
                 .finish();
-            self.root = Some(
-                Container::new(surface)
-                    .with_padding(EdgeInsets::uniform(lg))
-                    .with_background(Fill::Solid(app.theme.color(ColorToken::Bg)))
-                    .finish(),
-            );
+            let content = Container::new(surface)
+                .with_padding(EdgeInsets::uniform(lg))
+                .with_background(Fill::Solid(app.theme.color(ColorToken::Bg)))
+                .finish();
+            self.root = Some(self.with_context_menu(content, pane_ui.context_menu.as_ref()));
             return;
         }
 
@@ -1041,7 +1041,69 @@ impl TerminalView {
         let content = Container::new(outer.finish())
             .with_background(Fill::Solid(app.theme.color(ColorToken::Bg)))
             .finish();
-        self.root = Some(content);
+        self.root = Some(self.with_context_menu(content, pane_ui.context_menu.as_ref()));
+    }
+}
+
+impl TerminalView {
+    /// Put the pane's right-click menu over its content, hung at the point the
+    /// pointer opened it. The menu is exactly Copy and Paste: Copy is disabled
+    /// when nothing is selected, Paste when the clipboard snapshot the menu was
+    /// opened with is empty. It registers under the window's one open-menu id,
+    /// so an outside press or Escape closes it through the shared path.
+    fn with_context_menu(
+        &self,
+        content: Box<dyn Element>,
+        menu: Option<&ContextMenu>,
+    ) -> Box<dyn Element> {
+        let Some(menu) = menu else {
+            return content;
+        };
+        let pane_id = self.pane_id;
+        let copy_enabled = self.terminal.borrow().has_copy_selection(pane_id);
+        let paste_text = menu.paste_text().map(str::to_string);
+
+        let copy_terminal = Rc::clone(&self.terminal);
+        let copy_handler = Rc::clone(&self.on_copy);
+        let mut copy_item = PopupMenuItem::new("Copy").with_on_select(move || {
+            let text = copy_terminal.borrow().copy_text(pane_id);
+            copy_terminal.borrow_mut().close_context_menu(pane_id);
+            if let Some(text) = text {
+                (copy_handler.borrow_mut())(text);
+            }
+        });
+        if !copy_enabled {
+            copy_item = copy_item.disabled();
+        }
+
+        let paste_terminal = Rc::clone(&self.terminal);
+        let paste = paste_text.clone().unwrap_or_default();
+        let mut paste_item = PopupMenuItem::new("Paste").with_on_select(move || {
+            paste_terminal
+                .borrow_mut()
+                .paste_into_shell(pane_id, &paste);
+            paste_terminal.borrow_mut().close_context_menu(pane_id);
+        });
+        if paste_text.is_none() {
+            paste_item = paste_item.disabled();
+        }
+
+        let close_terminal = Rc::clone(&self.terminal);
+        let popup = PopupMenu::new(
+            Empty::new().with_size(Vector2F::zero()).finish(),
+            vec![copy_item, paste_item],
+        )
+        .with_open(Rc::new(RefCell::new(true)))
+        .with_menu_id(super::TERMINAL_CONTEXT_MENU_ID)
+        .with_on_close(move || {
+            close_terminal.borrow_mut().close_context_menu(pane_id);
+        })
+        .with_panel_offset(Vector2F::new(0.0, -8.0))
+        .finish();
+        Stack::new()
+            .with_children(vec![content])
+            .with_overlay(popup, Vector2F::new(menu.anchor.0, menu.anchor.1))
+            .finish()
     }
 }
 

@@ -666,8 +666,21 @@ pub fn build_automations_page(
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
         .with_child(content)
         .finish();
-    Container::new(centered)
+    // The Automations view is a rounded content sheet like the workspace: it
+    // keeps the shell's trailing/bottom inset and radius, with the page's own
+    // background inside.
+    let page = Container::new(centered)
         .with_background(Fill::Solid(app.theme.color(ColorToken::Bg)))
         .with_padding(EdgeInsets::uniform(PAGE_PAD))
+        .with_corner_radius(crate::ui::shell::WORKSPACE_RADIUS)
+        .finish();
+    Container::new(page)
+        .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
+        .with_padding(EdgeInsets::new(
+            0.0,
+            0.0,
+            crate::ui::shell::WORKSPACE_MARGIN,
+            crate::ui::shell::WORKSPACE_MARGIN,
+        ))
         .finish()
 }

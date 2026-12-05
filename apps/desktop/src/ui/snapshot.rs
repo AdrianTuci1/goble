@@ -605,6 +605,9 @@ pub struct UiSnapshot {
     pub automations_filter: std::rc::Rc<std::cell::Cell<usize>>,
     pub automations_new_menu_open: std::rc::Rc<std::cell::RefCell<bool>>,
     pub automations_highlight: usize,
+    /// Whether the Customizations page owns the content area. It is its own
+    /// full page, exclusive with Automations and Settings.
+    pub customizations_open: bool,
     pub project_menu_open: Rc<RefCell<bool>>,
     /// The chat changed-files card's fold.
     pub changed_files_open: Rc<RefCell<bool>>,

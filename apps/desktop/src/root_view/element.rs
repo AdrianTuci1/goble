@@ -280,6 +280,11 @@ impl Element for RootView {
                     self.redraw_requested = true;
                     return true;
                 }
+                if state.customizations_open {
+                    state.leave_customizations();
+                    self.redraw_requested = true;
+                    return true;
+                }
                 // AG: Escape hides the topmost floating file window (it docks
                 // back into the layout its close control docks into).
                 let floating = state.spaces.get(state.active_space).and_then(|space| {

@@ -261,6 +261,36 @@ fn main() -> anyhow::Result<()> {
                 SettingsCategory::General,
             ),
             (
+                "conversation-title-entry",
+                vec2f(900.0, 700.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "conversation-title-typed",
+                vec2f(900.0, 700.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "conversation-title-arrow-end",
+                vec2f(900.0, 700.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "conversation-title-arrow-home",
+                vec2f(900.0, 700.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "conversation-title-narrow",
+                vec2f(760.0, 600.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
                 "spotlight",
                 vec2f(1182.0, 667.0),
                 false,
@@ -551,6 +581,18 @@ fn main() -> anyhow::Result<()> {
             (
                 "automations-empty",
                 vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "customizations-empty",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "customizations-narrow",
+                vec2f(760.0, 900.0),
                 false,
                 SettingsCategory::General,
             ),
@@ -1002,7 +1044,21 @@ fn main() -> anyhow::Result<()> {
                 }
                 if name.starts_with("conversation-title") {
                     s.selected_id = Some("spot-1".to_string());
-                    if name == "conversation-title-edit" {
+                    // The new editor scenes need a title wider than the box so
+                    // the entry/scroll evidence is visible in the crop.
+                    if name != "conversation-title-pill"
+                        && name != "conversation-title-hover"
+                        && name != "conversation-title-edit"
+                    {
+                        if let Some(entry) = s
+                            .conversations
+                            .iter_mut()
+                            .find(|entry| entry.id == "spot-1")
+                        {
+                            entry.name = "Logic Pro MCP Control and Deep House Production Session with Arrangement Notes".to_string();
+                        }
+                    }
+                    if name != "conversation-title-pill" && name != "conversation-title-hover" {
                         s.begin_inline_rename("spot-1");
                     }
                 }
@@ -1357,6 +1413,11 @@ fn main() -> anyhow::Result<()> {
                     s.right_sidebar_open = false;
                     s.crons.clear();
                 }
+                if name == "customizations-empty" || name == "customizations-narrow" {
+                    // The real state path: open the page and close the other
+                    // full surfaces, so the shot is the click's steady state.
+                    s.open_customizations();
+                }
                 if name == "topbar-nav-back" {
                     s.nav_back.push("previous-conversation".to_string());
                     s.nav_forward.clear();
@@ -1403,6 +1464,8 @@ fn main() -> anyhow::Result<()> {
                                 created_at: "2026-12-01T10:00:00Z".to_string(),
                                 updated_at: "2026-12-01T10:30:00Z".to_string(),
                                 source: goble_app::state::ArtifactSource::Workspace,
+                                plan: None,
+                                message_id: None,
                             }],
                         );
                     }
@@ -1458,6 +1521,8 @@ fn main() -> anyhow::Result<()> {
                                     created_at: "2026-12-01T10:00:00Z".to_string(),
                                     updated_at: format!("2026-12-01T10:3{index}:00Z"),
                                     source: goble_app::state::ArtifactSource::Workspace,
+                                    plan: None,
+                                    message_id: None,
                                 }
                             })
                             .collect();
@@ -2047,6 +2112,62 @@ fn main() -> anyhow::Result<()> {
             let _ = raster::render_element_to_png(
                 &assets, &app, &mut root, size.x, size.y, 1.0, None, &path,
             );
+            if name.starts_with("conversation-title-") {
+                let mut ctx = EventContext;
+                match name {
+                    "conversation-title-typed" => {
+                        // Select-all is on: this deletes the whole title, then
+                        // types a fresh one at offset 0.
+                        let _ = root.dispatch_event(
+                            &DispatchedEvent::KeyDown {
+                                key: "Backspace".to_string(),
+                                modifiers: Default::default(),
+                            },
+                            &mut ctx,
+                            &app,
+                        );
+                        for ch in ["S", "e", "s", "s", "i", "o", "n"] {
+                            let _ = root.dispatch_event(
+                                &DispatchedEvent::KeyDown {
+                                    key: ch.to_string(),
+                                    modifiers: Default::default(),
+                                },
+                                &mut ctx,
+                                &app,
+                            );
+                        }
+                    }
+                    "conversation-title-arrow-end" => {
+                        let _ = root.dispatch_event(
+                            &DispatchedEvent::KeyDown {
+                                key: "ArrowRight".to_string(),
+                                modifiers: Default::default(),
+                            },
+                            &mut ctx,
+                            &app,
+                        );
+                    }
+                    "conversation-title-arrow-home" => {
+                        let _ = root.dispatch_event(
+                            &DispatchedEvent::KeyDown {
+                                key: "ArrowRight".to_string(),
+                                modifiers: Default::default(),
+                            },
+                            &mut ctx,
+                            &app,
+                        );
+                        let _ = root.dispatch_event(
+                            &DispatchedEvent::KeyDown {
+                                key: "Home".to_string(),
+                                modifiers: Default::default(),
+                            },
+                            &mut ctx,
+                            &app,
+                        );
+                    }
+                    _ => {}
+                }
+            }
             if name == "chat-scroll-rail-hover" {
                 let _ = raster::render_element_to_png_at(
                     &assets,

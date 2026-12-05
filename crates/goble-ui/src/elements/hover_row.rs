@@ -46,6 +46,9 @@ pub struct HoverRow {
     /// under the pointer (a tool row that shows its arrow, say) turns the band
     /// off and carries the hover in its content instead.
     hover_highlight: bool,
+    /// Take the full width the parent offers (a topbar title pill). The hover
+    /// band then spans the slot instead of hugging the text.
+    fill_width: bool,
     /// Round only the top corners of the hover band (a card header).
     top_rounded_only: bool,
     /// The app's own cell the row names itself in while the pointer is over it,
@@ -71,6 +74,7 @@ impl HoverRow {
             hover_color: None,
             hover_inset: EdgeInsets::uniform(0.0),
             hover_highlight: true,
+            fill_width: false,
             top_rounded_only: false,
             hover_key: None,
             on_click: None,
@@ -130,6 +134,11 @@ impl HoverRow {
 
     pub fn with_hover_color(mut self, color: crate::color::ColorU) -> Self {
         self.hover_color = Some(color);
+        self
+    }
+
+    pub fn with_fill_width(mut self) -> Self {
+        self.fill_width = true;
         self
     }
 
@@ -204,7 +213,11 @@ impl Element for HoverRow {
             ),
         );
         let content = self.content.layout(inner, ctx, app);
-        let size = vec2f(content.x + horizontal, content.y + vertical);
+        let mut width = content.x + horizontal;
+        if self.fill_width && constraint.max.x.is_finite() {
+            width = width.max(constraint.max.x);
+        }
+        let size = vec2f(width, content.y + vertical);
         self.size = Some(size);
         size
     }

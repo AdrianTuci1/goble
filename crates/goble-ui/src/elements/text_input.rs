@@ -11,6 +11,10 @@ use crate::geometry::{vec2f, PointF, Vector2F};
 use crate::platform::text_atlas::FontWeight;
 use crate::theme::{ColorToken, SpacingToken};
 
+/// Trailing room after a one-line field's run so an end caret stays visible
+/// inside the clip instead of on its edge.
+const LINE_TRAIL: f32 = 2.0;
+
 pub struct TextInput {
     value: String,
     placeholder: String,
@@ -36,6 +40,16 @@ pub struct TextInput {
     select_all: bool,
     /// The insertion point as a character index into `value`.
     caret: usize,
+    /// The horizontal offset of a one-line field whose value is wider than its
+    /// box. Only read when [`Self::line_scroll`] is on.
+    scroll: f32,
+    /// Draw a one-line field as a clipped horizontal viewport: the value keeps
+    /// its natural width (so it never wraps onto a second row) and the field
+    /// scrolls it under the caret instead of painting it past its box.
+    line_scroll: bool,
+    /// Report caret/scroll/selection changes back to the frame's own state, so
+    /// a per-frame rebuild does not re-select or reset the insertion point.
+    on_caret_change: Option<Rc<RefCell<dyn FnMut(usize, f32, bool) + 'static>>>,
     on_change: Option<Rc<RefCell<dyn FnMut(String) + 'static>>>,
     on_focus_change: Option<Rc<RefCell<dyn FnMut(bool) + 'static>>>,
     on_submit: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
@@ -57,6 +71,9 @@ impl TextInput {
             font_weight: None,
             select_all: false,
             caret: 0,
+            scroll: 0.0,
+            line_scroll: false,
+            on_caret_change: None,
             on_change: None,
             on_focus_change: None,
             on_submit: None,
@@ -135,6 +152,39 @@ impl TextInput {
         self
     }
 
+    /// Set the insertion point, for a frame that rebuilds the field from its
+    /// own app state. [`Self::with_value`] otherwise puts it at the end.
+    pub fn with_caret(mut self, caret: usize) -> Self {
+        self.caret = caret;
+        self
+    }
+
+    /// Set the horizontal scroll offset of a [`Self::with_line_scroll`] field.
+    pub fn with_scroll(mut self, scroll: f32) -> Self {
+        self.scroll = scroll.max(0.0);
+        self
+    }
+
+    /// Draw a one-line field as a clipped horizontal viewport. The value is
+    /// measured at its natural width (never wrapped), painted through a clip
+    /// the width of the field, and shifted by the scroll offset so the caret
+    /// stays visible.
+    pub fn with_line_scroll(mut self, line_scroll: bool) -> Self {
+        self.line_scroll = line_scroll;
+        self
+    }
+
+    /// Observe the caret after every move or edit, together with the scroll
+    /// offset and whether the whole run is still selected. The app stores the
+    /// three so the next frame's rebuilt field starts where the user left it.
+    pub fn with_on_caret_change<F: FnMut(usize, f32, bool) + 'static>(
+        mut self,
+        callback: F,
+    ) -> Self {
+        self.on_caret_change = Some(Rc::new(RefCell::new(callback)));
+        self
+    }
+
     pub fn with_on_submit<F: FnMut() + 'static>(mut self, callback: F) -> Self {
         self.on_submit = Some(Rc::new(RefCell::new(callback)));
         self
@@ -172,7 +222,10 @@ impl TextInput {
             text.finish()
         };
         let mut row = Flex::row().with_cross_axis_alignment(CrossAxisAlignment::Center);
-        if self.full_width {
+        // A scrolling line owns its natural width and is clipped by the
+        // viewport below; filling the flex would let the text wrap onto a
+        // second row inside the narrow title box.
+        if self.full_width && !self.line_scroll {
             row = row.with_main_axis_size(MainAxisSize::Max);
         }
         row = row.with_child(Empty::new().with_size(vec2f(0.0, CARET_HEIGHT)).finish());
@@ -201,17 +254,31 @@ impl TextInput {
         } else {
             row = row.with_child(make_text(&display));
         }
+        // Leave the caret a couple of points of trailing room in a scrolling
+        // line: at the very end it must sit inside the clip, not on its edge.
+        if self.line_scroll {
+            row = row.with_child(
+                Empty::new()
+                    .with_size(vec2f(LINE_TRAIL, CARET_HEIGHT))
+                    .finish(),
+            );
+        }
+        let line: Box<dyn Element> = if self.line_scroll {
+            ScrollLine::new(row.finish(), self.scroll, self.full_width).finish()
+        } else {
+            row.finish()
+        };
         let container = if self.plain {
             // A prompt line owns no chrome: only a little vertical padding so
             // the press target is taller than the glyphs it draws.
-            Container::new(row.finish()).with_padding(EdgeInsets::new(
+            Container::new(line).with_padding(EdgeInsets::new(
                 0.0,
                 padding * 0.5,
                 0.0,
                 padding * 0.5,
             ))
         } else {
-            let container = Container::new(row.finish())
+            let container = Container::new(line)
                 .with_padding(EdgeInsets::uniform(padding))
                 .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)));
             if self.focused {
@@ -223,15 +290,35 @@ impl TextInput {
         self.root = Some(container.finish());
     }
 
+    /// The font size the glyphs are measured at: the caller's own run size, or
+    /// the widget's default when nobody set one.
+    fn measured_font_size(&self) -> f32 {
+        self.font_size.unwrap_or(12.0)
+    }
+
+    /// The text the field draws: its value, or the placeholder while empty.
+    fn shown_text(&self) -> String {
+        if self.value.is_empty() && !self.placeholder.is_empty() {
+            self.placeholder.clone()
+        } else if self.masked && !self.value.is_empty() {
+            "\u{2022}".repeat(self.value.chars().count())
+        } else {
+            self.value.clone()
+        }
+    }
+
+    fn run_width(&self, text: &str) -> f32 {
+        crate::elements::text::measure_text(text, self.measured_font_size(), 1.2, f32::INFINITY).x
+    }
+
     /// 440: the character offset nearest a horizontal point in the field.
     fn caret_from_x(&self, x: f32) -> usize {
-        let size = self.font_size.unwrap_or(13.0);
         let mut best = 0;
         let mut best_distance = x.abs();
         let mut prefix = String::new();
         for (index, ch) in self.value.chars().enumerate() {
             prefix.push(ch);
-            let width = crate::elements::text::measure_text(&prefix, size, 1.2, f32::INFINITY).x;
+            let width = self.run_width(&prefix);
             let distance = (width - x).abs();
             if distance < best_distance {
                 best_distance = distance;
@@ -239,6 +326,142 @@ impl TextInput {
             }
         }
         best
+    }
+
+    /// The horizontal room the scrolling line has: the field's own width less
+    /// the padding the container spends around it.
+    fn line_viewport(&self) -> f32 {
+        let horizontal = if self.plain {
+            0.0
+        } else {
+            // A non-plain field pads uniformly; the scrollable title is plain.
+            24.0
+        };
+        (self.size.map(|size| size.x).unwrap_or(0.0) - horizontal).max(0.0)
+    }
+
+    /// Move the scroll offset so the caret stays inside the visible line. A
+    /// selected run is pinned at its beginning (the requirement on entry), so
+    /// only an actual caret move scrolls the field.
+    fn ensure_caret_visible(&mut self) {
+        if !self.line_scroll {
+            return;
+        }
+        let viewport = self.line_viewport();
+        if viewport <= 0.0 {
+            return;
+        }
+        if self.select_all {
+            self.scroll = 0.0;
+            return;
+        }
+        let content = self.run_width(&self.shown_text()) + LINE_TRAIL;
+        let max = (content - viewport).max(0.0);
+        let caret = self.caret.min(self.value.chars().count());
+        let caret_x = self.run_width(&self.value.chars().take(caret).collect::<String>());
+        let margin = 2.0f32.min(viewport * 0.5);
+        if caret_x < self.scroll + margin {
+            self.scroll = (caret_x - margin).max(0.0);
+        } else if caret_x > self.scroll + viewport - margin {
+            self.scroll = (caret_x + margin - viewport).max(0.0);
+        }
+        self.scroll = self.scroll.clamp(0.0, max);
+    }
+
+    fn notify_caret(&self) {
+        if let Some(callback) = self.on_caret_change.as_ref() {
+            (callback.borrow_mut())(self.caret, self.scroll, self.select_all);
+        }
+    }
+}
+
+/// A one-line viewport: the line keeps its natural width, is clipped to the
+/// field, and is painted shifted by the scroll offset. It is what stops a long
+/// title from wrapping to a second row or painting under the trailing controls.
+struct ScrollLine {
+    child: Option<Box<dyn Element>>,
+    offset: f32,
+    fill_width: bool,
+    size: Option<Vector2F>,
+    origin: Option<Point>,
+}
+
+impl ScrollLine {
+    fn new(child: Box<dyn Element>, offset: f32, fill_width: bool) -> Self {
+        Self {
+            child: Some(child),
+            offset,
+            fill_width,
+            size: None,
+            origin: None,
+        }
+    }
+
+    fn finish(self) -> Box<dyn Element> {
+        Box::new(self)
+    }
+}
+
+impl Element for ScrollLine {
+    fn layout(
+        &mut self,
+        constraint: SizeConstraint,
+        ctx: &mut LayoutContext,
+        app: &AppContext,
+    ) -> Vector2F {
+        let child_size = match self.child.as_mut() {
+            Some(child) => child.layout(
+                SizeConstraint::new(vec2f(0.0, 0.0), vec2f(f32::INFINITY, constraint.max.y)),
+                ctx,
+                app,
+            ),
+            None => Vector2F::zero(),
+        };
+        let width = if self.fill_width && constraint.max.x.is_finite() {
+            constraint.max.x
+        } else {
+            child_size.x.min(constraint.max.x).max(constraint.min.x)
+        };
+        let height = child_size.y.min(constraint.max.y).max(constraint.min.y);
+        self.offset = self.offset.clamp(0.0, (child_size.x - width).max(0.0));
+        let size = vec2f(width, height);
+        self.size = Some(size);
+        size
+    }
+
+    fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, app: &AppContext) {
+        self.origin = Some(Point::from_vec2f(origin, Default::default()));
+        let size = self.size.unwrap_or_default();
+        if let Some(renderer) = ctx.renderer.as_mut() {
+            renderer.clip_rect(crate::geometry::rectf(origin.x, origin.y, size.x, size.y));
+        }
+        if let Some(child) = self.child.as_mut() {
+            child.paint(vec2f(origin.x - self.offset, origin.y), ctx, app);
+        }
+        if let Some(renderer) = ctx.renderer.as_mut() {
+            renderer.pop_clip();
+        }
+    }
+
+    fn size(&self) -> Option<Vector2F> {
+        self.size
+    }
+
+    fn origin(&self) -> Option<Point> {
+        self.origin
+    }
+
+    fn dispatch_event(
+        &mut self,
+        event: &DispatchedEvent,
+        ctx: &mut EventContext,
+        app: &AppContext,
+    ) -> bool {
+        if let Some(child) = self.child.as_mut() {
+            child.dispatch_event(event, ctx, app)
+        } else {
+            false
+        }
     }
 }
 
@@ -289,10 +512,14 @@ impl Element for TextInput {
                         let was_focused = self.focused;
                         self.focused = true;
                         self.select_all = false;
-                        // 440: place the caret at the clicked offset.
+                        // 440: place the caret at the clicked offset, in the
+                        // line's own coordinate space (the viewport's scroll
+                        // offset included).
                         let pad = if self.plain { 0.0 } else { 12.0 };
-                        let local = position.x - bounds.min_x() - pad;
+                        let local = position.x - bounds.min_x() - pad + self.scroll;
                         self.caret = self.caret_from_x(local);
+                        self.ensure_caret_visible();
+                        self.notify_caret();
                         if !was_focused {
                             if let Some(cb) = self.on_focus_change.as_ref() {
                                 (cb.borrow_mut())(true);
@@ -386,6 +613,8 @@ impl Element for TextInput {
                         (cb.borrow_mut())(self.value.clone());
                     }
                 }
+                self.ensure_caret_visible();
+                self.notify_caret();
                 true
             }
             _ => false,
@@ -782,5 +1011,223 @@ mod select_all_tests {
             &app,
         ));
         assert_eq!(seen.borrow().as_slice(), ["B"], "typing replaces the run");
+    }
+}
+
+#[cfg(test)]
+mod line_scroll_tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use crate::event::DispatchedEvent;
+    use crate::geometry::{vec2f, RectF};
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+
+    const LONG: &str = "Logic Pro MCP Control and Deep House Production Session";
+
+    fn field_with_state(
+        caret: usize,
+        scroll: f32,
+        select_all: bool,
+        seen: Rc<RefCell<Vec<(usize, f32, bool)>>>,
+    ) -> Box<dyn Element> {
+        Box::new(
+            TextInput::new()
+                .with_value(LONG)
+                .with_focused(true)
+                .with_plain(true)
+                .with_full_width(true)
+                .with_line_scroll(true)
+                .with_caret(caret)
+                .with_scroll(scroll)
+                .with_select_all(select_all)
+                .with_font_size(14.5)
+                .with_on_caret_change(move |caret, scroll, all| {
+                    seen.borrow_mut().push((caret, scroll, all))
+                }),
+        )
+    }
+
+    fn line_field(
+        select_all: bool,
+        seen: Rc<RefCell<Vec<(usize, f32, bool)>>>,
+    ) -> Box<dyn Element> {
+        field_with_state(LONG.chars().count(), 0.0, select_all, seen)
+    }
+
+    fn line_clip(commands: &[RenderCommand]) -> RectF {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::ClipRect(rect) => Some(*rect),
+                _ => None,
+            })
+            .expect("a scrolling line clips its viewport")
+    }
+
+    fn drawn_run<'a>(commands: &'a [RenderCommand], text: &str) -> &'a RenderCommand {
+        commands
+            .iter()
+            .find(|command| {
+                matches!(command, RenderCommand::DrawText { text: drawn, .. } if drawn == text)
+            })
+            .unwrap_or_else(|| panic!("the run {text:?} is drawn: {commands:?}"))
+    }
+
+    fn key(name: &str) -> DispatchedEvent {
+        DispatchedEvent::KeyDown {
+            key: name.to_string(),
+            modifiers: Default::default(),
+        }
+    }
+
+    /// 1217/1221: entry keeps the value on ONE natural-width line inside a
+    /// clipped viewport; it never asks the renderer to wrap it.
+    #[test]
+    fn a_scrolling_title_stays_one_unwrapped_line() {
+        let app = AppContext::default();
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let mut field = line_field(true, seen);
+        let commands = render_element(&mut field, vec2f(120.0, 26.0), &app);
+        let clip = line_clip(&commands);
+        assert!(
+            (clip.width() - 120.0).abs() < 0.5,
+            "the viewport is the field's own width: {clip:?}"
+        );
+        let RenderCommand::DrawText {
+            origin,
+            max_width,
+            text,
+            ..
+        } = drawn_run(&commands, LONG)
+        else {
+            unreachable!()
+        };
+        assert_eq!(text, LONG, "the whole title is one run");
+        assert!(
+            max_width.is_infinite(),
+            "the line is measured at its natural width, never wrapped: {max_width}"
+        );
+        assert!(
+            (origin.x - clip.min_x()).abs() < 0.5,
+            "entry pins the visible start at the box's left edge: {origin:?} vs {clip:?}"
+        );
+    }
+
+    /// 1218/1221: typing after deleting the selection starts the new title at
+    /// offset 0 and reports the new caret; the run is not re-selected.
+    #[test]
+    fn typing_after_deleting_the_selection_keeps_the_start_visible() {
+        let app = AppContext::default();
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let mut field = line_field(true, seen.clone());
+        let mut ctx = EventContext::default();
+        let _ = field.dispatch_event(&key("Backspace"), &mut ctx, &app);
+        let _ = field.dispatch_event(&key("H"), &mut ctx, &app);
+        let _ = field.dispatch_event(&key("i"), &mut ctx, &app);
+
+        let commands = render_element(&mut field, vec2f(120.0, 26.0), &app);
+        let clip = line_clip(&commands);
+        let RenderCommand::DrawText { origin, text, .. } = drawn_run(&commands, "Hi") else {
+            unreachable!()
+        };
+        assert_eq!(text, "Hi");
+        assert!(
+            origin.x >= clip.min_x() - 0.5 && origin.x <= clip.max_x(),
+            "the new short title starts inside the box: {origin:?} vs {clip:?}"
+        );
+        let (caret, scroll, all) = *seen.borrow().last().expect("the edit reports its caret");
+        assert_eq!(caret, 2, "the caret trails the typed title");
+        assert_eq!(scroll, 0.0, "a short title needs no scroll");
+        assert!(!all, "typing replaced the one-time selection");
+    }
+
+    /// 1219/1221: Right/End reveal the end of the line (a positive scroll),
+    /// and Left/Home return to offset 0 without moving the line vertically.
+    #[test]
+    fn arrows_and_home_end_scroll_the_line_to_keep_the_caret_visible() {
+        let app = AppContext::default();
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let mut field = line_field(true, seen.clone());
+        let mut ctx = EventContext::default();
+
+        // A selected run starts at the beginning: no scroll yet.
+        let _ = render_element(&mut field, vec2f(120.0, 26.0), &app);
+        let _ = field.dispatch_event(&key("ArrowRight"), &mut ctx, &app);
+        let (caret, scroll, all) = *seen.borrow().last().unwrap();
+        // The app rebuilds the field from this state next frame; do the same
+        // so the viewport gets the new scroll offset.
+        let mut field = field_with_state(caret, scroll, all, seen.clone());
+        let commands = render_element(&mut field, vec2f(120.0, 26.0), &app);
+        let clip = line_clip(&commands);
+        let beam = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::FillRect { rect, color, .. }
+                    if *color == app.theme.color(ColorToken::Focus)
+                        && (rect.width() - 1.0).abs() < 0.5 =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .expect("the caret is drawn");
+        assert!(
+            beam.min_x() >= clip.min_x() - 0.5 && beam.max_x() <= clip.max_x() + 0.5,
+            "Right-arrow scrolls the end caret into view: {beam:?} vs {clip:?}"
+        );
+        assert_eq!(caret, LONG.chars().count(), "Right-arrow lands at the end");
+        assert!(scroll > 0.0, "the line scrolled to show the end: {scroll}");
+        assert!(!all, "the selection was cleared once");
+
+        // Home returns to the start with no offset.
+        let _ = field.dispatch_event(&key("Home"), &mut ctx, &app);
+        let (caret, scroll, all) = *seen.borrow().last().unwrap();
+        let mut field = field_with_state(caret, scroll, all, seen.clone());
+        let commands = render_element(&mut field, vec2f(120.0, 26.0), &app);
+        let clip = line_clip(&commands);
+        let RenderCommand::DrawText { origin, .. } = drawn_run(&commands, LONG) else {
+            unreachable!()
+        };
+        assert!(
+            (origin.x - clip.min_x()).abs() < 0.5,
+            "Home scrolls back to the beginning: {origin:?} vs {clip:?}"
+        );
+        let line_ys: Vec<f32> = commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { origin, .. } => Some(origin.y),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            line_ys
+                .windows(2)
+                .all(|pair| (pair[0] - pair[1]).abs() < 0.5),
+            "the line never jumps to a second row: {line_ys:?}"
+        );
+        assert_eq!(caret, 0);
+        assert_eq!(scroll, 0.0);
+
+        // End returns to the end.
+        let _ = field.dispatch_event(&key("End"), &mut ctx, &app);
+        let (caret, scroll, all) = *seen.borrow().last().unwrap();
+        let mut field = field_with_state(caret, scroll, all, seen.clone());
+        let _ = render_element(&mut field, vec2f(120.0, 26.0), &app);
+        let (caret, scroll, _) = *seen.borrow().last().unwrap();
+        assert_eq!(caret, LONG.chars().count());
+        assert!(scroll > 0.0, "End scrolls the field: {scroll}");
+
+        // Left from the selected state lands at the start, not the end.
+        let seen_left = Rc::new(RefCell::new(Vec::new()));
+        let mut left = line_field(true, seen_left.clone());
+        let _ = render_element(&mut left, vec2f(120.0, 26.0), &app);
+        let _ = left.dispatch_event(&key("ArrowLeft"), &mut ctx, &app);
+        let (caret, scroll, all) = *seen_left.borrow().last().unwrap();
+        assert_eq!(caret, 0, "Left-arrow with a selection goes to the start");
+        assert_eq!(scroll, 0.0);
+        assert!(!all);
     }
 }

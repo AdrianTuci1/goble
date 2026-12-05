@@ -15,7 +15,7 @@ pub const CARET_HEIGHT: f32 = 16.0;
 /// insertion point rather than laid out between two glyphs (see
 /// [`CaretBeam`]), so it reaches over the character after it instead of pushing
 /// that character across.
-pub const CARET_WIDTH: f32 = 4.0;
+pub const CARET_WIDTH: f32 = 1.0;
 
 /// Width of a block caret's cell when there is no character to cover: the end
 /// of the line, or an empty field. A block covers one character, and with a

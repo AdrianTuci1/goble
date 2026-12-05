@@ -306,11 +306,13 @@ fn map_event(session_id: &SessionId, event: HarnessEvent) -> Vec<HarnessServerEv
             name,
             arguments,
         }],
-        HarnessEvent::ToolCallFinished { id, result } => vec![HarnessServerEvent::ToolCallFinished {
-            session_id: session_id.clone(),
-            id,
-            result,
-        }],
+        HarnessEvent::ToolCallFinished { id, result } => {
+            vec![HarnessServerEvent::ToolCallFinished {
+                session_id: session_id.clone(),
+                id,
+                result,
+            }]
+        }
         HarnessEvent::ToolCallError { id, message } => vec![HarnessServerEvent::ToolCallError {
             session_id: session_id.clone(),
             id,
@@ -512,7 +514,9 @@ mod tests {
             e,
             HarnessServerEvent::AssistantDelta { delta, .. } if delta == "hello harness"
         )));
-        assert!(seen.iter().any(|e| matches!(e, HarnessServerEvent::Done { .. })));
+        assert!(seen
+            .iter()
+            .any(|e| matches!(e, HarnessServerEvent::Done { .. })));
     }
 
     #[test]

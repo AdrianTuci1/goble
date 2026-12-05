@@ -15,9 +15,9 @@ pub use chat_composer::{
 };
 pub use chat_content::{
     tool_fold_key, ChatAction, ChatArtifact, ChatFragment, ChatFragmentKind, ChatMessage, ChatPlan,
-    ChatRole, PlanStep, PlanStepStatus, RunningWorkItem, RunningWorkKind, RunningWorkPanelState, RunningWorkSummary, SubAgentPanel,
-    SubAgentRow, SubAgentRowStatus, ToolCall, ToolDisplayMode, WorkDock, WorkGroup, WorkRow,
-    WorkSection,
+    ChatRole, PlanStep, PlanStepStatus, RunningWorkItem, RunningWorkKind, RunningWorkPanelState,
+    RunningWorkSummary, SubAgentPanel, SubAgentRow, SubAgentRowStatus, ToolCall, ToolDisplayMode,
+    WorkDock, WorkGroup, WorkRow, WorkSection,
 };
 pub use chat_header::ChatHeader;
 pub use chat_layout::{ChatLayout, CHAT_RIGHT_SIDEBAR_WIDTH};
@@ -82,8 +82,8 @@ pub use markdown::parse_markdown;
 pub use memo::MemoizedElement;
 pub use modal::Modal;
 pub use model_tray::{
-    handle_tray_key, level_label, ComposerModelTray, ModelTray, ModelTrayBounds, ModelTrayHarness,
-    ModelTrayKey, ModelTrayModel, ModelTrayPane, ModelTrayState, MODEL_TRAY_ROWS,
+    level_label, ComposerModelTray, ModelTrayHarness, ModelTrayModel, ModelTrayPane,
+    ModelTrayState, MODEL_TRAY_MENU_ID, MODEL_TRAY_ROWS,
 };
 pub use open_menu::{MenuClose, MenuId, MenuPointer, OpenMenus, DEFAULT_MENU_ID};
 pub use padding::Padding;
@@ -123,7 +123,11 @@ pub use spacer::Spacer;
 pub use split::SplitNode;
 pub use stack::Stack;
 pub use switch::Switch;
+pub use switch_visual::{live_accent, reset_switch_animation, DEFAULT_SWITCH_ACCENT};
 pub use tab_bar::{Tab, TabBar};
+pub use teamwork_switch::{
+    TeamworkSwitch, TEAMWORK_CONTROL_HEIGHT, TEAMWORK_TRACK_HEIGHT, TEAMWORK_TRACK_WIDTH,
+};
 pub use terminal_block::{
     filter_option_labels, terminal_block, terminal_block_styled, terminal_block_with_cursor_styled,
     terminal_block_with_selection, terminal_block_with_selection_styled, TerminalBlock,
@@ -590,6 +594,18 @@ impl Border {
         }
     }
 
+    /// Only the trailing edge: the seam under a topbar band.
+    pub fn bottom(width: f32) -> Self {
+        Self {
+            width,
+            color: Fill::None,
+            top: false,
+            left: false,
+            bottom: true,
+            right: false,
+        }
+    }
+
     /// Only the leading edge: the rule that separates an inner rail from the
     /// content beside it.
     pub fn left(width: f32) -> Self {
@@ -814,8 +830,10 @@ pub mod spacer;
 pub mod split;
 pub mod stack;
 pub mod switch;
+pub mod switch_visual;
 pub mod tab_bar;
 mod table_grid;
+pub mod teamwork_switch;
 pub mod terminal_block;
 pub mod terminal_grid;
 pub mod text;

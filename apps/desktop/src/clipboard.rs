@@ -246,6 +246,14 @@ pub fn copy_text_checked(text: &str) -> bool {
     copy_text_with_checked(clipboard_candidates(HOST_PLATFORM, ClipboardOp::Copy), text)
 }
 
+/// Read the system clipboard, falling back to the in-process copy when no
+/// helper runs. The terminal pane's `Ctrl/Cmd+V` and its context menu both
+/// paste through this one path, so a paste works even where the platform has
+/// no clipboard tool installed.
+pub fn paste_text() -> Option<String> {
+    paste_text_with(clipboard_candidates(HOST_PLATFORM, ClipboardOp::Paste))
+}
+
 pub struct SystemClipboard;
 
 impl Clipboard for SystemClipboard {

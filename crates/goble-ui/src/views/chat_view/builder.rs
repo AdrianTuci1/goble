@@ -70,6 +70,12 @@ impl ChatView {
     /// hands the lane's gestures back. A view that is not wired stays at the
     /// width it is given (standalone element tests and previews).
     #[allow(clippy::too_many_arguments)]
+    /// Allow or suppress the composer context row for this view.
+    pub fn with_context_row(mut self, enabled: bool) -> Self {
+        self.context_row = enabled;
+        self
+    }
+
     pub fn with_content_lane(
         mut self,
         preference: Option<f32>,
@@ -360,6 +366,13 @@ impl ChatView {
     /// pane for this pane's directory.
     pub fn with_on_review_changes<F: FnMut() + 'static>(mut self, callback: F) -> Self {
         self.on_review_changes = Some(Rc::new(RefCell::new(callback)));
+        self
+    }
+
+    /// A changed-file row opens that file in the side panel's file tab; the
+    /// Review action still opens the whole-diff Review tab.
+    pub fn with_on_open_changed_file<F: FnMut(String) + 'static>(mut self, callback: F) -> Self {
+        self.on_open_changed_file = Some(Rc::new(RefCell::new(callback)));
         self
     }
 
@@ -687,6 +700,19 @@ impl ChatView {
     /// draft's command list holds while the draft is a command.
     pub fn with_composer_model_tray(mut self, tray: ComposerModelTray) -> Self {
         self.composer_model_tray = Some(tray);
+        self
+    }
+
+    /// Set the composer footer's Teamwork switch: the app's persisted mode and
+    /// the callback a press reports to. The host flips its state and writes the
+    /// setting; the next frame draws the new state.
+    pub fn with_composer_teamwork<F: FnMut(bool) + 'static>(
+        mut self,
+        enabled: bool,
+        callback: F,
+    ) -> Self {
+        self.composer_teamwork = Some(enabled);
+        self.on_composer_teamwork = Some(Rc::new(RefCell::new(callback)));
         self
     }
 

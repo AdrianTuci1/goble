@@ -9,8 +9,8 @@ use futures::{Stream, StreamExt};
 use crate::harness::{
     arc_to_sender_ref, command_candidates, execute_tool_call, harness_system_prompt,
     harness_tool_definitions, review_command, ChatToolCall, CommandPolicy, HarnessEvent,
-    PermissionMode, ReviewDecision, ThinkingMode, ToolCallStatus, ToolTurnContext,
-    WebSearchConfig, COMMAND_TOOL,
+    PermissionMode, ReviewDecision, ThinkingMode, ToolCallStatus, ToolTurnContext, WebSearchConfig,
+    COMMAND_TOOL,
 };
 use crate::llm::{
     CompletionRequest, CompletionStreamEvent, LlmProvider, LlmToolCall, Message, Role,

@@ -51,6 +51,15 @@ pub use build::{build_terminal, build_terminal_dock};
 const FONT_SIZE: f32 = 12.0;
 const LINE_HEIGHT: f32 = 1.35;
 
+/// The id the terminal's right-click menu registers under in the window's one
+/// open-menu state, so an outside press or Escape dismisses it like every other
+/// menu.
+pub(super) const TERMINAL_CONTEXT_MENU_ID: &str = "terminal.context";
+
+/// How far the pointer must travel before a press becomes a drag: a click that
+/// moves a point or two still selects nothing and leaves no caret.
+const DRAG_THRESHOLD: f32 = 3.0;
+
 struct TerminalView {
     terminal: Rc<RefCell<TerminalRegistry>>,
     pane_id: u64,
@@ -120,6 +129,10 @@ struct TerminalView {
     /// The last cell the pointer was over. A wheel event carries no position,
     /// and a release can arrive after the pointer left the pane.
     last_cell: Option<(usize, usize)>,
+    /// Where the primary button went down. A drag begins its selection at this
+    /// point, not at the first motion; a release without travel is a click and
+    /// selects nothing.
+    press_position: Option<Vector2F>,
     /// Where the pointer was last seen, which is how a wheel event — which has
     /// no position of its own — is attributed to this pane.
     pointer: Option<Vector2F>,

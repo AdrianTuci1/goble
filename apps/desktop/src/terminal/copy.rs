@@ -9,7 +9,7 @@
 use std::time::{Duration, Instant};
 
 use goble_terminal::blocks::BlockView;
-use goble_terminal::{ScreenCell, ScreenLine, SearchError, SearchMatch, SearchOptions};
+use goble_terminal::{KeyEncoder, ScreenCell, ScreenLine, SearchError, SearchMatch, SearchOptions};
 use goble_ui::event::ModifiersState;
 
 use super::TerminalRegistry;
@@ -226,6 +226,9 @@ pub enum CopyMotion {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CopyAction {
     Move(CopyMotion),
+    /// Extend the visual selection with a motion, starting it at the cursor
+    /// when Shift is held and nothing is selected yet.
+    Select(CopyMotion),
     /// Start or end a visual selection at the cursor.
     Visual,
     /// Copy the visual selection (or the cursor's line) and leave copy mode.
@@ -326,6 +329,21 @@ pub fn classify_copy_key(key: &str, modifiers: ModifiersState) -> CopyAction {
     if modifiers.command || modifiers.ctrl || modifiers.alt {
         return CopyAction::Ignore;
     }
+    // Shift plus a motion is how copy mode's selection grows without a click
+    // caret: the first shifted motion anchors the visual selection at the
+    // copy cursor, every later one moves its end.
+    if modifiers.shift {
+        let motion = match key {
+            "h" | "ArrowLeft" => Some(CopyMotion::Left),
+            "j" | "ArrowDown" => Some(CopyMotion::Down),
+            "k" | "ArrowUp" => Some(CopyMotion::Up),
+            "l" | "ArrowRight" => Some(CopyMotion::Right),
+            _ => None,
+        };
+        if let Some(motion) = motion {
+            return CopyAction::Select(motion);
+        }
+    }
     match key {
         "h" | "ArrowLeft" => CopyAction::Move(CopyMotion::Left),
         "j" | "ArrowDown" => CopyAction::Move(CopyMotion::Down),
@@ -346,6 +364,23 @@ pub fn classify_copy_key(key: &str, modifiers: ModifiersState) -> CopyAction {
         "/" => CopyAction::Search,
         "q" | "Escape" => CopyAction::Exit,
         _ => CopyAction::Ignore,
+    }
+}
+
+/// The motion a plain Shift+Arrow asks for outside copy mode, if any. A shell
+/// pane keeps no click caret; a selection that already exists (from a drag or
+/// a word click) grows with these keys, and with no selection the chord is left
+/// to the program.
+pub fn shift_selection_motion(key: &str, modifiers: ModifiersState) -> Option<CopyMotion> {
+    if !modifiers.shift || modifiers.command || modifiers.ctrl || modifiers.alt {
+        return None;
+    }
+    match key {
+        "ArrowLeft" => Some(CopyMotion::Left),
+        "ArrowRight" => Some(CopyMotion::Right),
+        "ArrowUp" => Some(CopyMotion::Up),
+        "ArrowDown" => Some(CopyMotion::Down),
+        _ => None,
     }
 }
 
@@ -496,10 +531,29 @@ pub struct Click {
     pub count: u32,
 }
 
+/// The terminal's right-click menu: where the pointer opened it, and the
+/// clipboard snapshot its Paste row was built from. The text is read once when
+/// the menu opens, so an empty clipboard disables Paste and the row cannot
+/// disagree with what it will insert.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ContextMenu {
+    pub anchor: (f32, f32),
+    pub clipboard: Option<String>,
+}
+
+impl ContextMenu {
+    pub fn paste_text(&self) -> Option<&str> {
+        self.clipboard.as_deref().filter(|text| !text.is_empty())
+    }
+}
+
 /// One pane's copy/selection/find state.
 #[derive(Debug, Clone, Default)]
 pub struct PaneTerminalState {
     pub copy: CopyMode,
+    /// The open right-click menu, if any. App-owned for the same reason as the
+    /// selection: the element tree is rebuilt every frame.
+    pub context_menu: Option<ContextMenu>,
     pub selection: Option<Selection>,
     /// A selection over the pane's block text (the normal shell surface). Its
     /// cells are lines of the flattened block text built by
@@ -529,6 +583,117 @@ impl TerminalRegistry {
 
     pub fn copy_active(&self, pane_id: u64) -> bool {
         self.pane_ui(pane_id).is_some_and(|state| state.copy.active)
+    }
+
+    /// Drop every selection a click could have left: the grid selection, the
+    /// block-text selection and copy mode's visual anchor. A plain click keeps
+    /// no caret and no insertion cell.
+    pub fn clear_selection(&mut self, pane_id: u64) {
+        let ui = self.pane_ui_mut(pane_id);
+        ui.selection = None;
+        ui.block_selection = None;
+        ui.copy.visual = None;
+        ui.drag_anchor = None;
+        ui.block_drag_anchor = None;
+    }
+
+    /// Whether the pane has text Copy would take, the condition its context
+    /// menu's Copy row is enabled by.
+    pub fn has_copy_selection(&self, pane_id: u64) -> bool {
+        self.copy_text(pane_id).is_some_and(|text| !text.is_empty())
+    }
+
+    /// Open the right-click menu at `anchor`, snapshotting the clipboard so the
+    /// Paste row's enabled state and its action are the same value.
+    pub fn open_context_menu(
+        &mut self,
+        pane_id: u64,
+        anchor: (f32, f32),
+        clipboard: Option<String>,
+    ) {
+        self.pane_ui_mut(pane_id).context_menu = Some(ContextMenu { anchor, clipboard });
+    }
+
+    pub fn close_context_menu(&mut self, pane_id: u64) {
+        self.pane_ui_mut(pane_id).context_menu = None;
+    }
+
+    pub fn context_menu(&self, pane_id: u64) -> Option<&ContextMenu> {
+        self.pane_ui(pane_id)
+            .and_then(|state| state.context_menu.as_ref())
+    }
+
+    /// Paste `text` into the shell's input the way a paste arrives from the
+    /// platform: wrapped as a bracketed paste when the program negotiated one,
+    /// and mirrored into the pane's input line so a later Cmd+Enter routes the
+    /// text the user sees.
+    pub fn paste_into_shell(&mut self, pane_id: u64, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let mode = self
+            .sessions
+            .get(&pane_id)
+            .map(|session| session.input_mode())
+            .unwrap_or_default();
+        let bytes = KeyEncoder::paste(text, mode);
+        if let Some(session) = self.sessions.get_mut(&pane_id) {
+            session.write(&bytes);
+        }
+        self.input.entry(pane_id).or_default().push_str(text);
+    }
+
+    /// Extend a selection that already exists by one key motion. No selection
+    /// means no keyboard selection either: a shell pane never grows a caret
+    /// just because a click happened.
+    pub fn extend_selection_with_motion(&mut self, pane_id: u64, motion: CopyMotion) -> bool {
+        let Some(session) = self.sessions.get(&pane_id) else {
+            return false;
+        };
+        let state = self.pane_ui(pane_id).cloned().unwrap_or_default();
+        if let Some(selection) = state.selection {
+            let total = session.total_lines().max(1);
+            let mut mode = CopyMode {
+                active: true,
+                cursor: selection.cursor,
+                visual: Some(selection.anchor),
+            };
+            mode.apply(motion, total, |line| session.line_len(line));
+            self.pane_ui_mut(pane_id).selection = mode.selection().or(Some(selection));
+            return true;
+        }
+        if let Some(selection) = state.block_selection {
+            let lines = self.block_text_lines(pane_id);
+            if lines.is_empty() {
+                return false;
+            }
+            let mut mode = CopyMode {
+                active: true,
+                cursor: selection.cursor,
+                visual: Some(selection.anchor),
+            };
+            mode.apply(motion, lines.len(), |line| {
+                lines.get(line).map_or(0, |text| text.chars().count())
+            });
+            self.pane_ui_mut(pane_id).block_selection = mode.selection();
+            return true;
+        }
+        false
+    }
+
+    /// Extend copy mode's visual selection by one motion, anchoring it at the
+    /// cursor on the first shifted motion.
+    pub fn select_copy_motion(&mut self, pane_id: u64, motion: CopyMotion) {
+        {
+            let ui = self.pane_ui_mut(pane_id);
+            if !ui.copy.active {
+                return;
+            }
+            if ui.copy.visual.is_none() {
+                ui.copy.visual = Some(ui.copy.cursor);
+            }
+        }
+        self.move_copy(pane_id, motion);
     }
 
     /// Enter copy mode at the shell's cursor, leaving any visual selection
@@ -1075,6 +1240,19 @@ mod tests {
         assert_eq!(
             classify_copy_key("q", ModifiersState::default()),
             CopyAction::Exit
+        );
+        let shift = ModifiersState {
+            shift: true,
+            ..ModifiersState::default()
+        };
+        assert_eq!(
+            classify_copy_key("ArrowRight", shift),
+            CopyAction::Select(CopyMotion::Right),
+            "Shift+arrow grows copy mode's visual selection"
+        );
+        assert_eq!(
+            classify_copy_key("l", shift),
+            CopyAction::Select(CopyMotion::Right)
         );
         assert_eq!(
             classify_copy_key("j", ModifiersState::default()),

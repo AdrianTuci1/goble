@@ -9,6 +9,8 @@ use goble_ui::elements::{
 use goble_ui::event::{DispatchedEvent, ModifiersState};
 use goble_ui::theme::FontFamily;
 use std::collections::HashMap;
+use std::io::Write;
+use std::sync::{Arc, Mutex};
 
 use super::*;
 use crate::emulator::Emulator;
@@ -3143,14 +3145,14 @@ fn mouse_drag_copies_the_cells_it_covers_on_release() {
     assert_eq!(*copied.borrow(), vec!["hello wor".to_string()]);
 }
 
-/// A click with no drag selects the one cell under it and copies nothing: a
-/// press in the output must not overwrite the clipboard.
+/// A click with no drag copies nothing and leaves no caret or selection cell:
+/// the pane only focuses for typing.
 #[test]
 fn a_click_without_a_drag_copies_nothing() {
     let app = AppContext::default();
     let mut emulator = Emulator::new(80, 24);
     emulator.feed(b"hello world");
-    let (pane, _terminal, copied) = view_over_copy(TerminalSession::with_emulator(emulator), 7);
+    let (pane, terminal, copied) = view_over_copy(TerminalSession::with_emulator(emulator), 7);
     let mut pane: Box<dyn Element> = Box::new(pane);
     let commands = render_element(&mut pane, vec2f(900.0, 500.0), &app);
     let origin = glyph_origin(&commands, "h");
@@ -3179,6 +3181,16 @@ fn a_click_without_a_drag_copies_nothing() {
         copied.borrow().is_empty(),
         "a plain click is not a copy: {copied:?}"
     );
+    let ui = terminal
+        .borrow()
+        .pane_ui(7)
+        .cloned()
+        .expect("the pane state");
+    assert!(
+        ui.selection.is_none() && ui.block_selection.is_none(),
+        "a plain click leaves no caret or selection cell: {ui:?}"
+    );
+    assert!(!ui.copy.active, "and does not enter copy mode");
 }
 
 /// The same drag on the normal shell surface, whose body is the command
@@ -4138,4 +4150,484 @@ fn a_real_pty_command_round_trips_into_the_dock_grid() {
         grid.contains("GOBLE_RT_MARKER_9F3"),
         "the marker is in the alacritty viewport: {grid}"
     );
+}
+
+/// A writer that records what the pane sends to its shell.
+#[derive(Clone, Default)]
+struct WriteCapture(Arc<Mutex<Vec<u8>>>);
+
+impl Write for WriteCapture {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .expect("write capture")
+            .extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl WriteCapture {
+    fn bytes(&self) -> Vec<u8> {
+        self.0.lock().expect("write capture").clone()
+    }
+
+    fn clear(&self) {
+        self.0.lock().expect("write capture").clear();
+    }
+
+    fn text(&self) -> String {
+        String::from_utf8(self.bytes()).expect("the shell took text")
+    }
+}
+
+/// The colour a drawn label uses, so a disabled menu row can be told from an
+/// enabled one.
+fn label_color(commands: &[RenderCommand], label: &str) -> ColorU {
+    commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, color, .. } if text == label => Some(*color),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("the label {label:?} is drawn: {commands:?}"))
+}
+
+fn click_at(
+    pane: &mut Box<dyn Element>,
+    ctx: &mut EventContext,
+    app: &AppContext,
+    position: Vector2F,
+) {
+    for event in [
+        DispatchedEvent::MouseDown {
+            position,
+            button: 0,
+        },
+        DispatchedEvent::MouseUp {
+            position,
+            button: 0,
+        },
+    ] {
+        assert!(pane.dispatch_event(&event, ctx, app));
+    }
+}
+
+fn right_click_at(
+    pane: &mut Box<dyn Element>,
+    ctx: &mut EventContext,
+    app: &AppContext,
+    position: Vector2F,
+) {
+    assert!(pane.dispatch_event(
+        &DispatchedEvent::MouseDown {
+            position,
+            button: 1,
+        },
+        ctx,
+        app
+    ));
+}
+
+/// A click after a drag clears the old highlight but keeps the copied text.
+#[test]
+fn clicking_again_clears_the_previous_drag_selection() {
+    let app = AppContext::default();
+    let (pane, terminal, copied) =
+        view_over_copy(session_that_ran("echo hello world", "hello world"), 7);
+    let mut pane: Box<dyn Element> = Box::new(pane);
+    let window = vec2f(900.0, 500.0);
+    let commands = render_element(&mut pane, window, &app);
+    let origin = glyph_origin(&commands, "hello world");
+    let column = mono_advance(13.0, FontWeight::Regular);
+    let row = 13.0 * 1.4;
+    let start = Vector2F::new(origin.x + column * 0.5, origin.y + row * 0.5);
+    let end = Vector2F::new(origin.x + column * 4.5, origin.y + row * 0.5);
+    let mut ctx = EventContext;
+
+    assert!(pane.dispatch_event(
+        &DispatchedEvent::MouseDown {
+            position: start,
+            button: 0,
+        },
+        &mut ctx,
+        &app
+    ));
+    let _ = pane.dispatch_event(
+        &DispatchedEvent::MouseMove { position: end },
+        &mut ctx,
+        &app,
+    );
+    assert!(pane.dispatch_event(
+        &DispatchedEvent::MouseUp {
+            position: end,
+            button: 0,
+        },
+        &mut ctx,
+        &app
+    ));
+    assert!(
+        terminal.borrow().block_selection(7).is_some(),
+        "the drag left its selection visible"
+    );
+    assert_eq!(*copied.borrow(), vec!["hello".to_string()]);
+
+    // A later click on another cell clears the highlight and copies nothing
+    // more.
+    click_at(
+        &mut pane,
+        &mut ctx,
+        &app,
+        Vector2F::new(origin.x + column * 8.5, origin.y + row * 0.5),
+    );
+    assert!(
+        terminal.borrow().block_selection(7).is_none(),
+        "clicking again clears the previous selection"
+    );
+    assert_eq!(
+        *copied.borrow(),
+        vec!["hello".to_string()],
+        "the click itself copies nothing"
+    );
+}
+
+/// Shift+arrows grow a selection that already exists; they never create a
+/// click caret first.
+#[test]
+fn shift_arrows_extend_an_existing_selection() {
+    let app = AppContext::default();
+    let mut emulator = Emulator::new(80, 24);
+    emulator.feed(b"hello world");
+    let (pane, terminal, _copied) = view_over_copy(TerminalSession::with_emulator(emulator), 7);
+    let mut pane: Box<dyn Element> = Box::new(pane);
+    let commands = render_element(&mut pane, vec2f(900.0, 500.0), &app);
+    let origin = glyph_origin(&commands, "h");
+    let column = TerminalGrid::cell_width(FONT_SIZE);
+    let row = TerminalGrid::row_pitch(FONT_SIZE, LINE_HEIGHT);
+    let mut ctx = EventContext;
+    let start = Vector2F::new(origin.x + column * 0.5, origin.y + row * 0.5);
+    let end = Vector2F::new(origin.x + column * 8.5, origin.y + row * 0.5);
+    assert!(pane.dispatch_event(
+        &DispatchedEvent::MouseDown {
+            position: start,
+            button: 0,
+        },
+        &mut ctx,
+        &app
+    ));
+    let _ = pane.dispatch_event(
+        &DispatchedEvent::MouseMove { position: end },
+        &mut ctx,
+        &app,
+    );
+    assert!(pane.dispatch_event(
+        &DispatchedEvent::MouseUp {
+            position: end,
+            button: 0,
+        },
+        &mut ctx,
+        &app
+    ));
+    assert_eq!(
+        terminal.borrow().selection_text(7).as_deref(),
+        Some("hello wor")
+    );
+
+    let shift_right = key(
+        "ArrowRight",
+        ModifiersState {
+            shift: true,
+            ..ModifiersState::default()
+        },
+    );
+    assert!(
+        pane.dispatch_event(&shift_right, &mut ctx, &app),
+        "the pane takes Shift+Right for the live selection"
+    );
+    assert_eq!(
+        terminal.borrow().selection_text(7).as_deref(),
+        Some("hello worl"),
+        "Shift+arrow extends the drag's end"
+    );
+}
+
+/// Ctrl+C with no selection is the shell's SIGINT; with a selection it copies
+/// and never reaches the program.
+#[test]
+fn ctrl_c_is_sigint_without_a_selection_and_a_copy_with_one() {
+    let app = AppContext::default();
+    let mut emulator = Emulator::new(80, 24);
+    emulator.feed(b"hello world");
+    let mut session = TerminalSession::with_emulator(emulator);
+    let capture = WriteCapture::default();
+    session.set_test_writer(Box::new(capture.clone()));
+    let (pane, terminal, copied) = view_over_copy(session, 7);
+    let mut pane: Box<dyn Element> = Box::new(pane);
+    let commands = render_element(&mut pane, vec2f(900.0, 500.0), &app);
+    let origin = glyph_origin(&commands, "h");
+    let column = TerminalGrid::cell_width(FONT_SIZE);
+    let row = TerminalGrid::row_pitch(FONT_SIZE, LINE_HEIGHT);
+    let mut ctx = EventContext;
+    let ctrl_c = key(
+        "c",
+        ModifiersState {
+            ctrl: true,
+            ..ModifiersState::default()
+        },
+    );
+
+    assert!(pane.dispatch_event(&ctrl_c, &mut ctx, &app));
+    assert_eq!(
+        capture.bytes(),
+        vec![0x03],
+        "no selection keeps Ctrl+C as the shell's SIGINT"
+    );
+    assert!(copied.borrow().is_empty());
+
+    // Select cells with a drag, then Ctrl+C copies instead of interrupting.
+    let start = Vector2F::new(origin.x + column * 0.5, origin.y + row * 0.5);
+    let end = Vector2F::new(origin.x + column * 4.5, origin.y + row * 0.5);
+    assert!(pane.dispatch_event(
+        &DispatchedEvent::MouseDown {
+            position: start,
+            button: 0,
+        },
+        &mut ctx,
+        &app
+    ));
+    let _ = pane.dispatch_event(
+        &DispatchedEvent::MouseMove { position: end },
+        &mut ctx,
+        &app,
+    );
+    assert!(pane.dispatch_event(
+        &DispatchedEvent::MouseUp {
+            position: end,
+            button: 0,
+        },
+        &mut ctx,
+        &app
+    ));
+    copied.borrow_mut().clear();
+    capture.clear();
+    assert!(pane.dispatch_event(&ctrl_c, &mut ctx, &app));
+    assert_eq!(*copied.borrow(), vec!["hello".to_string()]);
+    assert!(
+        capture.bytes().is_empty(),
+        "the selection copy never reaches the shell"
+    );
+    let _ = terminal;
+}
+
+/// Ctrl+V and Cmd+V paste the clipboard into the shell's input.
+#[test]
+fn ctrl_v_and_cmd_v_paste_into_the_shell_input() {
+    let _guard = CLIPBOARD_LOCK.lock().expect("clipboard lock");
+    crate::clipboard::copy_text("pasted text");
+    let app = AppContext::default();
+    for (name, modifiers) in [
+        (
+            "ctrl",
+            ModifiersState {
+                ctrl: true,
+                ..ModifiersState::default()
+            },
+        ),
+        (
+            "command",
+            ModifiersState {
+                command: true,
+                ..ModifiersState::default()
+            },
+        ),
+    ] {
+        let mut emulator = Emulator::new(80, 24);
+        emulator.feed(b"prompt$ ");
+        let mut session = TerminalSession::with_emulator(emulator);
+        let capture = WriteCapture::default();
+        session.set_test_writer(Box::new(capture.clone()));
+        let (pane, terminal, _copied) = view_over_copy(session, 7);
+        let mut pane: Box<dyn Element> = Box::new(pane);
+        let _ = render_element(&mut pane, vec2f(900.0, 500.0), &app);
+        let mut ctx = EventContext;
+        assert!(
+            pane.dispatch_event(&key("v", modifiers), &mut ctx, &app),
+            "{name}+V is the pane's paste"
+        );
+        assert_eq!(
+            terminal.borrow().input(7),
+            "pasted text",
+            "{name}+V mirrors the pasted text into the shell's line"
+        );
+        assert_eq!(
+            capture.text(),
+            "pasted text",
+            "{name}+V writes the clipboard to the shell input, not 0x16"
+        );
+    }
+}
+
+static CLIPBOARD_LOCK: Mutex<()> = Mutex::new(());
+
+/// A right click with nothing selected and an empty clipboard opens exactly
+/// Copy and Paste, both disabled, and Escape dismisses it.
+#[test]
+fn right_click_menu_disables_copy_without_selection_and_paste_without_text() {
+    let _guard = CLIPBOARD_LOCK.lock().expect("clipboard lock");
+    crate::clipboard::copy_text("");
+    let app = AppContext::default();
+    app.set_window_size(vec2f(900.0, 500.0));
+    let mut emulator = Emulator::new(80, 24);
+    emulator.feed(b"hello world");
+    let (pane, terminal, _copied) = view_over_copy(TerminalSession::with_emulator(emulator), 7);
+    let mut pane: Box<dyn Element> = Box::new(pane);
+    let commands = render_element(&mut pane, vec2f(900.0, 500.0), &app);
+    let origin = glyph_origin(&commands, "h");
+    let position = Vector2F::new(
+        origin.x + TerminalGrid::cell_width(FONT_SIZE) * 0.5,
+        origin.y + TerminalGrid::row_pitch(FONT_SIZE, LINE_HEIGHT) * 0.5,
+    );
+    let mut ctx = EventContext;
+    right_click_at(&mut pane, &mut ctx, &app, position);
+    let menu = terminal
+        .borrow()
+        .context_menu(7)
+        .cloned()
+        .expect("the right click opened the menu");
+    assert!(
+        !terminal.borrow().has_copy_selection(7),
+        "nothing is selected"
+    );
+    assert!(menu.paste_text().is_none(), "the clipboard is empty");
+
+    let commands = render_element(&mut pane, vec2f(900.0, 500.0), &app);
+    let muted = app.theme.color(goble_ui::theme::ColorToken::Muted);
+    assert_eq!(
+        label_color(&commands, "Copy"),
+        muted,
+        "Copy is disabled without a selection"
+    );
+    assert_eq!(
+        label_color(&commands, "Paste"),
+        muted,
+        "Paste is disabled with an empty clipboard"
+    );
+    let labels: Vec<_> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } if text == "Copy" || text == "Paste" => {
+                Some(text.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(labels, vec!["Copy".to_string(), "Paste".to_string()]);
+
+    assert!(pane.dispatch_event(&key("Escape", ModifiersState::none()), &mut ctx, &app));
+    assert!(
+        terminal.borrow().context_menu(7).is_none(),
+        "Escape dismisses the menu"
+    );
+
+    // An outside press dismisses it too, and the press still reaches the pane.
+    right_click_at(&mut pane, &mut ctx, &app, position);
+    assert!(terminal.borrow().context_menu(7).is_some());
+    let _ = render_element(&mut pane, vec2f(900.0, 500.0), &app);
+    let outside = Vector2F::new(origin.x + 500.0, origin.y + 5.0);
+    assert!(pane.dispatch_event(
+        &DispatchedEvent::MouseDown {
+            position: outside,
+            button: 0,
+        },
+        &mut ctx,
+        &app
+    ));
+    let _ = pane.dispatch_event(
+        &DispatchedEvent::MouseUp {
+            position: outside,
+            button: 0,
+        },
+        &mut ctx,
+        &app,
+    );
+    assert!(
+        terminal.borrow().context_menu(7).is_none(),
+        "a press outside the menu dismisses it"
+    );
+}
+
+/// With a selection and clipboard text both rows are enabled and act: Copy
+/// puts the selection on the app's clipboard path, Paste writes the system
+/// clipboard into the shell's line.
+#[test]
+fn right_click_menu_copy_and_paste_act_when_enabled() {
+    let _guard = CLIPBOARD_LOCK.lock().expect("clipboard lock");
+    crate::clipboard::copy_text("pasted text");
+    let app = AppContext::default();
+    app.set_window_size(vec2f(900.0, 500.0));
+    let (pane, terminal, copied) =
+        view_over_copy(session_that_ran("echo hello world", "hello world"), 7);
+    let mut pane: Box<dyn Element> = Box::new(pane);
+    let window = vec2f(900.0, 500.0);
+    let commands = render_element(&mut pane, window, &app);
+    let origin = glyph_origin(&commands, "hello world");
+    let column = mono_advance(13.0, FontWeight::Regular);
+    let row = 13.0 * 1.4;
+    let mut ctx = EventContext;
+    let start = Vector2F::new(origin.x + column * 0.5, origin.y + row * 0.5);
+    let end = Vector2F::new(origin.x + column * 4.5, origin.y + row * 0.5);
+    assert!(pane.dispatch_event(
+        &DispatchedEvent::MouseDown {
+            position: start,
+            button: 0,
+        },
+        &mut ctx,
+        &app
+    ));
+    let _ = pane.dispatch_event(
+        &DispatchedEvent::MouseMove { position: end },
+        &mut ctx,
+        &app,
+    );
+    assert!(pane.dispatch_event(
+        &DispatchedEvent::MouseUp {
+            position: end,
+            button: 0,
+        },
+        &mut ctx,
+        &app
+    ));
+    copied.borrow_mut().clear();
+
+    right_click_at(&mut pane, &mut ctx, &app, start);
+    let commands = render_element(&mut pane, window, &app);
+    let text = app.theme.color(goble_ui::theme::ColorToken::Text);
+    assert_eq!(label_color(&commands, "Copy"), text, "Copy is enabled");
+    assert_eq!(label_color(&commands, "Paste"), text, "Paste is enabled");
+
+    let copy_origin = glyph_origin(&commands, "Copy");
+    click_at(
+        &mut pane,
+        &mut ctx,
+        &app,
+        copy_origin + Vector2F::new(4.0, 4.0),
+    );
+    assert_eq!(*copied.borrow(), vec!["hello".to_string()]);
+    assert!(terminal.borrow().context_menu(7).is_none());
+
+    // Reopen and take Paste: the shell's line carries the clipboard text.
+    right_click_at(&mut pane, &mut ctx, &app, start);
+    let commands = render_element(&mut pane, window, &app);
+    let paste_origin = glyph_origin(&commands, "Paste");
+    click_at(
+        &mut pane,
+        &mut ctx,
+        &app,
+        paste_origin + Vector2F::new(4.0, 4.0),
+    );
+    assert_eq!(terminal.borrow().input(7), "pasted text");
+    assert!(terminal.borrow().context_menu(7).is_none());
 }

@@ -89,19 +89,25 @@ impl Element for TerminalView {
                 let Some(button) = mouse_button(*button) else {
                     return true;
                 };
-                // A plain drag over the grid selects cells; a program that
-                // negotiated mouse reporting keeps its pointer reports.
-                if button == MouseButton::Left && self.mouse_selects() {
+                // A right press is the pane's context menu, hung from the
+                // point it landed on. It is not a click on the shell: no
+                // selection or caret is made or cleared.
+                if button == MouseButton::Right {
+                    self.last_cell = self.cell_at(*position);
                     self.pressed = Some(button);
-                    // The grid selects cells; the block view selects the text
-                    // its sections draw, on the line the pointer is over.
-                    if self.cell_at(*position).is_some() {
-                        if self.begin_mouse_selection(*position) {
-                            return true;
-                        }
-                    } else if self.begin_block_mouse_selection(*position) {
-                        return true;
-                    }
+                    self.press_position = Some(*position);
+                    self.open_context_menu(app, *position);
+                    return true;
+                }
+                // A primary press focuses the pane and clears whatever the
+                // previous gesture selected. It does not make a new selection
+                // or draw a caret: only a drag that travels does that.
+                if button == MouseButton::Left && self.mouse_selects() {
+                    self.terminal.borrow_mut().clear_selection(self.pane_id);
+                    self.pressed = Some(button);
+                    self.press_position = Some(*position);
+                    self.last_cell = self.cell_at(*position);
+                    return true;
                 }
                 if let Some(cell) = self.cell_at(*position) {
                     self.last_cell = Some(cell);
@@ -118,18 +124,60 @@ impl Element for TerminalView {
                         return true;
                     }
                 }
+                // The right press was the context menu, not a program report:
+                // release it without sending the pty an unbalanced button-up.
+                if mouse_button(*button) == Some(MouseButton::Right)
+                    && self.pressed == Some(MouseButton::Right)
+                {
+                    self.pressed = None;
+                    self.press_position = None;
+                    return true;
+                }
                 if mouse_button(*button) == Some(MouseButton::Left) {
                     let cells = self.end_mouse_selection();
                     let blocks = self.end_block_mouse_selection();
                     if cells || blocks {
                         // A drag ends in a copy, the way grok-build's selection
                         // does: releasing the button puts what the drag covered
-                        // on the clipboard without a Cmd+C.
+                        // on the clipboard without a Cmd+C. The highlight stays.
                         self.copy_dragged_selection();
                         self.pressed = None;
+                        self.press_position = None;
                         self.last_cell = self.cell_at(*position).or(self.last_cell);
                         return true;
                     }
+                    // A press with no travel is a click. It still resolves a
+                    // double/triple click into a word or line, but a single
+                    // click leaves no selection, caret or insertion cell.
+                    if self.pressed == Some(MouseButton::Left) {
+                        if let Some(origin) = self.press_position.take() {
+                            let clicked = if self.cell_at(origin).is_some() {
+                                self.begin_mouse_selection(origin)
+                            } else {
+                                self.begin_block_mouse_selection(origin)
+                            };
+                            if clicked {
+                                let count = self
+                                    .terminal
+                                    .borrow()
+                                    .pane_ui(self.pane_id)
+                                    .and_then(|ui| ui.last_click)
+                                    .map_or(1, |click| click.count);
+                                let _ = self.end_mouse_selection();
+                                let _ = self.end_block_mouse_selection();
+                                if count >= 2 {
+                                    self.copy_dragged_selection();
+                                } else {
+                                    self.terminal.borrow_mut().clear_selection(self.pane_id);
+                                }
+                                self.pressed = None;
+                                self.last_cell = self.cell_at(*position).or(self.last_cell);
+                                return true;
+                            }
+                        }
+                    }
+                    self.pressed = None;
+                    self.press_position = None;
                 }
                 // A release is reported even when the pointer has already left
                 // the pane: the program is still holding the button down.
@@ -183,6 +231,26 @@ impl Element for TerminalView {
                 // pane must not steal them from the active pane.
                 if !self.active {
                     return false;
+                }
+                // An open context menu owns the keyboard: the tree's menu
+                // handles its navigation and Escape, and a key it leaves does
+                // not fall through to the shell behind the menu.
+                if self.terminal.borrow().context_menu(self.pane_id).is_some() {
+                    if let Some(root) = self.root.as_mut() {
+                        if root.dispatch_event(event, ctx, app) {
+                            return true;
+                        }
+                    }
+                    if key == "Escape"
+                        && !modifiers.command
+                        && !modifiers.ctrl
+                        && !modifiers.alt
+                        && !modifiers.shift
+                    {
+                        self.terminal.borrow_mut().close_context_menu(self.pane_id);
+                        app.open_menus.close();
+                    }
+                    return true;
                 }
                 // Selection, copy mode and the find bar are handled before the
                 // tree and before the shell. Copy mode and the find bar are

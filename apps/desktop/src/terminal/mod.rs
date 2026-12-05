@@ -22,8 +22,8 @@ pub use agents::{command_installed, TerminalMode, TerminalSnapshot, TuiAgent};
 pub use claim::{ClaimError, ClaimOutcome, PendingCommandClaim, CLAIM_TIMEOUT, PANE_TOOL_TIMEOUT};
 pub use copy::{
     classify_copy_key, classify_find_key, is_copy_mode_chord, line_selection, selection_text,
-    word_selection, Cell, CopyAction, CopyMode, CopyMotion, FindAction, FindBar, PaneTerminalState,
-    Selection, MULTI_CLICK_INTERVAL,
+    shift_selection_motion, word_selection, Cell, ContextMenu, CopyAction, CopyMode, CopyMotion,
+    FindAction, FindBar, PaneTerminalState, Selection, MULTI_CLICK_INTERVAL,
 };
 pub use harness_session::{
     newest_session, resume_command_for, resume_or_launch, sessions_newest_first,

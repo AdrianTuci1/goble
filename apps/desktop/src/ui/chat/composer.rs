@@ -238,13 +238,14 @@ pub(crate) fn build_terminal_composer(
         .with_on_slash_dismiss(move || (on_slash_dismiss.borrow_mut())());
 
     // Modal editing is the user's choice, and the mode state is this pane's own
-    // (see `PaneControls::vim`). The clipboard is the app's system-clipboard
-    // handle, so `"+y` reaches outside the process.
+    // (see `PaneControls::vim`).
     if state.vim_mode {
-        composer = composer
-            .with_vim(controls.vim.clone())
-            .with_clipboard(actions.clipboard.clone());
+        composer = composer.with_vim(controls.vim.clone());
     }
+    // The app's system clipboard serves both the vim registers (`"+y`) and the
+    // plain copy/cut/paste chords: Cmd/Ctrl+V into the shell's rich input must
+    // insert the clipboard, not fall through to the key encoder.
+    composer = composer.with_clipboard(actions.clipboard.clone());
 
     // warp-new context pills, the shell's own two: this pane's working
     // directory and its git branch, each routing to this pane's controls. There

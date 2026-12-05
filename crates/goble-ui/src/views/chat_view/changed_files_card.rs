@@ -37,6 +37,7 @@ pub(super) fn build_changed_files_card(
     summary: &ChangedFiles,
     expanded: Rc<RefCell<bool>>,
     on_review: Rc<RefCell<dyn FnMut()>>,
+    on_open_file: Rc<RefCell<dyn FnMut(String)>>,
 ) -> Box<dyn Element> {
     let open = *expanded.borrow();
     let files = summary.files_changed();
@@ -62,7 +63,12 @@ pub(super) fn build_changed_files_card(
             if index > 0 {
                 card = card.with_child(Divider::horizontal().with_thickness(HAIRLINE).finish());
             }
-            card = card.with_child(file_row(app, file, on_review.clone()));
+            card = card.with_child(file_row(
+                app,
+                file,
+                on_review.clone(),
+                on_open_file.clone(),
+            ));
         }
     }
 
@@ -191,6 +197,7 @@ fn file_row(
     app: &AppContext,
     file: &ChangedFile,
     on_review: Rc<RefCell<dyn FnMut()>>,
+    on_open_file: Rc<RefCell<dyn FnMut(String)>>,
 ) -> Box<dyn Element> {
     let (name, dir) = match file.path.rsplit_once('/') {
         Some((dir, name)) => (name.to_string(), dir.to_string()),
@@ -246,7 +253,11 @@ fn file_row(
     .with_padding(EdgeInsets::default())
     // The row is a shortcut to Review, not a surface: no hover band.
     .with_quiet_hover()
-    .with_on_click(move || (on_review.borrow_mut())())
+    .with_on_click({
+        let _ = &on_review;
+        let path = file.path.clone();
+        move || (on_open_file.borrow_mut())(path.clone())
+    })
     .finish()
 }
 

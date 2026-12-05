@@ -6,21 +6,18 @@ use super::hints_row::ComposerHintsRow;
 use super::proposal::CommandProposalUi;
 use crate::color::ColorU;
 use crate::elements::conversation_list_item::truncate_with_ellipsis;
-use crate::elements::model_tray::MODEL_MENU_VIEWPORT_INSET;
 use crate::elements::text::measure_text;
 use crate::elements::{
     harness_bar_mark, popover, AppContext, ApprovalMode, Border, ComposerButton, ComposerModelTray,
     ConstrainedBox, Container, ContextPill, CrossAxisAlignment, DiffSummary, EdgeInsets, Element,
-    Empty, EventContext, Expanded, Fill, Flex, Icon, LayoutContext, MainAxisSize, ModelTrayBounds,
-    ModelTrayKey,
-    Padding, PaintContext, PanelScroll, PillTraySide, Point, PopupMenu, PopupMenuItem,
-    PopupMenuPosition, PopupMenuStyle, ShortcutHint, SizeConstraint, SlashMenuItem, Spacer, Text,
-    TextArea,
-    Tooltip, TooltipPosition, Wrap, COMPOSER_CONTROL_RADIUS, CONTEXT_PILL_HEIGHT,
+    Empty, EventContext, Expanded, Fill, Flex, Icon, LayoutContext, MainAxisSize, Padding,
+    PaintContext, PanelScroll, PillTraySide, Point, PopupMenu, PopupMenuItem, PopupMenuPosition,
+    PopupMenuStyle, ShortcutHint, SizeConstraint, SlashMenuItem, Spacer, TeamworkSwitch, Text,
+    TextArea, Tooltip, TooltipPosition, Wrap, COMPOSER_CONTROL_RADIUS, CONTEXT_PILL_HEIGHT,
     CONTEXT_PILL_LABEL_SIZE,
 };
 use crate::event::{DispatchedEvent, ModifiersState};
-use crate::geometry::{rectf, vec2f, PointF, Vector2F};
+use crate::geometry::{vec2f, PointF, Vector2F};
 use crate::theme::{ColorToken, SpacingToken};
 use crate::vim::{Clipboard, VimMode, VimState};
 use goble_core::harness::CommandDecision;
@@ -165,14 +162,11 @@ const CONTEXT_BRANCH_LABEL_MAX: f32 = 116.0;
 /// past it. A longer model name ellipsizes, and the effort gives its space up
 /// first (`flex-shrink: 1000` in `ModelSelect.module.css`).
 const MODEL_CHIP_MAX_WIDTH: f32 = 360.0;
-/// The chip's fixed chrome inside that cap: the 8pt leading inset, the 4pt gap
-/// before the chevron, the 12pt chevron and the 4pt trailing inset.
-const MODEL_CHIP_CHROME: f32 = 8.0 + 4.0 + 12.0 + 4.0;
+/// The chip's fixed chrome inside that cap: the 8pt inset on both sides, the
+/// 6pt gap before the chevron, and the 12pt chevron.
+const MODEL_CHIP_CHROME: f32 = 8.0 * 2.0 + 6.0 + 12.0;
 /// The gap a shown effort takes between the name and itself.
-const MODEL_CHIP_EFFORT_GAP: f32 = 4.0;
-/// DSH's chip chrome rounding: `--dsw-radius-sm` = 8pt on the
-/// `.trigger` (the composer's shared control radius is tighter, 6pt).
-const MODEL_CHIP_RADIUS: f32 = 8.0;
+const MODEL_CHIP_EFFORT_GAP: f32 = 6.0;
 /// Below this the effort has no readable word left, so it drops out of the chip
 /// entirely — the way DSH's 1000× shrink factor ellipsizes it away before the
 /// model name loses a pixel.
@@ -415,6 +409,16 @@ pub struct ChatComposer {
     /// levels. The band itself is the host's, drawn in the slot over the input;
     /// the control toggles its open flag and the composer routes its keys.
     model_tray: Option<ComposerModelTray>,
+    /// The agent-teamwork mode the composer's footer toggle drives. `None`
+    /// leaves the control out entirely (a non-native harness, a viewer pane).
+    teamwork: Option<bool>,
+    /// Report a teamwork toggle to the host, which persists it and rebuilds
+    /// the next frame. The footer control never keeps a second copy.
+    on_toggle_teamwork: Option<Rc<RefCell<dyn FnMut(bool) + 'static>>>,
+    /// Whether the footer switch animates its knob between states. The app
+    /// turns this on; headless previews leave it off so one painted frame is
+    /// already on the state it names.
+    teamwork_animated: bool,
     /// The attach (`+`) menu's app-owned open flag and keyboard highlight. The
     /// menu is a DSH-style card anchored above the `+`, not an immediate
     /// picker: the host owns both cells so the card survives the per-frame
@@ -443,11 +447,6 @@ pub struct ChatComposer {
     /// element is rebuilt inside `layout`, so the current pass's width is the
     /// one the chip is built with.
     layout_width: Option<f32>,
-    /// The bounds the model card is placed inside: the composer card's width
-    /// (published in layout) and its painted rect (published in paint). The
-    /// card is anchored above the chip and clamps into this surface the way
-    /// DSH's portaled menu clamps to the layout viewport.
-    model_tray_bounds: ModelTrayBounds,
     /// The row the model band has chosen, host-owned like the open flag: the
     /// composer is rebuilt every frame, so an index kept inside it would reset
     /// on every one of them. Shared with the model menu when the host wires
@@ -578,6 +577,9 @@ impl ChatComposer {
             model_menu_open: Rc::new(RefCell::new(false)),
             on_select_model_item: None,
             model_tray: None,
+            teamwork: None,
+            on_toggle_teamwork: None,
+            teamwork_animated: false,
             attach_menu_open: Rc::new(RefCell::new(false)),
             attach_menu_highlight: Rc::new(RefCell::new(None)),
             attach_menu_items: Vec::new(),
@@ -585,7 +587,6 @@ impl ChatComposer {
             band_bottom_radius: None,
             bottom_gutter: COMPOSER_CARD_GUTTER,
             layout_width: None,
-            model_tray_bounds: ModelTrayBounds::new(),
             model_index: Rc::new(RefCell::new(0)),
             vim: None,
             clipboard: None,
@@ -924,61 +925,6 @@ impl ChatComposer {
                 true
             }
             _ => false,
-        }
-    }
-
-    /// The keys the DSH model card takes while it is up: Up/Down move the
-    /// highlight (root cells, model rows, effort rows), Enter/Tab drill or take
-    /// a row, Escape/Shift+Tab leave the drilled pane first and otherwise close.
-    /// The editor keeps the caret — the composer routes the keys, next to the
-    /// chip that opens the card.
-    ///
-    /// The command list wins the slot while the draft is a command, exactly as
-    /// it does over the flat model list.
-    fn handle_model_tray_key(&mut self, event: &DispatchedEvent) -> bool {
-        let Some(tray) = self.model_tray.clone() else {
-            return false;
-        };
-        // As with the flat list: a background pane's card never takes the
-        // active pane's keys.
-        if !self.focused || !*tray.open.borrow() || self.slash_band_open() {
-            return false;
-        }
-        let model = tray.model.clone();
-        let level = tray.level.clone();
-        match crate::elements::handle_tray_key(
-            event,
-            tray.harnesses.as_slice(),
-            &model,
-            &level,
-            &tray.state,
-        ) {
-            ModelTrayKey::Ignored => false,
-            ModelTrayKey::Moved
-            | ModelTrayKey::Filtered
-            | ModelTrayKey::DrillModel
-            | ModelTrayKey::DrillEffort
-            | ModelTrayKey::Back => true,
-            ModelTrayKey::AcceptModel(row) => {
-                *tray.open.borrow_mut() = false;
-                if let Some(cb) = tray.on_select_model.clone() {
-                    (cb.borrow_mut())(row);
-                }
-                true
-            }
-            ModelTrayKey::AcceptLevel(level) => {
-                *tray.open.borrow_mut() = false;
-                if !level.is_empty() {
-                    if let Some(cb) = tray.on_select_level.clone() {
-                        (cb.borrow_mut())(level);
-                    }
-                }
-                true
-            }
-            ModelTrayKey::Close => {
-                *tray.open.borrow_mut() = false;
-                true
-            }
         }
     }
 
@@ -1407,6 +1353,28 @@ impl ChatComposer {
         self
     }
 
+    /// Draw the composer footer's agent-teamwork switch. The value is the
+    /// app's persisted mode; the callback reports a press so the host flips
+    /// its state and writes the setting, and the next frame draws the new
+    /// state. Without this call the footer has no switch.
+    pub fn with_composer_teamwork<F: FnMut(bool) + 'static>(
+        mut self,
+        enabled: bool,
+        callback: F,
+    ) -> Self {
+        self.teamwork = Some(enabled);
+        self.on_toggle_teamwork = Some(Rc::new(RefCell::new(callback)));
+        self
+    }
+
+    /// Animate the footer switch's knob between states. The app enables this;
+    /// a headless preview leaves it off so the one painted frame is already on
+    /// the state the switch names.
+    pub fn with_teamwork_animation(mut self, animated: bool) -> Self {
+        self.teamwork_animated = animated;
+        self
+    }
+
     pub fn value(&self) -> String {
         self.value.borrow().clone()
     }
@@ -1667,7 +1635,12 @@ impl ChatComposer {
             .finish();
         let row = Padding::new(
             row,
-            EdgeInsets::new(COMPOSER_CONTEXT_ROW_INSET, 0.0, COMPOSER_CONTEXT_ROW_INSET, 0.0),
+            EdgeInsets::new(
+                COMPOSER_CONTEXT_ROW_INSET,
+                0.0,
+                COMPOSER_CONTEXT_ROW_INSET,
+                0.0,
+            ),
         )
         .finish();
         // The chips' trays are popovers, not in-flow children: while one is
@@ -1687,20 +1660,18 @@ impl ChatComposer {
         )
     }
 
-    /// The model control: the model the draft runs on, which opens the DSH-style
-    /// two-level menu anchored above it (see `elements::model_tray`).
+    /// The model control: the model the draft runs on, which opens the
+    /// app-standard model popover anchored above it (see `elements::model_tray`).
     ///
-    /// The chip is DeepSeek Harness's model seat: the model name in the label
-    /// tone, the effort in the caption tone, a 4pt gap and a 12pt chevron that
-    /// points up while the card is open (`ModelSelect.module.css`'s
-    /// `.trigger`). A pane with no model configured reads
-    /// [`MODEL_NOT_CONFIGURED`] rather than a model name, so the control never
-    /// claims a turn would run on something nobody chose.
+    /// The chip is the same quiet control as the context pills: 24pt tall, an
+    /// 8pt inset, the 13pt model name, the 12pt effort caption after it, the
+    /// reference's 6pt gap and a 12pt chevron, the shared 6pt control radius,
+    /// and the standard hover band. A closed chip reads muted; an open one
+    /// takes the primary ink. A pane with no model configured reads
+    /// [`MODEL_NOT_CONFIGURED`] rather than a model name.
     fn model_control(&self, app: &AppContext, label: String) -> Box<dyn Element> {
-        // DSH's seat names the model with the catalogue's own `model.name`
-        // (`ModelSelect.tsx` `currentChoice.model.name`), not the id the app
-        // stores; a host label is the fallback when the catalogue no longer
-        // holds the model, and an empty one still says nothing is configured.
+        // The catalogue's own display name, with the host label as the fallback
+        // when the catalogue no longer holds the model.
         let catalogue_label = self.model_tray.as_ref().and_then(|tray| {
             tray.harnesses
                 .iter()
@@ -1709,7 +1680,6 @@ impl ChatComposer {
                 .map(|model| model.name.clone())
                 .filter(|name| !name.trim().is_empty())
         });
-        // 453: just the model's display name — no provider/company prefix.
         let text = match catalogue_label {
             Some(name) => name,
             None if label.trim().is_empty() => MODEL_NOT_CONFIGURED.to_string(),
@@ -1721,12 +1691,9 @@ impl ChatComposer {
                 .as_ref()
                 .is_some_and(|tray| *tray.open.borrow());
         // The effort the chip shows: the level in force, or the provider default
-        // when the model offers levels but none is set — DSH's caption after the
-        // model name.
+        // when the model offers levels but none is set. `None` when the model
+        // advertises no levels, so the chip never states a made-up effort.
         let effort = self.model_tray.as_ref().and_then(|tray| {
-            // The level the model in force actually offers. A level left over
-            // from another model (or an id the catalogue no longer lists) is
-            // not a claim the chip may make; the pane then reads its default.
             let levels = tray
                 .harnesses
                 .iter()
@@ -1745,8 +1712,8 @@ impl ChatComposer {
                 Some("Default".to_string())
             }
         });
-        // DSH caps the seat at 360pt, and the row itself caps it further on a
-        // narrow pane: a chip wider than the footer would paint out of the card.
+        // The chip never grows past DSH's 360pt cap or the footer it sits in: a
+        // long name ellipsizes. The chip is one compact line.
         let chip_cap = self
             .layout_width
             .map(|width| {
@@ -1756,64 +1723,68 @@ impl ChatComposer {
             })
             .unwrap_or(MODEL_CHIP_MAX_WIDTH);
         let (text, effort) = fit_model_chip(text, effort, chip_cap);
-        // DSH's chip: the model name in the label tone, the effort in the caption
-        // tone, a 4pt gap and a 12pt chevron that flips up while the card is
-        // open. Its label tone does not change with the card (`ModelSelect.module
-        // .css` keeps `label-secondary`), so the chip states only the seat.
-        let mut content = Flex::row()
+
+        // The standard chip geometry: 13pt label, 12pt effort caption, an 8pt
+        // inset on both sides, 6pt gaps and a 12pt chevron.
+        let mut row = Flex::row()
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
-            .with_spacing(4.0)
+            .with_spacing(6.0)
             .with_child(
                 Text::new(text)
-                    .with_theme_color(ColorToken::Text, app)
-                    .with_font_size(CONTROL_TEXT_SIZE)
+                    .with_theme_color(
+                        if open {
+                            ColorToken::Text
+                        } else {
+                            ColorToken::Muted
+                        },
+                        app,
+                    )
+                    .with_font_size(CONTEXT_PILL_LABEL_SIZE)
+                    .with_max_lines(1)
                     .finish(),
             );
-        // 517: the composer chip names only the model; effort is chosen in
-        // the popover's detail column.
-        let _ = effort;
-        // 303: in the composer the model is a plain text selector, with no
-        // pill, outline, chevron or hover fill.
-        let content = Padding::new(content.finish(), EdgeInsets::new(4.0, 0.0, 4.0, 0.0)).finish();
-        let button = ComposerButton::new(content)
-            .with_height(28.0)
-            .with_h_pad(0.0)
-            .with_radius(0.0)
+        if let Some(effort) = effort {
+            row = row.with_child(
+                Text::new(effort)
+                    .with_color(caption_color(app))
+                    .with_font_size(12.0)
+                    .with_max_lines(1)
+                    .finish(),
+            );
+        }
+        row = row.with_child(
+            Icon::new("chevron-down")
+                .with_size(12.0)
+                .with_theme_color(ColorToken::Muted, app)
+                .finish(),
+        );
+        let button = ComposerButton::new(row.finish())
+            .with_height(CONTEXT_PILL_HEIGHT)
+            .with_h_pad(8.0)
+            .with_radius(COMPOSER_CONTROL_RADIUS)
             .with_outline(false)
             .with_hover_fill(ColorToken::ContentBg);
-        // Opening the card makes this composer the keyboard's owner as well as
-        // the pointer's. Without it, a chip pressed in a pane that had lost
-        // focus opened a card whose Up/Down/Enter went nowhere (the composer
-        // routes the card's keys only while it is focused).
+        // Opening the popover makes this composer the keyboard's owner as well
+        // as the pointer's.
         let focus_on_open = self.on_focus_change.clone();
-        let button = if let Some(tray) = self.model_tray.clone() {
-            // The chip toggles the host's open flag; the card it opens is the
-            // one the composer wraps the chip in below.
+        let button = if self.model_tray.is_some() {
+            // The standard popover's trigger owns the open/close toggle; this
+            // press puts away the command list and focuses the pane so the
+            // popover's keys belong to the composer that opened it.
             let dismissed = self.slash_dismissed.clone();
             let focus = focus_on_open.clone();
             button
                 .with_on_click(move || {
-                    let mut open = tray.open.borrow_mut();
-                    if !*open {
-                        // The card opens on the pane's own model and level, so
-                        // the first row it marks is the one in force.
-                        tray.state.borrow_mut().seeded = false;
-                        // One band at a time: opening the card puts the draft's
-                        // command list away, so the keys that follow belong to
-                        // this band alone.
-                        *dismissed.borrow_mut() = true;
-                        if let Some(cb) = focus.as_ref() {
-                            (cb.borrow_mut())(true);
-                        }
+                    *dismissed.borrow_mut() = true;
+                    if let Some(cb) = focus.as_ref() {
+                        (cb.borrow_mut())(true);
                     }
-                    *open = !*open;
                 })
                 .finish()
         } else {
             match self.on_select_model_item.clone() {
                 // The list is the host's, drawn over the whole input block; the
-                // control opens and closes it, so a second press on the control
-                // puts it away the way Escape does.
+                // control opens and closes it.
                 Some(_) => {
                     let open = self.model_menu_open.clone();
                     let index = self.model_index.clone();
@@ -1828,12 +1799,7 @@ impl ChatComposer {
                         .with_on_click(move || {
                             let mut open = open.borrow_mut();
                             if !*open {
-                                // The band opens on the model in force, so Enter
-                                // takes the model the pane already runs.
                                 *index.borrow_mut() = selected;
-                                // One band at a time: opening the models puts the
-                                // draft's command list away the way Escape does, so
-                                // the keys that follow belong to this band alone.
                                 *dismissed.borrow_mut() = true;
                                 if let Some(cb) = focus.as_ref() {
                                     (cb.borrow_mut())(true);
@@ -1843,8 +1809,6 @@ impl ChatComposer {
                         })
                         .finish()
                 }
-                // A host that wired only the plain callback keeps a control that
-                // hands the press on, with no list to draw.
                 None => match self.on_select_model.clone() {
                     Some(cb) => button.with_on_click(move || (cb.borrow_mut())()).finish(),
                     None => button.finish(),
@@ -1854,17 +1818,42 @@ impl ChatComposer {
         let trigger = Tooltip::new(button, "Select model")
             .with_position(TooltipPosition::Above)
             .finish();
-        // The DSH menu is a card anchored to this chip, not a sibling band: the
-        // chip is wrapped in the menu element, which draws the card above it and
-        // clamps it inside this composer's card.
+        // The standard popover is anchored to this chip and clamps into the
+        // window above the composer.
         match self.model_tray.as_ref() {
-            Some(tray) => Box::new(
-                tray.clone()
-                    .with_bounds(self.model_tray_bounds.clone())
-                    .popup(trigger),
-            ),
+            Some(tray) => {
+                let on_open = self.on_focus_change.clone().map(|cb| {
+                    Rc::new(RefCell::new(move || (cb.borrow_mut())(true)))
+                        as Rc<RefCell<dyn FnMut() + 'static>>
+                });
+                tray.popup_with_keys(trigger, self.focused, on_open)
+            }
             None => trigger,
         }
+    }
+
+    /// The footer's agent-teamwork switch: the reference pill track with a
+    /// circular knob, the app's persisted mode, and a tooltip that names the
+    /// control and its state. A narrow footer drops the word and keeps the
+    /// switch, so the model chip and approval control always fit.
+    fn teamwork_control(&self, app: &AppContext) -> Option<Box<dyn Element>> {
+        let enabled = self.teamwork?;
+        let compact = self.layout_width.is_some_and(|width| width < 560.0);
+        let mut switch = TeamworkSwitch::new(enabled)
+            .with_animation(self.teamwork_animated)
+            .with_label_color(app.theme.color(ColorToken::Muted));
+        if !compact {
+            switch = switch.with_label("Teamwork");
+        }
+        if let Some(cb) = self.on_toggle_teamwork.clone() {
+            switch = switch.with_on_change(move |value| (cb.borrow_mut())(value));
+        }
+        let state = if enabled { "On" } else { "Off" };
+        Some(
+            Tooltip::new(switch.finish(), format!("Teamwork · {state}"))
+                .with_position(TooltipPosition::Above)
+                .finish(),
+        )
     }
 
     /// The approval-mode control: the mode the pane runs under, next to the
@@ -2146,6 +2135,9 @@ impl ChatComposer {
         } else {
             if let Some(label) = self.model_label.clone() {
                 children.push(self.model_control(app, label));
+            }
+            if let Some(teamwork) = self.teamwork_control(app) {
+                children.push(teamwork);
             }
             if let Some(mode) = self.approval_mode {
                 children.push(self.approval_control(app, mode));
@@ -2610,8 +2602,6 @@ impl Element for ChatComposer {
         self.rebuild(app);
         // DSH sizes its card against `min(..., 100vw - 24px)`: publish the
         // composer card's width less the two 12pt viewport insets.
-        self.model_tray_bounds
-            .set_width((card_width - 2.0 * MODEL_MENU_VIEWPORT_INSET).max(0.0));
         let size = self.root.as_mut().unwrap().layout(constraint, ctx, app);
         self.size = Some(size);
         size
@@ -2619,22 +2609,6 @@ impl Element for ChatComposer {
 
     fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, app: &AppContext) {
         self.origin = Some(Point::from_vec2f(origin, Default::default()));
-        // Publish the card's painted rect before the children paint: the model
-        // card is anchored to the chip and clamps into this surface, so it needs
-        // the rect of the frame it is about to be drawn in.
-        if let Some(size) = self.size {
-            let gutter = if self.band_bottom_radius.is_some() {
-                0.0
-            } else {
-                COMPOSER_CARD_GUTTER
-            };
-            self.model_tray_bounds.set_rect(rectf(
-                origin.x + gutter,
-                origin.y,
-                (size.x - gutter * 2.0).max(0.0),
-                size.y,
-            ));
-        }
         self.root.as_mut().unwrap().paint(origin, ctx, app);
         // The card draws no focus ring: the owner asked for no blue border or
         // margin around the rich input, so the caret is the only focus signal.
@@ -2677,10 +2651,13 @@ impl Element for ChatComposer {
         if self.handle_attach_menu_key(event) {
             return true;
         }
-        // The model band is over the input and holds the keys that take a row
-        // from it while it is up.
-        if self.handle_model_tray_key(event) {
-            return true;
+        // The model popover sits in the footer, after the editor in the event
+        // tree. It takes its keys here, before the editor can read Enter as a
+        // newline, exactly like the old model band.
+        if let Some(tray) = self.model_tray.as_ref() {
+            if tray.handle_key(event) {
+                return true;
+            }
         }
         if self.handle_model_key(event) {
             return true;

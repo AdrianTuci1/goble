@@ -247,6 +247,10 @@ fn the_group_card_resolves_in_both_themes() {
 
 /// The switch is DSH/T3's rounded pill: a 32×18 full-radius track with a 14px
 /// circular thumb inset 2px. The checked track is the accent.
+fn goble_ui_live_accent(app: &AppContext) -> crate::color::ColorU {
+    crate::elements::switch_visual::live_accent(app)
+}
+
 #[test]
 fn the_switch_is_a_rounded_pill() {
     let app = dark();
@@ -270,13 +274,14 @@ fn the_switch_is_a_rounded_pill() {
     assert!((knob.2 - 7.0).abs() < 0.01, "the thumb is circular");
     assert!((knob.0.min_x() - 2.0).abs() < 0.01, "2px inset when off");
 
+    crate::elements::switch_visual::reset_switch_animation();
     let mut checked: Box<dyn Element> = Box::new(SettingsToggle::new(true));
     let commands = layout_and_paint(&mut checked, &app, vec2f(100.0, 40.0));
     assert!(
         fills(&commands)
             .iter()
-            .any(|(_, color, _)| *color == app.theme.color(ColorToken::Accent)),
-        "the checked track uses the accent token"
+            .any(|(_, color, _)| *color == goble_ui_live_accent(&app)),
+        "the checked track uses the live Appearance accent"
     );
     let knob = fills(&commands)
         .into_iter()

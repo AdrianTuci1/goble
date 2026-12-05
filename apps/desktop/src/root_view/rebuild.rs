@@ -513,7 +513,7 @@ impl RootView {
                                             return;
                                         };
                                         let mut state = choose_state.borrow_mut();
-                                        state.leave_automations();
+                                        state.leave_content_pages();
                                         state.set_active_pane_path(path.clone());
                                         if let (Some(chat), Some(desktop)) = (
                                             state.pane_conversation_id(state.active_pane_id),
@@ -976,6 +976,7 @@ impl RootView {
                 automations_filter: s.automations_filter.clone(),
                 automations_new_menu_open: s.automations_new_menu_open.clone(),
                 automations_highlight: s.automations_highlight,
+                customizations_open: s.customizations_open,
                 project_menu_open: s.project_menu_open.clone(),
                 changed_files_open: s.changed_files_open.clone(),
                 settings_overlay_open: s.settings_overlay_open,

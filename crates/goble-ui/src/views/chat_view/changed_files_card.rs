@@ -118,37 +118,38 @@ fn build_header(
     // The ENTIRE header is one hover/click target: both columns (title and
     // Review) and its full height. The text gets a small inset; Review is a
     // compact button inside the same band.
-    // The whole header (both columns, Review included) is one hover band.
-    let content = Flex::row()
-        .with_main_axis_size(MainAxisSize::Max)
-        .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_spacing(8.0)
-        .with_child(Expanded::new(left).finish())
-        .with_child(review_button(app, on_review))
-        .finish();
-    let header = {
+    // The layout is one header row, but the hover states are separate: the
+    // title column owns the header band, Review owns only itself.
+    let header_left = {
         let expanded = expanded.clone();
-        let mut row = HoverRow::new(content)
-            .with_padding(EdgeInsets::new(
-                ROW_PAD_X,
-                HEADER_PAD_Y,
-                ROW_PAD_X,
-                HEADER_PAD_Y,
-            ))
+        let mut row = HoverRow::new(left)
+            .with_padding(EdgeInsets::default())
             .with_corner_radius(CARD_RADIUS)
             .with_hover_token(ColorToken::Selected)
             .with_on_click(move || {
                 let next = !*expanded.borrow();
                 *expanded.borrow_mut() = next;
             });
-        // Expanded: only the card's top corners are rounded; collapsed: the
-        // header is the whole card, so its bottom follows the radius too.
         if open {
             row = row.with_top_rounded_hover();
         }
         row.finish()
     };
-    Container::new(header).finish()
+    let content = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(8.0)
+        .with_child(Expanded::new(header_left).finish())
+        .with_child(review_button(app, on_review))
+        .finish();
+    Container::new(content)
+        .with_padding(EdgeInsets::new(
+            ROW_PAD_X,
+            HEADER_PAD_Y,
+            ROW_PAD_X,
+            HEADER_PAD_Y,
+        ))
+        .finish()
 }
 
 fn review_button(app: &AppContext, on_review: Rc<RefCell<dyn FnMut()>>) -> Box<dyn Element> {
@@ -178,10 +179,10 @@ fn review_button(app: &AppContext, on_review: Rc<RefCell<dyn FnMut()>>) -> Box<d
         .with_padding(EdgeInsets::new(3.0, 6.0, 3.0, 6.0))
         .finish();
     HoverRow::new(pill)
-        // The header's band is the hover; the button stays inside it.
+        // Its own hover only; it never lights the header band.
         .with_padding(EdgeInsets::default())
         .with_corner_radius(7.0)
-        .with_quiet_hover()
+        .with_hover_token(ColorToken::Selected)
         .with_on_click(move || (on_review.borrow_mut())())
         .finish()
 }

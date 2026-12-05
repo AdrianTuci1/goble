@@ -1144,7 +1144,7 @@ impl ChatView {
         let known = available.x > 0.0 && available.y > 0.0;
         // Not enough width for the greeting: drop the text. Not enough height:
         // drop the text and the mark.
-        let show_text = !known || (available.x >= 320.0 && available.y >= 180.0);
+        let show_text = !known || (available.x >= 320.0 && available.y >= 300.0);
         let show_logo = !known || (available.x >= 180.0 && available.y >= 540.0);
         let mut content = Flex::column()
             .with_cross_axis_alignment(CrossAxisAlignment::Center)

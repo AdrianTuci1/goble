@@ -493,9 +493,20 @@ pub fn build_agent_chat(
     } else {
         0.0
     };
+    let pane_height = state
+        .spaces
+        .get(state.active_space)
+        .map(|space| {
+            pane_content_height(
+                &space.root,
+                pane_id,
+                (state.window_size.y - crate::ui::chrome::CHROME_HEIGHT).max(0.0),
+            )
+        })
+        .unwrap_or(state.window_size.y);
     let available = goble_ui::geometry::vec2f(
         (state.window_size.x - sidebar_w - panel_w).max(0.0),
-        (state.window_size.y - crate::ui::chrome::CHROME_HEIGHT - 140.0).max(0.0),
+        (pane_height - 140.0).max(0.0),
     );
     let mut chat = ChatView::new()
         .with_empty_available(available)
@@ -1940,5 +1951,33 @@ mod composer_wiring_tests {
                 .is_some_and(|session| session.draft.is_empty()),
             "the submitted draft is spent"
         );
+    }
+}
+
+
+/// The height `pane_id` gets inside a possibly split-down pane tree.
+fn pane_content_height(pane: &crate::ui::Pane, target: u64, total: f32) -> f32 {
+    let mut height = total;
+    let mut node = pane;
+    loop {
+        match node {
+            crate::ui::Pane::Leaf { .. } => return height.max(0.0),
+            crate::ui::Pane::Split {
+                dir,
+                ratio,
+                first,
+                second,
+                ..
+            } => {
+                let in_first = first.contains_leaf(target);
+                let next = if in_first { first } else { second };
+                if matches!(dir, crate::ui::SplitDir::Vertical) {
+                    let part = if in_first { *ratio } else { 1.0 - *ratio };
+                    // The split layout leaves a gutter between the cards.
+                    height = (height * part - 8.0).max(0.0);
+                }
+                node = next;
+            }
+        }
     }
 }

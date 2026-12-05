@@ -92,17 +92,21 @@ impl Element for Shimmer {
             )
         };
         let bounds = rectf(origin.x, origin.y, size.x, size.y);
-        let travel = size.x + size.x * 0.6;
-        let lead = -size.x * 0.55 + self.phase * travel;
-        let soft_band = rectf(origin.x + lead, origin.y, size.x * 0.55, size.y);
-        let core_band = rectf(
-            origin.x + lead + size.x * 0.17,
-            origin.y,
-            size.x * 0.22,
-            size.y,
-        );
+        let (soft_band, core_band) = band_rects(origin, size, self.phase);
+        // A thin, continuous highlight line travelling along the text's own
+        // glyph run. Drawing two extra 1 px shoulders keeps the edge soft and
+        // anti-aliased; a full-height rectangle reads as a square tile between
+        // the glyphs, which is the bug this replaces.
         renderer.clip_rect(bounds);
-        renderer.fill_rect(soft_band, soft);
+        let shoulder = soft_band.height();
+        renderer.fill_rect(
+            rectf(soft_band.min_x(), soft_band.min_y() - shoulder, soft_band.width(), shoulder),
+            soft,
+        );
+        renderer.fill_rect(
+            rectf(soft_band.min_x(), soft_band.max_y(), soft_band.width(), shoulder),
+            soft,
+        );
         renderer.fill_rect(core_band, core);
         renderer.pop_clip();
     }
@@ -127,18 +131,19 @@ impl Element for Shimmer {
 
 /// The band's own rectangle for a text box at `origin`, exposed to tests so the
 /// sweep's motion and clip are asserted without duplicating the maths.
-#[cfg(test)]
 pub(super) fn band_rects(origin: Vector2F, size: Vector2F, phase: f32) -> (RectF, RectF) {
     let phase = phase.rem_euclid(1.0);
     let travel = size.x + size.x * 0.6;
     let lead = -size.x * 0.55 + phase * travel;
+    let band_h = (size.y * 0.10).clamp(1.0, 2.0);
+    let y = origin.y + (size.y - band_h) * 0.5;
     (
-        rectf(origin.x + lead, origin.y, size.x * 0.55, size.y),
+        rectf(origin.x + lead, y, size.x * 0.55, band_h),
         rectf(
             origin.x + lead + size.x * 0.17,
-            origin.y,
+            y,
             size.x * 0.22,
-            size.y,
+            band_h,
         ),
     )
 }
@@ -175,6 +180,17 @@ mod tests {
             .expect("the band is clipped to the text");
         assert!((clip.width() - 120.0).abs() < 0.5);
         assert!((clip.height() - 20.0).abs() < 0.5);
+        // A thin continuous line, not a full-height square tile over the text.
+        for rect in commands.iter().filter_map(|command| match command {
+            RenderCommand::FillRect { rect, color, .. } if color.a < 255 => Some(*rect),
+            _ => None,
+        }) {
+            assert!(
+                rect.height() <= 3.0,
+                "the sweep is a thin band, got {rect:?}"
+            );
+            assert!(rect.width() > 20.0, "the band spans glyphs, got {rect:?}");
+        }
 
         let mut still = Shimmer::new(
             Empty::new().with_size(vec2f(120.0, 20.0)).finish(),

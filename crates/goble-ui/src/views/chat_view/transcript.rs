@@ -1967,18 +1967,31 @@ impl ChatView {
             // artifact or diff from an earlier turn is never redrawn here, and
             // a running turn has no closing cards yet.
             if !matches!(self.turn_status, TurnStatus::Busy { .. }) {
-                let last_assistant = self
+                // The closing cards belong to the WHOLE completed turn, not
+                // only its last assistant message: tool calls are compressed
+                // into one "Worked for …" row earlier in the turn, while the
+                // final answer is the last assistant message. Summarise every
+                // assistant message after the turn's user prompt, newest first
+                // for the artifact order the Artifacts list uses.
+                let turn_start = self
                     .messages
                     .iter()
+                    .rposition(|message| message.role == ChatRole::User)
+                    .map(|index| index + 1)
+                    .unwrap_or(0);
+                let turn_messages = self
+                    .messages
+                    .iter()
+                    .skip(turn_start)
+                    .filter(|message| message.role == ChatRole::Assistant);
+                let turn_artifacts: Vec<_> = turn_messages
+                    .clone()
                     .rev()
-                    .find(|message| message.role == ChatRole::Assistant);
-                // Newest first: the app records the turn's artifacts in the
-                // same newest-first order the Artifacts list uses.
-                let turn_artifacts = last_assistant
-                    .map(|message| message.artifacts.clone())
-                    .unwrap_or_default();
-                let summary = last_assistant
-                    .and_then(changed_files_for_message)
+                    .flat_map(|message| message.artifacts.iter().cloned())
+                    .collect();
+                let summary = turn_messages
+                    .rev()
+                    .find_map(changed_files_for_message)
                     .filter(|summary| !summary.is_empty());
                 let mut closing =
                     Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);

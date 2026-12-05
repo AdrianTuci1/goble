@@ -103,6 +103,12 @@ fn scene() -> Box<dyn Element> {
     );
 
     let running = std::env::var("GOBLE_RUNNING").is_ok();
+    if std::env::var("GOBLE_EXPANDED").is_ok() {
+        fold.insert(
+            format!("work-run:{}", tool_fold_key(&read, 0)),
+            ToolDisplayMode::Expanded,
+        );
+    }
     let failed = if running {
         tool_call(
             "run_command",

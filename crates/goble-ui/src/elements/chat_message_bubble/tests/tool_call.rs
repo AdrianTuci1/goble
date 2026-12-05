@@ -9,7 +9,7 @@ use super::*;
 use crate::color::ColorU;
 use crate::elements::chat_content::{tool_fold_key, ChatRole, ToolDisplayMode};
 use crate::elements::TerminalFilter;
-use crate::elements::{terminal_block, AppContext, TerminalData, TerminalStatus};
+use crate::elements::{terminal_block, AppContext, EventContext, TerminalData, TerminalStatus};
 use crate::geometry::vec2f;
 use crate::platform::text_atlas::FontWeight;
 use crate::render::RenderCommand;
@@ -2552,6 +2552,79 @@ fn a_finished_tool_run_sits_under_one_worked_for_parent() {
             RenderCommand::DrawText { text, .. } if text == "Working"
         )),
         "a finished run draws no Working tail"
+    );
+}
+
+/// A finished run collapses by default into its single parent row; one click
+/// opens every child, another closes them again. The final answer is drawn
+/// outside this bubble, so the parent owns only the intermediate activity.
+#[test]
+fn a_finished_run_collapses_to_one_row_and_toggles_open() {
+    use crate::event::DispatchedEvent;
+    let app = AppContext::default();
+    let calls = vec![call(
+        "run_command",
+        r#"{"command":"cargo test"}"#,
+        ToolCallStatus::Finished,
+        Some("ok"),
+    )];
+    let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, Vec::new())
+        .with_tool_calls(calls)
+        .with_work_span(
+            Some("2026-01-01T00:00:00Z".to_string()),
+            Some("2026-01-01T00:00:05Z".to_string()),
+        );
+    let commands = paint_bubble(&mut bubble, &app);
+    assert!(run_origin(&commands, "Worked for 5s").x >= 0.0);
+    assert!(
+        !commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawText { text, .. } if text.starts_with("Run ")
+        )),
+        "a completed run is folded by default: {commands:?}"
+    );
+    let header = run_origin(&commands, "Worked for 5s");
+    let mut event_ctx = EventContext::default();
+    for event in [
+        DispatchedEvent::MouseDown {
+            position: header + vec2f(8.0, 4.0),
+            button: 0,
+        },
+        DispatchedEvent::MouseUp {
+            position: header + vec2f(8.0, 4.0),
+            button: 0,
+        },
+    ] {
+        bubble.dispatch_event(&event, &mut event_ctx, &app);
+    }
+    let opened = paint_bubble(&mut bubble, &app);
+    assert!(
+        opened.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawText { text, .. } if text.starts_with("Run ")
+        )),
+        "clicking the parent opens its calls: {opened:?}"
+    );
+    let header = run_origin(&opened, "Worked for 5s");
+    for event in [
+        DispatchedEvent::MouseDown {
+            position: header + vec2f(8.0, 4.0),
+            button: 0,
+        },
+        DispatchedEvent::MouseUp {
+            position: header + vec2f(8.0, 4.0),
+            button: 0,
+        },
+    ] {
+        bubble.dispatch_event(&event, &mut event_ctx, &app);
+    }
+    let closed = paint_bubble(&mut bubble, &app);
+    assert!(
+        !closed.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawText { text, .. } if text.starts_with("Run ")
+        )),
+        "clicking again folds the run: {closed:?}"
     );
 }
 

@@ -448,9 +448,8 @@ fn settings_remain_the_source_of_truth() {
 
     // Appearance overrides: both ink channels are read through the theme.
     let primary = ColorU::new(10, 20, 30, 255);
-    let secondary = ColorU::new(200, 180, 160, 255);
     let mut app = AppContext::default();
-    app.theme = Theme::dark().with_overrides(Some(primary), Some(secondary), None, None, None);
+    app.theme = Theme::dark().with_overrides(Some(primary), None, None, None, None);
     let (commands, _) = fragments_commands(
         &app,
         ChatRole::Assistant,
@@ -472,8 +471,8 @@ fn settings_remain_the_source_of_truth() {
     let commands = paint_bubble_at(&mut bubble, &app, width);
     assert_eq!(
         runmatching(&commands, "credentials").2,
-        secondary,
-        "the process-row ink follows the Appearance override"
+        app.theme.colors.muted,
+        "the process-row ink keeps the palette's muted tone; Secondary is a panel tone"
     );
 
     // Palette switch: light and a preset resolve their own tokens.

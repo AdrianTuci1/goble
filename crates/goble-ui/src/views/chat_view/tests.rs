@@ -4608,6 +4608,60 @@ fn the_lane_column_paints_the_one_surface() {
     );
 }
 
+/// The closing cards follow the final answer: Worked for … (collapsed) →
+/// final answer → files-changed card, in both interface layouts.
+#[test]
+fn the_changed_files_card_closes_the_turn_after_the_final_answer() {
+    use crate::elements::chat_content::ToolCall;
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+    use goble_core::harness::ToolCallStatus;
+
+    let app = AppContext::default();
+    let diff = "--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,2 +1,4 @@\n one\n-two\n+two\n+three\n+four\n";
+    let work = ChatMessage::new(ChatRole::Assistant, Vec::new())
+        .with_tool_calls(vec![ToolCall {
+            id: "c1".to_string(),
+            name: "edit_file".to_string(),
+            arguments: r#"{"path":"src/a.rs"}"#.to_string(),
+            status: ToolCallStatus::Finished,
+            result: None,
+            diff: Some(diff.to_string()),
+        }])
+        .with_work_run(
+            "Edited 1 file.",
+            Some("2026-01-01T00:00:00Z".to_string()),
+            Some("2026-01-01T00:00:05Z".to_string()),
+        );
+    let answer = ChatMessage::from_markdown(ChatRole::Assistant, "The release notes are updated.");
+    for knowledge_work in [false, true] {
+        let mut view = ChatView::new()
+            .with_messages(vec![work.clone(), answer.clone()])
+            .with_knowledge_work(knowledge_work)
+            .with_on_review_changes(|| {})
+            .finish();
+        let commands = render_element(&mut view, vec2f(700.0, 800.0), &app);
+        let y = |needle: &str| {
+            commands.iter().find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == needle => Some(origin.y),
+                _ => None,
+            })
+        };
+        let parent = if knowledge_work {
+            "Edited 1 file."
+        } else {
+            "Worked for 5s"
+        };
+        let worked = y(parent).expect("the collapsed run row");
+        let answer_y = y("The release notes are updated.").expect("the final answer");
+        let card = y("1 file changed").expect("the changed-files card");
+        assert!(
+            worked < answer_y && answer_y < card,
+            "order is Worked for < answer < files card: {worked} {answer_y} {card}"
+        );
+    }
+}
+
 /// The completed turn's changed-files card: real per-call diff counts, a
 /// disclosure that reveals the file rows, a Review action that reaches the app,
 /// and no card at all for a turn that changed nothing.

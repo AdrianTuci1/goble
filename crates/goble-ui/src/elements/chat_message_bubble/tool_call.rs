@@ -868,7 +868,14 @@ fn build_work_run_rows(
 ) -> Box<dyn Element> {
     let running = tool_calls.iter().any(member_running);
     let key = work_run_key(tool_calls);
-    let open = !knowledge_work && work_run_open(fold, &key);
+    // A live run is open by default so its steps are visible; the moment it
+    // completes it falls back to the single "Worked for …" parent unless the
+    // user explicitly opened it. An explicit click always wins over the default.
+    let stored = fold.borrow().get(&key).copied();
+    let open = !knowledge_work
+        && stored
+            .map(|mode| mode == ToolDisplayMode::Expanded)
+            .unwrap_or(running);
     let label = if knowledge_work {
         work_summary
             .map(str::to_string)

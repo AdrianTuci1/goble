@@ -436,7 +436,13 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
             // sidebar or topbar and the corners follow the sheet's radius.
             let panels = Padding::new(main, EdgeInsets::uniform(-panes::PANE_INSET)).finish();
             Container::new(panels)
-                .with_background(Fill::Solid(app.theme.color(ColorToken::ContentBg)))
+                // The gutters between panes (and the split-down gap) are the
+                // secondary panel tone, not the panes' content colour.
+                .with_background(Fill::Solid(
+                    app.theme
+                        .secondary
+                        .unwrap_or_else(|| app.theme.color(ColorToken::Surface)),
+                ))
                 .finish()
         } else {
             // Every other page is not a panel surface: it takes the whole main

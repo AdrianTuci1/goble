@@ -263,14 +263,9 @@ impl SettingsNav {
             } else {
                 FontWeight::Regular
             })
-            // CZ: menu items read muted; the selected page steps up to primary
-            // (with its fill and medium weight) so the current page still reads
-            // as the one title in the rail.
-            .with_color(app.theme.color(if selected {
-                ColorToken::Text
-            } else {
-                ColorToken::Muted
-            }))
+            // Every rail item is primary ink; the selected page is told apart
+            // by its fill and medium weight, not by muting the others.
+            .with_color(app.theme.color(ColorToken::Text))
             .finish();
         let content = crate::elements::Flex::row()
             .with_main_axis_size(crate::elements::MainAxisSize::Max)

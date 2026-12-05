@@ -15,11 +15,12 @@ use goble_ui::elements::settings::{
 };
 use goble_ui::elements::{
     AppContext, Border, ConstrainedBox, Container, CrossAxisAlignment, Dialog, Divider, EdgeInsets,
-    Element, Empty, Expanded, Fill, Flex, Icon, MainAxisAlignment, MainAxisSize, PopupMenu,
-    PopupMenuItem, PopupMenuPosition, Scrollable, Spacer, Stack, Text, Tooltip, TooltipPosition,
-    TopbarButton,
+    Element, Empty, EventContext, Expanded, Fill, Flex, Icon, LayoutContext, MainAxisAlignment,
+    MainAxisSize, PaintContext, Point, PopupMenu, PopupMenuItem, PopupMenuPosition, Scrollable,
+    SizeConstraint, Spacer, Stack, Text, Tooltip, TooltipPosition, TopbarButton,
 };
-use goble_ui::geometry::vec2f;
+use goble_ui::event::DispatchedEvent;
+use goble_ui::geometry::{rectf, vec2f, Vector2F};
 use goble_ui::platform::text_atlas::FontWeight;
 use goble_ui::theme::{ColorToken, SpacingToken};
 
@@ -298,6 +299,71 @@ fn overlay_rail(app: &AppContext, state: &UiSnapshot, actions: &UiActions) -> Bo
 /// one hairline rule down the column's trailing edge. Kept separate so a test
 /// can hold it to exactly one grey fill and one full-height edge without
 /// building the whole overlay.
+/// Paints a surface whose left corners are rounded and whose right edge stays
+/// square. `Container` has one radius for all four corners; the settings rail
+/// needs the sheet's radius on the outside only.
+struct LeftRoundedFill {
+    child: Box<dyn Element>,
+    radius: f32,
+    size: Option<Vector2F>,
+    origin: Option<Point>,
+}
+
+impl LeftRoundedFill {
+    fn new(child: Box<dyn Element>, radius: f32) -> Self {
+        Self {
+            child,
+            radius,
+            size: None,
+            origin: None,
+        }
+    }
+    fn finish(self) -> Box<dyn Element> {
+        Box::new(self)
+    }
+}
+
+impl Element for LeftRoundedFill {
+    fn layout(
+        &mut self,
+        constraint: SizeConstraint,
+        ctx: &mut LayoutContext,
+        app: &AppContext,
+    ) -> Vector2F {
+        let size = self.child.layout(constraint, ctx, app);
+        self.size = Some(size);
+        size
+    }
+    fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, app: &AppContext) {
+        self.origin = Some(Point::from_vec2f(origin, Default::default()));
+        let size = self.size.unwrap_or(Vector2F::zero());
+        let fill = app.theme.color(ColorToken::SurfaceRaised);
+        if let Some(renderer) = ctx.renderer.as_mut() {
+            renderer.fill_rounded_rect(rectf(origin.x, origin.y, size.x, size.y), fill, self.radius);
+            // Cancel the right-hand rounding with a square strip.
+            renderer.fill_rect(
+                rectf(origin.x + size.x - self.radius, origin.y, self.radius, size.y),
+                fill,
+            );
+        }
+        self.child.paint(origin, ctx, app);
+    }
+    fn size(&self) -> Option<Vector2F> {
+        self.size
+    }
+    fn origin(&self) -> Option<Point> {
+        self.origin
+    }
+    fn dispatch_event(
+        &mut self,
+        event: &DispatchedEvent,
+        ctx: &mut EventContext,
+        app: &AppContext,
+    ) -> bool {
+        self.child.dispatch_event(event, ctx, app)
+    }
+}
+
 fn rail_frame(
     app: &AppContext,
     nav: Box<dyn Element>,
@@ -328,10 +394,10 @@ fn rail_frame(
             )
             .finish(),
     )
-    .with_background(Fill::Solid(app.theme.color(ColorToken::SurfaceRaised)))
-    // The rail is the sheet's left column: its corners follow the sheet.
-    .with_corner_radius(16.0)
     .finish();
+    // The rail is the sheet's left column: round only its OUTER (left) corners;
+    // the trailing edge stays square against the page.
+    let grey = LeftRoundedFill::new(grey, 16.0).finish();
     // The nav only paints rows; the rail owns one edge for the whole column,
     // including the heading band above the first row. The divider is an overlay
     // so it does not consume column width.

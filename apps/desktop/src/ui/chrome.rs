@@ -71,7 +71,7 @@ const SECTION_TOP_PADDING: f32 = (CHROME_HEIGHT - CONTROL_BUTTON_SIZE) / 2.0;
 const SEPARATOR_WIDTH: f32 = 1.0;
 /// The main section's leading padding: the title starts where the pane area's
 /// own left edge does, not at the rule.
-const MAIN_SECTION_LEFT_PADDING: f32 = 6.0;
+const MAIN_SECTION_LEFT_PADDING: f32 = CONTROL_SPACING;
 /// The main section's trailing padding, before the More control.
 const MAIN_SECTION_RIGHT_PADDING: f32 = 12.0;
 /// The side-panel section's inset on both sides.
@@ -467,7 +467,7 @@ pub fn build_chrome_row(
             .with_hover_token(ColorToken::Selected)
             // Same total vertical padding: the text sits 3px higher inside the
             // pill without changing the pill's box.
-            .with_padding(EdgeInsets::new(10.0, 3.0, 10.0, 9.0))
+            .with_padding(EdgeInsets::new(10.0, 5.0, 10.0, 7.0))
             .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
             .with_on_click(move || (on_start.borrow_mut())(id.clone()))
             .finish();

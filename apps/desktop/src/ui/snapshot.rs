@@ -267,6 +267,9 @@ pub struct UiSnapshot {
     pub current_tab: AppTab,
     pub conversations: Vec<ConversationEntry>,
     pub selected_id: Option<String>,
+    /// The active pane's conversation has no messages yet: the topbar hides
+    /// its More/Overview/side-panel launchers on that welcome surface.
+    pub active_conversation_empty: bool,
     pub can_nav_back: bool,
     pub can_nav_forward: bool,
     pub search_query: String,

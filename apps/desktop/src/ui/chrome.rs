@@ -617,13 +617,17 @@ pub fn build_chrome_row(
         );
     // Panel 1's trailing controls are always its own two icons — the More menu
     // and the Overview launcher — whether the side panel is open or closed.
-    main_section = main_section
-        .with_child(more.take().expect("the More menu"))
-        .with_child(overview_button);
+    // An empty conversation is the welcome surface: it carries no More,
+    // Overview or panel launchers in the general topbar.
+    if !state.active_conversation_empty {
+        main_section = main_section
+            .with_child(more.take().expect("the More menu"))
+            .with_child(overview_button);
+    }
     // Panel 1 keeps the control that OPENS the side panel: with the panel
     // closed nothing in the strip could bring it back (the close control lives
     // in panel 2's section, which is only built while the panel is open).
-    if !panel_open {
+    if !panel_open && !state.active_conversation_empty {
         let on_open = actions.on_toggle_right_sidebar.clone();
         let open_button = Tooltip::new(
             TopbarButton::new(

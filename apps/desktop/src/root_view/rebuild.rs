@@ -790,6 +790,11 @@ impl RootView {
                 current_tab: s.current_tab,
                 conversations: s.conversations.clone(),
                 selected_id: s.selected_id.clone(),
+                active_conversation_empty: s
+                    .pane_runtime
+                    .get(&s.active_pane_id)
+                    .map(|runtime| runtime.messages.is_empty())
+                    .unwrap_or(true),
                 can_nav_back: s.can_navigate_back(),
                 can_nav_forward: s.can_navigate_forward(),
                 search_query: s.search_query.clone(),

@@ -29,8 +29,8 @@ const TITLE_SIZE: f32 = 15.0;
 const ROW_SIZE: f32 = 13.0;
 const ROW_LINE: f32 = 20.0;
 const ROW_PAD_X: f32 = 14.0;
-const ROW_PAD_Y: f32 = 9.0;
-const HEADER_PAD_Y: f32 = 11.0;
+const ROW_PAD_Y: f32 = 6.0;
+const HEADER_PAD_Y: f32 = 8.0;
 
 pub(super) fn build_changed_files_card(
     app: &AppContext,
@@ -119,8 +119,8 @@ fn build_header(
     let left = {
         let expanded = expanded.clone();
         HoverRow::new(left)
-            .with_padding(EdgeInsets::new(4.0, 4.0, 4.0, 4.0))
-            .with_corner_radius(6.0)
+            .with_padding(EdgeInsets::default())
+            .with_corner_radius(0.0)
             .with_on_click(move || {
                 let next = !*expanded.borrow();
                 *expanded.borrow_mut() = next;
@@ -346,33 +346,22 @@ fn counts(
     let mut row = Flex::row()
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(gap);
-    if added > 0 {
-        row = row.with_child(count_text(
+    // Both sides are always shown, including -0 when nothing was removed.
+    row = row
+        .with_child(count_text(
             format!("+{}", grouped(added)),
             ColorToken::Success,
             font_size,
             line_height,
             app,
-        ));
-    }
-    if removed > 0 {
-        row = row.with_child(count_text(
+        ))
+        .with_child(count_text(
             format!("-{}", grouped(removed)),
             ColorToken::Error,
             font_size,
             line_height,
             app,
         ));
-    }
-    if added == 0 && removed == 0 {
-        row = row.with_child(count_text(
-            "0".to_string(),
-            ColorToken::Muted,
-            font_size,
-            line_height,
-            app,
-        ));
-    }
     row.finish()
 }
 

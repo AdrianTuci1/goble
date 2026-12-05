@@ -492,10 +492,9 @@ pub fn build_chrome_row(
         // No Tooltip wrapper here: a tooltip lays its child out at its natural
         // width, which would stop the pill short of the More chip. The whole
         // stretched pill remains the click target.
-        let pill = ConstrainedBox::new(pill)
-            .with_width(title_width)
-            .with_height(26.0)
-            .finish();
+        // Natural width: the pill hugs its label; it is never stretched over
+        // the empty space before the trailing controls.
+        let pill = ConstrainedBox::new(pill).with_height(26.0).finish();
         Flex::row()
             .with_main_axis_size(MainAxisSize::Max)
             .with_cross_axis_alignment(CrossAxisAlignment::Center)

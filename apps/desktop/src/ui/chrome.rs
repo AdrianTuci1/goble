@@ -772,12 +772,62 @@ pub fn build_chrome_row(
             // No scroll container between the pointer and the chips: the row
             // is laid out directly in the bar so the chips own every press.
             let chips = side_tabs::build_tab_strip(app, state, actions);
-            Flex::row()
-                .with_main_axis_size(MainAxisSize::Max)
-                .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                .with_child(Expanded::new(chips).finish())
-                .with_child(side_tab_add_menu(app, state, actions))
-                .finish()
+            // The `+` is a sibling immediately after the chips: with a few
+            // tabs it sits right after them, not pinned at the far right. The
+            // chip viewport is capped so that, when the row fills, the `+`
+            // stops before the window controls and the tabs clip/scroll inside
+            // the strip instead of pushing the controls out.
+            let window_width = state.window_size.x;
+            let content_width = (window_width - state.sidebar_width - SEPARATOR_WIDTH).max(0.0);
+            let sheet_width = (content_width - crate::ui::shell::WORKSPACE_MARGIN).max(0.0);
+            let side_width = if maximized {
+                sheet_width
+            } else {
+                sheet_width
+                    * crate::ui::build::resolved_side_split_ratio(
+                        state.side_split_ratio,
+                        sheet_width,
+                    )
+                    * state.side_panel_fraction.clamp(0.0, 1.0)
+            };
+            let boundary_x =
+                state.sidebar_width + SEPARATOR_WIDTH + (sheet_width - side_width);
+            let side_section_width = if maximized {
+                content_width
+            } else {
+                (window_width - boundary_x - (TOPBAR_SPLIT_HIT - 4.0)).max(0.0)
+            };
+            let controls_width = CONTROL_BUTTON_SIZE * 2.0
+                + CONTROL_SPACING * 2.0
+                + SIDE_SECTION_PADDING * 2.0;
+            let chips_cap = (side_section_width - controls_width - 24.0 - 24.0).max(80.0);
+            let chips = ConstrainedBox::new(chips)
+                .with_max_width(chips_cap)
+                .finish();
+            let add = side_tab_add_menu(app, state, actions);
+            if state.side_tabs.len() <= 3 {
+                // Few tabs: the + follows the last chip immediately.
+                Flex::row()
+                    .with_main_axis_size(MainAxisSize::Min)
+                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                    .with_spacing(TAB_STRIP_ADD_GAP)
+                    .with_child(chips)
+                    .with_child(add)
+                    .with_child(Empty::new().with_size(vec2f(20.0, 0.0)).finish())
+                    .finish()
+            } else {
+                // Full strip: the chip viewport takes the remaining width, the
+                // + is clamped against it, and a 24 px lane keeps the window
+                // controls clear.
+                Flex::row()
+                    .with_main_axis_size(MainAxisSize::Max)
+                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                    .with_spacing(TAB_STRIP_ADD_GAP)
+                    .with_child(Expanded::new(chips).finish())
+                    .with_child(add)
+                    .with_child(Empty::new().with_size(vec2f(20.0, 0.0)).finish())
+                    .finish()
+            }
         } else {
             // With no open tab the panel shows the Overview menu in its body;
             // the "+" is not part of the bar in that state.

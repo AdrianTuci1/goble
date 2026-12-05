@@ -5244,7 +5244,9 @@ mod tests {
             })
             .expect("the Side Question chip");
         let plus = icon_x("plus").expect("the add button");
-        let menu = icon_x("panel-right-outline").expect("the side-panel toggle");
+        let menu = icon_x("panel-right-filled")
+            .or_else(|| icon_x("panel-right-outline"))
+            .expect("the side-panel toggle");
         assert!(terminal < side_question, "the chips keep strip order");
         assert!(
             plus > side_question,
@@ -5253,6 +5255,50 @@ mod tests {
         assert!(
             menu - plus > 20.0,
             "the + stays left of the trailing icons: plus {plus}, menu {menu}"
+        );
+    }
+
+    /// 1199: with the tab row full, the `+` stops 20–30 px before the
+    /// window-control group and the controls are never pushed off the bar.
+    #[test]
+    fn the_add_button_stops_before_the_controls_when_the_strip_is_full() {
+        let app = AppContext::default();
+        let (mut root, state, _dir) = app_root();
+        {
+            let mut s = state.borrow_mut();
+            s.right_sidebar_open = true;
+            for kind in [
+                SideTabKind::Terminal,
+                SideTabKind::Files,
+                SideTabKind::Browser,
+                SideTabKind::Agent,
+                SideTabKind::Review,
+                SideTabKind::Terminal,
+            ] {
+                s.add_side_tab(kind);
+            }
+        }
+        let commands = render_element(&mut root, vec2f(1100.0, 900.0), &app);
+        let icon_x = |name: &str| -> Option<f32> {
+            commands.iter().find_map(|command| match command {
+                RenderCommand::DrawIcon {
+                    name: drawn,
+                    origin,
+                    ..
+                } if *drawn == name && origin.y < crate::ui::chrome::CHROME_HEIGHT => {
+                    Some(origin.x)
+                }
+                _ => None,
+            })
+        };
+        let plus = icon_x("plus").expect("the add button");
+        let menu = icon_x("panel-right-filled")
+            .or_else(|| icon_x("panel-right-outline"))
+            .expect("the side-panel toggle");
+        let gap = menu - plus;
+        assert!(
+            gap > 20.0 && gap < 120.0,
+            "the + stays clear of the controls when the strip is full: {gap}"
         );
     }
 

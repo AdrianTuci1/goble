@@ -467,7 +467,9 @@ pub fn build_chrome_row(
             .with_hover_token(ColorToken::Selected)
             // Same total vertical padding: the text sits 3px higher inside the
             // pill without changing the pill's box.
-            .with_padding(EdgeInsets::new(10.0, 5.0, 10.0, 7.0))
+            // No right padding: the row's own control gap is the whole space
+            // between the pill and the three-dot button.
+            .with_padding(EdgeInsets::new(10.0, 5.0, 0.0, 7.0))
             .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
             .with_on_click(move || (on_start.borrow_mut())(id.clone()))
             .finish();

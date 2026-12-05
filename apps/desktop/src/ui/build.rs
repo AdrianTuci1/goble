@@ -2854,6 +2854,66 @@ mod tests {
         }
     }
 
+    /// 1166/1167: a plan tool call is listed in the side panel's Artifacts
+    /// section as well as drawn as its own chat card. The row carries the plan
+    /// mark and its progress, and the card carries the steps.
+    #[test]
+    fn a_plan_is_listed_in_the_side_panel_artifacts_section_and_drawn_as_a_card() {
+        let mut app = AppContext::default();
+        let (mut root, state, dir, desktop) = app_root_for_with_desktop(&app);
+        let (chat_id, _workspace) = seed_artifact_conversation(
+            &state,
+            &desktop,
+            dir.path(),
+            &[("notes.md", "# Release notes\n\nThe document body.\n")],
+        );
+        let store = desktop.store_clone();
+        let calls = serde_json::json!([{
+            "id": "plan-1",
+            "name": "update_plan",
+            "arguments": {
+                "explanation": "Ship the plan card",
+                "plan": [
+                    { "step": "Record the plan", "status": "completed" },
+                    { "step": "Render the card", "status": "in_progress" },
+                    { "step": "Add tests", "status": "pending" }
+                ]
+            },
+            "status": "finished"
+        }])
+        .to_string();
+        store
+            .insert_chat_message(
+                "plan-assistant",
+                &chat_id,
+                "assistant",
+                "working",
+                Some(&calls),
+                &chrono::Utc::now().to_rfc3339(),
+            )
+            .expect("plan row");
+        state.borrow_mut().refresh_messages(&desktop);
+
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+        let texts = drawn_texts(&commands);
+        for expected in [
+            // The card in the chat.
+            "Ship the plan card",
+            "1/3 · In progress",
+            "Record the plan",
+            "Render the card",
+            "Add tests",
+            // The Artifacts row's own progress suffix and the document.
+            "1/3",
+            "Release notes",
+        ] {
+            assert!(
+                texts.iter().any(|text| text.contains(expected)),
+                "the side panel and chat draw {expected:?}: {texts:?}"
+            );
+        }
+    }
+
     /// Clicking an artifact opens the side panel's file tab and draws the file
     /// through the Markdown renderer: headings, lists, code, tables, links and
     /// blockquotes keep their shape instead of the source text.

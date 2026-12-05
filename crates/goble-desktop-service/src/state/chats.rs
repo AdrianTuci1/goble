@@ -1,7 +1,7 @@
 use chrono::Utc;
 use goble_core::store::Store;
 
-use super::{Chat, ChatMessage, DesktopState, TokenUsageEvent};
+use super::{Chat, ChatMessage, ChatMessagePage, DesktopState, TokenUsageEvent};
 
 impl DesktopState {
     pub fn add_chat_log(&self, message: impl Into<String>) {
@@ -58,6 +58,37 @@ impl DesktopState {
         }
         self.emit("chat:updated", serde_json::json!({ "chat_id": chat_id }));
         Ok(())
+    }
+
+    /// The latest page of a conversation's history, or the page older than
+    /// `before_cursor`. The store reads it through the `(chat_id, seq)` index,
+    /// so a 5k-turn conversation never loads in full; `has_more` and the page's
+    /// own `before_cursor` let the caller walk backwards.
+    pub fn list_chat_messages_page(
+        &self,
+        chat_id: &str,
+        before_cursor: Option<i64>,
+        limit: usize,
+    ) -> anyhow::Result<ChatMessagePage> {
+        let page = self
+            .store
+            .lock()
+            .list_chat_messages_page(chat_id, before_cursor, limit)?;
+        Ok(ChatMessagePage {
+            messages: page
+                .messages
+                .into_iter()
+                .map(|(id, role, content, tool_calls, created_at)| ChatMessage {
+                    id,
+                    role,
+                    content,
+                    tool_calls,
+                    created_at,
+                })
+                .collect(),
+            has_more: page.has_more,
+            before_cursor: page.before_cursor,
+        })
     }
 
     pub fn list_chat_messages(&self, chat_id: &str) -> anyhow::Result<Vec<ChatMessage>> {

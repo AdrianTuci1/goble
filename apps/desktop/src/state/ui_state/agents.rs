@@ -85,6 +85,17 @@ impl UiState {
             }
             overlay_in_flight(&mut rt.messages, &rt.in_flight_tools);
         }
+        // A finished write is the moment a document appears or changes, so
+        // the artifact list is refreshed from that tool call immediately: the
+        // next frame draws it without waiting for the store's turn re-read.
+        if call.status != ToolCallStatus::Running {
+            let workspace = self
+                .pane_sessions
+                .get(&pane_id)
+                .map(|session| session.path.clone())
+                .unwrap_or_default();
+            self.record_artifact_write(&call.chat_id, &call.arguments, &workspace);
+        }
         if pane_id == self.active_pane_id {
             self.sync_active_view();
         }
@@ -264,6 +275,16 @@ impl UiState {
     /// `chat:turn_finished` / `chat:error` paths.
     pub fn finish_turn(&mut self, pane_id: u64, outcome: TurnOutcome) {
         let conversation_id = self.pane_conversation_id(pane_id).unwrap_or_default();
+        if matches!(outcome, TurnOutcome::Success) && !conversation_id.is_empty() {
+            let visible = self.selected_id.as_deref() == Some(conversation_id.as_str())
+                || self.pane_conversation_id(self.active_pane_id).as_deref()
+                    == Some(conversation_id.as_str());
+            if visible {
+                self.read_conversations.insert(conversation_id.clone());
+            } else {
+                self.read_conversations.remove(&conversation_id);
+            }
+        }
         let still_pending;
         if let Some(rt) = self.pane_runtime.get_mut(&pane_id) {
             rt.busy = false;
@@ -551,6 +572,41 @@ impl UiState {
         record.row.activity.clear();
     }
 
+    /// Stop the in-flight task `call_id` in `pane_id`, from the running-work
+    /// popover's Stop.
+    ///
+    /// A tool call has no cancellation of its own: the harness cancels the
+    /// turn that owns it (`cancel_chat_turn`, which the action also issues), and
+    /// that cancellation reaches the turn's tools and the children it spawned.
+    /// The pane's in-flight set is therefore cleared in one move, and a running
+    /// child the turn spawned is marked cancelled at once rather than waiting
+    /// for its finish event; the pane's turn settles to idle in the same frame,
+    /// so the summary the next frame counts is what is actually left running.
+    ///
+    /// Stopping one task in a turn with siblings therefore ends those siblings
+    /// too — that is the harness's cancellation, stated here rather than
+    /// pretending the row stopped alone. A subagent's own Stop is the other
+    /// path ([`Self::cancel_sub_agent`]): it cancels only that child's turn.
+    pub fn stop_task(&mut self, pane_id: u64, call_id: &str) {
+        let Some(rt) = self.pane_runtime.get_mut(&pane_id) else {
+            return;
+        };
+        if !rt.in_flight_tools.contains_key(call_id) {
+            return;
+        }
+        rt.in_flight_tools.clear();
+        rt.in_flight_since.clear();
+        overlay_in_flight(&mut rt.messages, &rt.in_flight_tools);
+        for record in rt.sub_agents.values_mut() {
+            if record.row.is_running() {
+                record.row.status = SubAgentRowStatus::Cancelled;
+                record.row.activity.clear();
+            }
+        }
+        self.stop_turn(pane_id);
+        self.agent_busy = false;
+    }
+
     /// How many of `pane_id`'s spawned sub-agent children are still running. A
     /// child that completed, failed or was cancelled has ended and is not
     /// counted, so the pane's still-running line names only live work.
@@ -701,8 +757,195 @@ impl UiState {
             .map(|(index, title)| SideQuestion {
                 title,
                 active: index == last,
+                origin: self.side_question_origin.clone(),
             })
             .collect()
+    }
+
+    /// Capture where the open Side Question started: the main conversation's
+    /// latest user turn. The first side send calls this before it binds the
+    /// side conversation, so the side question owns the main turn's id and
+    /// text from then on.
+    ///
+    /// Returns whether an origin was captured. A side question that already has
+    /// one keeps it: later sends in the same side conversation still started
+    /// from the same main turn.
+    pub fn capture_side_question_origin(&mut self) -> bool {
+        if self.side_question_origin.is_some() {
+            return false;
+        }
+        let pane_id = self.active_pane_id;
+        if pane_id == SIDE_AGENT_PANE_ID {
+            return false;
+        }
+        let Some(conversation_id) = self.pane_chat_id(pane_id) else {
+            return false;
+        };
+        let Some(runtime) = self.pane_runtime.get(&pane_id) else {
+            return false;
+        };
+        // The turn that was open when the side panel asked: its latest user
+        // message, or the latest row when the conversation has no user turn
+        // yet (a just-opened thread still has an origin to name).
+        let message = runtime
+            .messages
+            .iter()
+            .rev()
+            .find(|message| message.role == ChatRole::User)
+            .or_else(|| runtime.messages.last());
+        let Some(message) = message else {
+            return false;
+        };
+        let Some(message_id) = message.id.clone().filter(|id| !id.is_empty()) else {
+            return false;
+        };
+        let text = fragment_plain_text(&message.fragments);
+        if text.trim().is_empty() {
+            return false;
+        }
+        self.side_question_origin = Some(SideQuestionOrigin {
+            conversation_id,
+            message_id,
+            text: origin_preview(&text),
+        });
+        true
+    }
+
+    /// Show the main turn the open Side Question started from: switch to that
+    /// conversation and ask its transcript to bring the origin row into view.
+    ///
+    /// The origin's page is loaded when it is older than the conversation's
+    /// latest page, so Show reveals a real row instead of an id that is not
+    /// mounted. Returns whether a reveal was requested.
+    pub fn show_side_question_origin(&mut self, desktop: Option<&DesktopState>) -> bool {
+        let Some(origin) = self.side_question_origin.clone() else {
+            return false;
+        };
+        if origin.conversation_id.is_empty() || origin.message_id.is_empty() {
+            return false;
+        }
+        self.open_conversation_tab(origin.conversation_id.clone(), desktop);
+        let pane_id = self.active_pane_id;
+        // Page back until the origin row is loaded. The loop is bounded: a
+        // large history costs one page per round, never an unbounded read.
+        if let Some(desktop) = desktop {
+            let mut rounds = 0;
+            while !self.pane_runtime.get(&pane_id).is_some_and(|runtime| {
+                runtime
+                    .messages
+                    .iter()
+                    .any(|message| message.id.as_deref() == Some(origin.message_id.as_str()))
+            }) && rounds < 64
+            {
+                if !self.load_older_chat_page(pane_id, desktop) {
+                    break;
+                }
+                rounds += 1;
+            }
+        }
+        let mounted = self.pane_runtime.get(&pane_id).is_some_and(|runtime| {
+            runtime
+                .messages
+                .iter()
+                .any(|message| message.id.as_deref() == Some(origin.message_id.as_str()))
+        });
+        if !mounted {
+            return false;
+        }
+        // The origin is a user row, so it is a completed turn's key: a page
+        // loaded with older turns folds them by default. Unfold it so the row
+        // the reader asked for is actually mounted and can be scrolled to.
+        self.turn_fold.borrow_mut().remove(&origin.message_id);
+        self.reveal_request = Some(PaneMessageReveal {
+            pane_id,
+            reveal: goble_ui::MessageReveal::new(origin.message_id),
+        });
+        true
+    }
+
+    /// Queue the open Side Question into the MAIN conversation's composer: the
+    /// text the user asked there, and a short title/continuation for the blue
+    /// chip. The chip is keyed by the main conversation, never written into a
+    /// draft, so switching conversations cannot carry it along.
+    ///
+    /// Returns whether a chip was queued.
+    pub fn insert_side_question_into_main(&mut self) -> bool {
+        let Some(runtime) = self.pane_runtime.get(&SIDE_AGENT_PANE_ID) else {
+            return false;
+        };
+        let user_texts: Vec<String> = runtime
+            .messages
+            .iter()
+            .filter(|message| message.role == ChatRole::User)
+            .map(|message| fragment_plain_text(&message.fragments))
+            .map(|text| text.trim().to_string())
+            .filter(|text| !text.is_empty())
+            .collect();
+        let Some(first) = user_texts.first().cloned() else {
+            return false;
+        };
+        // The chip belongs to the MAIN composer the user is looking at. In
+        // normal use that is also the origin conversation; the stored origin
+        // is the fallback when the pane has no binding of its own.
+        let target = self
+            .pane_chat_id(self.active_pane_id)
+            .filter(|id| !id.is_empty())
+            .or_else(|| {
+                self.side_question_origin
+                    .as_ref()
+                    .map(|origin| origin.conversation_id.clone())
+                    .filter(|id| !id.is_empty())
+            })
+            .unwrap_or_default();
+        if target.is_empty() {
+            return false;
+        }
+        let title = insert_title(&first);
+        let detail = if user_texts.len() > 1 {
+            insert_detail(&user_texts[1])
+        } else {
+            runtime
+                .messages
+                .iter()
+                .rev()
+                .find(|message| message.role == ChatRole::Assistant)
+                .map(|message| fragment_plain_text(&message.fragments))
+                .map(|text| insert_detail(&text))
+                .filter(|text| !text.is_empty())
+                .unwrap_or_else(|| "Side question".to_string())
+        };
+        self.side_inserts.insert(
+            target.clone(),
+            SideInsert {
+                conversation_id: target,
+                title,
+                detail,
+                prompt: user_texts.join("\n\n"),
+            },
+        );
+        true
+    }
+
+    /// Dismiss the queued Side Question chip in the MAIN conversation.
+    pub fn dismiss_side_insert(&mut self) -> bool {
+        let Some(conversation_id) = self.pane_chat_id(self.active_pane_id) else {
+            return false;
+        };
+        self.side_inserts.remove(&conversation_id).is_some()
+    }
+
+    /// Take the queued Side Question chip for `pane_id`, if that pane's
+    /// conversation has one. The returned text is what the next send prepends:
+    /// the side question's words, then the draft the user typed after them.
+    pub fn take_side_insert_for_send(&mut self, pane_id: u64, draft: &str) -> Option<String> {
+        let conversation_id = self.pane_chat_id(pane_id)?;
+        let insert = self.side_inserts.remove(&conversation_id)?;
+        let draft = draft.trim();
+        Some(if draft.is_empty() {
+            insert.prompt
+        } else {
+            format!("{}\n\n{draft}", insert.prompt)
+        })
     }
 
     /// Continue a Side Question as a normal conversation.
@@ -786,6 +1029,7 @@ impl UiState {
         self.pane_runtime.remove(&SIDE_AGENT_PANE_ID);
         self.clear_pane_transcript_selection(SIDE_AGENT_PANE_ID);
         self.side_composer_focused = false;
+        self.side_question_origin = None;
     }
 
     /// The background work `pane_id` alone can be charged with, one row per
@@ -924,6 +1168,44 @@ impl UiState {
         }
         true
     }
+}
+
+/// The origin header's text: one line, collapsed whitespace, cut at a
+/// readable width with an ellipsis. The bubble header draws it inside curly
+/// quotes, so this never adds its own quotation marks.
+fn origin_preview(text: &str) -> String {
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out: String = collapsed.chars().take(52).collect();
+    if collapsed.chars().count() > 52 {
+        out.push('…');
+    }
+    out
+}
+
+/// The blue chip's short title: the side question's first line, cut to fit the
+/// chip's leading run.
+fn insert_title(text: &str) -> String {
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("");
+    let mut out: String = line.chars().take(42).collect();
+    if line.chars().count() > 42 {
+        out.push('…');
+    }
+    out
+}
+
+/// The chip's muted continuation: the next words/answer, cut where the chip's
+/// second line ends.
+fn insert_detail(text: &str) -> String {
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out: String = collapsed.chars().take(52).collect();
+    if collapsed.chars().count() > 52 {
+        out.push('…');
+    }
+    out
 }
 
 /// The one line the Overview uses to name a side question: the first non-empty

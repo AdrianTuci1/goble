@@ -283,6 +283,21 @@ impl UiState {
         if conversation_id.is_empty() {
             return;
         }
+        self.read_conversations.insert(conversation_id.clone());
+        if let Some(desktop) = desktop {
+            self.persist_read_conversations(desktop);
+        }
+        // The side panel is per conversation: swap it before either the
+        // already-open tab comes forward or a new tab is bound. Without this the
+        // global panel state of the previous conversation stayed on screen for
+        // every conversation that was already open in a tab.
+        if self.selected_id.as_deref() != Some(conversation_id.as_str()) {
+            if let Some(previous) = self.selected_id.clone() {
+                self.save_side_panel(&previous, desktop);
+            }
+            self.restore_side_panel(&conversation_id, desktop);
+            self.selected_id = Some(conversation_id.clone());
+        }
         // Already open: bring its tab and pane forward. The sidebar row is the
         // conversation's one entry point, so a second click is a look at what
         // is already there rather than another copy of it.
@@ -511,28 +526,73 @@ impl UiState {
     /// also stops a freshly created conversation from inheriting the previous
     /// one's messages.
     /// Save the live side panel under one conversation.
-    fn save_side_panel(&mut self, conversation_id: &str) {
-        self.side_panel_by_chat.insert(
-            conversation_id.to_string(),
-            super::SidePanelConversationState {
-                tabs: self.side_tabs.clone(),
-                active: self.active_side_tab,
-                open: self.right_sidebar_open,
-                split_ratio: self.side_split_ratio,
-                maximized: self.side_panel_maximized,
-                browser_url: self.browser_url.borrow().clone(),
-                review_rail_width: *self.review_rail_width.borrow(),
-            },
-        );
+    fn save_side_panel(&mut self, conversation_id: &str, desktop: Option<&DesktopState>) {
+        let (browser_title, browser_favicon) = {
+            let meta = self.browser_meta.borrow();
+            (meta.title.clone(), meta.favicon.clone())
+        };
+        let state = super::SidePanelConversationState {
+            tabs: self.side_tabs.clone(),
+            active: self.active_side_tab,
+            open: self.right_sidebar_open,
+            split_ratio: self.side_split_ratio,
+            maximized: self.side_panel_maximized,
+            browser_url: self.browser_url.borrow().clone(),
+            browser_title,
+            browser_favicon,
+            review_rail_width: *self.review_rail_width.borrow(),
+            file_tree_open: self.side_file_tree_open,
+            file_tree_width: *self.side_file_tree_width.borrow(),
+            file_tab: self.side_file_tab.clone(),
+        };
+        if let Some(desktop) = desktop {
+            if let Ok(json) = serde_json::to_string(&state) {
+                if let Err(error) = desktop.set_ui_side_panel(conversation_id, &json) {
+                    log::warn!("persist side panel for {conversation_id} failed: {error}");
+                }
+            }
+        }
+        self.side_panel_by_chat
+            .insert(conversation_id.to_string(), state);
+    }
+
+    /// Point the side panel at the active pane's conversation, saving the
+    /// previous conversation's panel first. Every path that changes the active
+    /// tab/pane calls this, so each conversation keeps its own window set.
+    pub fn sync_side_panel_to_active_conversation(&mut self, desktop: Option<&DesktopState>) {
+        let Some(conversation_id) = self.pane_conversation_id(self.active_pane_id) else {
+            return;
+        };
+        if self.selected_id.as_deref() == Some(conversation_id.as_str()) {
+            return;
+        }
+        if let Some(previous) = self.selected_id.clone() {
+            self.save_side_panel(&previous, desktop);
+        }
+        self.restore_side_panel(&conversation_id, desktop);
+        self.selected_id = Some(conversation_id);
+    }
+
+    /// Persist the active conversation's side panel right now (tab changes),
+    /// so a restart reopens the same windows even without a conversation switch.
+    pub fn persist_current_side_panel(&mut self, desktop: &DesktopState) {
+        if let Some(id) = self.selected_id.clone() {
+            self.save_side_panel(&id, Some(desktop));
+        }
     }
 
     /// Load a conversation's side panel, defaulting a new conversation to the
     /// closed Overview surface.
-    fn restore_side_panel(&mut self, conversation_id: &str) {
+    fn restore_side_panel(&mut self, conversation_id: &str, desktop: Option<&DesktopState>) {
         let state = self
             .side_panel_by_chat
             .get(conversation_id)
             .cloned()
+            .or_else(|| {
+                desktop
+                    .and_then(|desktop| desktop.get_ui_side_panel(conversation_id))
+                    .and_then(|json| serde_json::from_str(&json).ok())
+            })
             .unwrap_or_default();
         let restored = if state.tabs.is_empty() {
             vec![SideTabKind::Overview]
@@ -568,16 +628,82 @@ impl UiState {
             .position(|kind| *kind == selected_kind)
             .unwrap_or(0);
         self.right_sidebar_open = state.open;
+        // A transition left over from the previous conversation must not keep
+        // the panel visible: this conversation's open flag is the truth now.
+        self.side_panel_anim = None;
         self.side_split_ratio = state.split_ratio;
         self.side_panel_maximized = state.maximized;
-        *self.browser_url.borrow_mut() = if state.browser_url.trim().is_empty()
+        let browser_url = if state.browser_url.trim().is_empty()
             && self.side_tabs.contains(&SideTabKind::Browser)
         {
             "https://www.google.com/".to_string()
         } else {
             state.browser_url
         };
+        *self.browser_url.borrow_mut() = browser_url.clone();
+        // 1015/1017: the title and favicon travel with the conversation. The
+        // saved page is put back before the WebView reloads it, so the chip
+        // names the page immediately instead of flashing the hostname.
+        {
+            let mut meta = self.browser_meta.borrow_mut();
+            meta.page_url = browser_url;
+            meta.title = state.browser_title;
+            meta.favicon = state.browser_favicon;
+        }
         *self.review_rail_width.borrow_mut() = state.review_rail_width;
+        self.side_file_tab = state.file_tab;
+        self.side_file_tree_open = state.file_tree_open;
+        *self.side_file_tree_width.borrow_mut() = state.file_tree_width;
+    }
+
+    /// Drop a reveal request once the transcript reports it has scrolled the
+    /// row into view. Called at the top of the frame that follows the scroll,
+    /// so the request is spent exactly once.
+    pub fn clear_applied_reveal(&mut self) -> bool {
+        let applied = self
+            .reveal_request
+            .as_ref()
+            .is_some_and(|request| *request.reveal.applied.borrow());
+        if applied {
+            self.reveal_request = None;
+        }
+        applied
+    }
+
+    /// 772: go back to the previously shown conversation.
+    pub fn navigate_back(&mut self, desktop: Option<&DesktopState>) -> bool {
+        let Some(previous) = self.nav_back.pop() else {
+            return false;
+        };
+        if let Some(current) = self.selected_id.clone() {
+            self.nav_forward.push(current);
+        }
+        self.nav_navigating = true;
+        self.bind_active_pane_conversation(previous, desktop);
+        self.nav_navigating = false;
+        true
+    }
+
+    /// 772: re-advance after a back navigation.
+    pub fn navigate_forward(&mut self, desktop: Option<&DesktopState>) -> bool {
+        let Some(next) = self.nav_forward.pop() else {
+            return false;
+        };
+        if let Some(current) = self.selected_id.clone() {
+            self.nav_back.push(current);
+        }
+        self.nav_navigating = true;
+        self.bind_active_pane_conversation(next, desktop);
+        self.nav_navigating = false;
+        true
+    }
+
+    pub fn can_navigate_back(&self) -> bool {
+        !self.nav_back.is_empty()
+    }
+
+    pub fn can_navigate_forward(&self) -> bool {
+        !self.nav_forward.is_empty()
     }
 
     pub fn bind_active_pane_conversation(
@@ -585,6 +711,14 @@ impl UiState {
         conversation_id: String,
         desktop: Option<&DesktopState>,
     ) {
+        if !self.nav_navigating
+            && self.selected_id.as_deref() != Some(conversation_id.as_str())
+        {
+            if let Some(previous) = self.selected_id.clone() {
+                self.nav_back.push(previous);
+                self.nav_forward.clear();
+            }
+        }
         // A child view shows a conversation reached from the pane's own
         // transcript (S6). Once the pane binds elsewhere that transcript is
         // stale and its composer-less body would hide the newly-selected
@@ -595,7 +729,7 @@ impl UiState {
         // 512: save the side panel with the conversation being left.
         if let Some(previous) = self.selected_id.clone() {
             if previous != conversation_id {
-                self.save_side_panel(&previous);
+                self.save_side_panel(&previous, desktop);
             }
         }
         if self.sub_agent_views.remove(&self.active_pane_id).is_some() {
@@ -608,7 +742,7 @@ impl UiState {
         }
         self.clear_pane_transcript_selection(pane_id);
         self.selected_id = Some(conversation_id.clone());
-        self.restore_side_panel(&conversation_id);
+        self.restore_side_panel(&conversation_id, desktop);
         if let Some(desktop) = desktop {
             self.refresh_messages(desktop);
         } else {
@@ -744,25 +878,13 @@ impl UiState {
 
     /// Set the active pane's working directory label and the global active view.
     ///
-    /// A deliberate write of the pane's directory, like [`Self::set_pane_path`]:
-    /// it retires what the pane's shell has reported so far.
+    /// A deliberate write of the pane's directory: it retires what the pane's
+    /// shell has reported so far and re-reads the branch, exactly like
+    /// [`Self::set_pane_path`]. The context chips read the pane's own controls,
+    /// so the active pane's entry must move with the global label — otherwise a
+    /// chip would keep naming the branch of the directory the app started in.
     pub fn set_active_pane_path(&mut self, path: String) {
-        self.retire_reported_cwd(self.active_pane_id);
-        if let Some(session) = self.pane_sessions.get_mut(&self.active_pane_id) {
-            session.path = path.clone();
-        } else {
-            self.pane_sessions.insert(
-                self.active_pane_id,
-                PaneSession {
-                    conversation_id: String::new(),
-                    draft: self.composer_draft.clone(),
-                    path: path.clone(),
-                    daemon_session_id: String::new(),
-                },
-            );
-        }
-        self.composer_path = path.clone();
-        self.composer_branch = current_branch(&path);
+        self.set_pane_path(self.active_pane_id, path);
     }
 
     /// Append a user/assistant message to the active pane's transcript (the
@@ -786,6 +908,16 @@ impl UiState {
     /// has no entry yet (collapsed).
     pub fn pane_usage_open(&self, pane_id: u64) -> Rc<RefCell<bool>> {
         self.pane_usage_open
+            .get(&pane_id)
+            .cloned()
+            .unwrap_or_else(|| Rc::new(RefCell::new(false)))
+    }
+
+    /// This pane's running-work popover open state. `ensure_pane_controls`
+    /// seeds an entry for every pane, so this is the same cell across frames; a
+    /// pane that has none starts closed.
+    pub fn pane_running_work_open(&self, pane_id: u64) -> Rc<RefCell<bool>> {
+        self.pane_running_work_open
             .get(&pane_id)
             .cloned()
             .unwrap_or_else(|| Rc::new(RefCell::new(false)))
@@ -826,6 +958,16 @@ impl UiState {
                 PaneChatSnapshot {
                     conversation_id: session.conversation_id.clone(),
                     messages: rt.map(|r| r.messages.clone()).unwrap_or_default(),
+                    history_has_more: self
+                        .chat_pages
+                        .get(&session.conversation_id)
+                        .map(|page| page.has_more)
+                        .unwrap_or(false),
+                    history_status: self
+                        .chat_pages
+                        .get(&session.conversation_id)
+                        .map(|page| page.status)
+                        .unwrap_or_default(),
                     composer_draft: session.draft.clone(),
                     composer_path: session.path.clone(),
                     composer_focused: if *pane_id == super::SIDE_AGENT_PANE_ID {
@@ -848,6 +990,22 @@ impl UiState {
                             session: worker.session.clone(),
                         }),
                     composer_attachments: self.pane_attachments(*pane_id),
+                    side_origin: (*pane_id == super::SIDE_AGENT_PANE_ID)
+                        .then(|| self.side_question_origin.clone())
+                        .flatten(),
+                    queued_insert: self.side_inserts.get(&session.conversation_id).map(
+                        |insert| {
+                            goble_ui::elements::QueuedInsertChip::new(
+                                insert.title.clone(),
+                                insert.detail.clone(),
+                            )
+                        },
+                    ),
+                    reveal: self
+                        .reveal_request
+                        .as_ref()
+                        .filter(|request| request.pane_id == *pane_id)
+                        .map(|request| request.reveal.clone()),
                     pending_ask: rt.and_then(|r| r.pending_ask.clone()),
                     pending_command: rt.and_then(|r| r.pending_command.clone()),
                     command_selection: rt
@@ -873,6 +1031,7 @@ impl UiState {
                         self.running_sub_agent_count(*pane_id),
                     ),
                     sub_agents: self.sub_agent_rows(*pane_id),
+                    running_work: self.running_work_items(*pane_id),
                     work_dock: self.work_dock_groups(*pane_id),
                     work_dock_phase: self.pane_work_dock_phase(*pane_id),
                     turn_error: rt.and_then(|r| r.turn_error.clone()),
@@ -1001,6 +1160,17 @@ impl UiState {
         out
     }
 
+    /// 938: put a file view's scroll handles back at the top. Opening a
+    /// different file in the same tab starts at its first line; the side panel
+    /// reuses one pane id for every file it shows, so without this a new file
+    /// would open at the previous file's offset.
+    pub(crate) fn reset_file_scroll(&mut self, pane_id: u64) {
+        self.file_scroll
+            .insert(pane_id, Rc::new(RefCell::new(ScrollState::default())));
+        self.file_hscroll
+            .insert(pane_id, Rc::new(RefCell::new(ScrollState::default())));
+    }
+
     /// Ensure every rendered leaf pane has a controls entry, so the composer
     /// always reads a stable per-pane value rather than the window globals.
     pub fn ensure_pane_controls(&mut self) {
@@ -1016,6 +1186,16 @@ impl UiState {
                 ..PaneSession::default()
             });
         self.pane_runtime.entry(SIDE_AGENT_PANE_ID).or_default();
+        // 938: the side panel's file viewer is not a leaf in any pane tree, so
+        // it is not among the ids below. Its scroll handles still have to be
+        // the same ones across the per-frame rebuild, or the wheel moves a
+        // fresh default state every frame and the file does not scroll at all.
+        self.file_scroll
+            .entry(SIDE_FILE_PANE_ID)
+            .or_insert_with(|| Rc::new(RefCell::new(ScrollState::default())));
+        self.file_hscroll
+            .entry(SIDE_FILE_PANE_ID)
+            .or_insert_with(|| Rc::new(RefCell::new(ScrollState::default())));
         let mut ids = Vec::new();
         for space in &self.spaces {
             collect_leaf_pane_ids(&space.root, &mut ids);
@@ -1056,6 +1236,9 @@ impl UiState {
                 .or_insert_with(|| Rc::new(RefCell::new(ScrollState::default())));
             // The usage disclosure starts collapsed and remembers its state.
             self.pane_usage_open
+                .entry(id)
+                .or_insert_with(|| Rc::new(RefCell::new(false)));
+            self.pane_running_work_open
                 .entry(id)
                 .or_insert_with(|| Rc::new(RefCell::new(false)));
         }
@@ -1310,4 +1493,68 @@ mod tests {
         assert!(!state.retitle_unnamed_harness_conversation(&quiet, harness, None, &desktop));
         assert_eq!(title_of(&quiet), NEW_CONVERSATION_TITLE);
     }
+    /// 1015/1017: each conversation's Browser tab keeps its own page title and
+    /// favicon, so switching away and back restores the chip without a reload
+    /// or a flash back to the substrate label.
+    #[test]
+    fn a_browser_page_title_and_favicon_are_per_conversation() {
+        let mut state = UiState::mock();
+        let favicon = goble_ui::platform::BrowserFavicon {
+            source: "https://www.google.com/favicon.ico".to_string(),
+            width: 14,
+            height: 14,
+            frame_seq: 7,
+            data: std::sync::Arc::from(vec![255u8; 14 * 14 * 4].into_boxed_slice()),
+        };
+        state.side_tabs = vec![SideTabKind::Browser];
+        state.active_side_tab = 0;
+        *state.browser_url.borrow_mut() = "https://www.google.com/".to_string();
+        {
+            let mut meta = state.browser_meta.borrow_mut();
+            meta.start_page("https://www.google.com/");
+            meta.set_title("Google");
+            meta.favicon = Some(favicon.clone());
+        }
+        state.save_side_panel("a", None);
+
+        *state.browser_url.borrow_mut() = "https://www.rust-lang.org/".to_string();
+        {
+            let mut meta = state.browser_meta.borrow_mut();
+            meta.start_page("https://www.rust-lang.org/");
+            meta.set_title("Rust Programming Language");
+            meta.favicon = None;
+        }
+        state.save_side_panel("b", None);
+
+        state.restore_side_panel("a", None);
+        assert_eq!(*state.browser_url.borrow(), "https://www.google.com/");
+        let meta = state.browser_meta.borrow();
+        assert_eq!(meta.title, "Google");
+        assert_eq!(meta.favicon.as_ref(), Some(&favicon));
+        assert_eq!(meta.page_url, "https://www.google.com/");
+        drop(meta);
+
+        state.restore_side_panel("b", None);
+        assert_eq!(
+            state.browser_meta.borrow().title,
+            "Rust Programming Language"
+        );
+        assert!(state.browser_meta.borrow().favicon.is_none());
+    }
+
+    /// A Browser tab opened fresh starts with the Google default and no stale
+    /// page title from whatever the previous tab was showing.
+    #[test]
+    fn opening_a_browser_clears_the_previous_page_metadata() {
+        let mut state = UiState::mock();
+        state.browser_meta.borrow_mut().start_page("https://old.example/");
+        state.browser_meta.borrow_mut().set_title("Old page");
+        state.add_side_tab(SideTabKind::Browser);
+        assert_eq!(*state.browser_url.borrow(), "https://www.google.com/");
+        let meta = state.browser_meta.borrow();
+        assert_eq!(meta.page_url, "https://www.google.com/");
+        assert_eq!(meta.title, "");
+        assert!(meta.favicon.is_none());
+    }
+
 }

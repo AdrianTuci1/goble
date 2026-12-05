@@ -53,12 +53,21 @@ pub struct SettingsSection {
     /// holds a theme library draws its own surface, so it asks for a bare
     /// heading instead (T3's `variant="plain"`).
     plain: bool,
+    /// A card with the page surface showing through it: the Browser reference
+    /// asks for a 1px outline and a transparent interior.
+    transparent_card: bool,
+    /// Draw a 1px rule above every row but the first, inside the card. The
+    /// reference Browser cards carry row separators; the rest of Settings keeps
+    /// the flat, rule-free treatment it was corrected to.
+    row_separators: bool,
     /// The fold's open state and toggle callback; `None` is an ordinary,
     /// always-open section.
     fold: Option<FoldHeader>,
     /// The DSH fold header's compact type (14/500) instead of the page
     /// section's 16/600.
     compact: bool,
+    /// Draw the card alone: the page's own title already names this section.
+    hide_title: bool,
     built: Option<Box<dyn Element>>,
     size: Option<Vector2F>,
     origin: Option<Point>,
@@ -73,8 +82,11 @@ impl SettingsSection {
             rows: Vec::new(),
             footer: None,
             plain: false,
+            transparent_card: false,
+            row_separators: true,
             fold: None,
             compact: false,
+            hide_title: false,
             built: None,
             size: None,
             origin: None,
@@ -118,8 +130,27 @@ impl SettingsSection {
         self
     }
 
+    /// Draw the group card without a section heading.
+    pub fn without_title(mut self) -> Self {
+        self.hide_title = true;
+        self
+    }
+
     pub fn is_plain(&self) -> bool {
         self.plain
+    }
+
+    /// Draw the card as a 1px outline over the page surface, with no fill of
+    /// its own (the Browser reference's exact casing).
+    pub fn with_transparent_card(mut self) -> Self {
+        self.transparent_card = true;
+        self
+    }
+
+    /// Draw a 1px rule above every row but the first inside the card.
+    pub fn with_row_separators(mut self) -> Self {
+        self.row_separators = true;
+        self
     }
 
     /// Draw the section as a fold: the heading becomes the trigger and the rows
@@ -240,24 +271,37 @@ impl SettingsSection {
         } else {
             heading
         };
-        let mut children: Vec<Box<dyn Element>> = vec![heading];
+        // The section description belongs to the heading group: 2 px under the
+        // title, then the normal control gap before the card. Pushing it as a
+        // second root child doubled the gap.
+        let mut header = heading;
         if self.fold.is_none() && !self.description.is_empty() {
             let description = Text::new(self.description.clone())
                 .with_font_size(12.0)
                 .with_line_height(1.5)
                 .with_color(app.theme.color(ColorToken::Muted))
                 .finish();
-            children.push(
-                crate::elements::Container::new(description)
-                    .with_padding(crate::elements::EdgeInsets::new(
-                        4.0,
-                        SETTINGS_ROW_H_PADDING,
-                        0.0,
-                        SETTINGS_ROW_H_PADDING,
-                    ))
-                    .finish(),
-            );
+            header = crate::elements::Flex::column()
+                .with_cross_axis_alignment(crate::elements::CrossAxisAlignment::Start)
+                .with_spacing(2.0)
+                .with_child(header)
+                .with_child(
+                    crate::elements::Container::new(description)
+                        .with_padding(crate::elements::EdgeInsets::new(
+                            SETTINGS_ROW_H_PADDING,
+                            0.0,
+                            SETTINGS_ROW_H_PADDING,
+                            0.0,
+                        ))
+                        .finish(),
+                )
+                .finish();
         }
+        let mut children: Vec<Box<dyn Element>> = if self.hide_title {
+            Vec::new()
+        } else {
+            vec![header]
+        };
         if fold_open && (!self.rows.is_empty() || self.footer.is_some()) {
             let mut cells: Vec<Box<dyn Element>> = Vec::new();
             let mut rows = std::mem::take(&mut self.rows);
@@ -266,7 +310,7 @@ impl SettingsSection {
                 // A rule above every row but the first, and above the footer.
                 cells.push(Box::new(RowCell {
                     row,
-                    rule_above: index > 0,
+                    rule_above: self.row_separators && index > 0,
                     size: None,
                     origin: None,
                 }));
@@ -283,17 +327,21 @@ impl SettingsSection {
             if self.plain {
                 children.push(content);
             } else {
+                // Every settings card is an empty casing: a 1 px border and
+                // the rows' own separators, never a fill.
                 let card = crate::elements::Container::new(content)
-                    .with_background(crate::elements::Fill::Solid(group_fill(app)))
                     .with_border(
-                        crate::elements::Border::all(1.0).with_border_color(group_border(app)),
+                        crate::elements::Border::all(1.0)
+                            .with_border_color(app.theme.color(ColorToken::Border)),
                     )
                     .with_corner_radius(SETTINGS_GROUP_RADIUS)
                     .finish();
                 children.push(card);
             }
         }
-        let gap = if self.plain {
+        let gap = if self.hide_title {
+            0.0
+        } else if self.plain {
             8.0
         } else if self.fold.is_some() {
             6.0
@@ -336,9 +384,14 @@ impl Element for RowCell {
     fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, app: &AppContext) {
         self.origin = Some(Point::from_vec2f(origin, Default::default()));
         self.row.paint(origin, ctx, app);
-        // L: settings carry no row separator rules; the card casing and the
-        // row spacing do the grouping.
-        let _ = (self.rule_above, self.size, app);
+        // L: ordinary settings carry no row separator rules; a section that
+        // asks for them (the Browser reference cards) draws a full-width 1px
+        // rule across the row's top edge.
+        if self.rule_above {
+            if let (Some(size), Some(renderer)) = (self.size, ctx.renderer.as_mut()) {
+                renderer.fill_rect(rectf(origin.x, origin.y, size.x, 1.0), row_rule(app));
+            }
+        }
     }
 
     fn size(&self) -> Option<Vector2F> {

@@ -17,6 +17,12 @@
 pub struct Question {
     pub question: String,
     pub description: String,
+    /// The options the question offers, when the tool supplied a list. The
+    /// description remains the recommended option's own words.
+    pub options: Vec<String>,
+    /// The answer the user chose, once the question is answered. It replaces
+    /// the muted prompt/recommended line under the question.
+    pub answer: Option<String>,
 }
 
 impl Question {
@@ -24,7 +30,22 @@ impl Question {
         Self {
             question: question.into(),
             description: description.into(),
+            options: Vec::new(),
+            answer: None,
         }
+    }
+
+    /// Record the chosen answer (one label, a comma-joined multi-selection, or
+    /// the user's own text) in the question's muted line.
+    pub fn with_answer(mut self, answer: impl Into<String>) -> Self {
+        self.answer = Some(answer.into());
+        self
+    }
+
+    /// Attach the question's option rows.
+    pub fn with_options(mut self, options: Vec<String>) -> Self {
+        self.options = options;
+        self
     }
 
     /// A question with no description row.
@@ -95,6 +116,23 @@ impl QuestionsCard {
                 if question.is_empty() {
                     return None;
                 }
+                let options: Vec<String> = item
+                    .get("options")
+                    .and_then(|value| value.as_array())
+                    .map(|options| {
+                        options
+                            .iter()
+                            .filter_map(|option| {
+                                option
+                                    .get("label")
+                                    .and_then(|value| value.as_str())
+                                    .map(str::trim)
+                                    .filter(|label| !label.is_empty())
+                                    .map(str::to_string)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 let description = item
                     .get("description")
                     .and_then(|value| value.as_str())
@@ -103,11 +141,103 @@ impl QuestionsCard {
                     .map(str::to_string)
                     .or_else(|| recommended_option(item))
                     .unwrap_or_default();
-                Some(Question::new(question, description))
+                Some(Question::new(question, description).with_options(options))
             })
             .collect();
         (!questions.is_empty()).then(|| Self::new(key, questions))
     }
+
+    /// Read a stored `ask_user` call into the card the transcript rebuilds once
+    /// the question is answered.
+    ///
+    /// `arguments` is the call's own payload and `result` is the answer the
+    /// harness recorded for it. The card is only answered when the result has
+    /// text: a call that is still waiting has no answer to draw, and the live
+    /// ask panel owns that state. The answer may be one label, a
+    /// multi-selection, or the user's own typed text; it becomes the card's one
+    /// muted line, never a body row or a second copy of the prompt.
+    pub fn from_answered_ask(key: impl Into<String>, arguments: &str, result: &str) -> Option<Self> {
+        let mut card = Self::from_json(key, arguments)?;
+        let answers = ask_answer_texts(result);
+        if answers.is_empty() {
+            return None;
+        }
+        if card.questions.len() == answers.len() {
+            for (question, answer) in card.questions.iter_mut().zip(answers) {
+                question.answer = Some(answer);
+            }
+        } else if let Some(first) = card.questions.first_mut() {
+            // The harness asks one question per turn; a payload that lists
+            // several but carries one answer line still draws that answer once.
+            first.answer = Some(answers.join(" · "));
+        }
+        Some(card)
+    }
+}
+
+/// The answer text carried by an `ask_user` result.
+///
+/// The harness records it as `Answer to question '<q>': <answer>`; a provider
+/// that returns JSON may instead name it `answer`/`response`/`text` or carry an
+/// `answers` array. A credential note appended by the resume path is not part of
+/// the answer and is dropped. Every line is kept on the card's single answer
+/// line, joined with a comma.
+fn ask_answer_texts(result: &str) -> Vec<String> {
+    let trimmed = result.trim();
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+        return one_answer(trimmed);
+    };
+    if let Some(text) = value.as_str() {
+        return one_answer(text);
+    }
+    if let Some(answers) = value.get("answers").and_then(|value| value.as_array()) {
+        let answers: Vec<String> = answers
+            .iter()
+            .filter_map(|answer| answer.as_str().map(one_answer))
+            .flatten()
+            .collect();
+        if !answers.is_empty() {
+            return answers;
+        }
+    }
+    for key in ["answer", "response", "text", "selected", "value", "result"] {
+        match value.get(key) {
+            Some(serde_json::Value::String(text)) => return one_answer(text),
+            Some(serde_json::Value::Array(items)) => {
+                let answers: Vec<String> = items
+                    .iter()
+                    .filter_map(|item| item.as_str().map(one_answer))
+                    .flatten()
+                    .collect();
+                if !answers.is_empty() {
+                    return answers;
+                }
+            }
+            _ => {}
+        }
+    }
+    one_answer(trimmed)
+}
+
+/// One result string, stripped of the harness's question prefix and the
+/// credential note the resume path appends, as the one line the card draws.
+fn one_answer(text: &str) -> Vec<String> {
+    let text = text.trim();
+    let text = text
+        .strip_prefix("Answer to question '")
+        .and_then(|rest| rest.split_once("': ").map(|(_question, answer)| answer))
+        .unwrap_or(text);
+    let text = text
+        .split("\nCredential stored as ")
+        .next()
+        .unwrap_or(text);
+    let line = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(", ");
+    (!line.is_empty()).then_some(line).into_iter().collect()
 }
 
 /// The first option's own words, when a question names no description: the

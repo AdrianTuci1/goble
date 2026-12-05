@@ -6,6 +6,56 @@ use super::*;
 /// read by the next frame.
 pub type DiffGitResult = Arc<Mutex<Option<Result<String, String>>>>;
 
+/// The interface layout chosen in Settings → General → Interface layout.
+///
+/// Software Engineering is the product default and draws every run of tool
+/// calls as a "Worked for …" chain. Knowledge Work draws the same run as one
+/// short natural-language summary; the summary is computed and kept on the
+/// message in both modes, so switching only changes what is drawn.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub enum InterfaceLayout {
+    /// Research/writing mode: a summary instead of individual tool rows.
+    KnowledgeWork,
+    /// The full developer interface, and the default.
+    #[default]
+    SoftwareEngineering,
+}
+
+impl InterfaceLayout {
+    /// The value stored under `[app] interface_layout`.
+    pub fn config_value(self) -> &'static str {
+        match self {
+            Self::KnowledgeWork => "knowledge",
+            Self::SoftwareEngineering => "software",
+        }
+    }
+
+    /// Read the stored value. An absent or unknown value is the default;
+    /// `knowledge` (and the longer `knowledge-work` spelling) selects the
+    /// simplified mode.
+    pub fn from_config(value: Option<&str>) -> Self {
+        match value.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+            Some("knowledge") | Some("knowledge-work") | Some("knowledge_work") => {
+                Self::KnowledgeWork
+            }
+            _ => Self::SoftwareEngineering,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::KnowledgeWork => "Knowledge Work",
+            Self::SoftwareEngineering => "Software Engineering",
+        }
+    }
+
+    pub fn is_knowledge_work(self) -> bool {
+        self == Self::KnowledgeWork
+    }
+}
+
 /// Per-pane conversation identity + composer draft + working directory.
 ///
 /// Each chat leaf pane owns a distinct conversation in the store plus its own
@@ -246,6 +296,104 @@ pub struct SideQuestion {
     /// Whether this is the question the Side Question tab has open: the newest
     /// one, marked "Open" in the Overview list.
     pub active: bool,
+    /// The main-conversation turn this side question started from. Stored with
+    /// the side question so its bubbles can lead with that origin and Show can
+    /// return to it, even after the main conversation has moved on.
+    pub origin: Option<SideQuestionOrigin>,
+}
+
+/// The main-conversation turn a Side Question started from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SideQuestionOrigin {
+    /// The main conversation's id.
+    pub conversation_id: String,
+    /// The store message id of the turn's user row.
+    pub message_id: String,
+    /// That row's text, already truncated for the bubble header.
+    pub text: String,
+}
+
+/// A Side Question queued into the MAIN composer: the blue chip above the
+/// input. It is keyed by the conversation it was inserted into and is never a
+/// draft, so switching conversations cannot carry it along.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SideInsert {
+    /// The conversation the chip belongs to (the main one).
+    pub conversation_id: String,
+    /// The short side-question title drawn in the blue accent.
+    pub title: String,
+    /// The muted continuation/truncation under the title.
+    pub detail: String,
+    /// The text the next main send prepends (the side question's words).
+    pub prompt: String,
+}
+
+/// One Markdown document an agent produced for a conversation.
+///
+/// An artifact is a real `.md` file on disk, tied to the conversation whose
+/// workspace or tool calls named it. The app keeps no synthetic rows: a path
+/// that no longer exists is absent, and every field below is read from the
+/// file's own heading and metadata (or the tool call that wrote it).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Artifact {
+    /// The absolute path of the file on disk.
+    pub path: String,
+    /// The path as the row draws it: relative to the conversation's workspace
+    /// when it lives there, otherwise the usual collapsed home path.
+    pub display_path: String,
+    /// The conversation this document belongs to.
+    pub conversation_id: String,
+    /// The first Markdown heading, or the file name when the document has none.
+    pub title: String,
+    /// The document's opening prose with Markdown syntax removed, at most the
+    /// first three body lines. Empty when the document has no body text.
+    pub preview: String,
+    /// The file's creation time (RFC3339), or its modification time when the
+    /// filesystem does not record a separate creation time.
+    pub created_at: String,
+    /// The file's modification time (RFC3339).
+    pub updated_at: String,
+    /// How the app found it: an agent's write tool call, or a Markdown file
+    /// created/updated in the conversation's workspace.
+    pub source: ArtifactSource,
+}
+
+/// How an [`Artifact`] was discovered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArtifactSource {
+    /// A tool call that wrote or edited the document.
+    AgentWrite,
+    /// A Markdown file in the conversation's workspace whose mtime falls in
+    /// the conversation's lifetime.
+    Workspace,
+}
+
+impl ArtifactSource {
+    /// The short word the row can show beside the path.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::AgentWrite => "agent",
+            Self::Workspace => "workspace",
+        }
+    }
+}
+
+/// One workspace file the "Open File" spotlight lists: a real file on disk,
+/// newest modification first, read by [`crate::state::UiState::open_file_spotlight`].
+///
+/// Nothing here is invented: a path that no longer exists is dropped when the
+/// spotlight opens, and the time is the file's own modification time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecentFile {
+    /// The absolute path of the file on disk.
+    pub path: String,
+    /// The path as the row draws it: relative to the workspace when it lives
+    /// there, otherwise the usual collapsed home path.
+    pub display_path: String,
+    /// The file's own name, for the row's bold first column.
+    pub name: String,
+    /// The file's modification time (RFC3339), the list's sort key.
+    pub modified_at: String,
 }
 
 /// What a [`PaneWorkItem`] is, spelled in the chip's tooltip. Durable scheduled
@@ -275,6 +423,13 @@ impl PaneWorkKind {
 #[derive(Clone, Debug, Default)]
 pub struct PaneRuntime {
     pub messages: Vec<ChatMessage>,
+    /// The raw store rows behind `messages`: exactly the pages this pane has
+    /// loaded, oldest first. Paging prepends here, and a refresh merges the
+    /// newest page into it instead of replacing the reader's loaded window.
+    pub loaded_rows: Vec<goble_desktop_service::ChatMessage>,
+    /// The conversation `loaded_rows` belongs to. A pane rebound to another
+    /// conversation starts from that conversation's latest page.
+    pub loaded_for: String,
     /// A viewer pane's transcript as the session itself recorded it: the rows
     /// the pane replayed when it (re-)attached, in session order. Kept so the
     /// pane's transcript can be re-resolved from the session's own recording
@@ -637,8 +792,9 @@ pub struct PaneControls {
     /// Whether this pane auto-approves `ask_user` questions.
     pub auto_approve: bool,
     /// How this pane treats a command the harness proposes: run it at once,
-    /// ask first, refuse it (plan only), or review it. The composer draws the
-    /// control; the pane's proposal path applies it.
+    /// ask first, let the harness decide, or require review. The composer
+    /// draws the control; the turn carries this mode to the harness, which
+    /// enforces it.
     pub approval_mode: ApprovalMode,
     /// Whether the approval-mode menu is open. App-owned like the model menu's
     /// flag, so it survives the per-frame rebuild.
@@ -679,6 +835,10 @@ pub struct PaneControls {
     /// an agent one after its mode went off.
     pub view: BlockView,
     pub model_menu_open: Rc<RefCell<bool>>,
+    /// Whether the transcript's running-work summary has its hover popover
+    /// open. App-owned like the usage disclosure, so hovering the row keeps the
+    /// panel up across the per-frame rebuild.
+    pub running_work_open: Rc<RefCell<bool>>,
     /// Whether this pane's model tray — the column picker the model control
     /// opens — is up. App-owned like the flat menu's flag, so it survives the
     /// per-frame rebuild.
@@ -711,6 +871,16 @@ pub struct PaneControls {
     /// and the highlight the arrows move has to survive that.
     pub model_index: Rc<RefCell<usize>>,
     pub harness_menu_open: Rc<RefCell<bool>>,
+    /// The open SSH Host flyout inside the environment tray: its parent row,
+    /// its keyboard row and whether the keyboard opened it. App-owned because
+    /// the composer (and the tray) is rebuilt every frame.
+    pub harness_submenu_index: Rc<RefCell<Option<usize>>>,
+    pub harness_submenu_highlight: Rc<RefCell<usize>>,
+    pub harness_submenu_keyboard: Rc<Cell<bool>>,
+    /// The SSH flyout's search query and caret, shared with its field so typing
+    /// filters the host rows on the next frame.
+    pub ssh_menu_query: Rc<RefCell<String>>,
+    pub ssh_menu_caret: Rc<RefCell<usize>>,
     pub dir_menu_open: Rc<RefCell<bool>>,
     /// The row the directory tray's keyboard highlight is on.
     pub dir_menu_highlight: Rc<RefCell<Option<usize>>>,
@@ -808,6 +978,7 @@ impl PaneControls {
             harness_refusal: None,
             view: BlockView::Terminal,
             model_menu_open: Rc::new(RefCell::new(false)),
+            running_work_open: Rc::new(RefCell::new(false)),
             model_tray_open: Rc::new(RefCell::new(false)),
             attach_menu_open: Rc::new(RefCell::new(false)),
             attach_menu_highlight: Rc::new(RefCell::new(None)),
@@ -819,6 +990,11 @@ impl PaneControls {
             thinking: "on".to_string(),
             model_index: Rc::new(RefCell::new(0)),
             harness_menu_open: Rc::new(RefCell::new(false)),
+            harness_submenu_index: Rc::new(RefCell::new(None)),
+            harness_submenu_highlight: Rc::new(RefCell::new(0)),
+            harness_submenu_keyboard: Rc::new(Cell::new(false)),
+            ssh_menu_query: Rc::new(RefCell::new(String::new())),
+            ssh_menu_caret: Rc::new(RefCell::new(0)),
             dir_menu_open: Rc::new(RefCell::new(false)),
             dir_menu_highlight: Rc::new(RefCell::new(None)),
             dir_menu_scroll: PanelScroll::default(),
@@ -875,4 +1051,51 @@ impl Default for PaneControls {
     fn default() -> Self {
         Self::new(String::new(), ApprovalMode::Manual, String::new())
     }
+}
+
+/// How many messages one history page holds. A page is a screen or three of
+/// transcript, so older content arrives in a single read and the store query
+/// stays index-bounded.
+pub const CHAT_PAGE_LIMIT: usize = 60;
+
+/// The wheel must be this close to the loaded page's top before the transcript
+/// asks for the next older page.
+pub const CHAT_PAGE_EDGE: f32 = 96.0;
+
+/// How long after one automatic older-page request the next is refused. The
+/// wheel can fire several events at the top edge within one gesture; one page
+/// per gesture is enough, and a manual retry/row press bypasses this.
+pub const CHAT_PAGE_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// The paged-history state of one conversation: how far back the loaded window
+/// reaches, whether the store has more, and the request status the top-edge
+/// sentinel draws.
+#[derive(Clone, Debug, Default)]
+pub struct ChatPageState {
+    pub has_more: bool,
+    pub before_cursor: Option<i64>,
+    pub status: goble_ui::elements::HistoryLoadStatus,
+    pub last_request: Option<std::time::Instant>,
+}
+
+impl ChatPageState {
+    /// Whether the app may start another older-page request now: idle, with
+    /// older rows behind the cursor, and outside the debounce window.
+    pub fn can_load_older(&self, now: std::time::Instant) -> bool {
+        self.has_more
+            && self.status.can_request()
+            && self
+                .last_request
+                .map(|at| now.saturating_duration_since(at) >= CHAT_PAGE_DEBOUNCE)
+                .unwrap_or(true)
+    }
+}
+
+/// A remembered reading position for one conversation. Restoring it puts the
+/// pane's scroll state back where the reader left it — offset and follow flag —
+/// so switching conversations and returning does not jump to the tail.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ChatScrollMemory {
+    pub offset: f32,
+    pub pinned: bool,
 }

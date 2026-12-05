@@ -1,3 +1,5 @@
+use std::hash::{Hash, Hasher};
+
 use super::*;
 
 /// How long ago an RFC3339 timestamp was, when it parses. A row that cannot
@@ -256,6 +258,10 @@ impl MessageParseCache {
                 if !body.is_empty() && call.result.as_deref().unwrap_or("").is_empty() {
                     call.result = Some(body);
                 }
+                // A result row is the last thing the harness wrote for that
+                // call, so it is the run's observed end until a later step
+                // says otherwise.
+                messages[message_index].work_finished_at = Some(row.created_at.clone());
                 continue;
             }
             let message = match self.entries.get(&row.id) {
@@ -280,7 +286,26 @@ impl MessageParseCache {
             messages.push(message);
         }
         self.entries = next;
-        hide_internal_tools(merge_tool_chains(messages))
+        let mut messages =
+            promote_answered_questions(hide_internal_tools(merge_tool_chains(messages)));
+        // The run's summary is a stored part of the turn, not a rendering
+        // choice: both interface layouts get it here, and the Knowledge Work
+        // view only decides whether to draw it.
+        for message in &mut messages {
+            if message.tool_calls.is_empty() {
+                continue;
+            }
+            if message.work_started_at.is_none() {
+                message.work_started_at = message.timestamp.clone();
+            }
+            if message.work_finished_at.is_none() {
+                message.work_finished_at = message.timestamp.clone();
+            }
+            message.work_summary = Some(
+                goble_ui::elements::chat_content::summarize_tool_calls(&message.tool_calls),
+            );
+        }
+        messages
     }
 
     /// How many rows this cache has parsed. Test observability for the
@@ -308,9 +333,20 @@ fn merge_tool_chains(messages: Vec<ChatMessage>) -> Vec<ChatMessage> {
             && !message.tool_calls.is_empty()
             && message.fragments.is_empty();
         if tool_only {
+            let started = message.work_started_at.clone();
+            let finished = message
+                .work_finished_at
+                .clone()
+                .or_else(|| message.timestamp.clone());
             if let Some(previous) = merged.last_mut() {
                 if previous.role == ChatRole::Assistant && !previous.tool_calls.is_empty() {
                     previous.tool_calls.extend(message.tool_calls);
+                    if previous.work_started_at.is_none() {
+                        previous.work_started_at = started;
+                    }
+                    if finished.is_some() {
+                        previous.work_finished_at = finished;
+                    }
                     continue;
                 }
             }
@@ -331,6 +367,54 @@ fn hide_internal_tools(messages: Vec<ChatMessage>) -> Vec<ChatMessage> {
             message
                 .tool_calls
                 .retain(|call| !is_hidden_tool(&call.name));
+            let empty = message.role == ChatRole::Assistant
+                && message.fragments.is_empty()
+                && message.tool_calls.is_empty();
+            (!empty).then_some(message)
+        })
+        .collect()
+}
+
+/// Rebuild an answered `ask_user` call as the transcript's questions card.
+///
+/// The question is a card while it waits and stays a card once it is answered:
+/// the answer is the `ask_user` call's result, so the app reads it back out of
+/// the stored row and hands the card the chosen label(s) or the user's own
+/// text. The call itself is removed from the tool rows, or the same prompt
+/// would still be drawn as a tool row beside the card. A call with no recorded
+/// answer stays a row: only an answer the store actually carries is promoted.
+fn promote_answered_questions(messages: Vec<ChatMessage>) -> Vec<ChatMessage> {
+    messages
+        .into_iter()
+        .filter_map(|mut message| {
+            let mut cards = Vec::new();
+            message.tool_calls.retain(|call| {
+                if call.name != "ask_user" {
+                    return true;
+                }
+                let Some(result) = call
+                    .result
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|result| !result.is_empty())
+                else {
+                    return true;
+                };
+                match goble_ui::elements::chat_content::QuestionsCard::from_answered_ask(
+                    format!("ask-user:{}", call.id),
+                    &call.arguments,
+                    result,
+                ) {
+                    Some(card) => {
+                        cards.push(card);
+                        false
+                    }
+                    None => true,
+                }
+            });
+            for card in cards {
+                message.fragments.push(ChatFragment::questions(card));
+            }
             let empty = message.role == ChatRole::Assistant
                 && message.fragments.is_empty()
                 && message.tool_calls.is_empty();
@@ -485,6 +569,19 @@ pub(crate) fn reasoning_row_key(chat_id: &str, step: usize) -> String {
 /// by a build that stored results without their call. Its body is then the
 /// agent's own output, so it is drawn as the agent's prose surface and never as
 /// a terminal block: a block is what a command the user ran is drawn as.
+/// A cheap revision for one parsed row: every field the renderer reads is
+/// hashed once, when the row is parsed. The transcript's row cache compares it
+/// across frames, so a streaming delta invalidates exactly one message row.
+pub(crate) fn chat_row_revision(row: &goble_desktop_service::ChatMessage) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    row.id.hash(&mut hasher);
+    row.role.hash(&mut hasher);
+    row.content.hash(&mut hasher);
+    row.tool_calls.hash(&mut hasher);
+    row.created_at.hash(&mut hasher);
+    hasher.finish()
+}
+
 pub(crate) fn parse_chat_row(row: &goble_desktop_service::ChatMessage) -> ChatMessage {
     // A note from the harness itself — a compaction, say — is drawn as a quiet
     // line, never as prose either side wrote.
@@ -493,7 +590,8 @@ pub(crate) fn parse_chat_row(row: &goble_desktop_service::ChatMessage) -> ChatMe
             ChatRole::Assistant,
             vec![ChatFragment::notice(row.content.clone())],
         )
-        .with_timestamp(row.created_at.clone());
+        .with_timestamp(row.created_at.clone())
+        .with_identity(row.id.clone(), chat_row_revision(row));
         if let Some(tc) = row.tool_calls.as_deref() {
             message = message.with_tool_calls(ToolCall::from_llm_json(tc));
         }
@@ -518,9 +616,14 @@ pub(crate) fn parse_chat_row(row: &goble_desktop_service::ChatMessage) -> ChatMe
     // The row's creation time is kept on the message: a conversation's `!`
     // commands are placed among these rows by it, so the transcript keeps the
     // order the user saw the turn happen in.
-    message = message.with_timestamp(row.created_at.clone());
+    message = message
+        .with_timestamp(row.created_at.clone())
+        .with_identity(row.id.clone(), chat_row_revision(row));
     if let Some(tc) = row.tool_calls.as_deref() {
         message = message.with_tool_calls(ToolCall::from_llm_json(tc));
+    }
+    if !message.tool_calls.is_empty() {
+        message.work_started_at = Some(row.created_at.clone());
     }
     message
 }

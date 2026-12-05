@@ -312,6 +312,29 @@ fn a_questions_card_can_be_built_from_a_tool_call_payload() {
     assert_eq!(command.output, "nothing to commit");
 }
 
+/// A stored answer rebuilds the card: the harness's `Answer to question '…':`
+/// prefix and any credential note are not part of the line, and a multi-line
+/// answer (a quick reply plus typed text) stays on the card's one muted line.
+#[test]
+fn an_answered_ask_call_rebuilds_as_one_muted_answer_line() {
+    let card = QuestionsCard::from_answered_ask(
+        "ask-card",
+        r#"{"question":"Which environment?","quick_replies":["staging","production"]}"#,
+        "Answer to question 'Which environment?': staging\nkeep it small\nCredential stored as deploy_key. Reference it in run_command as {{credential:deploy_key}}.",
+    )
+    .expect("the stored answer rebuilds a card");
+    assert_eq!(card.len(), 1);
+    assert_eq!(card.questions[0].question, "Which environment?");
+    assert_eq!(
+        card.questions[0].answer.as_deref(),
+        Some("staging, keep it small"),
+        "the chosen reply and the typed text share the one line; the credential note is not the answer"
+    );
+
+    // A call with no recorded answer is the live ask panel's, not a card.
+    assert!(QuestionsCard::from_answered_ask("ask-card", r#"{"question":"Q?"}"#, "").is_none());
+}
+
 #[test]
 fn every_question_constructor_keeps_the_bold_and_muted_rows() {
     let question = Question::new("Q", "D");
@@ -320,4 +343,87 @@ fn every_question_constructor_keeps_the_bold_and_muted_rows() {
         ("Q", "D")
     );
     assert_eq!(Question::plain("Q").description, "");
+}
+
+#[test]
+fn a_two_question_card_keeps_padding_for_each_option_block() {
+    let app = AppContext::default();
+    let card = QuestionsCard::new(
+        "questions-options",
+        vec![
+            Question::new("Which runtime?", "(Recommended) Local.")
+                .with_options(vec!["Local".to_string(), "Cloud".to_string()]),
+            Question::new("Which database?", "(Recommended) Postgres.")
+                .with_options(vec!["Postgres".to_string(), "SQLite".to_string()]),
+        ],
+    );
+    let mut bubble =
+        ChatMessageBubble::new(ChatRole::Assistant, vec![ChatFragment::questions(card)]);
+    let commands = paint_bubble(&mut bubble, &app);
+    let texts = drawn_texts(&commands);
+    for expected in ["Which runtime?", "Which database?", "1. Local", "2. SQLite"] {
+        assert!(texts.iter().any(|text| text == expected), "{expected:?}: {texts:?}");
+    }
+    let x = |needle: &str| {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == needle => Some(origin.x),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{needle:?} is drawn"))
+    };
+    for text in ["Which runtime?", "1. Local", "Which database?", "2. SQLite"] {
+        assert!(x(text) >= 12.0, "{text:?} keeps the card inner padding: {}", x(text));
+    }
+}
+
+#[test]
+fn an_answered_question_shows_the_question_then_its_answer() {
+    let app = AppContext::default();
+    let fold = Rc::new(RefCell::new(HashMap::new()));
+    let card = QuestionsCard::new(
+        "questions-answered",
+        vec![
+            Question::new("Which runtime?", "Choose a runtime.")
+                .with_options(vec!["Local".into(), "Cloud".into()])
+                .with_answer("Cloud"),
+            Question::new("Which databases?", "Choose databases.")
+                .with_options(vec!["Postgres".into(), "SQLite".into()])
+                .with_answer("Postgres, SQLite"),
+            Question::new("Anything else?", "Type a note.").with_answer("keep it small"),
+        ],
+    );
+    let mut bubble =
+        ChatMessageBubble::new(ChatRole::Assistant, vec![ChatFragment::questions(card)])
+            .with_card_fold(fold.clone());
+    let commands = paint_bubble(&mut bubble, &app);
+    let texts = drawn_texts(&commands);
+    for expected in [
+        "Which runtime?",
+        "Cloud",
+        "Which databases?",
+        "Postgres, SQLite",
+        "Anything else?",
+        "keep it small",
+    ] {
+        assert_eq!(
+            texts.iter().filter(|text| text.as_str() == expected).count(),
+            1,
+            "the chain draws {expected:?} exactly once: {texts:?}"
+        );
+    }
+    for absent in ["Local", "Redis", "Choose a runtime.", "Choose databases.", "Type a note."] {
+        assert!(
+            !texts.iter().any(|text| text == absent),
+            "an answered chain draws no unselected option/prompt: {absent:?}: {texts:?}"
+        );
+    }
+    let header = run_origin(&commands, "3 questions");
+    click_at(&mut bubble, &app, header + vec2f(12.0, 8.0));
+    assert_eq!(
+        drawn_texts(&paint_bubble(&mut bubble, &app)),
+        texts,
+        "an answered card has no body to toggle"
+    );
 }

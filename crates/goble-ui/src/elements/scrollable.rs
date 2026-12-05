@@ -111,6 +111,11 @@ pub struct ScrollState {
     /// A long element inside it (a diff) reads this to skip the rows that are
     /// clipped away instead of drawing a command for each one.
     painted_viewport: Option<RectF>,
+    /// The content height at the moment a page was prepended. The next layout
+    /// adds the growth to a scrolled-away offset, which is what keeps the row
+    /// the reader was on still under the pointer (no jump when older messages
+    /// arrive above).
+    pending_prepend: Option<f32>,
 }
 
 impl ScrollState {
@@ -329,6 +334,40 @@ impl ScrollState {
         self.last_layout = Some(Instant::now());
     }
 
+    /// Record that older content is about to be prepended. The next layout
+    /// shifts a reader's offset by the height that arrived above, so the rows
+    /// already on screen stay exactly where the reader left them. A tail
+    /// follower stays pinned to the new end instead of being moved.
+    pub fn begin_prepend(&mut self) {
+        self.pending_prepend = Some(self.content);
+    }
+
+    /// The reading position as a conversation's memory stores it: the offset
+    /// and whether the reader was following the tail. A following region is
+    /// restored to the tail; a reader who had scrolled away keeps their offset.
+    pub fn position(&self) -> (f32, bool) {
+        (self.offset, self.pinned)
+    }
+
+    /// Restore a remembered position before the next layout. The next layout
+    /// clamps it to the content it measures, so a conversation that shrank
+    /// never leaves the viewport past its end.
+    pub fn restore_position(&mut self, offset: f32, pinned: bool) {
+        self.follow = true;
+        self.pinned = pinned;
+        self.offset = offset.max(0.0);
+        self.painted = self.offset;
+        self.ease = None;
+        self.scroll_ease = None;
+        self.laid_out = false;
+    }
+
+    /// Whether a prepend is waiting for the next layout to measure it. Test
+    /// observability for the anchor contract; not read by the app.
+    pub fn prepend_pending(&self) -> bool {
+        self.pending_prepend.is_some()
+    }
+
     /// Return to the top/left of the content (a following region stops
     /// following, since the user asked for the start).
     pub fn reset(&mut self) {
@@ -348,6 +387,20 @@ impl ScrollState {
         self.content = content;
         self.viewport = viewport;
         let max = self.max_offset();
+        // Older rows arrived above a reader who is not following the tail:
+        // add only the height they introduced, so the anchor row stays put.
+        // A pinned reader is handled by the follow branch below.
+        if let Some(before) = self.pending_prepend.take() {
+            if !self.pinned {
+                let grew = (content - before).max(0.0);
+                if grew > 0.0 {
+                    self.offset = (self.offset + grew).clamp(0.0, max);
+                    self.painted = self.offset;
+                    self.ease = None;
+                    self.scroll_ease = None;
+                }
+            }
+        }
         if self.pinned {
             // Following owns the paint while it is pinned; a wheel ease would
             // fight its glide, and a scroll away from the end already clears
@@ -403,6 +456,10 @@ pub struct Scrollable {
     /// chrome-free look. A horizontally scrolling table turns it on so the one
     /// place it scrolls is visible.
     scrollbar: bool,
+    /// Called after the wheel moved this region, with the new offset and the
+    /// maximum offset. A transcript uses it to notice the reader reaching the
+    /// top edge; the app debounces what the callback asks for.
+    on_scroll: Option<Rc<RefCell<dyn FnMut(f32, f32)>>>,
     /// Whether content that runs past an edge fades into the background there.
     /// The left fade appears only once the region is scrolled off the start;
     /// the right fade only while content remains past the end.
@@ -433,6 +490,7 @@ impl Scrollable {
             fit_content: false,
             scrollbar: false,
             edge_fades: false,
+            on_scroll: None,
             content: Vector2F::zero(),
             pointer_over: false,
             cursor: None,
@@ -452,6 +510,14 @@ impl Scrollable {
     /// with a state has a viewport to flush against; without one this is inert.
     pub fn with_bottom_anchor(mut self, anchored: bool) -> Self {
         self.bottom_anchor = anchored;
+        self
+    }
+
+    /// Observe wheel movement with the region's new offset and maximum. The
+    /// callback is fired after the offset is clamped, so it can never ask for a
+    /// page before the reader has actually reached the top.
+    pub fn with_on_scroll(mut self, callback: Rc<RefCell<dyn FnMut(f32, f32)>>) -> Self {
+        self.on_scroll = Some(callback);
         self
     }
 
@@ -733,6 +799,12 @@ impl Element for Scrollable {
             if delta.along(self.axis) == 0.0 {
                 return self.child.dispatch_event(event, ctx, app);
             }
+            // A nested region under the pointer claims the wheel first. A
+            // command body inside the transcript scrolls its own output without
+            // moving the page, even though both regions contain the pointer.
+            if self.child.dispatch_event(event, ctx, app) {
+                return true;
+            }
             // The wheel reports how far the *content* should move, and positive
             // is right/down (winit's own contract, and AppKit's
             // `scrollingDeltaY` underneath it): a positive delta pulls the
@@ -757,9 +829,15 @@ impl Element for Scrollable {
             // after the event too, so it asks for the next one even when this
             // frame's offset has not caught up yet.
             let moved = state.painted_offset() != before || state.is_animating();
+            let (offset, max) = (state.offset(), state.max_offset());
             drop(state);
             if moved {
                 app.note_scroll_move();
+            }
+            if moved {
+                if let Some(callback) = &self.on_scroll {
+                    (callback.borrow_mut())(offset, max);
+                }
             }
             return true;
         }

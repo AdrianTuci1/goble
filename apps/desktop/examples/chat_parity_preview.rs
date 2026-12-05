@@ -20,6 +20,8 @@ use goble_ui::elements::chat_content::{
 };
 use goble_ui::elements::{AppContext, Element};
 use goble_ui::elements::{HoverChipLayer, SlashMenuItem, Stack};
+use goble_ui::geometry::vec2f;
+use goble_ui::render::RenderCommand;
 use goble_ui::theme::Theme;
 use goble_ui::{ChatFragment, ChatMessage, ChatRole, ChatView};
 
@@ -164,6 +166,51 @@ test result: ok. 988 passed; 0 failed; 0 ignored
         ChatRole::Assistant,
         vec![ChatFragment::terminal_command(card)],
     )]
+}
+
+/// A cluster scene: three reads, the middle one opened by the user, so the
+/// preview shows the flat 1 px tool card, a member indented under its cluster
+/// row and the disclosure arrows on the row text's centre.
+fn tool_card_scene() -> (Vec<ChatMessage>, Vec<ToolCall>) {
+    let mut calls = vec![
+        call(
+            "read-a",
+            "read_file",
+            r#"{"path":"src/panes.rs"}"#,
+            "fn build() {\n    let panes = build_panes(state);\n}\n",
+            None,
+        ),
+        call(
+            "read-b",
+            "read_file",
+            r#"{"path":"src/lane.rs"}"#,
+            "fn lane() {\n    draw_lane();\n}\n",
+            None,
+        ),
+        call(
+            "read-c",
+            "read_file",
+            r#"{"path":"src/geometry.rs"}"#,
+            "pub fn lane_width() -> f32 { 748.0 }\n",
+            None,
+        ),
+    ];
+    calls[1].id = "read-b".to_string();
+    let mut assistant = ChatMessage::new(
+        ChatRole::Assistant,
+        vec![ChatFragment::text("Inspecting the change.")],
+    );
+    assistant.tool_calls = calls.clone();
+    (
+        vec![
+            ChatMessage::new(
+                ChatRole::User,
+                vec![ChatFragment::text("Check the pane and lane geometry.")],
+            ),
+            assistant,
+        ],
+        calls,
+    )
 }
 
 /// A table scene at the given width: `columns` headers and two rows.
@@ -357,6 +404,61 @@ fn main() -> anyhow::Result<()> {
             1.0,
             "chat-command-collapsed",
         )?;
+
+        // The tool card: a cluster with its middle member opened. The shot
+        // pins the flat 1 px card, the cluster indentation and the arrows; the
+        // second shot puts the pointer on the member to show its card hover.
+        let (tool_messages, tool_calls) = tool_card_scene();
+        let tool_fold = HashMap::from([
+            (
+                format!("verb-group:{}", tool_fold_key(&tool_calls[0], 0)),
+                ToolDisplayMode::Expanded,
+            ),
+            (
+                tool_fold_key(&tool_calls[1], 1),
+                ToolDisplayMode::Expanded,
+            ),
+        ]);
+        let build_tool_card = |hover: Option<String>| -> Box<dyn Element> {
+            ChatView::new()
+                .without_composer()
+                .with_messages(tool_messages.clone())
+                .with_tool_fold(Rc::new(RefCell::new(tool_fold.clone())))
+                .with_tool_hover(Rc::new(RefCell::new(hover)))
+                .with_on_review_changes(|| {})
+                .finish()
+        };
+        let mut flat = build_tool_card(None);
+        let path = dir.join(format!("chat-tool-card-{label}.png"));
+        raster::render_element_to_png(&assets, &app, &mut flat, 760.0, 470.0, 2.0, None, &path)?;
+        println!("wrote {}", path.display());
+
+        let mut probe = build_tool_card(None);
+        let probe_commands = raster::render_commands(&mut probe, vec2f(760.0, 470.0), &app);
+        let member_origin = probe_commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == "Read src/lane.rs" => {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the opened member's row is drawn");
+        let hover_key = tool_fold_key(&tool_calls[1], 1);
+        let mut hovered = build_tool_card(Some(hover_key));
+        let path = dir.join(format!("chat-tool-card-hover-{label}.png"));
+        raster::render_element_to_png_at(
+            &assets,
+            &app,
+            &mut hovered,
+            760.0,
+            470.0,
+            2.0,
+            member_origin + vec2f(24.0, 8.0),
+            None,
+            &path,
+        )?;
+        println!("wrote {}", path.display());
 
         // CJ: 3 columns fit; 4+ overflow; a narrow 3 also overflows.
         let fit_header = ["File", "Summary", "Notes"];

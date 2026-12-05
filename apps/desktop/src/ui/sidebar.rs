@@ -114,7 +114,12 @@ pub fn build_sidebar(
     // scroller paints nothing of its own, so after the last row — even with the
     // list shorter than the window — the area below is the sidebar surface
     // again, not the shell's page background.
+    // The sidebar uses the shell's own Surface material (the same grey as the
+    // topbar), not a separate panel: no card, no radius, no shadow. The layout
+    // paints the single 1 px boundary rule.
     Container::new(column.finish())
+        // The sidebar is flush to the sheet on its trailing edge: square
+        // corners there, never a radius that would bite into the panes.
         .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
         .with_padding(EdgeInsets::new(sm, xs, sm, xs))
         .finish()
@@ -225,6 +230,7 @@ fn sidebar_action(
 ) -> Box<dyn Element> {
     let on_settings = actions.on_settings.clone();
     SidebarActionRow::new(icon, label)
+        .with_paint_inset(0.0)
         .with_label_color(ColorToken::Text)
         .with_hovered(is_hovered(state, key))
         .with_hover_cell(state.sidebar_hover_row.clone(), key)
@@ -283,11 +289,9 @@ fn agents_view(
     let on_automations = actions.on_toggle_automations.clone();
     let automations_active = state.automations_open;
     let automations = SidebarActionRow::new("clock", "Automations")
-        .with_label_color(if automations_active {
-            ColorToken::Accent
-        } else {
-            ColorToken::Text
-        })
+        .with_selected(automations_active)
+        .with_paint_inset(0.0)
+        .with_label_color(ColorToken::Text)
         .with_hovered(is_hovered(state, "sidebar.automations"))
         .with_hover_cell(state.sidebar_hover_row.clone(), "sidebar.automations")
         .with_on_click(move || (on_automations.borrow_mut())())
@@ -311,8 +315,14 @@ fn agents_view(
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch);
     let _ = search;
-    column = column.with_child(new_conversation);
-    column = column.with_child(automations);
+    // A small gap between the three top actions keeps their chip casings from
+    // touching (and their hover bands from overlapping).
+    column = column.with_child(
+        Padding::new(new_conversation, EdgeInsets::new(0.0, 0.0, 0.0, 2.0)).finish(),
+    );
+    column = column.with_child(
+        Padding::new(automations, EdgeInsets::new(0.0, 0.0, 0.0, 2.0)).finish(),
+    );
     column = column.with_child(customizations);
     column = column.with_child(Expanded::new(list).finish());
     // Settings sits a little above the window's bottom edge (owner request),
@@ -336,6 +346,7 @@ fn new_conversation_row(state: &UiSnapshot, actions: &UiActions) -> Box<dyn Elem
     let on_create = actions.on_create_submit.clone();
     SidebarActionRow::new(SIDEBAR_ICON_NEW_CHAT, "New conversation")
         .with_label_color(ColorToken::Text)
+        .with_selected(true)
         .with_paint_inset(0.0)
         .with_hovered(is_hovered(state, KEY_NEW_CONVERSATION))
         .with_hover_cell(state.sidebar_hover_row.clone(), KEY_NEW_CONVERSATION)
@@ -680,12 +691,17 @@ fn session_row(
     SidebarSessionRow::new(entry.id.clone(), entry.name.clone(), time_label)
         .with_group(section.to_string())
         .with_status(entry.status)
+        .with_phase(state.live_work_phase)
         .with_directory(card_directory(state, entry))
         .with_updated_at(entry.updated_at.clone().unwrap_or_default())
         .with_harness(entry.harness.clone())
         .with_remote(entry.workspace_routing == "remote")
         .with_starred(state.starred.iter().any(|id| id == &entry.id))
-        .with_selected(state.selected_id.as_deref() == Some(entry.id.as_str()))
+        // While Automations owns the page, no conversation reads as selected.
+        .with_selected(
+            !state.automations_open
+                && state.selected_id.as_deref() == Some(entry.id.as_str()),
+        )
         .with_hovered(is_hovered(state, &key))
         .with_focus(is_focused(state, &key))
         .with_ui(ui)
@@ -2540,19 +2556,30 @@ mod sidebar_action_tests {
         );
     }
 
-    /// Y: the "Open File" launcher shows the Files side tab without touching a
-    /// pane.
+    /// 849: the "Open File" launcher opens the recent-file spotlight, not a
+    /// tree-only side tab and not a pane.
     #[test]
-    fn open_file_launcher_shows_the_side_files_tab() {
-        let (state, actions, _dir) = harness();
+    fn open_file_launcher_opens_the_recent_file_spotlight() {
+        let (state, actions, dir) = harness();
         let pane = state.borrow().active_pane_id;
         let max = state.borrow().spaces[0].root.max_id();
+        let tabs = state.borrow().side_tabs.clone();
+        state
+            .borrow_mut()
+            .set_active_pane_path(dir.path().to_string_lossy().to_string());
+        std::fs::write(dir.path().join("notes.md"), "hi").unwrap();
+
         (actions.on_open_files_tab.borrow_mut())();
         let s = state.borrow();
-        assert_eq!(s.active_side_tab_kind(), crate::state::SideTabKind::Files);
-        assert!(s.right_sidebar_open);
+        assert!(s.file_spotlight_open, "the spotlight is the launcher surface");
+        assert_eq!(s.side_tabs, tabs, "the side tab list is untouched");
         assert_eq!(s.active_pane_id, pane);
         assert_eq!(s.spaces[0].root.max_id(), max);
+        assert!(
+            s.recent_files.iter().any(|file| file.name == "notes.md"),
+            "the spotlight lists the workspace's real file: {:?}",
+            s.recent_files
+        );
     }
 
     /// The query runs the search off the UI thread, and clearing it abandons the

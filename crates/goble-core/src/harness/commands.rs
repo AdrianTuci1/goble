@@ -60,5 +60,11 @@ pub(super) async fn run_command(
         .iter()
         .map(|a| expand_credential_refs(store, a))
         .collect::<Result<Vec<_>>>()?;
-    runner.run(&command, &cmd_args).await
+    // The call already passed the selected mode's approval policy, so it runs
+    // as the exact shell line the turn decided on. `run_line` keeps the
+    // historical allow-list out of the way for an approved/modelled command;
+    // the policy above is the gate, not a static command list.
+    let line = shell_line(&command, &cmd_args)
+        .ok_or_else(|| anyhow::anyhow!("the command line is empty"))?;
+    runner.run_line(&line).await
 }

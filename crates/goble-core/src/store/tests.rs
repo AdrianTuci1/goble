@@ -943,3 +943,135 @@ fn test_legacy_chats_table_gains_the_new_columns() {
     assert_eq!(store.archived_chat_ids().unwrap(), vec!["old".to_string()]);
     assert_eq!(store.starred_chat_ids().unwrap(), vec!["old".to_string()]);
 }
+
+/// Paged history reads only the newest page through the `(chat_id, seq)`
+/// index, then walks older pages from the cursor. A 5k-row conversation never
+/// loads in full, and another conversation's rows never leak into the page.
+#[test]
+fn paged_chat_history_walks_back_from_a_seq_cursor() {
+    let store = Store::open_in_memory().unwrap();
+    store
+        .insert_chat(
+            "c1",
+            "Long",
+            None,
+            None,
+            "2024-01-01T00:00:00Z",
+            "2024-01-01T00:00:00Z",
+        )
+        .unwrap();
+    store
+        .insert_chat(
+            "c2",
+            "Other",
+            None,
+            None,
+            "2024-01-01T00:00:00Z",
+            "2024-01-01T00:00:00Z",
+        )
+        .unwrap();
+    for index in 0..5_000 {
+        store
+            .insert_chat_message(
+                &format!("m{index}"),
+                "c1",
+                if index % 2 == 0 { "user" } else { "assistant" },
+                &format!("row {index}"),
+                None,
+                &format!("2024-01-01T00:{:02}:{:02}Z", index / 60, index % 60),
+            )
+            .unwrap();
+    }
+    store
+        .insert_chat_message(
+            "other",
+            "c2",
+            "user",
+            "not mine",
+            None,
+            "2024-01-01T00:00:01Z",
+        )
+        .unwrap();
+
+    let latest = store.list_chat_messages_page("c1", None, 40).unwrap();
+    assert_eq!(latest.messages.len(), 40, "only the latest page is read");
+    assert_eq!(latest.messages[0].2, "row 4960");
+    assert_eq!(latest.messages[39].2, "row 4999");
+    assert!(latest.has_more, "the rest of the conversation is older");
+    let cursor = latest
+        .before_cursor
+        .expect("the oldest row names the cursor");
+
+    let older = store
+        .list_chat_messages_page("c1", Some(cursor), 40)
+        .unwrap();
+    assert_eq!(older.messages.len(), 40);
+    assert_eq!(older.messages[0].2, "row 4920");
+    assert_eq!(older.messages[39].2, "row 4959");
+    assert!(older.has_more);
+
+    // Walk to the start: every page is contiguous and the last one says there
+    // is nothing older.
+    let mut cursor = Some(cursor);
+    let mut seen = latest.messages.len();
+    loop {
+        let page = store.list_chat_messages_page("c1", cursor, 500).unwrap();
+        seen += page.messages.len();
+        if !page.has_more {
+            assert_eq!(seen, 5_000, "paging covers the whole conversation");
+            assert_eq!(page.messages[0].2, "row 0");
+            break;
+        }
+        cursor = page.before_cursor;
+    }
+    assert!(
+        !latest.messages.iter().any(|row| row.0 == "other"),
+        "another conversation's rows never appear"
+    );
+
+    // The page query is an index walk, not a table scan.
+    let plan: Vec<String> = {
+        let conn = store.conn.lock();
+        let mut stmt = conn
+            .prepare(
+                "EXPLAIN QUERY PLAN SELECT id FROM chat_messages \
+                 WHERE chat_id = ?1 AND (?2 IS NULL OR seq < ?2) \
+                 ORDER BY seq DESC LIMIT ?3",
+            )
+            .unwrap();
+        stmt.query_map(rusqlite::params!["c1", None::<i64>, 41i64], |row| {
+            row.get::<_, String>(3)
+        })
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap()
+    };
+    assert!(
+        plan.iter()
+            .any(|line| line.contains("idx_chat_messages_chat_seq")),
+        "the page query uses the (chat_id, seq) index: {plan:?}"
+    );
+    assert!(
+        !plan.iter().any(|line| line.contains("SCAN chat_messages")),
+        "the page query never scans the whole table: {plan:?}"
+    );
+}
+
+/// 766: the dev fixture writes deterministic closed turns directly, and the
+/// paged reader walks them without loading the whole table.
+#[test]
+fn synthetic_fixture_seeds_closed_turns_for_paging() {
+    let store = Store::open_in_memory().unwrap();
+    store
+        .seed_synthetic_chat("seed", "Synthetic", 200)
+        .unwrap();
+    let page = store
+        .list_chat_messages_page("seed", None, 12)
+        .unwrap();
+    assert_eq!(page.messages.len(), 12);
+    assert!(page.has_more);
+    assert!(page
+        .messages
+        .iter()
+        .any(|row| row.2.contains("unique-marker-")));
+}

@@ -278,16 +278,17 @@ pub(super) fn advance_width_uncached(
     advance_width_impl(text, font_size, weight, family, italic, true)
 }
 
-/// The advance a run's pen actually travels, with the per-glyph rounding the
-/// rasterizer uses left in place.
+/// The advance a run's pen actually travels, using the glyph positions the
+/// rasterizer used.
 ///
 /// [`advance_width`] rounds every glyph up to a whole pixel so a measured run
 /// fits fontdue's own line-breaking budget. That is right for laying out a
 /// paragraph, but wrong for chaining separately drawn runs on one line: the
-/// renderer places each glyph at fontdue's fractional `glyph.x`, so a run
-/// measured with the rounded advances starts up to a pixel per glyph too far
-/// right — a style boundary in a diff then reads as an inserted space. This is
-/// the same sum without the per-glyph rounding, for run origins.
+/// renderer places each glyph at fontdue's own `glyph.x`, so a run measured
+/// with the rounded advances starts up to a pixel per glyph too far right — a
+/// style boundary in a diff then reads as an inserted space. This is the last
+/// glyph's placed position plus its own advance, which also carries any kerning
+/// or fallback adjustment fontdue applied, for run origins.
 pub fn advance_width_exact(
     text: &str,
     font_size: f32,
@@ -321,27 +322,40 @@ fn advance_width_impl(
     let font = font_set.select(weight, family, italic);
     let chain = font_chain(font, text);
     let layout = layout_text(text, font_size, f32::INFINITY, 1.0, &chain);
-    layout
-        .glyphs()
-        .iter()
-        .map(|glyph| {
-            // A control character is laid out with no advance by fontdue; every
-            // other glyph advances by its own, rounded up to a whole pixel when
-            // budgeting room for a whole run.
-            if glyph.char_data.is_control() {
-                0.0
-            } else {
-                let advance = chain[glyph.font_index]
-                    .metrics_indexed(glyph.key.glyph_index, glyph.key.px)
-                    .advance_width;
-                if round_up {
-                    advance.ceil().max(0.0)
-                } else {
-                    advance.max(0.0)
-                }
-            }
-        })
-        .sum()
+    let advance_of = |glyph: &fontdue::layout::GlyphPosition| -> f32 {
+        if glyph.char_data.is_control() {
+            0.0
+        } else {
+            chain[glyph.font_index]
+                .metrics_indexed(glyph.key.glyph_index, glyph.key.px)
+                .advance_width
+                .max(0.0)
+        }
+    };
+    if round_up {
+        // The line-breaking budget: every glyph's advance rounded up, so a
+        // run measured with it fits fontdue's own break decision exactly.
+        layout
+            .glyphs()
+            .iter()
+            .map(|glyph| advance_of(glyph).ceil())
+            .sum()
+    } else if family == FontFamily::Mono {
+        // A monospaced run has no kerning or fallback adjustments to carry:
+        // summing its advances is both the exact pen end and additive across
+        // runs, which is what the diff painter's prefix positions expect.
+        layout.glyphs().iter().map(advance_of).sum()
+    } else {
+        // The rasterizer's pen: the last glyph's placed position plus its own
+        // advance. Taking the glyph *positions* (instead of summing metrics)
+        // keeps kerning and every other x adjustment fontdue applied, so a
+        // separately drawn run starts where the glyphs really stop.
+        layout
+            .glyphs()
+            .last()
+            .map(|glyph| glyph.x + advance_of(glyph))
+            .unwrap_or(0.0)
+    }
 }
 
 /// The fonts one run lays out through, in order: the requested face first, then

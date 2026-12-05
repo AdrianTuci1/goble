@@ -36,8 +36,10 @@ use crate::ui::settings::fields;
 use crate::ui::settings::model::ControlModel;
 use crate::ui::settings::pages;
 use crate::ui::settings::state::{
-    ConnectorForm, HarnessForm, HarnessFormField, HostForm, ModelForm, ModelFormField,
-    ModelFormToggle, SettingsAction, SettingsActions, SettingsForm, SettingsUiState, StatusKind,
+    BrowserRulesForm, ConnectorForm, EnvironmentField, EnvironmentModal, EnvironmentVariableForm,
+    HarnessForm, HarnessFormField, HostForm, InterfaceLayout, ModelForm, ModelFormField,
+    ModelFormToggle, NetworkSecretForm, SettingsAction, SettingsActions, SettingsForm,
+    SettingsUiState, StatusKind,
 };
 use crate::ui::SettingsCategory;
 
@@ -80,12 +82,83 @@ fn handle(
                 vec![fields::bool_op("app.send_immediately", value)],
             );
         }
+        SettingsAction::SetInterfaceLayout(layout) => {
+            // Show the choice at once; without a service the page still
+            // reflects it and the notice says the file was not touched.
+            state.settings.interface_layout = layout;
+            state.interface_layout =
+                crate::state::InterfaceLayout::from_config(Some(layout.value()));
+            let Some(desktop) = desktop else {
+                no_service(state);
+                return;
+            };
+            write_ops(
+                state,
+                desktop,
+                ConfigFile::Config,
+                vec![fields::select_op(
+                    "app.interface_layout",
+                    Some(layout.value()),
+                )],
+            );
+        }
+        SettingsAction::BrowserSetOpenLinks(index) => {
+            state.settings.browser_open_links = index.min(1);
+            let label = if state.settings.browser_open_links == 0 {
+                "External Browser"
+            } else {
+                "Built-in Browser"
+            };
+            state
+                .settings
+                .set_status(StatusKind::Success, format!("Links open in {label}."));
+        }
+        SettingsAction::BrowserChangeDownloadDir => {
+            // The picker is modal and answers before the next frame. A build
+            // with no native chooser says so instead of inventing a path.
+            match goble_ui::platform::current::pick_directory() {
+                Some(path) => state.settings.set_browser_download_dir(path),
+                None => {
+                    state.settings.browser_download_status = Some((
+                        StatusKind::Warning,
+                        "No directory picker is available in this build.".to_string(),
+                    ));
+                    state.settings.set_status(
+                        StatusKind::Warning,
+                        "No directory picker is available in this build.",
+                    );
+                }
+            }
+        }
+        SettingsAction::BrowserClearHistory => {
+            let (history, autocomplete) = state.settings.clear_browser_activity();
+            let text = if history == 0 && autocomplete == 0 {
+                "Browsing history and autocomplete were already empty.".to_string()
+            } else {
+                format!(
+                    "Cleared {history} visited URL{} and {autocomplete} autocomplete suggestion{}.",
+                    if history == 1 { "" } else { "s" },
+                    if autocomplete == 1 { "" } else { "s" },
+                )
+            };
+            state.settings.browser_history_status = Some((StatusKind::Success, text.clone()));
+            state.settings.set_status(StatusKind::Success, text);
+        }
+        SettingsAction::BrowserEditRules => {
+            let form = BrowserRulesForm::from_state(&state.settings);
+            state.settings.clear_draft("browser-rules.allowed");
+            state.settings.clear_draft("browser-rules.denied");
+            state.settings.form = Some(SettingsForm::BrowserRules(Box::new(form)));
+            open_sheet(state);
+        }
+        SettingsAction::BrowserSaveRules => save_browser_rules(state),
         SettingsAction::Navigate(page) => {
             state.settings_set_page(page);
             state.settings.region = crate::ui::settings::SettingsRegion::Rail;
             state.settings.row_index = 0;
             state.settings.focused_field = None;
             state.settings.theme_select_open = false;
+            state.settings.environment_modal = None;
             state.settings.close_select_menus();
             state.settings.scroll.borrow_mut().reset();
             // The Providers page's accounts and per-CLI folds read live PATH
@@ -185,11 +258,13 @@ fn handle(
             }
         }
         SettingsAction::RefreshIntegrations => {
-            state.settings.integrations =
-                goble_core::integration::IntegrationRegistry::with_defaults().snapshot_all();
-            state
-                .settings
-                .set_status(StatusKind::Success, "Integration detection refreshed.");
+            // 1031: detection is a background pass; the page keeps the last
+            // snapshot while the new one runs and the frame loop folds it in.
+            goble_core::integration::refresh_snapshot_all_cached();
+            state.settings.set_status(
+                StatusKind::Success,
+                "Refreshing integration detection in the background.",
+            );
         }
         SettingsAction::IntegrationConnect(id) => {
             let snapshot = state
@@ -279,6 +354,9 @@ fn handle(
         SettingsAction::RefreshHarnesses => load_harnesses(state, desktop),
         SettingsAction::ToggleThemeSelect(open) => {
             state.settings.theme_select_open = open;
+        }
+        SettingsAction::ToggleCodePreview(open) => {
+            state.settings.code_preview_open = open;
         }
         SettingsAction::EditHarness(id) => {
             let status = state
@@ -433,7 +511,7 @@ fn handle(
                 no_service(state);
                 return;
             };
-            state.refresh_settings(desktop);
+            state.refresh_settings_all(desktop);
             load_harnesses(state, Some(desktop));
             state
                 .settings
@@ -498,7 +576,7 @@ fn handle(
                         StatusKind::Success,
                         format!("Deleted [model.{slug}] from config.toml."),
                     );
-                    state.refresh_settings(desktop);
+                    state.refresh_settings_all(desktop);
                 }
                 Err(error) => write_error(state, desktop, error),
             }
@@ -571,7 +649,7 @@ fn handle(
                         StatusKind::Success,
                         format!("New sessions start on {slug}."),
                     );
-                    state.refresh_settings(desktop);
+                    state.refresh_settings_all(desktop);
                 }
                 Err(error) => write_error(state, desktop, error),
             }
@@ -640,7 +718,7 @@ fn handle(
                         StatusKind::Success,
                         format!("Deleted [mcp_servers.{name}] and its registry row."),
                     );
-                    state.refresh_settings(desktop);
+                    state.refresh_settings_all(desktop);
                 }
                 Err(error) => write_error(state, desktop, error),
             }
@@ -731,7 +809,7 @@ fn handle(
                     state
                         .settings
                         .set_status(StatusKind::Success, format!("Deleted saved host {name}."));
-                    state.refresh_settings(desktop);
+                    state.refresh_settings_all(desktop);
                 }
                 Err(error) => write_error(state, desktop, error),
             }
@@ -798,7 +876,7 @@ fn handle(
                         StatusKind::Success,
                         format!("Created the group {name} in environment.toml."),
                     );
-                    state.refresh_settings(desktop);
+                    state.refresh_settings_all(desktop);
                 }
                 Err(error) => write_error(state, desktop, error),
             }
@@ -827,7 +905,7 @@ fn handle(
                         StatusKind::Success,
                         format!("Deleted the group {group} from environment.toml."),
                     );
-                    state.refresh_settings(desktop);
+                    state.refresh_settings_all(desktop);
                 }
                 Err(error) => write_error(state, desktop, error),
             }
@@ -869,7 +947,7 @@ fn handle(
                         StatusKind::Success,
                         format!("Wrote {name} into the group {group}."),
                     );
-                    state.refresh_settings(desktop);
+                    state.refresh_settings_all(desktop);
                 }
                 Err(error) => write_error(state, desktop, error),
             }
@@ -888,7 +966,7 @@ fn handle(
                         StatusKind::Success,
                         format!("Removed {name} from the group {group}."),
                     );
-                    state.refresh_settings(desktop);
+                    state.refresh_settings_all(desktop);
                 }
                 Err(error) => write_error(state, desktop, error),
             }
@@ -1010,6 +1088,324 @@ fn handle(
                 .settings
                 .set_status(StatusKind::Muted, "Vault locked for this session.");
         }
+        // ---- Environment (global network secrets + variables) ----------
+        SettingsAction::EnvOpenSecret => {
+            state.settings.environment_modal =
+                Some(EnvironmentModal::Secret(NetworkSecretForm::default()));
+            state.settings.focused_field = Some(EnvironmentField::SecretName.id().to_string());
+            state.settings.close_select_menus();
+        }
+        SettingsAction::EnvEditSecret(name) => {
+            let existing = state
+                .settings
+                .network_secrets
+                .iter()
+                .find(|entry| entry.name == name)
+                .cloned();
+            let Some(entry) = existing else {
+                state
+                    .settings
+                    .set_status(StatusKind::Error, format!("No saved secret named {name}."));
+                return;
+            };
+            state.settings.environment_modal = Some(EnvironmentModal::Secret(NetworkSecretForm {
+                editing: Some(entry.name.clone()),
+                name: entry.name,
+                value: entry.value,
+                allowed_hosts: entry.allowed_hosts,
+                auth_format: entry.auth_format,
+                placeholder_env: entry.placeholder_env,
+                error: None,
+            }));
+            state.settings.focused_field = Some(EnvironmentField::SecretName.id().to_string());
+            state.settings.close_select_menus();
+        }
+        SettingsAction::EnvDeleteSecret(name) => {
+            // The row's Delete opens the confirmation; the entry is only
+            // removed by EnvConfirmDelete.
+            state.settings.environment_modal = Some(EnvironmentModal::DeleteSecret(name));
+            state.settings.focused_field = None;
+            state.settings.close_select_menus();
+        }
+        SettingsAction::EnvOpenVariable => {
+            state.settings.environment_modal = Some(EnvironmentModal::Variable(
+                EnvironmentVariableForm::default(),
+            ));
+            state.settings.focused_field = Some(EnvironmentField::VariableName.id().to_string());
+            state.settings.close_select_menus();
+        }
+        SettingsAction::EnvEditVariable(key) => {
+            let existing = state
+                .settings
+                .environment_variables
+                .iter()
+                .find(|entry| entry.key == key)
+                .cloned();
+            let Some(entry) = existing else {
+                state.settings.set_status(
+                    StatusKind::Error,
+                    format!("No saved environment variable named {key}."),
+                );
+                return;
+            };
+            state.settings.environment_modal =
+                Some(EnvironmentModal::Variable(EnvironmentVariableForm {
+                    editing: Some(entry.key.clone()),
+                    name: entry.name,
+                    key: entry.key,
+                    value: entry.value,
+                    error: None,
+                }));
+            state.settings.focused_field = Some(EnvironmentField::VariableName.id().to_string());
+            state.settings.close_select_menus();
+        }
+        SettingsAction::EnvDeleteVariableByKey(key) => {
+            let existing = state
+                .settings
+                .environment_variables
+                .iter()
+                .find(|entry| entry.key == key)
+                .map(|entry| entry.name.clone());
+            let Some(name) = existing else {
+                state.settings.set_status(
+                    StatusKind::Error,
+                    format!("No saved environment variable named {key}."),
+                );
+                return;
+            };
+            state.settings.environment_modal = Some(EnvironmentModal::DeleteVariable { key, name });
+            state.settings.focused_field = None;
+            state.settings.close_select_menus();
+        }
+        SettingsAction::EnvConfirmDelete => {
+            let modal = state.settings.environment_modal.clone();
+            let (deleted, message) = match modal {
+                Some(EnvironmentModal::DeleteSecret(name)) => {
+                    state
+                        .settings
+                        .network_secrets
+                        .retain(|entry| entry.name != name);
+                    (true, format!("Deleted the secret {name}."))
+                }
+                Some(EnvironmentModal::DeleteVariable { key, name }) => {
+                    state
+                        .settings
+                        .environment_variables
+                        .retain(|entry| entry.key != key);
+                    (true, format!("Deleted the environment variable {name}."))
+                }
+                _ => (false, String::new()),
+            };
+            if !deleted {
+                return;
+            }
+            state.settings.environment_modal = None;
+            state.settings.focused_field = None;
+            state.settings.close_select_menus();
+            state.settings.set_status(StatusKind::Success, message);
+        }
+        SettingsAction::EnvModalField { field, value } => {
+            let Some(modal) = state.settings.environment_modal.as_mut() else {
+                return;
+            };
+            match (modal, field) {
+                (EnvironmentModal::Secret(form), EnvironmentField::SecretName) => {
+                    form.name = value;
+                    form.error = None;
+                }
+                (EnvironmentModal::Secret(form), EnvironmentField::SecretValue) => {
+                    form.value = value;
+                    form.error = None;
+                }
+                (EnvironmentModal::Secret(form), EnvironmentField::AllowedHosts) => {
+                    form.allowed_hosts = value;
+                    form.error = None;
+                }
+                (EnvironmentModal::Secret(form), EnvironmentField::PlaceholderEnv) => {
+                    form.placeholder_env = value;
+                    form.error = None;
+                }
+                (EnvironmentModal::Variable(form), EnvironmentField::VariableName) => {
+                    form.name = value;
+                    form.error = None;
+                }
+                (EnvironmentModal::Variable(form), EnvironmentField::VariableKey) => {
+                    form.key = value;
+                    form.error = None;
+                }
+                (EnvironmentModal::Variable(form), EnvironmentField::VariableValue) => {
+                    form.value = value;
+                    form.error = None;
+                }
+                _ => {}
+            }
+        }
+        SettingsAction::EnvModalFocus(field) => {
+            state.settings.focused_field = field.map(|field| field.id().to_string());
+        }
+        SettingsAction::EnvModalAuthFormat(index) => {
+            if let Some(EnvironmentModal::Secret(form)) = state.settings.environment_modal.as_mut()
+            {
+                form.auth_format =
+                    index.min(crate::ui::settings::state::NETWORK_SECRET_AUTH_FORMATS.len() - 1);
+            }
+        }
+        SettingsAction::EnvPasteEnv => {
+            let Some(modal) = state.settings.environment_modal.clone() else {
+                return;
+            };
+            let pasted = crate::clipboard::system_clipboard()
+                .borrow_mut()
+                .read()
+                .unwrap_or_default();
+            let Some((key, value)) = parse_env_variable(&pasted) else {
+                if let Some(modal) = state.settings.environment_modal.as_mut() {
+                    match modal {
+                        EnvironmentModal::Secret(form) => {
+                            form.error =
+                                Some("The clipboard has no KEY=VALUE line to paste.".to_string())
+                        }
+                        EnvironmentModal::Variable(form) => {
+                            form.error =
+                                Some("The clipboard has no KEY=VALUE line to paste.".to_string())
+                        }
+                        EnvironmentModal::DeleteSecret(_)
+                        | EnvironmentModal::DeleteVariable { .. } => {}
+                    }
+                }
+                return;
+            };
+            match modal {
+                EnvironmentModal::Secret(form) => {
+                    if let Some(EnvironmentModal::Secret(live)) =
+                        state.settings.environment_modal.as_mut()
+                    {
+                        live.name = key.clone();
+                        live.value = value;
+                        live.placeholder_env = key;
+                        live.error = None;
+                    }
+                    let _ = form;
+                }
+                EnvironmentModal::Variable(form) => {
+                    if let Some(EnvironmentModal::Variable(live)) =
+                        state.settings.environment_modal.as_mut()
+                    {
+                        live.name = key.clone();
+                        live.key = key;
+                        live.value = value;
+                        live.error = None;
+                    }
+                    let _ = form;
+                }
+                EnvironmentModal::DeleteSecret(_) | EnvironmentModal::DeleteVariable { .. } => {}
+            }
+        }
+        SettingsAction::EnvSaveModal => {
+            let Some(modal) = state.settings.environment_modal.clone() else {
+                return;
+            };
+            match modal {
+                EnvironmentModal::Secret(form) => {
+                    let name = form.name.trim().to_string();
+                    let value = form.value.clone();
+                    let hosts = form.allowed_hosts.trim().to_string();
+                    if name.is_empty() || value.is_empty() || hosts.is_empty() {
+                        if let Some(EnvironmentModal::Secret(live)) =
+                            state.settings.environment_modal.as_mut()
+                        {
+                            live.error = Some(
+                                "Name, secret value and at least one allowed host are required."
+                                    .to_string(),
+                            );
+                        }
+                        return;
+                    }
+                    let entry = crate::ui::settings::state::NetworkSecretEntry {
+                        name: name.clone(),
+                        value,
+                        allowed_hosts: hosts,
+                        auth_format: form.auth_format,
+                        placeholder_env: form.placeholder_env.trim().to_string(),
+                    };
+                    match form.editing.as_deref() {
+                        Some(old) => {
+                            if let Some(existing) = state
+                                .settings
+                                .network_secrets
+                                .iter_mut()
+                                .find(|entry| entry.name == old)
+                            {
+                                *existing = entry;
+                            } else {
+                                state.settings.network_secrets.push(entry);
+                            }
+                        }
+                        None => state.settings.network_secrets.push(entry),
+                    }
+                    state.settings.environment_modal = None;
+                    state.settings.focused_field = None;
+                    state.settings.close_select_menus();
+                    state
+                        .settings
+                        .set_status(StatusKind::Success, format!("Saved the secret {name}."));
+                }
+                EnvironmentModal::Variable(form) => {
+                    let name = form.name.trim().to_string();
+                    let key = form.key.trim().to_string();
+                    let value = form.value.clone();
+                    if name.is_empty() || key.is_empty() || value.is_empty() {
+                        if let Some(EnvironmentModal::Variable(live)) =
+                            state.settings.environment_modal.as_mut()
+                        {
+                            live.error = Some("Name, key and value are required.".to_string());
+                        }
+                        return;
+                    }
+                    if key.chars().any(char::is_whitespace) {
+                        if let Some(EnvironmentModal::Variable(live)) =
+                            state.settings.environment_modal.as_mut()
+                        {
+                            live.error = Some("The key cannot contain spaces.".to_string());
+                        }
+                        return;
+                    }
+                    let entry = crate::ui::settings::state::EnvironmentVariableEntry {
+                        name,
+                        key: key.clone(),
+                        value,
+                    };
+                    match form.editing.as_deref() {
+                        Some(old) => {
+                            if let Some(existing) = state
+                                .settings
+                                .environment_variables
+                                .iter_mut()
+                                .find(|entry| entry.key == old)
+                            {
+                                *existing = entry;
+                            } else {
+                                state.settings.environment_variables.push(entry);
+                            }
+                        }
+                        None => state.settings.environment_variables.push(entry),
+                    }
+                    state.settings.environment_modal = None;
+                    state.settings.focused_field = None;
+                    state.settings.close_select_menus();
+                    state.settings.set_status(
+                        StatusKind::Success,
+                        format!("Saved the environment variable {key}."),
+                    );
+                }
+                EnvironmentModal::DeleteSecret(_) | EnvironmentModal::DeleteVariable { .. } => {}
+            }
+        }
+        SettingsAction::EnvCloseModal => {
+            state.settings.environment_modal = None;
+            state.settings.focused_field = None;
+            state.settings.close_select_menus();
+        }
         SettingsAction::SetupRemoteWithAgent => {
             crate::actions::make_actions::open_setup_conversation(
                 state,
@@ -1045,6 +1441,41 @@ fn handle(
         state.settings.update_view = state.update_view.clone();
         let _ = desktop;
     }
+}
+
+/// The first `KEY=VALUE` line in pasted text (a `.env` line, with optional
+/// `export`, quotes or a leading `#` skipped). Shared with the modal's Paste
+/// .env action and pinned by a test.
+pub(crate) fn parse_env_variable(text: &str) -> Option<(String, String)> {
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let line = line.strip_prefix("export ").unwrap_or(line).trim();
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        if key.is_empty()
+            || key.contains(char::is_whitespace)
+            || !key
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+        {
+            continue;
+        }
+        let mut value = value.trim().to_string();
+        if value.len() >= 2 {
+            let first = value.chars().next().unwrap_or('\0');
+            let last = value.chars().last().unwrap_or('\0');
+            if (first == '"' && last == '"') || (first == '\'' && last == '\'') {
+                value = value[1..value.len() - 1].to_string();
+            }
+        }
+        return Some((key.to_string(), value));
+    }
+    None
 }
 
 fn page_model(state: &UiState) -> crate::ui::settings::pages::PageModel {
@@ -1250,6 +1681,7 @@ fn is_form_field(id: &str) -> bool {
         || id.starts_with("connector-form.")
         || id.starts_with("host-form.")
         || id.starts_with("harness-form.")
+        || id.starts_with("browser-rules.")
 }
 
 fn set_select(state: &mut UiState, desktop: Option<&Arc<DesktopState>>, path: &str, index: usize) {
@@ -1279,7 +1711,7 @@ fn set_select(state: &mut UiState, desktop: Option<&Arc<DesktopState>>, path: &s
                             StatusKind::Success,
                             format!("New sessions start on {slug}."),
                         );
-                        state.refresh_settings(desktop);
+                        state.refresh_settings_all(desktop);
                     }
                     Err(error) => write_error(state, desktop, error),
                 }
@@ -1290,12 +1722,62 @@ fn set_select(state: &mut UiState, desktop: Option<&Arc<DesktopState>>, path: &s
             // Picking a palette is the whole base, so the five channel
             // overrides are dropped with it: the page then shows the palette as
             // the preset defines it, exactly like the old theme picker.
-            let mut ops = vec![fields::palette_select_op("theme.preset", index)];
+            let mut ops = vec![fields::palette_select_op(
+                &state.settings,
+                "theme.preset",
+                index,
+            )];
             for key in ["accent", "primary", "secondary", "bg", "surface"] {
                 ops.push(fields::reset_op(&format!("theme.{key}")));
             }
             state.settings.theme_select_open = false;
             write_ops(state, desktop, ConfigFile::Config, ops);
+            return;
+        }
+        "theme.mode" => {
+            // The segment is System/Light/Dark. `[theme] dark` stays the
+            // resolved base for older readers and for System; `mode` records
+            // the user's choice so it reloads exactly.
+            let (mode, dark) = match index {
+                0 => ("system", state.settings_dark_mode),
+                1 => ("light", false),
+                _ => ("dark", true),
+            };
+            let ops = vec![
+                fields::select_op("theme.mode", Some(mode)),
+                fields::bool_op("theme.dark", dark),
+            ];
+            write_ops(state, desktop, ConfigFile::Config, ops);
+            return;
+        }
+        "theme.contrast" => {
+            let value = if index == 1 { "strong" } else { "default" };
+            let op = fields::select_op("theme.contrast", Some(value));
+            write_ops(state, desktop, ConfigFile::Config, vec![op]);
+            return;
+        }
+        "app.font_family" => {
+            let value = fields::font_options().get(index).cloned();
+            if let Some(value) = value {
+                let op = fields::select_op("app.font_family", Some(&value));
+                write_ops(state, desktop, ConfigFile::Config, vec![op]);
+            }
+            return;
+        }
+        "app.font_size" => {
+            const SIZES: [f32; 3] = [12.0, 14.0, 16.0];
+            if let Some(px) = SIZES.get(index) {
+                let op = fields::number_op("app.font_size", px / 14.0);
+                write_ops(state, desktop, ConfigFile::Config, vec![op]);
+            }
+            return;
+        }
+        "app.conversation_width" => {
+            const WIDTHS: [&str; 4] = ["narrow", "default", "wide", "fill"];
+            if let Some(width) = WIDTHS.get(index) {
+                let op = fields::select_op("app.conversation_width", Some(width));
+                write_ops(state, desktop, ConfigFile::Config, vec![op]);
+            }
             return;
         }
         "app.approval_mode" => {
@@ -1345,7 +1827,7 @@ fn write_ops(
                 StatusKind::Success,
                 format!("Saved to {}.", file.file_name()),
             );
-            state.refresh_settings(desktop);
+            state.refresh_settings_all(desktop);
         }
         Err(error) => write_error(state, desktop, error),
     }
@@ -1395,6 +1877,7 @@ fn clear_all_form_drafts(state: &mut UiState) {
     clear_form_drafts(state, "model-form.");
     clear_form_drafts(state, "connector-form.");
     clear_form_drafts(state, "host-form.");
+    clear_form_drafts(state, "browser-rules.");
 }
 
 fn model_form_id(field: ModelFormField) -> &'static str {
@@ -1481,6 +1964,16 @@ fn update_form_draft(state: &mut UiState, id: &str, value: &str) {
                 form.args = value;
             }
         }
+        "browser-rules.allowed" => {
+            if let Some(SettingsForm::BrowserRules(form)) = state.settings.form.as_mut() {
+                form.allowed = value;
+            }
+        }
+        "browser-rules.denied" => {
+            if let Some(SettingsForm::BrowserRules(form)) = state.settings.form.as_mut() {
+                form.denied = value;
+            }
+        }
         "host-form.name" => {
             if let Some(SettingsForm::Host(form)) = state.settings.form.as_mut() {
                 form.name = value;
@@ -1508,6 +2001,42 @@ fn update_form_draft(state: &mut UiState, id: &str, value: &str) {
         }
         _ => {}
     }
+}
+
+/// Save the browser subagent's URL rules from the open sheet, then close it and
+/// report what was stored on the Browser Subagent row.
+fn save_browser_rules(state: &mut UiState) {
+    let Some(SettingsForm::BrowserRules(form)) = state.settings.form.clone() else {
+        return;
+    };
+    let allowed = parse_rule_lines(&form.allowed);
+    let denied = parse_rule_lines(&form.denied);
+    state.settings.browser_rules_allowed = allowed;
+    state.settings.browser_rules_denied = denied;
+    let text = format!(
+        "Saved {} allowed and {} denied browser rules.",
+        state.settings.browser_rules_allowed.len(),
+        state.settings.browser_rules_denied.len(),
+    );
+    state.settings.browser_rules_status = Some((StatusKind::Success, text.clone()));
+    state.settings.set_status(StatusKind::Success, text);
+    close_sheet(state);
+}
+
+/// One non-empty, trimmed rule per line; duplicates are collapsed so saving the
+/// same draft twice does not double a rule.
+fn parse_rule_lines(text: &str) -> Vec<String> {
+    let mut rules: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if !rules.iter().any(|rule| rule == line) {
+            rules.push(line.to_string());
+        }
+    }
+    rules
 }
 
 /// A toggle that belongs to an open form is handled here and answers `Some`.
@@ -1633,7 +2162,7 @@ fn save_model_form(state: &mut UiState, desktop: Option<&Arc<DesktopState>>) {
                 StatusKind::Success,
                 format!("Saved [model.{slug}] to config.toml."),
             );
-            state.refresh_settings(desktop);
+            state.refresh_settings_all(desktop);
         }
         Err(error) => write_error(state, desktop, error),
     }
@@ -1687,7 +2216,7 @@ fn save_connector_form(state: &mut UiState, desktop: Option<&Arc<DesktopState>>)
                 StatusKind::Success,
                 format!("Saved [mcp_servers.{name}] and synced the registry."),
             );
-            state.refresh_settings(desktop);
+            state.refresh_settings_all(desktop);
         }
         Err(error) => write_error(state, desktop, error),
     }
@@ -1717,7 +2246,7 @@ fn save_host_form(state: &mut UiState, desktop: Option<&Arc<DesktopState>>) {
             state
                 .settings
                 .set_status(StatusKind::Success, format!("Saved host {}.", draft.name));
-            state.refresh_settings(desktop);
+            state.refresh_settings_all(desktop);
         }
         Err(error) => write_error(state, desktop, error),
     }

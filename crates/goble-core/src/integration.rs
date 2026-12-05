@@ -8,6 +8,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::harness::{path_dirs, resolve_command_in};
 
@@ -275,6 +276,73 @@ impl IntegrationRegistry {
             .map(|adapter| adapter.snapshot(&probe))
             .collect()
     }
+}
+
+/// The app's one integration-detection cache.
+///
+/// Detection runs every installed CLI's `--version` and `models`, so a machine
+/// with a handful of agents pays seconds for it. The settings open path must not
+/// pay that: the first read starts one background pass and returns the last
+/// complete snapshot (empty until the pass lands); every later frame reads the
+/// cache. [`refresh_snapshot_all_cached`] starts a new pass for the explicit
+/// Refresh action, keeping the old rows visible while it runs.
+#[derive(Default)]
+struct IntegrationCache {
+    snapshot: Option<Arc<Vec<IntegrationSnapshot>>>,
+    detecting: bool,
+}
+
+static INTEGRATION_CACHE: OnceLock<Mutex<IntegrationCache>> = OnceLock::new();
+
+fn integration_cache() -> &'static Mutex<IntegrationCache> {
+    INTEGRATION_CACHE.get_or_init(|| Mutex::new(IntegrationCache::default()))
+}
+
+/// Start one background detection pass. The caller has already marked the cache
+/// `detecting`, so a frame that races the thread never starts a second pass.
+fn spawn_detection() {
+    std::thread::spawn(|| {
+        let snapshots = IntegrationRegistry::with_defaults().snapshot_all();
+        if let Ok(mut cache) = integration_cache().lock() {
+            cache.snapshot = Some(Arc::new(snapshots));
+            cache.detecting = false;
+        }
+    });
+}
+
+/// The last complete integration snapshot, starting detection on the first
+/// call. This never blocks on `--version`/`models`: the first frame gets `None`
+/// and the completed pass lands in the cache for the app's per-frame sync.
+pub fn snapshot_all_cached() -> Option<Arc<Vec<IntegrationSnapshot>>> {
+    let cache = integration_cache();
+    let mut guard = cache.lock().unwrap_or_else(|poison| poison.into_inner());
+    if !guard.detecting && guard.snapshot.is_none() {
+        guard.detecting = true;
+        spawn_detection();
+    }
+    guard.snapshot.clone()
+}
+
+/// Whether a detection pass is running, so the frame clock can keep drawing
+/// until its rows are ready.
+pub fn snapshot_all_pending() -> bool {
+    integration_cache()
+        .lock()
+        .map(|cache| cache.detecting)
+        .unwrap_or(false)
+}
+
+/// Begin a fresh detection pass for the explicit Refresh action. The previous
+/// snapshot stays readable until the new one lands, so the page never blanks
+/// while it waits.
+pub fn refresh_snapshot_all_cached() {
+    let cache = integration_cache();
+    let mut guard = cache.lock().unwrap_or_else(|poison| poison.into_inner());
+    if guard.detecting {
+        return;
+    }
+    guard.detecting = true;
+    spawn_detection();
 }
 
 /// A generic CLI integration with no runtime model catalog. It still reports

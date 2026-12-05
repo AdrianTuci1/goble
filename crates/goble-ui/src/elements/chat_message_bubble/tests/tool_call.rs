@@ -9,7 +9,7 @@ use super::*;
 use crate::color::ColorU;
 use crate::elements::chat_content::{tool_fold_key, ChatRole, ToolDisplayMode};
 use crate::elements::TerminalFilter;
-use crate::elements::{terminal_block, AppContext, TerminalData, TerminalStatus};
+use crate::elements::{terminal_block, AppContext, EventContext, TerminalData, TerminalStatus};
 use crate::geometry::vec2f;
 use crate::platform::text_atlas::FontWeight;
 use crate::render::RenderCommand;
@@ -85,10 +85,10 @@ fn a_tool_row_reads_in_one_quiet_ink_at_regular_weight() {
         crate::theme::FontFamily::System,
         "the row is prose, not mono"
     );
-    assert_eq!(size, 13.0, "DSH's process row is 13 px");
+    assert_eq!(size, 14.0, "the tool row is the body text's 14 px");
     assert!(
-        (line_height - 24.0 / 13.0).abs() < 1e-5,
-        "the row sits on a 24 px line, got {line_height}"
+        (line_height - 24.0 / 14.0).abs() < 1e-5,
+        "the row sits on the body's 24 px line, got {line_height}"
     );
     // No run in the row takes grok-build's per-kind colours any more.
     for per_kind in [ColorToken::Path, ColorToken::Command, ColorToken::Success] {
@@ -284,18 +284,12 @@ fn command_call_shows_the_command_and_its_output() {
     );
 }
 
-/// An agent's command is drawn continuously in its reply, never as the
-/// terminal block the pane draws. A block is a segment: it carries its own
-/// header, its copy button and its filter, and those belong to a command the
-/// *user* ran. An agent's call has none of them, and its output is unbounded
-/// by a viewer chrome it did not ask for.
-///
-/// The build gate is the strongest form of this: the module that draws a tool
-/// call's body does not reference the plumbing a block is built with, so a
-/// block cannot be constructed on this path at all. This asserts the drawn
-/// result of that — no block title, no block controls, no border.
+/// An expanded command is a flat card with a sticky command header: the
+/// command, its status and a copy control sit above the scrollable output, and
+/// the output keeps the mono code tier. It is not the pane's terminal block and
+/// draws no prompt chrome of its own.
 #[test]
-fn an_agents_command_is_not_a_terminal_block() {
+fn an_expanded_command_draws_its_sticky_header_and_output() {
     let command = "cargo test -p goble-ui";
     let output = "test result: ok. 231 passed";
     let (commands, _) = paint_tool_calls_with_fold(
@@ -308,61 +302,46 @@ fn an_agents_command_is_not_a_terminal_block() {
         Some(ToolDisplayMode::Expanded),
     );
 
-    // The block's own chrome: a copy or filter control is an icon, and the
-    // block's status label is its header's trailing text. Neither is drawn.
-    let icons = commands
-        .iter()
-        .filter(|c| {
-            matches!(
-                c,
-                RenderCommand::DrawIcon { name, .. }
-                    if name != "chevron-right" && name != "chevron-down"
-            )
-        })
-        .count();
-    assert_eq!(icons, 0, "an agent's call draws no block controls");
-    // The one frame is DSH's expanded-body card (a rounded fill under a
-    // hairline), not the terminal block's header/chrome.
-    let borders = commands
-        .iter()
-        .filter(|c| matches!(c, RenderCommand::StrokeRect { .. }))
-        .count();
-    assert_eq!(
-        borders, 1,
-        "an agent's call draws its body card and no block frame"
-    );
-
-    // What it does draw: the row that names the command, then the output.
     let runs = text_runs(&commands);
     assert!(
-        runs.iter().any(|(text, _, _, _)| text.contains(command)),
-        "the row names the command it ran, got {runs:?}"
+        runs.iter()
+            .any(|(text, _, _, _)| text.contains("Run cargo test -p goble-ui")),
+        "the tool row names the command it ran, got {runs:?}"
     );
-    assert!(
-        runs.iter().any(|(text, _, _, _)| text == output),
-        "the output is drawn continuously under it, got {runs:?}"
-    );
-    // DSH's tool row is 13 px; the body is the 11 px code tier.
-    let row_size = runs
-        .iter()
-        .find(|(text, _, _, _)| text.contains(command))
-        .map(|(_, _, _, size)| *size)
-        .expect("the row's size");
-    assert_eq!(row_size, 13.0, "the row is DSH's 13 px process tier");
     assert!(
         runs.iter()
-            .filter(|(text, _, _, _)| text == output)
-            .all(|(_, _, _, size)| *size == 11.0),
-        "the body is the 11 px code tier, got {runs:?}"
+            .filter(|(text, _, _, _)| text == command)
+            .count()
+            == 1,
+        "the sticky header states the command exactly once, got {runs:?}"
+    );
+    assert!(
+        runs.iter().any(|(text, _, _, _)| text == "done"),
+        "the header states the command's status, got {runs:?}"
+    );
+    assert!(
+        commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawIcon { name, .. } if name == "copy"
+        )),
+        "the header carries its copy control, got {commands:?}"
+    );
+    assert!(
+        !runs.iter().any(|(text, ..)| text == "❯ "),
+        "an agent's command does not reuse the pane's terminal block prompt"
     );
 
-    // The block's own title is nowhere: the command is drawn once, by the row
-    // that names it, not a second time as a block header.
-    let titles = runs
+    let borders = commands
         .iter()
-        .filter(|(text, _, _, _)| text.contains(command))
+        .filter(|command| matches!(command, RenderCommand::StrokeRect { .. }))
         .count();
-    assert_eq!(titles, 1, "the command is drawn once, got {runs:?}");
+    assert_eq!(borders, 1, "the body is one flat bordered card");
+
+    assert!(
+        runs.iter()
+            .any(|(text, _, _, size)| text == output && *size == 11.0),
+        "the output is drawn at the code tier, got {runs:?}"
+    );
 }
 
 /// The block the pane draws for a user's command is unchanged: one command is
@@ -408,21 +387,21 @@ fn a_users_command_is_still_the_terminal_block() {
         "an agent's call draws its own tool row, got {transcript_rows:?}"
     );
     assert_eq!(
-        transcript_rows
+        drawn_texts(&commands)
             .iter()
-            .filter(|row| row.as_str() == "cargo test -p goble-ui")
+            .filter(|text| text.as_str() == "cargo test -p goble-ui")
             .count(),
-        0,
-        "an agent's call draws no terminal header repeating the command, got \
-         {transcript_rows:?}"
+        1,
+        "the agent's expanded body keeps the command in its sticky header, got \
+         {commands:?}"
     );
 }
 
-/// A read shows a path rather than the arguments blob. Folded, the path is one
-/// step away with its run: the aggregated header names the bucket, and opening
-/// the run draws the member row that carries the path.
+/// A read row names its file, not the arguments blob: the run's header counts
+/// the read, and opening the run draws the file's own coloured type icon, its
+/// name, and no body.
 #[test]
-fn read_call_shows_the_path() {
+fn read_call_shows_the_filename_not_the_arguments() {
     let calls = vec![call(
         "read_file",
         r#"{"path":"src/lib.rs"}"#,
@@ -444,20 +423,27 @@ fn read_call_shows_the_path() {
     let (commands, _) = paint_tool_calls_with_run_open(calls, 0);
     let texts = drawn_texts(&commands);
     assert!(
-        texts.iter().any(|t| t.contains("src/lib.rs")),
-        "the opened run's member row carries the path, got {texts:?}"
+        texts.iter().any(|t| t == "lib.rs"),
+        "the opened run's member row carries the filename, got {texts:?}"
     );
     assert!(
         !texts.iter().any(|t| t.contains(r#"{"path""#)),
         "the raw argument JSON is still not shown, got {texts:?}"
     );
+    assert!(
+        commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawImage { source, .. } if source == "file-type:file-rust"
+        )),
+        "the row draws the Rust file's own coloured icon, got {commands:?}"
+    );
 }
 
 /// A read starts folded: one aggregated header row, nothing else. Opening the
-/// run shows the member row with the path; the file's body stays hidden until
-/// that member is opened itself.
+/// run shows its static member row — filename and type icon — and the file's
+/// contents are never drawn in the transcript.
 #[test]
-fn folded_read_draws_one_line() {
+fn folded_read_draws_one_line_then_a_static_member_row() {
     let calls = vec![call(
         "read_file",
         r#"{"path":"src/lib.rs"}"#,
@@ -480,16 +466,29 @@ fn folded_read_draws_one_line() {
     let (commands, _) = paint_tool_calls_with_run_open(calls, 0);
     let texts = drawn_texts(&commands);
     assert!(
-        texts.iter().any(|t| t.contains("src/lib.rs")),
-        "the opened run's member row carries its path, got {texts:?}"
+        texts.iter().any(|t| t == "lib.rs"),
+        "the opened run's member row carries the filename, got {texts:?}"
     );
     assert!(
         !texts.iter().any(|t| t.contains("line 1")),
-        "the file body is hidden while the member is folded, got {texts:?}"
+        "the file's contents are never drawn, got {texts:?}"
+    );
+    let arrows = commands
+        .iter()
+        .filter(|command| {
+            matches!(
+                command,
+                RenderCommand::DrawIcon { name, .. }
+                    if name == "chevron-right" || name == "chevron-down"
+            )
+        })
+        .count();
+    assert_eq!(
+        arrows, 1,
+        "only the cluster header has an arrow; the file row has none, got {commands:?}"
     );
 
-    // A member of a chain the user opened reads white whole — the verb and its
-    // path — while a folded row is muted.
+    // A static file row keeps the primary ink for its filename.
     let app = AppContext::default();
     let run = |needle: &str| {
         commands.iter().find_map(|command| match command {
@@ -503,9 +502,9 @@ fn folded_read_draws_one_line() {
         })
     };
     assert_eq!(
-        run("Read src/lib.rs"),
+        run("lib.rs"),
         Some((app.theme.color(ColorToken::Text), FontWeight::Regular)),
-        "a member of an open chain reads white at the row's regular weight"
+        "a file row's filename reads primary"
     );
 }
 
@@ -571,229 +570,71 @@ fn folded_edit_shows_its_diffstat() {
     );
 }
 
-/// A truncated read draws the first 5 and last 3 lines with the middle
-/// elided — grok-build's read truncation — as a numbered excerpt.
-#[test]
-fn truncated_read_draws_first_five_and_last_three_lines() {
-    let result: String = (1..=12).map(|i| format!("line {i}\n")).collect();
-    let (commands, _) = paint_tool_calls_with_fold(
-        vec![call(
-            "read_file",
-            r#"{"path":"src/lib.rs"}"#,
-            ToolCallStatus::Finished,
-            Some(&result),
-        )],
-        Some(ToolDisplayMode::Truncated),
-    );
-
-    let rows = drawn_row_texts(&commands);
-    for i in 1..=5 {
-        assert!(
-            rows.iter().any(|r| r.contains(&format!("line {i}"))),
-            "line {i} is in the head, got {rows:?}"
-        );
-    }
-    for i in 10..=12 {
-        assert!(
-            rows.iter().any(|r| r.contains(&format!("line {i}"))),
-            "line {i} is in the tail, got {rows:?}"
-        );
-    }
-    assert!(
-        rows.iter().any(|r| r.contains('…')),
-        "the elided middle is marked, got {rows:?}"
-    );
-    for i in 6..=9 {
-        assert!(
-            !rows.iter().any(|r| r.contains(&format!("line {i}"))),
-            "line {i} is in the elided middle, got {rows:?}"
-        );
-    }
-}
-
-/// An expanded read is an editor excerpt: a right-aligned line-number
-/// gutter (its width taken from the largest number), the file's lines
-/// through H1's highlighter, each line on its own background band.
-#[test]
-fn expanded_read_draws_a_gutter_and_highlighted_lines_on_a_band() {
-    let source: String = (1..=10).map(|i| format!("fn f{i}() {{}}\n")).collect();
-    let app = AppContext::default();
-    let (commands, _) = paint_tool_calls_with_fold(
-        vec![call(
-            "read_file",
-            r#"{"path":"src/lib.rs"}"#,
-            ToolCallStatus::Finished,
-            Some(&source),
-        )],
-        Some(ToolDisplayMode::Expanded),
-    );
-
-    let texts = drawn_texts(&commands);
-    assert!(
-        texts.iter().any(|t| t == " 1  "),
-        "line 1's number is right-aligned in the two-wide gutter, got {texts:?}"
-    );
-    assert!(
-        texts.iter().any(|t| t == "10  "),
-        "line 10's number fills the gutter, got {texts:?}"
-    );
-
-    // The body is highlighted, not one muted blob: drop the gutter and the
-    // header's own runs and require more than one code colour.
-    let header = ["Read src/lib.rs"];
-    let body_colours: std::collections::HashSet<ColorU> = commands
-        .iter()
-        .filter_map(|c| match c {
-            RenderCommand::DrawText { text, color, .. }
-                if !header.contains(&text.as_str())
-                    && !(text.trim().len() < text.len()
-                        && text.trim().chars().all(|ch| ch.is_ascii_digit())) =>
-            {
-                Some(*color)
-            }
-            _ => None,
-        })
-        .collect();
-    assert!(
-        body_colours.len() > 1,
-        "the read's lines are highlighted, got {body_colours:?}"
-    );
-
-    // The body's lines sit on the one card DSH draws them in, so the excerpt
-    // no longer bands each line separately: a rounded card fill and its 0.5 px
-    // hairline are what the body is drawn on.
-    let card = crate::elements::chat_typography::card_radius(&app);
-    let card_fills = commands
-        .iter()
-        .filter(|c| {
-            matches!(c, RenderCommand::FillRect { color, corner_radius, .. }
-                if *color == app.theme.color(ColorToken::SurfaceRaised)
-                    && (*corner_radius - card).abs() < 0.01)
-        })
-        .count();
-    assert_eq!(
-        card_fills, 1,
-        "the excerpt sits on one card, got {card_fills}"
-    );
-    assert!(
-        commands.iter().any(|c| matches!(
-            c,
-            RenderCommand::StrokeRect { width, .. } if (*width - 0.5).abs() < 1e-5
-        )),
-        "the card carries DSH's hairline, got {commands:?}"
-    );
-    let per_line_bands = commands
-        .iter()
-        .filter(|c| {
-            matches!(c, RenderCommand::FillRect { color, corner_radius, .. }
-            if *color == app.theme.color(ColorToken::Bg) && *corner_radius == 0.0)
-        })
-        .count();
-    assert_eq!(
-        per_line_bands, 0,
-        "the card owns the surface, not each line"
-    );
-}
-
 /// `count` numbered source lines, the shape the harness's `read_file` returns.
 fn source_lines(count: usize) -> String {
     (1..=count).map(|i| format!("fn f{i}() {{}}\n")).collect()
 }
 
-/// A large read is bounded by what is on screen: expanded draws the file's head
-/// only, inside DSH's capped scrollable body card, so a frame's work no longer
-/// follows the file's length.
+/// A file tool row is static in every fold: a read, write and edit draw only
+/// their icon, filename and diffstat, and none of them ever opens a code panel.
 #[test]
-fn an_expanded_read_is_capped_by_its_body_card() {
-    let result = source_lines(2000);
-    let (commands, _) = paint_tool_calls_with_fold(
-        vec![call(
-            "read_file",
-            r#"{"path":"src/lib.rs"}"#,
-            ToolCallStatus::Finished,
-            Some(&result),
-        )],
-        Some(ToolDisplayMode::Expanded),
-    );
-
-    // The excerpt is drawn inside DSH's capped, scrollable card: only the rows
-    // that fit the card's viewport are painted, so a frame's work follows the
-    // cap and not the file.
+fn file_rows_are_static_and_never_draw_their_body() {
     let app = AppContext::default();
-    let card = commands
-        .iter()
-        .find_map(|c| match c {
-            RenderCommand::FillRect {
-                rect,
-                color,
-                corner_radius,
-            } if *color == app.theme.color(ColorToken::SurfaceRaised)
-                && (*corner_radius - crate::elements::chat_typography::card_radius(&app)).abs()
-                    < 0.01 =>
-            {
-                Some(*rect)
-            }
-            _ => None,
-        })
-        .expect("the excerpt is drawn on its card");
-    assert!(
-        card.height()
-            <= crate::elements::chat_typography::CARD_MAX_INNER_HEIGHT
-                + 2.0 * crate::elements::chat_typography::CARD_PADDING.top
-                + 1.0,
-        "the card is capped at DSH's max height, got {card:?}"
-    );
-
-    let rows = drawn_row_texts(&commands);
-    assert!(
-        rows.len() <= 20,
-        "only the rows that fit the card's viewport are painted, got {}",
-        rows.len()
-    );
-    assert!(
-        rows.iter().any(|row| row.contains("f1()")),
-        "the excerpt opens on the file's first line, got {rows:?}"
-    );
-    assert!(
-        !rows.iter().any(|row| row.contains("fn f200()")),
-        "a line past the viewport is not painted, got {rows:?}"
-    );
-}
-
-/// The drawn lines stay numbered as the file numbers them: the gutter is as
-/// wide as the largest number the excerpt carries, and each band carries its
-/// own line's number.
-#[test]
-fn a_capped_read_keeps_the_gutter_numbers_of_the_lines_it_draws() {
-    let result = source_lines(2000);
-    let (commands, _) = paint_tool_calls_with_fold(
-        vec![call(
+    let calls = vec![
+        call(
             "read_file",
             r#"{"path":"src/lib.rs"}"#,
             ToolCallStatus::Finished,
-            Some(&result),
-        )],
-        Some(ToolDisplayMode::Expanded),
-    );
+            Some("line 1\nline 2\nline 3\n"),
+        ),
+        call(
+            "write_file",
+            r#"{"path":"src/new.rs","content":"fn new() {}\n"}"#,
+            ToolCallStatus::Finished,
+            Some("wrote src/new.rs"),
+        ),
+        call(
+            "edit_file",
+            r#"{"path":"src/edit.rs","old_text":"let x = 1;","new_text":"let x = 2;"}"#,
+            ToolCallStatus::Finished,
+            Some("edited src/edit.rs"),
+        ),
+    ];
+    for mode in [
+        ToolDisplayMode::Collapsed,
+        ToolDisplayMode::Truncated,
+        ToolDisplayMode::Expanded,
+    ] {
+        let (commands, _) = paint_tool_calls_with_fold(calls.clone(), Some(mode));
+        let texts = drawn_texts(&commands);
+        for hidden in ["line 1", "fn new()", "let x = 1;", "let x = 2;"] {
+            assert!(
+                !texts.iter().any(|text| text.contains(hidden)),
+                "a {mode:?} file row draws no body, found {hidden:?} in {texts:?}"
+            );
+        }
+    }
 
-    let texts = drawn_texts(&commands);
-    assert!(
-        texts.iter().any(|t| t == "   1  "),
-        "line 1 is right-aligned in the four-wide gutter, got {texts:?}"
-    );
-    // The card's viewport paints only the lines that fit it, numbered as the
-    // file numbers them.
-    let numbers: Vec<usize> = texts
+    // Opening the run leaves three static file rows: each has its own coloured
+    // icon and one disclosure arrow belongs to the run header alone.
+    let (commands, _) = paint_tool_calls_with_run_open(calls, 0);
+    let images = commands
         .iter()
-        .filter_map(|text| text.trim().parse::<usize>().ok())
-        .collect();
+        .filter(|command| matches!(command, RenderCommand::DrawImage { source, .. } if source.starts_with("file-type:")))
+        .count();
+    assert_eq!(images, 3, "one coloured type icon per file row");
+    let arrows = commands
+        .iter()
+        .filter(|command| matches!(command, RenderCommand::DrawIcon { name, .. } if name.starts_with("chevron-")))
+        .count();
+    assert_eq!(arrows, 1, "only the run header draws a disclosure arrow");
     assert!(
-        numbers.windows(2).all(|pair| pair[1] == pair[0] + 1),
-        "the painted gutter is consecutive, got {numbers:?}"
-    );
-    assert!(
-        !texts.iter().any(|t| t == "2000  "),
-        "the file's last number is not drawn, got {texts:?}"
+        !commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::FillRect { color, .. }
+                if *color == app.theme.color(ColorToken::SurfaceRaised)
+        )),
+        "a file row paints no raised body panel"
     );
 }
 
@@ -860,143 +701,49 @@ fn drawn_lines_hands_the_highlighter_only_the_text_it_draws() {
     );
 }
 
-/// A read with no usable line information — here a failed read — degrades
-/// to today's plain rows rather than drawing numbers it cannot justify.
+/// A mutation row carries the changed lines directly after the filename: the
+/// recorded diff's counts for an edit, and the replacement's counts for a write
+/// that recorded none. Nothing about the change is drawn as a body.
 #[test]
-fn a_read_without_line_information_degrades_to_plain_rows() {
-    let (commands, _) = paint_tool_calls_with_fold(
-        vec![call(
-            "read_file",
-            r#"{"path":"src/lib.rs"}"#,
-            ToolCallStatus::Error,
-            Some("failed to read \"src/lib.rs\": no such file"),
-        )],
-        Some(ToolDisplayMode::Expanded),
-    );
-
-    let texts = drawn_texts(&commands);
-    assert!(
-        texts
-            .iter()
-            .any(|t| t == "failed to read \"src/lib.rs\": no such file"),
-        "the failed read's message is drawn as a plain row, got {texts:?}"
-    );
-    assert!(
-        !texts.iter().any(|t| t == "1  "),
-        "a failed read is not numbered, got {texts:?}"
-    );
-
-    let app = AppContext::default();
-    let band = app.theme.color(ColorToken::Bg);
-    let bands = commands
-        .iter()
-        .filter(|c| matches!(c, RenderCommand::FillRect { color, .. } if *color == band))
-        .count();
-    assert_eq!(bands, 0, "a plain row draws no read band, got {bands}");
-}
-
-/// A write is a Path tool, not a read: its confirmation is drawn plain, not
-/// numbered as if it were a file's body.
-#[test]
-fn a_write_is_not_drawn_as_a_numbered_read() {
-    let (commands, _) = paint_tool_calls_with_fold(
-        vec![call(
-            "write_file",
-            r#"{"path":"src/lib.rs","content":"fn main() {}"}"#,
-            ToolCallStatus::Finished,
-            Some(r#"wrote "src/lib.rs""#),
-        )],
-        Some(ToolDisplayMode::Expanded),
-    );
-
-    let texts = drawn_texts(&commands);
-    assert!(
-        texts.iter().any(|t| t == r#"wrote "src/lib.rs""#),
-        "the write confirmation is drawn, got {texts:?}"
-    );
-    assert!(
-        !texts.iter().any(|t| t == "1  "),
-        "a write result is not line-numbered, got {texts:?}"
-    );
-}
-
-/// A write whose harness recorded a diff draws the change: the added lines as
-/// diff rows, and the diffstat on the row that folds them. The tool's own
-/// confirmation only repeats the path, so it is not drawn beside the change.
-#[test]
-fn a_recorded_write_diff_draws_the_change() {
+fn file_rows_show_their_diffstat_after_the_filename() {
     let mut write = call(
         "write_file",
-        r#"{"path":"src/lib.rs","content":"fn main() {}\nlet x = 1;\n"}"#,
+        r#"{"path":"src/new.rs","content":"fn main() {}\nlet x = 1;\n"}"#,
         ToolCallStatus::Finished,
-        Some(r#"wrote "src/lib.rs""#),
+        Some("wrote src/new.rs"),
     );
     write.diff = Some("@@ -0,0 +1,2 @@\n+fn main() {}\n+let x = 1;\n".to_string());
-    let (commands, _) = paint_tool_calls_with_fold(vec![write], Some(ToolDisplayMode::Expanded));
-
-    let rows = drawn_row_texts(&commands);
-    let header = rows
-        .iter()
-        .find(|row| row.contains("Creating"))
-        .unwrap_or_else(|| panic!("the write draws its row, got {rows:?}"));
-    assert!(
-        header.ends_with("+2/-0"),
-        "the row states the change it made, got {header:?}"
-    );
-    assert!(
-        rows.iter().any(|row| row.ends_with("fn main() {}")),
-        "the added lines are diff rows, got {rows:?}"
-    );
-    assert!(
-        rows.iter().any(|row| row.ends_with("let x = 1;")),
-        "every added line is drawn, got {rows:?}"
-    );
-    let texts = drawn_texts(&commands);
-    assert!(
-        !texts.iter().any(|text| text.contains("wrote")),
-        "the confirmation is not drawn beside the change, got {texts:?}"
-    );
-}
-
-/// A recorded edit is drawn from the tool's own diff, so its hunks carry the
-/// file's line numbers and the unchanged lines around the replacement.
-#[test]
-fn a_recorded_edit_diff_carries_the_files_context() {
-    let mut edit = call(
+    let edit = call(
         "edit_file",
-        r#"{"path":"src/lib.rs","old_text":"let x = 1;","new_text":"let x = 2;"}"#,
+        r#"{"path":"src/edit.rs","old_text":"let x = 1;","new_text":"let x = 2;"}"#,
         ToolCallStatus::Finished,
-        Some(r#"edited "src/lib.rs""#),
+        Some("edited src/edit.rs"),
     );
-    edit.diff =
-        Some("@@ -2,3 +2,3 @@\n let x = 1;\n-let x = 2;\n+let x = 3;\n let x = 4;\n".to_string());
-    let (commands, _) = paint_tool_calls_with_fold(vec![edit], Some(ToolDisplayMode::Expanded));
-
-    let rows = drawn_row_texts(&commands);
-    let header = rows
-        .iter()
-        .find(|row| row.contains("Edit"))
-        .unwrap_or_else(|| panic!("the edit draws its row, got {rows:?}"));
-    assert!(
-        header.ends_with("+1/-1"),
-        "the row's diffstat comes from the recorded diff, got {header:?}"
-    );
-    assert!(
-        rows.iter().any(|row| row.ends_with("let x = 1;")),
-        "the context before the change is drawn, got {rows:?}"
-    );
-    assert!(
-        rows.iter().any(|row| row.ends_with("let x = 3;")),
-        "the added line is drawn, got {rows:?}"
-    );
-    assert!(
-        rows.iter().any(|row| row.ends_with("let x = 4;")),
-        "the context after the change is drawn, got {rows:?}"
-    );
+    let (commands, _) = paint_tool_calls_with_run_open(vec![write, edit.clone()], 0);
     let texts = drawn_texts(&commands);
     assert!(
-        texts.iter().any(|text| text == "3"),
-        "the hunk's own line numbers are drawn, got {texts:?}"
+        texts.iter().any(|text| text == "new.rs"),
+        "the write row names the file, got {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|text| text.contains("+2")),
+        "the write row states the lines it added, got {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|text| text.contains("fn main()")),
+        "the recorded change is not drawn as a body, got {texts:?}"
+    );
+
+    // An edit whose arguments spell the replacement states its own diffstat
+    // even when no unified diff was recorded.
+    let (commands, _) = paint_tool_calls_with_run_open(vec![edit], 0);
+    let row = drawn_row_texts(&commands)
+        .into_iter()
+        .find(|row| row.contains("edit.rs"))
+        .unwrap_or_else(|| panic!("the edit row is drawn, got {commands:?}"));
+    assert!(
+        row.contains("+1") && row.contains("-1"),
+        "the edit row carries its replacement's +N -M, got {row:?}"
     );
 }
 
@@ -1054,16 +801,16 @@ fn a_partially_numbered_result_is_not_addressable() {
     assert!(read_excerpt(&arguments, &read).is_none());
 }
 
-/// A click on a folded run's header opens the run; a click on a member's header
-/// then advances that call's own fold `Collapsed -> Truncated -> Expanded ->
-/// Collapsed`. Both states live in the app-owned map.
+/// A click on a folded run's header opens the run; a click on a command
+/// member's header then advances that call's own fold `Collapsed -> Truncated
+/// -> Expanded -> Collapsed`. Both states live in the app-owned map.
 #[test]
-fn clicking_a_tool_call_header_cycles_its_fold() {
+fn clicking_a_command_header_cycles_its_fold() {
     let app = AppContext::default();
     let fold = Rc::new(RefCell::new(HashMap::new()));
     let calls = vec![call(
-        "read_file",
-        r#"{"path":"src/lib.rs"}"#,
+        "run_command",
+        r#"{"command":"cargo test -p goble-ui"}"#,
         ToolCallStatus::Finished,
         Some("line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9"),
     )];
@@ -1075,7 +822,7 @@ fn clicking_a_tool_call_header_cycles_its_fold() {
 
     // The run starts folded: its header is what a click reaches first.
     let commands = paint_bubble(&mut bubble, &app);
-    let header = run_origin(&commands, "Read 1 file");
+    let header = run_origin(&commands, "Ran 1 command");
     click_at(&mut bubble, &app, header + vec2f(2.0, 4.0));
     assert_eq!(
         fold.borrow().get(&group),
@@ -1090,15 +837,15 @@ fn clicking_a_tool_call_header_cycles_its_fold() {
     assert!(
         drawn_row_texts(&paint_bubble(&mut bubble, &app))
             .iter()
-            .any(|row| row.contains("src/lib.rs")),
-        "the opened run draws its member row, path included"
+            .any(|row| row.contains("Run cargo test -p goble-ui")),
+        "the opened run draws its command row"
     );
 
     // The member row is on screen now, and its header cycles the call. Each
     // click reads the row's position from the frame it lands on.
     let click_member = |bubble: &mut ChatMessageBubble| {
         let commands = paint_bubble(bubble, &app);
-        let header = run_origin(&commands, "Read src/lib.rs");
+        let header = run_origin(&commands, "Run cargo test -p goble-ui");
         click_at(bubble, &app, header + vec2f(2.0, 4.0));
     };
     click_member(&mut bubble);
@@ -1123,99 +870,103 @@ fn clicking_a_tool_call_header_cycles_its_fold() {
     );
 }
 
-/// An edit shows diff rows: the removed text, the added text and the Q9
-/// element's `-`/`+` markers. The changed line is highlighted, so its code
-/// is several runs; the row's runs concatenated are the line.
+/// A press on a file row opens the file through the app's file action; it
+/// never toggles a fold, because the row has no body to open.
 #[test]
-fn edit_call_shows_diff_rows() {
-    let (commands, _) = paint_tool_calls_with_fold(
-        vec![call(
-            "edit_file",
-            r#"{"path":"src/lib.rs","old_text":"let x = 1;","new_text":"let x = 2;"}"#,
-            ToolCallStatus::Finished,
-            Some(r#"edited "src/lib.rs""#),
-        )],
-        Some(ToolDisplayMode::Expanded),
+fn clicking_a_file_row_opens_the_file() {
+    let app = AppContext::default();
+    let read = call(
+        "read_file",
+        r#"{"path":"src/lib.rs"}"#,
+        ToolCallStatus::Finished,
+        Some("fn main() {}"),
     );
+    let fired = Rc::new(RefCell::new(Vec::<ChatAction>::new()));
+    let recorder = fired.clone();
+    let key = tool_fold_key(&read, 0);
+    let fold = Rc::new(RefCell::new(HashMap::from([(
+        key.clone(),
+        ToolDisplayMode::Expanded,
+    )])));
+    let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, Vec::new())
+        .with_tool_calls(vec![read])
+        .with_tool_fold(fold.clone())
+        .with_tool_hover(Rc::new(RefCell::new(None)))
+        .with_on_action(move |action| recorder.borrow_mut().push(action));
 
-    let texts = drawn_texts(&commands);
-    assert!(
-        texts.iter().any(|t| t.contains("src/lib.rs")),
-        "the edited path is shown, got {texts:?}"
-    );
-    let rows = drawn_row_texts(&commands);
-    assert!(
-        rows.iter().any(|row| row.ends_with("let x = 1;")),
-        "the removed text is a diff row, got {rows:?}"
-    );
-    assert!(
-        rows.iter().any(|row| row.ends_with("let x = 2;")),
-        "the added text is a diff row, got {rows:?}"
+    let commands = paint_bubble(&mut bubble, &app);
+    let origin = run_origin(&commands, "lib.rs");
+    click_at(&mut bubble, &app, origin + vec2f(4.0, 4.0));
+
+    assert_eq!(
+        *fired.borrow(),
+        vec![ChatAction::OpenFile("src/lib.rs".to_string())],
+        "the file row opens its file in the side panel"
     );
     assert!(
-        texts.iter().any(|t| t == "-"),
-        "the removed row's marker is drawn, got {texts:?}"
-    );
-    assert!(
-        texts.iter().any(|t| t == "+"),
-        "the added row's marker is drawn, got {texts:?}"
-    );
-    assert!(
-        !texts.iter().any(|t| t.contains("old_text")),
-        "the raw argument JSON is not shown, got {texts:?}"
+        fold.borrow().get(&key).is_none()
+            || fold.borrow().get(&key) == Some(&ToolDisplayMode::Expanded),
+        "an expanded entry is not advanced by the file row"
     );
 }
 
-/// The edit's changed rows carry the theme's insert/delete band, and the
-/// code inside them is highlighted as the edited file's language.
+/// Hovering a file row queues the path chip the row shows above the transcript.
 #[test]
-fn edit_call_paints_the_diff_band_and_highlights_the_code() {
-    let (commands, _) = paint_tool_calls_with_fold(
-        vec![call(
-            "edit_file",
-            r#"{"path":"src/lib.rs","old_text":"let x = 1;","new_text":"let x = 2;"}"#,
-            ToolCallStatus::Finished,
-            Some(r#"edited "src/lib.rs""#),
-        )],
-        Some(ToolDisplayMode::Expanded),
-    );
-
+fn hovering_a_file_row_shows_its_path_chip() {
     let app = AppContext::default();
-    let insert = app.theme.color(ColorToken::DiffInsertBg);
-    let delete = app.theme.color(ColorToken::DiffDeleteBg);
-    let bands: Vec<ColorU> = commands
-        .iter()
-        .filter_map(|command| match command {
-            RenderCommand::FillRect { color, .. } if *color == insert || *color == delete => {
-                Some(*color)
-            }
-            _ => None,
-        })
-        .collect();
-    assert!(
-        bands.contains(&insert),
-        "the edit draws the insert band, got {bands:?}"
+    let read = call(
+        "read_file",
+        r#"{"path":"src/lib.rs"}"#,
+        ToolCallStatus::Finished,
+        Some("fn main() {}"),
     );
-    assert!(
-        bands.contains(&delete),
-        "the edit draws the delete band, got {bands:?}"
-    );
+    let key = tool_fold_key(&read, 0);
+    let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, Vec::new())
+        .with_tool_calls(vec![read])
+        .with_tool_fold(Rc::new(RefCell::new(HashMap::from([(
+            key,
+            ToolDisplayMode::Expanded,
+        )]))))
+        .with_tool_hover(Rc::new(RefCell::new(None)));
 
-    let highlighted = crate::syntax::highlight("let x = 2;", "src/lib.rs").expect("rust resolves");
-    assert!(
-        highlighted[0].len() > 1,
-        "the edited line is multi-coloured"
+    // The first paint measures where the row landed; the second paints with
+    // the pointer over the filename, which is when the chip is queued.
+    bubble.layout(
+        SizeConstraint::loose(vec2f(400.0, 400.0)),
+        &mut LayoutContext::default(),
+        &app,
     );
-    let expected: std::collections::HashSet<ColorU> =
-        highlighted[0].iter().map(|span| span.color).collect();
-    let drawn: std::collections::HashSet<ColorU> = text_runs(&commands)
-        .into_iter()
-        .map(|(_, color, _, _)| color)
-        .collect();
-    assert!(
-        expected.is_subset(&drawn),
-        "the edited code is painted in the highlighter's colours: \
-         expected {expected:?}, drawn {drawn:?}"
+    let mut first = PaintContext::new(Renderer::new());
+    bubble.paint(vec2f(0.0, 0.0), &mut first, &app);
+    let origin = first
+        .renderer
+        .take()
+        .and_then(|renderer| {
+            renderer
+                .commands()
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. } if text == "lib.rs" => {
+                        Some(*origin)
+                    }
+                    _ => None,
+                })
+        })
+        .expect("the file row is drawn");
+
+    bubble.layout(
+        SizeConstraint::loose(vec2f(400.0, 400.0)),
+        &mut LayoutContext::default(),
+        &app,
+    );
+    let mut pointer = PaintContext::new(Renderer::new());
+    pointer.cursor_inside = true;
+    pointer.cursor_position = origin + vec2f(4.0, 4.0);
+    bubble.paint(vec2f(0.0, 0.0), &mut pointer, &app);
+    assert_eq!(
+        app.hover_chips.borrow().len(),
+        1,
+        "the pointer queues the file's path chip above the transcript"
     );
 }
 
@@ -1370,15 +1121,15 @@ fn a_standalone_row_draws_no_rail_while_open_or_under_the_pointer() {
             .with_tool_hover(Rc::new(RefCell::new(None)))
     };
 
-    let read = call(
-        "read_file",
-        r#"{"path":"src/lib.rs"}"#,
+    let command = call(
+        "run_command",
+        r#"{"command":"cargo test -p goble-ui"}"#,
         ToolCallStatus::Finished,
         Some("fn main() {}"),
     );
     for (label, pointer) in [("away", false), ("under the pointer", true)] {
-        let mut open = bubble(read.clone(), ToolDisplayMode::Expanded);
-        let commands = paint(&mut open, pointer, "Read");
+        let mut open = bubble(command.clone(), ToolDisplayMode::Expanded);
+        let commands = paint(&mut open, pointer, "Run");
         let strokes = rail_strokes(&commands, &app);
         assert!(
             strokes.is_empty(),
@@ -1412,8 +1163,8 @@ fn an_open_row_keeps_the_arrow_in_place_of_the_diamond() {
     for mode in [ToolDisplayMode::Truncated, ToolDisplayMode::Expanded] {
         let (commands, _) = paint_tool_calls_with_fold(
             vec![call(
-                "read_file",
-                r#"{"path":"src/lib.rs"}"#,
+                "run_command",
+                r#"{"command":"cargo test -p goble-ui"}"#,
                 ToolCallStatus::Finished,
                 Some("fn main() {}"),
             )],
@@ -1428,7 +1179,7 @@ fn an_open_row_keeps_the_arrow_in_place_of_the_diamond() {
         );
         let words = runs
             .iter()
-            .find(|(text, ..)| text.starts_with("Read"))
+            .find(|(text, ..)| text.starts_with("Run"))
             .expect("the opened row draws its words");
         assert_eq!(
             words.1,
@@ -1444,8 +1195,8 @@ fn an_open_row_keeps_the_arrow_in_place_of_the_diamond() {
 fn a_tool_row_under_the_pointer_shows_the_arrow() {
     let app = AppContext::default();
     let call = call(
-        "read_file",
-        r#"{"path":"src/lib.rs"}"#,
+        "run_command",
+        r#"{"command":"cargo test -p goble-ui"}"#,
         ToolCallStatus::Finished,
         Some("fn main() {}"),
     );
@@ -1478,7 +1229,7 @@ fn a_tool_row_under_the_pointer_shows_the_arrow() {
     );
     let words = runs
         .iter()
-        .find(|(text, ..)| text.starts_with("Read"))
+        .find(|(text, ..)| text.starts_with("Run"))
         .expect("the row still draws its words");
     assert_eq!(
         words.1,
@@ -1731,22 +1482,22 @@ fn a_running_run_uses_the_present_tense_and_counts_failures() {
 fn an_opened_member_keeps_its_body_inside_the_folded_run() {
     let mut calls = vec![
         call(
-            "read_file",
-            r#"{"path":"src/a.rs"}"#,
+            "run_command",
+            r#"{"command":"cmd-a"}"#,
             ToolCallStatus::Finished,
-            Some("fn a() {}"),
+            Some("a"),
         ),
         call(
-            "read_file",
-            r#"{"path":"src/b.rs"}"#,
+            "run_command",
+            r#"{"command":"cmd-b"}"#,
             ToolCallStatus::Finished,
-            Some("fn b() {}"),
+            Some("b"),
         ),
         call(
-            "read_file",
-            r#"{"path":"src/c.rs"}"#,
+            "run_command",
+            r#"{"command":"cmd-c"}"#,
             ToolCallStatus::Finished,
-            Some("fn c() {}"),
+            Some("c"),
         ),
     ];
     for (index, call) in calls.iter_mut().enumerate() {
@@ -1762,23 +1513,23 @@ fn an_opened_member_keeps_its_body_inside_the_folded_run() {
     );
     let rows = drawn_row_texts(&commands);
     assert!(
-        rows.iter().any(|row| row.contains("Read 2 files")),
+        rows.iter().any(|row| row.contains("Ran 2 commands")),
         "the header counts the folded members around the opened one, got {rows:?}"
     );
     let member = rows
         .iter()
-        .find(|row| row.contains("src/b.rs"))
+        .find(|row| row.contains("Run cmd-b"))
         .unwrap_or_else(|| panic!("the opened member draws its row, got {rows:?}"));
     assert!(
-        member.starts_with("Read "),
+        member.starts_with("Run "),
         "the opened member draws a plain nested row inside the folded chain, got {member:?}"
     );
     assert!(
-        rows.iter().any(|row| row.contains("fn b()")),
+        drawn_texts(&commands).iter().any(|text| text == "b"),
         "the opened member keeps its body inside the run, got {rows:?}"
     );
     assert!(
-        !drawn_texts(&commands).iter().any(|text| text == "src/a.rs"),
+        !drawn_texts(&commands).iter().any(|text| text == "cmd-a"),
         "the folded members stay hidden, got {rows:?}"
     );
 }
@@ -1956,16 +1707,16 @@ fn an_opened_member_inside_an_open_run_draws_no_rail() {
     let app = AppContext::default();
     let mut calls = vec![
         call(
-            "read_file",
-            r#"{"path":"src/a.rs"}"#,
+            "run_command",
+            r#"{"command":"cmd-a"}"#,
             ToolCallStatus::Finished,
-            Some("fn a() {}"),
+            Some("a"),
         ),
         call(
-            "read_file",
-            r#"{"path":"src/b.rs"}"#,
+            "run_command",
+            r#"{"command":"cmd-b"}"#,
             ToolCallStatus::Finished,
-            Some("fn b() {}"),
+            Some("b"),
         ),
     ];
     for (index, call) in calls.iter_mut().enumerate() {
@@ -1985,21 +1736,21 @@ fn an_opened_member_inside_an_open_run_draws_no_rail() {
 
     // The run's header, the folded member beside it, the opened member's row and
     // the body it opened read top to bottom, in that order.
-    let header = run_origin(&commands, "Read 1 file");
-    let folded_row = run_origin(&commands, "Read src/a.rs");
-    let member_row = run_origin(&commands, "Read src/b.rs");
+    let header = run_origin(&commands, "Ran 1 command");
+    let folded_row = run_origin(&commands, "Run cmd-a");
+    let member_row = run_origin(&commands, "Run cmd-b");
     // The opened member's body is the one card under the rows.
     let member_body = commands
         .iter()
         .find_map(|command| match command {
-            RenderCommand::FillRect {
+            RenderCommand::StrokeRect {
                 rect,
                 corner_radius,
                 ..
             } if *corner_radius > 0.0 && rect.size.height > 8.0 => Some(*rect),
             _ => None,
         })
-        .expect("the opened member's body is drawn as a card");
+        .expect("the opened member's body is drawn as a bordered card");
     assert!(
         header.y < folded_row.y,
         "the run's header stands above its members, got {header:?} against {folded_row:?}"
@@ -2021,8 +1772,8 @@ fn an_opened_member_inside_an_open_run_draws_no_rail() {
 fn a_double_click_on_an_opened_section_collapses_it() {
     let app = AppContext::default();
     let read = call(
-        "read_file",
-        r#"{"path":"src/lib.rs"}"#,
+        "run_command",
+        r#"{"command":"cargo test -p goble-ui"}"#,
         ToolCallStatus::Finished,
         Some("fn main() {}"),
     );
@@ -2042,14 +1793,14 @@ fn a_double_click_on_an_opened_section_collapses_it() {
     let body = commands
         .iter()
         .find_map(|command| match command {
-            RenderCommand::FillRect {
+            RenderCommand::StrokeRect {
                 rect,
                 corner_radius,
                 ..
             } if *corner_radius > 0.0 && rect.size.height > 8.0 => Some(*rect),
             _ => None,
         })
-        .expect("the opened body is drawn as a card");
+        .expect("the opened body is drawn as a bordered card");
     double_click_at(
         &mut bubble,
         &app,
@@ -2067,8 +1818,8 @@ fn a_double_click_on_an_opened_section_collapses_it() {
 fn a_double_click_on_an_open_run_closes_it_to_its_header() {
     let app = AppContext::default();
     let read = call(
-        "read_file",
-        r#"{"path":"src/lib.rs"}"#,
+        "run_command",
+        r#"{"command":"cargo test -p goble-ui"}"#,
         ToolCallStatus::Finished,
         Some("fn main() {}"),
     );
@@ -2083,7 +1834,7 @@ fn a_double_click_on_an_open_run_closes_it_to_its_header() {
         .with_tool_hover(Rc::new(RefCell::new(None)));
 
     let commands = paint_bubble(&mut bubble, &app);
-    let header = run_origin(&commands, "Read 1 file");
+    let header = run_origin(&commands, "Ran 1 command");
     double_click_at(&mut bubble, &app, header + vec2f(2.0, 4.0));
     assert_eq!(
         fold.borrow().get(&group),
@@ -2143,16 +1894,16 @@ fn a_double_click_inside_an_opened_member_closes_that_member() {
     let app = AppContext::default();
     let mut calls = vec![
         call(
-            "read_file",
-            r#"{"path":"src/a.rs"}"#,
+            "run_command",
+            r#"{"command":"cmd-a"}"#,
             ToolCallStatus::Finished,
-            Some("fn a() {}"),
+            Some("a"),
         ),
         call(
-            "read_file",
-            r#"{"path":"src/b.rs"}"#,
+            "run_command",
+            r#"{"command":"cmd-b"}"#,
             ToolCallStatus::Finished,
-            Some("fn b() {}"),
+            Some("b"),
         ),
     ];
     for (index, call) in calls.iter_mut().enumerate() {
@@ -2180,14 +1931,14 @@ fn a_double_click_inside_an_opened_member_closes_that_member() {
     let body = commands
         .iter()
         .find_map(|command| match command {
-            RenderCommand::FillRect {
+            RenderCommand::StrokeRect {
                 rect,
                 corner_radius,
                 ..
             } if *corner_radius > 0.0 && rect.size.height > 8.0 => Some(*rect),
             _ => None,
         })
-        .expect("the opened member's body is drawn as a card");
+        .expect("the opened member's body is drawn as a bordered card");
     double_click_at(
         &mut bubble,
         &app,
@@ -2205,10 +1956,11 @@ fn a_double_click_inside_an_opened_member_closes_that_member() {
     );
 }
 
-/// The owner's row rule: a tool call draws no icon and no glyph, in any fold,
-/// status or nesting level. The words are the whole row.
+/// A command row is words and a disclosure arrow, never a glyph or a chrome
+/// icon of its own; the only icons a command body carries are the header's copy
+/// and, while it runs, its stop.
 #[test]
-fn tool_rows_draw_neither_icon_nor_glyph() {
+fn command_rows_draw_no_glyph_and_only_the_body_controls() {
     let app = AppContext::default();
     for mode in [
         ToolDisplayMode::Collapsed,
@@ -2216,20 +1968,12 @@ fn tool_rows_draw_neither_icon_nor_glyph() {
         ToolDisplayMode::Expanded,
     ] {
         let (commands, _) = paint_tool_calls_with_fold(
-            vec![
-                call(
-                    "read_file",
-                    r#"{"path":"src/lib.rs"}"#,
-                    ToolCallStatus::Finished,
-                    Some("fn main() {}"),
-                ),
-                call(
-                    "run_command",
-                    r#"{"command":"ls"}"#,
-                    ToolCallStatus::Finished,
-                    Some("a.txt"),
-                ),
-            ],
+            vec![call(
+                "run_command",
+                r#"{"command":"ls"}"#,
+                ToolCallStatus::Finished,
+                Some("a.txt"),
+            )],
             Some(mode),
         );
         let glyph = commands.iter().find_map(|command| match command {
@@ -2240,16 +1984,761 @@ fn tool_rows_draw_neither_icon_nor_glyph() {
             }
             _ => None,
         });
-        assert!(glyph.is_none(), "a {mode:?} tool row draws {glyph:?}");
-        let icon = commands.iter().find_map(|command| match command {
-            RenderCommand::DrawIcon { name, .. } if !name.starts_with("chevron-") => {
-                Some(name.clone())
+        assert!(glyph.is_none(), "a {mode:?} command row draws {glyph:?}");
+        let icons: Vec<String> = commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawIcon { name, .. } if !name.starts_with("chevron-") => {
+                    Some(name.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        if mode == ToolDisplayMode::Collapsed {
+            assert!(
+                icons.is_empty(),
+                "a closed row draws no icon, got {icons:?}"
+            );
+        } else {
+            assert_eq!(icons, vec!["copy".to_string()], "the header's copy control");
+        }
+    }
+}
+
+/// The expanded body is one flat card: a 1 px border and the card radius on the
+/// chat background, with no raised fill, and its left edge on the row's own
+/// text origin — a standalone call is not indented.
+#[test]
+fn an_expanded_tool_body_is_a_flat_bordered_card_on_the_rows_origin() {
+    let app = AppContext::default();
+    let (commands, _) = paint_tool_calls_with_fold(
+        vec![call(
+            "run_command",
+            r#"{"command":"cargo test -p goble-ui"}"#,
+            ToolCallStatus::Finished,
+            Some("test result: ok"),
+        )],
+        Some(ToolDisplayMode::Expanded),
+    );
+    let row_x = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. } if text.starts_with("Run") => {
+                Some(origin.x)
             }
             _ => None,
-        });
-        assert!(
-            icon.is_none(),
-            "a {mode:?} tool row draws the icon {icon:?}"
-        );
+        })
+        .expect("the row is drawn");
+    let card = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::StrokeRect {
+                rect,
+                width,
+                corner_radius,
+                ..
+            } if (*width - 1.0).abs() < 1e-5 => Some((*rect, *corner_radius)),
+            _ => None,
+        })
+        .expect("the body card's 1 px border is drawn");
+    assert_eq!(
+        card.1,
+        crate::elements::chat_typography::card_radius(&app),
+        "the flat card keeps the theme's card radius"
+    );
+    assert!(
+        (card.0.min_x() - row_x).abs() < 0.5,
+        "the body card starts on the row's text origin, got {} against {row_x}",
+        card.0.min_x()
+    );
+    assert!(
+        !commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::FillRect { color, .. }
+                if *color == app.theme.color(ColorToken::SurfaceRaised)
+        )),
+        "the flat tool card paints no raised fill"
+    );
+}
+
+/// Only a call drawn inside an opened cluster is indented under the cluster's
+/// row. Its row and its body card take the same indent, so the body is never
+/// indented relative to the call it belongs to.
+#[test]
+fn a_cluster_member_and_its_body_indent_under_the_cluster_row() {
+    let app = AppContext::default();
+    let mut calls = vec![
+        call(
+            "run_command",
+            r#"{"command":"cmd-a"}"#,
+            ToolCallStatus::Finished,
+            Some("a"),
+        ),
+        call(
+            "run_command",
+            r#"{"command":"cmd-b"}"#,
+            ToolCallStatus::Finished,
+            Some("b"),
+        ),
+        call(
+            "run_command",
+            r#"{"command":"cmd-c"}"#,
+            ToolCallStatus::Finished,
+            Some("c"),
+        ),
+    ];
+    for (index, call) in calls.iter_mut().enumerate() {
+        call.id = format!("cluster-{index}");
     }
+    // The opened member sits inside the run only when a folded member follows
+    // it: a trailing opened call is a block of its own, not a cluster member.
+    let fold = HashMap::from([
+        (run_key(&calls, 0), ToolDisplayMode::Expanded),
+        (tool_fold_key(&calls[1], 1), ToolDisplayMode::Expanded),
+    ]);
+    let (commands, _) = paint_tool_calls_with_fold_map(calls, fold);
+    let x_of = |needle: &str| {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text.starts_with(needle) => {
+                    Some(origin.x)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{needle:?} is drawn"))
+    };
+    let header = x_of("Ran 2 commands");
+    let member = x_of("Run cmd-b");
+    assert!(
+        (member - header - crate::elements::chat_typography::BODY_INDENT).abs() < 0.5,
+        "the cluster member indents under its header, got {member} against {header}"
+    );
+    let folded = x_of("Run cmd-c");
+    assert!(
+        (folded - header - crate::elements::chat_typography::BODY_INDENT).abs() < 0.5,
+        "an opened member's following folded member stays in the cluster, got {folded} against {header}"
+    );
+    let card = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::StrokeRect { rect, width, .. } if (*width - 1.0).abs() < 1e-5 => {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .expect("the opened member's body card is drawn");
+    assert!(
+        (card.min_x() - member).abs() < 0.5,
+        "the member's body card starts on its own row, got {} against {member}",
+        card.min_x()
+    );
+}
+
+/// The pointer turns a file row into a rounded card: the hover band is painted
+/// with the card radius and grows past the words' box, so it reads as a surface
+/// rather than a text underline.
+#[test]
+fn a_hovered_tool_row_paints_a_rounded_card_hover() {
+    let app = AppContext::default();
+    let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, Vec::new())
+        .with_tool_calls(vec![call(
+            "read_file",
+            r#"{"path":"src/lib.rs"}"#,
+            ToolCallStatus::Finished,
+            Some("fn main() {}"),
+        )])
+        .with_tool_fold(Rc::new(RefCell::new(HashMap::from([(
+            tool_fold_key(
+                &call(
+                    "read_file",
+                    r#"{"path":"src/lib.rs"}"#,
+                    ToolCallStatus::Finished,
+                    Some("fn main() {}"),
+                ),
+                0,
+            ),
+            ToolDisplayMode::Expanded,
+        )]))))
+        .with_tool_hover(Rc::new(RefCell::new(None)));
+    let commands = paint_with_pointer_over(&mut bubble, &app, "lib.rs");
+    let text_x = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. } if text.starts_with("lib.rs") => {
+                Some(origin.x)
+            }
+            _ => None,
+        })
+        .expect("the row is drawn");
+    let hover = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::FillRect {
+                rect,
+                color,
+                corner_radius,
+            } if *color == app.theme.color(ColorToken::Hover) => Some((*rect, *corner_radius)),
+            _ => None,
+        })
+        .expect("the pointer paints the row's hover card");
+    assert_eq!(
+        hover.1,
+        crate::elements::chat_typography::card_radius(&app),
+        "the hover card carries the card radius"
+    );
+    assert!(
+        hover.0.min_x() < text_x,
+        "the hover card grows past the words, got {} against {text_x}",
+        hover.0.min_x()
+    );
+}
+
+/// The disclosure arrow is vertically centred on the row's text, for a call row,
+/// an opened cluster's row and the "Worked for …" row.
+#[test]
+fn disclosure_arrows_are_centred_on_their_row_text() {
+    let app = AppContext::default();
+    let icon_centre = |commands: &[RenderCommand], name: &str| {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawIcon {
+                    origin,
+                    name: drawn,
+                    size,
+                    ..
+                } if drawn == name => Some(origin.y + size / 2.0),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the {name} arrow is drawn"))
+    };
+    let text_centre = |commands: &[RenderCommand], needle: &str| {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText {
+                    text,
+                    origin,
+                    font_size,
+                    line_height,
+                    ..
+                } if text.starts_with(needle) => Some(origin.y + font_size * line_height / 2.0),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{needle:?} is drawn"))
+    };
+
+    let (call_commands, _) = paint_tool_calls(vec![call(
+        "read_file",
+        r#"{"path":"src/lib.rs"}"#,
+        ToolCallStatus::Finished,
+        Some("fn main() {}"),
+    )]);
+    assert!(
+        (icon_centre(&call_commands, "chevron-right") - text_centre(&call_commands, "Read")).abs()
+            < 1.0,
+        "the call's arrow sits on its text's centre"
+    );
+
+    let calls = vec![
+        call(
+            "read_file",
+            r#"{"path":"src/a.rs"}"#,
+            ToolCallStatus::Finished,
+            Some("fn a() {}"),
+        ),
+        call(
+            "read_file",
+            r#"{"path":"src/b.rs"}"#,
+            ToolCallStatus::Finished,
+            Some("fn b() {}"),
+        ),
+    ];
+    let (cluster_commands, _) = paint_tool_calls_with_run_open(calls, 0);
+    assert!(
+        (icon_centre(&cluster_commands, "chevron-down")
+            - text_centre(&cluster_commands, "Read 2 files"))
+        .abs()
+            < 1.0,
+        "the cluster's arrow sits on its text's centre"
+    );
+
+    let thread = ChatFragment::work_thread(crate::elements::chat_content::WorkThread::new(
+        "worked-arrow",
+        "10m",
+        vec![crate::elements::chat_content::WorkStep::done("Read")],
+    ));
+    let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, vec![thread]);
+    let worked = paint_bubble(&mut bubble, &app);
+    assert!(
+        (icon_centre(&worked, "chevron-right") - text_centre(&worked, "Worked for 10m")).abs()
+            < 1.0,
+        "the Worked row's arrow sits on its text's centre"
+    );
+}
+
+/// The command's header is sticky: a wheel over the output moves the output
+/// under it, leaving the command, status and controls where they were and the
+/// body capped, so the page itself never jumps.
+#[test]
+fn a_command_body_scrolls_under_its_sticky_header() {
+    use crate::event::DispatchedEvent;
+
+    let app = AppContext::default();
+    let output: String = (1..=80)
+        .map(|i| format!("output line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let command = call(
+        "run_command",
+        r#"{"command":"cargo test -p goble-ui"}"#,
+        ToolCallStatus::Finished,
+        Some(&output),
+    );
+    let key = tool_fold_key(&command, 0);
+    let fold = Rc::new(RefCell::new(HashMap::from([(
+        key,
+        ToolDisplayMode::Expanded,
+    )])));
+    let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, Vec::new())
+        .with_tool_calls(vec![command])
+        .with_tool_fold(fold)
+        .with_tool_hover(Rc::new(RefCell::new(None)));
+
+    let constraint = SizeConstraint::loose(vec2f(400.0, 600.0));
+    let before_height = bubble
+        .layout(constraint, &mut LayoutContext::default(), &app)
+        .y;
+    let before = paint_bubble_at(&mut bubble, &app, 400.0);
+    let header_before = run_origin(&before, "cargo test -p goble-ui");
+    let line_before = run_origin(&before, "output line 10");
+    let card_before = before
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::StrokeRect { rect, width, .. } if (*width - 1.0).abs() < 1e-5 => {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .expect("the command card is drawn");
+    assert!(
+        card_before.height() <= crate::elements::chat_typography::CARD_MAX_INNER_HEIGHT + 120.0,
+        "the output viewport is capped, got {card_before:?}"
+    );
+
+    // The pointer enters the output, then the wheel turns over it. The nested
+    // viewport consumes the event.
+    let mut event_ctx = crate::elements::EventContext::default();
+    bubble.dispatch_event(
+        &DispatchedEvent::MouseMove {
+            position: line_before + vec2f(40.0, 4.0),
+        },
+        &mut event_ctx,
+        &app,
+    );
+    let consumed = bubble.dispatch_event(
+        &DispatchedEvent::scroll(vec2f(0.0, -120.0)),
+        &mut event_ctx,
+        &app,
+    );
+    assert!(consumed, "the nested output consumes the wheel");
+
+    bubble.layout(constraint, &mut LayoutContext::default(), &app);
+    let after = paint_bubble_at(&mut bubble, &app, 400.0);
+    let header_after = run_origin(&after, "cargo test -p goble-ui");
+    let line_after = run_origin(&after, "output line 10");
+    assert!(
+        (header_after.y - header_before.y).abs() < 0.5,
+        "the command header stays put, got {header_after:?} against {header_before:?}"
+    );
+    assert!(
+        line_after.y < line_before.y,
+        "the output moves under the header, got {line_after:?} against {line_before:?}"
+    );
+    assert_eq!(
+        bubble
+            .layout(constraint, &mut LayoutContext::default(), &app)
+            .y,
+        before_height,
+        "scrolling a body never changes the page's height"
+    );
+    let card_after = after
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::StrokeRect { rect, width, .. } if (*width - 1.0).abs() < 1e-5 => {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .expect("the command card is still drawn");
+    assert_eq!(
+        card_after, card_before,
+        "the capped card does not move or grow while its output scrolls"
+    );
+}
+
+/// A running command's sticky header carries live copy and stop controls: the
+/// copy hands over the command and its output, and Stop names the call through
+/// the same pane-bound action the running-work popover uses.
+#[test]
+fn a_running_command_header_copies_and_stops() {
+    let app = AppContext::default();
+    let mut command = call(
+        "run_command",
+        r#"{"command":"cargo test -p goble-ui"}"#,
+        ToolCallStatus::Running,
+        Some("test result: running"),
+    );
+    command.id = "stop-me".to_string();
+    let fired = Rc::new(RefCell::new(Vec::<ChatAction>::new()));
+    let recorder = fired.clone();
+    let key = tool_fold_key(&command, 0);
+    let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, Vec::new())
+        .with_tool_calls(vec![command])
+        .with_tool_fold(Rc::new(RefCell::new(HashMap::from([(
+            key,
+            ToolDisplayMode::Expanded,
+        )]))))
+        .with_tool_hover(Rc::new(RefCell::new(None)))
+        .with_on_action(move |action| recorder.borrow_mut().push(action));
+
+    let commands = paint_bubble(&mut bubble, &app);
+    let control = |name: &str| {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawIcon {
+                    name: drawn,
+                    origin,
+                    size,
+                    ..
+                } if drawn == name => Some(*origin + vec2f(*size / 2.0, *size / 2.0)),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the {name} control is drawn, got {commands:?}"))
+    };
+
+    click_at(&mut bubble, &app, control("copy"));
+    assert_eq!(
+        fired.borrow().as_slice(),
+        &[ChatAction::CopyText(
+            "cargo test -p goble-ui\ntest result: running".to_string()
+        )],
+        "copy hands over the command and its output"
+    );
+
+    fired.borrow_mut().clear();
+    click_at(&mut bubble, &app, control("stop"));
+    assert_eq!(
+        fired.borrow().as_slice(),
+        &[ChatAction::StopTool("stop-me".to_string())],
+        "stop names the running call"
+    );
+}
+
+/// The command body's wheel belongs to the body even when the transcript is
+/// itself a scroll region: the nested viewport claims the event first, so the
+/// page does not move and only the output scrolls.
+#[test]
+fn a_command_body_keeps_the_wheel_out_of_the_transcript() {
+    use crate::elements::{Axis, ScrollState, Scrollable};
+    use crate::event::DispatchedEvent;
+    use crate::test_util::render_element;
+
+    let app = AppContext::default();
+    let output: String = (1..=80)
+        .map(|i| format!("output line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let command = call(
+        "run_command",
+        r#"{"command":"cargo test -p goble-ui"}"#,
+        ToolCallStatus::Finished,
+        Some(&output),
+    );
+    let key = tool_fold_key(&command, 0);
+    let bubble = ChatMessageBubble::new(ChatRole::Assistant, Vec::new())
+        .with_tool_calls(vec![command])
+        .with_tool_fold(Rc::new(RefCell::new(HashMap::from([(
+            key,
+            ToolDisplayMode::Expanded,
+        )]))))
+        .with_tool_hover(Rc::new(RefCell::new(None)));
+    let transcript = Rc::new(RefCell::new(ScrollState::default()));
+    let mut page: Box<dyn Element> = Scrollable::new(Box::new(bubble), Axis::Vertical)
+        .with_state(transcript.clone())
+        .finish();
+
+    let before = render_element(&mut page, vec2f(400.0, 300.0), &app);
+    let header_before = run_origin(&before, "cargo test -p goble-ui");
+    let line_before = run_origin(&before, "output line 10");
+    let mut event_ctx = crate::elements::EventContext::default();
+    page.dispatch_event(
+        &DispatchedEvent::MouseMove {
+            position: line_before + vec2f(40.0, 4.0),
+        },
+        &mut event_ctx,
+        &app,
+    );
+    assert!(
+        page.dispatch_event(
+            &DispatchedEvent::scroll(vec2f(0.0, -120.0)),
+            &mut event_ctx,
+            &app,
+        ),
+        "the nested body consumes the wheel"
+    );
+    assert_eq!(
+        transcript.borrow().offset(),
+        0.0,
+        "the transcript page stays where it was"
+    );
+
+    let after = render_element(&mut page, vec2f(400.0, 300.0), &app);
+    let header_after = run_origin(&after, "cargo test -p goble-ui");
+    let line_after = run_origin(&after, "output line 10");
+    assert!(
+        (header_after.y - header_before.y).abs() < 0.5,
+        "the command header stays put in its card"
+    );
+    assert!(
+        line_after.y < line_before.y,
+        "only the output moves, got {line_after:?} against {line_before:?}"
+    );
+}
+
+/// The run's single parent row: "Worked for {duration}", owning the child rows
+/// at the section's indent, with no Working tail once the run has finished.
+#[test]
+fn a_finished_tool_run_sits_under_one_worked_for_parent() {
+    let app = AppContext::default();
+    let calls = vec![
+        call(
+            "read_file",
+            r#"{"path":"src/a.rs"}"#,
+            ToolCallStatus::Finished,
+            Some("fn a() {}"),
+        ),
+        call(
+            "run_command",
+            r#"{"command":"cargo test"}"#,
+            ToolCallStatus::Finished,
+            Some("ok"),
+        ),
+    ];
+    let key = format!("work-run:{}", tool_fold_key(&calls[0], 0));
+    let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, Vec::new())
+        .with_tool_calls(calls)
+        .with_tool_fold(Rc::new(RefCell::new(HashMap::from([(
+            key,
+            ToolDisplayMode::Expanded,
+        )]))))
+        .with_work_summary(Some("Explored 1 file and ran 1 command.".to_string()))
+        .with_work_span(
+            Some("2026-01-01T00:00:00Z".to_string()),
+            Some("2026-01-01T00:00:38Z".to_string()),
+        );
+    let commands = paint_bubble(&mut bubble, &app);
+    let header = run_origin(&commands, "Worked for 38s");
+    let child = run_origin(&commands, "Run cargo test");
+    assert!(
+        (child.x - header.x - crate::elements::chat_typography::BODY_INDENT).abs() < 0.5,
+        "the child indents under the parent, got {child:?} against {header:?}"
+    );
+    assert!(
+        !commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawText { text, .. } if text == "Working"
+        )),
+        "a finished run draws no Working tail"
+    );
+}
+
+/// A finished run collapses by default into its single parent row; one click
+/// opens every child, another closes them again. The final answer is drawn
+/// outside this bubble, so the parent owns only the intermediate activity.
+#[test]
+fn a_finished_run_collapses_to_one_row_and_toggles_open() {
+    use crate::event::DispatchedEvent;
+    let app = AppContext::default();
+    let calls = vec![call(
+        "run_command",
+        r#"{"command":"cargo test"}"#,
+        ToolCallStatus::Finished,
+        Some("ok"),
+    )];
+    let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, Vec::new())
+        .with_tool_calls(calls)
+        .with_work_span(
+            Some("2026-01-01T00:00:00Z".to_string()),
+            Some("2026-01-01T00:00:05Z".to_string()),
+        );
+    let commands = paint_bubble(&mut bubble, &app);
+    assert!(run_origin(&commands, "Worked for 5s").x >= 0.0);
+    assert!(
+        !commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawText { text, .. } if text.starts_with("Run ")
+        )),
+        "a completed run is folded by default: {commands:?}"
+    );
+    let header = run_origin(&commands, "Worked for 5s");
+    let mut event_ctx = EventContext::default();
+    for event in [
+        DispatchedEvent::MouseDown {
+            position: header + vec2f(8.0, 4.0),
+            button: 0,
+        },
+        DispatchedEvent::MouseUp {
+            position: header + vec2f(8.0, 4.0),
+            button: 0,
+        },
+    ] {
+        bubble.dispatch_event(&event, &mut event_ctx, &app);
+    }
+    let opened = paint_bubble(&mut bubble, &app);
+    assert!(
+        opened.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawText { text, .. } if text.starts_with("Run ")
+        )),
+        "clicking the parent opens its calls: {opened:?}"
+    );
+    let header = run_origin(&opened, "Worked for 5s");
+    for event in [
+        DispatchedEvent::MouseDown {
+            position: header + vec2f(8.0, 4.0),
+            button: 0,
+        },
+        DispatchedEvent::MouseUp {
+            position: header + vec2f(8.0, 4.0),
+            button: 0,
+        },
+    ] {
+        bubble.dispatch_event(&event, &mut event_ctx, &app);
+    }
+    let closed = paint_bubble(&mut bubble, &app);
+    assert!(
+        !closed.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawText { text, .. } if text.starts_with("Run ")
+        )),
+        "clicking again folds the run: {closed:?}"
+    );
+}
+
+/// Knowledge Work draws the stored summary on the same parent row and hides
+/// every individual tool row, even when the run is open in the fold map.
+#[test]
+fn knowledge_work_draws_only_the_stored_summary() {
+    let app = AppContext::default();
+    let calls = vec![call(
+        "read_file",
+        r#"{"path":"src/a.rs"}"#,
+        ToolCallStatus::Finished,
+        Some("fn a() {}"),
+    )];
+    let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, Vec::new())
+        .with_tool_calls(calls)
+        .with_knowledge_work(true)
+        .with_work_summary(Some("Explored 1 file.".to_string()))
+        .with_work_span(
+            Some("2026-01-01T00:00:00Z".to_string()),
+            Some("2026-01-01T00:00:38Z".to_string()),
+        );
+    let commands = paint_bubble(&mut bubble, &app);
+    assert!(
+        commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawText { text, .. } if text == "Explored 1 file."
+        )),
+        "the summary is the parent row's words: {commands:?}"
+    );
+    assert!(
+        !commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawText { text, .. } if text.starts_with("Read")
+        )),
+        "no individual tool row is drawn"
+    );
+    assert!(
+        !commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawText { text, .. } if text.starts_with("Worked for")
+        )),
+        "the summary replaces the duration label"
+    );
+}
+
+/// A running run states "Working for …", draws the indented Working tail, and
+/// shimmers its text and the tail; reduced motion and completed runs do not.
+#[test]
+fn a_running_run_draws_the_working_tail_and_shimmer() {
+    let app = AppContext::default();
+    let calls = vec![call(
+        "run_command",
+        r#"{"command":"cargo test"}"#,
+        ToolCallStatus::Running,
+        None,
+    )];
+    let key = format!("work-run:{}", tool_fold_key(&calls[0], 0));
+    let bubble = |animations: bool, phase: f32| {
+        let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, Vec::new())
+            .with_tool_calls(calls.clone())
+            .with_tool_fold(Rc::new(RefCell::new(HashMap::from([(
+                key.clone(),
+                ToolDisplayMode::Expanded,
+            )]))))
+            .with_animations(animations)
+            .with_spinner_phase(phase)
+            .with_work_summary(Some("Ran 1 command.".to_string()))
+            .with_work_span(Some(chrono::Utc::now().to_rfc3339()), None);
+        paint_bubble(&mut bubble, &app)
+    };
+
+    let lit = bubble(true, 0.2);
+    assert!(
+        lit.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawText { text, .. } if text.starts_with("Working for")
+        )),
+        "the parent states the live duration: {lit:?}"
+    );
+    let parent_x = run_origin(&lit, "Working for").x;
+    let tail_x = run_origin(&lit, "Working").x;
+    assert!(
+        (tail_x - parent_x - crate::elements::chat_typography::BODY_INDENT).abs() < 0.5,
+        "the Working tail indents like the children, got {tail_x} against {parent_x}"
+    );
+    let band_x = |commands: &[RenderCommand]| {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::FillRect { rect, color, .. } if color.a < 255 => Some(rect.min_x()),
+                _ => None,
+            })
+            .expect("the shimmer band is drawn")
+    };
+    let later = bubble(true, 0.75);
+    assert!(
+        band_x(&later) > band_x(&lit),
+        "the band moves with the frame phase"
+    );
+
+    let still = bubble(false, 0.2);
+    assert!(
+        !still.iter().any(|command| matches!(
+            command,
+            RenderCommand::FillRect { color, .. } if color.a < 255
+        )),
+        "reduced motion draws no sweep"
+    );
+    assert!(
+        still.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawText { text, .. } if text == "Working"
+        )),
+        "the tail itself remains"
+    );
 }

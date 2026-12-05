@@ -110,7 +110,7 @@ fn the_setup_rows_are_in_the_agent_page_focus_order() {
         let mut s = state.borrow_mut();
         s.open_settings_tab(Some(&desktop));
         s.settings_set_page(goble_app::ui::SettingsCategory::Agent);
-        s.refresh_settings(&desktop);
+        s.refresh_settings_all(&desktop);
         s.settings.region = goble_app::ui::settings::SettingsRegion::Page;
         s.settings.row_index = 0;
     }

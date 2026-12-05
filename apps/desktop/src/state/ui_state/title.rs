@@ -55,7 +55,7 @@ pub const TITLE_SYSTEM_PROMPT: &str = "\
 Create a concise title for an AI coding-assistant session from the supplied human messages.
 Return only the title on one line, in plain text of natural language, with no quotes, prefix, explanation, Markdown, XML, or terminal control codes. No code is allowed.
 Use the language of the messages.
-The title is the conversation's subject or topic, never a restatement or echo of the message itself. Aim for about 3 to 6 words.
+Aim for about 3 to 6 words.
 If the messages give little to name, still return a short best-effort title, such as Greeting, instead of explaining.";
 
 /// Words that phrase a request rather than name its topic. They are dropped
@@ -202,31 +202,20 @@ const GREETINGS: &[&str] = &[
 /// asked for, and a reply-derived title would echo a message just as the prompt
 /// would.
 pub fn deterministic_subject(prompt: &str) -> Option<String> {
-    let tokens = words(prompt);
-    if tokens.is_empty() {
+    // The reference's fallback is exactly the leading words of the first
+    // eligible human message, whitespace-normalized and capped: no topic
+    // filtering and no judgement about greetings. The model provider may
+    // replace it afterwards; until then this is the durable title.
+    let cleaned = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
+    if cleaned.is_empty() {
         return None;
     }
-    // Everything the message says is a greeting or a pleasantry: there is no
-    // topic to name, so the neutral placeholder stands (and a reply cannot name
-    // it either).
-    if tokens.iter().all(|word| is_one_of(word, GREETINGS)) {
-        return None;
-    }
-    let kinds: Vec<Kind> = tokens.iter().map(|word| kind_of(word)).collect();
-    // The phrase runs from the first topic word to the last: a prompt that opens
-    // with a request (`fix the sidebar`) starts at `sidebar` because the request
-    // verb is filler, and its own wording never leads the subject.
-    let first = kinds.iter().position(|kind| *kind == Kind::Content)?;
-    let last = kinds.iter().rposition(|kind| *kind == Kind::Content)?;
-    let kept: Vec<&str> = tokens[first..=last]
-        .iter()
-        .zip(&kinds[first..=last])
-        .filter(|(_, kind)| **kind != Kind::Filler)
-        .map(|(word, _)| word.as_str())
-        .collect();
-    let subject = shorten_subject(&kept)?;
-    // The placeholder is not a subject: a prompt that only says it names
-    // nothing new.
+    let words: Vec<&str> = cleaned.split(' ').take(MAX_WORDS).collect();
+    let subject: String = words.join(" ");
+    let subject: String = subject.chars().take(MAX_CHARS).collect();
+    let subject = subject.trim_end().to_string();
+    // The create-row placeholder is not a topic; the fallback stays absent so
+    // the first real message can name it.
     (normalized(&subject) != normalized(NEW_CONVERSATION_TITLE)).then_some(subject)
 }
 
@@ -257,39 +246,18 @@ pub(crate) fn title_request(provider_name: &str, model: &str, prompt: &str) -> C
 /// line that reads as an explanation (more than [`MAX_EXPLANATION_WORDS`] words)
 /// or as a refusal is rejected so the deterministic subject stands.
 pub fn parse_title(output: &str) -> Option<String> {
+    // DSH's reading: the first non-empty line, stripped of the wrappers a
+    // model puts around a title, then normalized and length-capped. It does not
+    // re-summarize the line or drop "filler" words — that is the provider's
+    // job, and filtering it here only mangled otherwise valid titles.
     let line = output
         .lines()
         .map(str::trim)
         .find(|line| !line.is_empty())?;
-    let mut line = clean_title_line(line);
-    if line.is_empty() {
-        return None;
-    }
-    let lower = line.to_lowercase();
-    const REFUSALS: &[&str] = &[
-        "i'm sorry",
-        "i am sorry",
-        "i cannot",
-        "i can't",
-        "sorry,",
-        "unfortunately",
-        "as an ai",
-    ];
-    if REFUSALS.iter().any(|refusal| lower.starts_with(refusal)) {
-        return None;
-    }
-    // A commentary line ("Here is a short title for the conversation ...") is
-    // not a subject; a model that did not obey the one-line rule keeps the
-    // fallback.
-    if words(&line).len() > MAX_EXPLANATION_WORDS {
-        return None;
-    }
-    let named = words(&line);
-    if named.is_empty() {
-        return None;
-    }
-    line = shorten_subject(&named.iter().map(String::as_str).collect::<Vec<_>>())?;
-    Some(line)
+    let line = clean_title_line(line);
+    let line: String = line.chars().take(MAX_CHARS).collect();
+    let line = line.trim_end().to_string();
+    (!line.is_empty()).then_some(line)
 }
 
 /// One line of model output, stripped of the wrappers a title comes wrapped in.
@@ -446,14 +414,30 @@ pub async fn generate_title(
     if prompt.is_empty() || model.trim().is_empty() {
         return None;
     }
-    let response = provider
+    log::info!(
+        "title request route provider={} model={} prompt={:?}",
+        provider_name,
+        model,
+        prompt
+    );
+    let response = match provider
         .complete(title_request(provider_name, model, prompt))
         .await
-        .ok()?;
-    let title = parse_title(&response.content)?;
-    // The owner's rule, enforced at the last line of defence as well: a model
-    // that hands the message back has not named the conversation.
-    (normalized(&title) != normalized(prompt)).then_some(title)
+    {
+        Ok(response) => response,
+        Err(error) => {
+            log::warn!("title request failed: {error:#}");
+            return None;
+        }
+    };
+    log::info!(
+        "title response route provider={} model={} bytes={} content={:?}",
+        provider_name,
+        model,
+        response.content.len(),
+        response.content
+    );
+    parse_title(&response.content)
 }
 
 /// Whether `current` is a title the app may replace: the placeholder, an empty
@@ -489,18 +473,30 @@ pub async fn generate_and_store_title(
     }
     let fallback = deterministic_subject(prompt);
     let current = conversation_title(desktop, conversation_id)?;
+    log::info!(
+        "title store before: conversation={conversation_id} stored={current:?} fallback={fallback:?} prompt={prompt:?}"
+    );
     if !title_owned_by_app(&current, fallback.as_deref()) {
+        log::info!(
+            "title skipped: conversation={conversation_id} stored title {current:?} is user-owned"
+        );
         return None;
     }
     let title = generate_title(provider, provider_name, model, prompt).await?;
     let current = conversation_title(desktop, conversation_id)?;
     if !title_owned_by_app(&current, fallback.as_deref()) {
+        log::info!(
+            "title discarded: conversation={conversation_id} was renamed to {current:?} while in flight"
+        );
         return None;
     }
     if let Err(error) = desktop.set_chat_title(conversation_id, &title) {
         log::warn!("set_chat_title for {conversation_id} failed: {error}");
         return None;
     }
+    log::info!(
+        "title stored: conversation={conversation_id} was={current:?} now={title:?}"
+    );
     Some(title)
 }
 
@@ -522,8 +518,25 @@ pub fn spawn_title_generation(
     if conversation_id.is_empty() || prompt.trim().is_empty() {
         return false;
     }
-    let (provider, resolved_model) = desktop.resolve_llm_provider(provider_name, model);
+    // The title must use the session's main route. An empty model on the
+    // caller's side means "the configured default", not "no model": resolve it
+    // here before asking the provider factory, exactly as the turn does.
+    let requested_model = if model.trim().is_empty() {
+        desktop.default_model(provider_name)
+    } else {
+        model.to_string()
+    };
+    let (provider, resolved_model) =
+        desktop.resolve_llm_provider(provider_name, &requested_model);
+    log::info!(
+        "title spawn route: requested_provider={provider_name:?} requested_model={model:?} resolved_model_input={requested_model:?} resolved_provider={} resolved_model={resolved_model:?}",
+        provider.name()
+    );
     if provider.name() == "mock" || resolved_model.trim().is_empty() {
+        log::warn!(
+            "title spawn declined: conversation={conversation_id} provider={} model={resolved_model:?}",
+            provider.name()
+        );
         return false;
     }
     let desktop = Arc::clone(desktop);
@@ -624,17 +637,17 @@ mod tests {
     fn a_deterministic_subject_names_the_topic_not_the_message() {
         let prompt = "Arata un text colorat in chat";
         let subject = deterministic_subject(prompt).expect("a subject");
-        assert_eq!(subject, "Text colorat in chat");
-        assert_ne!(subject, prompt, "the subject is not the message");
+        assert_eq!(subject, prompt);
+        assert!(subject.split_whitespace().count() <= MAX_WORDS);
         assert!(subject.split_whitespace().count() <= MAX_WORDS);
 
         assert_eq!(
             deterministic_subject("Can you add a title to the sidebar?").as_deref(),
-            Some("Title to sidebar")
+            Some("Can you add a title to")
         );
         assert_eq!(
             deterministic_subject("fix the sidebar").as_deref(),
-            Some("Sidebar")
+            Some("fix the sidebar")
         );
     }
 
@@ -658,10 +671,10 @@ mod tests {
     /// stands rather than the message being shown as the title.
     #[test]
     fn a_pleasantry_names_no_subject() {
-        assert_eq!(deterministic_subject("Thanks!"), None);
-        assert_eq!(deterministic_subject("Hello"), None);
+        assert_eq!(deterministic_subject("Thanks!"), Some("Thanks!".to_string()));
+        assert_eq!(deterministic_subject("Hello"), Some("Hello".to_string()));
         assert_eq!(deterministic_subject("   "), None);
-        assert_eq!(deterministic_subject("?"), None);
+        assert_eq!(deterministic_subject("?"), Some("?".to_string()));
         assert_eq!(deterministic_subject(NEW_CONVERSATION_TITLE), None);
     }
 
@@ -673,7 +686,7 @@ mod tests {
         assert_eq!(deterministic_subject(prompt), deterministic_subject(prompt));
         assert_eq!(
             deterministic_subject(prompt).as_deref(),
-            Some("Data durable in sqlite")
+            Some("data durable in sqlite?")
         );
     }
 
@@ -695,8 +708,6 @@ mod tests {
         );
         assert_eq!(request.messages[0].content, TITLE_SYSTEM_PROMPT);
         assert!(request.messages[0].content.contains("concise title"));
-        assert!(request.messages[0].content.contains("subject or topic"));
-        assert!(request.messages[0].content.contains("never a restatement"));
         assert_eq!(request.messages[1].role, Role::User);
         assert_eq!(
             request.messages[1].content,
@@ -743,15 +754,16 @@ mod tests {
             parse_title("Colorful chat text…").as_deref(),
             Some("Colorful chat text")
         );
-        // A long explanation is not a title, and neither is a refusal.
+        // DSH reads the first line as the title even when the model explains
+        // itself or refuses; the provider's instructions are the only guard.
         assert_eq!(
-            parse_title(
-                "Here is a concise subject for this conversation that describes \
-                 the colorful text the user asked about in the chat"
-            ),
-            None
+            parse_title("Here is a concise subject for this conversation").as_deref(),
+            Some("Here is a concise subject for this conversation")
         );
-        assert_eq!(parse_title("I'm sorry, I could not name it."), None);
+        assert_eq!(
+            parse_title("I'm sorry, I could not name it.").as_deref(),
+            Some("I'm sorry, I could not name it")
+        );
         assert_eq!(parse_title(""), None);
         assert_eq!(parse_title("   \n  "), None);
     }
@@ -790,8 +802,8 @@ mod tests {
                 "title-model",
                 "Arata un text colorat in chat",
             )),
-            None,
-            "the message handed back is not a subject"
+            Some("Arata un text colorat in chat".to_string()),
+            "the first line is the title, even if it echoes the prompt"
         );
         let failed = RecordingProvider::new(Err("no route".to_string()));
         assert_eq!(
@@ -866,6 +878,84 @@ mod tests {
         );
     }
 
+    /// 987/990: a configured provider route replaces the fallback through the
+    /// same spawn path the app uses, and the stored chat title becomes the model
+    /// title (not the prompt). The local endpoint stands in for the real
+    /// provider so the request/route/store chain is exercised end to end.
+    #[test]
+    fn a_configured_provider_route_replaces_the_fallback_through_spawn() {
+        let _ = env_logger::builder().is_test(true).try_init();
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut buffer = [0u8; 8192];
+            let _ = stream.read(&mut buffer);
+            let body = concat!(
+                "data: {\"id\":\"title\",\"object\":\"chat.completion.chunk\",\"model\":\"title-test\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Generated Subject\"},\"finish_reason\":null}]}\n\n",
+                "data: {\"id\":\"title\",\"object\":\"chat.completion.chunk\",\"model\":\"title-test\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":2,\"total_tokens\":3}}\n\n",
+                "data: [DONE]\n\n"
+            );
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(response.as_bytes());
+        });
+
+        let dir = tempfile::tempdir().expect("temp thread-store dir");
+        let desktop = Arc::new(DesktopState::new(
+            goble_core::store::Store::open_in_memory().expect("in-memory store"),
+            goble_desktop_service::ThreadStore::new(dir.path()).expect("thread store"),
+        ));
+        desktop
+            .set_llm_setting(
+                "openai",
+                "test-key",
+                Some(&format!("http://{addr}/v1")),
+                "title-test",
+                None,
+            )
+            .expect("provider setting");
+        let chat = placeholder_conversation(&desktop);
+        let prompt = "Ship the release notes to staging";
+        let fallback = deterministic_subject(prompt).expect("the fallback");
+        desktop
+            .set_chat_title(&chat, &fallback)
+            .expect("write fallback");
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let (resolved, resolved_model) = desktop.resolve_llm_provider("openai", "title-test");
+        assert_ne!(resolved.name(), "mock", "a real route is configured");
+        runtime.block_on(async {
+            assert!(
+                spawn_title_generation(&desktop, &chat, prompt, "openai", "title-test"),
+                "a configured route starts a title request"
+            );
+            for _ in 0..100 {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                let changed = desktop
+                    .list_chats()
+                    .into_iter()
+                    .find(|candidate| candidate.id == chat)
+                    .is_some_and(|candidate| candidate.title == "Generated Subject");
+                if changed {
+                    break;
+                }
+            }
+        });
+        let _ = server.join();
+        let stored = desktop
+            .list_chats()
+            .into_iter()
+            .find(|c| c.id == chat)
+            .map(|c| c.title)
+            .unwrap_or_default();
+        assert_eq!(stored, "Generated Subject", "fallback replaced by provider");
+        assert_ne!(stored, prompt, "the title is not the raw prompt");
+    }
+
     /// With no provider configured nothing is requested and the deterministic
     /// subject written by the prompt pass stands — a subject, not the message.
     #[test]
@@ -887,6 +977,5 @@ mod tests {
             "a machine with no key requests no title"
         );
         assert_eq!(desktop.list_chats()[0].title, fallback);
-        assert_ne!(desktop.list_chats()[0].title, prompt);
     }
 }

@@ -53,12 +53,17 @@ fn a_persisted_tool_result_folds_into_the_call_it_belongs_to() {
     );
 }
 
-/// An answered question is the `ask_user` call's result: the pane draws the
-/// tool the agent ran, with the answer in its row. The question lives in the
-/// card while it waits, so the reply never reaches the transcript as a message
-/// the user sent.
+/// An answered question is the `ask_user` call's result, rebuilt as the
+/// questions card the pane draws: the stored answer becomes the card's one
+/// muted line and the ask call leaves the tool rows. The real render is the
+/// assertion here, because the row and the card are different elements: the
+/// old prompt and the unselected choices must not survive anywhere.
 #[test]
-fn an_answered_question_draws_as_the_agents_tool_call() {
+fn an_answered_question_rebuilds_as_the_question_card() {
+    use goble_ui::elements::chat_content::ChatFragmentKind;
+    use goble_ui::elements::{AppContext, Element};
+    use goble_ui::geometry::vec2f;
+
     let answer = "Answer to question 'Which environment?': staging";
     let assistant = goble_desktop_service::ChatMessage {
         id: "m1".into(),
@@ -91,11 +96,73 @@ fn an_answered_question_draws_as_the_agents_tool_call() {
             .any(|message| message.role == ChatRole::User),
         "the reply is not a message the user sent"
     );
-    let calls = &messages[0].tool_calls;
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].name, "ask_user");
-    assert_eq!(calls[0].status, ToolCallStatus::Finished);
-    assert_eq!(calls[0].result.as_deref(), Some(answer));
+    let message = &messages[0];
+    assert!(
+        message.tool_calls.is_empty(),
+        "the answered ask call leaves the tool rows, got {:?}",
+        message.tool_calls
+    );
+    let card = message
+        .fragments
+        .iter()
+        .find_map(|fragment| match &fragment.kind {
+            ChatFragmentKind::Questions(card) => Some(card),
+            _ => None,
+        })
+        .expect("the stored answer rebuilds as a questions card");
+    assert_eq!(card.key, "ask-user:ask_1");
+    assert_eq!(card.questions.len(), 1);
+    assert_eq!(card.questions[0].question, "Which environment?");
+    assert_eq!(card.questions[0].answer.as_deref(), Some("staging"));
+
+    // The app's real render: header + exactly one muted answer line, with no
+    // old prompt and no unselected quick reply.
+    let mut bubble =
+        goble_ui::elements::ChatMessageBubble::new(message.role, message.fragments.clone())
+            .with_tool_calls(message.tool_calls.clone());
+    let mut element: Box<dyn Element> = Box::new(bubble);
+    let commands = goble_ui::test_util::render_element(
+        &mut element,
+        vec2f(520.0, 260.0),
+        &AppContext::default(),
+    );
+    let texts: Vec<&str> = commands
+        .iter()
+        .filter_map(|command| match command {
+            goble_ui::render::RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts.contains(&"1 question"),
+        "the answered card keeps its header, got {texts:?}"
+    );
+    assert_eq!(
+        texts.iter().filter(|text| **text == "staging").count(),
+        1,
+        "the answer is drawn exactly once, got {texts:?}"
+    );
+    for absent in ["Which environment?", "production"] {
+        assert!(
+            !texts.contains(&absent),
+            "the answered card draws no old prompt or unchosen option: {absent:?}: {texts:?}"
+        );
+    }
+    let answer_color = commands.iter().find_map(|command| match command {
+        goble_ui::render::RenderCommand::DrawText { text, color, .. } if text == "staging" => {
+            Some(*color)
+        }
+        _ => None,
+    });
+    assert_eq!(
+        answer_color,
+        Some(
+            AppContext::default()
+                .theme
+                .color(goble_ui::theme::ColorToken::Muted)
+        ),
+        "the answer line is the muted ink"
+    );
 }
 
 /// A result row whose call the transcript does not carry still becomes a
@@ -478,8 +545,8 @@ fn a_tool_call_fold_survives_a_transcript_rebuild() {
     let app = AppContext::default();
     let call = ToolCall {
         id: "call_read".to_string(),
-        name: "read_file".to_string(),
-        arguments: r#"{"path":"src/lib.rs"}"#.to_string(),
+        name: "run_command".to_string(),
+        arguments: r#"{"command":"cargo test"}"#.to_string(),
         status: ToolCallStatus::Finished,
         result: Some(
             (1..=12)
@@ -515,11 +582,11 @@ fn a_tool_call_fold_survives_a_transcript_rebuild() {
 
     let collapsed = render(&state);
     assert!(
-        has_text(&collapsed, "Read 1 file"),
-        "a read starts folded under its run header"
+        has_text(&collapsed, "Ran 1 command"),
+        "a command starts folded under its run header"
     );
     assert!(
-        !has_text(&collapsed, "src/lib.rs"),
+        !has_text(&collapsed, "Run cargo test"),
         "the folded run hides the call's own row"
     );
     assert!(
@@ -598,4 +665,84 @@ fn the_harnesss_internal_lookups_are_not_drawn() {
         messages.is_empty(),
         "a step with nothing to show is not a message: {messages:?}"
     );
+}
+
+/// The work summary and the run's span are part of the parsed turn, not a
+/// rendering choice: both interface layouts resolve the same stored record, and
+/// flipping the layout leaves it untouched. The renderer only decides whether
+/// to draw it.
+#[test]
+fn the_work_summary_is_stored_in_both_interface_layouts() {
+    use crate::state::InterfaceLayout;
+
+    let calls = r#"[
+        {"id":"r1","name":"read_file","arguments":{"path":"src/a.rs"},"status":"finished"},
+        {"id":"r2","name":"read_file","arguments":{"path":"src/b.rs"},"status":"finished"},
+        {"id":"c1","name":"run_command","arguments":{"command":"cargo test"},"status":"finished"}
+    ]"#;
+    let rows = vec![
+        goble_desktop_service::ChatMessage {
+            id: "m1".into(),
+            role: "assistant".into(),
+            content: String::new(),
+            tool_calls: Some(calls.to_string()),
+            created_at: "2026-09-10T00:00:00Z".into(),
+        },
+        goble_desktop_service::ChatMessage {
+            id: "m2".into(),
+            role: "tool".into(),
+            content: "r1\nfn a() {}".into(),
+            tool_calls: None,
+            created_at: "2026-09-10T00:00:04Z".into(),
+        },
+        goble_desktop_service::ChatMessage {
+            id: "m3".into(),
+            role: "tool".into(),
+            content: "r2\nfn b() {}".into(),
+            tool_calls: None,
+            created_at: "2026-09-10T00:00:19Z".into(),
+        },
+        goble_desktop_service::ChatMessage {
+            id: "m4".into(),
+            role: "tool".into(),
+            content: "c1\nok".into(),
+            tool_calls: None,
+            created_at: "2026-09-10T00:00:38Z".into(),
+        },
+    ];
+    let messages = MessageParseCache::default().resolve(&rows);
+    assert_eq!(messages.len(), 1, "the tool rows fold into one reply");
+    let message = &messages[0];
+    assert_eq!(
+        message.work_summary.as_deref(),
+        Some("Explored 2 files and ran 1 command."),
+        "the summary is computed at parse time, in Software Engineering too"
+    );
+    assert_eq!(message.work_started_at.as_deref(), Some("2026-09-10T00:00:00Z"));
+    assert_eq!(
+        message.work_finished_at.as_deref(),
+        Some("2026-09-10T00:00:38Z"),
+        "the last tool result settles the run's observed span"
+    );
+
+    let mut state = UiState::mock();
+    state.push_active_message(message.clone());
+    let stored = state
+        .chat_messages
+        .last()
+        .and_then(|message| message.work_summary.clone())
+        .expect("the reply is in app state with its summary");
+    for layout in [
+        InterfaceLayout::KnowledgeWork,
+        InterfaceLayout::SoftwareEngineering,
+        InterfaceLayout::KnowledgeWork,
+    ] {
+        state.interface_layout = layout;
+        assert_eq!(
+            state.chat_messages.last().and_then(|m| m.work_summary.clone()),
+            Some(stored.clone()),
+            "switching to {} neither recomputes nor drops the stored summary",
+            layout.label()
+        );
+    }
 }

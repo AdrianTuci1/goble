@@ -220,6 +220,12 @@ pub(crate) fn home_directory() -> Option<String> {
 /// repository for a subdirectory, so a shell in a repository's subdirectory still
 /// names the branch. Returns empty when no directory above is a repository.
 pub(crate) fn current_branch(dir: &str) -> String {
+    // No project means no directory to inspect: an empty path must not fall
+    // back to the process's own `.git` (which is what `Path::new("").join(...)`
+    // would read) and paint a stray branch under No Project.
+    if dir.trim().is_empty() {
+        return String::new();
+    }
     let mut candidate = Some(std::path::Path::new(dir));
     while let Some(path) = candidate {
         if let Some(branch) = branch_at(path) {

@@ -182,6 +182,7 @@ pub(crate) fn build_sub_agent_child_view(
             actions.on_explorer_file_click.clone(),
             Some(on_open_child),
             Some(on_stop_child),
+            None,
         ))
         .with_on_escape(move || (on_close.borrow_mut())(pane_id));
     // The child view meters its content the same way the pane it replaces

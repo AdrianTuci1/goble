@@ -12,7 +12,7 @@
 use std::sync::Arc;
 
 use anyhow::Result;
-use goble_core::harness::PaneSession;
+use goble_core::harness::{PaneSession, PermissionMode};
 use goble_daemon_client::DaemonClient;
 use goble_desktop_service::DesktopState;
 use goble_harness_types::{HarnessId, HarnessTurn, MediumId, ProjectId, SessionId};
@@ -66,6 +66,9 @@ pub struct TurnRequest<'a> {
     pub session_id: &'a str,
     pub workspace_dir: Option<&'a str>,
     pub harness_id: Option<&'a str>,
+    /// The approval mode the composer shows for this pane. It rides with the
+    /// turn all the way to the harness, which enforces it for every command.
+    pub permission_mode: PermissionMode,
     /// The files the composer attached to the draft. They are part of the
     /// turn's payload, not decoration: [`Self::prompt`] is extended with the
     /// attachment block before the turn starts, so the harness persists the
@@ -128,6 +131,7 @@ impl DaemonModel {
             workspace_dir,
             harness_id,
             attachments,
+            permission_mode,
         } = request;
         // The attachments ride with the prompt: the provider request is
         // text-only, so the turn's payload names each file (path, kind, size)
@@ -136,7 +140,7 @@ impl DaemonModel {
         // exactly what was submitted.
         let prompt = &crate::runtime::with_attachments(prompt, attachments);
         match Route::resolve(routing) {
-            Route::Local => self.desktop.run_chat_turn_with_pane_session(
+            Route::Local => self.desktop.run_chat_turn_with_permission(
                 chat_id,
                 prompt,
                 provider,
@@ -146,6 +150,7 @@ impl DaemonModel {
                 session_id,
                 workspace_dir,
                 harness_id,
+                permission_mode,
                 self.pane_session.clone(),
             ),
             Route::Remote => {
@@ -156,7 +161,13 @@ impl DaemonModel {
                     )
                 })?;
                 let turn = build_remote_turn(
-                    chat_id, prompt, medium_id, project_id, session_id, harness_id,
+                    chat_id,
+                    prompt,
+                    medium_id,
+                    project_id,
+                    session_id,
+                    harness_id,
+                    permission_mode,
                 );
                 client.run(turn)?;
                 Ok(spawn_waiter(client, SessionId::new(session_id)))
@@ -199,6 +210,7 @@ fn build_remote_turn(
     project_id: &str,
     session_id: &str,
     harness_id: Option<&str>,
+    permission_mode: PermissionMode,
 ) -> HarnessTurn {
     let hid = harness_id
         .map(|id| HarnessId::new(id.to_string()))
@@ -206,6 +218,7 @@ fn build_remote_turn(
     let mut turn = HarnessTurn::new(hid, SessionId::new(session_id), prompt.to_string());
     turn.medium_id = MediumId::new(medium_id);
     turn.project_id = ProjectId::new(project_id);
+    turn.permission_mode = permission_mode.label().to_string();
     turn
 }
 
@@ -239,6 +252,7 @@ mod tests {
             workspace_dir: None,
             harness_id: None,
             attachments: &[],
+            permission_mode: PermissionMode::Manual,
         });
         assert!(err.is_err(), "remote with no client must not run locally");
     }
@@ -248,11 +262,20 @@ mod tests {
         // The turn the daemon receives for a remote run is built with the
         // selected medium/project/session identity (not the `local`/`default`
         // defaults) and the harness the user selected.
-        let turn = build_remote_turn("c1", "hi", "vm", "projects/vm", "s-vm", Some("cli-grok"));
+        let turn = build_remote_turn(
+            "c1",
+            "hi",
+            "vm",
+            "projects/vm",
+            "s-vm",
+            Some("cli-grok"),
+            PermissionMode::Plan,
+        );
         assert_eq!(turn.medium_id, MediumId::new("vm"));
         assert_eq!(turn.project_id, ProjectId::new("projects/vm"));
         assert_eq!(turn.session_id, SessionId::new("s-vm"));
         assert_eq!(turn.harness_id, HarnessId::new("cli-grok"));
+        assert_eq!(turn.permission_mode, "plan");
     }
 
     #[tokio::test]
@@ -275,6 +298,7 @@ mod tests {
                 workspace_dir: None,
                 harness_id: None,
                 attachments: &[],
+                permission_mode: PermissionMode::Manual,
             })
             .expect("local run should start");
         handle.await.expect("local turn should finish");

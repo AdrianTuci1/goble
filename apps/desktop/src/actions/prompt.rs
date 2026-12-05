@@ -154,6 +154,7 @@ pub(crate) fn send_agent_prompt_with_attachments(
             Some(state.selected_harness.as_str()),
             pane_session,
             attachments,
+            state.pane_controls(pane_id).approval_mode.harness_mode(),
         ) {
             log::warn!("run_chat_turn failed: {e}");
             // A viewer pane reports the connection it could not make instead of
@@ -268,6 +269,7 @@ pub(crate) fn send_sub_agent_prompt(
         &path,
         Some(state.selected_harness.as_str()),
         None,
+        state.pane_controls(pane_id).approval_mode.harness_mode(),
     ) {
         Ok(_) => {
             state.refresh_messages(desktop);

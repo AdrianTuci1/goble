@@ -603,7 +603,16 @@ impl TextArea {
     /// buffer is two spacers, so the content the host's region measures is still
     /// the whole buffer's.
     fn rebuild_multiline(&mut self, app: &AppContext) {
-        let lines = self.value.matches('\n').count() + 1;
+        // A multi-line field with nothing typed yet still shows its
+        // placeholder, one muted line, exactly like the single-line input. The
+        // real value (and every edit) stays empty.
+        let showing_placeholder = self.value.is_empty() && !self.placeholder.is_empty();
+        let display = if showing_placeholder {
+            self.placeholder.clone()
+        } else {
+            (*self.value).clone()
+        };
+        let lines = display.matches('\n').count() + 1;
         let window = self.drawn_rows(lines);
         let mut column = Flex::column()
             .with_main_axis_size(MainAxisSize::Min)
@@ -615,10 +624,14 @@ impl TextArea {
             self.root = Some(Container::new(column.finish()).finish());
             return;
         }
-        let chars: Vec<char> = self.value.chars().collect();
+        let chars: Vec<char> = display.chars().collect();
         let caret = self.caret_index();
         let selection = self.selection();
-        let plain = app.theme.color(ColorToken::Text);
+        let plain = app.theme.color(if showing_placeholder {
+            ColorToken::Muted
+        } else {
+            ColorToken::Text
+        });
         if window.start > 0 {
             column = column.with_child(row_spacer(window.start, self.line_box()));
         }

@@ -7,7 +7,7 @@
 //! This module owns the data only — the callbacks that mutate it live in
 //! [`crate::actions`].
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;

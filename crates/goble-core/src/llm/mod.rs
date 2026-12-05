@@ -40,7 +40,7 @@ const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 /// applies between reads, so a long answer that keeps arriving is never cut off;
 /// a request the endpoint stops answering becomes an error instead of a turn
 /// that never settles and leaves its pane busy forever.
-const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
+const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// The HTTP client the streaming backends use: fail fast on an unreachable
 /// endpoint, and never wait forever on a silent one.

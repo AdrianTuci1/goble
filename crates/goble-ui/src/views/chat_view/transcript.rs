@@ -1,8 +1,10 @@
 use std::cell::RefCell;
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use crate::elements::chat_content::{
-    changed_files_for_message, ChatFragmentKind, ChatMessage, ChatRole,
+    changed_files_for_message, ChatFragmentKind, ChatMessage, ChatRole, RunningWorkSummary,
 };
 use crate::elements::chat_content::{tool_fold_key, ToolDisplayMode};
 use crate::elements::chat_message_bubble::{tool_fold_targets, ToolFoldTarget};
@@ -10,17 +12,18 @@ use crate::elements::chat_typography;
 use crate::elements::popup_menu::POPUP_PANEL_RADIUS;
 use crate::elements::terminal_block::{terminal_filter_bar, TerminalFilter};
 use crate::elements::{
-    command_approval_card, slash_menu_open, AppContext, AskUserCard, Axis, Border, Button,
+    command_approval_card, slash_menu_open, AppContext, AppMark, AskUserCard, Axis, Border, Button,
     ButtonVariant, ChatComposer, ChatMessageBubble, CommandApprovalState, ConstrainedBox,
     Container, ContentLane, CrossAxisAlignment, Divider, EdgeInsets, Element, Empty, Expanded,
-    Fill, Flex, HoverRow, Icon, MainAxisAlignment, MainAxisSize, ModelMenu, Padding, Point,
-    QuickActionButton, ScrollState, Scrollable, SlashMenu, Spacer, Stack, Text, Tooltip,
-    TooltipPosition, TurnStatus, TurnStatusFooter,
+    Fill, Flex, HistoryLoadStatus, HoverRow, Icon, MainAxisAlignment, MainAxisSize,
+    MemoizedElement, ModelMenu, Padding, Point, QuickActionButton, ScrollState, Scrollable,
+    SlashMenu, Spacer, Stack, Text, Tooltip, TooltipPosition, TurnStatus, TurnStatusFooter,
 };
 use crate::geometry::{rectf, vec2f, Vector2F};
 use crate::platform::text_atlas::FontWeight;
 use crate::theme::{ColorToken, FontFamily, SpacingToken};
 
+use super::artifact_card::build_artifact_card;
 use super::changed_files_card::build_changed_files_card;
 use super::composer_overlay::ComposerOverlay;
 use super::sticky::StickyTurn;
@@ -33,6 +36,10 @@ const TRANSCRIPT_FILTER_PLACEHOLDER: &str = "Filter terminal output";
 /// Cap on the empty state's frame. A pane wider than this keeps the box
 /// readable instead of stretching it across the whole window.
 pub(super) const EMPTY_FRAME_MAX_WIDTH: f32 = 720.0;
+
+/// How close to the loaded page's top edge the wheel must bring the reader
+/// before the transcript asks for older history.
+pub(super) const HISTORY_EDGE_THRESHOLD: f32 = 96.0;
 
 /// How far the frame's border is mixed from the pane background toward the
 /// theme's border, so the box reads as a soft edge rather than a hard rule.
@@ -366,6 +373,68 @@ struct TurnGeometry {
 }
 
 type TurnSlot = Rc<RefCell<Option<TurnGeometry>>>;
+
+/// Records one message row's painted top so the host's reveal request can
+/// scroll that row into view on the next frame. The host owns the cell, so the
+/// geometry survives the per-frame element rebuild.
+struct RevealProbe {
+    child: Box<dyn Element>,
+    top: Rc<RefCell<Option<f32>>>,
+    size: Option<Vector2F>,
+    origin: Option<Point>,
+}
+
+impl RevealProbe {
+    fn new(child: Box<dyn Element>, top: Rc<RefCell<Option<f32>>>) -> Self {
+        Self {
+            child,
+            top,
+            size: None,
+            origin: None,
+        }
+    }
+}
+
+impl Element for RevealProbe {
+    fn layout(
+        &mut self,
+        constraint: crate::elements::SizeConstraint,
+        ctx: &mut crate::elements::LayoutContext,
+        app: &AppContext,
+    ) -> Vector2F {
+        let size = self.child.layout(constraint, ctx, app);
+        self.size = Some(size);
+        size
+    }
+
+    fn paint(
+        &mut self,
+        origin: Vector2F,
+        ctx: &mut crate::elements::PaintContext,
+        app: &AppContext,
+    ) {
+        self.origin = Some(Point::from_vec2f(origin, Default::default()));
+        *self.top.borrow_mut() = Some(origin.y);
+        self.child.paint(origin, ctx, app);
+    }
+
+    fn size(&self) -> Option<Vector2F> {
+        self.size
+    }
+
+    fn origin(&self) -> Option<Point> {
+        self.origin
+    }
+
+    fn dispatch_event(
+        &mut self,
+        event: &crate::event::DispatchedEvent,
+        ctx: &mut crate::elements::EventContext,
+        app: &AppContext,
+    ) -> bool {
+        self.child.dispatch_event(event, ctx, app)
+    }
+}
 
 /// 448: records a turn row's real painted bounds for the rail.
 struct TurnProbe {
@@ -780,6 +849,185 @@ impl ScrollDotsRail {
     }
 }
 
+/// A stable hash of the fold maps a message row reads. A fold is a user
+/// action, so it must invalidate exactly the rows that consult it; the maps
+/// are small (the loaded page's folded rows), and an order-independent XOR
+/// keeps the hash stable across HashMap iteration order.
+fn fold_signature(
+    tool_fold: &HashMap<String, ToolDisplayMode>,
+    card_fold: &HashMap<String, bool>,
+    reasoning_expanded: &HashMap<String, bool>,
+) -> u64 {
+    let mut acc = 0u64;
+    for (key, mode) in tool_fold {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        key.hash(&mut hasher);
+        (*mode as u8).hash(&mut hasher);
+        acc ^= hasher.finish();
+    }
+    for (key, open) in card_fold.iter().chain(reasoning_expanded.iter()) {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        key.hash(&mut hasher);
+        open.hash(&mut hasher);
+        acc ^= hasher.finish().rotate_left(17);
+    }
+    acc
+}
+
+/// The row cache signature for one message: its parsed revision plus the fold
+/// maps. Streaming appends one delta, which changes only that row's revision.
+fn row_signature(message: &ChatMessage, fold: u64) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    message.role.hash(&mut hasher);
+    message.revision.hash(&mut hasher);
+    if let Some(id) = &message.id {
+        id.hash(&mut hasher);
+    }
+    message.timestamp.hash(&mut hasher);
+    fold.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// The groups of messages that belong to one turn: a new turn starts at every
+/// user message, with any rows before the first user message forming their own
+/// prelude batch. The key is the turn's first message id (or `prelude`), which
+/// is what the app's fold map stores.
+fn turn_batches(messages: &[ChatMessage]) -> Vec<(String, usize, usize)> {
+    let mut batches: Vec<(String, usize, usize)> = Vec::new();
+    for (index, message) in messages.iter().enumerate() {
+        if message.role == ChatRole::User {
+            let key = message
+                .id
+                .clone()
+                .unwrap_or_else(|| format!("turn-{index}-{}", message.revision));
+            batches.push((key, index, index));
+        } else if let Some(last) = batches.last_mut() {
+            last.2 = index;
+        } else {
+            batches.push(("prelude".to_string(), index, index));
+        }
+    }
+    batches
+}
+
+/// The transcript's top-edge history sentinel: the affordance that loads older
+/// pages, the in-flight spinner row, and the retry row after a failure. It is
+/// the first row of the scrolling content, so it only appears once the reader
+/// reaches the top of the loaded page.
+fn history_edge_row(
+    app: &AppContext,
+    status: HistoryLoadStatus,
+    has_more: bool,
+    on_load_older: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
+) -> Option<Box<dyn Element>> {
+    if !has_more && status == HistoryLoadStatus::Idle {
+        return None;
+    }
+    let family = chat_typography::chat_font(app);
+    let (label, caption) = match status {
+        HistoryLoadStatus::Loading => ("Loading earlier messages…", None),
+        HistoryLoadStatus::Error => (
+            "Couldn't load earlier messages",
+            Some("Check the connection and retry"),
+        ),
+        HistoryLoadStatus::Idle => ("Load earlier messages", None),
+    };
+    let mut column = Flex::column()
+        .with_main_axis_size(MainAxisSize::Min)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(app.theme.spacing_px(SpacingToken::Xs))
+        .with_child(
+            Text::new(label)
+                .with_color(chat_typography::chat_ink_quiet(app))
+                .with_font_family(family)
+                .with_font_size(chat_typography::SMALL_SIZE)
+                .with_line_height(chat_typography::ROW_LH)
+                .finish(),
+        );
+    if let Some(caption) = caption {
+        column = column.with_child(
+            Text::new(caption)
+                .with_color(chat_typography::chat_ink_quiet(app))
+                .with_font_family(family)
+                .with_font_size(chat_typography::SMALL_SIZE)
+                .finish(),
+        );
+    }
+    if status != HistoryLoadStatus::Loading {
+        if let Some(callback) = on_load_older {
+            column = column.with_child(
+                Button::new(
+                    Text::new(if status == HistoryLoadStatus::Error {
+                        "Retry"
+                    } else {
+                        "Load"
+                    })
+                    .with_theme_color(ColorToken::Accent, app)
+                    .with_font_family(family)
+                    .with_font_size(chat_typography::SMALL_SIZE)
+                    .finish(),
+                )
+                .with_variant(ButtonVariant::Ghost)
+                .with_on_click(move || (callback.borrow_mut())())
+                .finish(),
+            );
+        }
+    }
+    Some(
+        Container::new(column.finish())
+            .with_padding(EdgeInsets::new(0.0, 8.0, 0.0, 8.0))
+            .finish(),
+    )
+}
+
+/// One folded completed turn: a compact batch row that states how many
+/// messages it holds and offers to open them. The app owns the fold map, so
+/// the row only flips its entry; the next frame draws the full turn.
+fn folded_turn_row(
+    app: &AppContext,
+    key: &str,
+    messages: usize,
+    turn_fold: Rc<RefCell<HashMap<String, bool>>>,
+) -> Box<dyn Element> {
+    let family = chat_typography::chat_font(app);
+    let key = key.to_string();
+    let label = if messages == 1 {
+        "1 message in this completed turn".to_string()
+    } else {
+        format!("{messages} messages in this completed turn")
+    };
+    let open = Rc::clone(&turn_fold);
+    let button = Button::new(
+        Text::new("Show")
+            .with_theme_color(ColorToken::Accent, app)
+            .with_font_family(family)
+            .with_font_size(chat_typography::SMALL_SIZE)
+            .finish(),
+    )
+    .with_variant(ButtonVariant::Ghost)
+    .with_on_click(move || {
+        open.borrow_mut().insert(key.clone(), false);
+    })
+    .finish();
+    Container::new(
+        Flex::row()
+            .with_main_axis_alignment(MainAxisAlignment::SpaceBetween)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_child(
+                Text::new(label)
+                    .with_color(chat_typography::chat_ink_quiet(app))
+                    .with_font_family(family)
+                    .with_font_size(chat_typography::SMALL_SIZE)
+                    .finish(),
+            )
+            .with_child(button)
+            .finish(),
+    )
+    .with_background(Fill::Solid(app.theme.color(ColorToken::SurfaceRaised)))
+    .with_padding(EdgeInsets::new(12.0, 6.0, 12.0, 6.0))
+    .finish()
+}
+
 impl ChatView {
     /// The slash-command list, when the draft the composer holds is a command:
     /// the items the host filtered for that draft, anchored above the composer
@@ -884,68 +1132,85 @@ impl ChatView {
     /// composer, which is where the reference tool's welcome box puts it.
     fn build_empty_state(&self, app: &AppContext) -> Box<dyn Element> {
         let spacing = app.theme.spacing_px(SpacingToken::Sm);
-        let padding = app.theme.spacing_px(SpacingToken::Lg);
-        let margin = app.theme.spacing_px(SpacingToken::Xl);
         let title = self
             .empty_title
             .clone()
-            .unwrap_or_else(|| "New conversation".to_string());
-        let subtitle = self
-            .empty_subtitle
-            .clone()
-            .unwrap_or_else(|| "Ask anything to get started.".to_string());
+            .unwrap_or_else(Self::welcome_greeting);
+        // The welcome does not carry a subtitle; only a custom empty state
+        // (the cloud agent) may add one.
+        let subtitle = self.empty_subtitle.clone();
 
+        let window = app.window_size.get();
+        let available = self.empty_available.unwrap_or(window);
+        // A known window with a zero-width available area (a maximized side
+        // panel, a very narrow pane) is still "known": it must hide, not show.
+        let known = window.x > 0.0 && window.y > 0.0;
+        // Not enough width for the greeting: drop the text. Not enough height:
+        // drop the text and the mark.
+        let show_text = !known || (available.x >= 320.0 && available.y >= 360.0);
+        let show_logo = !known || (available.x >= 180.0 && available.y >= 540.0);
         let mut content = Flex::column()
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
             .with_spacing(spacing);
-        // A pane that opens on a kind of work leads with its mark: the cloud
-        // over a fresh cloud agent, so the surface names what it starts before
-        // the first word.
         if let Some(icon) = self.empty_icon {
+            if show_text {
+                content = content.with_child(
+                    Icon::new(icon)
+                        .with_size(28.0)
+                        .with_theme_color(ColorToken::Muted, app)
+                        .finish(),
+                );
+            }
+        } else if show_logo {
+            // A faint watermark, no frame: the welcome surface is the page
+            // itself, like the reference desktop.
+            content = content.with_child(AppMark::faded_octopus(125.0).finish());
+        }
+        if show_text {
             content = content.with_child(
-                Icon::new(icon)
-                    .with_size(28.0)
-                    .with_theme_color(ColorToken::Muted, app)
+                Padding::new(
+                    // Bound the greeting so it wraps to a second line on a
+                    // narrow pane instead of measuring its full natural width.
+                    ConstrainedBox::new(
+                        Text::new(title)
+                            .with_theme_color(ColorToken::Text, app)
+                            .with_font_size(24.0)
+                            .with_weight(FontWeight::Medium)
+                            .with_max_lines(2)
+                            .finish(),
+                    )
+                    .with_max_width(560.0)
                     .finish(),
+                    EdgeInsets::new(0.0, 18.0, 0.0, 0.0),
+                )
+                .finish(),
             );
         }
-        let content = content
-            .with_child(
-                Text::new(title)
-                    .with_theme_color(ColorToken::Text, app)
-                    .with_font_size(12.0)
-                    .finish(),
-            )
-            .with_child(
-                Text::new(subtitle)
-                    .with_theme_color(ColorToken::Muted, app)
-                    .with_font_size(12.0)
-                    .finish(),
-            )
-            .finish();
-
-        // The frame's width comes from this `Max` row: it takes whatever the
-        // constraint offers, so the border spans the pane instead of hugging
-        // the two lines of text.
-        let border = app
-            .theme
-            .color(ColorToken::Bg)
-            .mix(&app.theme.color(ColorToken::Border), EMPTY_FRAME_BORDER_MIX);
-        let frame = Container::new(
-            Flex::row()
-                .with_main_axis_size(MainAxisSize::Max)
-                .with_main_axis_alignment(MainAxisAlignment::Center)
-                .with_child(content)
+        if let Some(subtitle) = subtitle.filter(|_| show_text) {
+            content = content.with_child(
+                ConstrainedBox::new(
+                    Text::new(subtitle)
+                        .with_theme_color(ColorToken::Muted, app)
+                        .with_font_size(13.0)
+                        .with_max_lines(2)
+                        .finish(),
+                )
+                .with_max_width(560.0)
                 .finish(),
-        )
-        .with_padding(EdgeInsets::uniform(padding))
-        .with_border(Border::all(1.0).with_border_color(border))
-        .with_corner_radius(app.theme.radius_px())
-        .finish();
+            );
+        }
+        // Keep the mark + greeting from being squeezed out when the pane is
+        // short: the block holds its own minimum height. No panel behind it:
+        // the welcome is the page itself.
+        let content = content.finish();
+        let content = if show_text || show_logo {
+            ConstrainedBox::new(content).with_min_height(168.0).finish()
+        } else {
+            content
+        };
 
-        // Two spacers in a 1:2 ratio put the frame a third of the slack down
-        // the pane and leave the rest below it. The outer flex claims the
-        // height it was given so the composer stays pinned to the bottom.
+        // No border, no card: the mark and words sit on the conversation page,
+        // a third down from the chrome, with the composer owning the bottom.
         Flex::column()
             .with_main_axis_size(MainAxisSize::Max)
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
@@ -954,24 +1219,40 @@ impl ChatView {
                 Flex::row()
                     .with_main_axis_size(MainAxisSize::Max)
                     .with_main_axis_alignment(MainAxisAlignment::Center)
-                    .with_child(
-                        Container::new(
-                            ConstrainedBox::new(frame)
-                                .with_max_width(EMPTY_FRAME_MAX_WIDTH)
-                                .finish(),
-                        )
-                        .with_padding(EdgeInsets::new(
-                            (margin - 20.0).max(0.0),
-                            0.0,
-                            (margin - 20.0).max(0.0),
-                            0.0,
-                        ))
-                        .finish(),
-                    )
+                    .with_child(content)
                     .finish(),
             )
-            .with_child(Spacer::new().with_flex(2.0).finish())
+            .with_child(Spacer::new().with_flex(1.15).finish())
             .finish()
+    }
+
+    /// A time-of-day greeting for the welcome surface: the OS local clock picks
+    /// the phrase, and the OS user name makes it personal when one is available.
+    fn welcome_greeting() -> String {
+        use chrono::{Datelike, Timelike};
+        let now = chrono::Local::now();
+        let name = std::env::var("USER")
+            .ok()
+            .map(|user| {
+                let user = user.split('.').next().unwrap_or(&user);
+                let mut chars = user.chars();
+                match chars.next() {
+                    Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                    None => String::new(),
+                }
+            })
+            .filter(|name| !name.is_empty() && name != "Root");
+        let who = name.map(|name| format!(" {name}")).unwrap_or_default();
+        let weekend = matches!(now.weekday(), chrono::Weekday::Sat | chrono::Weekday::Sun);
+        let friday = now.weekday() == chrono::Weekday::Fri;
+        match now.hour() {
+            5..=11 => format!("Good morning{who}. What should we build today?"),
+            12..=16 if friday => format!("Hey{who}. What are we shipping before the weekend?"),
+            12..=16 => format!("Hey{who}. What should we build this afternoon?"),
+            17..=21 if weekend => format!("Evening{who}. What are we building this weekend?"),
+            17..=21 => format!("Evening{who}. What should we ship tonight?"),
+            _ => format!("Still up{who}? What are we building?"),
+        }
     }
 
     /// The conversation's own footer, at the end of its transcript: fork it
@@ -996,22 +1277,35 @@ impl ChatView {
             return None;
         }
         // A turn that is still in flight — including one suspended on a
-        // command decision — has no closing row yet: forking the conversation
-        // and its spend are read after the agent has finished, not while it is
-        // still working.
-        if self.turn_status.is_in_flight() || self.composer_proposal.is_some() {
+        // command decision — has no closing fork/usage row yet: forking the
+        // conversation and its spend are read after the agent has finished, not
+        // while it is still working. The running-work summary is different: it
+        // reports live work, so it is drawn while that work runs, with or
+        // without the closing row under it.
+        let in_flight = self.turn_status.is_in_flight() || self.composer_proposal.is_some();
+        if in_flight {
             self.forget_usage_open();
-            return None;
         }
-        let has_usage = !self.usage.is_empty();
+        let has_usage = !in_flight && !self.usage.is_empty();
         // The empty slot is not a disclosure: a stale open flag from an earlier
         // conversation must not open a panel of invented figures (or re-open
         // one on the next completed turn).
         if !has_usage {
             self.forget_usage_open();
         }
-        let has_fork = self.on_fork.is_some();
-        if !has_fork && !has_usage {
+        let has_fork = !in_flight && self.on_fork.is_some();
+        let has_insert = self.on_insert_into_main.is_some();
+        let summary = (!self.running_work.is_empty()).then(|| {
+            RunningWorkSummary::new(
+                self.running_work.clone(),
+                self.running_work_open.clone(),
+                self.running_work_overlay.clone(),
+                self.on_stop_running_work.clone(),
+                app,
+            )
+            .finish()
+        });
+        if summary.is_none() && !has_fork && !has_usage && !has_insert {
             return None;
         }
         let sm = app.theme.spacing_px(SpacingToken::Sm);
@@ -1026,7 +1320,42 @@ impl ChatView {
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
             .with_spacing(sm);
 
-        if let Some(cb) = self.on_fork.clone() {
+        if let Some(cb) = self.on_insert_into_main.clone() {
+            // The side question's way into the main thread: a footer action in
+            // the same muted pill family as Fork, at the end of the side
+            // transcript.
+            let insert = HoverRow::new(
+                Flex::row()
+                    .with_spacing(4.0)
+                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                    .with_child(
+                        Icon::new("side-question")
+                            .with_size(chat_typography::PILL_ICON)
+                            .with_theme_color(ColorToken::Muted, app)
+                            .finish(),
+                    )
+                    .with_child(
+                        Text::new("Insert into main conversation")
+                            .with_theme_color(ColorToken::Muted, app)
+                            .with_font_family(chat_typography::chat_font(app))
+                            .with_font_size(chat_typography::ROW_SIZE)
+                            .with_line_height(chat_typography::ROW_TIGHT_LH)
+                            .finish(),
+                    )
+                    .finish(),
+            )
+            .with_padding(pill_padding)
+            .with_corner_radius(pill_radius)
+            .with_on_click(move || (cb.borrow_mut())())
+            .finish();
+            row = row.with_child(
+                Tooltip::new(insert, "Insert this side question into the main conversation")
+                    .with_position(TooltipPosition::Above)
+                    .finish(),
+            );
+        }
+
+        if let Some(cb) = self.on_fork.clone().filter(|_| has_fork) {
             let fork = HoverRow::new(
                 Flex::row()
                     .with_spacing(4.0)
@@ -1094,7 +1423,7 @@ impl ChatView {
             // nothing for the details surface.
             let panel = (*open.borrow()).then(|| self.build_usage_panel(app));
             row = row.with_child(UsagePopover::new(pill, open, panel).finish());
-        } else {
+        } else if has_fork {
             // Nothing reported yet: the slot stays, saying so, so the footer of
             // a conversation that has run turns reads the same as one that has
             // not — with no number invented to fill it. It is a reading, not a
@@ -1138,13 +1467,30 @@ impl ChatView {
         // row, since it is what the anchored content ends on: without it the
         // affordances are pressed onto the input card, which reads as
         // the input's chrome rather than as the tail of the message above them.
+        let mut footer = Flex::column()
+            .with_main_axis_size(MainAxisSize::Min)
+            // Stretch gives the affordance row the transcript's full width;
+            // its own main-axis End puts Fork/usage on the right text edge.
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_spacing(2.0);
+        // The summary closes the agent's reply, just above the branch/fork and
+        // usage affordances.
+        if let Some(summary) = summary {
+            footer = footer.with_child(summary);
+        }
+        if has_fork || has_usage || has_insert {
+            // Fork/usage sit on the transcript's LEFT text edge (inside the
+            // 15 px gutter), never past the text's right limit.
+            let row = Flex::row()
+                .with_main_axis_size(MainAxisSize::Max)
+                .with_main_axis_alignment(MainAxisAlignment::Start)
+                .with_child(row.finish())
+                .finish();
+            footer = footer.with_child(row);
+        }
         Some(
             Padding::new(
-                Flex::column()
-                    .with_main_axis_size(MainAxisSize::Min)
-                    .with_cross_axis_alignment(CrossAxisAlignment::Start)
-                    .with_child(row.finish())
-                    .finish(),
+                footer.finish(),
                 EdgeInsets::new(0.0, 0.0, 0.0, md),
             )
             .finish(),
@@ -1421,6 +1767,7 @@ impl ChatView {
         // Clear the previous frame's panel now, so a dismissed list can never
         // keep taking pointer events through the view's dispatch.
         *self.composer_slash_overlay.borrow_mut() = Default::default();
+        *self.running_work_overlay.borrow_mut() = Default::default();
 
         // The pane's chrome is its own full-width band, OUTSIDE the content
         // lane: the topbar (the height the floating bar takes) and the work
@@ -1488,6 +1835,17 @@ impl ChatView {
             let mut message_column = Flex::column()
                 .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
                 .with_spacing(spacing);
+            // The top-edge sentinel scrolls with the content and is the first
+            // row of the loaded page, so it is reachable exactly by reaching
+            // the start of history.
+            if let Some(edge) = history_edge_row(
+                app,
+                self.history_status,
+                self.history_has_more,
+                self.on_load_older.clone(),
+            ) {
+                message_column = message_column.with_child(edge);
+            }
             // An inline notice (e.g. "No API key configured") leads the
             // transcript instead of floating over the app as a dialog.
             if let Some(notice) = self.notice.take() {
@@ -1496,8 +1854,12 @@ impl ChatView {
             // The rows the sticky turn header reads: the latest user message and
             // the next prompt after it, recorded as they paint.
             let sticky = StickyTurn::for_messages(&self.messages);
-            let mut turn_index = 0usize;
-            for (index, message) in self.messages.iter().enumerate() {
+            let forward = fold_signature(
+                &self.tool_fold.borrow(),
+                &self.card_fold.borrow(),
+                &self.reasoning_expanded.borrow(),
+            );
+            let build_bubble = |message: &ChatMessage| -> Box<dyn Element> {
                 let on_action = self.on_action.clone();
                 let fragments = message.fragments.clone();
                 let mut bubble = ChatMessageBubble::new(message.role, fragments)
@@ -1510,6 +1872,13 @@ impl ChatView {
                     .with_sub_agents(self.sub_agents.clone())
                     .with_sub_agent_model(self.sub_agent_model.clone())
                     .with_spinner_phase(self.spinner_phase)
+                    .with_knowledge_work(self.knowledge_work)
+                    .with_animations(self.animations)
+                    .with_work_summary(message.work_summary.clone())
+                    .with_work_span(
+                        message.work_started_at.clone(),
+                        message.work_finished_at.clone(),
+                    )
                     .with_global_terminal_filter(self.global_terminal_filter.clone())
                     .with_on_copy_terminal(self.on_copy_terminal.clone())
                     .with_on_action(move |action| {
@@ -1520,43 +1889,145 @@ impl ChatView {
                 if self.transcript_selection.is_some() {
                     bubble = bubble.with_text_selection(self.text_recording.clone());
                 }
-                let mut bubble = bubble.finish();
                 if message.role == ChatRole::User {
-                    if let Some(slot) = turn_slots.get(turn_index).cloned() {
-                        bubble = TurnProbe::new(bubble, slot).finish();
+                    if let (Some(origin), Some(callback)) =
+                        (self.side_origin.clone(), self.on_show_origin.clone())
+                    {
+                        bubble = bubble.with_origin_header(origin, move || {
+                            (callback.borrow_mut())()
+                        });
                     }
-                    turn_index += 1;
                 }
-                message_column = message_column.with_child(sticky.probe(index, bubble));
+                bubble.finish()
+            };
+            // Batch completed turns: the fold map is app-owned, and a folded
+            // turn is one compact row instead of every message it holds. The
+            // newest turn is always drawn: it is the one being read or streamed.
+            let batches = turn_batches(&self.messages);
+            let last_batch = batches.len().saturating_sub(1);
+            let folds = self.turn_fold.borrow().clone();
+            let mut retained_keys = std::collections::HashSet::new();
+            let mut turn_index = 0usize;
+            for (batch_index, (key, start, end)) in batches.iter().enumerate() {
+                let folded = batch_index < last_batch && folds.get(key).copied().unwrap_or(false);
+                if folded {
+                    turn_index += self.messages[*start..=*end]
+                        .iter()
+                        .filter(|message| message.role == ChatRole::User)
+                        .count();
+                    message_column = message_column.with_child(folded_turn_row(
+                        app,
+                        key,
+                        end - start + 1,
+                        self.turn_fold.clone(),
+                    ));
+                    continue;
+                }
+                for index in *start..=*end {
+                    let message = &self.messages[index];
+                    let row_key = message
+                        .id
+                        .clone()
+                        .unwrap_or_else(|| format!("anon-{index}-{}", message.revision));
+                    retained_keys.insert(row_key.clone());
+                    let signature = row_signature(message, forward);
+                    let bubble: Box<dyn Element> = match &self.row_cache {
+                        Some(cache) => {
+                            let element = cache
+                                .borrow_mut()
+                                .element(&row_key, signature, || build_bubble(message));
+                            MemoizedElement::new(element).finish()
+                        }
+                        None => build_bubble(message),
+                    };
+                    let mut bubble = bubble;
+                    // The reveal sits outside the row cache: the target can
+                    // change between frames, and its probe must be mounted on
+                    // the frame that is about to paint the row.
+                    if let Some(reveal) = self.reveal.as_ref() {
+                        if message.id.as_deref() == Some(reveal.message_id.as_str()) {
+                            bubble = RevealProbe::new(bubble, reveal.geometry.clone()).finish();
+                        }
+                    }
+                    if message.role == ChatRole::User {
+                        if let Some(slot) = turn_slots.get(turn_index).cloned() {
+                            bubble = TurnProbe::new(bubble, slot).finish();
+                        }
+                        turn_index += 1;
+                    }
+                    message_column = message_column.with_child(sticky.probe(index, bubble));
+                }
             }
-            // DSH closes a completed assistant turn with its changed-files
-            // card. The counts come from the turn's own recorded tool diffs, so
-            // a turn that changed nothing draws no card; a running turn has no
-            // closing card yet.
+            if let Some(cache) = &self.row_cache {
+                cache.borrow_mut().retain(&retained_keys);
+            }
+            // DSH closes a completed assistant turn with its artifact card
+            // (when this turn wrote a `.goble` document) directly above its
+            // changed-files card. Both read only the last assistant turn: an
+            // artifact or diff from an earlier turn is never redrawn here, and
+            // a running turn has no closing cards yet.
             if !matches!(self.turn_status, TurnStatus::Busy { .. }) {
-                let last_assistant = self
+                // The closing cards belong to the WHOLE completed turn, not
+                // only its last assistant message: tool calls are compressed
+                // into one "Worked for …" row earlier in the turn, while the
+                // final answer is the last assistant message. Summarise every
+                // assistant message after the turn's user prompt, newest first
+                // for the artifact order the Artifacts list uses.
+                let turn_start = self
                     .messages
                     .iter()
+                    .rposition(|message| message.role == ChatRole::User)
+                    .map(|index| index + 1)
+                    .unwrap_or(0);
+                let turn_messages = self
+                    .messages
+                    .iter()
+                    .skip(turn_start)
+                    .filter(|message| message.role == ChatRole::Assistant);
+                let turn_artifacts: Vec<_> = turn_messages
+                    .clone()
                     .rev()
-                    .find(|message| message.role == ChatRole::Assistant);
-                if let Some(summary) = last_assistant
-                    .and_then(changed_files_for_message)
-                    .filter(|summary| !summary.is_empty())
+                    .flat_map(|message| message.artifacts.iter().cloned())
+                    .collect();
+                let summary = turn_messages
+                    .rev()
+                    .find_map(changed_files_for_message)
+                    .filter(|summary| !summary.is_empty());
+                let mut closing =
+                    Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
+                let mut has_closing = false;
+                // The card is drawn even on a host that has not wired an
+                // opener (a standalone transcript); its click is then inert
+                // rather than the card silently disappearing.
+                let on_open = self.on_open_artifact.clone().unwrap_or_else(|| {
+                    Rc::new(RefCell::new(|_: String| {})) as Rc<RefCell<dyn FnMut(String)>>
+                });
+                for artifact in &turn_artifacts {
+                    closing = closing.with_child(build_artifact_card(
+                        app,
+                        artifact,
+                        Rc::clone(&on_open),
+                    ));
+                    has_closing = true;
+                }
+                if let (Some(summary), Some(on_review)) =
+                    (summary, self.on_review_changes.clone())
                 {
-                    if let Some(on_review) = self.on_review_changes.clone() {
-                        message_column = message_column.with_child(
-                            Padding::new(
-                                build_changed_files_card(
-                                    app,
-                                    &summary,
-                                    self.changed_files_open.clone(),
-                                    on_review,
-                                ),
-                                EdgeInsets::new(20.0, 0.0, 20.0, 0.0),
-                            )
-                            .finish(),
-                        );
-                    }
+                    closing = closing.with_child(build_changed_files_card(
+                        app,
+                        &summary,
+                        self.changed_files_open.clone(),
+                        on_review,
+                    ));
+                    has_closing = true;
+                }
+                if has_closing {
+                    closing = closing.with_spacing(8.0);
+                    message_column = message_column.with_child(
+                        // The closing cards share the composer's column width:
+                        // no extra side inset beyond the content lane.
+                        closing.finish(),
+                    );
                 }
             }
             // A failed turn says why under the messages it belongs to. The
@@ -1685,7 +2156,20 @@ impl ChatView {
             // shorter than the pane is flushed to the end of it, so the last
             // message sits on the input (warp-new) instead of leaving the gap
             // between it and the input on screen.
-            let transcript = Scrollable::new(
+            // The reader reaching the loaded page's top edge asks the app for
+            // the next older page. The app owns the debounce and the request
+            // status; the view only says the wheel arrived at the edge.
+            let near_top: Option<Rc<RefCell<dyn FnMut(f32, f32)>>> =
+                self.on_load_older.clone().map(|load| {
+                    let status = self.history_status;
+                    let has_more = self.history_has_more;
+                    Rc::new(RefCell::new(move |offset: f32, _max: f32| {
+                        if has_more && status.can_request() && offset <= HISTORY_EDGE_THRESHOLD {
+                            (load.borrow_mut())();
+                        }
+                    })) as Rc<RefCell<dyn FnMut(f32, f32)>>
+                });
+            let mut transcript_view = Scrollable::new(
                 Padding::new(
                     message_column.finish(),
                     EdgeInsets::new(15.0, 0.0, 15.0, 0.0),
@@ -1694,8 +2178,11 @@ impl ChatView {
                 Axis::Vertical,
             )
             .with_state(self.scroll.clone())
-            .with_bottom_anchor(true)
-            .finish();
+            .with_bottom_anchor(true);
+            if let Some(callback) = near_top {
+                transcript_view = transcript_view.with_on_scroll(callback);
+            }
+            let transcript = transcript_view.finish();
             // The surface records what its text elements painted and draws the
             // selection over them; it is also the box the pointer is read
             // against, so a press outside the transcript clears the selection.
@@ -1770,6 +2257,9 @@ impl ChatView {
             // The files the attach control picked: one chip per file, over the
             // editor they belong to.
             .with_attachments(self.composer_attachments.clone())
+            // A queued Side Question rides above the input as the tinted blue
+            // chip; the composer's footer below is left exactly as it was.
+            .with_queued_insert(self.queued_insert.clone())
             // A waiting command hides the input below, so this focus state
             // only describes the composer while the pane is free to type.
             .with_focused(self.composer_focused)
@@ -1784,7 +2274,14 @@ impl ChatView {
             // terminal pane's bar is built from this same widget in this same
             // order, so switching a pane between the shell and its agent view
             // moves nothing but the text in the editor.
-            .with_context_above_editor(true)
+            //
+            // The Pie-style context row (environment / folder / branch) only
+            // introduces a conversation that has not started: it is drawn over
+            // the editor while the transcript is empty and retires as soon as
+            // the first message exists. Everything else about the composer —
+            // editor, attach, model, effort, teamwork, footer and hints — is
+            // the same rich card in both states.
+            .with_context_above_editor(self.messages.is_empty())
             // The agent bar is the pane's bottom surface, like the shell bar:
             // it spans the pane instead of carrying a gutter of its own, so
             // both surfaces space the input the same way.
@@ -1816,6 +2313,10 @@ impl ChatView {
         if let Some(placeholder) = self.composer_placeholder.clone() {
             composer = composer.with_placeholder(placeholder);
         }
+        if let Some(callback) = self.on_dismiss_queued_insert.clone() {
+            composer =
+                composer.with_on_dismiss_queued_insert(move || (callback.borrow_mut())());
+        }
         // The main input sits a few pixels lower than the shared card's
         // standard gutter (owner: the chat composer should come down while the
         // footer row and the lane stay exactly where they are). A caller that
@@ -1838,8 +2339,8 @@ impl ChatView {
         if let Some(label) = self.composer_model_label.clone() {
             composer = composer.with_model_label(label);
         }
-        if let Some(path) = self.composer_path.clone() {
-            composer = composer.with_path_label(path);
+        if let Some(label) = self.composer_dir_label.clone() {
+            composer = composer.with_dir_label(label);
         }
         // The host a bound shell session is on, named over the editor with the
         // directory and branch it belongs beside (S2). A local session draws
@@ -1916,6 +2417,13 @@ impl ChatView {
                 self.composer_harness_menu_open.clone(),
                 move |idx| (cb.borrow_mut())(idx),
             );
+            if let (Some(index), Some(highlight), Some(keyboard)) = (
+                self.composer_harness_submenu_index.clone(),
+                self.composer_harness_submenu_highlight.clone(),
+                self.composer_harness_submenu_keyboard.clone(),
+            ) {
+                composer = composer.with_harness_submenu_state(index, highlight, keyboard);
+            }
         }
         if let Some(cb) = self.on_select_dir_item.clone() {
             composer = composer.with_dir_menu(
@@ -2021,9 +2529,6 @@ impl ChatView {
             // the answer settles it. The turn-status row stays as the mark
             // that the turn is suspended.
             if !waiting {
-                if let Some(pill) = self.project_pill.take() {
-                    column = column.with_child(pill);
-                }
                 let composer: Box<dyn Element> = match slash_panel {
                     Some(panel) => ComposerOverlay::new(composer, Some(panel))
                         // Keep the exact anchor the in-flow band had: the
@@ -2136,7 +2641,11 @@ impl ChatView {
     pub(super) fn expand_latest_fold(&mut self) -> bool {
         let mut fold = self.tool_fold.borrow_mut();
         for message in self.messages.iter().rev() {
-            let targets = tool_fold_targets(&message.tool_calls, &*fold);
+            let targets = tool_fold_targets(
+                &message.tool_calls,
+                &*fold,
+                message.work_started_at.is_some() || message.work_summary.is_some(),
+            );
             for target in targets.into_iter().rev() {
                 match target {
                     ToolFoldTarget::Group { key, .. } => {
@@ -2177,7 +2686,11 @@ impl ChatView {
     pub(super) fn collapse_latest_fold(&mut self) -> bool {
         let mut fold = self.tool_fold.borrow_mut();
         for message in self.messages.iter().rev() {
-            let targets = tool_fold_targets(&message.tool_calls, &*fold);
+            let targets = tool_fold_targets(
+                &message.tool_calls,
+                &*fold,
+                message.work_started_at.is_some() || message.work_summary.is_some(),
+            );
             for target in targets.into_iter().rev() {
                 match target {
                     ToolFoldTarget::Group { key, .. } => {

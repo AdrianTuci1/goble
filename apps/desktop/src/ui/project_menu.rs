@@ -8,6 +8,7 @@ use std::rc::Rc;
 use goble_ui::elements::PopupMenuItem;
 
 use super::actions::UiActions;
+use super::new_project::{NewProjectAction, NewProjectTarget};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ProjectMenuContext {
@@ -55,13 +56,18 @@ pub(crate) fn items(
 /// parents and never reach here.
 pub(crate) fn on_select(actions: &UiActions, context: ProjectMenuContext, index: usize) {
     match (context, index) {
-        (_, 2) => match context {
-            ProjectMenuContext::Projects => (actions.on_add_workspace.borrow_mut())(),
-            ProjectMenuContext::Conversations => {
-                (actions.on_new_project_conversation.borrow_mut())()
-            }
-            ProjectMenuContext::Composer => (actions.on_bind_project.borrow_mut())(),
-        },
+        // New Project is the same modal on every surface: the dialog chooses
+        // the folder or resource, and its target says whether the pick binds
+        // the composer's conversation, starts a conversation or adds a
+        // workspace.
+        (_, 2) => {
+            let target = match context {
+                ProjectMenuContext::Projects => NewProjectTarget::Projects,
+                ProjectMenuContext::Conversations => NewProjectTarget::Conversations,
+                ProjectMenuContext::Composer => NewProjectTarget::Composer,
+            };
+            (actions.on_new_project.borrow_mut())(NewProjectAction::Open(target));
+        }
         (ProjectMenuContext::Conversations, 3) => (actions.on_create_submit.borrow_mut())(),
         (ProjectMenuContext::Composer, 3) => (actions.on_clear_project.borrow_mut())(),
         _ => {}

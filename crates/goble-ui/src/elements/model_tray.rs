@@ -205,6 +205,25 @@ fn flat_models(harnesses: &[ModelTrayHarness]) -> Vec<(usize, &ModelTrayModel)> 
         .collect()
 }
 
+/// The models the model pane's search field lets through, in catalogue order.
+/// A blank query keeps every model; otherwise the name and id are matched
+/// case-insensitively, the way a filter field in a picker is expected to work.
+fn visible_models<'a>(
+    flat: &[(usize, &'a ModelTrayModel)],
+    search: &str,
+) -> Vec<(usize, usize, &'a ModelTrayModel)> {
+    let query = search.trim().to_lowercase();
+    flat.iter()
+        .enumerate()
+        .filter(|(_, (_, model))| {
+            query.is_empty()
+                || model.name.to_lowercase().contains(&query)
+                || model.id.to_lowercase().contains(&query)
+        })
+        .map(|(index, (owner, model))| (index, *owner, *model))
+        .collect()
+}
+
 /// The model a pane runs, when the catalogue still holds it.
 fn model_by_id<'a>(harnesses: &'a [ModelTrayHarness], id: &str) -> Option<&'a ModelTrayModel> {
     flat_models(harnesses)
@@ -258,6 +277,10 @@ impl ModelTrayState {
         self.pane = ModelTrayPane::Root;
         self.cell = 0;
         self.cell_active = false;
+        // A new open starts with a clean filter: the search row belongs to the
+        // model pane of this opening, not to the one before it.
+        self.search.clear();
+        self.model_offset = 0.0;
         self.row = list
             .iter()
             .position(|(_, candidate)| candidate.id == model)
@@ -333,6 +356,9 @@ pub enum ModelTrayKey {
     /// Enter/Tab on a thinking row: apply the level at that index, named by the
     /// id its harness reports (`off`, `on`).
     AcceptLevel(String),
+    /// A printable character or Backspace reached the model pane's search
+    /// field; the pane re-filtered itself around the new query.
+    Filtered,
     /// Escape from the root pane: put the menu away.
     Close,
 }
@@ -368,7 +394,8 @@ pub fn handle_tray_key(
         state.seed(harnesses, current_model, current_level);
     }
     state.clamp(harnesses, current_model);
-    let total = flat_models(harnesses).len();
+    let flat = flat_models(harnesses);
+    let visible = visible_models(&flat, &state.search);
     let levels = model_by_id(harnesses, current_model)
         .map(|model| model.thinking.len())
         .unwrap_or(0);
@@ -418,8 +445,17 @@ pub fn handle_tray_key(
                     state.cell_active = true;
                 }
                 ModelTrayPane::Model => {
-                    if total > 0 {
-                        state.row = wrap(state.row, delta, total);
+                    if !visible.is_empty() {
+                        // `row` is a catalogue index; the arrow moves through
+                        // the rows the search let through and lands on the
+                        // catalogue row that follows in that order.
+                        let selected = flat.get(state.row).map(|(_, model)| model.id.as_str());
+                        let position = visible
+                            .iter()
+                            .position(|(_, _, model)| Some(model.id.as_str()) == selected)
+                            .unwrap_or(0);
+                        let next = wrap(position, delta, visible.len());
+                        state.row = visible[next].0;
                         // The levels belong to the model row above them.
                         state.level = 0;
                     }
@@ -431,6 +467,58 @@ pub fn handle_tray_key(
                 }
             }
             ModelTrayKey::Moved
+        }
+        "Home" | "End" => {
+            match state.pane {
+                ModelTrayPane::Root => {
+                    let cells = if levels == 0 { 1 } else { 2 };
+                    state.cell = if key == "Home" { 0 } else { cells - 1 };
+                    state.cell_active = true;
+                }
+                ModelTrayPane::Model => {
+                    if let Some(index) = if key == "Home" {
+                        visible.first()
+                    } else {
+                        visible.last()
+                    } {
+                        state.row = index.0;
+                        state.level = 0;
+                    }
+                }
+                ModelTrayPane::Effort => {
+                    if levels > 0 {
+                        state.level = if key == "Home" { 0 } else { levels - 1 };
+                    }
+                }
+            }
+            ModelTrayKey::Moved
+        }
+        // Typing filters the model pane, the way DSH's model search field does.
+        // The query never reaches the editor: while the card is up this key
+        // belongs to the card.
+        "Backspace" if state.pane == ModelTrayPane::Model && !state.search.is_empty() => {
+            state.search.pop();
+            state.model_offset = 0.0;
+            state.row = visible_models(&flat, &state.search)
+                .first()
+                .map(|(index, _, _)| *index)
+                .unwrap_or(0);
+            state.level = 0;
+            ModelTrayKey::Filtered
+        }
+        character
+            if state.pane == ModelTrayPane::Model
+                && character.chars().count() == 1
+                && !character.chars().next().is_some_and(char::is_control) =>
+        {
+            state.search.push_str(character);
+            state.model_offset = 0.0;
+            state.row = visible_models(&flat, &state.search)
+                .first()
+                .map(|(index, _, _)| *index)
+                .unwrap_or(0);
+            state.level = 0;
+            ModelTrayKey::Filtered
         }
         _ => ModelTrayKey::Ignored,
     }
@@ -545,6 +633,13 @@ pub struct ModelTray {
     /// The most the card's body may take. The host passes the window's
     /// Overview cap; a bare tray uses the shared fallback.
     max_height: f32,
+    /// The cap actually used by the pane being built: `max_height`, further
+    /// reduced so the whole card fits between the window's edges and the chip.
+    /// Recomputed every layout, which is what re-measures the open card on a
+    /// window resize.
+    effective_max_height: f32,
+    /// The window the card flips and clamps inside, when the host published it.
+    window: Option<Vector2F>,
     panel: Option<Panel>,
     last_pointer: Option<Vector2F>,
     size: Option<Vector2F>,
@@ -584,6 +679,8 @@ impl ModelTray {
             on_select_model,
             on_select_level,
             max_height: max_height.max(popover::MIN_MAX_HEIGHT),
+            effective_max_height: max_height.max(popover::MIN_MAX_HEIGHT),
+            window: None,
             panel: None,
             last_pointer: None,
             size: None,
@@ -724,9 +821,11 @@ impl ModelTray {
     /// The natural height of the model list's rows, group headings included.
     fn model_list_height(&self) -> f32 {
         let flat = flat_models(&self.harnesses);
+        let search = self.state.borrow().search.clone();
+        let visible = visible_models(&flat, &search);
         let mut y = 0.0;
         let mut group: Option<usize> = None;
-        for (index, (owner, _)) in flat.iter().enumerate() {
+        for (index, (_, owner, _)) in visible.iter().enumerate() {
             if group != Some(*owner) {
                 if group.is_some() {
                     y += GROUP_GAP;
@@ -752,6 +851,10 @@ impl ModelTray {
     fn build_panel(&self, available: Option<f32>) -> Panel {
         let mut state = self.state.borrow().clone();
         let flat = flat_models(&self.harnesses);
+        // The list the search field lets through. The global index is kept in
+        // every row so the host's model callback still names the catalogue's
+        // model, not the filtered row's ordinal.
+        let visible = visible_models(&flat, &state.search);
         let levels = self.levels();
         let width = Self::card_width(available);
         let content_width = (width - CARD_PADDING * 2.0).max(0.0);
@@ -771,13 +874,13 @@ impl ModelTray {
                     });
                     y += ROW_HEIGHT + ROW_SPACING;
                 }
-                (y - ROW_SPACING + CARD_PADDING).min(self.max_height)
+                (y - ROW_SPACING + CARD_PADDING).min(self.effective_max_height)
             }
             ModelTrayPane::Effort => {
                 let content_height = levels.len() as f32 * ROW_HEIGHT;
                 let body = content_height.max(STATUS_HEIGHT);
                 let natural = EFFORT_LIST_TOP + body + CARD_PADDING;
-                let height = natural.min(self.max_height);
+                let height = natural.min(self.effective_max_height);
                 let viewport = (height - EFFORT_LIST_TOP - CARD_PADDING).max(0.0);
                 let max_offset = (content_height - viewport).max(0.0);
                 state.effort_offset = state.effort_offset.clamp(0.0, max_offset);
@@ -793,11 +896,8 @@ impl ModelTray {
                 }
                 self.state.borrow_mut().effort_offset = state.effort_offset;
                 for index in 0..levels.len() {
-                    let y = EFFORT_LIST_TOP + index as f32 * ROW_HEIGHT
-                        - state.effort_offset;
-                    if y + ROW_HEIGHT <= EFFORT_LIST_TOP
-                        || y >= height - CARD_PADDING + 0.01
-                    {
+                    let y = EFFORT_LIST_TOP + index as f32 * ROW_HEIGHT - state.effort_offset;
+                    if y + ROW_HEIGHT <= EFFORT_LIST_TOP || y >= height - CARD_PADDING + 0.01 {
                         continue;
                     }
                     rows.push(PanelRow {
@@ -818,7 +918,7 @@ impl ModelTray {
                 let mut laid_out: Vec<(PanelRowKind, f32, f32)> = Vec::new();
                 let mut y = 0.0;
                 let mut group: Option<usize> = None;
-                for (index, (owner, _model)) in flat.iter().enumerate() {
+                for (position, (global, owner, _model)) in visible.iter().enumerate() {
                     if group != Some(*owner) {
                         if group.is_some() {
                             y += GROUP_GAP;
@@ -826,27 +926,31 @@ impl ModelTray {
                         group = Some(*owner);
                         laid_out.push((PanelRowKind::Group(*owner), y, GROUP_HEIGHT));
                         y += GROUP_HEIGHT;
-                    } else {
+                    } else if position > 0 {
                         y += ROW_SPACING;
                     }
-                    laid_out.push((PanelRowKind::Model(index), y, ROW_HEIGHT));
+                    laid_out.push((PanelRowKind::Model(*global), y, ROW_HEIGHT));
                     y += ROW_HEIGHT;
                 }
-                let content_height = if flat.is_empty() {
-                    STATUS_HEIGHT
-                } else {
-                    y
-                };
+                let content_height = if visible.is_empty() { STATUS_HEIGHT } else { y };
                 let natural = MODEL_LIST_TOP + content_height + CARD_PADDING;
-                let height = natural.min(self.max_height);
+                let height = natural.min(self.effective_max_height);
                 let viewport = (height - MODEL_LIST_TOP - CARD_PADDING).max(0.0);
                 let max_offset = (content_height - viewport).max(0.0);
                 state.model_offset = state.model_offset.clamp(0.0, max_offset);
-                if !flat.is_empty() {
-                    let selected_index = state.row.min(flat.len() - 1);
+                if !visible.is_empty() {
+                    // The selected model is a catalogue row; find its place in
+                    // the filtered list to keep it in the viewport.
+                    let selected_id = flat
+                        .get(state.row.min(flat.len().saturating_sub(1)))
+                        .map(|(_, model)| model.id.clone());
+                    let selected_visible = selected_id
+                        .and_then(|id| visible.iter().position(|(_, _, model)| model.id == id))
+                        .unwrap_or(0);
+                    let selected_global = visible[selected_visible].0;
                     if let Some((_, selected_top, selected_height)) = laid_out
                         .iter()
-                        .find(|(kind, _, _)| *kind == PanelRowKind::Model(selected_index))
+                        .find(|(kind, _, _)| *kind == PanelRowKind::Model(selected_global))
                     {
                         let selected_bottom = *selected_top + *selected_height;
                         if *selected_top < state.model_offset {
@@ -860,9 +964,7 @@ impl ModelTray {
                 self.state.borrow_mut().model_offset = state.model_offset;
                 for (kind, top, row_height) in laid_out {
                     let y = MODEL_LIST_TOP + top - state.model_offset;
-                    if y + row_height <= MODEL_LIST_TOP
-                        || y >= height - CARD_PADDING + 0.01
-                    {
+                    if y + row_height <= MODEL_LIST_TOP || y >= height - CARD_PADDING + 0.01 {
                         continue;
                     }
                     rows.push(PanelRow {
@@ -950,6 +1052,23 @@ impl ModelTray {
         let origin = self.origin?;
         let panel = self.panel.as_ref()?;
         let mut x = origin.x() + panel.origin.x;
+        let mut y = origin.y() + panel.origin.y;
+        // A published window is the authority: DSH anchors this card above the
+        // chip, but when the window has no room above it the shared placement
+        // rule flips it below, and either way the whole casing stays inside the
+        // window rather than being cropped at the edge.
+        if let (Some(window), Some(trigger_size)) = (self.window, self.size) {
+            let placed = popover::place(
+                rectf(origin.x(), origin.y(), trigger_size.x, trigger_size.y),
+                panel.size,
+                rectf(0.0, 0.0, window.x, window.y),
+                popover::PlacementSide::Above,
+                popover::PlacementAlign::End,
+                CARD_GAP,
+            );
+            x = placed.rect.min_x();
+            y = placed.rect.min_y();
+        }
         if let Some(bounds) = self.bounds.as_ref().and_then(ModelTrayBounds::painted_rect) {
             // DSH insets the card 12pt inside the layout viewport
             // (`left: 12px; right: 12px`). The composer card is the native
@@ -968,7 +1087,7 @@ impl ModelTray {
             };
             x = x.clamp(left, right);
         }
-        Some((vec2f(x, origin.y() + panel.origin.y), panel.size))
+        Some((vec2f(x, y), panel.size))
     }
 
     /// The drawn panel's bounds in the frame's coordinates.
@@ -1113,6 +1232,7 @@ impl Element for ModelTray {
     ) -> Vector2F {
         let trigger_size = self.trigger.layout(constraint, ctx, app);
         self.size = Some(trigger_size);
+        self.window = app.window_size();
         if *self.open.borrow() {
             self.seed();
             // The composer publishes the width of the card this menu opens
@@ -1120,10 +1240,26 @@ impl Element for ModelTray {
             // the size it can actually paint in (DSH clamps its portaled card to
             // the layout viewport). A bare tray has no bounds and keeps its
             // design caps.
-            let available = self
+            let mut available = self
                 .bounds
                 .as_ref()
                 .and_then(ModelTrayBounds::available_width);
+            if let Some(window) = self.window {
+                let window_width = (window.x - popover::EDGE_MARGIN * 2.0).max(0.0);
+                available = Some(available.map_or(window_width, |width| width.min(window_width)));
+            }
+            // The card hangs off the chip: keep the gap and the trigger out of
+            // the window's own height so a shrunken window scrolls the list
+            // instead of painting the casing past the edge. The preferred side
+            // is chosen at paint (`placed_panel`), but the height is safe on
+            // either side.
+            self.effective_max_height = match self.window {
+                Some(window) => self.max_height.min(
+                    (window.y - popover::EDGE_MARGIN * 2.0 - CARD_GAP - trigger_size.y)
+                        .max(CARD_PADDING * 2.0),
+                ),
+                None => self.max_height,
+            };
             self.panel = Some(self.build_panel(available));
         } else {
             self.panel = None;
@@ -1186,7 +1322,10 @@ impl Element for ModelTray {
             let mut message_top = CARD_PADDING;
             if let Some(header) = header {
                 renderer.draw_text(
-                    Vector2F::new(card.min_x() + CARD_PADDING + ROW_PAD_X, card.min_y() + CARD_PADDING),
+                    Vector2F::new(
+                        card.min_x() + CARD_PADDING + ROW_PAD_X,
+                        card.min_y() + CARD_PADDING,
+                    ),
                     header,
                     GROUP_FONT_SIZE,
                     app.theme.color(ColorToken::Muted),
@@ -1198,9 +1337,7 @@ impl Element for ModelTray {
             renderer.draw_text(
                 Vector2F::new(
                     card.min_x() + CARD_PADDING + ROW_PAD_X,
-                    card.min_y()
-                        + message_top
-                        + (STATUS_HEIGHT - MODEL_LINE_HEIGHT).max(0.0) / 2.0,
+                    card.min_y() + message_top + (STATUS_HEIGHT - MODEL_LINE_HEIGHT).max(0.0) / 2.0,
                 ),
                 message,
                 LABEL_FONT_SIZE,
@@ -1605,19 +1742,15 @@ impl Element for ModelTray {
                             match state.pane {
                                 ModelTrayPane::Root => {}
                                 ModelTrayPane::Model => {
-                                    let viewport = (panel.height()
-                                        - MODEL_LIST_TOP
-                                        - CARD_PADDING)
-                                        .max(0.0);
+                                    let viewport =
+                                        (panel.height() - MODEL_LIST_TOP - CARD_PADDING).max(0.0);
                                     let max = (model_content - viewport).max(0.0);
                                     state.model_offset =
                                         (state.model_offset - delta.y).clamp(0.0, max);
                                 }
                                 ModelTrayPane::Effort => {
-                                    let viewport = (panel.height()
-                                        - EFFORT_LIST_TOP
-                                        - CARD_PADDING)
-                                        .max(0.0);
+                                    let viewport =
+                                        (panel.height() - EFFORT_LIST_TOP - CARD_PADDING).max(0.0);
                                     let max = (effort_content - viewport).max(0.0);
                                     state.effort_offset =
                                         (state.effort_offset - delta.y).clamp(0.0, max);
@@ -2324,6 +2457,140 @@ mod tests {
 
     /// The card's size stays inside DSH's casing bounds.
     #[test]
+    /// 890: typing in the model pane filters its rows and never reaches the
+    /// editor; Backspace widens the list again; Home/End move the highlight to
+    /// the ends of the filtered list.
+    #[test]
+    fn typing_filters_the_model_pane_and_home_end_move_its_highlight() {
+        let harnesses = harnesses();
+        let state = Rc::new(RefCell::new(ModelTrayState::default()));
+        {
+            let mut state = state.borrow_mut();
+            state.seed(&harnesses, "deepseek-flash", "off");
+            state.pane = ModelTrayPane::Model;
+        }
+
+        assert_eq!(
+            handle_tray_key(&key("c"), &harnesses, "deepseek-flash", "off", &state),
+            ModelTrayKey::Filtered
+        );
+        assert_eq!(state.borrow().search, "c");
+        assert_eq!(
+            state.borrow().row,
+            2,
+            "the only matching model is Claude Sonnet, a catalogue row"
+        );
+
+        let app = AppContext::default();
+        let tray = ComposerModelTray::new(
+            harnesses.clone(),
+            state.clone(),
+            Rc::new(RefCell::new(true)),
+        )
+        .with_current("deepseek-flash", "off");
+        let mut menu = tray.popup(Box::new(crate::elements::Empty::new()));
+        let texts = drawn_texts(&painted(&mut menu, &app, vec2f(100.0, 300.0)));
+        assert!(
+            texts.iter().any(|text| text == "Claude Sonnet"),
+            "{texts:?}"
+        );
+        assert!(
+            !texts
+                .iter()
+                .any(|text| text == "DeepSeek Flash" || text == "DeepSeek Pro"),
+            "the search filters the pane: {texts:?}"
+        );
+
+        assert_eq!(
+            handle_tray_key(
+                &key("Backspace"),
+                &harnesses,
+                "deepseek-flash",
+                "off",
+                &state
+            ),
+            ModelTrayKey::Filtered
+        );
+        assert!(state.borrow().search.is_empty());
+        let mut menu = tray.popup(Box::new(crate::elements::Empty::new()));
+        let texts = drawn_texts(&painted(&mut menu, &app, vec2f(100.0, 300.0)));
+        assert!(
+            texts.iter().any(|text| text == "DeepSeek Flash"),
+            "{texts:?}"
+        );
+        assert!(
+            texts.iter().any(|text| text == "Claude Sonnet"),
+            "{texts:?}"
+        );
+
+        assert_eq!(
+            handle_tray_key(&key("End"), &harnesses, "deepseek-flash", "off", &state),
+            ModelTrayKey::Moved
+        );
+        assert_eq!(state.borrow().row, 2, "End lands on the last catalogue row");
+        assert_eq!(
+            handle_tray_key(&key("Home"), &harnesses, "deepseek-flash", "off", &state),
+            ModelTrayKey::Moved
+        );
+        assert_eq!(state.borrow().row, 0, "Home goes back to the first row");
+    }
+
+    /// 888: the open model card re-measures and flips to stay inside a window
+    /// that shrinks under it.
+    #[test]
+    fn an_open_model_card_re_measures_and_flips_after_a_resize() {
+        let app = AppContext::default();
+        app.set_window_size(vec2f(800.0, 600.0));
+        let bounds = ModelTrayBounds::new();
+        bounds.set_width(500.0);
+        bounds.set_rect(rectf(12.0, 0.0, 500.0, 600.0));
+        let state = Rc::new(RefCell::new(ModelTrayState::default()));
+        {
+            let mut state = state.borrow_mut();
+            state.seeded = true;
+            state.pane = ModelTrayPane::Model;
+        }
+        let tray = ComposerModelTray::new(harnesses(), state, Rc::new(RefCell::new(true)))
+            .with_current("deepseek-flash", "off")
+            .with_bounds(bounds.clone());
+        let mut menu = tray.popup(Box::new(
+            crate::elements::Empty::new().with_size(vec2f(100.0, 28.0)),
+        ));
+
+        menu.layout(
+            SizeConstraint::loose(vec2f(800.0, 600.0)),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        menu.paint(vec2f(600.0, 300.0), &mut PaintContext::default(), &app);
+        let wide = menu.panel_bounds().expect("an open card has bounds");
+        assert!(wide.max_x() <= 800.0 - popover::EDGE_MARGIN + 0.01);
+        assert!(wide.max_y() <= 300.0 - CARD_GAP + 0.01);
+
+        app.set_window_size(vec2f(500.0, 300.0));
+        bounds.set_width(480.0);
+        bounds.set_rect(rectf(0.0, 0.0, 480.0, 280.0));
+        menu.layout(
+            SizeConstraint::loose(vec2f(500.0, 300.0)),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        menu.paint(vec2f(400.0, 200.0), &mut PaintContext::default(), &app);
+        let narrow = menu.panel_bounds().expect("the card after the resize");
+        assert!(
+            narrow.width() <= 500.0 - popover::EDGE_MARGIN * 2.0 + 0.01,
+            "the card narrowed with the window: {narrow:?}"
+        );
+        assert!(
+            narrow.height() <= 300.0 - popover::EDGE_MARGIN * 2.0 + 0.01,
+            "the card windowed its list to the shorter window: {narrow:?}"
+        );
+        assert!(narrow.min_x() >= popover::EDGE_MARGIN - 0.01);
+        assert!(narrow.min_y() >= popover::EDGE_MARGIN - 0.01);
+        assert!(narrow.max_x() <= 500.0 - popover::EDGE_MARGIN + 0.01);
+        assert!(narrow.max_y() <= 300.0 - popover::EDGE_MARGIN + 0.01);
+    }
+
     fn the_card_stays_inside_its_design_bounds() {
         let tray = ComposerModelTray::new(
             harnesses(),
@@ -2486,7 +2753,10 @@ mod tests {
             .with_on_toggle_teamwork(move |value| *report.borrow_mut() = Some(value));
         let mut menu = tray.popup(Box::new(crate::elements::Empty::new()));
         let commands = painted(&mut menu, &app, vec2f(100.0, 300.0));
-        assert!(state.borrow().teamwork, "the persisted value wins on reopen");
+        assert!(
+            state.borrow().teamwork,
+            "the persisted value wins on reopen"
+        );
         assert!(
             drawn_texts(&commands).iter().any(|text| text == "On"),
             "the real Switch draws its on state: {:?}",

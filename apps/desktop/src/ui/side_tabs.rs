@@ -9,22 +9,25 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use goble_ui::elements::conversation_list_item::truncate_with_ellipsis;
 use goble_ui::elements::interactive::contains;
 use goble_ui::elements::{
     AppContext, CrossAxisAlignment, Element, EventContext, Flex, Icon, LayoutContext, MainAxisSize,
     PaintContext, Point, SizeConstraint, Text,
 };
+use goble_ui::platform::BrowserFavicon;
 use goble_ui::event::{DispatchedEvent, BUTTON_PRIMARY};
 use goble_ui::geometry::{rectf, vec2f, PointF, RectF, Size2F, Vector2F};
 use goble_ui::platform::text_atlas::FontWeight;
 use goble_ui::theme::ColorToken;
 
 use crate::state::{SideTabAction, SideTabKind};
+use crate::ui::browser::{browser_tab_label, FaviconIcon};
 use crate::ui::{UiActions, UiSnapshot};
 
 /// A chip's glyph and label sizes. The strip is chrome-scale: it sits in the
 /// 43 pt side section, not in the panel body.
-const TAB_ICON_SIZE: f32 = 13.0;
+const TAB_ICON_SIZE: f32 = 14.0;
 const TAB_FONT_SIZE: f32 = 12.5;
 const TAB_PADDING_X: f32 = 8.0;
 const TAB_PADDING_Y: f32 = 5.0;
@@ -80,18 +83,26 @@ pub fn build_tab_strip(
         let on_select = actions.on_side_tab.clone();
         let on_close = actions.on_side_tab.clone();
         let selected = index == state.active_side_tab;
+        // 1016: the Browser chip names the live page, not the substrate.
+        let (label, favicon) = if *kind == SideTabKind::Browser {
+            (Some(browser_tab_label(state)), state.browser_favicon.clone())
+        } else if *kind == SideTabKind::FileTab {
+            (
+                state
+                    .side_file_tab
+                    .as_deref()
+                    .map(|path| path.rsplit('/').next().unwrap_or(path).to_string()),
+                None,
+            )
+        } else {
+            (None, None)
+        };
         row = row.with_child(
             SideTabChip::new(
                 app,
                 *kind,
-                if *kind == SideTabKind::FileTab {
-                    state
-                        .side_file_tab
-                        .as_deref()
-                        .map(|path| path.rsplit('/').next().unwrap_or(path).to_string())
-                } else {
-                    None
-                },
+                label,
+                favicon,
                 selected,
                 true,
                 move || (on_select.borrow_mut())(SideTabAction::Select(index)),
@@ -131,6 +142,11 @@ pub fn swipe_content(
 struct SideTabChip {
     icon: Box<dyn Element>,
     label: Box<dyn Element>,
+    /// The untruncated label. `Text` only hard-clips, so `layout` replaces it
+    /// with an ellipsized run when the strip gives the chip less than its
+    /// natural width (1018).
+    label_text: String,
+    label_token: ColorToken,
     close: Box<dyn Element>,
     closeable: bool,
     selected: bool,
@@ -149,6 +165,7 @@ impl SideTabChip {
         app: &AppContext,
         kind: SideTabKind,
         label: Option<String>,
+        favicon: Option<BrowserFavicon>,
         selected: bool,
         closeable: bool,
         on_select: impl FnMut() + 'static,
@@ -159,11 +176,16 @@ impl SideTabChip {
         } else {
             ColorToken::Muted
         };
-        let icon = Icon::new(kind.icon())
-            .with_size(TAB_ICON_SIZE)
-            .with_theme_color(token, app)
-            .finish();
-        let label = Text::new(label.unwrap_or_else(|| kind.title().to_string()))
+        let icon: Box<dyn Element> = if kind == SideTabKind::Browser {
+            FaviconIcon::new(app, favicon, TAB_ICON_SIZE, token).finish()
+        } else {
+            Icon::new(kind.icon())
+                .with_size(TAB_ICON_SIZE)
+                .with_theme_color(token, app)
+                .finish()
+        };
+        let label_text = label.unwrap_or_else(|| kind.title().to_string());
+        let label = Text::new(label_text.clone())
             .with_font_size(TAB_FONT_SIZE)
             .with_weight(FontWeight::Medium)
             .with_theme_color(token, app)
@@ -176,6 +198,8 @@ impl SideTabChip {
         Self {
             icon,
             label,
+            label_text,
+            label_token: token,
             close,
             closeable,
             selected,
@@ -245,6 +269,16 @@ impl Element for SideTabChip {
             ctx,
             app,
         );
+        // 1018: a long page title ends in an ellipsis rather than a hard clip.
+        let shown = truncate_with_ellipsis(&self.label_text, TAB_FONT_SIZE, 1.2, max_label_width);
+        if shown != self.label_text {
+            self.label = Text::new(shown)
+                .with_font_size(TAB_FONT_SIZE)
+                .with_weight(FontWeight::Medium)
+                .with_theme_color(self.label_token, app)
+                .with_max_lines(1)
+                .finish();
+        }
         self.label_size = self.label.layout(
             SizeConstraint::new(
                 Vector2F::zero(),
@@ -675,6 +709,7 @@ mod tests {
             app,
             kind,
             label.map(ToString::to_string),
+            None,
             selected,
             closeable,
             move || select.set(select.get() + 1),
@@ -1224,4 +1259,131 @@ mod tests {
         assert!(size.y > 0.0);
         assert!(texts.iter().any(|text| text == "Open a file from Explorer"));
     }
+    fn browser_favicon() -> BrowserFavicon {
+        BrowserFavicon {
+            source: "https://www.google.com/favicon.ico".to_string(),
+            width: 14,
+            height: 14,
+            frame_seq: 1,
+            data: std::sync::Arc::from(vec![255u8; 14 * 14 * 4].into_boxed_slice()),
+        }
+    }
+
+    /// 1016/1017: the Browser chip draws the page title and the page favicon,
+    /// not the static "Browser" substrate label.
+    #[test]
+    fn a_browser_chip_draws_the_page_title_and_favicon() {
+        let app = AppContext::default();
+        let mut chip = SideTabChip::new(
+            &app,
+            SideTabKind::Browser,
+            Some("Google".to_string()),
+            Some(browser_favicon()),
+            true,
+            true,
+            || {},
+            || {},
+        );
+        let size = chip.layout(
+            SizeConstraint::loose(vec2f(300.0, 40.0)),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        let commands = paint_chip(&mut chip, &app, None);
+        assert!(
+            commands
+                .iter()
+                .any(|command| matches!(command, RenderCommand::DrawText { text, .. } if text == "Google")),
+            "the chip names the page: {commands:?}"
+        );
+        let image = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawImage {
+                    rect,
+                    source,
+                    width,
+                    height,
+                    ..
+                } if source.starts_with("browser-favicon:") => {
+                    Some((*rect, *width, *height))
+                }
+                _ => None,
+            })
+            .expect("the chip draws the page favicon");
+        assert_eq!((image.1, image.2), (14, 14));
+        assert_eq!(image.0.width(), 14.0, "the favicon is 14 pt wide");
+        assert_eq!(image.0.height(), 14.0, "the favicon is 14 pt tall");
+        assert_eq!(
+            image.0.min_y(),
+            (size.y - 14.0) / 2.0,
+            "the favicon is centred in the chip"
+        );
+        assert!(
+            !commands.iter().any(|command| matches!(command, RenderCommand::FillRect { rect, .. } if (*rect == image.0))),
+            "the favicon has no white plate behind it"
+        );
+    }
+
+    /// 1017: a page with no favicon yet keeps the globe, so the chip never
+    /// reserves the icon space with nothing in it.
+    #[test]
+    fn a_browser_chip_without_an_icon_falls_back_to_the_globe() {
+        let app = AppContext::default();
+        let mut chip = SideTabChip::new(
+            &app,
+            SideTabKind::Browser,
+            Some("example.com".to_string()),
+            None,
+            true,
+            true,
+            || {},
+            || {},
+        );
+        let _ = chip.layout(
+            SizeConstraint::loose(vec2f(300.0, 40.0)),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        let commands = paint_chip(&mut chip, &app, None);
+        assert!(commands.iter().any(
+            |command| matches!(command, RenderCommand::DrawIcon { name, .. } if name == "globe")
+        ));
+    }
+
+    /// 1018: a page title that does not fit the strip ends in an ellipsis; the
+    /// chip does not hard-clip the run mid-glyph.
+    #[test]
+    fn a_long_page_title_ellipsizes_in_the_chip() {
+        let app = AppContext::default();
+        let long =
+            "Google Translate - A very long document title that cannot fit the side panel chip";
+        let mut chip = SideTabChip::new(
+            &app,
+            SideTabKind::Browser,
+            Some(long.to_string()),
+            Some(browser_favicon()),
+            true,
+            true,
+            || {},
+            || {},
+        );
+        let size = chip.layout(
+            SizeConstraint::loose(vec2f(150.0, 40.0)),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        assert!(size.x <= 150.0);
+        let commands = paint_chip(&mut chip, &app, None);
+        let label = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .expect("the chip draws its label");
+        assert_ne!(label, long, "the long title is shortened");
+        assert!(label.ends_with('…'), "the shortened title is ellipsized: {label:?}");
+    }
+
 }

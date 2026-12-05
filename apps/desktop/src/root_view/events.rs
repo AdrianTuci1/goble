@@ -57,6 +57,7 @@ impl RootView {
                         .map(|started| started.elapsed());
                     crate::telemetry::turn_finished(&outcome, ran_for);
                     state.finish_turn(pane_id, outcome);
+                    state.persist_read_conversations(&desktop);
                     // The turn ended: the card reads the finished reply (and
                     // the subject it names) now, before a queued prompt starts
                     // the next turn and makes the conversation live again.
@@ -116,6 +117,7 @@ impl RootView {
                             &cwd,
                             Some(state.selected_harness.as_str()),
                             pane_session,
+                            state.pane_controls(pane_id).approval_mode.harness_mode(),
                         ) {
                             log::warn!("auto-submit queued prompt failed: {e}");
                         } else {
@@ -173,41 +175,12 @@ impl RootView {
                     >(payload)
                     {
                         state.apply_command_proposed(&proposal);
-                        // The pane's approval mode decides whether the turn
-                        // suspends at all: always-approve runs the first
-                        // candidate at once, plan refuses it, and the two
-                        // review modes leave the card for the user.
-                        if let Some(pane_id) = state.pane_for_chat_event(&proposal.chat_id) {
-                            let decision = match state.pane_controls(pane_id).approval_mode {
-                                goble_ui::ApprovalMode::AlwaysApprove => proposal
-                                    .candidates
-                                    .first()
-                                    .cloned()
-                                    .map(goble_core::harness::CommandDecision::Approve),
-                                goble_ui::ApprovalMode::Plan => {
-                                    Some(goble_core::harness::CommandDecision::Reject(
-                                        "Plan mode: command execution is disabled.".to_string(),
-                                    ))
-                                }
-                                goble_ui::ApprovalMode::Manual
-                                | goble_ui::ApprovalMode::AutoReview => None,
-                            };
-                            if let Some(decision) = decision {
-                                // The approval mode made this decision, not the
-                                // user, and the outcome counts the same way.
-                                crate::telemetry::approval_decision(&decision);
-                                match desktop.resume_command_chat_turn(&proposal.chat_id, decision)
-                                {
-                                    Ok(_) => {
-                                        state.resume_command_decision(pane_id, &proposal.id);
-                                        state.agent_busy = true;
-                                    }
-                                    Err(e) => {
-                                        log::warn!("resume_command_chat_turn failed: {e}")
-                                    }
-                                }
-                            }
-                        }
+                        // The harness already applied the pane's mode: a
+                        // proposal only reaches here when the selected mode
+                        // (Default for a sensitive command, Auto after a
+                        // refusal, or Requires review) wants the user's
+                        // decision. The view must not second-guess it with a
+                        // mode of its own.
                     }
                     state.refresh_messages(&desktop);
                 }
@@ -358,7 +331,9 @@ impl RootView {
                 // another writer) is pulled into the page and the app's typed
                 // config here. The service already reloaded its own cache, so
                 // this is the one cheap read per change.
-                "settings:changed" | "settings:file-changed" => state.refresh_settings(&desktop),
+                "settings:changed" | "settings:file-changed" => {
+                    state.refresh_settings_all(&desktop)
+                }
                 "executions:updated" => {
                     self.projects_state.borrow_mut().refresh(&desktop);
                     // Sessions/projects come from the store; re-derive the tree
@@ -390,3 +365,5 @@ fn worker_status_serving(status: &str) -> bool {
         Ok(WorkerStatus::Online | WorkerStatus::Idle)
     )
 }
+
+

@@ -21,7 +21,7 @@ pub use platform::current as platform_current;
 pub use color::{hsv_to_rgb, rgb_to_hsv, ColorU};
 pub use elements::{
     AgentCard, Align, Alignment, AppContext, ApprovalMode, AskUserCard, AskUserUi, Avatar, AvatarShape, Axis,
-    Border, Button, ButtonVariant, Caption, ChatAction, ChatComposer, ChatFragment,
+    Border, Button, ButtonVariant, Caption, ChatAction, ChatArtifact, ChatComposer, ChatFragment,
     ChatFragmentKind, ChatHeader, ChatLayout, ChatMessage, ChatMessageBubble, ChatRole, ChatSidebar,
     CommandProposalUi,
     Checkbox, Chip, Clipped,
@@ -41,10 +41,11 @@ pub use elements::{
     SelectableElement, Sidebar,
     SidebarItem, SizeConstraint, Sheet, Spacer, SplitNode, Stack, SubAgentPanel, SubAgentRow, SubAgentRowStatus,
     Switch, Tab, TabBar, TerminalBlock,
-    TerminalData, TerminalFilter, TerminalLine, TerminalLineKind, TerminalStatus, Text, TextArea,
+    RunningWorkItem, RunningWorkKind, TerminalData, TerminalFilter, TerminalLine,
+    TerminalLineKind, TerminalStatus, Text, TextArea,
     TextInput,
     ToolCall, ToolDisplayMode, tool_fold_key,
-    ThreadListItem, ToggleButton, Toolbar, Topbar, TopbarButton, TranscriptSelection,
+    SelectionMove, ThreadListItem, ToggleButton, Toolbar, Topbar, TopbarButton, TranscriptSelection,
     TurnActivity, TurnStatus,
     TurnStatusFooter, Vector2FExt, WorkDock, WorkGroup, WorkKind, WorkKindCount, WorkRow,
     WorkSection,
@@ -57,7 +58,7 @@ pub use geometry::{rectf, size2f, vec2f, PointF, RectF, Size2F, Vector2F};
 pub use elements::{ModelTray, ModelTrayHarness, ModelTrayModel, ModelTrayState};
 pub use elements::diff::{ReviewTab as ReviewTabElement, ReviewTabState as ReviewTabOptions};
 pub use syntax::highlight;
-pub use views::chat_view::ChatView;
+pub use views::chat_view::{ChatView, MessageReveal};
 pub use views::chat_view::ComposerModelTray;
 pub use views::settings_view::{SettingsPage, SettingsView};
 pub use views::thread_list_view::{ThreadKind, ThreadListEntry, ThreadListView};

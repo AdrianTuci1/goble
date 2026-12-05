@@ -25,12 +25,12 @@ use crate::theme::{ColorToken, FontFamily};
 
 const CARD_RADIUS: f32 = 12.0;
 const HAIRLINE: f32 = 1.0;
-const TITLE_SIZE: f32 = 15.0;
+const TITLE_SIZE: f32 = 14.0;
 const ROW_SIZE: f32 = 13.0;
 const ROW_LINE: f32 = 20.0;
-const ROW_PAD_X: f32 = 14.0;
-const ROW_PAD_Y: f32 = 9.0;
-const HEADER_PAD_Y: f32 = 11.0;
+const ROW_PAD_X: f32 = 16.0;
+const ROW_PAD_Y: f32 = 6.0;
+const HEADER_PAD_Y: f32 = 7.0;
 
 pub(super) fn build_changed_files_card(
     app: &AppContext,
@@ -106,7 +106,7 @@ fn build_header(
             Text::new(title)
                 .with_font_family(chat_typography::chat_font(app))
                 .with_font_size(TITLE_SIZE)
-                .with_line_height(22.0 / TITLE_SIZE)
+                .with_line_height(20.0 / TITLE_SIZE)
                 .with_weight(FontWeight::Medium)
                 .with_theme_color(ColorToken::Text, app)
                 .with_max_lines(1)
@@ -115,19 +115,10 @@ fn build_header(
         .with_child(stats)
         .with_child(chevron)
         .finish();
-    // The header (and its chevron) collapses/expands the whole card.
-    let left = {
-        let expanded = expanded.clone();
-        HoverRow::new(left)
-            .with_padding(EdgeInsets::new(4.0, 4.0, 4.0, 4.0))
-            .with_corner_radius(6.0)
-            .with_on_click(move || {
-                let next = !*expanded.borrow();
-                *expanded.borrow_mut() = next;
-            })
-            .finish()
-    };
-
+    // The ENTIRE header is one hover/click target: both columns (title and
+    // Review) and its full height. The text gets a small inset; Review is a
+    // compact button inside the same band.
+    // The whole header (both columns, Review included) is one hover band.
     let content = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
@@ -135,14 +126,29 @@ fn build_header(
         .with_child(Expanded::new(left).finish())
         .with_child(review_button(app, on_review))
         .finish();
-    Container::new(content)
-        .with_padding(EdgeInsets::new(
-            ROW_PAD_X,
-            HEADER_PAD_Y,
-            ROW_PAD_X,
-            HEADER_PAD_Y,
-        ))
-        .finish()
+    let header = {
+        let expanded = expanded.clone();
+        let mut row = HoverRow::new(content)
+            .with_padding(EdgeInsets::new(
+                ROW_PAD_X,
+                HEADER_PAD_Y,
+                ROW_PAD_X,
+                HEADER_PAD_Y,
+            ))
+            .with_corner_radius(CARD_RADIUS)
+            .with_hover_token(ColorToken::Selected)
+            .with_on_click(move || {
+                let next = !*expanded.borrow();
+                *expanded.borrow_mut() = next;
+            });
+        // Expanded: only the card's top corners are rounded; collapsed: the
+        // header is the whole card, so its bottom follows the radius too.
+        if open {
+            row = row.with_top_rounded_hover();
+        }
+        row.finish()
+    };
+    Container::new(header).finish()
 }
 
 fn review_button(app: &AppContext, on_review: Rc<RefCell<dyn FnMut()>>) -> Box<dyn Element> {
@@ -164,9 +170,18 @@ fn review_button(app: &AppContext, on_review: Rc<RefCell<dyn FnMut()>>) -> Box<d
                 .finish(),
         )
         .finish();
-    HoverRow::new(content)
-        .with_padding(EdgeInsets::new(5.0, 10.0, 5.0, 10.0))
-        .with_corner_radius(8.0)
+    // One 1 px casing around the compact control.
+    let pill = Container::new(content)
+        .with_background(Fill::Solid(app.theme.color(ColorToken::SurfaceRaised)))
+        .with_border(Border::all(HAIRLINE).with_border_color(app.theme.color(ColorToken::Border)))
+        .with_corner_radius(7.0)
+        .with_padding(EdgeInsets::new(3.0, 6.0, 3.0, 6.0))
+        .finish();
+    HoverRow::new(pill)
+        // Painted above the header band: its own selected state makes the
+        // button read as the top layer when the pointer is on it.
+        .with_padding(EdgeInsets::default())
+        .with_corner_radius(7.0)
         .with_hover_token(ColorToken::Selected)
         .with_on_click(move || (on_review.borrow_mut())())
         .finish()
@@ -229,6 +244,8 @@ fn file_row(
             .finish(),
     )
     .with_padding(EdgeInsets::default())
+    // The row is a shortcut to Review, not a surface: no hover band.
+    .with_quiet_hover()
     .with_on_click(move || (on_review.borrow_mut())())
     .finish()
 }
@@ -346,33 +363,22 @@ fn counts(
     let mut row = Flex::row()
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(gap);
-    if added > 0 {
-        row = row.with_child(count_text(
+    // Both sides are always shown, including -0 when nothing was removed.
+    row = row
+        .with_child(count_text(
             format!("+{}", grouped(added)),
             ColorToken::Success,
             font_size,
             line_height,
             app,
-        ));
-    }
-    if removed > 0 {
-        row = row.with_child(count_text(
+        ))
+        .with_child(count_text(
             format!("-{}", grouped(removed)),
             ColorToken::Error,
             font_size,
             line_height,
             app,
         ));
-    }
-    if added == 0 && removed == 0 {
-        row = row.with_child(count_text(
-            "0".to_string(),
-            ColorToken::Muted,
-            font_size,
-            line_height,
-            app,
-        ));
-    }
     row.finish()
 }
 

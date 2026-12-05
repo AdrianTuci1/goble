@@ -1,11 +1,13 @@
-//! The shell's one rounded workspace surface.
+//! The shell's one rounded workspace sheet.
 //!
 //! The shell owns the sheet the main panel and the side panel sit on: it paints
-//! the `Surface` fill, the rounded outer corners and the free margin of the
-//! shell's own `Surface` band around it. The panels are flat children inside it — they
-//! paint their own backgrounds but no casing, border or radius of their own.
-//! The shared main/side-panel boundary is square and carries only the one
-//! hairline separator the split layout paints.
+//! the content fill, the rounded outer corners and the free margin of the
+//! shell's own grey `Surface` band around it. The sheet is flush to the sidebar
+//! on the LEFT and to the topbar on TOP; the only margin is the equal
+//! [`WORKSPACE_MARGIN`] on the RIGHT and BOTTOM edges. The panels are flat
+//! children inside it — they paint their own backgrounds but no casing, border
+//! or radius of their own. The shared main/side-panel boundary is square and
+//! carries only the one hairline separator the split layout paints.
 
 use goble_ui::elements::{
     AppContext, Container, EdgeInsets, Element, EventContext, LayoutContext, PaintContext, Point,
@@ -16,16 +18,19 @@ use goble_ui::geometry::{rectf, Vector2F};
 use goble_ui::theme::ColorToken;
 use goble_ui::ColorU;
 
-/// The free margin the workspace surface keeps from the shell (sidebar,
-/// topbar, window edges). It is painted with the shell's own `Surface`, the same
-/// grey as the topbar and the sidebar, so the content space reads as one light
-/// grey material around the sheet rather than a dark frame.
-pub const WORKSPACE_MARGIN: f32 = 0.0;
+/// The free margin the workspace sheet keeps from the shell on its RIGHT and
+/// BOTTOM edges (Pie's `WindowChromeMetrics.cardInset`). The sheet is flush to
+/// the sidebar and the topbar, so the leading and top edges keep no margin at
+/// all. The margin is painted with the shell's own grey `Surface` — the same
+/// material as the topbar and the sidebar — so the chrome reads as one
+/// continuous surface around the sheet.
+pub const WORKSPACE_MARGIN: f32 = 8.0;
 
-/// The workspace surface's outer corner radius. It is larger than a pane
-/// card's because it wraps BOTH panels; the shared main/side-panel boundary is
+/// The workspace sheet's outer corner radius (Pie's
+/// `WindowChromeMetrics.cardCornerRadius`). It is larger than a pane card's
+/// radius because it wraps BOTH panels; the shared main/side-panel boundary is
 /// square.
-const WORKSPACE_RADIUS: f32 = 0.0;
+pub const WORKSPACE_RADIUS: f32 = 12.0;
 
 /// The one rounded sheet the whole workspace (main panel + side panel) lives
 /// on. The shell renders this; the panels are flat children inside it.
@@ -40,19 +45,14 @@ struct WorkspaceSurface {
 
 impl WorkspaceSurface {
     fn new(child: Box<dyn Element>, app: &AppContext) -> Self {
-        // The content space reads as the shell's grey. Dark themes use the
-        // sidebar's `Surface`; the light theme's `Surface` is pure white, so it
-        // uses its own light grey (`Bg`) instead of a white frame.
-        // One flat dark surface for the whole pane area, edges included: no
-        // rounded sheet and no band, so the resize zone reads as the same
-        // black material as the panels.
-        // The 6 pt shell margin is the grey `Surface`; the 12 pt rounded sheet
-        // inside it is the black content material.
-        let backdrop = app.theme.color(ColorToken::ContentBg);
+        // The sheet is the content material (the black pane surface in the dark
+        // theme, white in the light one). The free right/bottom margin and the
+        // corner spandrels are the shell's grey `Surface`, the same material as
+        // the topbar and the sidebar.
         Self {
             child,
-            fill: app.theme.color(ColorToken::ContentBg),
-            backdrop,
+            fill: app.theme.secondary.unwrap_or_else(|| app.theme.color(ColorToken::Surface)),
+            backdrop: app.theme.color(ColorToken::Surface),
             radius: WORKSPACE_RADIUS,
             size: None,
             origin: None,
@@ -78,14 +78,24 @@ impl Element for WorkspaceSurface {
         let sheet = rectf(origin.x, origin.y, size.x, size.y);
         if let Some(renderer) = ctx.renderer.as_mut() {
             renderer.fill_rounded_rect(sheet, self.fill, self.radius);
+            // The panes are flush to the sheet on the left and top, and the
+            // pane frame's own gutter is pulled under the sheet by the pane
+            // area's negative inset. Clip them to the sheet's rectangle so
+            // nothing paints over the sidebar/topbar; the rounded corners are
+            // cut below.
+            renderer.clip_rect(sheet);
         }
         self.child.paint(origin, ctx, app);
         if let Some(renderer) = ctx.renderer.as_mut() {
+            renderer.pop_clip();
             // Cut what the children painted past the rounded path back to the
-            // outer shell colour. The band is one margin wide: the deepest
-            // spandrel of this radius is under 5 pt, so it stays in the free
-            // margin and never reaches the sidebar or topbar.
+            // shell colour. The band is one margin wide: the deepest spandrel
+            // of this radius is under 5 pt, so it stays in the free margin and
+            // never reaches the sidebar or topbar. The clip keeps the cut from
+            // painting over the chrome on the flush left/top edges; inside the
+            // sheet it leaves exactly the four corner spandrels.
             let band = WORKSPACE_MARGIN;
+            renderer.clip_rect(sheet);
             renderer.stroke_rect(
                 rectf(
                     sheet.min_x() - band,
@@ -97,9 +107,10 @@ impl Element for WorkspaceSurface {
                 band,
                 self.radius + band,
             );
-            // Flat workspace surface: no Border, no shadow/elevation. The
-            // sheet is part of the shell; panels sit flat inside it, separated
-            // only by the 1 pt hairline.
+            renderer.pop_clip();
+            // Flat workspace sheet: no Border, no shadow/elevation. The sheet
+            // is part of the shell; panels sit flat inside it, separated only
+            // by the 1 pt hairline.
         }
     }
 
@@ -125,11 +136,24 @@ impl Element for WorkspaceSurface {
     }
 }
 
-/// Wrap `content` in the shell's workspace sheet and its free margin. The
-/// main and side panels are handed in as flat children.
-pub fn build_workspace_surface(app: &AppContext, content: Box<dyn Element>) -> Box<dyn Element> {
+/// Wrap `content` in the shell's workspace sheet. The sheet is flush at the
+/// leading/top edges; the shell's grey `Surface` shows only in the equal
+/// [`WORKSPACE_MARGIN`] strip on the right/bottom and in the rounded corners.
+pub fn build_workspace_surface(
+    app: &AppContext,
+    content: Box<dyn Element>,
+    sidebar_left_inset: f32,
+) -> Box<dyn Element> {
     let sheet = WorkspaceSurface::new(content, app).finish();
     Container::new(sheet)
-        .with_padding(EdgeInsets::uniform(WORKSPACE_MARGIN))
+        .with_padding(EdgeInsets::new(
+            sidebar_left_inset,
+            0.0,
+            WORKSPACE_MARGIN,
+            WORKSPACE_MARGIN,
+        ))
+        .with_background(goble_ui::elements::Fill::Solid(
+            app.theme.color(ColorToken::Surface),
+        ))
         .finish()
 }

@@ -1474,6 +1474,7 @@ pub(crate) fn files_changed_rail(
         let path = file.path.clone();
         let absolute = file.absolute_path.clone();
         let sel = selected == Some(file.path.as_str());
+        let open_absolute = absolute.clone();
         let on_diff = actions.on_diff_panel.clone();
         let on_files = actions.on_open_file_side.clone();
         let row = Flex::row()
@@ -1521,7 +1522,9 @@ pub(crate) fn files_changed_rail(
         .with_selected(sel)
         .with_on_click(move || {
             (on_diff.borrow_mut())(pane_id, DiffPanelAction::Select(Some(path.clone())));
-            (on_diff.borrow_mut())(pane_id, DiffPanelAction::OpenFileTab(path.clone()));
+            // The file tab reads the real file, so the action carries the path
+            // on disk rather than git's repository-relative one.
+            (on_diff.borrow_mut())(pane_id, DiffPanelAction::OpenFileTab(open_absolute.clone()));
         })
         .finish();
         list = list.with_child(row);

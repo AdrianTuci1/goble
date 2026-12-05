@@ -307,6 +307,10 @@ pub fn command_approval_card(
     .with_min_height(26.0)
     .with_max_height(APPROVAL_EDITOR_MAX_HEIGHT)
     .finish();
+    // 836: the command is content inside the card, not the card's edge. Keep
+    // the same 12 px inset the header and footer use so the code block reads as
+    // an inset field and its rounded card edge stays clear.
+    let editor = Padding::new(editor, EdgeInsets::new(md, sm, md, sm)).finish();
 
     // The gestures live on the controls they trigger, so the hint keeps only
     // the one affordance the controls cannot show: the field is editable.
@@ -555,6 +559,36 @@ mod tests {
         assert!(
             title < command && run < command,
             "the header sits over the command"
+        );
+    }
+
+    #[test]
+    fn the_command_block_and_actions_keep_the_card_inner_padding() {
+        let proposal = proposal(&["git status --short --branch --untracked-files=all"]);
+        let state = state_for(&proposal);
+        let app = AppContext::default();
+        let mut element = command_approval_card(&proposal, &state, None, &app);
+        let commands = render_element(&mut element, vec2f(640.0, 300.0), &app);
+        let x = |needle: &str| {
+            commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. } if text == needle => {
+                        Some(origin.x)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{needle:?} is drawn"))
+        };
+        let title = x("OK if I run this command and read the output?");
+        let command = x("git status --short --branch --untracked-files=all");
+        let footer = x("click to edit");
+        assert!(title >= 12.0, "header is inset: {title}");
+        assert!(command >= 12.0, "command block is inset: {command}");
+        assert!(footer >= 12.0, "action row is inset: {footer}");
+        assert!(
+            (command - title).abs() < 1.0 && (footer - title).abs() < 1.0,
+            "header, command and actions share the inner scale: {title} / {command} / {footer}"
         );
     }
 

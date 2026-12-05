@@ -6,7 +6,7 @@
 //! `goble_core::config::SettingsPage` enumerates):
 //!
 //! General · Appearance · Providers · Connectors · Agent · Environments ·
-//! Hosts · Secrets · Shortcuts · Updates · Advanced · About.
+//! Hosts · Environment · Shortcuts · Updates · Advanced · About.
 //!
 //! A row this build cannot perform is rendered disabled with an honest status
 //! line ("Not available in this build · no OAuth sign-in"), never hidden and
@@ -16,13 +16,16 @@
 mod about;
 mod advanced;
 mod agent;
-mod appearance;
+pub mod appearance;
+
+pub use appearance::ADVANCED_FOLD_ID;
+mod browser;
 mod connectors;
+pub mod environment;
 mod environments;
 mod general;
 mod hosts;
 mod providers;
-mod secrets;
 mod shortcuts;
 mod updates;
 
@@ -41,11 +44,11 @@ pub fn page_model(page: super::super::SettingsCategory, state: &SettingsUiState)
         C::General => general::page(state),
         C::Appearance => appearance::page(state),
         C::Providers => providers::page(state),
-        C::Connectors => connectors::page(state),
+        C::Connectors => browser::page(state),
         C::Agent => agent::page(state),
         C::Environments => environments::page(state),
         C::Hosts => hosts::page(state),
-        C::Secrets => secrets::page(state),
+        C::Secrets => environment::page(state),
         C::Shortcuts => shortcuts::page(state),
         C::Updates => updates::page(state),
         C::Advanced => advanced::page(state),
@@ -259,6 +262,7 @@ pub fn form_section(state: &SettingsUiState) -> Option<SectionModel> {
         SettingsForm::Connector(form) => Some(connectors::connector_form_section(state, form)),
         SettingsForm::Host(form) => Some(hosts::host_form_section(state, form)),
         SettingsForm::Harness(form) => Some(providers::harness_form_section(state, form)),
+        SettingsForm::BrowserRules(form) => Some(browser::rules_form_section(state, form)),
     }
 }
 
@@ -286,6 +290,13 @@ pub fn control_text(row: &RowModel) -> String {
         ControlModel::Segmented {
             options, selected, ..
         } => options.get(*selected).cloned().unwrap_or_default(),
+        ControlModel::Disclosure { open, .. } => {
+            if *open {
+                "Open".to_string()
+            } else {
+                "Closed".to_string()
+            }
+        }
         ControlModel::ReadOnly { text } => text.clone(),
         ControlModel::KeyChips { keys, action, .. } => {
             let mut text = keys.join(" + ");

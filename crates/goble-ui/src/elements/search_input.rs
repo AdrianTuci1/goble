@@ -22,6 +22,9 @@ pub struct SearchInput {
     corner_radius: Option<f32>,
     /// The box's fill token; `None` keeps the historical `Surface`.
     background: Option<ColorToken>,
+    /// Whether the field strokes its casing. A popover's own search row is a
+    /// borderless band inside the panel.
+    border: bool,
     /// The insertion point, shared with the host so it survives the per-frame
     /// rebuild. Without one the field edits at the end of its value.
     caret: Option<Rc<RefCell<usize>>>,
@@ -44,6 +47,7 @@ impl SearchInput {
             text_size: None,
             corner_radius: None,
             background: None,
+            border: true,
             caret: None,
             on_change: None,
             on_focus_change: None,
@@ -125,6 +129,13 @@ impl SearchInput {
     /// capsule reads as part of the black panel instead of a grey box.
     pub fn with_background(mut self, token: ColorToken) -> Self {
         self.background = Some(token);
+        self
+    }
+
+    /// Draw (or omit) the field's 1px casing. A menu's own search row is a
+    /// borderless band that belongs to the panel.
+    pub fn with_border(mut self, border: bool) -> Self {
+        self.border = border;
         self
     }
 
@@ -258,10 +269,12 @@ impl SearchInput {
         if let Some(radius) = self.corner_radius {
             container = container.with_corner_radius(radius);
         }
-        if self.focused {
-            container = container.with_border(app.theme.color(ColorToken::Focus).into());
-        } else {
-            container = container.with_border(app.theme.color(ColorToken::Border).into());
+        if self.border {
+            if self.focused {
+                container = container.with_border(app.theme.color(ColorToken::Focus).into());
+            } else {
+                container = container.with_border(app.theme.color(ColorToken::Border).into());
+            }
         }
         self.root = Some(container.finish());
     }

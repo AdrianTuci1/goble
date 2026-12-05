@@ -34,6 +34,38 @@ fn chat_usage_reads_the_persisted_totals() {
 }
 
 #[test]
+fn a_turn_logs_the_selected_permission_mode_it_sent_to_the_harness() {
+    // The receipt the real app's log store keeps: the mode travels with the
+    // turn instead of being read from a default inside the harness.
+    let (_dir, state) = tmp_state();
+    let chat_id = state.create_chat("Modes", None, None).expect("create chat");
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let _handle = state
+        .run_chat_turn_with_permission(
+            &chat_id,
+            "hi",
+            "mock",
+            "",
+            "local",
+            "default",
+            &chat_id,
+            None,
+            None,
+            goble_core::harness::PermissionMode::Plan,
+            None,
+        )
+        .expect("the mode-aware turn starts");
+    let logs = state.get_logs();
+    assert!(
+        logs.iter().any(|entry| entry
+            .message
+            .contains("permission: turn on") && entry.message.ends_with("uses plan")),
+        "the app logs the mode it sent to the harness: {logs:?}"
+    );
+}
+
+#[test]
 fn run_chat_turn_unregistered_harness_errors() {
     // A harness id that was never registered must not silently fall back to
     // the internal harness; run_chat_turn surfaces the missing registration.
@@ -210,7 +242,9 @@ fn an_approved_command_runs_and_the_turn_finishes() {
     wait_for_bus_event(&bus, "chat:turn_finished");
     let tools = tool_messages(&store, &chat_id);
     assert!(
-        tools.iter().any(|t| t.contains("mock ran `echo hi`")),
+        tools
+            .iter()
+            .any(|t| t.contains("mock ran `echo`") && t.contains("hi")),
         "the approved command ran through the runner: {tools:?}"
     );
 }
@@ -520,6 +554,7 @@ fn chat_turn_carries_selected_medium_and_project() {
         "hi",
         "vm",
         "projects/vm",
+        goble_core::harness::PermissionMode::Plan,
     );
     assert_eq!(
         turn.medium_id,
@@ -530,5 +565,9 @@ fn chat_turn_carries_selected_medium_and_project() {
         turn.project_id,
         goble_harness_types::ProjectId::new("projects/vm"),
         "the turn must be scoped to the selected medium's project, not 'default'"
+    );
+    assert_eq!(
+        turn.permission_mode, "plan",
+        "the turn carries the selected approval mode, not a service default"
     );
 }

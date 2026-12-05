@@ -111,6 +111,11 @@ impl WorkerPaneSnapshot {
 pub struct PaneChatSnapshot {
     pub conversation_id: String,
     pub messages: Vec<UiChatMessage>,
+    /// Whether the store has older rows beyond the loaded page. The transcript
+    /// draws its top-edge sentinel while this is true (or while loading/errored).
+    pub history_has_more: bool,
+    /// The older-history request status the sentinel draws.
+    pub history_status: goble_ui::elements::HistoryLoadStatus,
     pub composer_draft: String,
     pub composer_path: String,
     /// Whether this pane's composer owns the keyboard.
@@ -124,6 +129,15 @@ pub struct PaneChatSnapshot {
     /// The files this pane's rich input carries (the attach control added
     /// them), drawn as chips over the editor.
     pub composer_attachments: Vec<String>,
+    /// The Side Question origin, when this pane is the side panel's Agent
+    /// transcript: the user bubbles lead with its main-conversation text and
+    /// Show action.
+    pub side_origin: Option<crate::state::SideQuestionOrigin>,
+    /// A Side Question queued into this pane's MAIN conversation: the tinted
+    /// blue chip above the composer.
+    pub queued_insert: Option<goble_ui::elements::QueuedInsertChip>,
+    /// A message row this pane should reveal after painting it (Show).
+    pub reveal: Option<goble_ui::MessageReveal>,
     pub pending_ask: Option<goble_ui::AskUserUi>,
     /// A command the harness suspended on for approval, rendered by the
     /// composer's proposal card (A5).
@@ -149,6 +163,9 @@ pub struct PaneChatSnapshot {
     /// call that spawned each child; the parent transcript's rows read their
     /// status, activity and elapsed time from these.
     pub sub_agents: HashMap<String, goble_ui::SubAgentRow>,
+    /// The live tasks and subagents the transcript's closing summary counts and
+    /// its hover popover lists. Empty when nothing runs.
+    pub running_work: Vec<goble_ui::RunningWorkItem>,
     /// The groups the pane's work dock lists: its in-flight workflows,
     /// sub-agents, tasks and watchers, each with its fold state. Empty when
     /// nothing is in flight, which draws no dock at all.
@@ -194,6 +211,16 @@ pub struct PaneChatSnapshot {
 /// turn is scoped to. The harness is window-wide; the directory and branch are
 /// the pane's own, read off the machine when their menus open. The menu open
 /// flags are app-owned so they survive the per-frame element rebuild.
+///
+/// The project tray's New Project row: choosing it opens the native folder
+/// chooser and binds the picked directory to the current conversation.
+pub const COMPOSER_NEW_PROJECT: &str = "__new_project__";
+/// The project tray's No Project row: clear the project and hide the branch
+/// chip in the composer.
+pub const COMPOSER_CLEAR_PROJECT: &str = "__clear_project__";
+/// The branch tray's "Work in a New Worktree" action.
+pub const COMPOSER_NEW_WORKTREE: &str = "__new_worktree__";
+
 #[derive(Clone, Debug)]
 pub struct ComposerContext {
     pub harness_label: String,
@@ -203,8 +230,16 @@ pub struct ComposerContext {
     pub harness_ids: Vec<String>,
     pub harness_items: Vec<PopupMenuItem>,
     pub harness_menu_open: Rc<RefCell<bool>>,
+    /// The environment tray's SSH Host flyout state and search field.
+    pub harness_submenu_index: Rc<RefCell<Option<usize>>>,
+    pub harness_submenu_highlight: Rc<RefCell<usize>>,
+    pub harness_submenu_keyboard: Rc<std::cell::Cell<bool>>,
+    pub ssh_menu_query: Rc<RefCell<String>>,
+    pub ssh_menu_caret: Rc<RefCell<usize>>,
     pub dir_ids: Vec<String>,
     pub dir_items: Vec<PopupMenuItem>,
+    /// The folder chip's label: the working directory's display name.
+    pub dir_label: String,
     pub dir_menu_open: Rc<RefCell<bool>>,
     /// The row the directory tray's keyboard highlight is on. App-owned so the
     /// highlight survives the per-frame rebuild.
@@ -232,6 +267,11 @@ pub struct UiSnapshot {
     pub current_tab: AppTab,
     pub conversations: Vec<ConversationEntry>,
     pub selected_id: Option<String>,
+    /// The active pane's conversation has no messages yet: the topbar hides
+    /// its More/Overview/side-panel launchers on that welcome surface.
+    pub active_conversation_empty: bool,
+    pub can_nav_back: bool,
+    pub can_nav_forward: bool,
     pub search_query: String,
     pub search_focused: bool,
     /// The search field's insertion point, shared with the element so the beam
@@ -240,6 +280,11 @@ pub struct UiSnapshot {
     pub new_conversation_draft: String,
     pub create_focused: bool,
     pub chat_messages: Vec<UiChatMessage>,
+    /// App-owned fold per completed turn, keyed by its first message id.
+    pub turn_fold: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<String, bool>>>,
+    /// App-owned per-message element cache, so a streaming turn rebuilds only
+    /// the row that changed.
+    pub chat_row_cache: std::rc::Rc<std::cell::RefCell<goble_ui::elements::ChatRowCache>>,
     /// A suspended agent question shown inline at the end of the transcript.
     pub pending_ask: Option<goble_ui::AskUserUi>,
     /// A prompt the user sent while the agent was busy, shown as a pending block.
@@ -258,6 +303,14 @@ pub struct UiSnapshot {
     pub llm_credential_source: Option<String>,
     /// 535: the active browser tab's URL (per-conversation state).
     pub browser_url: std::rc::Rc<std::cell::RefCell<String>>,
+    pub browser_url_draft: std::rc::Rc<std::cell::RefCell<String>>,
+    pub browser_url_focused: std::rc::Rc<std::cell::RefCell<bool>>,
+    /// 1015: the active page's document title. Empty until the WebView reports
+    /// one (or after navigation), when the chip falls back to the hostname.
+    pub browser_title: String,
+    /// 1017: the active page's favicon, drawn at the chip's leading edge and
+    /// inside the URL pill. `None` draws the globe.
+    pub browser_favicon: Option<goble_ui::platform::BrowserFavicon>,
     pub review_rail_width: std::rc::Rc<std::cell::RefCell<f32>>,
     pub review_uncommitted_open: std::rc::Rc<std::cell::RefCell<bool>>,
     pub review_commit_open: std::rc::Rc<std::cell::RefCell<bool>>,
@@ -425,6 +478,12 @@ pub struct UiSnapshot {
     /// Whether the rich input uses modal (vim) editing, and which pane states
     /// to read for the mode badge.
     pub vim_mode: bool,
+    /// Settings → General → Interface layout: which transcript presentation the
+    /// app draws. The stored work summary is already on each message, so this is
+    /// the only switch a live layout change flips.
+    pub interface_layout: crate::state::InterfaceLayout,
+    /// Whether ambient motion is suppressed (`[app] reduce_motion`).
+    pub reduce_motion: bool,
     /// Whether closing a file pane with unsaved edits saves it first instead
     /// of asking.
     pub auto_save_on_close: bool,
@@ -485,6 +544,11 @@ pub struct UiSnapshot {
     /// `0.25..=0.75`. Persisted in the pane layout and restored on startup
     /// (see `UiState::side_split_ratio`).
     pub side_split_ratio: f32,
+    /// The live `0..=1` width fraction of the side panel: `0` closed, `1`
+    /// fully open, or the eased midpoint while it is opening/closing. The
+    /// committed split share is `side_split_ratio`; this only scales it for the
+    /// transition.
+    pub side_panel_fraction: f32,
     /// Whether the shared main/side-panel boundary is being dragged.
     pub side_split_dragging: bool,
     /// The user's committed content-lane width PER PANE: a pane with an entry
@@ -502,6 +566,8 @@ pub struct UiSnapshot {
     pub content_lane_drag_edge: Option<LaneEdge>,
     /// Whether the left conversation sidebar is shown (the user's preference).
     pub sidebar_visible: bool,
+    /// 832: eased sidebar width (1 expanded, 0 retracted) for this frame.
+    pub sidebar_fraction: f32,
     /// The responsive layout's decisions for this frame: whether the sidebar is
     /// auto-collapsed, the secondary panels leave the view and only the active
     /// pane is drawn (see `state::ui_state::responsive`).
@@ -537,7 +603,6 @@ pub struct UiSnapshot {
     pub conversations_add_menu_open: Rc<RefCell<bool>>,
     pub automations_open: bool,
     pub automations_filter: std::rc::Rc<std::cell::Cell<usize>>,
-    pub automations_search: std::rc::Rc<std::cell::RefCell<String>>,
     pub automations_new_menu_open: std::rc::Rc<std::cell::RefCell<bool>>,
     pub automations_highlight: usize,
     pub project_menu_open: Rc<RefCell<bool>>,
@@ -561,7 +626,20 @@ pub struct UiSnapshot {
     /// pane's kind.
     pub side_file: Option<String>,
     pub side_file_tab: Option<String>,
+    /// Whether the side panel's file tab draws its file as formatted Markdown.
+    pub side_file_formatted: bool,
     pub side_files_show_explorer: bool,
+    /// 848: the side file tab's tree column.
+    pub side_file_tree_open: bool,
+    pub side_file_tree_width: std::rc::Rc<std::cell::RefCell<f32>>,
+    pub side_file_tree_resizing: std::rc::Rc<std::cell::RefCell<bool>>,
+    /// 849: the "Open File" spotlight's real recent files and its controls.
+    pub recent_files: Vec<crate::state::RecentFile>,
+    pub file_spotlight_open: bool,
+    pub file_spotlight_query: String,
+    pub file_spotlight_expanded: bool,
+    pub file_spotlight_selected: usize,
+    pub file_spotlight_scroll: std::rc::Rc<std::cell::RefCell<goble_ui::ScrollState>>,
     /// Q: the topbar spotlight window.
     pub spotlight: crate::ui::spotlight::SpotlightState,
     pub side_tab_add_menu_open: Rc<RefCell<bool>>,
@@ -592,9 +670,13 @@ pub struct UiSnapshot {
     /// newest last. Read from that conversation's own runtime rows, so the
     /// Overview's count and rows are real.
     pub side_questions: Vec<crate::state::SideQuestion>,
+    /// The active conversation's real Markdown artifacts, oldest first. Empty
+    /// is the honest empty state: no `.md` file was produced for it.
+    pub artifacts: Vec<crate::state::Artifact>,
     /// 640: the Overview sections expanded with "See all", by key, and the
     /// scroll offset of the section list under the pinned search header.
     pub overview_expanded_sections: Vec<String>,
+    pub overview_hidden_sections: Vec<String>,
     pub overview_scroll: Rc<RefCell<ScrollState>>,
     /// Whether the topbar workspace frame is in inline-rename mode.
     pub space_rename_editing: bool,
@@ -731,6 +813,8 @@ pub struct UiSnapshot {
     pub add_medium_draft: String,
     /// Whether the add-medium dialog's text field is focused.
     pub add_medium_focused: bool,
+    /// The Create Project modal's state (open, tab, target, resource tray).
+    pub new_project: crate::ui::new_project::NewProjectDialog,
     /// App-owned open flag for the terminal pane's "Run agent" menu, so the
     /// popup survives the per-frame element rebuild.
     pub terminal_run_agent_menu_open: Rc<RefCell<bool>>,
@@ -890,4 +974,14 @@ pub struct MediaSnapshot {
     pub selected_session: String,
     /// Keys of the tree branches currently expanded (medium / project nodes).
     pub expanded: Vec<String>,
+}
+
+impl UiSnapshot {
+    /// 908/909: whether an Overview/search section is enabled.
+    pub fn overview_section_enabled(&self, title: &str) -> bool {
+        !self
+            .overview_hidden_sections
+            .iter()
+            .any(|hidden| hidden == title)
+    }
 }

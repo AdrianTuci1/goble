@@ -1,4 +1,8 @@
-use crate::elements::{AppContext, Element, LayoutContext, PaintContext, Point, SizeConstraint};
+use goble_core::harness::ToolCallStatus;
+use crate::elements::{
+    AppContext, Element, LayoutContext, PaintContext, Point, SelectionMove, SelectionPoint,
+    SizeConstraint,
+};
 use crate::event::DispatchedEvent;
 use crate::geometry::Vector2F;
 
@@ -22,6 +26,29 @@ impl Element for ChatView {
         self.rebuild(app, header_height);
         let size = self.root.as_mut().unwrap().layout(constraint, ctx, app);
         self.size = Some(size);
+        // A reveal request is applied after the tree is measured: the target
+        // row's painted top (from the last frame) and the transcript's painted
+        // viewport give the offset that puts it near the top. The frame then
+        // paints at the new offset on the next pass; the host reads `applied`
+        // back and drops the request.
+        if let Some(reveal) = self.reveal.as_ref() {
+            if !*reveal.applied.borrow() {
+                if let Some(top) = *reveal.geometry.borrow() {
+                    let mut scroll = self.scroll.borrow_mut();
+                    if let Some(viewport) = scroll.painted_viewport() {
+                        let margin = 24.0;
+                        let max = scroll.max_offset();
+                        let target = (scroll.offset() + (top - viewport.min_y() - margin))
+                            .clamp(0.0, max);
+                        let delta = target - scroll.offset();
+                        if delta.abs() > 0.5 {
+                            scroll.scroll_by(delta);
+                        }
+                        *reveal.applied.borrow_mut() = true;
+                    }
+                }
+            }
+        }
         size
     }
 
@@ -43,6 +70,17 @@ impl Element for ChatView {
     /// frames itself while a child is still working.
     fn wants_animation(&self) -> bool {
         self.sub_agents.values().any(|row| row.is_running())
+            || (self.animations
+                && self.messages.iter().any(|message| {
+                    message
+                        .tool_calls
+                        .iter()
+                        .any(|call| matches!(call.status, ToolCallStatus::Pending | ToolCallStatus::Running))
+                }))
+            || self
+                .reveal
+                .as_ref()
+                .is_some_and(|reveal| !*reveal.applied.borrow())
     }
 
     fn dispatch_event(
@@ -63,6 +101,14 @@ impl Element for ChatView {
             _ => None,
         };
         if let Some(position) = pointer {
+            // The running-work popover is painted by the frame's last layer,
+            // outside this tree; a press on one of its cards belongs to that
+            // card (its Stop), not to a transcript row the card covers.
+            let running_work = self.running_work_overlay.borrow().panel_at(position);
+            if let Some(panel) = running_work {
+                panel.borrow_mut().dispatch_event(event, ctx, app);
+                return true;
+            }
             let panel = self.composer_slash_overlay.borrow().panel_at(position);
             if let Some(panel) = panel {
                 // The card owns every pointer event on its surface, even one
@@ -70,6 +116,85 @@ impl Element for ChatView {
                 // behind it reacts to the same press.
                 panel.borrow_mut().dispatch_event(event, ctx, app);
                 return true;
+            }
+        }
+
+        // Keyboard selection over the transcript. The composer owns the
+        // keyboard whenever it is focused, and a proposal/question card owns
+        // it while it waits on the user; only then does the transcript turn
+        // Shift+Arrow/Home/End and Cmd/Ctrl+C into a selection gesture.
+        if let (Some(selection), DispatchedEvent::KeyDown { key, modifiers }) =
+            (self.transcript_selection.as_ref(), event)
+        {
+            let transcript_keyboard = self.pane_active
+                && !self.composer_focused
+                && self.composer_proposal.is_none()
+                && self.pending_ask.is_none();
+            if transcript_keyboard {
+                let copy_chord = (modifiers.command || modifiers.ctrl)
+                    && !modifiers.shift
+                    && !modifiers.alt
+                    && key.eq_ignore_ascii_case("c");
+                if copy_chord {
+                    let copied = selection.borrow().selected_text();
+                    if let Some(text) = copied {
+                        if let Some(copy) = self.on_copy_terminal.as_ref() {
+                            (copy.borrow_mut())(text);
+                            return true;
+                        }
+                    }
+                }
+                let movement = if modifiers.shift
+                    && !modifiers.ctrl
+                    && !modifiers.command
+                    && !modifiers.alt
+                {
+                    match key.as_str() {
+                        "ArrowLeft" => Some(SelectionMove::Left),
+                        "ArrowRight" => Some(SelectionMove::Right),
+                        "ArrowUp" => Some(SelectionMove::Up),
+                        "ArrowDown" => Some(SelectionMove::Down),
+                        "Home" => Some(SelectionMove::Home),
+                        "End" => Some(SelectionMove::End),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                if let Some(movement) = movement {
+                    // A selection that is already live extends from its own
+                    // frozen text. With no selection (or after a plain click)
+                    // the caret the click left is the anchor; with no caret at
+                    // all the direction picks the end it can travel from.
+                    let needs_text = selection.borrow().text().is_empty();
+                    if needs_text {
+                        let recording = self.text_recording.borrow().clone();
+                        if recording.is_empty() {
+                            return false;
+                        }
+                        let point = match selection.borrow().cursor() {
+                            Some(point) => recording.clamp_point(point),
+                            None => match movement {
+                                SelectionMove::Left | SelectionMove::Up | SelectionMove::Home => {
+                                    recording.end_point()
+                                }
+                                SelectionMove::Right
+                                | SelectionMove::Down
+                                | SelectionMove::End => SelectionPoint::new(0, 0),
+                            },
+                        };
+                        selection.borrow_mut().begin_keyboard(recording, point);
+                    }
+                    let mut selection = selection.borrow_mut();
+                    let Some(current) = selection.cursor() else {
+                        return false;
+                    };
+                    let next = selection.text().move_point(current, movement);
+                    if next != current {
+                        selection.extend_keyboard(next);
+                    }
+                    return true;
+                }
             }
         }
 

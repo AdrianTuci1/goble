@@ -280,6 +280,32 @@ pub struct AppConfig {
     pub vim_mode: Option<bool>,
     /// Send a prompt immediately while a turn runs instead of queueing it.
     pub send_immediately: Option<bool>,
+    /// The Settings → General interface layout: `knowledge-work` or
+    /// `software-engineering`. Absent means the product default, Software
+    /// Engineering.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interface_layout: Option<String>,
+    /// Whether ambient motion (spinners, the running-tool shimmer) is off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reduce_motion: Option<bool>,
+    /// The interface font family: `Google Sans` (the bundled default), or one
+    /// of the other bundled families (`Roboto`, `Hack`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_family: Option<String>,
+    /// Small holiday details through Jan 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seasonal_touches: Option<bool>,
+    /// The widest the conversation column grows: `narrow`, `default`, `wide`
+    /// or `fill`. Absent means the product default, `default`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conversation_width: Option<String>,
+    /// Show the context-window/quota indicator beside the composer's send
+    /// button.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_quota_indicator: Option<bool>,
+    /// Optimize the interface and terminal output for screen readers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub screen_reader_mode: Option<bool>,
 }
 
 impl AppConfig {
@@ -688,6 +714,13 @@ impl Default for McpServerConfig {
 pub struct ThemeConfig {
     #[serde(default = "default_true")]
     pub dark: bool,
+    /// System / Light / Dark. Absent derives the mode from `dark`, so an old
+    /// file keeps its exact appearance.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    /// `default` or `strong`, the Appearance page's contrast boost.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub contrast: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub accent: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -710,6 +743,8 @@ impl Default for ThemeConfig {
     fn default() -> Self {
         Self {
             dark: true,
+            mode: None,
+            contrast: None,
             accent: None,
             primary: None,
             secondary: None,

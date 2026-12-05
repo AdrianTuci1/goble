@@ -4,12 +4,15 @@ use std::rc::Rc;
 
 use super::read_excerpt::{read_excerpt, read_excerpt_column, EXPANDED_LINE_CAP};
 use super::tool_call::{argument_str, tool_body_row, tool_body_span_row};
-use crate::elements::chat_content::{SubAgentRow, SubAgentRowStatus, ToolCall, ToolDisplayMode};
+use crate::elements::chat_content::{
+    ChatAction, SubAgentRow, SubAgentRowStatus, ToolCall, ToolDisplayMode,
+};
 use crate::elements::chat_typography;
 use crate::elements::{
-    parse_unified_diff, Axis, ConstrainedBox, Container, CrossAxisAlignment, Diff, DiffLine,
-    DiffLineKind, EdgeInsets, Element, Flex, Hunk, InlineText, Padding, ScrollState, Scrollable,
-    TerminalData, TerminalLine, TerminalStatus, TextSpan,
+    parse_unified_diff, Axis, Border, Clipped, ConstrainedBox, Container, CrossAxisAlignment, Diff,
+    DiffLine, DiffLineKind, Divider, EdgeInsets, Element, Flex, Hunk, Icon, InlineText, Padding,
+    ScrollState, Scrollable, TerminalData, TerminalLine, TerminalStatus, Text, TextSpan,
+    TopbarButton,
 };
 use crate::platform::text_atlas::FontWeight;
 use crate::theme::{ColorToken, FontFamily};
@@ -64,10 +67,11 @@ fn body_scroll_state(key: &str) -> Rc<RefCell<ScrollState>> {
     })
 }
 
-/// An expanded tool body as the one card DSH draws it in: the quiet code-block
-/// surface, a 0.5 px hairline, the card radius, DSH's own inset, indented to
-/// the row's text origin ([`chat_typography::BODY_INDENT`]) and capped with a
-/// nested scroll past [`chat_typography::CARD_MAX_INNER_HEIGHT`].
+/// An expanded tool body as one flat card: a 1 px border and the card radius on
+/// the chat background, no raised fill. It starts on the row's own text origin
+/// (only a call inside an opened cluster is indented, by the column that holds
+/// it) and is capped with a nested scroll past
+/// [`chat_typography::CARD_MAX_INNER_HEIGHT`].
 pub(super) fn tool_body_card(
     key: &str,
     rows: Vec<Box<dyn Element>>,
@@ -86,17 +90,177 @@ pub(super) fn tool_body_card(
             .with_max_height(chat_typography::CARD_MAX_INNER_HEIGHT)
             .finish(),
     )
-    .with_background(chat_typography::card_surface(app))
-    .with_border(chat_typography::card_border(app))
+    .with_border(Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)))
     .with_corner_radius(chat_typography::card_radius(app))
     .with_padding(chat_typography::CARD_PADDING)
     .finish();
-    // The body sits under the row's text origin, not under its glyph box.
-    Padding::new(
-        card,
-        EdgeInsets::new(chat_typography::BODY_INDENT, 0.0, 0.0, 0.0),
+    card
+}
+
+/// The command a terminal call ran, when it carries one.
+pub(super) fn command_of(call: &ToolCall) -> Option<String> {
+    if tool_kind_for(&call.name) != ToolKind::Execute {
+        return None;
+    }
+    let arguments: serde_json::Value =
+        serde_json::from_str(&call.arguments).unwrap_or(serde_json::Value::Null);
+    argument_str(&arguments, "command").map(str::to_string)
+}
+
+/// The expanded body of a terminal/command call: a sticky header over a nested
+/// output viewport.
+///
+/// The header is a sibling of the scroller, not its first row, so the command
+/// and its controls stay put while the output moves under the wheel. The
+/// viewport is capped at the same body height a tool card uses; a wheel over it
+/// is consumed by the nested [`Scrollable`] and never reaches the transcript
+/// behind it, so scrolling a command's output never jumps the page.
+pub(super) fn command_tool_body_card(
+    key: &str,
+    command: &str,
+    call: &ToolCall,
+    rows: Vec<Box<dyn Element>>,
+    on_action: &Option<Rc<RefCell<dyn FnMut(ChatAction) + 'static>>>,
+    app: &crate::elements::AppContext,
+) -> Box<dyn Element> {
+    let muted = ColorToken::Muted;
+    let command_text = Text::new(one_line(command))
+        .with_font_family(FontFamily::Mono)
+        .with_font_size(chat_typography::CODE_SIZE)
+        .with_line_height(chat_typography::CODE_SMALL_LH)
+        .with_theme_color(ColorToken::Text, app)
+        .with_max_lines(1)
+        .finish();
+    let command_text = ConstrainedBox::new(Clipped::new(command_text).finish()).finish();
+
+    let (status_label, status_token) = match command_status(call.status) {
+        TerminalStatus::Running => ("running", ColorToken::Accent),
+        TerminalStatus::Success => ("done", ColorToken::Success),
+        TerminalStatus::Error => ("failed", ColorToken::Error),
+        TerminalStatus::Idle => ("idle", ColorToken::Muted),
+    };
+    // The status is a short chip, not a flexible label: bound it to its own
+    // measured width so a narrow header can never paint it past the card.
+    let family = chat_typography::chat_font(app);
+    let status_width = crate::platform::text_atlas::measure_text_family(
+        status_label,
+        10.5,
+        1.4,
+        f32::INFINITY,
+        FontWeight::Regular,
+        family,
+        false,
     )
-    .finish()
+    .x;
+    let status = Text::new(status_label)
+        .with_font_family(family)
+        .with_font_size(10.5)
+        .with_line_height(1.4)
+        .with_theme_color(status_token, app)
+        .with_max_lines(1)
+        .finish();
+    let status = ConstrainedBox::new(status)
+        .with_max_width(status_width + 0.5)
+        .finish();
+
+    let copy_text = match call.result.as_deref().map(str::trim_end) {
+        Some(output) if !output.is_empty() => format!("{command}\n{output}"),
+        _ => command.to_string(),
+    };
+    let copy = command_control(
+        "copy",
+        muted,
+        ChatAction::CopyText(copy_text),
+        on_action,
+        app,
+    );
+    let mut header = Flex::row()
+        .with_main_axis_size(crate::elements::MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(8.0)
+        .with_child(
+            crate::elements::Expanded::new(command_text)
+                .with_flex(1.0)
+                .finish(),
+        )
+        .with_child(status)
+        .with_child(copy);
+    if on_action.is_some()
+        && matches!(
+            call.status,
+            ToolCallStatus::Pending | ToolCallStatus::Running
+        )
+    {
+        header = header.with_child(command_control(
+            "stop",
+            ColorToken::Error,
+            ChatAction::StopTool(call.id.clone()),
+            on_action,
+            app,
+        ));
+    }
+    let header = Container::new(header.finish())
+        .with_padding(EdgeInsets::new(12.0, 8.0, 10.0, 8.0))
+        .finish();
+
+    let mut body = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
+    if rows.is_empty() {
+        body = body.with_child(tool_body_row("no output", ColorToken::Muted, app));
+    } else {
+        for row in rows {
+            body = body.with_child(row);
+        }
+    }
+    let output = Scrollable::new(
+        Padding::new(body.finish(), EdgeInsets::new(12.0, 8.0, 12.0, 10.0)).finish(),
+        Axis::Vertical,
+    )
+    .with_state(body_scroll_state(key))
+    .with_fit_content(true)
+    .finish();
+    let output = ConstrainedBox::new(output)
+        .with_max_height(chat_typography::CARD_MAX_INNER_HEIGHT)
+        .finish();
+
+    let column = Flex::column()
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .with_child(header)
+        .with_child(Divider::horizontal().finish())
+        .with_child(output)
+        .finish();
+    Container::new(column)
+        .with_border(Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)))
+        .with_corner_radius(chat_typography::card_radius(app))
+        .finish()
+}
+
+/// One icon control in a command's sticky header: a copy, and the stop a
+/// running command carries. Without a dispatcher the control is still drawn,
+/// but it can never invent an action the surface does not own.
+fn command_control(
+    icon: &'static str,
+    token: ColorToken,
+    action: ChatAction,
+    on_action: &Option<Rc<RefCell<dyn FnMut(ChatAction) + 'static>>>,
+    app: &crate::elements::AppContext,
+) -> Box<dyn Element> {
+    let size = 20.0;
+    let button = TopbarButton::new(
+        Icon::new(icon)
+            .with_size(13.0)
+            .with_theme_color(token, app)
+            .finish(),
+    )
+    .with_size(size);
+    match on_action {
+        Some(callback) => {
+            let callback = callback.clone();
+            button
+                .with_on_click(move || (callback.borrow_mut())(action.clone()))
+                .finish()
+        }
+        None => button.finish(),
+    }
 }
 
 /// `line` cut to [`MAX_LINE_CHARS`] characters, with `…` where it was cut.
@@ -279,20 +443,17 @@ fn ask_body(
     if answer.trim().is_empty() {
         return Vec::new();
     }
-    let lines: Vec<String> = answer
-        .lines()
-        .map(|line| elide_line(line).into_owned())
-        .collect();
-    let (first, last) = READ_TRUNCATION;
-    let elided = mode == ToolDisplayMode::Truncated && lines.len() > first + last;
-    let mut rows: Vec<Box<dyn Element>> = Vec::new();
-    for (index, line) in lines.iter().enumerate() {
-        if elided && index >= first && index < lines.len() - last {
-            continue;
-        }
-        rows.push(tool_body_row(line.clone(), ColorToken::Text, app));
-    }
-    rows
+    // The chosen answer is one muted line under the question, not an
+    // expanding body: a long label or a multi-selection is elided at the row
+    // edge and the card stays the height it was.
+    let _ = mode;
+    vec![Text::new(answer.replace('\n', " "))
+        .with_font_family(chat_typography::chat_font(app))
+        .with_font_size(12.0)
+        .with_line_height(18.0 / 12.0)
+        .with_theme_color(ColorToken::Muted, app)
+        .with_max_lines(1)
+        .finish()]
 }
 
 /// The answer carried by an `ask_user` result: a plain string is the answer

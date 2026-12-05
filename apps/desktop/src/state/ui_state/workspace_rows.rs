@@ -232,9 +232,25 @@ impl UiState {
         self.reload_ssh_config_hosts();
     }
 
+    /// Read `~/.ssh/config` once for the composer's SSH submenu, without
+    /// opening the overlay. A config that genuinely declares no hosts is
+    /// remembered as read, so the frame loop does not reparse it every tick.
+    pub fn ensure_ssh_config_hosts(&mut self) {
+        if self.ssh_config_hosts_loaded {
+            return;
+        }
+        if self.ssh_config_path.trim().is_empty() {
+            self.ssh_config_path = crate::state::home_directory()
+                .map(|home| format!("{home}/.ssh/config"))
+                .unwrap_or_else(|| "~/.ssh/config".to_string());
+        }
+        self.reload_ssh_config_hosts();
+    }
+
     /// Re-read the chosen config. A missing file is an empty list, not a
     /// fabricated host; a read error is kept as the honest error line.
     fn reload_ssh_config_hosts(&mut self) {
+        self.ssh_config_hosts_loaded = true;
         let path = self.ssh_config_path.clone();
         let text = std::fs::read_to_string(&path);
         match text {
@@ -251,6 +267,39 @@ impl UiState {
             Err(error) => {
                 self.ssh_config_hosts.clear();
                 self.ssh_target_error = Some(format!("Could not read {path}: {error}"));
+            }
+        }
+    }
+
+    /// Reload the durable recent-SSH-host list from the store.
+    pub fn refresh_ssh_recents(&mut self, desktop: &DesktopState) {
+        let parsed = desktop
+            .get_ui_ssh_recents()
+            .and_then(|json| serde_json::from_str::<Vec<String>>(&json).ok());
+        self.ssh_recent_hosts = parsed.unwrap_or_default();
+        self.ssh_recent_hosts
+            .retain(|alias| !alias.trim().is_empty());
+        self.ssh_recent_hosts.truncate(8);
+    }
+
+    /// Record `alias` as the most recently chosen SSH host and persist the
+    /// list (`ui.ssh_recents`) so the submenu's Recent group survives restart.
+    pub fn note_ssh_recent(&mut self, alias: &str, desktop: Option<&DesktopState>) {
+        let alias = alias.trim();
+        if alias.is_empty() {
+            return;
+        }
+        self.ssh_recent_hosts.retain(|entry| entry != alias);
+        self.ssh_recent_hosts.insert(0, alias.to_string());
+        self.ssh_recent_hosts.truncate(8);
+        if let Some(desktop) = desktop {
+            match serde_json::to_string(&self.ssh_recent_hosts) {
+                Ok(json) => {
+                    if let Err(error) = desktop.set_ui_ssh_recents(&json) {
+                        log::warn!("set_ui_ssh_recents failed: {error}");
+                    }
+                }
+                Err(error) => log::warn!("serialize ssh recents failed: {error}"),
             }
         }
     }

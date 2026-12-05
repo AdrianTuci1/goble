@@ -8,12 +8,17 @@ publish.workspace = true
 
 [features]
 default = []
+# The platform-native Browser tab (WKWebView / WebView2 / WebKitGTK). A build
+# without it keeps the honest unsupported surface and needs no GTK/WebKit
+# system libraries, which is what lets the UI suites run headless.
+webview = ["dep:wry", "dep:gtk"]
 # Enables platform-native font/rendering paths. Currently a no-op except on macOS where the
 # core-graphics/core-text/font-kit dependencies become available for future implementation.
 native-rendering = []
 
 [dependencies]
 anyhow = "1.0"
+base64 = { workspace = true }
 bytemuck = { workspace = true, features = ["derive"] }
 cfg-if = "1.0"
 chrono = { version = "0.4", features = ["serde"] }
@@ -28,7 +33,7 @@ goble-terminal = { path = "../goble-terminal" }
 derive_more = { version = "0.99", features = ["deref", "deref_mut", "from", "into"] }
 euclid = "0.22"
 fontdb = "0.21"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "ico", "webp"] }
 log = "0.4"
 num-derive = "0.4"
 num-traits = "0.2"
@@ -55,10 +60,10 @@ tokio = { version = "1.43", features = ["rt-multi-thread"] }
 # Cross-platform wgpu backends: Metal (macOS), Dx12 (Windows), Vulkan (Linux/Windows), GLES (Linux fallback).
 wgpu = { version = "25.0", default-features = false, features = ["wgsl", "metal", "dx12", "vulkan", "gles"] }
 winit = { version = "0.30", features = ["rwh_06"] }
-wry = "0.58"
+wry = { version = "0.58", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-gtk = "0.19"
+gtk = { version = "0.19", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "0.10"
@@ -67,7 +72,7 @@ core-text = "22.0"
 font-kit = { version = "0.13", default-features = false, features = ["source"] }
 objc = "0.2"
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "alloc", "NSString", "NSObject"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "alloc", "NSString", "NSObject", "NSGeometry"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = [
     "std", "alloc", "NSApplication", "NSMenu", "NSMenuItem", "NSResponder", "NSControl",
     "NSEvent", "NSScreen", "NSWindow", "NSRunningApplication", "objc2-core-foundation",

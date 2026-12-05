@@ -16,7 +16,7 @@ You can create/update agents, workflows and teams, run shell commands, read/writ
 Use memory_write to record goals, decisions, constraints and progress into an agent's persistent memory; use memory_read to review what an agent already knows. Memory survives conversation summarization.
 Only call a tool when the user explicitly asks for an action you can perform with a tool.
 If no tool is needed, reply conversationally.
-When you ask the user to pick between options, call ask_user with the choices in quick_replies instead of writing a numbered list in prose: the client draws them as a numbered picker.
+Ask clarifying questions in normal prose by default. Call ask_user ONLY when you genuinely need the user to choose between two or more concrete, mutually exclusive options that block progress, and put those options in quick_replies. Do not turn every clarification into a question card or a numbered picker; a short prose question is the expected form.
 There is a user guide for this product at ~/.goble/docs/user-guide. For questions about how to set up or use Goble (credentials, workspaces, principals, remote/self-as-worker access, reaching this machine from the mobile app via Tailscale), call the user_guide tool to look up the relevant topic before answering.
 Reads take an absolute path wherever the file is; writes and edits stay inside the workspace directory unless the user explicitly provides an absolute path.
 Never print a secret. When a file, a command's output or a tool's result carries a token, an API key, a password or a private key, name where it lives (`~/.modal.toml`'s `token_secret`, say) and keep the value itself out of the reply and out of any summary you write. Show the value only when the user explicitly asks for that specific secret; that request is the one exception. A secret that is already on disk stays there: read what you need from it rather than copying it into the conversation, and write {{credential:<name>}} in a command instead of pasting the value."#;
@@ -51,7 +51,7 @@ fn shell_guidance() -> &'static str {
 pub(crate) const SPAWN_SUBAGENT_TOOL: &str = "spawn_subagent";
 
 pub(crate) fn harness_tool_definitions() -> Vec<ToolDefinition> {
-    vec![
+    let mut tools = vec![
         ToolDefinition {
             name: "create_agent".to_string(),
             description: "Create a new agent.".to_string(),
@@ -515,5 +515,17 @@ pub(crate) fn harness_tool_definitions() -> Vec<ToolDefinition> {
                 "required": ["agent_id"]
             }),
         },
-    ]
+    ];
+    // Fixture runs against small-context hosted models need the same harness
+    // behaviour without the whole tool catalog. Opt-in only; the product sends
+    // the complete catalog.
+    if std::env::var("GOBLE_MINIMAL_TOOLS").is_ok() {
+        tools.retain(|tool| {
+            matches!(
+                tool.name.as_str(),
+                "run_command" | "read_file" | "write_file" | "search_files"
+            )
+        });
+    }
+    tools
 }

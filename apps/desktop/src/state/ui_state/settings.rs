@@ -69,8 +69,12 @@ impl UiState {
             self.selected_model = desktop.default_model(&self.settings_llm_provider);
         }
         self.model_groups = desktop.model_groups(&self.settings_llm_provider);
-        self.integrations =
-            goble_core::integration::IntegrationRegistry::with_defaults().snapshot_all();
+        // Detection runs its own background pass (see integration.rs): the
+        // settings frame reads the cache instead of spawning every CLI's
+        // `--version`/`models` probe.
+        self.integrations = goble_core::integration::snapshot_all_cached()
+            .map(|snapshots| (*snapshots).clone())
+            .unwrap_or_default();
         // The harness's own answer to "what can this draft list": the commands
         // and skills behind `/` and `$`, and the models behind the tray.
         self.composer_catalog = desktop.composer_catalog(&self.settings_llm_provider);
@@ -185,17 +189,30 @@ impl UiState {
     /// for a test that does not exercise settings) the page shows what it has and
     /// says nothing was loaded.
     pub fn refresh_settings(&mut self, desktop: &DesktopState) {
+        let profile = std::time::Instant::now();
         self.refresh_settings_theme(desktop);
+        let theme_done = profile.elapsed();
         self.refresh_settings_files(desktop);
         self.send_immediately =
             crate::ui::settings::fields::app_bool(&self.settings, "send_immediately", false);
+        // The Interface Layout cards follow the file: an absent key keeps the
+        // product default (Software Engineering), a stored value wins.
+        self.settings.interface_layout =
+            crate::ui::settings::fields::interface_layout(&self.settings);
+        self.interface_layout = super::super::InterfaceLayout::from_config(Some(
+            self.settings.interface_layout.value(),
+        ));
+        self.reduce_motion =
+            crate::ui::settings::fields::app_bool(&self.settings, "reduce_motion", false);
         // The Providers page's Accounts and Agent CLIs sections read the
         // catalog's PATH detection (a stat/resolve pass, no --version probe) so
         // a page opened from a restored layout is already populated. Only on
         // the first load: a page write (and the colour wheel drags through
         // them) must not re-scan 39 harness commands every event; the Refresh
         // action and the harness writes re-scan explicitly.
-        if self.settings.harnesses.is_empty() {
+        if matches!(self.settings.page, crate::ui::SettingsCategory::Providers)
+            && self.settings.harnesses.is_empty()
+        {
             self.settings.harnesses = desktop.list_harnesses();
         }
         // 479: never probe PATH/integrations on the settings draw/open path.
@@ -204,20 +221,21 @@ impl UiState {
         if self.settings.integrations.is_empty() && !self.integrations.is_empty() {
             self.settings.integrations = self.integrations.clone();
         }
-        self.settings_workers = desktop
-            .list_workers()
-            .into_iter()
-            .map(|w| (w.id.clone(), w.name.clone(), w.url.clone(), w.paired))
-            .collect();
-        self.settings.vault.unlocked = desktop.is_vault_unlocked();
-        if self.settings.vault.unlocked {
-            self.settings.vault.secrets = desktop
-                .list_vault_secrets()
+        // Heavy/permissioned reads are page-scoped: opening Settings on
+        // General must not scan harnesses, enumerate workers or touch the
+        // keychain-backed vault. Each page pays for its own data only.
+        if matches!(
+            self.settings.page,
+            crate::ui::SettingsCategory::Hosts | crate::ui::SettingsCategory::Agent
+        ) {
+            self.settings_workers = desktop
+                .list_workers()
                 .into_iter()
-                .map(|secret| (secret.key, secret.updated_at))
+                .map(|w| (w.id.clone(), w.name.clone(), w.url.clone(), w.paired))
                 .collect();
         }
         self.settings.update_view = self.update_view.clone();
+        let heavy_done = profile.elapsed();
         if self.settings.shortcuts.is_empty() {
             if let Some(json) = desktop.get_ui_shortcuts() {
                 if let Ok(map) =
@@ -236,8 +254,10 @@ impl UiState {
         }
         self.vim_mode = desktop.get_vim_mode();
         self.auto_save_on_close = desktop.get_auto_save_on_close();
-        self.refresh_llm_models(desktop);
-        self.refresh_remote_agents(Some(desktop));
+        // 1031: the model/integration and remote views are a separate pass. The
+        // open path reads cached state; this light function stays file/theme
+        // reads only. `refresh_settings_all` is for startup and explicit
+        // Reload/write actions.
         // 320: the settings sheet can be an overlay, with no settings leaf to
         // carry the page. A write/reload must not reset the user's page in that
         // case; only a real pane-owned settings tab adopts the leaf's page.
@@ -251,6 +271,43 @@ impl UiState {
         if count > 0 {
             self.settings.row_index = self.settings.row_index.min(count - 1);
         }
+        eprintln!(
+            "[settings-profile] total={:?} theme={:?} heavy={:?}",
+            profile.elapsed(),
+            theme_done,
+            heavy_done
+        );
+    }
+
+    /// Everything [`refresh_settings`] covers plus the model/integration and
+    /// remote projections. Use this for startup, an explicit Reload and a write;
+    /// the open path uses the cached state and never pays for detection.
+    pub fn refresh_settings_all(&mut self, desktop: &DesktopState) {
+        self.refresh_settings(desktop);
+        self.refresh_settings_runtime(desktop);
+    }
+
+    /// The pre-computed model/integration and remote views the composer and the
+    /// Remote page read. Integration detection itself is cached and starts a
+    /// background pass; this function only copies its answer.
+    pub fn refresh_settings_runtime(&mut self, desktop: &DesktopState) {
+        self.refresh_llm_models(desktop);
+        self.refresh_remote_agents(Some(desktop));
+    }
+
+    /// Fold a completed background integration pass into the app and settings
+    /// views. Called before each frame's snapshot, so the Providers page fills
+    /// in as soon as the pass lands without the open frame ever waiting on it.
+    pub fn sync_cached_integrations(&mut self) -> bool {
+        let Some(cached) = goble_core::integration::snapshot_all_cached() else {
+            return false;
+        };
+        if self.integrations == *cached && self.settings.integrations == *cached {
+            return false;
+        }
+        self.integrations = (*cached).clone();
+        self.settings.integrations = (*cached).clone();
+        true
     }
 
     /// Read the three settings files into the tab's state. The service's typed
@@ -305,6 +362,12 @@ impl UiState {
         self.theme_bg = theme.bg;
         self.theme_surface = theme.surface;
         self.theme_preset = theme.preset;
+        let app = desktop.config().app.clone();
+        self.conversation_width = crate::ui::settings::state::ConversationWidth::from_value(
+            app.conversation_width.as_deref().unwrap_or("default"),
+        );
+        self.context_quota_indicator = app.context_quota_indicator.unwrap_or(false);
+        self.screen_reader_mode = app.screen_reader_mode.unwrap_or(false);
     }
 
     /// The `[remote]` / `[remote_agents.*]` view the rest of the app reads (the
@@ -512,6 +575,55 @@ fn _preset(_: ThemePreset) {}
 #[cfg(test)]
 mod overlay_page_tests {
     use super::*;
+
+    /// 901/904/1031: the General page's light refresh opens from cache in under
+    /// one frame; it does not enumerate workers, scan harnesses, run integration
+    /// probes or touch the vault.
+    #[test]
+    fn opening_settings_on_general_stays_under_one_frame() {
+        let dir = tempfile::tempdir().expect("temp thread-store dir");
+        let desktop = std::sync::Arc::new(DesktopState::new(
+            goble_core::store::Store::open_in_memory().expect("in-memory store"),
+            goble_desktop_service::ThreadStore::new(dir.path()).expect("thread store"),
+        ));
+        let mut state = UiState::mock();
+        state.settings.page = crate::ui::SettingsCategory::General;
+        let started = std::time::Instant::now();
+        state.refresh_settings(&desktop);
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_millis(16),
+            "General settings refresh took {elapsed:?}"
+        );
+    }
+
+    /// 1031: opening Settings is a cached flag flip. The measured open path is
+    /// the `open_settings_tab` call the sidebar, inbox, palette and setup all
+    /// land on: no file read, no harness scan, no remote listing.
+    #[test]
+    fn opening_the_settings_overlay_is_a_cached_flag_flip_under_one_frame() {
+        let dir = tempfile::tempdir().expect("temp thread-store dir");
+        let desktop = std::sync::Arc::new(DesktopState::new(
+            goble_core::store::Store::open_in_memory().expect("in-memory store"),
+            goble_desktop_service::ThreadStore::new(dir.path()).expect("thread store"),
+        ));
+        let mut state = UiState::mock();
+        // Warm the cache first, exactly as app startup does.
+        state.refresh_settings_all(&desktop);
+        state.settings_overlay_open = false;
+        let started = std::time::Instant::now();
+        state.open_settings_tab(Some(&desktop));
+        let elapsed = started.elapsed();
+        eprintln!("[settings-profile] open={elapsed:?}");
+        assert!(
+            state.settings_overlay_open,
+            "the overlay is open after the action"
+        );
+        assert!(
+            elapsed < std::time::Duration::from_millis(16),
+            "opening Settings took {elapsed:?}"
+        );
+    }
 
     /// 320: the settings sheet is an overlay with no settings leaf; a settings
     /// write/reload must keep the page and row it was showing instead of

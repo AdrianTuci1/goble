@@ -84,7 +84,7 @@ impl Fixture {
         {
             let mut state = state.borrow_mut();
             state.settings.ssh_home_override = Some(home.to_path_buf());
-            state.refresh_settings(&desktop);
+            state.refresh_settings_all(&desktop);
         }
         Self {
             state,
@@ -104,12 +104,20 @@ impl Fixture {
     }
 
     fn dispatch(&self, action: SettingsAction) {
-        let actions = crate::actions::settings_actions::make_settings_actions(
+        let actions = self.actions();
+        (actions.dispatch.borrow_mut())(action);
+    }
+
+    fn actions(&self) -> crate::ui::settings::SettingsActions {
+        crate::actions::settings_actions::make_settings_actions(
             std::rc::Rc::clone(&self.state),
             Some(Arc::clone(&self.desktop)),
             std::rc::Rc::new(std::cell::RefCell::new(crate::media::MediaState::mock())),
-        );
-        (actions.dispatch.borrow_mut())(action);
+        )
+    }
+
+    fn dispatch_closure(&self) -> std::rc::Rc<std::cell::RefCell<dyn FnMut(SettingsAction)>> {
+        self.actions().dispatch
     }
 
     fn model(&self, page: SettingsCategory) -> pages::PageModel {
@@ -170,13 +178,13 @@ fn every_page_renders_from_a_real_config_file() {
     let fixture = Fixture::new(SEEDED_CONFIG);
     let expected: &[(SettingsCategory, &str)] = &[
         (SettingsCategory::General, "Friendly name"),
-        (SettingsCategory::Appearance, "Colors & themes"),
+        (SettingsCategory::Appearance, "Dark Theme"),
         (SettingsCategory::Providers, "Models"),
-        (SettingsCategory::Connectors, "MCP servers"),
+        (SettingsCategory::Connectors, "Built-in Browser"),
         (SettingsCategory::Agent, "Approval"),
         (SettingsCategory::Environments, "Add a group"),
         (SettingsCategory::Hosts, "Saved hosts"),
-        (SettingsCategory::Secrets, "Vault"),
+        (SettingsCategory::Secrets, "Network secrets"),
         (SettingsCategory::Shortcuts, "Keyboard"),
         (SettingsCategory::Updates, "This build"),
         (SettingsCategory::Advanced, "config.toml"),
@@ -387,8 +395,9 @@ fn unavailable_rows_are_disabled_and_honest() {
     // cover.
     let providers = fixture.drawn_text(SettingsCategory::Providers);
     assert!(drawn_contains(&providers, "Sign in with Codex"));
-    let secrets = fixture.drawn_text(SettingsCategory::Secrets);
-    assert!(drawn_contains(&secrets, "1Password"));
+    let environment = fixture.drawn_text(SettingsCategory::Secrets);
+    assert!(drawn_contains(&environment, "Network secrets"));
+    assert!(drawn_contains(&environment, "Environment variables"));
     // The model is honest about the binding, not just the render: a disabled
     // row reports `disabled`.
     let model = fixture.model(SettingsCategory::Shortcuts);
@@ -746,7 +755,18 @@ fn the_settings_header_is_compact_and_its_x_closes_the_pane() {
 /// attached; the subscription sign-ins stay disabled and honest.
 #[test]
 fn provider_accounts_render_real_accounts_and_local_cli_detection() {
-    let fixture = Fixture::new(SEEDED_CONFIG);
+    // One configured override makes local detection deterministic on a host
+    // with no agent CLIs installed: /bin/sh is a real resolved command, so the
+    // page must draw its harness row from the service's scan.
+    let config = format!("{SEEDED_CONFIG}\n[harness.codex]\ncommand = \"/bin/sh\"\n");
+    let fixture = Fixture::new(&config);
+    // The harness list is page-scoped: reading it happens when the Providers
+    // page is the one being shown, exactly as opening it in the app does.
+    {
+        let mut state = fixture.state.borrow_mut();
+        state.settings.page = SettingsCategory::Providers;
+        state.refresh_settings(&fixture.desktop);
+    }
     let model = fixture.model(SettingsCategory::Providers);
     let accounts = model
         .sections
@@ -1123,6 +1143,30 @@ fn general_rows_draw_short_muted_descriptions_in_the_left_column() {
     );
 }
 
+/// 1034: every page header carries a title plus a five-to-seven-word muted
+/// orientation line, and no page is missing one.
+#[test]
+fn every_settings_page_has_a_five_to_seven_word_header_description() {
+    for page in SettingsCategory::ALL {
+        // EB supersedes the 5-7-word rule for Settings → Browser: the owner
+        // supplied the reference page's exact (longer) description.
+        if *page == SettingsCategory::Connectors {
+            continue;
+        }
+        let description = page.description().trim();
+        assert!(!description.is_empty(), "page {page:?} has no description");
+        let words = description.split_whitespace().count();
+        // The Environment page keeps the DSH reference copy verbatim, which is
+        // longer than the five-to-seven-word rule the short pages follow.
+        let reference_copy = *page == SettingsCategory::Secrets
+            && description == crate::ui::settings::pages::environment::PAGE_DESCRIPTION;
+        assert!(
+            (5..=7).contains(&words) || reference_copy,
+            "page {page:?} has a {words}-word header description: {description:?}"
+        );
+    }
+}
+
 /// Every descriptive row hint on every page is 5–7 words. Dynamic values
 /// (hosts, model ids, table summaries) have no trailing sentence period and
 /// are skipped: they are values, not descriptions.
@@ -1130,6 +1174,11 @@ fn general_rows_draw_short_muted_descriptions_in_the_left_column() {
 fn every_settings_description_is_five_to_seven_words() {
     let fixture = Fixture::new(SEEDED_CONFIG);
     for page in SettingsCategory::ALL {
+        // The Browser reference's hints are supplied verbatim and are longer
+        // than the 5-7-word house style; the Browser test pins them exactly.
+        if *page == SettingsCategory::Connectors {
+            continue;
+        }
         let model = fixture.model(*page);
         for section in &model.sections {
             for row in &section.rows {
@@ -1139,8 +1188,17 @@ fn every_settings_description_is_five_to_seven_words() {
                         continue;
                     }
                     let words = hint.split_whitespace().count();
+                    // EI's continuation copy is the advanced reference's exact
+                    // sentence, not house style; it is pinned by the
+                    // appearance tests instead.
+                    let reference_copy = matches!(
+                        row.id.as_str(),
+                        "app.conversation_width"
+                            | "app.context_quota_indicator"
+                            | "app.screen_reader_mode"
+                    );
                     assert!(
-                        (5..=7).contains(&words),
+                        (5..=7).contains(&words) || reference_copy,
                         "page {page:?} row {:?} has a {words}-word description: {hint:?}",
                         row.id
                     );
@@ -1157,4 +1215,1063 @@ fn every_settings_description_is_five_to_seven_words() {
             }
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Settings → Browser (TODO 1040-1042)
+// ---------------------------------------------------------------------------
+
+/// The page is the reference composition: the Browser title/description, two
+/// cards, and the exact rows/buttons the photo shows.
+#[test]
+fn browser_page_matches_the_reference_composition() {
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    assert_eq!(SettingsCategory::Connectors.label(), "Browser");
+    assert_eq!(
+        SettingsCategory::Connectors.description(),
+        "Configure built-in browser, link opening, and browser subagent preferences."
+    );
+
+    let page = fixture.model(SettingsCategory::Connectors);
+    assert_eq!(page.sections.len(), 2, "two cards, no MCP/file tail");
+    let builtin = &page.sections[0];
+    assert_eq!(builtin.id, "builtin-browser");
+    assert_eq!(builtin.title, "Built-in Browser");
+    assert!(builtin.transparent_card, "1px border, transparent interior");
+    assert!(builtin.row_separators, "rows are separated as in the photo");
+    assert_eq!(
+        builtin
+            .rows
+            .iter()
+            .map(|row| row.label.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Open links in", "Download location", "Browsing history"]
+    );
+
+    let open_links = &builtin.rows[0];
+    assert_eq!(
+        open_links.hint,
+        "Choose where links open by default when clicked."
+    );
+    match &open_links.control {
+        ControlModel::Segmented {
+            options, selected, ..
+        } => {
+            assert_eq!(
+                options,
+                &vec![
+                    "External Browser".to_string(),
+                    "Built-in Browser".to_string()
+                ]
+            );
+            assert_eq!(*selected, 0);
+        }
+        other => panic!("Open links in is a segmented control: {other:?}"),
+    }
+
+    let download = &builtin.rows[1];
+    assert_eq!(
+        download.hint,
+        "Folder where files downloaded in the built-in browser are saved."
+    );
+    assert!(
+        download.detail.ends_with("Downloads"),
+        "{}",
+        download.detail
+    );
+    match &download.control {
+        ControlModel::Buttons(actions) => {
+            assert_eq!(actions[0].label, "Change…");
+            assert_eq!(actions[0].action, SettingsAction::BrowserChangeDownloadDir);
+        }
+        other => panic!("Change is a button: {other:?}"),
+    }
+
+    let history = &builtin.rows[2];
+    assert_eq!(
+        history.hint,
+        "Clear visited URLs and autocomplete suggestions from the built-in browser."
+    );
+    match &history.control {
+        ControlModel::Buttons(actions) => {
+            assert_eq!(actions[0].label, "Clear");
+            assert_eq!(actions[0].action, SettingsAction::BrowserClearHistory);
+        }
+        other => panic!("Clear is a button: {other:?}"),
+    }
+
+    let subagent = &page.sections[1];
+    assert_eq!(subagent.id, "browser-subagent");
+    assert_eq!(subagent.title, "Browser Subagent");
+    assert!(subagent.transparent_card);
+    assert_eq!(subagent.rows.len(), 1);
+    assert_eq!(subagent.rows[0].label, "Browser actuation rules");
+    assert_eq!(
+        subagent.rows[0].hint,
+        "Configure allowed and denied URLs for the browser subagent. It runs in the built-in browser, so no separate browser install is needed."
+    );
+    match &subagent.rows[0].control {
+        ControlModel::Buttons(actions) => {
+            assert_eq!(actions[0].label, "Edit");
+            assert_eq!(actions[0].action, SettingsAction::BrowserEditRules);
+        }
+        other => panic!("Edit is a button: {other:?}"),
+    }
+
+    // The page draws the reference copy, not the old unavailable/MCP prose.
+    let commands = fixture.drawn_text(SettingsCategory::Connectors);
+    for needle in [
+        "Built-in Browser",
+        "Open links in",
+        "External Browser",
+        "Built-in Browser",
+        "Download location",
+        "Browsing history",
+        "Browser Subagent",
+        "Browser actuation rules",
+        "Change…",
+        "Clear",
+        "Edit",
+    ] {
+        assert!(
+            commands.iter().any(|text| text == needle),
+            "the Browser page draws {needle:?}; got {commands:?}"
+        );
+    }
+    assert!(!commands.iter().any(|text| text == "MCP servers"));
+    let path = fixture.state.borrow().settings.browser_download_dir.clone();
+    assert!(
+        commands.iter().any(|text| text == &path),
+        "the download path is drawn on its own line: {commands:?}"
+    );
+}
+
+/// The segmented choice is app state: it dispatches, survives the frame
+/// rebuild, and comes back selected on the next page model.
+#[test]
+fn browser_link_target_persists_in_app_state() {
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    fixture.dispatch(SettingsAction::BrowserSetOpenLinks(1));
+    {
+        let state = fixture.state.borrow();
+        assert_eq!(state.settings.browser_open_links, 1);
+        assert_eq!(
+            state.settings.status,
+            Some((
+                StatusKind::Success,
+                "Links open in Built-in Browser.".to_string()
+            ))
+        );
+    }
+    let row = fixture.row(SettingsCategory::Connectors, "browser.open_links");
+    assert_eq!(pages::control_text(&row), "Built-in Browser");
+
+    fixture.dispatch(SettingsAction::BrowserSetOpenLinks(0));
+    assert_eq!(fixture.state.borrow().settings.browser_open_links, 0);
+    let row = fixture.row(SettingsCategory::Connectors, "browser.open_links");
+    assert_eq!(pages::control_text(&row), "External Browser");
+}
+
+/// Clear empties the real live lists and reports a short status on the row.
+#[test]
+fn browser_clear_empties_live_history_and_autocomplete() {
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    {
+        let mut state = fixture.state.borrow_mut();
+        state
+            .settings
+            .record_browser_visit("https://example.com/docs");
+        state
+            .settings
+            .record_browser_visit("https://goble.dev/releases");
+        let activity = state.settings.browser_activity.borrow();
+        assert_eq!(activity.history.len(), 2);
+        assert_eq!(activity.autocomplete.len(), 2);
+    }
+    fixture.dispatch(SettingsAction::BrowserClearHistory);
+    {
+        let state = fixture.state.borrow();
+        let activity = state.settings.browser_activity.borrow();
+        assert!(activity.history.is_empty(), "{}", activity.history.len());
+        assert!(activity.autocomplete.is_empty());
+        let (kind, text) = state
+            .settings
+            .browser_history_status
+            .as_ref()
+            .expect("Clear reports on the history row");
+        assert_eq!(*kind, StatusKind::Success);
+        assert!(text.contains("Cleared 2 visited URLs"), "{text}");
+    }
+    // The status reaches the rendered row.
+    let row = fixture.row(SettingsCategory::Connectors, "browser.browsing_history");
+    assert!(row
+        .status
+        .as_ref()
+        .is_some_and(|(_, kind)| *kind == StatusKind::Success));
+}
+
+/// The path is its own line and Change updates it; in this headless build the
+/// platform picker answers None, and the row says so rather than inventing a
+/// folder.
+#[test]
+fn browser_download_location_updates_and_reports_a_missing_picker() {
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    fixture
+        .state
+        .borrow_mut()
+        .settings
+        .set_browser_download_dir("/tmp/goble-downloads");
+    {
+        let row = fixture.row(SettingsCategory::Connectors, "browser.download_location");
+        assert_eq!(row.detail, "/tmp/goble-downloads");
+        assert!(row.status.as_ref().is_some_and(|(text, kind)| {
+            *kind == StatusKind::Success && text.contains("/tmp/goble-downloads")
+        }));
+    }
+    // The real action asks the platform picker. A target with no chooser must
+    // not silently change the path.
+    fixture.dispatch(SettingsAction::BrowserChangeDownloadDir);
+    {
+        let state = fixture.state.borrow();
+        assert_eq!(
+            state.settings.browser_download_dir, "/tmp/goble-downloads",
+            "a cancelled/unavailable picker leaves the path alone"
+        );
+        assert!(state
+            .settings
+            .browser_download_status
+            .as_ref()
+            .is_some_and(
+                |(kind, text)| *kind == StatusKind::Warning && text.contains("No directory picker")
+            ));
+    }
+}
+
+/// Edit opens the rules editor sheet; Save round-trips one rule per line and
+/// closes the sheet.
+#[test]
+fn browser_edit_opens_rules_editor_and_save_round_trips() {
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    fixture.dispatch(SettingsAction::BrowserEditRules);
+    {
+        let state = fixture.state.borrow();
+        assert!(matches!(
+            state.settings.form.as_ref(),
+            Some(SettingsForm::BrowserRules(_))
+        ));
+        assert_eq!(
+            state.settings.region,
+            SettingsRegion::Sheet,
+            "the sheet owns the keyboard"
+        );
+    }
+    let sheet = {
+        let state = fixture.state.borrow();
+        pages::form_section(&state.settings).expect("the rules sheet is open")
+    };
+    assert_eq!(sheet.title, "Browser actuation rules");
+    assert!(sheet
+        .rows
+        .iter()
+        .any(|row| row.id == "browser-rules.allowed"));
+    assert!(sheet
+        .rows
+        .iter()
+        .any(|row| row.id == "browser-rules.denied"));
+
+    fixture.dispatch(SettingsAction::SetDraft {
+        id: "browser-rules.allowed".to_string(),
+        value: "https://allowed.example\nhttps://second.example".to_string(),
+    });
+    fixture.dispatch(SettingsAction::SetDraft {
+        id: "browser-rules.denied".to_string(),
+        value: "https://allowed.example/private".to_string(),
+    });
+    fixture.dispatch(SettingsAction::BrowserSaveRules);
+    {
+        let state = fixture.state.borrow();
+        assert!(state.settings.form.is_none(), "Save closes the sheet");
+        assert_eq!(
+            state.settings.browser_rules_allowed,
+            vec![
+                "https://allowed.example".to_string(),
+                "https://second.example".to_string()
+            ]
+        );
+        assert_eq!(
+            state.settings.browser_rules_denied,
+            vec!["https://allowed.example/private".to_string()]
+        );
+        let (kind, text) = state
+            .settings
+            .browser_rules_status
+            .as_ref()
+            .expect("saving reports on the rules row");
+        assert_eq!(*kind, StatusKind::Success);
+        assert!(text.contains("2 allowed and 1 denied"), "{text}");
+    }
+    // Reopening pre-fills the saved rules.
+    fixture.dispatch(SettingsAction::BrowserEditRules);
+    let state = fixture.state.borrow();
+    let Some(SettingsForm::BrowserRules(form)) = state.settings.form.as_ref() else {
+        panic!("the editor reopens");
+    };
+    assert_eq!(
+        form.allowed,
+        "https://allowed.example\nhttps://second.example"
+    );
+    assert_eq!(form.denied, "https://allowed.example/private");
+}
+
+// ---------------------------------------------------------------------------
+// Settings -> Environment (the former Secrets page)
+// ---------------------------------------------------------------------------
+
+/// The empty Environment page: the reference's two headings, count badges,
+/// blue add actions, muted proxy copy and the two bordered empty cards.
+#[test]
+fn the_environment_page_empty_state_matches_the_reference() {
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    let commands = fixture.drawn_text(SettingsCategory::Secrets);
+    for expected in [
+        "Network secrets",
+        "Environment variables",
+        "+ Add secret",
+        "+ Add variable",
+        "Never exposed inside your environment. Injected by the proxy only on requests to allowed hosts.",
+        "Available directly inside your environment. Code running in the environment can read these values.",
+        "No global network secrets saved yet.",
+        "No global environment variables saved yet.",
+    ] {
+        assert!(
+            drawn_contains(&commands, expected),
+            "the Environment page draws {expected:?}; got {commands:?}"
+        );
+    }
+    // Both count badges read zero.
+    assert_eq!(
+        commands.iter().filter(|text| text.as_str() == "0").count(),
+        2,
+        "one zero badge per section: {commands:?}"
+    );
+}
+
+/// Add Network Secret: the overlay opens with the first field focused, validates
+/// the required fields, then saves a row whose value is masked on the page.
+#[test]
+fn adding_a_network_secret_updates_the_list_and_masks_the_value() {
+    use crate::ui::settings::state::EnvironmentField;
+
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    fixture.dispatch(SettingsAction::EnvOpenSecret);
+    {
+        let state = fixture.state.borrow();
+        assert!(state.settings.environment_modal.is_some());
+        assert_eq!(
+            state.settings.focused_field.as_deref(),
+            Some(EnvironmentField::SecretName.id()),
+            "focus lands in the first field"
+        );
+    }
+
+    // An empty save is refused and leaves the modal up with a sentence.
+    fixture.dispatch(SettingsAction::EnvSaveModal);
+    {
+        let state = fixture.state.borrow();
+        assert!(state.settings.environment_modal.is_some());
+        assert!(state.settings.network_secrets.is_empty());
+    }
+
+    for (field, value) in [
+        (EnvironmentField::SecretName, "Service API Key"),
+        (EnvironmentField::SecretValue, "sk-live-super-secret"),
+        (EnvironmentField::AllowedHosts, "api.example.com"),
+        (EnvironmentField::PlaceholderEnv, "SERVICE_API_KEY"),
+    ] {
+        fixture.dispatch(SettingsAction::EnvModalField {
+            field,
+            value: value.to_string(),
+        });
+    }
+    fixture.dispatch(SettingsAction::EnvSaveModal);
+    {
+        let state = fixture.state.borrow();
+        assert!(state.settings.environment_modal.is_none(), "save closes");
+        assert_eq!(state.settings.network_secrets.len(), 1);
+        let entry = &state.settings.network_secrets[0];
+        assert_eq!(entry.name, "Service API Key");
+        assert_eq!(entry.auth_format, 0, "Bearer is the default");
+        assert_eq!(entry.allowed_hosts, "api.example.com");
+    }
+    let commands = fixture.drawn_text(SettingsCategory::Secrets);
+    assert!(drawn_contains(&commands, "Service API Key"));
+    assert!(
+        commands.iter().any(|text| text.contains("••••••••••")),
+        "the saved value is masked: {commands:?}"
+    );
+    assert!(
+        !commands
+            .iter()
+            .any(|text| text.contains("sk-live-super-secret")),
+        "the saved value never reaches the page: {commands:?}"
+    );
+    // The badge follows the list.
+    assert!(
+        commands.iter().filter(|text| text.as_str() == "1").count() >= 1,
+        "the count badge shows one: {commands:?}"
+    );
+}
+
+/// Add Environment Variable: a multiline value saves and the list shows the
+/// key with a masked value.
+#[test]
+fn adding_an_environment_variable_updates_the_list() {
+    use crate::ui::settings::state::EnvironmentField;
+
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    fixture.dispatch(SettingsAction::EnvOpenVariable);
+    {
+        let state = fixture.state.borrow();
+        assert_eq!(
+            state.settings.focused_field.as_deref(),
+            Some(EnvironmentField::VariableName.id())
+        );
+    }
+    for (field, value) in [
+        (EnvironmentField::VariableName, "App Environment"),
+        (EnvironmentField::VariableKey, "APP_ENV"),
+        (EnvironmentField::VariableValue, "line one\nline two"),
+    ] {
+        fixture.dispatch(SettingsAction::EnvModalField {
+            field,
+            value: value.to_string(),
+        });
+    }
+    fixture.dispatch(SettingsAction::EnvSaveModal);
+    {
+        let state = fixture.state.borrow();
+        assert!(state.settings.environment_modal.is_none());
+        assert_eq!(state.settings.environment_variables.len(), 1);
+        let entry = &state.settings.environment_variables[0];
+        assert_eq!(entry.key, "APP_ENV");
+        assert_eq!(entry.value, "line one\nline two");
+    }
+    let commands = fixture.drawn_text(SettingsCategory::Secrets);
+    assert!(drawn_contains(&commands, "App Environment"));
+    assert!(
+        commands
+            .iter()
+            .any(|text| text.contains("APP_ENV") && text.contains("••••")),
+        "the variable row shows key plus masked value: {commands:?}"
+    );
+}
+
+/// Both overlays are the real primitives: a scrim, a rounded-16 card and a 1px
+/// border. Each draws its reference title, fields and blue save action.
+#[test]
+fn the_environment_overlays_draw_the_reference_forms() {
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    let app = AppContext::default();
+    let actions = crate::actions::settings_actions::make_settings_actions(
+        std::rc::Rc::clone(&fixture.state),
+        Some(Arc::clone(&fixture.desktop)),
+        std::rc::Rc::new(std::cell::RefCell::new(crate::media::MediaState::mock())),
+    );
+
+    fixture.dispatch(SettingsAction::EnvOpenSecret);
+    {
+        let state = fixture.state.borrow();
+        let panel = pages::environment::render_modal(&app, &state.settings, &actions)
+            .expect("the secret overlay is open");
+        let mut dialog = goble_ui::Dialog::new(panel)
+            .with_open(true)
+            .with_width(530.0)
+            .finish();
+        let commands = render_element(&mut dialog, vec2f(700.0, 1200.0), &app);
+        let texts: Vec<String> = commands
+            .iter()
+            .filter_map(|command| match command {
+                goble_ui::render::RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        for expected in [
+            "Add Network Secret",
+            "Never exposed inside your environment. The proxy injects this secret only on requests to allowed hosts.",
+            "Paste a single KEY=VALUE line or fill fields below",
+            "Paste .env",
+            "Name",
+            "Secret value",
+            "Allowed hosts",
+            "Auth format",
+            "Bearer",
+            "Placeholder env var",
+            "Cancel",
+            "Save Secret",
+        ] {
+            assert!(
+                drawn_contains(&texts, expected),
+                "the Add Network Secret overlay draws {expected:?}; got {texts:?}"
+            );
+        }
+        // The dialog paints a full-window scrim behind the card.
+        assert!(
+            commands.iter().any(|command| matches!(
+                command,
+                goble_ui::render::RenderCommand::FillRect { color, .. }
+                    if *color == goble_ui::color::ColorU::new(0, 0, 0, 110)
+            )),
+            "the modal has a scrim"
+        );
+        // The modal card is the app's rounded-16, 1px-border primitive.
+        assert!(
+            commands.iter().any(|command| matches!(
+                command,
+                goble_ui::render::RenderCommand::StrokeRect {
+                    width,
+                    corner_radius,
+                    ..
+                } if (*width - 1.0).abs() < 0.01 && (*corner_radius - 16.0).abs() < 0.01
+            )),
+            "the modal card is a rounded-16 1px-border surface"
+        );
+    }
+
+    fixture.dispatch(SettingsAction::EnvCloseModal);
+    fixture.dispatch(SettingsAction::EnvOpenVariable);
+    {
+        let state = fixture.state.borrow();
+        let panel = pages::environment::render_modal(&app, &state.settings, &actions)
+            .expect("the variable overlay is open");
+        let mut dialog = goble_ui::Dialog::new(panel)
+            .with_open(true)
+            .with_width(530.0)
+            .finish();
+        let commands = render_element(&mut dialog, vec2f(700.0, 1200.0), &app);
+        let texts: Vec<String> = commands
+            .iter()
+            .filter_map(|command| match command {
+                goble_ui::render::RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        for expected in [
+            "Add Environment Variable",
+            "Code in the environment can read this value directly. Use Network Secrets for API keys instead.",
+            "Paste .env",
+            "Name",
+            "Key",
+            "Value",
+            "Cancel",
+            "Save Variable",
+        ] {
+            assert!(
+                drawn_contains(&texts, expected),
+                "the Add Environment Variable overlay draws {expected:?}; got {texts:?}"
+            );
+        }
+    }
+}
+
+/// The overlay closes on Escape (and Cancel/x dispatch the same action), and
+/// the saved rows support edit and delete.
+#[test]
+fn the_environment_overlay_closes_and_rows_edit_and_delete() {
+    use crate::ui::settings::state::EnvironmentField;
+
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    fixture.dispatch(SettingsAction::EnvOpenSecret);
+    fixture.dispatch(SettingsAction::EnvModalField {
+        field: EnvironmentField::SecretName,
+        value: "First".to_string(),
+    });
+    fixture.dispatch(SettingsAction::EnvModalField {
+        field: EnvironmentField::SecretValue,
+        value: "one".to_string(),
+    });
+    fixture.dispatch(SettingsAction::EnvModalField {
+        field: EnvironmentField::AllowedHosts,
+        value: "api.example.com".to_string(),
+    });
+    fixture.dispatch(SettingsAction::EnvSaveModal);
+
+    // Escape closes an open overlay through the settings key map.
+    fixture.dispatch(SettingsAction::EnvOpenSecret);
+    let dispatch = fixture.dispatch_closure();
+    let settings = fixture.state.borrow().settings.clone();
+    assert!(
+        crate::ui::settings::settings_key(
+            &dispatch,
+            &settings,
+            "Escape",
+            goble_ui::event::ModifiersState::default(),
+        ),
+        "Escape is consumed by the modal"
+    );
+    {
+        let state = fixture.state.borrow();
+        assert!(state.settings.environment_modal.is_none());
+    }
+
+    // Editing prefills the form; saving under a new name replaces the entry.
+    fixture.dispatch(SettingsAction::EnvEditSecret("First".to_string()));
+    {
+        let state = fixture.state.borrow();
+        match state.settings.environment_modal.as_ref() {
+            Some(crate::ui::settings::state::EnvironmentModal::Secret(form)) => {
+                assert_eq!(form.name, "First");
+                assert_eq!(form.value, "one");
+            }
+            other => panic!("the edit overlay is open: {other:?}"),
+        }
+    }
+    fixture.dispatch(SettingsAction::EnvModalField {
+        field: EnvironmentField::SecretName,
+        value: "Renamed".to_string(),
+    });
+    fixture.dispatch(SettingsAction::EnvSaveModal);
+    {
+        let state = fixture.state.borrow();
+        assert_eq!(state.settings.network_secrets.len(), 1);
+        assert_eq!(state.settings.network_secrets[0].name, "Renamed");
+    }
+
+    fixture.dispatch(SettingsAction::EnvDeleteSecret("Renamed".to_string()));
+    {
+        let state = fixture.state.borrow();
+        assert_eq!(
+            state.settings.environment_modal,
+            Some(crate::ui::settings::state::EnvironmentModal::DeleteSecret(
+                "Renamed".to_string()
+            )),
+            "the row's Delete opens the confirmation"
+        );
+        assert_eq!(state.settings.network_secrets.len(), 1, "not deleted yet");
+    }
+    fixture.dispatch(SettingsAction::EnvConfirmDelete);
+    {
+        let state = fixture.state.borrow();
+        assert!(state.settings.network_secrets.is_empty());
+        assert!(state.settings.environment_modal.is_none(), "confirm closes");
+    }
+}
+
+/// The delete confirmation never removes an entry until its Delete action:
+/// x/Cancel dismiss without deleting; Delete removes and closes.
+#[test]
+fn the_delete_confirmation_only_deletes_when_confirmed() {
+    use crate::ui::settings::state::{EnvironmentField, EnvironmentModal};
+
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    fixture.dispatch(SettingsAction::EnvOpenSecret);
+    for (field, value) in [
+        (EnvironmentField::SecretName, "Keep Me"),
+        (EnvironmentField::SecretValue, "secret"),
+        (EnvironmentField::AllowedHosts, "api.example.com"),
+    ] {
+        fixture.dispatch(SettingsAction::EnvModalField {
+            field,
+            value: value.to_string(),
+        });
+    }
+    fixture.dispatch(SettingsAction::EnvSaveModal);
+    assert_eq!(fixture.state.borrow().settings.network_secrets.len(), 1);
+
+    // The row opens the confirmation; x/Cancel is EnvCloseModal and keeps it.
+    fixture.dispatch(SettingsAction::EnvDeleteSecret("Keep Me".to_string()));
+    {
+        let state = fixture.state.borrow();
+        assert_eq!(
+            state.settings.environment_modal,
+            Some(EnvironmentModal::DeleteSecret("Keep Me".to_string()))
+        );
+        assert_eq!(state.settings.network_secrets.len(), 1);
+    }
+    fixture.dispatch(SettingsAction::EnvCloseModal);
+    {
+        let state = fixture.state.borrow();
+        assert!(state.settings.environment_modal.is_none());
+        assert_eq!(
+            state.settings.network_secrets.len(),
+            1,
+            "dismissing the confirmation never deletes"
+        );
+    }
+
+    // Confirm is the only action that removes the entry, and it closes too.
+    fixture.dispatch(SettingsAction::EnvDeleteSecret("Keep Me".to_string()));
+    fixture.dispatch(SettingsAction::EnvConfirmDelete);
+    {
+        let state = fixture.state.borrow();
+        assert!(state.settings.environment_modal.is_none(), "confirm closes");
+        assert!(state.settings.network_secrets.is_empty());
+    }
+
+    // The variable row uses the same flow with its own title/body name.
+    fixture.dispatch(SettingsAction::EnvOpenVariable);
+    for (field, value) in [
+        (EnvironmentField::VariableName, "App Environment"),
+        (EnvironmentField::VariableKey, "APP_ENV"),
+        (EnvironmentField::VariableValue, "production"),
+    ] {
+        fixture.dispatch(SettingsAction::EnvModalField {
+            field,
+            value: value.to_string(),
+        });
+    }
+    fixture.dispatch(SettingsAction::EnvSaveModal);
+    assert_eq!(
+        fixture.state.borrow().settings.environment_variables.len(),
+        1
+    );
+
+    fixture.dispatch(SettingsAction::EnvDeleteVariableByKey(
+        "APP_ENV".to_string(),
+    ));
+    assert_eq!(
+        fixture.state.borrow().settings.environment_modal,
+        Some(EnvironmentModal::DeleteVariable {
+            key: "APP_ENV".to_string(),
+            name: "App Environment".to_string(),
+        })
+    );
+    fixture.dispatch(SettingsAction::EnvCloseModal);
+    assert_eq!(
+        fixture.state.borrow().settings.environment_variables.len(),
+        1,
+        "dismissing the variable confirmation never deletes"
+    );
+
+    fixture.dispatch(SettingsAction::EnvDeleteVariableByKey(
+        "APP_ENV".to_string(),
+    ));
+    fixture.dispatch(SettingsAction::EnvConfirmDelete);
+    {
+        let state = fixture.state.borrow();
+        assert!(state.settings.environment_modal.is_none(), "confirm closes");
+        assert!(state.settings.environment_variables.is_empty());
+    }
+}
+
+/// The confirmation is the reference modal: the title, x, body sentence and
+/// the right-aligned neutral Cancel plus destructive-red Delete pill.
+#[test]
+fn the_delete_confirmation_draws_the_reference_copy() {
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    let app = AppContext::default();
+    let actions = crate::actions::settings_actions::make_settings_actions(
+        std::rc::Rc::clone(&fixture.state),
+        Some(Arc::clone(&fixture.desktop)),
+        std::rc::Rc::new(std::cell::RefCell::new(crate::media::MediaState::mock())),
+    );
+
+    fixture.dispatch(SettingsAction::EnvDeleteSecret("test".to_string()));
+    {
+        let state = fixture.state.borrow();
+        let panel = pages::environment::render_modal(&app, &state.settings, &actions)
+            .expect("the delete confirmation is open");
+        let mut dialog = goble_ui::Dialog::new(panel)
+            .with_open(true)
+            .with_width(530.0)
+            .finish();
+        let commands = render_element(&mut dialog, vec2f(700.0, 900.0), &app);
+        let texts: Vec<String> = commands
+            .iter()
+            .filter_map(|command| match command {
+                goble_ui::render::RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        for expected in ["Delete Network Secret", "Cancel", "Delete"] {
+            assert!(
+                drawn_contains(&texts, expected),
+                "the delete confirmation draws {expected:?}; got {texts:?}"
+            );
+        }
+        let copy = texts.join(" ");
+        assert!(
+            copy.contains("Are you sure you want to delete test?"),
+            "the body quotes the name: {texts:?}"
+        );
+        assert!(
+            copy.contains("Deleted secrets cannot be recovered."),
+            "the body carries the reference sentence: {texts:?}"
+        );
+        assert!(
+            !drawn_contains(&texts, "Paste .env"),
+            "the confirmation is not the add form: {texts:?}"
+        );
+        // The destructive action is the reference's solid red pill.
+        assert!(
+            commands.iter().any(|command| matches!(
+                command,
+                goble_ui::render::RenderCommand::FillRect {
+                    color,
+                    corner_radius,
+                    ..
+                } if *color == goble_ui::color::ColorU::new(0xde, 0x55, 0x55, 0xff)
+                    && (*corner_radius - 16.0).abs() < 0.01
+            )),
+            "the Delete action is a fully rounded red pill: {commands:?}"
+        );
+    }
+
+    // The same confirmation for a variable changes only the title (and name).
+    fixture.dispatch(SettingsAction::EnvCloseModal);
+    fixture.dispatch(SettingsAction::EnvDeleteVariableByKey(
+        "APP_ENV".to_string(),
+    ));
+    // The absent entry reports instead of opening; seed it through the page's
+    // own state shape to paint the variable confirmation.
+    fixture
+        .state
+        .borrow_mut()
+        .settings
+        .environment_variables
+        .push(crate::ui::settings::state::EnvironmentVariableEntry {
+            name: "App Environment".to_string(),
+            key: "APP_ENV".to_string(),
+            value: "production".to_string(),
+        });
+    fixture.dispatch(SettingsAction::EnvDeleteVariableByKey(
+        "APP_ENV".to_string(),
+    ));
+    {
+        let state = fixture.state.borrow();
+        let panel = pages::environment::render_modal(&app, &state.settings, &actions)
+            .expect("the variable delete confirmation is open");
+        let mut dialog = goble_ui::Dialog::new(panel)
+            .with_open(true)
+            .with_width(530.0)
+            .finish();
+        let commands = render_element(&mut dialog, vec2f(700.0, 900.0), &app);
+        let texts: Vec<String> = commands
+            .iter()
+            .filter_map(|command| match command {
+                goble_ui::render::RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(drawn_contains(&texts, "Delete Environment Variable"));
+        let copy = texts.join(" ");
+        assert!(copy.contains("Are you sure you want to delete App Environment?"));
+        assert!(copy.contains("Deleted secrets cannot be recovered."));
+    }
+}
+
+/// The Paste .env parser takes the first KEY=VALUE line, skipping comments,
+/// `export`, and surrounding quotes.
+#[test]
+fn pasting_a_dotenv_line_fills_the_modal_fields() {
+    let parsed = crate::actions::settings_actions::parse_env_variable(
+        "# comment\n\nexport APP_ENV='production'\nIGNORED=later\n",
+    );
+    assert_eq!(
+        parsed,
+        Some(("APP_ENV".to_string(), "production".to_string()))
+    );
+    assert_eq!(
+        crate::actions::settings_actions::parse_env_variable("nope"),
+        None
+    );
+
+    // The modal's Paste .env action reads the clipboard and fills the fields.
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    crate::clipboard::copy_text("APP_ENV='production'");
+    fixture.dispatch(SettingsAction::EnvOpenVariable);
+    fixture.dispatch(SettingsAction::EnvPasteEnv);
+    {
+        let state = fixture.state.borrow();
+        match state.settings.environment_modal.as_ref() {
+            Some(crate::ui::settings::state::EnvironmentModal::Variable(form)) => {
+                assert_eq!(form.key, "APP_ENV");
+                assert_eq!(form.value, "production");
+                assert_eq!(form.name, "APP_ENV");
+            }
+            other => panic!("the variable overlay is open: {other:?}"),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// EI: Appearance polish and the advanced continuation
+// ---------------------------------------------------------------------------
+
+/// The mode triple drives both the live theme and the palette section's
+/// heading: System Theme / Light Theme / Dark Theme, in every mode.
+#[test]
+fn appearance_mode_heading_follows_the_triple() {
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    fixture
+        .state
+        .borrow_mut()
+        .settings_set_page(SettingsCategory::Appearance);
+    for (index, heading, select_label) in [
+        (0usize, "System Theme", "Default Dark"),
+        (1, "Light Theme", "Default Light"),
+        (2, "Dark Theme", "Default Dark"),
+    ] {
+        fixture.dispatch(SettingsAction::SetSelect {
+            path: "theme.mode".to_string(),
+            index,
+        });
+        let model = fixture.model(SettingsCategory::Appearance);
+        assert_eq!(
+            model.sections[1].title, heading,
+            "mode index {index} names its palette section"
+        );
+        let theme = fixture.row(SettingsCategory::Appearance, "appearance.theme");
+        assert!(
+            theme.segment_circular,
+            "the selected mode is drawn as a circular inner button"
+        );
+        let preset = fixture.row(SettingsCategory::Appearance, "theme.preset");
+        match preset.control {
+            ControlModel::Select { ref options, .. } => assert_eq!(
+                options.first().map(String::as_str),
+                Some(select_label),
+                "the preset follows the mode"
+            ),
+            other => panic!("Preset is a select: {other:?}"),
+        }
+    }
+}
+
+/// Code Preview expands in place to the TypeScript block, and the continuation
+/// cards draw their reference rows.
+#[test]
+fn appearance_continuation_draws_code_chat_and_accessibility() {
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    fixture
+        .state
+        .borrow_mut()
+        .settings_set_page(SettingsCategory::Appearance);
+    fixture.dispatch(SettingsAction::ToggleCodePreview(true));
+    let texts = fixture.drawn_text(SettingsCategory::Appearance);
+
+    // The second card's disclosure expanded in place: the TypeScript sample is
+    // split into syntax runs, so the fragments are what the draw commands hold.
+    for fragment in [
+        "// Greet a user by name",
+        "const ",
+        "greet",
+        "string",
+        ") => {",
+        "`Hello, ${name}!`",
+    ] {
+        assert!(
+            drawn_contains(&texts, fragment),
+            "the open Code Preview paints {fragment:?}: {texts:?}"
+        );
+    }
+
+    // The continuation from the advanced reference.
+    for fragment in [
+        "Advanced Settings",
+        "Chat Layout",
+        "Conversation width",
+        "Narrow",
+        "Default",
+        "Wide",
+        "Fill",
+        "Context and quota indicator",
+        "Accessibility",
+        "Screen reader mode",
+    ] {
+        assert!(
+            drawn_contains(&texts, fragment),
+            "the continuation paints {fragment:?}: {texts:?}"
+        );
+    }
+}
+
+/// Folding the one Advanced Settings heading hides both continuation cards; the
+/// heading itself stays in place.
+#[test]
+fn appearance_advanced_heading_collapses_the_continuation() {
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    fixture
+        .state
+        .borrow_mut()
+        .settings_set_page(SettingsCategory::Appearance);
+    fixture.dispatch(SettingsAction::ToggleFold(
+        crate::ui::settings::pages::ADVANCED_FOLD_ID.to_string(),
+    ));
+    let texts = fixture.drawn_text(SettingsCategory::Appearance);
+    assert!(drawn_contains(&texts, "Advanced Settings"));
+    assert!(!drawn_contains(&texts, "Chat Layout"), "{texts:?}");
+    assert!(!drawn_contains(&texts, "Accessibility"), "{texts:?}");
+    assert!(!drawn_contains(&texts, "Screen reader mode"), "{texts:?}");
+}
+
+/// Conversation width and both continuation switches write the real config and
+/// read back into the page, so the choice survives a reload.
+#[test]
+fn appearance_width_and_toggles_persist_and_apply() {
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    fixture
+        .state
+        .borrow_mut()
+        .settings_set_page(SettingsCategory::Appearance);
+
+    fixture.dispatch(SettingsAction::SetSelect {
+        path: "app.conversation_width".to_string(),
+        index: 0,
+    });
+    fixture.dispatch(SettingsAction::SetToggle {
+        path: "app.context_quota_indicator".to_string(),
+        value: true,
+    });
+    fixture.dispatch(SettingsAction::SetToggle {
+        path: "app.screen_reader_mode".to_string(),
+        value: true,
+    });
+
+    let text = fixture.text();
+    assert!(
+        text.contains("conversation_width = \"narrow\""),
+        "width persisted: {text}"
+    );
+    assert!(
+        text.contains("context_quota_indicator = true"),
+        "indicator persisted: {text}"
+    );
+    assert!(
+        text.contains("screen_reader_mode = true"),
+        "screen reader persisted: {text}"
+    );
+
+    // A fresh read from disk is what the next frame (and the next launch)
+    // renders: the same selected width and both switches on.
+    fixture
+        .state
+        .borrow_mut()
+        .refresh_settings_files(&fixture.desktop);
+    let model = fixture.model(SettingsCategory::Appearance);
+    let width = model
+        .sections
+        .iter()
+        .flat_map(|section| section.rows.iter())
+        .find(|row| row.id == "app.conversation_width")
+        .expect("Conversation width row");
+    match &width.control {
+        ControlModel::Segmented { selected, .. } => assert_eq!(*selected, 0),
+        other => panic!("Conversation width is segmented: {other:?}"),
+    }
+    let indicator = fixture.row(SettingsCategory::Appearance, "app.context_quota_indicator");
+    assert!(matches!(
+        indicator.control,
+        ControlModel::Toggle { value: true, .. }
+    ));
+    let screen_reader = fixture.row(SettingsCategory::Appearance, "app.screen_reader_mode");
+    assert!(matches!(
+        screen_reader.control,
+        ControlModel::Toggle { value: true, .. }
+    ));
+    assert_eq!(
+        fixture.state.borrow().conversation_width,
+        crate::ui::settings::state::ConversationWidth::Narrow
+    );
+    assert!(fixture.state.borrow().context_quota_indicator);
+    assert!(fixture.state.borrow().screen_reader_mode);
 }

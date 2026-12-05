@@ -8,8 +8,9 @@ use futures::{Stream, StreamExt};
 
 use crate::harness::{
     arc_to_sender_ref, command_candidates, execute_tool_call, harness_system_prompt,
-    harness_tool_definitions, ChatToolCall, HarnessEvent, ThinkingMode, ToolCallStatus,
-    ToolTurnContext, WebSearchConfig, COMMAND_TOOL,
+    harness_tool_definitions, review_command, ChatToolCall, CommandPolicy, HarnessEvent,
+    PermissionMode, ReviewDecision, ThinkingMode, ToolCallStatus, ToolTurnContext,
+    WebSearchConfig, COMMAND_TOOL,
 };
 use crate::llm::{
     CompletionRequest, CompletionStreamEvent, LlmProvider, LlmToolCall, Message, Role,
@@ -97,7 +98,8 @@ pub(crate) fn run_mission_turn(
     provider: String,
     model: String,
     reasoning_enabled: bool,
-    auto_approve: bool,
+    _auto_approve: bool,
+    permission_mode: PermissionMode,
     web_search: WebSearchConfig,
     context_window: Option<u64>,
     subagents: SubAgentHost,
@@ -132,7 +134,8 @@ pub(crate) fn run_mission_turn(
             provider,
             model,
             reasoning_enabled,
-            auto_approve,
+            _auto_approve,
+            permission_mode,
             web_search,
             context_window,
             subagents,
@@ -162,7 +165,8 @@ pub(crate) fn run_mission(
     provider: String,
     model: String,
     reasoning_enabled: bool,
-    auto_approve: bool,
+    _auto_approve: bool,
+    permission_mode: PermissionMode,
     web_search: WebSearchConfig,
     context_window: Option<u64>,
     subagents: SubAgentHost,
@@ -394,9 +398,9 @@ pub(crate) fn run_mission(
                     break;
                 }
 
-                // A question is not an approval: `auto_approve` opens the
-                // command gate (below) and never answers for the user, so an
-                // `ask_user` always suspends the turn and reaches the user.
+                // A question is not an approval: the command gate never answers for
+                // the user, so an `ask_user` always suspends the turn and
+                // reaches the user.
                 if decision == ReasoningDecision::AskUser {
                     if let Some(ask) = extract_ask_user(&tool_calls) {
                         let now = Utc::now().to_rfc3339();
@@ -769,11 +773,74 @@ pub(crate) fn run_mission(
                     arguments: call.arguments.clone(),
                 };
 
-                // A command tool suspends here, before it runs, until the user
-                // approves, edits or rejects it. `auto_approve` is the single
-                // switch that skips the gate and runs the command immediately.
-                if !auto_approve && call.name == COMMAND_TOOL {
+                // The selected mode decides this call before its body runs.
+                // Default asks only for sensitive/external commands; Auto has
+                // the same-model reviewer decide and surfaces a refusal to the
+                // user; Full access runs; Requires review asks every time.
+                let mut asks_user = false;
+                if call.name == COMMAND_TOOL {
+                    let command = command_candidates(call).into_iter().next().unwrap_or_default();
+                    match permission_mode.command_policy(&command) {
+                        CommandPolicy::Run => {}
+                        CommandPolicy::Ask => asks_user = true,
+                        CommandPolicy::AutoReview => {
+                            match review_command(
+                                &*llm,
+                                &provider,
+                                &model,
+                                call,
+                                &workspace_dir,
+                            )
+                            .await
+                            {
+                                Ok(ReviewDecision::Allow) => {
+                                    log::info!(
+                                        "auto approval allowed command in chat {chat_id}: {command}"
+                                    );
+                                }
+                                Ok(ReviewDecision::Deny(reason)) => {
+                                    log::info!(
+                                        "auto approval denied command in chat {chat_id}; surfacing it to the user: {reason:?}"
+                                    );
+                                    asks_user = true;
+                                }
+                                Err(error) => {
+                                    log::warn!(
+                                        "auto approval failed in chat {chat_id}; surfacing the command to the user: {error}"
+                                    );
+                                    asks_user = true;
+                                }
+                            }
+                        }
+                    }
+                }
+                if asks_user {
                     let candidates = command_candidates(call);
+                    if candidates.is_empty() {
+                        // An empty command has no approval card to show; fail
+                        // the call instead of leaving the turn suspended on a
+                        // blank proposal.
+                        let message = "the command proposal was empty and was not run";
+                        let error_text = format!("{}\n{message}", call.id);
+                        let _ = store.insert_chat_message(
+                            &uuid::Uuid::new_v4().to_string(),
+                            &chat_id,
+                            "tool",
+                            &error_text,
+                            None,
+                            &Utc::now().to_rfc3339(),
+                        );
+                        call_records[index].status = ToolCallStatus::Error;
+                        call_records[index].result = Some(message.to_string());
+                        if let Some(id) = &assistant_msg_id {
+                            let _ = persist_tool_call_records(&store, id, &call_records);
+                        }
+                        yield HarnessEvent::ToolCallError {
+                            id: call.id.clone(),
+                            message: message.to_string(),
+                        };
+                        continue;
+                    }
                     let cwd = workspace_dir.display().to_string();
                     let now = Utc::now().to_rfc3339();
                     let candidates_json = match serde_json::to_string(&candidates) {

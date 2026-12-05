@@ -32,15 +32,17 @@ use std::time::SystemTime;
 use goble_ui::elements::diff::{DiffHighlightJob, PreparedDiff};
 use goble_ui::elements::interactive::{contains, handle_mouse_event, InteractiveState};
 use goble_ui::elements::{
-    file_icon_name, AppContext, Axis, Button, ButtonVariant, Code, ConstrainedBox, Container,
-    CrossAxisAlignment, Dialog, EdgeInsets, Element, Empty, EventContext, Expanded, Fill, Flex,
-    Icon, KeyHandler, LayoutContext, LineRuns, MainAxisSize, PaintContext, Point, Scrollable,
-    SizeConstraint, Spacer, Stack, Text, TextArea, Tooltip, TooltipPosition, TopbarButton,
+    file_icon_name, AppContext, Axis, Button, ButtonVariant, ChatMessageBubble, Code,
+    ConstrainedBox, Container, CrossAxisAlignment, Dialog, EdgeInsets, Element, Empty,
+    EventContext, Expanded, Fill, Flex, Icon, KeyHandler, LayoutContext, LineRuns, MainAxisSize,
+    PaintContext, Point, Scrollable, SizeConstraint, Spacer, Stack, Text, TextArea, Tooltip,
+    TooltipPosition, TopbarButton,
 };
 use goble_ui::event::DispatchedEvent;
 use goble_ui::geometry::{rectf, Vector2F};
 use goble_ui::syntax::{HighlightedLine, HighlightedSpans};
 use goble_ui::theme::{ColorToken, FontFamily, SpacingToken};
+use goble_ui::{ChatAction, ChatMessage, ChatRole};
 
 use super::chat;
 use super::{UiActions, UiSnapshot};
@@ -85,7 +87,11 @@ pub enum FileBody {
     },
     /// A file past [`MAX_FILE_BYTES`], with its size.
     TooLarge { bytes: u64 },
-    /// Bytes that are not text: a UTF-8 read that failed, or a NUL byte.
+    /// A decodable image: the viewer fits it to the pane. Its pixel size is
+    /// what the title names; the pixels themselves are decoded by the element.
+    Image { width: u32, height: u32 },
+    /// Bytes that are not text or a decodable image: a UTF-8 read that failed,
+    /// a NUL byte, or an image file the decoder refused.
     NotText,
     /// The path is not a readable file at all.
     Unreadable,
@@ -103,6 +109,7 @@ impl FileBody {
                 }
             }
             FileBody::TooLarge { bytes } => bytes_label(*bytes),
+            FileBody::Image { width, height } => format!("{width} × {height}"),
             FileBody::NotText => "not text".to_string(),
             FileBody::Unreadable => "not readable".to_string(),
         }
@@ -114,6 +121,7 @@ impl FileBody {
             FileBody::TooLarge { bytes } => {
                 format!("This file is {} — too large to show.", bytes_label(*bytes))
             }
+            FileBody::Image { .. } => String::new(),
             FileBody::NotText => "This file is not text.".to_string(),
             FileBody::Unreadable => "This file cannot be read.".to_string(),
             FileBody::Lines { .. } => String::new(),
@@ -160,6 +168,13 @@ impl std::fmt::Debug for FileContent {
 }
 
 impl FileContent {
+    /// The file's whole text, when the read took it whole. `None` for a file
+    /// that was too large or not text, which is also the case a Markdown
+    /// artifact cannot be rendered from.
+    pub(crate) fn text(&self) -> Option<&str> {
+        self.text.as_deref().map(String::as_str)
+    }
+
     /// The file's lines as the highlighted runs of its own type, one entry per
     /// line the body shows.
     pub(crate) fn runs(&self) -> Option<&Rc<Vec<HighlightedLine>>> {
@@ -842,6 +857,15 @@ fn read_inner(path: &str, highlight: bool) -> FileContent {
     let Ok(bytes) = fs::read(path) else {
         return none(FileBody::Unreadable, stamp);
     };
+    // 939: an image opens as an image, fitted to the viewer. The extension
+    // names the formats the decoder will try; a file that does not decode is
+    // still honestly "not text" rather than a broken picture.
+    if is_image_path(path) {
+        return match image_size(path) {
+            Some((width, height)) => none(FileBody::Image { width, height }, stamp),
+            None => none(FileBody::NotText, stamp),
+        };
+    }
     // A NUL near the start is the cheap test for a binary file: rendering PNGs
     // and object files as text helps nobody, and the alternative is a pane full
     // of replacement glyphs.
@@ -873,6 +897,32 @@ fn read_inner(path: &str, highlight: bool) -> FileContent {
     }
 }
 
+/// 939: whether a path names an image the file viewer can decode. The
+/// extension is the cheap gate (so an arbitrary binary is not handed to the
+/// decoder), and [`image_size`] is the real test.
+fn is_image_path(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            matches!(
+                extension.to_ascii_lowercase().as_str(),
+                "png" | "jpg" | "jpeg" | "gif"
+            )
+        })
+}
+
+/// The pixel size of `path` when it decodes as one of the viewer's image
+/// formats. `None` for a corrupt file, an unsupported codec, or any file the
+/// extension gate let through but the decoder cannot read.
+fn image_size(path: &str) -> Option<(u32, u32)> {
+    let reader = image::ImageReader::open(path)
+        .ok()?
+        .with_guessed_format()
+        .ok()?;
+    reader.into_dimensions().ok()
+}
+
 /// The lines this pane draws as the highlighted runs for the file's own type —
 /// the same [`goble_ui::syntax::highlight`] every other surface colours code
 /// with, resolved from the path itself. `None` when the language does not
@@ -899,6 +949,7 @@ fn read_only_reason(content: &FileContent) -> Option<&'static str> {
         FileBody::Lines { shown, total } if *total <= shown.len() => None,
         FileBody::Lines { .. } => Some("too long to edit"),
         FileBody::TooLarge { .. } => Some("too large to edit"),
+        FileBody::Image { .. } => Some("an image, so not editable"),
         FileBody::NotText => Some("not text, so not editable"),
         FileBody::Unreadable => Some("not readable, so not editable"),
     }
@@ -1153,6 +1204,106 @@ pub(crate) fn build_file_view(
     pane_id: u64,
     path: &str,
 ) -> Box<dyn Element> {
+    build_file_view_impl(app, state, actions, pane_id, path, true, true)
+}
+
+/// 770: the same file surface without its own header, for the floating window
+/// that already draws the single title/breadcrumb bar.
+pub(crate) fn build_file_view_without_header(
+    app: &AppContext,
+    state: &UiSnapshot,
+    actions: &UiActions,
+    pane_id: u64,
+    path: &str,
+) -> Box<dyn Element> {
+    build_file_view_impl(app, state, actions, pane_id, path, false, true)
+}
+
+/// 937: the side-panel file tab's viewer. It is the headerless surface with no
+/// wrapper inset: the file fills the tab's content area flush to its edges, so
+/// there is no second frame between the tab and the file. A code body keeps its
+/// own line-number gutter and a formatted Markdown body keeps its one 6 pt text
+/// inset; the wrapper contributes nothing.
+pub(crate) fn build_side_file_view(
+    app: &AppContext,
+    state: &UiSnapshot,
+    actions: &UiActions,
+    pane_id: u64,
+    path: &str,
+) -> Box<dyn Element> {
+    build_file_view_impl(app, state, actions, pane_id, path, false, false)
+}
+
+/// The side panel's formatted Markdown artifact view.
+///
+/// The file's real text is parsed by the same `goble-ui` Markdown renderer the
+/// chat transcript uses, so headings, paragraphs, lists, fenced code, tables,
+/// links and blockquotes keep their shape. It is read here from the snapshot's
+/// file cache (the side file was read once this frame), not per paint.
+pub(crate) fn build_artifact_view(
+    app: &AppContext,
+    state: &UiSnapshot,
+    actions: &UiActions,
+    pane_id: u64,
+    path: &str,
+) -> Box<dyn Element> {
+    let text = state
+        .pane_files
+        .get(&pane_id)
+        .and_then(|content| content.text())
+        .map(str::to_string)
+        .filter(|text| !text.trim().is_empty());
+    let body: Box<dyn Element> = match text {
+        Some(text) => {
+            let message = ChatMessage::from_markdown(ChatRole::Assistant, text);
+            let on_url = actions.on_open_url.clone();
+            let on_copy = actions.on_copy_terminal.clone();
+            let on_file = actions.on_explorer_file_click.clone();
+            let bubble = ChatMessageBubble::new(message.role, message.fragments)
+                .with_band_padding(EdgeInsets::new(0.0, 0.0, 0.0, 0.0))
+                .with_on_action(move |action: ChatAction| match action {
+                    ChatAction::OpenUrl(url) => (on_url.borrow_mut())(url),
+                    ChatAction::CopyText(text) => (on_copy.borrow_mut())(text),
+                    ChatAction::OpenFile(path) => (on_file.borrow_mut())(path),
+                    _ => {}
+                },
+            );
+            Flex::row()
+                .with_main_axis_size(MainAxisSize::Max)
+                .with_cross_axis_alignment(CrossAxisAlignment::Start)
+                .with_child(Expanded::new(Box::new(bubble)).finish())
+                .finish()
+        }
+        None => Text::new(format!(
+            "This Markdown document cannot be read as text: {}",
+            crate::state::display_path(path)
+        ))
+        .with_font_size(12.0)
+        .with_theme_color(ColorToken::Muted, app)
+        .finish(),
+    };
+    let body = Container::new(body)
+        // The one markdown inset: the tab/viewer contributes no second pad, so
+        // headings, lists, code and tables all start 6 px from the edge — the
+        // documented 5–7 px range.
+        .with_padding(EdgeInsets::new(6.0, 6.0, 6.0, 6.0))
+        .finish();
+    let scroll = state.file_scroll.get(&pane_id).cloned().unwrap_or_default();
+    Scrollable::new(body, Axis::Vertical)
+        .with_state(scroll)
+        .with_scrollbar(true)
+        .finish()
+}
+
+fn build_file_view_impl(
+    app: &AppContext,
+    state: &UiSnapshot,
+    actions: &UiActions,
+    pane_id: u64,
+    path: &str,
+    show_header: bool,
+    wrapper_pad: bool,
+) -> Box<dyn Element> {
     let sm = app.theme.spacing_px(SpacingToken::Sm);
     let file = state.pane_files.get(&pane_id);
     let editor = state
@@ -1176,6 +1327,15 @@ pub(crate) fn build_file_view(
                 runs,
                 ..
             }) => lines_view(app, state, pane_id, Rc::clone(shown), runs.as_ref(), *total),
+            // 939: an image is fitted to the tab, with no wrapper inset and no
+            // scroll range of its own — the viewport is its frame.
+            Some(FileContent {
+                body: FileBody::Image { .. },
+                ..
+            }) => match goble_ui::elements::FileImageView::new(path, app) {
+                Some(image) => Box::new(image),
+                None => note(app, "This image cannot be shown."),
+            },
             Some(content) => note(app, &content.body.message()),
             // The body is read while the snapshot is built, so a pane with no
             // body yet is a frame old at most.
@@ -1216,20 +1376,30 @@ pub(crate) fn build_file_view(
     let mut column = Flex::column()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .with_spacing(sm)
+        .with_spacing(sm);
+    if show_header {
         // The topbar floats over the content, so the body starts under it.
-        .with_child(
+        column = column.with_child(
             Empty::new()
                 .with_size(Vector2F::new(0.0, super::shell::TOPBAR_HEIGHT))
                 .finish(),
         );
+    }
     for (message, color) in marks {
         column = column.with_child(band(app, &message, color));
     }
     let column = column.with_child(Expanded::new(body).finish()).finish();
+    // 937: a pane's own file view keeps its 8 pt frame, but the side-panel tab
+    // asks for `wrapper_pad = false`: the viewer is flush to the tab and the
+    // body's own gutter/inset is the only spacing the file gets.
+    let padding = if wrapper_pad {
+        EdgeInsets::new(sm, sm, sm, sm)
+    } else {
+        EdgeInsets::new(0.0, 0.0, 0.0, 0.0)
+    };
     let content = Container::new(column)
         .with_background(Fill::Solid(app.theme.color(ColorToken::Bg)))
-        .with_padding(EdgeInsets::new(sm, sm, sm, sm))
+        .with_padding(padding)
         .finish();
     // The file is named in the pane's own topbar, the row every pane wears,
     // rather than in a title row under it. Every file the pane holds open gets
@@ -1256,10 +1426,14 @@ pub(crate) fn build_file_view(
             ..chat::HeaderSlots::default()
         },
     );
-    let pane = Stack::new()
-        .with_children(vec![content])
-        .with_overlay(header, Vector2F::zero())
-        .finish();
+    let pane: Box<dyn Element> = if show_header {
+        Stack::new()
+            .with_children(vec![content])
+            .with_overlay(header, Vector2F::zero())
+            .finish()
+    } else {
+        content
+    };
     match editor {
         // Cmd/Ctrl+S belongs to the pane rather than to the text field in it,
         // so the shortcut is answered above the body.
@@ -1813,9 +1987,11 @@ fn editor_view(
     // viewport's height, so the wheel scrolls sideways anywhere in the body.
     let field = Scrollable::new(field.finish(), Axis::Vertical)
         .with_state(scroll)
+        .with_scrollbar(true)
         .finish();
     Scrollable::new(field, Axis::Horizontal)
         .with_state(hscroll)
+        .with_scrollbar(true)
         .finish()
 }
 
@@ -1994,9 +2170,11 @@ fn lines_view(
     // while the vertical region inside it keeps the body's viewport height.
     let list = Scrollable::new(list.finish(), Axis::Vertical)
         .with_state(scroll)
+        .with_scrollbar(true)
         .finish();
     Scrollable::new(list, Axis::Horizontal)
         .with_state(hscroll)
+        .with_scrollbar(true)
         .finish()
 }
 
@@ -2266,6 +2444,69 @@ mod tests {
             "the unsaved edit is kept"
         );
         assert!(editor.buffer.borrow().dirty());
+    }
+
+    /// 939: a real image is recognised, named by its pixel size, and drawn by
+    /// the viewer fitted inside the pane it is given.
+    #[test]
+    fn an_image_file_is_measured_and_drawn_fitted_to_its_pane() {
+        use goble_ui::elements::{FileImageView, LayoutContext, PaintContext, SizeConstraint};
+        use goble_ui::geometry::vec2f;
+        use goble_ui::render::{RenderCommand, Renderer};
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("shot.png");
+        image::RgbaImage::from_pixel(4, 2, image::Rgba([30, 90, 200, 255]))
+            .save(&path)
+            .expect("write png");
+        let path = path.to_string_lossy().to_string();
+
+        let content = read(&path);
+        assert_eq!(
+            content.body,
+            FileBody::Image {
+                width: 4,
+                height: 2
+            },
+            "the read measures a real image instead of calling it binary"
+        );
+        assert_eq!(content.body.detail(), "4 × 2");
+        assert_eq!(
+            read_only_reason(&content),
+            Some("an image, so not editable")
+        );
+
+        let app = AppContext::default();
+        let mut view = FileImageView::new(&path, &app).expect("the image decodes for the viewer");
+        let size = view.layout(
+            SizeConstraint::loose(vec2f(200.0, 100.0)),
+            &mut LayoutContext,
+            &app,
+        );
+        assert_eq!(size, vec2f(200.0, 100.0), "the view fills its pane");
+        let mut ctx = PaintContext::new(Renderer::new());
+        view.paint(vec2f(0.0, 0.0), &mut ctx, &app);
+        let commands = ctx
+            .renderer
+            .take()
+            .map(|r| r.commands().to_vec())
+            .unwrap_or_default();
+        let drawn = commands.iter().find_map(|command| match command {
+            RenderCommand::DrawImage {
+                rect,
+                width,
+                height,
+                ..
+            } => Some((*rect, *width, *height)),
+            _ => None,
+        });
+        let (rect, width, height) = drawn.expect("the file's pixels are drawn");
+        assert_eq!((width, height), (4, 2));
+        assert_eq!(
+            (rect.width(), rect.height()),
+            (200.0, 100.0),
+            "the image is fitted to the pane, preserving its 2:1 aspect"
+        );
     }
 
     #[test]

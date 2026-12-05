@@ -12,6 +12,7 @@ use crate::elements::chat_content::{
     WorkStepStatus, WorkThread,
 };
 use crate::elements::chat_typography;
+use crate::elements::conversation_list_item::truncate_with_ellipsis;
 use crate::elements::table_grid::{TableCell, TableGrid};
 use crate::elements::terminal_block::TerminalBlockPlumbing;
 use crate::elements::{
@@ -219,9 +220,26 @@ pub struct ChatMessageBubble {
     sub_agent_model: String,
     /// The shared spinner phase a running sub-agent card's mark advances with.
     spinner_phase: f32,
+    /// Whether this transcript draws the Knowledge Work layout: the stored
+    /// work summary instead of the individual tool chain.
+    knowledge_work: bool,
+    /// Whether the running tool text and the Working tail shimmer.
+    animations: bool,
+    /// The app-stored summary of this turn's tool run, drawn in Knowledge Work.
+    work_summary: Option<String>,
+    /// The run's RFC3339 start/finish. `finished` is `None` while running, so
+    /// the parent row can state a live "Working for …".
+    work_started_at: Option<String>,
+    work_finished_at: Option<String>,
     /// The whole-transcript filter, applied to every terminal block.
     global_terminal_filter: Option<TerminalFilter>,
     on_copy_terminal: Option<Rc<RefCell<dyn FnMut(String) + 'static>>>,
+    /// A muted origin line the side-question bubble leads with: the main
+    /// conversation's text where this question started, plus a Show action
+    /// that reveals it.
+    origin_header: Option<String>,
+    on_show_origin: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
+    band_padding: Option<EdgeInsets>,
     root: Option<Box<dyn Element>>,
     size: Option<Vector2F>,
     origin: Option<Point>,
@@ -243,12 +261,39 @@ impl ChatMessageBubble {
             sub_agents: HashMap::new(),
             sub_agent_model: String::new(),
             spinner_phase: 0.0,
+            knowledge_work: false,
+            animations: true,
+            work_summary: None,
+            work_started_at: None,
+            work_finished_at: None,
             global_terminal_filter: None,
             on_copy_terminal: None,
+            origin_header: None,
+            on_show_origin: None,
+            band_padding: None,
             root: None,
             size: None,
             origin: None,
         }
+    }
+
+    /// Use an explicit band inset instead of the transcript's default. The
+    /// formatted Markdown viewer owns its one 6 px edge.
+    pub fn with_band_padding(mut self, padding: EdgeInsets) -> Self {
+        self.band_padding = Some(padding);
+        self
+    }
+
+    /// Lead a user bubble with the Side Question origin: the muted
+    /// `Started during “…”` line and its Show action.
+    pub fn with_origin_header<F: FnMut() + 'static>(
+        mut self,
+        text: impl Into<String>,
+        on_show: F,
+    ) -> Self {
+        self.origin_header = Some(text.into());
+        self.on_show_origin = Some(Rc::new(RefCell::new(on_show)));
+        self
     }
 
     pub fn with_tool_calls(mut self, tool_calls: Vec<ToolCall>) -> Self {
@@ -356,6 +401,37 @@ impl ChatMessageBubble {
         self
     }
 
+    /// Draw the Knowledge Work layout for this message: one natural-language
+    /// summary row in place of the tool chain.
+    pub fn with_knowledge_work(mut self, knowledge_work: bool) -> Self {
+        self.knowledge_work = knowledge_work;
+        self
+    }
+
+    /// Whether the running tool text and the Working tail may shimmer.
+    pub fn with_animations(mut self, animations: bool) -> Self {
+        self.animations = animations;
+        self
+    }
+
+    /// The app-stored summary of this turn's tool run. It is set in both
+    /// layouts; Software Engineering simply does not draw it.
+    pub fn with_work_summary(mut self, summary: Option<String>) -> Self {
+        self.work_summary = summary;
+        self
+    }
+
+    /// The run's span, used by the parent row's duration and live label.
+    pub fn with_work_span(
+        mut self,
+        started_at: Option<String>,
+        finished_at: Option<String>,
+    ) -> Self {
+        self.work_started_at = started_at;
+        self.work_finished_at = finished_at;
+        self
+    }
+
     pub fn with_global_terminal_filter(mut self, filter: Option<TerminalFilter>) -> Self {
         self.global_terminal_filter = filter;
         self
@@ -428,6 +504,23 @@ impl ChatMessageBubble {
         // keep the tighter step rhythm. A heading carries its own DSH top
         // margin: 32 px over the blocks, i.e. the gap plus the rest of the
         // margin; h4's margin is the 16 px gap alone.
+        // A side-question bubble opens with where it started: the main
+        // conversation's text (truncated) behind a muted branch mark, and a
+        // Show action that takes the reader back to that turn. It is part of
+        // the bubble's own surface, so it reads as provenance of the words
+        // under it rather than as another message.
+        if user {
+            if let Some(origin) = self.origin_header.clone() {
+                if let Some(header) = self.build_origin_header(&origin, app, content_max) {
+                    column = column.with_child(header);
+                    column = column.with_child(
+                        Empty::new()
+                            .with_size(vec2f(0.0, chat_typography::block_gap(app)))
+                            .finish(),
+                    );
+                }
+            }
+        }
         let blocks = group_fragments_into_blocks(&self.fragments);
         let mut previous: Option<BlockFlow> = None;
         for block in &blocks {
@@ -482,6 +575,11 @@ impl ChatMessageBubble {
                 &self.sub_agents,
                 &self.sub_agent_model,
                 self.spinner_phase,
+                self.knowledge_work,
+                self.animations,
+                self.work_summary.as_deref(),
+                self.work_started_at.as_deref(),
+                self.work_finished_at.as_deref(),
                 &self.on_action,
                 app,
             );
@@ -500,12 +598,14 @@ impl ChatMessageBubble {
         // no fill, no border, no radius, at the transcript's full width.
         let content = column.finish();
 
-        let band_padding = EdgeInsets::new(
-            chat_typography::BAND_PADDING_X,
-            chat_typography::BAND_PADDING_Y,
-            chat_typography::BAND_PADDING_X,
-            chat_typography::BAND_PADDING_Y,
-        );
+        let band_padding = self.band_padding.unwrap_or_else(|| {
+            EdgeInsets::new(
+                chat_typography::BAND_PADDING_X,
+                chat_typography::BAND_PADDING_Y,
+                chat_typography::BAND_PADDING_X,
+                chat_typography::BAND_PADDING_Y,
+            )
+        });
         let band = Container::new(content).with_padding(band_padding);
         self.root = Some(match self.role {
             ChatRole::User => {
@@ -523,6 +623,68 @@ impl ChatMessageBubble {
             // padding is the transcript's own inset, not a surface.
             ChatRole::Assistant | ChatRole::Tool => band.finish(),
         });
+    }
+
+    /// The muted Side Question origin row: branch mark, `Started during “…“`
+    /// and the Show action at the trailing edge.
+    fn build_origin_header(
+        &self,
+        text: &str,
+        app: &crate::elements::AppContext,
+        content_max: f32,
+    ) -> Option<Box<dyn Element>> {
+        let family = chat_typography::chat_font(app);
+        // The header is one line: the provenance is measured against the space
+        // the bubble leaves once the branch mark and the Show action have their
+        // slots, then cut with an ellipsis there. It is never wrapped into a
+        // second row, and Show is never starved of its width.
+        let text_budget = (content_max - 92.0).max(80.0);
+        let preview = truncate_with_ellipsis(
+            &format!("Started during “{text}”"),
+            chat_typography::ROW_SIZE,
+            chat_typography::PILL_LH,
+            text_budget,
+        );
+        let mut row = Flex::row()
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(6.0)
+            .with_child(
+                Icon::new("branch")
+                    .with_size(13.0)
+                    .with_theme_color(ColorToken::Muted, app)
+                    .finish(),
+            )
+            .with_child(
+                // Cap the provenance text so it can never starve the Show
+                // action of its slot, even in a narrow side panel.
+                ConstrainedBox::new(
+                    Text::new(preview)
+                        .with_theme_color(ColorToken::Muted, app)
+                        .with_font_family(family)
+                        .with_font_size(chat_typography::ROW_SIZE)
+                        .with_line_height(chat_typography::PILL_LH)
+                        .with_max_lines(1)
+                        .finish(),
+                )
+                .with_max_width(text_budget)
+                .finish(),
+            );
+        if let Some(callback) = self.on_show_origin.clone() {
+            let show = HoverRow::new(
+                Text::new("Show")
+                    .with_theme_color(ColorToken::Text, app)
+                    .with_font_family(family)
+                    .with_font_size(chat_typography::ROW_SIZE)
+                    .with_line_height(chat_typography::PILL_LH)
+                    .finish(),
+            )
+            .with_padding(EdgeInsets::new(5.0, 1.0, 5.0, 1.0))
+            .with_corner_radius(5.0)
+            .with_on_click(move || (callback.borrow_mut())())
+            .finish();
+            row = row.with_child(show);
+        }
+        Some(row.finish())
     }
 
     fn render_block(
@@ -544,10 +706,27 @@ impl ChatMessageBubble {
                     MESSAGE_LINE_HEIGHT
                 };
                 let family = chat_typography::chat_font(app);
+                // A code chip's tint is mixed over the surface the message is
+                // painted on, so the user's raised bubble and the assistant's
+                // flat content need different bases for the same accent.
+                let code_chip_background_color = crate::elements::code_chip_background(
+                    app,
+                    match self.role {
+                        ChatRole::User => app.theme.color(ColorToken::SurfaceRaised),
+                        ChatRole::Assistant | ChatRole::Tool => {
+                            app.theme.color(ColorToken::ContentBg)
+                        }
+                    },
+                );
                 let text_spans = spans
                     .iter()
                     .map(|s| {
-                        let span = to_text_span(s, app, &self.on_action);
+                        let span = to_text_span(
+                            s,
+                            app,
+                            &self.on_action,
+                            code_chip_background_color,
+                        );
                         if matches!(s.style, InlineStyle::Code) {
                             span
                         } else {
@@ -901,7 +1080,14 @@ impl ChatMessageBubble {
                 .with_child(
                     self.recorded_text(
                         Text::new(marker)
-                            .with_color(chat_typography::chat_ink_quiet(app))
+                            // Bullets read in the body ink, a touch heavier
+                            // than the list text; ordered numbers stay quiet.
+                            .with_color(if start.is_some() {
+                                chat_typography::chat_ink_quiet(app)
+                            } else {
+                                app.theme.color(ColorToken::Text)
+                            })
+                            .with_weight(FontWeight::SemiBold)
                             .with_font_family(chat_typography::chat_font(app))
                             .with_font_size(chat_typography::BODY_SIZE)
                             .with_line_height(chat_typography::BODY_LH),
@@ -926,10 +1112,16 @@ impl ChatMessageBubble {
         let widths = table_column_widths(header, rows, spacing, lane, app);
         let grid = TableGrid::new(spacing);
         let mut column = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
-        column = column.with_child(grid.row(
-            self.render_table_row(header, true, &widths, &grid, app),
-            !rows.is_empty(),
-        ));
+        // 944: the header row carries its own raised fill; the body rows keep
+        // the normal background.
+        column = column.with_child(
+            Container::new(grid.row(
+                self.render_table_row(header, true, &widths, &grid, app),
+                !rows.is_empty(),
+            ))
+            .with_background(Fill::Solid(app.theme.color(ColorToken::SurfaceRaised)))
+            .finish(),
+        );
         for (index, row) in rows.iter().enumerate() {
             column = column.with_child(grid.row(
                 self.render_table_row(row, false, &widths, &grid, app),
@@ -1016,8 +1208,8 @@ impl ChatMessageBubble {
                 let cell = self
                     .recorded(
                         InlineText::new(vec![span])
-                            .with_font_size(chat_typography::TABLE_SIZE)
-                            .with_line_height(chat_typography::TABLE_LH),
+                            .with_font_size(chat_typography::BODY_SIZE)
+                            .with_line_height(chat_typography::BODY_LH),
                     )
                     .finish();
                 grid.cell(cell, *width)
@@ -1033,44 +1225,70 @@ impl ChatMessageBubble {
         card: &QuestionsCard,
         app: &crate::elements::AppContext,
     ) -> Box<dyn Element> {
-        let open = self.card_open(&card.key, true);
+        // Pending cards open on their options. An answered card is its header
+        // plus the one muted answer line: it has no body to open, so the old
+        // prompt, the recommended description and the unchosen options are never
+        // drawn again.
+        let answered = card
+            .questions
+            .iter()
+            .any(|question| question.answer.as_deref().is_some_and(|a| !a.trim().is_empty()));
+        let open = !answered && self.card_open(&card.key, true);
         let count = card.len();
         let title = if count == 1 {
             "1 question".to_string()
         } else {
             format!("{count} questions")
         };
-        let header = HoverRow::new(
-            Flex::row()
-                .with_main_axis_size(MainAxisSize::Max)
-                .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                .with_spacing(8.0)
-                .with_child(
-                    Icon::new("side-question")
-                        .with_size(15.0)
-                        .with_theme_color(ColorToken::Muted, app)
-                        .finish(),
-                )
-                .with_child(
-                    Text::new(title)
-                        .with_font_family(chat_typography::chat_font(app))
-                        .with_font_size(13.0)
-                        .with_line_height(20.0 / 13.0)
-                        .with_weight(FontWeight::Medium)
-                        .with_theme_color(ColorToken::Text, app)
-                        .with_max_lines(1)
-                        .finish(),
-                )
-                .with_child(Expanded::new(Empty::new().finish()).finish())
-                .with_child(chevron(open, 13.0, app))
-                .finish(),
-        )
-        .with_padding(EdgeInsets::new(CARD_PAD_X, 10.0, CARD_PAD_X, 10.0))
-        .with_on_click(card_toggle(self.card_fold.clone(), card.key.clone(), true))
-        .finish();
+        let mut header_row = Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(8.0)
+            .with_child(
+                Icon::new("side-question")
+                    .with_size(15.0)
+                    .with_theme_color(ColorToken::Muted, app)
+                    .finish(),
+            )
+            .with_child(
+                Text::new(title)
+                    .with_font_family(chat_typography::chat_font(app))
+                    .with_font_size(13.0)
+                    .with_line_height(20.0 / 13.0)
+                    .with_weight(FontWeight::Medium)
+                    .with_theme_color(ColorToken::Text, app)
+                    .with_max_lines(1)
+                    .finish(),
+            )
+            .with_child(Expanded::new(Empty::new().finish()).finish());
+        // An answered card has no body, so the disclosure chevron would promise
+        // one. A pending card keeps it and opens on its options.
+        if !answered {
+            header_row = header_row.with_child(chevron(open, 13.0, app));
+        }
+        let mut header = HoverRow::new(header_row.finish())
+            .with_padding(EdgeInsets::new(CARD_PAD_X, 10.0, CARD_PAD_X, 10.0));
+        if !answered {
+            header = header.with_on_click(card_toggle(
+                self.card_fold.clone(),
+                card.key.clone(),
+                true,
+            ));
+        }
+        let header = header.finish();
 
+        // 951/952: the answered card restores the question itself. Each
+        // question is a bold primary line followed by its chosen answer in a
+        // readable muted line; an unanswered question keeps its option rows.
         let mut body = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
-        if open {
+        if answered {
+            for (index, question) in card.questions.iter().enumerate() {
+                if index > 0 {
+                    body = body.with_child(Divider::horizontal().with_thickness(1.0).finish());
+                }
+                body = body.with_child(answered_question_row(question, app));
+            }
+        } else if open {
             for (index, question) in card.questions.iter().enumerate() {
                 if index > 0 {
                     body = body.with_child(Divider::horizontal().with_thickness(1.0).finish());
@@ -1080,7 +1298,11 @@ impl ChatMessageBubble {
         }
         let mut card_column = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
         card_column = card_column.with_child(header);
-        if open {
+        if answered {
+            card_column =
+                card_column.with_child(Divider::horizontal().with_thickness(1.0).finish());
+            card_column = card_column.with_child(body.finish());
+        } else if open {
             card_column =
                 card_column.with_child(Divider::horizontal().with_thickness(1.0).finish());
             card_column = card_column.with_child(body.finish());
@@ -1255,7 +1477,9 @@ fn table_column_widths(
         .len()
         .max(rows.iter().map(Vec::len).max().unwrap_or(0));
     let family = chat_typography::chat_font(app);
-    let padding = spacing + TABLE_COLUMN_SLACK;
+    // The cell's own 12 px sides (24 total) plus a little slack.
+    let _ = spacing;
+    let padding = 24.0 + TABLE_COLUMN_SLACK;
     let mut widths: Vec<f32> = (0..columns)
         .map(|index| {
             let header_width = header
@@ -1263,7 +1487,7 @@ fn table_column_widths(
                 .map(|text| {
                     crate::platform::text_atlas::advance_width(
                         text,
-                        chat_typography::TABLE_SIZE,
+                        chat_typography::BODY_SIZE,
                         FontWeight::Medium,
                         family,
                         false,
@@ -1276,7 +1500,7 @@ fn table_column_widths(
                 .map(|text| {
                     crate::platform::text_atlas::advance_width(
                         text,
-                        chat_typography::TABLE_SIZE,
+                        chat_typography::BODY_SIZE,
                         FontWeight::Regular,
                         family,
                         false,
@@ -1380,6 +1604,60 @@ fn card_shell(content: Box<dyn Element>, app: &crate::elements::AppContext) -> B
         .finish()
 }
 
+/// 951/952: the answered question keeps its question text (bold primary) and
+/// draws the chosen answer directly below in the readable muted body size. An
+/// unanswered question in the same chain keeps its option rows.
+fn answered_question_row(
+    question: &crate::elements::chat_content::Question,
+    app: &crate::elements::AppContext,
+) -> Box<dyn Element> {
+    let family = chat_typography::chat_font(app);
+    let mut column = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
+    column = column.with_child(
+        InlineText::new(vec![TextSpan::plain(question.question.clone())
+            .with_color(app.theme.color(ColorToken::Text))
+            .with_family(family)
+            .with_weight(FontWeight::Bold)])
+        .with_font_size(14.0)
+        .with_line_height(22.0 / 14.0)
+        .finish(),
+    );
+    column = column.with_child(Empty::new().with_size(vec2f(0.0, 4.0)).finish());
+    if let Some(answer) = question.answer.as_deref().filter(|a| !a.trim().is_empty()) {
+        column = column.with_child(
+            Text::new(answer.to_string())
+                .with_font_family(family)
+                .with_font_size(14.0)
+                .with_line_height(22.0 / 14.0)
+                .with_theme_color(ColorToken::Muted, app)
+                .finish(),
+        );
+    } else if !question.options.is_empty() {
+        for (index, option) in question.options.iter().enumerate() {
+            if index > 0 {
+                column = column.with_child(Divider::horizontal().with_thickness(1.0).finish());
+            }
+            column = column.with_child(
+                Padding::new(
+                    Text::new(format!("{}. {}", index + 1, option))
+                        .with_font_family(family)
+                        .with_font_size(12.0)
+                        .with_line_height(18.0 / 12.0)
+                        .with_color(chat_typography::chat_ink_quiet(app))
+                        .finish(),
+                    EdgeInsets::new(0.0, 6.0, 0.0, 6.0),
+                )
+                .finish(),
+            );
+        }
+    }
+    Padding::new(
+        column.finish(),
+        EdgeInsets::new(CARD_PAD_X, 12.0, CARD_PAD_X, 12.0),
+    )
+    .finish()
+}
+
 fn question_row(
     question: &crate::elements::chat_content::Question,
     app: &crate::elements::AppContext,
@@ -1405,6 +1683,29 @@ fn question_row(
             .with_line_height(18.0 / 12.0)
             .finish(),
         );
+    }
+    if !question.options.is_empty() {
+        column = column.with_child(Empty::new().with_size(vec2f(0.0, 8.0)).finish());
+        // The expanded reference view keeps every option: it is the full
+        // question the user can review, while the default answered card shows
+        // only the header and the muted answer line.
+        for (index, option) in question.options.iter().enumerate() {
+            if index > 0 {
+                column = column.with_child(Divider::horizontal().with_thickness(1.0).finish());
+            }
+            column = column.with_child(
+                Padding::new(
+                    Text::new(format!("{}. {}", index + 1, option))
+                        .with_font_family(family)
+                        .with_font_size(12.0)
+                        .with_line_height(18.0 / 12.0)
+                        .with_color(chat_typography::chat_ink_quiet(app))
+                        .finish(),
+                    EdgeInsets::new(0.0, 6.0, 0.0, 6.0),
+                )
+                .finish(),
+            );
+        }
     }
     Padding::new(
         column.finish(),

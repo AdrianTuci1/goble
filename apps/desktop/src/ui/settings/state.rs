@@ -47,6 +47,93 @@ pub enum StatusKind {
     Error,
 }
 
+/// Settings → General's interface layout. The two cards write the same
+/// preference the `[app] interface_layout` key stores; absent config means
+/// [`InterfaceLayout::SoftwareEngineering`], the product default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum InterfaceLayout {
+    /// The simplified interface for research, writing and everyday tasks.
+    KnowledgeWork,
+    /// The full interface for coding, developer tools and managing agents.
+    #[default]
+    SoftwareEngineering,
+}
+
+impl InterfaceLayout {
+    /// The cards in draw order (left to right).
+    pub const ALL: [Self; 2] = [Self::KnowledgeWork, Self::SoftwareEngineering];
+
+    /// The stored `app.interface_layout` value.
+    pub fn value(self) -> &'static str {
+        match self {
+            Self::KnowledgeWork => "knowledge-work",
+            Self::SoftwareEngineering => "software-engineering",
+        }
+    }
+
+    /// Read the stored value; an absent or unknown value is the default.
+    pub fn from_value(value: &str) -> Self {
+        match value.trim() {
+            "knowledge-work" => Self::KnowledgeWork,
+            _ => Self::SoftwareEngineering,
+        }
+    }
+}
+
+/// Settings → Appearance's Chat Layout width. It writes the same preference
+/// `[app] conversation_width` stores, and the chat builder maps each choice to
+/// the column width the conversation lane uses.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ConversationWidth {
+    Narrow,
+    #[default]
+    Default,
+    Wide,
+    Fill,
+}
+
+impl ConversationWidth {
+    /// The segments in draw order (left to right).
+    pub const ALL: [Self; 4] = [Self::Narrow, Self::Default, Self::Wide, Self::Fill];
+
+    /// The stored `app.conversation_width` value.
+    pub fn value(self) -> &'static str {
+        match self {
+            Self::Narrow => "narrow",
+            Self::Default => "default",
+            Self::Wide => "wide",
+            Self::Fill => "fill",
+        }
+    }
+
+    /// Read the stored value; an absent or unknown value is the default.
+    pub fn from_value(value: &str) -> Self {
+        match value.trim() {
+            "narrow" => Self::Narrow,
+            "wide" => Self::Wide,
+            "fill" => Self::Fill,
+            _ => Self::Default,
+        }
+    }
+
+    /// The fixed content-column width the lane uses for this choice. `Default`
+    /// keeps the lane's responsive 64% ratio (`None`), and `Fill` is handled by
+    /// [`Self::fills_pane`] rather than by a width.
+    pub fn content_lane_width(self) -> Option<f32> {
+        match self {
+            Self::Narrow => Some(680.0),
+            Self::Default => None,
+            Self::Wide => Some(1120.0),
+            Self::Fill => None,
+        }
+    }
+
+    /// Whether the conversation takes the whole pane with no centred lane.
+    pub fn fills_pane(self) -> bool {
+        matches!(self, Self::Fill)
+    }
+}
+
 /// A one-line notice above the page: the file changed on disk, the write
 /// conflicted, the probe returned something. Cleared by the next successful
 /// action; never carries a secret.
@@ -156,6 +243,93 @@ pub struct HarnessForm {
     pub enabled: bool,
 }
 
+/// The built-in browser's live history and autocomplete suggestions. The app
+/// records a page when the native view commits it; the Settings → Browser page
+/// clears it. The handle is shared by the app state and the frame snapshot, so
+/// a clear takes effect on the next frame without a rebuild of the state.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BrowserActivity {
+    /// Visited http(s) URLs, newest first.
+    pub history: Vec<String>,
+    /// Hostnames offered as autocomplete suggestions, newest first.
+    pub autocomplete: Vec<String>,
+    /// The last recorded URL. It is kept across a clear so the page that is
+    /// still open does not immediately reappear in a history the user just
+    /// emptied.
+    pub last_url: String,
+}
+
+impl BrowserActivity {
+    /// The most visits kept; a history is a convenience, not a log.
+    pub const MAX_HISTORY: usize = 50;
+    /// The most autocomplete hosts kept.
+    pub const MAX_AUTOCOMPLETE: usize = 20;
+
+    /// Record a committed page. Only an http(s) URL with a host is recorded,
+    /// duplicate visits move to the front, and the lists are bounded.
+    pub fn record(&mut self, url: &str) {
+        let url = url.trim();
+        if !is_browsable_url(url) || self.last_url == url {
+            return;
+        }
+        self.last_url = url.to_string();
+        self.history.retain(|seen| seen != url);
+        self.history.insert(0, url.to_string());
+        self.history.truncate(Self::MAX_HISTORY);
+        if let Some(host) = host_of(url) {
+            self.autocomplete.retain(|seen| seen != &host);
+            self.autocomplete.insert(0, host);
+            self.autocomplete.truncate(Self::MAX_AUTOCOMPLETE);
+        }
+    }
+
+    /// Empty both lists. `last_url` deliberately survives.
+    pub fn clear(&mut self) {
+        self.history.clear();
+        self.autocomplete.clear();
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.history.is_empty() && self.autocomplete.is_empty()
+    }
+}
+
+fn is_browsable_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    let rest = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"));
+    let Some(rest) = rest else {
+        return false;
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    !host.is_empty() && !host.contains(' ')
+}
+
+fn host_of(url: &str) -> Option<String> {
+    let rest = url.split_once("://").map(|(_, rest)| rest)?;
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("").trim();
+    (!host.is_empty()).then(|| host.to_string())
+}
+
+/// The actuation-rules editor's draft: one URL rule per line. The page and the
+/// side sheet share the type so the sheet's fields and the saved state cannot
+/// drift.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BrowserRulesForm {
+    pub allowed: String,
+    pub denied: String,
+}
+
+impl BrowserRulesForm {
+    pub fn from_state(state: &SettingsUiState) -> Self {
+        Self {
+            allowed: state.browser_rules_allowed.join("\n"),
+            denied: state.browser_rules_denied.join("\n"),
+        }
+    }
+}
+
 /// Which form is open, if any.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SettingsForm {
@@ -163,6 +337,8 @@ pub enum SettingsForm {
     Connector(Box<ConnectorForm>),
     Host(Box<HostForm>),
     Harness(Box<HarnessForm>),
+    /// Settings → Browser: the browser subagent's allowed/denied URL rules.
+    BrowserRules(Box<BrowserRulesForm>),
 }
 
 /// What the Secret page's vault section shows.
@@ -174,6 +350,124 @@ pub struct VaultState {
     pub passphrase: String,
     pub new_key: String,
     pub new_value: String,
+}
+
+/// One saved global network secret: the name and routing metadata are visible
+/// on the page, the value is write-only and only ever shown masked.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NetworkSecretEntry {
+    pub name: String,
+    /// The secret itself. It is kept only in the settings state (the desktop
+    /// service has no global-network-secret store in this build); the list
+    /// paints it masked and never hands it back to a field.
+    pub value: String,
+    /// Comma- or space-separated hosts the proxy may inject the secret into.
+    pub allowed_hosts: String,
+    /// `0` = Bearer, `1` = Basic, `2` = API key header.
+    pub auth_format: usize,
+    /// The fake environment value the proxy swaps for the real secret.
+    pub placeholder_env: String,
+}
+
+/// One saved global environment variable. Its value is available to code in
+/// every environment, so the card paints it masked just like a secret.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EnvironmentVariableEntry {
+    pub name: String,
+    pub key: String,
+    pub value: String,
+}
+
+/// The Add Network Secret overlay's typed fields.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NetworkSecretForm {
+    /// The name of the entry being edited; `None` adds a new one.
+    pub editing: Option<String>,
+    pub name: String,
+    pub value: String,
+    pub allowed_hosts: String,
+    pub auth_format: usize,
+    pub placeholder_env: String,
+    /// A validation sentence shown above the footer.
+    pub error: Option<String>,
+}
+
+/// The Add Environment Variable overlay's typed fields.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EnvironmentVariableForm {
+    pub editing: Option<String>,
+    pub name: String,
+    pub key: String,
+    pub value: String,
+    pub error: Option<String>,
+}
+
+/// Which environment overlay is open, if any. The overlay is a modal dialog,
+/// not the settings side sheet: it owns the window with a scrim.
+#[derive(Clone, Debug, PartialEq)]
+pub enum EnvironmentModal {
+    Secret(NetworkSecretForm),
+    Variable(EnvironmentVariableForm),
+    /// The confirmation for deleting a saved network secret by name. The
+    /// entry is untouched until `EnvConfirmDelete`.
+    DeleteSecret(String),
+    /// The confirmation for deleting a saved environment variable. `key` is
+    /// the stable identity; `name` is the display name the body quotes.
+    DeleteVariable {
+        key: String,
+        name: String,
+    },
+}
+
+/// The auth formats the Add Network Secret select offers, in order.
+pub const NETWORK_SECRET_AUTH_FORMATS: [&str; 3] = ["Bearer", "Basic", "API key header"];
+
+/// The field an environment overlay's typed value belongs to. The focus and
+/// draft ids are derived here, so the form and the modal cannot disagree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EnvironmentField {
+    SecretName,
+    SecretValue,
+    AllowedHosts,
+    PlaceholderEnv,
+    VariableName,
+    VariableKey,
+    VariableValue,
+}
+
+impl EnvironmentField {
+    pub fn id(self) -> &'static str {
+        match self {
+            EnvironmentField::SecretName => "environment-secret.name",
+            EnvironmentField::SecretValue => "environment-secret.value",
+            EnvironmentField::AllowedHosts => "environment-secret.hosts",
+            EnvironmentField::PlaceholderEnv => "environment-secret.placeholder",
+            EnvironmentField::VariableName => "environment-variable.name",
+            EnvironmentField::VariableKey => "environment-variable.key",
+            EnvironmentField::VariableValue => "environment-variable.value",
+        }
+    }
+
+    /// The fields in the order Tab/Enter walks them (and the order of the
+    /// reference forms).
+    pub fn in_modal(modal: &EnvironmentModal) -> &'static [EnvironmentField] {
+        match modal {
+            EnvironmentModal::Secret(_) => &[
+                EnvironmentField::SecretName,
+                EnvironmentField::SecretValue,
+                EnvironmentField::AllowedHosts,
+                EnvironmentField::PlaceholderEnv,
+            ],
+            EnvironmentModal::Variable(_) => &[
+                EnvironmentField::VariableName,
+                EnvironmentField::VariableKey,
+                EnvironmentField::VariableValue,
+            ],
+            // The confirmation has no editable field: x/Cancel dismiss and
+            // Delete confirms, so Tab must not move a caret behind the modal.
+            EnvironmentModal::DeleteSecret(_) | EnvironmentModal::DeleteVariable { .. } => &[],
+        }
+    }
 }
 
 /// The page-space rectangles of the Appearance page's two menu triggers.
@@ -201,6 +495,28 @@ pub struct SettingsUiState {
     pub page: SettingsCategory,
     /// Execution preference: queue while busy (default) or send immediately.
     pub send_immediately: bool,
+    /// Settings → General: Knowledge Work or Software Engineering (the
+    /// default). Loaded from `app.interface_layout`; the cards write it back.
+    pub interface_layout: InterfaceLayout,
+    /// Settings → Browser: 0 = External Browser, 1 = Built-in Browser. App
+    /// state, like the reference's "at least the chosen mode" contract.
+    pub browser_open_links: usize,
+    /// The folder the built-in browser saves downloads in, shown on its own
+    /// line on the page. Defaults to the user's Downloads folder.
+    pub browser_download_dir: String,
+    /// The built-in browser's live visits and autocomplete suggestions. Shared
+    /// with the frame snapshot so `Clear` empties the real lists.
+    pub browser_activity: Rc<RefCell<BrowserActivity>>,
+    /// The browser subagent's allowed URL rules.
+    pub browser_rules_allowed: Vec<String>,
+    /// The browser subagent's denied URL rules.
+    pub browser_rules_denied: Vec<String>,
+    /// Feedback under the Browsing history row after a Clear.
+    pub browser_history_status: Option<(StatusKind, String)>,
+    /// Feedback under the Download location row after a Change.
+    pub browser_download_status: Option<(StatusKind, String)>,
+    /// Feedback under the Browser actuation rules row after a save.
+    pub browser_rules_status: Option<(StatusKind, String)>,
     /// `config.toml` as the service projects it (redacted).
     pub config: Option<ConfigView>,
     /// `environment.toml`.
@@ -254,6 +570,8 @@ pub struct SettingsUiState {
     pub integrations: Vec<goble_core::integration::IntegrationSnapshot>,
     /// Whether the Appearance page's theme-preset list is open.
     pub theme_select_open: bool,
+    /// Whether the Appearance page's Code Preview disclosure is open.
+    pub code_preview_open: bool,
     /// The theme menu's open flag, shared with the element that owns it. The
     /// element tree is rebuilt every frame, so the flag has to outlive one
     /// build; the plain `theme_select_open` above remains the state action's
@@ -281,6 +599,11 @@ pub struct SettingsUiState {
     pub env_var_value: String,
     /// The Secrets page's vault.
     pub vault: VaultState,
+    /// Settings -> Environment: the saved global network secrets and
+    /// environment variables, plus the open Add/Edit overlay.
+    pub network_secrets: Vec<NetworkSecretEntry>,
+    pub environment_variables: Vec<EnvironmentVariableEntry>,
+    pub environment_modal: Option<EnvironmentModal>,
     /// `~/.ssh` as read for the Hosts page's read-only section.
     pub ssh_hosts: Option<goble_core::ssh_hosts::SshHosts>,
     /// The home directory the `~/.ssh` read uses; tests point it at a fixture,
@@ -336,6 +659,15 @@ impl Default for SettingsUiState {
         Self {
             page: SettingsCategory::General,
             send_immediately: false,
+            interface_layout: InterfaceLayout::default(),
+            browser_open_links: 0,
+            browser_download_dir: default_download_dir(),
+            browser_activity: Rc::new(RefCell::new(BrowserActivity::default())),
+            browser_rules_allowed: Vec::new(),
+            browser_rules_denied: Vec::new(),
+            browser_history_status: None,
+            browser_download_status: None,
+            browser_rules_status: None,
             config: None,
             environment: None,
             hosts: None,
@@ -360,6 +692,7 @@ impl Default for SettingsUiState {
             harnesses: Vec::new(),
             integrations: Vec::new(),
             theme_select_open: false,
+            code_preview_open: false,
             theme_select_menu: Rc::new(RefCell::new(false)),
             color_picker_drag: Rc::new(RefCell::new(None)),
             color_preview: Rc::new(RefCell::new(None)),
@@ -371,6 +704,9 @@ impl Default for SettingsUiState {
             env_var_name: String::new(),
             env_var_value: String::new(),
             vault: VaultState::default(),
+            network_secrets: Vec::new(),
+            environment_variables: Vec::new(),
+            environment_modal: None,
             ssh_hosts: None,
             ssh_home_override: None,
             test_results: BTreeMap::new(),
@@ -543,6 +879,30 @@ impl SettingsUiState {
         self.status = Some((kind, text.into()));
     }
 
+    /// Record a page the built-in browser committed. Called from the frame
+    /// snapshot (the WebView's shared page record) and from opening the tab.
+    pub fn record_browser_visit(&self, url: &str) {
+        self.browser_activity.borrow_mut().record(url);
+    }
+
+    /// Clear the live visits and autocomplete suggestions, returning
+    /// `(history, autocomplete)` counts for the status line.
+    pub fn clear_browser_activity(&mut self) -> (usize, usize) {
+        let mut activity = self.browser_activity.borrow_mut();
+        let counts = (activity.history.len(), activity.autocomplete.len());
+        activity.clear();
+        counts
+    }
+
+    /// Set the download folder and report it on the row.
+    pub fn set_browser_download_dir(&mut self, path: impl Into<String>) {
+        self.browser_download_dir = path.into();
+        self.browser_download_status = Some((
+            StatusKind::Success,
+            format!("Downloads save to {}.", self.browser_download_dir),
+        ));
+    }
+
     pub fn notice(&mut self, kind: StatusKind, text: impl Into<String>) {
         self.notice = Some(SettingsNotice {
             kind,
@@ -581,6 +941,25 @@ impl SettingsUiState {
             .unwrap_or(0)
     }
 
+    /// Focus the next (`+1`) or previous (`-1`) field of the open environment
+    /// overlay. The overlay is modal, so Tab walks its fields only.
+    pub fn step_environment_field(&mut self, delta: i32) {
+        let Some(modal) = self.environment_modal.as_ref() else {
+            return;
+        };
+        let fields = EnvironmentField::in_modal(modal);
+        if fields.is_empty() {
+            return;
+        }
+        let current = self
+            .focused_field
+            .as_deref()
+            .and_then(|id| fields.iter().position(|field| field.id() == id))
+            .unwrap_or(0);
+        let next = (current as i32 + delta.signum()).rem_euclid(fields.len() as i32);
+        self.focused_field = Some(fields[next as usize].id().to_string());
+    }
+
     /// The app-owned open flag and menu id for a plain select, keyed by its
     /// control path. The cell is created on first use and kept for the life of
     /// the settings state, so a per-frame element rebuild reads the same flag.
@@ -609,6 +988,7 @@ fn select_menu_id(path: &str) -> MenuId {
         "remote.mode" => "settings.select.remote.mode",
         "models.default" => "settings.select.models.default",
         "connector-form.transport" => "settings.select.connector-form.transport",
+        "environment-form.auth" => "settings.select.environment-form.auth",
         _ => DEFAULT_MENU_ID,
     }
 }
@@ -646,6 +1026,18 @@ pub enum SettingsAction {
     // ---- navigation and focus ------------------------------------------
     Navigate(SettingsCategory),
     SetSendImmediately(bool),
+    /// Settings → General: select one of the two Interface Layout cards.
+    SetInterfaceLayout(InterfaceLayout),
+    /// Settings → Browser: the default place links open (0 external, 1 built-in).
+    BrowserSetOpenLinks(usize),
+    /// Settings → Browser: open the platform directory picker for downloads.
+    BrowserChangeDownloadDir,
+    /// Settings → Browser: empty the live visits and autocomplete suggestions.
+    BrowserClearHistory,
+    /// Settings → Browser: open the browser subagent's URL-rules editor.
+    BrowserEditRules,
+    /// Settings → Browser: save the URL-rules editor and close it.
+    BrowserSaveRules,
     FocusRail,
     FocusPage,
     FocusSearch(bool),
@@ -736,6 +1128,8 @@ pub enum SettingsAction {
     // ---- appearance -----------------------------------------------------
     /// Open or close the theme-preset list.
     ToggleThemeSelect(bool),
+    /// Open or close the Code Preview disclosure.
+    ToggleCodePreview(bool),
 
     // ---- models ---------------------------------------------------------
     NewModel,
@@ -818,6 +1212,39 @@ pub enum SettingsAction {
     VaultAdd,
     VaultDelete(String),
     VaultLock,
+
+    // ---- Environment (global network secrets + variables) ---------------
+    /// Open the Add Network Secret overlay with empty fields.
+    EnvOpenSecret,
+    /// Open the Add Network Secret overlay prefilled for editing `name`.
+    EnvEditSecret(String),
+    /// Ask to delete one saved network secret: opens the confirmation modal.
+    EnvDeleteSecret(String),
+    /// Open the Add Environment Variable overlay with empty fields.
+    EnvOpenVariable,
+    /// Open the Add Environment Variable overlay prefilled for editing `key`.
+    EnvEditVariable(String),
+    /// Ask to delete one saved environment variable: opens the confirmation
+    /// modal.
+    EnvDeleteVariableByKey(String),
+    /// Type into one field of the open environment overlay.
+    EnvModalField {
+        field: EnvironmentField,
+        value: String,
+    },
+    /// A field of the open environment overlay gained (`Some`) or lost
+    /// (`None`) the caret.
+    EnvModalFocus(Option<EnvironmentField>),
+    /// Pick the auth format in the Add Network Secret overlay.
+    EnvModalAuthFormat(usize),
+    /// Fill the open overlay from the clipboard's `KEY=VALUE` line(s).
+    EnvPasteEnv,
+    /// Validate and save the open overlay.
+    EnvSaveModal,
+    /// Close the open overlay without saving.
+    EnvCloseModal,
+    /// Delete the entry named by the open confirmation, then close it.
+    EnvConfirmDelete,
 
     // ---- agent setup ----------------------------------------------------
     /// Open the agent-led Remote setup conversation (asks for what is missing
@@ -903,5 +1330,50 @@ mod tests {
             !Rc::ptr_eq(&open, &other),
             "the map has one cell per control path"
         );
+    }
+
+    #[test]
+    fn browser_activity_records_bounded_unique_visits_and_clear_keeps_last_page() {
+        let mut state = SettingsUiState::default();
+        state.record_browser_visit("https://example.com/a");
+        state.record_browser_visit("https://goble.dev/releases");
+        state.record_browser_visit("https://example.com/a");
+        {
+            let activity = state.browser_activity.borrow();
+            assert_eq!(
+                activity.history,
+                vec![
+                    "https://example.com/a".to_string(),
+                    "https://goble.dev/releases".to_string()
+                ],
+                "a repeat moves to the front, once"
+            );
+            assert_eq!(activity.autocomplete[0], "example.com");
+        }
+        // A non-web scheme/string is never recorded.
+        state.record_browser_visit("javascript:alert(1)");
+        state.record_browser_visit("not a url");
+        assert_eq!(state.browser_activity.borrow().history.len(), 2);
+        let (history, autocomplete) = state.clear_browser_activity();
+        assert_eq!((history, autocomplete), (2, 2));
+        assert!(state.browser_activity.borrow().is_empty());
+        // The page still open does not pop back into the just-cleared list.
+        state.record_browser_visit("https://example.com/a");
+        assert!(state.browser_activity.borrow().is_empty());
+        state.record_browser_visit("https://example.com/b");
+        assert_eq!(state.browser_activity.borrow().history.len(), 1);
+    }
+}
+
+/// The honest default download folder: the user's home Downloads directory.
+/// Windows spells the home variable differently; a home-less process falls back
+/// to the conventional `~/Downloads`.
+fn default_download_dir() -> String {
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
+    match home {
+        Some(home) => home.join("Downloads").display().to_string(),
+        None => "~/Downloads".to_string(),
     }
 }

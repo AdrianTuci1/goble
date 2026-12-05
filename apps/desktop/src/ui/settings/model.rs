@@ -130,6 +130,9 @@ pub enum ControlModel {
     },
     /// The row's actions, in draw order. `Enter` runs the first one.
     Buttons(Vec<ActionModel>),
+    /// A disclosure row: a chevron that opens or closes a body under the row
+    /// (the Appearance page's Code Preview).
+    Disclosure { open: bool, disabled: bool },
     /// A row with no control at all (a status or explanation row).
     None,
 }
@@ -142,6 +145,7 @@ impl ControlModel {
             | ControlModel::Segmented { disabled, .. }
             | ControlModel::Text { disabled, .. } => !disabled,
             ControlModel::Slider { .. } => true,
+            ControlModel::Disclosure { disabled, .. } => !disabled,
             ControlModel::KeyChips { action, .. } => {
                 action.as_ref().is_some_and(|action| !action.disabled)
             }
@@ -158,6 +162,9 @@ pub struct RowModel {
     pub id: String,
     pub label: String,
     pub hint: String,
+    /// A value on its own line under the hint, in primary ink (the Browser
+    /// page's download folder). Empty for every ordinary row.
+    pub detail: String,
     pub status: Option<(String, StatusKind)>,
     pub control: ControlModel,
     /// A row this build cannot perform; the hint/status say why.
@@ -168,6 +175,14 @@ pub struct RowModel {
     pub swatch: Option<ColorU>,
     /// A leading icon before the label (integration identity rows).
     pub leading_icon: Option<&'static str>,
+    /// One leading icon per segment for an icon segmented control (the
+    /// Appearance theme row). Empty for a text-only segmented control.
+    pub segment_icons: Vec<&'static str>,
+    /// Whether an icon segmented control hides its labels.
+    pub segment_icon_only: bool,
+    /// Draw the segments as circular discs (the Appearance theme triple)
+    /// instead of full-height rounded rectangles.
+    pub segment_circular: bool,
     /// A full-width child block under the row (a form, a nested list). It is
     /// not itself focusable; the form's rows are.
     pub children: Vec<RowModel>,
@@ -179,14 +194,25 @@ impl RowModel {
             id: id.into(),
             label: label.into(),
             hint: hint.into(),
+            detail: String::new(),
             status: None,
             control: ControlModel::None,
             disabled: false,
             reset: None,
             swatch: None,
             leading_icon: None,
+            segment_icons: Vec::new(),
+            segment_icon_only: false,
+            segment_circular: false,
             children: Vec::new(),
         }
+    }
+
+    /// A value shown on its own line under the hint, in primary ink (the
+    /// Browser page's download folder).
+    pub fn with_detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = detail.into();
+        self
     }
 
     pub fn toggle(mut self, path: impl Into<String>, value: bool) -> Self {
@@ -242,6 +268,31 @@ impl RowModel {
             path: path.into(),
             selected: selected.min(options.len().saturating_sub(1)),
             options,
+            disabled: self.disabled,
+        };
+        self
+    }
+
+    /// Leading icons for a segmented control, one per option (the Appearance
+    /// theme segment draws monitor/sun/moon and no labels).
+    pub fn with_segment_icons(mut self, icons: impl IntoIterator<Item = &'static str>) -> Self {
+        self.segment_icons = icons.into_iter().collect();
+        self.segment_icon_only = !self.segment_icons.is_empty();
+        self
+    }
+
+    /// Draw the segmented control's inner choices as equal circular discs: the
+    /// Appearance theme triple. The track stays one rounded pill and the
+    /// selected/hovered disc is a circle inset from it.
+    pub fn with_circular_segments(mut self) -> Self {
+        self.segment_circular = true;
+        self
+    }
+
+    /// A disclosure row: a chevron control that opens a preview body.
+    pub fn disclosure(mut self, open: bool) -> Self {
+        self.control = ControlModel::Disclosure {
+            open,
             disabled: self.disabled,
         };
         self
@@ -393,6 +444,10 @@ impl RowModel {
                 configured,
                 disabled: true,
             },
+            ControlModel::Disclosure { open, .. } => ControlModel::Disclosure {
+                open,
+                disabled: true,
+            },
             other => other,
         };
         self
@@ -439,6 +494,9 @@ impl RowModel {
                 }
             }
             ControlModel::Slider { .. } => None,
+            ControlModel::Disclosure { open, disabled } => {
+                (!*disabled).then_some(SettingsAction::ToggleCodePreview(!*open))
+            }
             ControlModel::KeyChips { action, .. } => action
                 .as_ref()
                 .filter(|action| !action.disabled)
@@ -512,13 +570,15 @@ impl RowModel {
 /// dedicated action (the composer reads the same flag), while every other
 /// segmented path is a normal select write.
 pub fn segment_action(path: &str, index: usize) -> SettingsAction {
-    if path == "app.send_immediately" {
-        SettingsAction::SetSendImmediately(index != 0)
-    } else {
-        SettingsAction::SetSelect {
+    match path {
+        "app.send_immediately" => SettingsAction::SetSendImmediately(index != 0),
+        // The Browser page's default link target is app state, not a
+        // config.toml scalar (the reference asks for at least that).
+        "browser.open_links" => SettingsAction::BrowserSetOpenLinks(index),
+        _ => SettingsAction::SetSelect {
             path: path.to_string(),
             index,
-        }
+        },
     }
 }
 
@@ -580,8 +640,17 @@ pub struct SectionModel {
     /// Draw the group as rows against the page instead of a card (a plain
     /// section).
     pub plain: bool,
+    /// A 1px-outlined card with the page surface showing through it (the
+    /// Browser reference casing).
+    pub transparent_card: bool,
+    /// Draw a 1px rule above every row but the first (the Browser reference's
+    /// row separators).
+    pub row_separators: bool,
     /// A collapsible heading (the Providers page's per-CLI groups).
     pub fold: Option<FoldSection>,
+    /// Draw the card without its section heading: the page's own title already
+    /// names it (the Appearance reference's first card).
+    pub hide_title: bool,
 }
 
 impl SectionModel {
@@ -593,12 +662,21 @@ impl SectionModel {
             header_action: None,
             rows: Vec::new(),
             plain: false,
+            transparent_card: false,
+            row_separators: false,
             fold: None,
+            hide_title: false,
         }
     }
 
     pub fn with_description(mut self, description: impl Into<String>) -> Self {
         self.description = description.into();
+        self
+    }
+
+    /// Draw the card without its heading (the page title is the heading).
+    pub fn without_title(mut self) -> Self {
+        self.hide_title = true;
         self
     }
 
@@ -619,6 +697,18 @@ impl SectionModel {
 
     pub fn plain(mut self) -> Self {
         self.plain = true;
+        self
+    }
+
+    /// A 1px outline over the page surface, with no fill of its own.
+    pub fn with_transparent_card(mut self) -> Self {
+        self.transparent_card = true;
+        self
+    }
+
+    /// Draw a 1px rule above every row but the first inside the card.
+    pub fn with_row_separators(mut self) -> Self {
+        self.row_separators = true;
         self
     }
 
@@ -697,12 +787,26 @@ impl PageSearch {
     }
 }
 
+/// A page body that is not made of the generic settings sections. The
+/// Environment page is the DSH composition — two heading rows with count
+/// badges and primary actions, explanatory copy, and one bordered list card
+/// each — so it is built from elements rather than forced through the
+/// label/control row model.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PageBody {
+    #[default]
+    Standard,
+    Environment,
+}
+
 /// One page: its sections plus the header line under the title.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PageModel {
     pub sections: Vec<SectionModel>,
     /// A page-level search field drawn above the sections.
     pub search: Option<PageSearch>,
+    /// The page's own body when it is not a list of standard sections.
+    pub body: PageBody,
 }
 
 impl PageModel {
@@ -710,11 +814,17 @@ impl PageModel {
         Self {
             sections,
             search: None,
+            body: PageBody::Standard,
         }
     }
 
     pub fn with_search(mut self, search: PageSearch) -> Self {
         self.search = Some(search);
+        self
+    }
+
+    pub fn with_body(mut self, body: PageBody) -> Self {
+        self.body = body;
         self
     }
 

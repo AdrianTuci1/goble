@@ -13,7 +13,7 @@ use goble_ui::elements::interactive::contains;
 use goble_ui::elements::{
     popover, AppContext, Axis, Border, ConstrainedBox, Container, CrossAxisAlignment, Divider,
     EdgeInsets, Element, Empty, EventContext, Expanded, Fill, Flex, HoverRow, Icon, KeyHandler,
-    LayoutContext, MainAxisSize, MenuId, MenuPointer, PaintContext, Point, PopupMenu,
+    LayoutContext, MainAxisAlignment, MainAxisSize, MenuId, MenuPointer, PaintContext, Point, PopupMenu,
     PopupMenuItem, PopupMenuPosition, ScrollState, Scrollable, SearchInput, SizeConstraint, Spacer,
     Stack, Text, TextInput, Tooltip, TooltipPosition, TopbarButton,
 };
@@ -48,7 +48,11 @@ pub const OVERVIEW_WIDTH: f32 = 320.0;
 
 /// A top-row control's glyph. 15.5 pt reads clearly inside the strip without
 /// filling its hit box edge to edge.
-const CONTROL_ICON_SIZE: f32 = 15.5;
+const CONTROL_ICON_SIZE: f32 = 14.0;
+/// The nav arrows keep the previous optical size (everything else shrank 10%).
+const ARROW_ICON_SIZE: f32 = 15.5;
+/// More and Overview are 15% below the previous 15.5 px glyph.
+const SMALL_ICON_SIZE: f32 = 13.2;
 /// A top-row control's square hit box. The 30 pt box is the compact end of the
 /// 29–30 pt range and still lets the four leading controls share the 200 pt
 /// sidebar section.
@@ -67,7 +71,7 @@ const SECTION_TOP_PADDING: f32 = (CHROME_HEIGHT - CONTROL_BUTTON_SIZE) / 2.0;
 const SEPARATOR_WIDTH: f32 = 1.0;
 /// The main section's leading padding: the title starts where the pane area's
 /// own left edge does, not at the rule.
-const MAIN_SECTION_LEFT_PADDING: f32 = 16.0;
+const MAIN_SECTION_LEFT_PADDING: f32 = 6.0;
 /// The main section's trailing padding, before the More control.
 const MAIN_SECTION_RIGHT_PADDING: f32 = 12.0;
 /// The side-panel section's inset on both sides.
@@ -89,6 +93,7 @@ const OVERVIEW_WORKFLOWS_KEY: &str = "chrome.overview.workflows";
 /// here, then every row; the fold is app-owned, so it survives the rebuild.
 const OVERVIEW_SIDE_QUESTIONS_SEE_ALL: &str = "side-questions";
 const OVERVIEW_TASKS_SEE_ALL: &str = "background-tasks";
+const OVERVIEW_ARTIFACTS_SEE_ALL: &str = "artifacts";
 
 thread_local! {
     // Session-only element state the snapshot has no field for: the tab
@@ -137,6 +142,10 @@ fn more_submenu_state() -> (
 
 /// The side panel's kebab menu open flag. The panel is rebuilt every frame, so
 /// the flag lives with the other session-only strip state.
+pub fn set_overview_customize_menu_open(open: bool) {
+    *side_panel_menu_open().borrow_mut() = open;
+}
+
 fn side_panel_menu_open() -> Rc<RefCell<bool>> {
     thread_local! {
         static SIDE_PANEL_MENU_OPEN: Rc<RefCell<bool>> =
@@ -175,8 +184,25 @@ fn button(app: &AppContext, name: &'static str, tip: &'static str) -> Box<dyn El
     Tooltip::new(
         TopbarButton::new(glyph(app, name))
             .with_size(CONTROL_BUTTON_SIZE)
-            .with_corner_radius(8.0)
+            .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
             .finish(),
+        tip,
+    )
+    .with_position(TooltipPosition::Below)
+    .finish()
+}
+
+fn button_small(app: &AppContext, name: &'static str, tip: &'static str) -> Box<dyn Element> {
+    Tooltip::new(
+        TopbarButton::new(
+            Icon::new(name)
+                .with_size(SMALL_ICON_SIZE)
+                .with_theme_color(ColorToken::Text, app)
+                .finish(),
+        )
+        .with_size(CONTROL_BUTTON_SIZE)
+        .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
+        .finish(),
         tip,
     )
     .with_position(TooltipPosition::Below)
@@ -192,7 +218,7 @@ fn button_click<F: FnMut() + 'static>(
     Tooltip::new(
         TopbarButton::new(glyph(app, name))
             .with_size(CONTROL_BUTTON_SIZE)
-            .with_corner_radius(8.0)
+            .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
             .with_on_click(action)
             .finish(),
         tip,
@@ -236,21 +262,17 @@ pub fn build_chrome_row(
     // while closed (the same glyph carries both states).
     let sidebar_button = Tooltip::new(
         TopbarButton::new(
-            Icon::new("panel-left-outline")
+            Icon::new(if sidebar_open {
+                "panel-left-filled"
+            } else {
+                "panel-left-outline"
+            })
                 .with_size(CONTROL_ICON_SIZE)
-                .with_theme_color(
-                    if sidebar_open {
-                        ColorToken::Text
-                    } else {
-                        ColorToken::Muted
-                    },
-                    app,
-                )
+                .with_theme_color(ColorToken::Text, app)
                 .finish(),
         )
         .with_size(CONTROL_BUTTON_SIZE)
-        .with_corner_radius(8.0)
-        .with_active(sidebar_open)
+        .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
         .with_on_click(move || (on_sidebar.borrow_mut())())
         .finish(),
         if sidebar_open {
@@ -262,16 +284,55 @@ pub fn build_chrome_row(
     .with_position(TooltipPosition::Below)
     .finish();
     controls = controls.with_child(sidebar_button);
-    // Back/forward are visual navigation controls until the pane history lands;
-    // they render disabled rather than pretending to navigate.
-    controls = controls.with_child(disabled_button(app, "arrow-left", "Back"));
-    controls = controls.with_child(disabled_button(app, "arrow-right", "Forward"));
+    // 772: per-window conversation/view history.
+    let back = actions.on_nav_back.clone();
+    let back_glyph = Icon::new("arrow-left")
+        .with_size(ARROW_ICON_SIZE)
+        .with_theme_color(
+            if state.can_nav_back { ColorToken::Text } else { ColorToken::Muted },
+            app,
+        )
+        .finish();
+    controls = controls.with_child(
+        Tooltip::new(
+            TopbarButton::new(back_glyph)
+                .with_size(CONTROL_BUTTON_SIZE)
+                .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
+                .with_disabled(!state.can_nav_back)
+                .with_on_click(move || (back.borrow_mut())())
+                .finish(),
+            "Back",
+        )
+        .with_position(TooltipPosition::Below)
+        .finish(),
+    );
+    let forward = actions.on_nav_forward.clone();
+    let forward_glyph = Icon::new("arrow-right")
+        .with_size(ARROW_ICON_SIZE)
+        .with_theme_color(
+            if state.can_nav_forward { ColorToken::Text } else { ColorToken::Muted },
+            app,
+        )
+        .finish();
+    controls = controls.with_child(
+        Tooltip::new(
+            TopbarButton::new(forward_glyph)
+                .with_size(CONTROL_BUTTON_SIZE)
+                .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
+                .with_disabled(!state.can_nav_forward)
+                .with_on_click(move || (forward.borrow_mut())())
+                .finish(),
+            "Forward",
+        )
+        .with_position(TooltipPosition::Below)
+        .finish(),
+    );
     let on_search = actions.on_spotlight.clone();
     controls = controls.with_child(
         Tooltip::new(
             TopbarButton::new(glyph(app, "search"))
                 .with_size(CONTROL_BUTTON_SIZE)
-                .with_corner_radius(8.0)
+                .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
                 .with_on_click(move || {
                     (on_search.borrow_mut())(crate::ui::spotlight::SpotlightAction::Open)
                 })
@@ -321,7 +382,7 @@ pub fn build_chrome_row(
             .with_value(rename.draft.clone())
             .with_placeholder("Conversation name")
             .with_focused(rename.focused)
-            .with_select_all(true)
+            .with_select_all(rename.select_all)
             .with_plain(true)
             .with_font_size(14.5)
             .with_font_weight(FontWeight::Medium)
@@ -375,8 +436,9 @@ pub fn build_chrome_row(
         // No chip at rest: the title is plain text and the rounded band only
         // appears under the pointer (where the tooltip names the action).
         let pill = HoverRow::new(label)
+            .with_hover_token(ColorToken::Selected)
             .with_padding(EdgeInsets::new(10.0, 6.0, 10.0, 6.0))
-            .with_corner_radius(8.0)
+            .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
             .with_on_click(move || (on_start.borrow_mut())(id.clone()))
             .finish();
         let pill = ConstrainedBox::new(pill).with_height(26.0).finish();
@@ -503,8 +565,11 @@ pub fn build_chrome_row(
         .finish();
     // The panel must not be covered by the panes painted after the chrome.
     let mut more = Some(TopLayer::new(more).finish());
-    let panel_open = state.right_sidebar_open;
-    let panel_maximized = panel_open && state.side_panel_maximized;
+    // The panel section stays while the width transition is still landing, so
+    // an opening/closing panel does not pop its own topbar before the sheet
+    // has finished travelling.
+    let panel_open = state.right_sidebar_open || state.side_panel_fraction > 0.0001;
+    let panel_maximized = state.right_sidebar_open && state.side_panel_maximized;
 
     // Panel 1's trailing controls are the More menu and the Overview popover
     // only. Maximize/collapse and the side-panel toggle moved into panel 2's
@@ -514,9 +579,14 @@ pub fn build_chrome_row(
     let overview_active = *overview_open.borrow();
     let toggle_overview = overview_open.clone();
     let overview_button = Tooltip::new(
-        TopbarButton::new(glyph(app, "overview"))
+        TopbarButton::new(
+            Icon::new("overview")
+                .with_size(SMALL_ICON_SIZE)
+                .with_theme_color(ColorToken::Text, app)
+                .finish(),
+        )
             .with_size(CONTROL_BUTTON_SIZE)
-            .with_corner_radius(8.0)
+            .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
             .with_active(overview_active)
             .with_on_click(move || {
                 let mut open = toggle_overview.borrow_mut();
@@ -547,13 +617,17 @@ pub fn build_chrome_row(
         );
     // Panel 1's trailing controls are always its own two icons — the More menu
     // and the Overview launcher — whether the side panel is open or closed.
-    main_section = main_section
-        .with_child(more.take().expect("the More menu"))
-        .with_child(overview_button);
+    // An empty conversation is the welcome surface: it carries no More,
+    // Overview or panel launchers in the general topbar.
+    if !state.active_conversation_empty {
+        main_section = main_section
+            .with_child(more.take().expect("the More menu"))
+            .with_child(overview_button);
+    }
     // Panel 1 keeps the control that OPENS the side panel: with the panel
     // closed nothing in the strip could bring it back (the close control lives
     // in panel 2's section, which is only built while the panel is open).
-    if !panel_open {
+    if !panel_open && !state.active_conversation_empty {
         let on_open = actions.on_toggle_right_sidebar.clone();
         let open_button = Tooltip::new(
             TopbarButton::new(
@@ -563,7 +637,7 @@ pub fn build_chrome_row(
                     .finish(),
             )
             .with_size(CONTROL_BUTTON_SIZE)
-            .with_corner_radius(8.0)
+            .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
             .with_on_click(move || (on_open.borrow_mut())())
             .finish(),
             "Open side panel",
@@ -588,9 +662,37 @@ pub fn build_chrome_row(
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
         .with_child(leading);
-    if sidebar_shown {
-        // 289: the sidebar column ends on the body's own sidebar edge.
-        strip = strip.with_child(vertical_separator(app));
+    // No rule between the sidebar and the conversation title (owner): the
+    // sheet and the title's own gap do the separating.
+    let _ = sidebar_shown;
+    // 771: Automations only hides the CONTENT topbar. The sidebar column's own
+    // strip (traffic lights, nav, search) stays.
+    if state.automations_open {
+        // 771: only the sidebar-width strip is chrome. The rest of the row is
+        // the page's own background, so the content reads as owning the area.
+        let sidebar_bar = ConstrainedBox::new(
+            Container::new(strip.finish())
+                .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
+                .finish(),
+        )
+        .with_width(sidebar_width)
+        .finish();
+        let row = Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_child(sidebar_bar)
+            .with_child(
+                Expanded::new(
+                    Container::new(Empty::new().finish())
+                        .with_background(Fill::Solid(app.theme.color(ColorToken::Bg)))
+                        .finish(),
+                )
+                .finish(),
+            )
+            .finish();
+        return ConstrainedBox::new(row)
+            .with_height(CHROME_HEIGHT)
+            .finish();
     }
     if panel_open {
         let maximized = panel_maximized;
@@ -639,7 +741,7 @@ pub fn build_chrome_row(
                 .finish(),
             )
             .with_size(CONTROL_BUTTON_SIZE)
-            .with_corner_radius(8.0)
+            .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
             .with_on_click(move || (on_max.borrow_mut())())
             .finish(),
             if maximized {
@@ -652,14 +754,13 @@ pub fn build_chrome_row(
         .finish();
         let close_button = Tooltip::new(
             TopbarButton::new(
-                Icon::new("panel-right-outline")
+                Icon::new("panel-right-filled")
                     .with_size(CONTROL_ICON_SIZE)
                     .with_theme_color(ColorToken::Text, app)
                     .finish(),
             )
             .with_size(CONTROL_BUTTON_SIZE)
-            .with_corner_radius(8.0)
-            .with_active(true)
+            .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
             .with_on_click(move || (on_close.borrow_mut())())
             .finish(),
             "Toggle side panel",
@@ -695,17 +796,24 @@ pub fn build_chrome_row(
             0.0
         };
         let content_width = (window_width - body_sidebar_width - SEPARATOR_WIDTH).max(0.0);
+        // The sheet is flush to the topbar and the sidebar and keeps
+        // `WORKSPACE_MARGIN` on its right, so the panel section's boundary
+        // follows the sheet, not the window edge. The width still animates
+        // with the body's own `side_panel_fraction`; the three-section
+        // segmentation itself is unchanged.
+        let sheet_width = (content_width - crate::ui::shell::WORKSPACE_MARGIN).max(0.0);
         let side_width = if maximized {
-            content_width
+            sheet_width
         } else {
-            content_width
-                * crate::ui::build::resolved_side_split_ratio(state.side_split_ratio, content_width)
+            sheet_width
+                * crate::ui::build::resolved_side_split_ratio(state.side_split_ratio, sheet_width)
+                * state.side_panel_fraction.clamp(0.0, 1.0)
         };
-        let boundary_x = body_sidebar_width + SEPARATOR_WIDTH + (content_width - side_width);
+        let boundary_x = body_sidebar_width + SEPARATOR_WIDTH + (sheet_width - side_width);
         let side_section_width = if maximized {
             content_width
         } else {
-            (window_width - boundary_x - SEPARATOR_WIDTH).max(0.0)
+            (window_width - boundary_x - (TOPBAR_SPLIT_HIT - 4.0)).max(0.0)
         };
         // The first frame (and a headless test) can build before the window
         // measures itself: fall back to the flexible section until the width is
@@ -723,9 +831,10 @@ pub fn build_chrome_row(
             strip = strip.with_child(side_section);
         } else {
             strip = strip.with_child(Expanded::new(main_section).finish());
-            // 206/289: one 1 px rule separates panel 1 from panel 2.
+            // The panel-1/panel-2 rule is also the split's drag handle: the
+            // same resize the body's hairline performs, in the topbar.
             strip = strip
-                .with_child(vertical_separator(app))
+                .with_child(split_separator(app, state, actions, sheet_width))
                 .with_child(side_section);
         }
     } else {
@@ -761,7 +870,7 @@ pub fn build_chrome_row(
     )
     .finish();
     Stack::new()
-        .with_children(vec![row])
+        .with_children(vec![TopbarDragSurface::new(row).finish()])
         .with_overlay(popover, vec2f(0.0, 0.0))
         .finish()
 }
@@ -831,22 +940,208 @@ fn sidebar_controls_width() -> f32 {
     TRAFFIC_INSET + traffic_preview_width() + CONTROL_SPACING * 4.0 + CONTROL_BUTTON_SIZE * 4.0
 }
 
-/// A 1 px section rule. `Border` only strokes a whole rectangle, so the strip
-/// splits sections with an empty 1 pt column painted in the border token. Its
-/// height is the full content band, starting under the 2 pt quiet band, so the
-/// partitions meet the content sheet with one continuous line.
-fn vertical_separator(app: &AppContext) -> Box<dyn Element> {
-    Container::new(
-        Container::new(
-            Empty::new()
-                .with_size(vec2f(SEPARATOR_WIDTH, CHROME_CONTENT_HEIGHT))
-                .finish(),
-        )
-        .with_background(Fill::Solid(app.theme.color(ColorToken::Border)))
-        .finish(),
-    )
-    .with_padding(EdgeInsets::new(0.0, CHROME_TOP_PADDING, 0.0, 0.0))
-    .finish()
+/// The bar's empty surface starts the native window drag. Interactive children
+/// get the press first; only an unconsumed press moves the window, so the split
+/// handle and every control keep their gesture.
+struct TopbarDragSurface {
+    child: Box<dyn Element>,
+    size: Option<Vector2F>,
+    origin: Option<Point>,
+}
+
+impl TopbarDragSurface {
+    fn new(child: Box<dyn Element>) -> Self {
+        Self {
+            child,
+            size: None,
+            origin: None,
+        }
+    }
+    fn finish(self) -> Box<dyn Element> {
+        Box::new(self)
+    }
+}
+
+impl Element for TopbarDragSurface {
+    fn layout(
+        &mut self,
+        constraint: SizeConstraint,
+        ctx: &mut LayoutContext,
+        app: &AppContext,
+    ) -> Vector2F {
+        let size = self.child.layout(constraint, ctx, app);
+        self.size = Some(size);
+        size
+    }
+    fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, app: &AppContext) {
+        self.origin = Some(Point::from_vec2f(origin, Default::default()));
+        self.child.paint(origin, ctx, app);
+    }
+    fn size(&self) -> Option<Vector2F> {
+        self.size
+    }
+    fn origin(&self) -> Option<Point> {
+        self.origin
+    }
+    fn dispatch_event(
+        &mut self,
+        event: &DispatchedEvent,
+        ctx: &mut EventContext,
+        app: &AppContext,
+    ) -> bool {
+        if let DispatchedEvent::MouseDown { position, button } = event {
+            if *button == BUTTON_PRIMARY {
+                if let (Some(size), Some(origin)) = (self.size, self.origin) {
+                    let inside = position.x >= origin.x()
+                        && position.x <= origin.x() + size.x
+                        && position.y >= origin.y()
+                        && position.y <= origin.y() + size.y;
+                    if inside {
+                        let consumed = self.child.dispatch_event(event, ctx, app);
+                        if consumed {
+                            return true;
+                        }
+                        app.window_control.start_window_drag();
+                        return true;
+                    }
+                }
+            }
+        }
+        self.child.dispatch_event(event, ctx, app)
+    }
+}
+
+/// A 1 px section rule that is also the side split's drag handle: hovering it
+/// shows the east-west resize cursor and dragging changes `side_split_ratio`,
+/// exactly like the hairline in the body. The rule itself is a short, centred
+/// line; the hit area is a few pixels wider so the handle is grabbable.
+struct TopbarSplitSeparator {
+    app_rule: goble_ui::ColorU,
+    ratio: f32,
+    span: f32,
+    on_start: Rc<RefCell<dyn FnMut()>>,
+    on_move: Rc<RefCell<dyn FnMut(f32)>>,
+    on_end: Rc<RefCell<dyn FnMut()>>,
+    dragging: bool,
+    start_x: f32,
+    start_ratio: f32,
+    size: Option<Vector2F>,
+    origin: Option<Point>,
+}
+
+const TOPBAR_SPLIT_HIT: f32 = 9.0;
+
+fn split_separator(
+    app: &AppContext,
+    state: &UiSnapshot,
+    actions: &UiActions,
+    span: f32,
+) -> Box<dyn Element> {
+    Box::new(TopbarSplitSeparator {
+        app_rule: app.theme.color(ColorToken::Border),
+        ratio: state.side_split_ratio,
+        span: span.max(1.0),
+        on_start: actions.on_side_split_drag_start.clone(),
+        on_move: actions.on_side_split_drag_move.clone(),
+        on_end: actions.on_side_split_drag_end.clone(),
+        dragging: false,
+        start_x: 0.0,
+        start_ratio: state.side_split_ratio,
+        size: None,
+        origin: None,
+    })
+}
+
+impl Element for TopbarSplitSeparator {
+    fn layout(
+        &mut self,
+        constraint: SizeConstraint,
+        _ctx: &mut LayoutContext,
+        _app: &AppContext,
+    ) -> Vector2F {
+        let size = vec2f(
+            TOPBAR_SPLIT_HIT.min(constraint.max.x.max(0.0)),
+            CHROME_HEIGHT.min(constraint.max.y.max(0.0)),
+        );
+        self.size = Some(size);
+        size
+    }
+
+    fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, app: &AppContext) {
+        self.origin = Some(Point::from_vec2f(origin, Default::default()));
+        let Some(size) = self.size else { return };
+        let bounds = rectf(origin.x, origin.y, size.x, size.y);
+        let hovered = ctx.hovered(bounds);
+        if hovered || self.dragging {
+            app.window_control
+                .set_cursor(goble_ui::platform::window::CursorKind::EwResize);
+        }
+        if let Some(renderer) = ctx.renderer.as_mut() {
+            let inset = 7.0;
+            let height = (CHROME_CONTENT_HEIGHT - inset * 2.0).max(1.0);
+            let top = origin.y + (CHROME_HEIGHT - height) / 2.0;
+            renderer.fill_rounded_rect(
+                rectf(origin.x + (size.x - SEPARATOR_WIDTH) / 2.0, top, SEPARATOR_WIDTH, height),
+                self.app_rule,
+                0.0,
+            );
+        }
+    }
+
+    fn size(&self) -> Option<Vector2F> {
+        self.size
+    }
+    fn origin(&self) -> Option<Point> {
+        self.origin
+    }
+    fn dispatch_event(
+        &mut self,
+        event: &DispatchedEvent,
+        _ctx: &mut EventContext,
+        app: &AppContext,
+    ) -> bool {
+        let (Some(size), Some(origin)) = (self.size, self.origin) else {
+            return false;
+        };
+        let bounds = rectf(origin.x(), origin.y(), size.x, size.y);
+        let inside = |x: f32, y: f32| {
+            x >= bounds.min_x() && x <= bounds.max_x() && y >= bounds.min_y() && y <= bounds.max_y()
+        };
+        match event {
+            DispatchedEvent::MouseDown { position, button } if *button == BUTTON_PRIMARY => {
+                if inside(position.x, position.y) {
+                    self.dragging = true;
+                    self.start_x = position.x;
+                    self.start_ratio = self.ratio;
+                    (self.on_start.borrow_mut())();
+                    return true;
+                }
+            }
+            DispatchedEvent::MouseMove { position }
+                if app.pointer_down.get()
+                    && (position.x - origin.x()).abs() <= 32.0
+                    && position.y >= origin.y()
+                    && position.y <= origin.y() + CHROME_HEIGHT =>
+            {
+                // The tree is rebuilt every frame, so the drag is derived from
+                // the global pointer state and the live boundary, not from a
+                // field that a repaint would reset.
+                let ratio = (self.ratio + (origin.x() - position.x) / self.span)
+                    .clamp(0.25, 0.75);
+                self.ratio = ratio;
+                self.dragging = true;
+                (self.on_move.borrow_mut())(ratio);
+                return true;
+            }
+            DispatchedEvent::MouseUp { button, .. } if *button == BUTTON_PRIMARY && self.dragging => {
+                self.dragging = false;
+                (self.on_end.borrow_mut())();
+                return true;
+            }
+            _ => {}
+        }
+        false
+    }
 }
 
 /// A nav control whose action is not available yet: the muted glyph reads as
@@ -860,7 +1155,7 @@ fn disabled_button(app: &AppContext, name: &'static str, tip: &'static str) -> B
                 .finish(),
         )
         .with_size(CONTROL_BUTTON_SIZE)
-        .with_corner_radius(8.0)
+        .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
         .finish(),
         tip,
     )
@@ -2053,7 +2348,7 @@ fn build_overview_popover_content(
             .cmp(&right.description)
             .then_with(|| left.child_id.cmp(&right.child_id))
     });
-    if !subagents.is_empty() {
+    if state.overview_section_enabled("Subagents") && !subagents.is_empty() {
         let subagents_collapsed = section_collapsed(state, OVERVIEW_SUBAGENTS_KEY);
         let (header, action) = overview_section_header(
             app,
@@ -2177,56 +2472,14 @@ pub fn build_side_panel(
         match kind {
             SideTabKind::Browser => crate::ui::browser::build_browser_tab(app, state),
             SideTabKind::FileTab => match state.side_file_tab.as_ref() {
-                Some(path) => {
-                    let crumbs = path
-                        .split('/')
-                        .filter(|part| !part.is_empty())
-                        .collect::<Vec<_>>();
-                    let tail = crumbs
-                        .iter()
-                        .rev()
-                        .take(3)
-                        .rev()
-                        .copied()
-                        .collect::<Vec<_>>()
-                        .join(" / ");
-                    let bar = Flex::row()
-                        .with_main_axis_size(MainAxisSize::Max)
-                        .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                        .with_spacing(6.0)
-                        .with_child(
-                            Text::new(format!("… / {tail}"))
-                                .with_font_size(11.0)
-                                .with_theme_color(ColorToken::Muted, app)
-                                .with_max_lines(1)
-                                .finish(),
-                        )
-                        .with_child(Spacer::new().finish())
-                        .with_child(glyph(app, "dots-vertical"))
-                        .with_child(glyph(app, "file"))
-                        .with_child(glyph(app, "refresh"))
-                        .with_child(glyph(app, "panel-left-outline"))
-                        .finish();
-                    let bar = Container::new(bar)
-                        .with_padding(EdgeInsets::new(8.0, 5.0, 8.0, 5.0))
-                        .finish();
-                    Flex::column()
-                        .with_main_axis_size(MainAxisSize::Max)
-                        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-                        .with_child(bar)
-                        .with_child(Divider::horizontal().finish())
-                        .with_child(
-                            Expanded::new(crate::ui::file_view::build_file_view(
-                                app,
-                                state,
-                                actions,
-                                crate::state::SIDE_FILE_PANE_ID,
-                                path,
-                            ))
-                            .finish(),
-                        )
-                        .finish()
-                }
+                Some(path) => Expanded::new(super::side_file::build_side_file_surface(
+                    app,
+                    state,
+                    actions,
+                    crate::state::SIDE_FILE_PANE_ID,
+                    path,
+                ))
+                .finish(),
                 None => side_tabs::no_file_message(app),
             },
             SideTabKind::Overview | SideTabKind::NewTab => {
@@ -2307,17 +2560,13 @@ pub fn build_side_panel(
                         });
                     (active, path)
                 };
-                if state.side_files_show_explorer {
-                    // The workspace tree is drawn INSIDE the side panel; its
-                    // file rows open the file in this same tab.
-                    crate::ui::explorer::build_explorer(app, state, actions)
-                } else {
-                    match (state.pane_files.contains_key(&pane_id), path) {
-                        (true, Some(path)) => crate::ui::file_view::build_file_view(
-                            app, state, actions, pane_id, &path,
-                        ),
-                        _ => side_tabs::no_file_message(app),
-                    }
+                match (state.pane_files.contains_key(&pane_id), path) {
+                    // 848: every file opened in the panel is the tree beside
+                    // the viewer, in this one tab under this one topbar.
+                    (true, Some(path)) => super::side_file::build_side_file_surface(
+                        app, state, actions, pane_id, &path,
+                    ),
+                    _ => side_tabs::no_file_message(app),
                 }
             }
             SideTabKind::TaskOutput => {
@@ -2336,7 +2585,11 @@ pub fn build_side_panel(
     // AF: every tab except Review (which already owns its row) gets its own
     // 1 pt-separated topbar inside the panel content.
     let content: Box<dyn Element> =
-        if kind == SideTabKind::Review || kind == SideTabKind::Browser || start_surface {
+        if kind == SideTabKind::Review
+            || kind == SideTabKind::Browser
+            || kind == SideTabKind::Overview
+            || start_surface
+        {
             content
         } else {
             let topbar = side_tab_topbar(app, state, actions, kind);
@@ -2347,9 +2600,14 @@ pub fn build_side_panel(
             // two inputs no longer met on the same bottom or side edges.
             let inner_pad = match kind {
                 SideTabKind::Terminal => EdgeInsets::new(0.0, 0.0, 0.0, 0.0),
-                SideTabKind::Agent => EdgeInsets::uniform(
-                    crate::ui::panes::PANE_AREA_INSET + crate::ui::panes::PANE_INSET,
-                ),
+                // The Agent tab is the main chat surface in the panel: the
+                // pane content is flush to the panel edges, exactly like a
+                // main pane, so its composer shares the main composer's
+                // baseline. No second inner frame.
+                SideTabKind::Agent => EdgeInsets::new(0.0, 0.0, 0.0, 0.0),
+                // The file tab owns its own 6 px markdown inset and a flush
+                // tree column; the tab wrapper must not add a second frame.
+                SideTabKind::FileTab => EdgeInsets::new(0.0, 0.0, 0.0, 0.0),
                 _ => EdgeInsets::uniform(
                     crate::ui::panes::PANE_AREA_INSET + crate::ui::panes::PANE_INSET + 8.0,
                 ),
@@ -2420,33 +2678,49 @@ fn build_overview_content(
     // The reference keeps one kebab at the search row's trailing edge: the
     // side panel's own actions (maximize/restore, close), painted above the
     // panel content through the window's last layer.
-    let on_max = actions.on_toggle_side_panel_maximized.clone();
-    let on_close = actions.on_toggle_right_sidebar.clone();
-    let maximized = state.side_panel_maximized;
-    let kebab = PopupMenu::new(
-        button(app, "dots-vertical", "Side panel actions"),
-        vec![
-            PopupMenuItem::new(if maximized {
-                "Restore side panel"
+    // 908: the search row's trailing control is the section checklist, not
+    // the panel kebab. Its rows toggle live and stay open so several sections
+    // can be changed in one visit.
+    const SECTION_TITLES: [&str; 10] = [
+        "Pull Requests",
+        "Subagents",
+        "Side Questions",
+        "Background Tasks",
+        "Goals",
+        "Documents",
+        "Artifacts",
+        "Links",
+        "Modified Files",
+        "Uploads",
+    ];
+    let hidden = &state.overview_hidden_sections;
+    let items: Vec<PopupMenuItem> = SECTION_TITLES
+        .iter()
+        .map(|title| {
+            let checked = !hidden.iter().any(|hidden| hidden == title);
+            let item = PopupMenuItem::new((*title).to_string());
+            if checked {
+                item.with_shortcut("✓")
             } else {
-                "Maximize side panel"
-            })
-            .with_icon(if maximized {
-                "fullscreen-exit"
-            } else {
-                "fullscreen-enter"
-            }),
-            PopupMenuItem::new("Close side panel").with_icon("left-panel-close"),
-        ],
+                item
+            }
+        })
+        .collect();
+    let on_toggle_section = actions.on_toggle_overview_section.clone();
+    let customize = PopupMenu::new(
+        button_small(app, "sliders", "Customize Sections"),
+        items,
     )
+    .with_title("Customize Sections")
+    .with_keep_open()
     .with_open(side_panel_menu_open())
-    .with_menu_id("chrome.side-panel")
+    .with_menu_id("chrome.overview-sections")
     .with_position(PopupMenuPosition::BelowEnd)
     .with_max_height(popover::max_height(state.window_size.y))
-    .with_on_select(move |index| match index {
-        0 => (on_max.borrow_mut())(),
-        1 => (on_close.borrow_mut())(),
-        _ => {}
+    .with_on_select(move |index| {
+        if let Some(title) = SECTION_TITLES.get(index) {
+            (on_toggle_section.borrow_mut())((*title).to_string());
+        }
     })
     .finish();
     let search_row = Flex::row()
@@ -2454,7 +2728,7 @@ fn build_overview_content(
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(6.0)
         .with_child(Expanded::new(search).finish())
-        .with_child(TopLayer::new(kebab).finish())
+        .with_child(TopLayer::new(customize).finish())
         .finish();
     let mut results = Flex::column()
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
@@ -2495,35 +2769,59 @@ fn build_overview_content(
                     );
                 }
             }
-            let commands: Vec<_> = crate::ui::palette::slash_commands(state, actions)
-                .into_iter()
-                .filter(|command| {
-                    command.name.to_lowercase().contains(&lower)
-                        || command.description.to_lowercase().contains(&lower)
-                })
-                .take(6)
-                .collect();
-            if !commands.is_empty() {
-                found = true;
-                results = results.with_child(section_header(app, "Commands", commands.len()));
-                let insert = actions.on_composer_insert.clone();
-                for command in commands {
-                    let token = format!("/{} ", command.name);
-                    let label = format!("/{}  {}", command.name, command.description);
-                    let insert = insert.clone();
-                    results = results.with_child(
-                        HoverRow::new(
-                            Text::new(label)
-                                .with_font_size(12.0)
-                                .with_theme_color(ColorToken::Text, app)
-                                .with_max_lines(1)
-                                .finish(),
-                        )
-                        .with_padding(EdgeInsets::new(3.0, 4.0, 3.0, 4.0))
-                        .with_corner_radius(6.0)
-                        .with_on_click(move || (insert.borrow_mut())(token.clone()))
-                        .finish(),
-                    );
+            // 910/911: section groups only; the old Commands/Actions list is
+            // gone. Typing a section's own name keeps its heading.
+            let side_title = "Side Questions";
+            let side_section_match = side_title.to_lowercase().contains(&lower);
+            if state.overview_section_enabled(side_title) {
+                let questions: Vec<_> = state
+                    .side_questions
+                    .iter()
+                    .filter(|question| {
+                        side_section_match || question.title.to_lowercase().contains(&lower)
+                    })
+                    .take(6)
+                    .collect();
+                if !questions.is_empty() {
+                    found = true;
+                    results = results
+                        .with_child(section_header(app, side_title, questions.len()));
+                    let on_side = actions.on_side_tab.clone();
+                    for question in questions {
+                        let title = question.title.clone();
+                        let on_side = on_side.clone();
+                        results = results.with_child(
+                            HoverRow::new(
+                                Flex::row()
+                                    .with_main_axis_size(MainAxisSize::Max)
+                                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                                    .with_spacing(8.0)
+                                    .with_child(
+                                        Icon::new("side-question")
+                                            .with_size(13.0)
+                                            .with_theme_color(ColorToken::Muted, app)
+                                            .finish(),
+                                    )
+                                    .with_child(
+                                        Expanded::new(
+                                            Text::new(title)
+                                                .with_font_size(12.0)
+                                                .with_theme_color(ColorToken::Text, app)
+                                                .with_max_lines(1)
+                                                .finish(),
+                                        )
+                                        .finish(),
+                                    )
+                                    .finish(),
+                            )
+                            .with_padding(EdgeInsets::new(3.0, 4.0, 3.0, 4.0))
+                            .with_corner_radius(6.0)
+                            .with_on_click(move || {
+                                (on_side.borrow_mut())(SideTabAction::Add(SideTabKind::Agent))
+                            })
+                            .finish(),
+                        );
+                    }
                 }
             }
             let files: Vec<_> = state
@@ -2536,9 +2834,26 @@ fn build_overview_content(
                 })
                 .take(12)
                 .collect();
+            let document_title = "Documents";
+            let document_match = document_title.to_lowercase().contains(&lower);
+            let files: Vec<_> = if state.overview_section_enabled(document_title) {
+                state
+                    .global_search_rows
+                    .iter()
+                    .filter(|row| {
+                        document_match
+                            || row.name.is_empty()
+                            || row.name.to_lowercase().contains(&lower)
+                            || row.text.to_lowercase().contains(&lower)
+                    })
+                    .take(12)
+                    .collect()
+            } else {
+                Vec::new()
+            };
             if !files.is_empty() {
                 found = true;
-                results = results.with_child(section_header(app, "Files", files.len()));
+                results = results.with_child(section_header(app, document_title, files.len()));
                 let open = actions.on_explorer_file_click.clone();
                 for row in files {
                     let label = if row.name.is_empty() {
@@ -2548,19 +2863,43 @@ fn build_overview_content(
                     };
                     let path = row.path.clone();
                     let open = open.clone();
+                    let secondary = row.path.clone();
                     results = results.with_child(
                         HoverRow::new(
-                            Text::new(label)
-                                .with_font_size(12.0)
-                                .with_theme_color(
-                                    if row.line.is_some() {
-                                        ColorToken::Muted
-                                    } else {
-                                        ColorToken::Text
-                                    },
-                                    app,
+                            Flex::row()
+                                .with_main_axis_size(MainAxisSize::Max)
+                                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                                .with_spacing(8.0)
+                                .with_child(
+                                    Icon::new("file")
+                                        .with_size(13.0)
+                                        .with_theme_color(ColorToken::Muted, app)
+                                        .finish(),
                                 )
-                                .with_max_lines(1)
+                                .with_child(
+                                    Expanded::new(
+                                        Flex::column()
+                                            .with_cross_axis_alignment(
+                                                CrossAxisAlignment::Stretch,
+                                            )
+                                            .with_child(
+                                                Text::new(label)
+                                                    .with_font_size(12.0)
+                                                    .with_theme_color(ColorToken::Text, app)
+                                                    .with_max_lines(1)
+                                                    .finish(),
+                                            )
+                                            .with_child(
+                                                Text::new(secondary)
+                                                    .with_font_size(10.5)
+                                                    .with_theme_color(ColorToken::Muted, app)
+                                                    .with_max_lines(1)
+                                                    .finish(),
+                                            )
+                                            .finish(),
+                                    )
+                                    .finish(),
+                                )
                                 .finish(),
                         )
                         .with_padding(EdgeInsets::new(3.0, 4.0, 3.0, 4.0))
@@ -2584,6 +2923,7 @@ fn build_overview_content(
     }
 
     let on_diff = actions.on_diff_panel.clone();
+    let on_spotlight = actions.on_spotlight.clone();
     let on_explorer = actions.on_select_sidebar_view.clone();
     // Terminal and Side Question open as panel-2 tabs from this launcher (the
     // Overview icon is the way to add a surface without the strip's `+`).
@@ -2605,19 +2945,25 @@ fn build_overview_content(
         let row = if disabled {
             HoverRow::new(panel_row(app, icon, label, true, trailing))
                 .with_padding(EdgeInsets::new(6.0, 4.0, 6.0, 4.0))
-                .with_corner_radius(8.0)
+                .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
                 .finish()
         } else {
             let on_diff = on_diff.clone();
-            let on_files_tab = actions.on_open_files_tab.clone();
+            let on_spotlight = on_spotlight.clone();
             let on_side_tab = on_side_tab.clone();
             let on_plugins = on_plugins.clone();
             HoverRow::new(panel_row(app, icon, label, false, trailing))
                 .with_padding(EdgeInsets::new(6.0, 4.0, 6.0, 4.0))
-                .with_corner_radius(8.0)
+                .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
                 .with_on_click(move || match action {
                     0 => (on_diff.borrow_mut())(active, DiffPanelAction::Open(None)),
-                    1 => (on_files_tab.borrow_mut())(),
+                    1 => {
+                        // Open the general search already scoped to Files.
+                        (on_spotlight.borrow_mut())(crate::ui::spotlight::SpotlightAction::Open);
+                        (on_spotlight.borrow_mut())(crate::ui::spotlight::SpotlightAction::Scope(
+                            crate::ui::spotlight::SpotlightScope::Files,
+                        ));
+                    }
                     2 => (on_side_tab.borrow_mut())(SideTabAction::Add(SideTabKind::Terminal)),
                     3 => (on_side_tab.borrow_mut())(SideTabAction::Add(SideTabKind::Browser)),
                     4 => (on_side_tab.borrow_mut())(SideTabAction::Add(SideTabKind::Agent)),
@@ -2636,7 +2982,7 @@ fn build_overview_content(
     // 639/640: the side-panel Agent conversation's real questions, newest
     // last. The newest one is the question the side tab has open, marked
     // "Open"; the section shows its last four rows until "See all" expands it.
-    if !state.side_questions.is_empty() {
+    if state.overview_section_enabled("Side Questions") && !state.side_questions.is_empty() {
         let expanded = state
             .overview_expanded_sections
             .iter()
@@ -2682,7 +3028,7 @@ fn build_overview_content(
             sections = sections.with_child(
                 HoverRow::new(line.finish())
                     .with_padding(EdgeInsets::new(6.0, 4.0, 6.0, 4.0))
-                    .with_corner_radius(8.0)
+                    .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
                     .with_on_click(move || {
                         (on_side_tab.borrow_mut())(SideTabAction::Add(SideTabKind::Agent))
                     })
@@ -2757,7 +3103,7 @@ fn build_overview_content(
                 .collect()
         })
         .unwrap_or_default();
-    if !tasks.is_empty() {
+    if state.overview_section_enabled("Background Tasks") && !tasks.is_empty() {
         let expanded = state
             .overview_expanded_sections
             .iter()
@@ -2785,7 +3131,7 @@ fn build_overview_content(
             sections = sections.with_child(
                 HoverRow::new(panel_row(app, icon, &task.description, false, trailing))
                     .with_padding(EdgeInsets::new(6.0, 4.0, 6.0, 4.0))
-                    .with_corner_radius(8.0)
+                    .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
                     .with_on_click(move || {
                         (on_side_tab.borrow_mut())(SideTabAction::Add(SideTabKind::TaskOutput))
                     })
@@ -2795,6 +3141,36 @@ fn build_overview_content(
         if total > 4 {
             let on_toggle_see_all = actions.on_toggle_overview_see_all.clone();
             let key = OVERVIEW_TASKS_SEE_ALL.to_string();
+            sections = sections.with_child(
+                OverviewSeeAll::new(app, expanded, move || {
+                    (on_toggle_see_all.borrow_mut())(key.clone())
+                })
+                .finish(),
+            );
+        }
+    }
+
+    // The conversation's real Markdown documents. A zero-item section is
+    // hidden entirely (909), and Customize Sections can switch it off.
+    let total = state.artifacts.len();
+    let expanded = state
+        .overview_expanded_sections
+        .iter()
+        .any(|key| key == OVERVIEW_ARTIFACTS_SEE_ALL);
+    if state.overview_section_enabled("Artifacts") && total > 0 {
+        sections = sections.with_child(
+            Container::new(section_header(app, "Artifacts", total))
+                .with_padding(EdgeInsets::new(0.0, 12.0, 0.0, 0.0))
+                .finish(),
+        );
+        let shown = if expanded || total <= 4 { total } else { 4 };
+        for artifact in state.artifacts.iter().take(shown) {
+            let on_open = actions.on_open_artifact.clone();
+            sections = sections.with_child(artifact_row(app, artifact, on_open));
+        }
+        if total > 4 {
+            let on_toggle_see_all = actions.on_toggle_overview_see_all.clone();
+            let key = OVERVIEW_ARTIFACTS_SEE_ALL.to_string();
             sections = sections.with_child(
                 OverviewSeeAll::new(app, expanded, move || {
                     (on_toggle_see_all.borrow_mut())(key.clone())
@@ -2816,20 +3192,35 @@ fn build_overview_content(
         .finish();
     // The reference launcher is a content column, not full-bleed: cap and
     // inset it while keeping the search field and kebab inside the same column.
-    let header = ConstrainedBox::new(
-        Container::new(search_row)
-            .with_padding(EdgeInsets::new(20.0, 20.0, 20.0, 8.0))
+    // A narrow, centred launcher column (the reference is ~380 px), not a
+    // full-panel stretch.
+    const OVERVIEW_MAX_WIDTH: f32 = 530.0;
+    let header = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_main_axis_alignment(MainAxisAlignment::Center)
+        .with_child(
+            ConstrainedBox::new(
+                Container::new(search_row)
+                    .with_padding(EdgeInsets::new(20.0, 20.0, 20.0, 8.0))
+                    .finish(),
+            )
+            .with_max_width(OVERVIEW_MAX_WIDTH)
             .finish(),
-    )
-    .with_max_width(980.0)
-    .finish();
-    let list = ConstrainedBox::new(
-        Container::new(list)
-            .with_padding(EdgeInsets::new(20.0, 0.0, 20.0, 12.0))
+        )
+        .finish();
+    let list = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_main_axis_alignment(MainAxisAlignment::Center)
+        .with_child(
+            ConstrainedBox::new(
+                Container::new(list)
+                    .with_padding(EdgeInsets::new(20.0, 0.0, 20.0, 12.0))
+                    .finish(),
+            )
+            .with_max_width(OVERVIEW_MAX_WIDTH)
             .finish(),
-    )
-    .with_max_width(980.0)
-    .finish();
+        )
+        .finish();
     let list = Scrollable::new(list, goble_ui::elements::Axis::Vertical)
         .with_state(state.overview_scroll.clone())
         .finish();
@@ -3024,27 +3415,34 @@ fn side_tab_topbar(
             (
                 label,
                 Some(
-                    Tooltip::new(
-                        TopbarButton::new(
-                            Icon::new("folder")
-                                .with_size(14.0)
-                                .with_theme_color(ColorToken::Muted, app)
+                    Flex::row()
+                        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                        .with_spacing(2.0)
+                        .with_child(side_file_tree_toggle(app, state, actions))
+                        .with_child(
+                            Tooltip::new(
+                                TopbarButton::new(
+                                    Icon::new("folder")
+                                        .with_size(14.0)
+                                        .with_theme_color(ColorToken::Muted, app)
+                                        .finish(),
+                                )
+                                .with_size(26.0)
+                                .with_corner_radius(6.0)
+                                .with_on_click(move || (on_open.borrow_mut())())
                                 .finish(),
+                                "Browse files",
+                            )
+                            .with_position(TooltipPosition::Below)
+                            .finish(),
                         )
-                        .with_size(26.0)
-                        .with_corner_radius(6.0)
-                        .with_on_click(move || (on_open.borrow_mut())())
                         .finish(),
-                        "Browse files",
-                    )
-                    .with_position(TooltipPosition::Below)
-                    .finish(),
                 ),
             )
         }
         SideTabKind::Overview => ("Overview".to_string(), None),
         SideTabKind::NewTab => ("New tab".to_string(), None),
-        SideTabKind::Browser => ("Browser".to_string(), None),
+        SideTabKind::Browser => (super::browser::browser_tab_label(state), None),
         SideTabKind::FileTab => {
             let path = state.side_file_tab.clone().unwrap_or_default();
             let label = if path.is_empty() {
@@ -3120,6 +3518,7 @@ fn side_tab_topbar(
                     Flex::row()
                         .with_cross_axis_alignment(CrossAxisAlignment::Center)
                         .with_spacing(2.0)
+                        .with_child(side_file_tree_toggle(app, state, actions))
                         .with_child(kebab)
                         .with_child(diff)
                         .with_child(refresh)
@@ -3149,6 +3548,35 @@ fn side_tab_topbar(
             .with_padding(EdgeInsets::new(10.0, 2.0, 8.0, 2.0))
             .finish(),
     )
+}
+
+/// 848: the file tab's tree control. One press folds the tree column away or
+/// brings it back; the same state survives the frame rebuild.
+fn side_file_tree_toggle(
+    app: &AppContext,
+    state: &UiSnapshot,
+    actions: &UiActions,
+) -> Box<dyn Element> {
+    let toggle = actions.on_toggle_side_file_tree.clone();
+    Tooltip::new(
+        TopbarButton::new(
+            Icon::new("panel-left-outline")
+                .with_size(14.0)
+                .with_theme_color(ColorToken::Muted, app)
+                .finish(),
+        )
+        .with_size(24.0)
+        .with_corner_radius(6.0)
+        .with_on_click(move || (toggle.borrow_mut())())
+        .finish(),
+        if state.side_file_tree_open {
+            "Hide file tree"
+        } else {
+            "Show file tree"
+        },
+    )
+    .with_position(TooltipPosition::Below)
+    .finish()
 }
 
 fn task_output_text(state: &UiSnapshot) -> String {
@@ -3427,6 +3855,45 @@ fn side_tasks_rail(app: &AppContext, state: &UiSnapshot, actions: &UiActions) ->
                 .finish(),
         );
     }
+    // The conversation's real Markdown documents, the rail's third section.
+    // The same count and last-four rule the Overview applies.
+    let artifacts = &state.artifacts;
+    let total = artifacts.len();
+    // The rail only shows Artifacts when there is at least one: no empty
+    // heading/placeholder in the side panel (the Overview keeps its hint).
+    if total > 0 {
+    column = column.with_child(
+        Container::new(section_header(app, "Artifacts", total))
+            .with_padding(EdgeInsets::new(12.0, 8.0, 4.0, 8.0))
+            .finish(),
+    );
+        let expanded = state
+            .overview_expanded_sections
+            .iter()
+            .any(|key| key == OVERVIEW_ARTIFACTS_SEE_ALL);
+        let shown = if expanded || total <= 4 { total } else { 4 };
+        for artifact in artifacts.iter().take(shown) {
+            column = column.with_child(artifact_row(
+                app,
+                artifact,
+                actions.on_open_artifact.clone(),
+            ));
+        }
+        if total > 4 {
+            let on_toggle_see_all = actions.on_toggle_overview_see_all.clone();
+            let key = OVERVIEW_ARTIFACTS_SEE_ALL.to_string();
+            column = column.with_child(
+                Container::new(
+                    OverviewSeeAll::new(app, expanded, move || {
+                        (on_toggle_see_all.borrow_mut())(key.clone())
+                    })
+                    .finish(),
+                )
+                .with_padding(EdgeInsets::new(0.0, 8.0, 0.0, 8.0))
+                .finish(),
+            );
+        }
+    }
     let scroll = Scrollable::new(column.finish(), Axis::Vertical).finish();
     let rail = Flex::column()
         .with_main_axis_size(MainAxisSize::Max)
@@ -3489,6 +3956,43 @@ fn panel_row(
         );
     }
     row.finish()
+}
+
+/// One artifact row: the same anatomy as a Side Question row — a muted file
+/// mark and the document's title, no path and no timestamp. The whole row is
+/// the open target and follows the same hover rules.
+fn artifact_row(
+    app: &AppContext,
+    artifact: &crate::state::Artifact,
+    on_open: Rc<RefCell<dyn FnMut(String)>>,
+) -> Box<dyn Element> {
+    let path = artifact.path.clone();
+    let line = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(10.0)
+        .with_child(
+            Icon::new("file")
+                .with_size(15.0)
+                .with_theme_color(ColorToken::Muted, app)
+                .finish(),
+        )
+        .with_child(
+            Expanded::new(
+                Text::new(artifact.title.clone())
+                    .with_font_size(13.0)
+                    .with_theme_color(ColorToken::Text, app)
+                    .with_max_lines(1)
+                    .finish(),
+            )
+            .finish(),
+        )
+        .finish();
+    HoverRow::new(line)
+        .with_padding(EdgeInsets::new(6.0, 4.0, 6.0, 4.0))
+        .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
+        .with_on_click(move || (on_open.borrow_mut())(path.clone()))
+        .finish()
 }
 
 fn section_header(app: &AppContext, label: &str, count: usize) -> Box<dyn Element> {

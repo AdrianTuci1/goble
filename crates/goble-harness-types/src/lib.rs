@@ -369,6 +369,15 @@ pub struct HarnessTurn {
     pub permissions: Vec<Grant>,
     pub interaction: InteractionHint,
     pub schedule: Option<Schedule>,
+    /// The composer's approval mode for this turn, in the machine label the
+    /// app persists (`manual`, `plan`, `always-approve`, `auto-review`). An
+    /// older producer that omits it gets the schema's explicit default.
+    #[serde(default = "default_permission_mode")]
+    pub permission_mode: String,
+}
+
+fn default_permission_mode() -> String {
+    "manual".to_string()
 }
 
 impl HarnessTurn {
@@ -383,6 +392,7 @@ impl HarnessTurn {
             permissions: Vec::new(),
             interaction: InteractionHint::Auto,
             schedule: None,
+            permission_mode: default_permission_mode(),
         }
     }
 }

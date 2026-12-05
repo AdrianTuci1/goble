@@ -98,6 +98,8 @@ const ICON_FILES: &[(&str, &[u8])] = &[
     // custom look-alike.
     icon_bytes!("panel-left-outline", "panel-left-outline.svg"),
     icon_bytes!("panel-right-outline", "panel-right-outline.svg"),
+    icon_bytes!("panel-left-filled", "panel-left-filled.svg"),
+    icon_bytes!("panel-right-filled", "panel-right-filled.svg"),
     icon_bytes!("dots-horizontal", "dots-horizontal.svg"),
     // The vertical kebab (side panel's own actions) and the older horizontal
     // ellipsis name the topbar's More control asks for. Both files exist; the
@@ -136,8 +138,25 @@ const ICON_FILES: &[(&str, &[u8])] = &[
     icon_bytes!("prompt", "prompt.svg"),
     icon_bytes!("image", "image.svg"),
     icon_bytes!("code", "code.svg"),
+    // Settings → General's Interface Layout cards: the briefcase for the
+    // knowledge-work layout and the crossed hammer/wrench for the engineering
+    // layout, both outline glyphs like the reference.
+    icon_bytes!("briefcase", "briefcase.svg"),
+    icon_bytes!("tools", "tools.svg"),
     icon_bytes!("link", "link.svg"),
     icon_bytes!("folder", "folder.svg"),
+    // The composer's Pie popovers: a project-add folder, the crossed-out
+    // folder that means "No Project", a branch with a plus for the new
+    // worktree, and the recents clock.
+    icon_bytes!("folder-plus", "folder-plus.svg"),
+    icon_bytes!("folder-slash", "folder-slash.svg"),
+    icon_bytes!("branch-plus", "branch-plus.svg"),
+    icon_bytes!("history", "history.svg"),
+    // The New Project dialog's Remote resource picker: Google Drive and
+    // GitHub, the two providers the reference lists with their connection
+    // state.
+    icon_bytes!("google-drive", "google-drive.svg"),
+    icon_bytes!("github", "github.svg"),
     // The harness a conversation runs on, one mark per provider family. They
     // lead the sidebar's conversation cards; the unfamiliar ones are the same
     // brand marks the providers publish, reduced to a silhouette because the
@@ -585,8 +604,7 @@ mod tests {
     /// 665: brand file marks keep their own colours instead of the atlas tint.
     #[test]
     fn file_type_icons_keep_their_colours() {
-        let (width, height, data) =
-            colored_icon("file-python").expect("python file icon");
+        let (width, height, data) = colored_icon("file-python").expect("python file icon");
         assert!(width > 0 && height > 0);
         assert!(
             data.chunks_exact(4).any(|pixel| {
@@ -824,6 +842,27 @@ mod tests {
             assert!(
                 corner_empty(left, top),
                 "the exit glyph leaves the {left}/{top} corner to the enter glyph"
+            );
+        }
+    }
+
+    /// Settings → General's Interface Layout cards lead with a briefcase and
+    /// with crossed tools. Both are stroke-only assets, so the atlas has to
+    /// rasterize their outlines (a path it cannot parse would leave a blank
+    /// leading glyph in the card).
+    #[test]
+    fn the_interface_layout_icons_rasterize() {
+        for name in ["briefcase", "tools"] {
+            let (_, bytes) = ICON_FILES
+                .iter()
+                .find(|(icon, _)| *icon == name)
+                .unwrap_or_else(|| panic!("{name} is registered"));
+            let (alpha, width, height) =
+                rasterize_icon(bytes).unwrap_or_else(|| panic!("{name} rasterizes"));
+            assert!(width > 0 && height > 0, "{name} rasterized to an empty box");
+            assert!(
+                alpha.iter().any(|&a| a > 0),
+                "{name} rendered no opaque pixels"
             );
         }
     }

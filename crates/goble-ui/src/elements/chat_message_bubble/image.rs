@@ -392,6 +392,126 @@ fn paint_corner_cut(renderer: &mut Renderer, image: RectF, radius: f32, backdrop
     );
 }
 
+/// A file viewer's image: one decoded local file scaled to fit the space its
+/// pane gives it, preserving the file's aspect ratio and centring the result.
+///
+/// The viewer is a file surface, not a transcript image: it has no prose
+/// maximum, no caption and no rounded-card treatment. It fills the viewport it
+/// is handed with its own background and draws the image inside it, so a file
+/// tab with no wrapper padding really is flush. The decoder is the transcript's
+/// own cache, so a frame that changes nothing decodes nothing.
+pub struct FileImageView {
+    decoded: Arc<DecodedImage>,
+    backdrop: ColorU,
+    /// The viewport the element filled and the fitted image inside it.
+    size: Option<Vector2F>,
+    image_size: Vector2F,
+    origin: Option<Point>,
+}
+
+impl FileImageView {
+    /// Decode `path` for a file viewer. `None` when the file is not a PNG,
+    /// JPEG or GIF, or cannot be read: the caller then says so in the pane.
+    pub fn new(path: &str, app: &AppContext) -> Option<Self> {
+        let target = ImageTarget::Local(PathBuf::from(path));
+        let decoded = decoded_image(&target)?;
+        Some(Self {
+            decoded,
+            backdrop: app.theme.color(ColorToken::Bg),
+            size: None,
+            image_size: Vector2F::zero(),
+            origin: None,
+        })
+    }
+
+    /// The image's fitted size inside `viewport`: the file's aspect ratio
+    /// contained by the viewport (scaled up or down), never zero for a decoded
+    /// image, and centred by [`Element::paint`].
+    fn fitted_size(&self, viewport: Vector2F) -> Vector2F {
+        let width = self.decoded.width as f32;
+        let height = self.decoded.height as f32;
+        if width <= 0.0 || height <= 0.0 || viewport.x <= 0.0 || viewport.y <= 0.0 {
+            return Vector2F::zero();
+        }
+        let scale = (viewport.x / width).min(viewport.y / height);
+        vec2f((width * scale).max(1.0), (height * scale).max(1.0))
+    }
+}
+
+impl Element for FileImageView {
+    fn layout(
+        &mut self,
+        constraint: SizeConstraint,
+        _ctx: &mut LayoutContext,
+        _app: &AppContext,
+    ) -> Vector2F {
+        let viewport = vec2f(
+            if constraint.max.x.is_finite() {
+                constraint.max.x.max(0.0)
+            } else {
+                0.0
+            },
+            if constraint.max.y.is_finite() {
+                constraint.max.y.max(0.0)
+            } else {
+                0.0
+            },
+        );
+        self.image_size = self.fitted_size(viewport);
+        self.size = Some(viewport);
+        viewport
+    }
+
+    fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, _app: &AppContext) {
+        self.origin = Some(Point::from_vec2f(origin, Default::default()));
+        let Some(size) = self.size else {
+            return;
+        };
+        let Some(renderer) = ctx.renderer.as_mut() else {
+            return;
+        };
+        renderer.fill_rect(rectf(origin.x, origin.y, size.x, size.y), self.backdrop);
+        if self.image_size.x <= 0.0 || self.image_size.y <= 0.0 {
+            return;
+        }
+        let image_origin = origin
+            + vec2f(
+                (size.x - self.image_size.x) * 0.5,
+                (size.y - self.image_size.y) * 0.5,
+            );
+        renderer.draw_image(
+            rectf(
+                image_origin.x,
+                image_origin.y,
+                self.image_size.x,
+                self.image_size.y,
+            ),
+            self.decoded.source.clone(),
+            self.decoded.width,
+            self.decoded.height,
+            self.decoded.frame_seq,
+            Arc::clone(&self.decoded.data),
+        );
+    }
+
+    fn size(&self) -> Option<Vector2F> {
+        self.size
+    }
+
+    fn origin(&self) -> Option<Point> {
+        self.origin
+    }
+
+    fn dispatch_event(
+        &mut self,
+        _event: &DispatchedEvent,
+        _ctx: &mut EventContext,
+        _app: &AppContext,
+    ) -> bool {
+        false
+    }
+}
+
 /// The image plus its quiet alt caption, laid out as one prose block. Only the
 /// image (when the caller wrapped it in a click target) is interactive; the
 /// caption stays inert so a text selection over it keeps working.

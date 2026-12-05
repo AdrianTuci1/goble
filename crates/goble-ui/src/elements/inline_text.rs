@@ -9,12 +9,26 @@ use crate::elements::{
 };
 use crate::event::DispatchedEvent;
 use crate::geometry::{rectf, vec2f, Vector2F};
-use crate::platform::text_atlas::{advance_width, measure_text_family, wrapped_lines, FontWeight};
+use crate::platform::text_atlas::{
+    advance_width, advance_width_exact, measure_text_family, wrapped_lines, FontWeight,
+};
 use crate::theme::{ColorToken, FontFamily};
 
 const DEFAULT_FONT_SIZE: f32 = 12.0;
 const DEFAULT_LINE_HEIGHT: f32 = 1.2;
-const CODE_BG_PAD: f32 = 2.0;
+/// The room the code chip keeps on each side of its run. Both sides take the
+/// same amount: the chip is measured from the run's advances, not from the ink,
+/// so a glyph's own side bearing cannot push the box off centre.
+const CODE_BG_PAD: f32 = 1.5;
+/// The code chip's corner radius. Small enough to read as a highlight rather
+/// than a control, rounded enough to match the reference's pill.
+const CODE_BG_RADIUS: f32 = 4.0;
+/// How far the accent is pulled toward the bubble before it becomes a code
+/// chip's fill. This is deliberately heavy: the chip is a quiet highlight under
+/// accent ink, not a second accent surface. The base is the bubble's own
+/// background (the user bubble's raised surface, or the assistant's content
+/// background), so the tint sits on the surface it is drawn over.
+pub const CODE_CHIP_BG_MIX: f32 = 0.86;
 /// The room between an inline glyph and the run it leads.
 const ICON_GAP: f32 = 4.0;
 
@@ -119,8 +133,22 @@ impl TextSpan {
 struct PlacedSpan {
     x: f32,
     y: f32,
+    /// The room the renderer is given for the run: at least its rounded
+    /// advance, so fontdue never wraps inside a run the flow placed whole.
     max_width: f32,
+    /// The pen distance the run actually covers. This is the *exact* advance
+    /// (the renderer's fractional glyph positions, with no per-glyph rounding),
+    /// so the next run starts where the glyphs actually stop instead of a pixel
+    /// per character to the right.
     width: f32,
+    /// The rounded advance the wrap budget is measured with. Kept beside
+    /// `width` so a run merged from several words can still be given the room
+    /// fontdue's rounded line breaking expects.
+    budget: f32,
+    /// A word wider than the paragraph, drawn wrapped inside it. Its `width`
+    /// is the wrapped ink, not the single-line pen end, so the exact-end pass
+    /// must leave it alone.
+    over_wide: bool,
     span: TextSpan,
     /// Pointer-interaction state for this run, tracked only when it is a hit
     /// target. It is reset by the per-frame rebuild, and `handle_mouse_event`
@@ -277,13 +305,58 @@ fn push_chunk(placed: &mut Vec<PlacedSpan>, chunk: PlacedSpan, max_width: f32) {
         if adjacent && last.span.icon.is_none() && same_style(&last.span, &chunk.span) {
             last.span.text.push_str(&chunk.span.text);
             last.width += chunk.width;
-            // The merged run is as wide as the advances it now holds, which is
-            // what its own wrap width has to cover.
-            last.max_width = drawn_run_width(max_width, last.x, last.width);
+            last.budget += chunk.budget;
+            last.over_wide |= chunk.over_wide;
+            // The merged run needs room for the rounded advances it now holds,
+            // which is what its own wrap width has to cover.
+            last.max_width = drawn_run_width(max_width, last.x, last.budget);
             return;
         }
     }
     placed.push(chunk);
+}
+
+/// Start a new run at the exact end of the run before it.
+///
+/// The flow budgets wrapped words with `advance_width`, whose per-glyph
+/// rounding keeps fontdue from breaking a run it was told fits. The renderer
+/// still draws each glyph at its fractional position, so chaining a bold run
+/// onto a plain one with that rounded advance leaves up to a pixel per
+/// character of extra gap — read as a doubled space at an ordinary
+/// plain/bold boundary. A run of one style is merged into a single placed
+/// chunk and drawn whole, so only the start of a *different* style needs the
+/// exact correction.
+fn align_after_last_run(
+    placed: &mut [PlacedSpan],
+    cursor_x: &mut f32,
+    cursor_budget: &mut f32,
+    y: f32,
+    font_size: f32,
+    next: &TextSpan,
+) {
+    let Some(last) = placed.last_mut() else {
+        return;
+    };
+    if (last.y - y).abs() >= 0.5
+        || last.span.icon.is_some()
+        || last.span.text.is_empty()
+        || same_style(&last.span, next)
+    {
+        return;
+    }
+    let exact = advance_width_exact(
+        &last.span.text,
+        font_size,
+        last.span.weight,
+        last.span.family,
+        last.span.italic,
+    );
+    last.width = exact;
+    *cursor_x = last.x + exact;
+    // The wrap budget stays on the rounded pen so a following word is never
+    // placed where fontdue's own line breaking would break it. The previous
+    // run keeps the room it was already given for its own draw call.
+    *cursor_budget = last.x + last.budget;
 }
 
 impl Default for InlineText {
@@ -309,6 +382,11 @@ impl Element for InlineText {
         let line_h = self.font_size * self.line_height;
 
         let mut cursor_x = 0.0;
+        // The rounded-advance pen, kept beside the exact one. A run is only
+        // allowed to hold what fontdue's rounded line breaking will draw on
+        // this line; the exact pen then places those same glyphs where they
+        // land, without the rounding drift reaching the next run.
+        let mut cursor_budget = 0.0;
         let mut cursor_y = 0.0;
         // Whether the line under the cursor already holds a word. An empty line
         // never breaks, so the first word of a line is placed even when it is
@@ -317,7 +395,7 @@ impl Element for InlineText {
         // The whitespace before the word being placed, held back until that word
         // is known to land on the current line: a break drops the space instead
         // of leaving a gap at the end of the line.
-        let mut pending_space: Option<(usize, String, f32)> = None;
+        let mut pending_space: Option<(usize, String, f32, f32)> = None;
         let mut placed: Vec<PlacedSpan> = Vec::with_capacity(self.spans.len());
         let mut bottom = 0.0;
         // Each span's leading glyph is placed once, in front of its first word,
@@ -334,8 +412,19 @@ impl Element for InlineText {
             // The advance, not the measurement: the measurement is the extent
             // of the ink, which is a side bearing narrower than the room the
             // run takes up, and the renderer lays the run out by its advances.
-            // Whitespace above all measures as nothing at all.
-            let width = advance_width(&text, self.font_size, span.weight, span.family, span.italic);
+            // Whitespace above all measures as nothing at all. This is the
+            // rounded advance fontdue budgets with; the exact glyph end is
+            // applied only where a style boundary starts a new run (see
+            // `align_after_last_run`), which is cheap and leaves the wrap
+            // budget alone.
+            let advance = advance_width(
+                &text,
+                self.font_size,
+                span.weight,
+                span.family,
+                span.italic,
+            );
+            let budget = advance;
 
             if is_space {
                 // A terminal paints a cell's background for every column it
@@ -349,21 +438,24 @@ impl Element for InlineText {
                         PlacedSpan {
                             x: cursor_x,
                             y: cursor_y,
-                            max_width: drawn_run_width(max_width, cursor_x, width),
-                            width,
+                            max_width: drawn_run_width(max_width, cursor_x, budget),
+                            width: advance,
+                            budget,
+                            over_wide: false,
                             span: space_span,
                             state: InteractiveState::default(),
                         },
                         max_width,
                     );
-                    cursor_x += width;
+                    cursor_x += advance;
+                    cursor_budget += budget;
                 } else {
-                    pending_space = Some((index, text, width));
+                    pending_space = Some((index, text, advance, budget));
                 }
                 continue;
             }
 
-            let gap = pending_space.as_ref().map(|(_, _, w)| *w).unwrap_or(0.0);
+            let gap = pending_space.as_ref().map(|(_, _, _, b)| *b).unwrap_or(0.0);
             let icon_advance = if pending_icons[index] {
                 self.font_size + ICON_GAP
             } else {
@@ -372,19 +464,22 @@ impl Element for InlineText {
             // A single word wider than the paragraph is drawn wrapped inside it,
             // and the flow restarts under the lines that word took. What it then
             // occupies is those lines, not the one width it asked for.
-            let over_wide = width > max_width;
-            if line_has_word && cursor_x + gap + icon_advance + width > max_width {
+            let over_wide = budget > max_width;
+            if line_has_word && cursor_budget + gap + icon_advance + budget > max_width {
                 // Break to a new line and drop the space that was held back.
                 cursor_y += line_h;
                 cursor_x = 0.0;
+                cursor_budget = 0.0;
                 pending_space = None;
             }
 
-            if let Some((space_index, space_text, space_width)) = pending_space.take() {
+            if let Some((space_index, space_text, space_advance, space_budget)) =
+                pending_space.take()
+            {
                 // The space in front of an over-wide word is dropped: that word
                 // is drawn wrapped inside the full width and starts at the left
                 // edge, so a space before it would only shift its wrap.
-                if !over_wide && cursor_x + space_width <= max_width {
+                if !over_wide && cursor_budget + space_budget <= max_width {
                     let mut space_span = self.spans[space_index].clone();
                     space_span.text = space_text;
                     push_chunk(
@@ -392,14 +487,17 @@ impl Element for InlineText {
                         PlacedSpan {
                             x: cursor_x,
                             y: cursor_y,
-                            max_width: drawn_run_width(max_width, cursor_x, space_width),
-                            width: space_width,
+                            max_width: drawn_run_width(max_width, cursor_x, space_budget),
+                            width: space_advance,
+                            budget: space_budget,
+                            over_wide: false,
                             span: space_span,
                             state: InteractiveState::default(),
                         },
                         max_width,
                     );
-                    cursor_x += space_width;
+                    cursor_x += space_advance;
+                    cursor_budget += space_budget;
                 }
             }
 
@@ -414,15 +512,17 @@ impl Element for InlineText {
                         y: cursor_y,
                         max_width: drawn_run_width(max_width, cursor_x, icon_advance),
                         width: icon_advance,
+                        budget: icon_advance,
+                        over_wide: false,
                         span: icon_span,
                         state: InteractiveState::default(),
                     },
                     max_width,
                 );
                 cursor_x += icon_advance;
+                cursor_budget += icon_advance;
             }
 
-            let advance = width;
             let (width, height) = if over_wide {
                 let wrapped = measure_text_family(
                     &text,
@@ -438,12 +538,13 @@ impl Element for InlineText {
                 (advance, line_h)
             };
             // A run the flow placed whole on its line is given at least its own
-            // advance; the over-wide one is given the space left on the line,
-            // which is narrower than its advance because it is to break there.
+            // rounded advance; the over-wide one is given the space left on the
+            // line, which is narrower than its advance because it is to break
+            // there.
             let run_width = if over_wide {
                 drawn_width(max_width, cursor_x)
             } else {
-                drawn_run_width(max_width, cursor_x, advance)
+                drawn_run_width(max_width, cursor_x, budget)
             };
             let mut word_span = span;
             word_span.text = text;
@@ -451,6 +552,18 @@ impl Element for InlineText {
             // leads is an ordinary run that can merge with the words after it.
             word_span.icon = None;
             word_span.icon_color = None;
+            // A new style starts exactly where the previous run's glyphs stop,
+            // not a rounded-up pixel per character later. Runs of one style
+            // merge and keep their shared origin, so this costs one exact
+            // measurement per style boundary rather than one per word.
+            align_after_last_run(
+                &mut placed,
+                &mut cursor_x,
+                &mut cursor_budget,
+                cursor_y,
+                self.font_size,
+                &word_span,
+            );
             push_chunk(
                 &mut placed,
                 PlacedSpan {
@@ -458,6 +571,8 @@ impl Element for InlineText {
                     y: cursor_y,
                     max_width: run_width,
                     width,
+                    budget,
+                    over_wide,
                     span: word_span,
                     state: InteractiveState::default(),
                 },
@@ -468,10 +583,35 @@ impl Element for InlineText {
             if over_wide {
                 cursor_y += height;
                 cursor_x = 0.0;
+                cursor_budget = 0.0;
                 line_has_word = false;
             } else {
                 cursor_x += width;
+                cursor_budget += budget;
                 line_has_word = true;
+            }
+        }
+
+        // The last run on each line has no following style to start, so the
+        // exact-end correction above never ran for it. Give it its own exact
+        // pen width too: the row's intrinsic width, a code chip's box and a
+        // selection band all describe what the glyphs really cover, and a
+        // bubble that hugs its text must not budget a rounded-up pixel per
+        // character it does not use.
+        for index in 0..placed.len() {
+            let last_on_line = placed
+                .get(index + 1)
+                .is_none_or(|next| (next.y - placed[index].y).abs() >= 0.5);
+            let run = &mut placed[index];
+            if last_on_line && !run.over_wide && run.span.icon.is_none() && !run.span.text.is_empty()
+            {
+                run.width = advance_width_exact(
+                    &run.span.text,
+                    self.font_size,
+                    run.span.weight,
+                    run.span.family,
+                    run.span.italic,
+                );
             }
         }
 
@@ -515,16 +655,27 @@ impl Element for InlineText {
                     // Whitespace only pads a run out to the next word; it
                     // carries no box of its own. A glyph leads its run and sits
                     // inside the same box.
-                    let height = self.font_size * self.line_height;
+                    //
+                    // The chip is the text's own line box, not a padded band
+                    // around it: its top and bottom are the line's, so its
+                    // vertical centre is the line's centre and it can never
+                    // drop below the line the words beside it sit on. The two
+                    // sides take the same inset from the run's advance.
+                    // A snug chip, not the whole line box: the text's own
+                    // height (with a small optical margin) centred on the
+                    // line, so it neither wraps past the glyphs nor drops
+                    // below them.
+                    let line_box = self.font_size * self.line_height;
+                    let height = (self.font_size * 1.2).min(line_box);
                     renderer.fill_rounded_rect(
                         rectf(
                             base.x - CODE_BG_PAD,
-                            base.y - CODE_BG_PAD,
+                            base.y,
                             placed.width + CODE_BG_PAD * 2.0,
-                            height + CODE_BG_PAD * 2.0,
+                            height,
                         ),
                         bg,
-                        3.0,
+                        CODE_BG_RADIUS,
                     );
                 }
             }
@@ -641,6 +792,16 @@ impl Element for InlineText {
     }
 }
 
+/// The fill a code chip draws on `background`: the theme accent pulled heavily
+/// toward the surface the chip sits on. The result keeps the accent's hue while
+/// losing most of its saturation, which is what makes the chip read as a tint
+/// rather than a grey band.
+pub fn code_chip_background(app: &AppContext, background: ColorU) -> ColorU {
+    app.theme
+        .color(ColorToken::Accent)
+        .mix(&background, CODE_CHIP_BG_MIX)
+}
+
 /// Resolve an inline span's style to a renderable [`TextSpan`] using theme colors.
 /// `italic` selects the oblique face; `is_link` is true when the span is a
 /// hyperlink (rendered in the accent color).
@@ -658,13 +819,16 @@ pub fn resolve_span(
         FontWeight::Regular
     };
     let (family, color, background) = if is_code {
-        // Code reads as a raised chip: mono glyphs in the text colour on a
-        // quiet band, the way the chat draws a highlight. A colour alone made
-        // a path look like a link and vanished under the model's own markers.
+        // Code is the accent's chip: mono glyphs in the accent ink on an accent
+        // tint pulled heavily toward the surface beneath it. A plain colour
+        // made a path look like a link; the tint is what makes it a chip.
         (
             FontFamily::Mono,
-            app.theme.color(ColorToken::Text),
-            Some(app.theme.color(ColorToken::Hover)),
+            app.theme.color(ColorToken::Accent),
+            Some(code_chip_background(
+                app,
+                app.theme.color(ColorToken::ContentBg),
+            )),
         )
     } else if is_link {
         (
@@ -774,8 +938,81 @@ mod tests {
             .expect("the bold run is drawn");
         assert_eq!(
             origin.x,
-            advance_width("see ", 12.0, FontWeight::Regular, FontFamily::System, false),
-            "the bold run starts where the plain run's advance ends"
+            advance_width_exact("see ", 12.0, FontWeight::Regular, FontFamily::System, false),
+            "the bold run starts where the plain glyphs actually stop"
+        );
+    }
+
+    /// A bold run mid-sentence and before punctuation starts exactly where
+    /// the plain run's glyphs stop and the plain run after it starts exactly
+    /// where the bold glyphs stop. There is no rounded-up pixel per glyph and
+    /// no doubled space at either boundary.
+    #[test]
+    fn inline_text_bold_boundaries_match_the_drawn_glyphs() {
+        let (_, commands) = painted(
+            400.0,
+            vec![
+                TextSpan::plain("This is "),
+                TextSpan::plain("bold").with_weight(FontWeight::Bold),
+                TextSpan::plain(", and that is "),
+                TextSpan::plain("bold.").with_weight(FontWeight::Bold),
+            ],
+        );
+        let runs = drawn_runs(&commands);
+        let drawn: String = runs.iter().map(|(_, text, ..)| text.as_str()).collect();
+        assert_eq!(
+            drawn, "This is bold, and that is bold.",
+            "the sentence keeps its punctuation tight and its single spaces"
+        );
+
+        let regular = FontWeight::Regular;
+        let bold = FontWeight::Bold;
+        let system = FontFamily::System;
+        let first = runs
+            .iter()
+            .find(|(_, text, ..)| text == "This is ")
+            .expect("the leading plain run is drawn");
+        let bold_run = runs
+            .iter()
+            .find(|(_, text, ..)| text == "bold")
+            .expect("the mid-sentence bold run is drawn");
+        let after = runs
+            .iter()
+            .find(|(_, text, ..)| text == ", and that is ")
+            .expect("the punctuation after the bold run is drawn");
+        let bold_punctuation = runs
+            .iter()
+            .find(|(_, text, ..)| text == "bold.")
+            .expect("the bold run ending in punctuation is drawn");
+
+        let leading_advance = advance_width_exact("This is ", 12.0, regular, system, false);
+        assert!(
+            (bold_run.0.x - (first.0.x + leading_advance)).abs() < 0.01,
+            "the bold run starts where the plain glyphs stop: {} vs {}",
+            bold_run.0.x,
+            first.0.x + leading_advance
+        );
+        let bold_advance = advance_width_exact("bold", 12.0, bold, system, false);
+        assert!(
+            (after.0.x - (bold_run.0.x + bold_advance)).abs() < 0.01,
+            "the plain run after the bold starts at the bold glyphs' end: {} vs {}",
+            after.0.x,
+            bold_run.0.x + bold_advance
+        );
+        assert!(
+            bold_punctuation.0.x > after.0.x,
+            "the punctuation run is placed before the second bold run"
+        );
+        let punctuation_advance =
+            advance_width_exact(", and that is ", 12.0, regular, system, false);
+        let bold_punctuation_advance = advance_width_exact("bold.", 12.0, bold, system, false);
+        assert!(
+            (bold_punctuation.0.x - (after.0.x + punctuation_advance)).abs() < 0.01,
+            "the bold run with punctuation starts exactly after its plain neighbour"
+        );
+        assert!(
+            bold_punctuation_advance > bold_advance,
+            "the punctuation is part of the second bold run"
         );
     }
 
@@ -873,6 +1110,120 @@ mod tests {
             widest(&wide_commands) > widest(&narrow_commands),
             "the drawn runs come down with the constraint"
         );
+    }
+
+    /// A code chip is the line box the words beside it sit on: its top and
+    /// bottom are the line's, its centre is the line's centre, its ink is the
+    /// theme accent and its fill is the accent pulled heavily toward the
+    /// bubble. Both a paragraph's words and its chips share one baseline.
+    #[test]
+    fn a_code_chip_sits_on_the_text_line_in_accent_ink_and_tint() {
+        for theme in [crate::theme::Theme::dark(), crate::theme::Theme::light()] {
+            let app = AppContext {
+                theme,
+                ..AppContext::default()
+            };
+            let accent = app.theme.color(ColorToken::Accent);
+            let expected_fill = code_chip_background(&app, app.theme.color(ColorToken::ContentBg));
+            let spans = vec![
+                TextSpan::plain("Run "),
+                resolve_span("cargo test".into(), false, false, true, false, &app),
+                TextSpan::plain(", then open "),
+                resolve_span("src/main.rs:42".into(), false, false, true, false, &app),
+                TextSpan::plain(" — punctuation, done."),
+            ];
+            let mut inline = InlineText::new(spans)
+                .with_font_size(14.0)
+                .with_line_height(24.0 / 14.0);
+            inline.layout(
+                SizeConstraint::loose(vec2f(800.0, 200.0)),
+                &mut LayoutContext::default(),
+                &app,
+            );
+            let line_h = 14.0 * (24.0 / 14.0);
+            let line_y = inline.placed.first().expect("the paragraph is placed").y;
+            let code = inline
+                .placed
+                .iter()
+                .find(|placed| placed.span.text == "cargo test")
+                .expect("the code run is placed");
+            let (code_x, code_width, code_color, code_background) = (
+                code.x,
+                code.width,
+                code.span.color,
+                code.span.background,
+            );
+            assert_eq!(code.y, line_y, "the chip's text shares the line top");
+            assert_eq!(code_color, accent, "the chip's text is the accent ink");
+            assert_eq!(
+                code_background,
+                Some(expected_fill),
+                "the chip's fill is the accent tint over the content background"
+            );
+            for placed in &inline.placed {
+                assert_eq!(
+                    placed.y, line_y,
+                    "a one-line paragraph keeps every run on the same line"
+                );
+            }
+
+            let mut element: Box<dyn Element> = Box::new(inline);
+            let commands = crate::test_util::render_element(
+                &mut element,
+                vec2f(800.0, 200.0),
+                &app,
+            );
+            let (rect, radius) = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::FillRect {
+                        rect,
+                        color,
+                        corner_radius,
+                    } if *color == expected_fill => Some((*rect, *corner_radius)),
+                    _ => None,
+                })
+                .expect("the chip paints its tinted fill");
+            assert_eq!(radius, CODE_BG_RADIUS, "the chip is rounded");
+            assert_eq!(
+                rect.min_y(),
+                line_y,
+                "the chip starts on the text line's own top edge"
+            );
+            assert!(
+                rect.min_y() >= line_y - 0.01 && rect.max_y() <= line_y + line_h + 0.01,
+                "the chip never drops below its line: {rect:?} against {line_y}..{}",
+                line_y + line_h
+            );
+            assert!(
+                rect.height() < line_h,
+                "the chip is snug around the text, not the whole line box: {rect:?}"
+            );
+            assert_eq!(
+                rect.center().x,
+                code_x + code_width / 2.0,
+                "the chip keeps symmetric room on both sides of the run"
+            );
+            assert_eq!(
+                rect.width(),
+                code_width + CODE_BG_PAD * 2.0,
+                "the chip hugs the run with the same inset on each side"
+            );
+            let text_origin = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText { origin, text, .. } if text == "cargo test" => {
+                        Some(*origin)
+                    }
+                    _ => None,
+                })
+                .expect("the code run draws");
+            assert_eq!(
+                text_origin.x,
+                rect.min_x() + CODE_BG_PAD,
+                "the glyphs keep the same inset from the chip's left edge"
+            );
+        }
     }
 
     #[test]

@@ -20,13 +20,17 @@ use goble_core::hosts::HostEntry;
 use crate::ui::settings::SettingsUiState;
 
 mod agents;
+mod artifacts;
+mod chat_paging;
 mod close;
 mod file_menu;
+mod file_spotlight;
 mod inbox;
 mod mock;
 mod onboarding;
 mod pane_move;
 mod panes;
+mod recent;
 mod refresh;
 mod responsive;
 mod reviewer;
@@ -44,6 +48,7 @@ pub use file_menu::{FileMenu, FileRevertTarget};
 pub use inbox::{InboxItem, InboxKind};
 pub use onboarding::{ONBOARDING_STEPS, ONBOARDING_USAGE};
 pub use pane_move::{PaneDrag, PaneDrop, PaneMove};
+pub(crate) use recent::filter_recent_files;
 pub use responsive::{
     pane_slot_min_width, Responsive, PANE_MIN_WIDTH, RESPONSIVE_HYSTERESIS,
     SECONDARY_PANEL_BREAKPOINT, SIDEBAR_AUTO_COLLAPSE,
@@ -124,7 +129,7 @@ pub struct SpaceMenu {
 /// menu adds the other four, and each draws the active pane's own surface.
 ///
 /// [`Overview`]: Self::Overview
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SideTabKind {
     /// The original panel: search, the pane's real actions, its sub-agents and
     /// its background work.
@@ -207,12 +212,26 @@ pub enum SideTabAction {
     /// Delete the Side Question's conversation and close its tab, returning the
     /// panel to the surface it had before.
     DeleteSideQuestion,
+    /// Switch to the main conversation and reveal the turn this side question
+    /// started from.
+    ShowSideQuestionOrigin,
+    /// Queue the side question into the MAIN composer as the blue chip.
+    InsertSideQuestionIntoMain,
+}
+
+/// A request to bring one message row into view in a mounted pane. The app
+/// owns it so the transcript can paint the row first and scroll it into view
+/// on the next frame, then report the reveal as spent.
+#[derive(Clone, Debug)]
+pub struct PaneMessageReveal {
+    pub pane_id: u64,
+    pub reveal: goble_ui::MessageReveal,
 }
 
 /// 512: the side panel's per-conversation state. Tabs, the active tab, the
 /// open/closed flag and the width/maximized flags travel with the conversation
 /// rather than the window.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SidePanelConversationState {
     pub tabs: Vec<SideTabKind>,
     pub active: usize,
@@ -220,7 +239,18 @@ pub struct SidePanelConversationState {
     pub split_ratio: f32,
     pub maximized: bool,
     pub browser_url: String,
+    /// 1015: the Browser tab's page title, kept with the conversation so
+    /// switching away and back does not lose it before the page reloads.
+    pub browser_title: String,
+    /// 1017: the page favicon, also per conversation.
+    pub browser_favicon: Option<goble_ui::platform::BrowserFavicon>,
     pub review_rail_width: f32,
+    /// 848: the side file tab's tree column, per conversation.
+    pub file_tree_open: bool,
+    pub file_tree_width: f32,
+    /// The file shown by the FileTab, per conversation.
+    #[serde(default)]
+    pub file_tab: Option<String>,
 }
 
 impl Default for SidePanelConversationState {
@@ -232,8 +262,44 @@ impl Default for SidePanelConversationState {
             split_ratio: 0.5,
             maximized: false,
             browser_url: String::new(),
+            browser_title: String::new(),
+            browser_favicon: None,
             review_rail_width: 280.0,
+            file_tree_open: true,
+            file_tree_width: 240.0,
+            file_tab: None,
         }
+    }
+}
+
+/// One opening/closing transition of the side panel.
+///
+/// The width is not animated in place: the panel's committed share
+/// (`side_split_ratio`) stays what the user dragged it to, and this transition
+/// carries a `0..=1` fraction of it. `0` is fully closed, `1` fully open, and
+/// the frame's eased value in between is what the sheet and the topbar's panel
+/// section lay the panel out at. The transition is app-owned so it survives the
+/// per-frame rebuild and the frame clock can run it out.
+#[derive(Clone, Copy, Debug)]
+pub struct SidePanelAnimation {
+    pub started: std::time::Instant,
+    pub from: f32,
+    pub to: f32,
+}
+
+/// How long the side panel takes to open or close: inside the owner's
+/// 180–240 ms window, ease-out.
+pub const SIDE_PANEL_ANIMATION: std::time::Duration = std::time::Duration::from_millis(210);
+
+impl SidePanelAnimation {
+    /// The eased fraction of the transition at `now`: ease-out cubic, so the
+    /// panel moves quickly at first and settles into its final width.
+    pub fn fraction_at(&self, now: std::time::Instant) -> f32 {
+        let elapsed = now.saturating_duration_since(self.started).as_secs_f32();
+        let total = SIDE_PANEL_ANIMATION.as_secs_f32().max(f32::EPSILON);
+        let t = (elapsed / total).clamp(0.0, 1.0);
+        let eased = 1.0 - (1.0 - t) * (1.0 - t) * (1.0 - t);
+        self.from + (self.to - self.from) * eased
     }
 }
 
@@ -241,6 +307,13 @@ pub struct UiState {
     pub current_tab: AppTab,
     pub conversations: Vec<ConversationEntry>,
     pub selected_id: Option<String>,
+    /// Conversations the reader has opened in this session: a finished turn
+    /// only earns DSH's green "unread" dot until the conversation is opened.
+    pub read_conversations: std::collections::HashSet<String>,
+    /// 772: per-window conversation/view history for the topbar arrows.
+    pub nav_back: Vec<String>,
+    pub nav_forward: Vec<String>,
+    nav_navigating: bool,
     pub search_query: String,
     pub search_focused: bool,
     /// The sidebar search field's insertion point. The element tree is rebuilt
@@ -257,6 +330,17 @@ pub struct UiState {
     /// A prompt sent while the agent was busy, queued so it does not interrupt
     /// the running turn. Shown as a pending block with "Send now" / dismiss.
     pub queued_prompt: Option<String>,
+    /// The main-conversation turn the open Side Question started from. It is
+    /// captured on the side question's first send and reset with the side
+    /// conversation, so a later side question never inherits a stale origin.
+    pub side_question_origin: Option<SideQuestionOrigin>,
+    /// Side Questions queued into a MAIN composer, keyed by the conversation
+    /// they were inserted into. A chip is never a draft: it is dropped on send
+    /// or dismiss and never appears in an unrelated conversation.
+    pub side_inserts: HashMap<String, SideInsert>,
+    /// The message row a pane should reveal after it has painted it (Show).
+    /// The transcript reports `applied`, and the next rebuild clears it.
+    pub reveal_request: Option<PaneMessageReveal>,
     pub composer_draft: String,
     pub composer_focused: bool,
     /// AF: the Side Question composer's own focus, independent of the active
@@ -361,6 +445,19 @@ pub struct UiState {
     /// thread), keyed by the card's own `key`. Shared with the UI so a card the
     /// user opened stays open across the per-frame rebuild.
     pub card_fold: Rc<RefCell<HashMap<String, bool>>>,
+    /// App-owned fold per completed turn, keyed by the turn's first store
+    /// message id. The transcript draws a folded turn as one batch row.
+    pub turn_fold: Rc<RefCell<HashMap<String, bool>>>,
+    /// App-owned per-message render cache: a streaming delta rebuilds only the
+    /// row whose revision changed, not every loaded message.
+    pub chat_row_cache: Rc<RefCell<goble_ui::elements::ChatRowCache>>,
+    /// Paged history per conversation: the loaded window's cursor, whether the
+    /// store has older rows, and the sentinel's idle/loading/error status.
+    pub chat_pages: HashMap<String, ChatPageState>,
+    /// Remembered reading position per conversation, so returning to a
+    /// conversation restores where the reader was rather than jumping to the
+    /// tail.
+    pub conversation_scroll: HashMap<String, ChatScrollMemory>,
     /// The tool row (a chain's header, keyed by its group key) the pointer is
     /// over, reported by the row's own paint. The next frame reads it to draw
     /// the row's arrow and its white label without a hover band behind it.
@@ -426,6 +523,15 @@ pub struct UiState {
     /// Whether closing a file pane with unsaved edits saves the buffer first.
     /// Persisted as `auto_save_on_close`; off asks the user at the close.
     pub auto_save_on_close: bool,
+    /// Settings → Appearance → Chat Layout: the conversation column width.
+    /// Persisted as `[app] conversation_width`.
+    pub conversation_width: crate::ui::settings::state::ConversationWidth,
+    /// Settings → Appearance → Chat Layout: show the context-window/quota
+    /// indicator beside the composer's send button.
+    pub context_quota_indicator: bool,
+    /// Settings → Appearance → Accessibility: optimize the interface and
+    /// terminal output for screen readers.
+    pub screen_reader_mode: bool,
     /// The pane a close is waiting on: a file view whose buffer is dirty and
     /// the user has not answered "save?" yet. The close dialog reads this.
     pub pending_close_pane: Option<u64>,
@@ -503,6 +609,11 @@ pub struct UiState {
     /// drag survives the per-frame element rebuild, and it is restored across
     /// per-frame rebuilds and pane/space switches in one run.
     pub side_split_ratio: f32,
+    /// The live opening/closing animation of the side panel, if one is running.
+    /// The panel's width is the resolved split share scaled by the eased
+    /// `0..=1` fraction this animation carries; it lives in app state so the
+    /// per-frame element rebuild can keep the width travelling.
+    pub side_panel_anim: Option<SidePanelAnimation>,
     /// Whether the shared main/side-panel boundary is being dragged. Carried in
     /// app state so the per-frame element rebuild keeps the drag alive.
     pub side_split_dragging: bool,
@@ -538,6 +649,10 @@ pub struct UiState {
     /// Whether the left conversation sidebar is shown. Toggled by the topbar's
     /// sidebar button; the main area fills the window when it is hidden.
     pub sidebar_visible: bool,
+    /// 832: the app-owned width transition for the sidebar. `Some` while the
+    /// sidebar is collapsing/expanding, so the sheet's left inset and the
+    /// sidebar column move together instead of jumping.
+    pub sidebar_anim: Option<SidePanelAnimation>,
     /// The responsive layout's decisions for the frame being built (see
     /// [`responsive`]): the sidebar auto-collapse, the secondary panels leaving
     /// the view, and the focused-pane fallback. Recomputed every frame from the
@@ -653,9 +768,16 @@ pub struct UiState {
     /// only the list under it scrolls, so a fold must not reset when the list
     /// moves.
     pub overview_expanded_sections: HashSet<String>,
+    /// 908: Overview sections the user unchecked in Customize Sections.
+    /// Only these names are hidden; the default is every section visible.
+    pub overview_hidden_sections: HashSet<String>,
     /// The Overview launcher's list scroll offset. The section list is rebuilt
     /// every frame; this keeps the user's place below the pinned search field.
     pub overview_scroll: Rc<RefCell<ScrollState>>,
+    /// The Markdown documents each conversation produced, keyed by conversation
+    /// id and kept oldest first. Refreshed from real files on conversation load
+    /// and after an agent write, never synthesized.
+    pub conversation_artifacts: HashMap<String, Vec<crate::state::Artifact>>,
     /// Q: the centered spotlight window opened by the topbar Search.
     pub spotlight: crate::ui::spotlight::SpotlightState,
     /// Whether the topbar workspace frame is in inline-rename mode (entered by
@@ -782,6 +904,14 @@ pub struct UiState {
     pub ssh_target_focused: bool,
     pub ssh_config_path: String,
     pub ssh_config_hosts: Vec<goble_core::ssh_hosts::SshHost>,
+    /// Whether the config above has been read at least once. The composer's
+    /// SSH submenu reads it lazily; this keeps an empty config from being
+    /// reparsed on every frame.
+    pub ssh_config_hosts_loaded: bool,
+    /// Recently chosen SSH host aliases, most recent first. The composer's SSH
+    /// submenu draws its "Recent" group from this and writes it through the
+    /// `ui.ssh_recents` setting so it survives a restart.
+    pub ssh_recent_hosts: Vec<String>,
     pub ssh_target_error: Option<String>,
     /// Whether the Workspaces header's add menu is up.
     pub sidebar_add_menu_open: Rc<RefCell<bool>>,
@@ -791,9 +921,8 @@ pub struct UiState {
     pub automations_open: bool,
     /// 684: side-panel open state to restore when Automations closes.
     pub automations_restore_sidebar: Option<bool>,
-    /// 702-705: Automation page filter/search/New menu state.
+    /// 702-705: Automation page filter/New menu state.
     pub automations_filter: Rc<Cell<usize>>,
-    pub automations_search: Rc<RefCell<String>>,
     pub automations_new_menu_open: Rc<RefCell<bool>>,
     /// Keyboard row in the Automations popover (`crons.len()` = New automation).
     pub automations_highlight: usize,
@@ -821,6 +950,14 @@ pub struct UiState {
     pub side_panel_by_chat: std::collections::HashMap<String, SidePanelConversationState>,
     /// 535: the live browser URL for the active conversation.
     pub browser_url: Rc<RefCell<String>>,
+    /// The URL bar's editable draft: typing never navigates until Enter.
+    pub browser_url_draft: Rc<RefCell<String>>,
+    /// Whether the URL bar owns the keyboard.
+    pub browser_url_focused: Rc<RefCell<bool>>,
+    /// 1015/1017: the live page record the platform WebView writes. It is the
+    /// same handle `WindowControl` holds (assigned in `RootView::new`), so a
+    /// title or favicon update reaches this frame without a reopen.
+    pub browser_meta: Rc<RefCell<goble_ui::platform::BrowserMeta>>,
     /// 534: the Review Files Changed rail width (per conversation).
     pub review_rail_width: Rc<RefCell<f32>>,
     /// 616: Review topbar menus (Uncommitted pill / Commit split).
@@ -837,6 +974,9 @@ pub struct UiState {
     /// pane's kind. A click anywhere that names a file sets this and activates
     /// the Files tab.
     pub side_file: Option<String>,
+    /// Whether the side panel's file tab draws its file as formatted Markdown
+    /// (an artifact) instead of the ordinary text editor.
+    pub side_file_formatted: bool,
     /// 616: the path the hover-opened file tab shows.
     pub side_file_tab: Option<String>,
     /// The most recently opened file anywhere (a chat link, the explorer, the
@@ -846,6 +986,28 @@ pub struct UiState {
     /// The Files tab's explorer view: true shows the workspace tree inside the
     /// side panel, false shows the file the tab opened.
     pub side_files_show_explorer: bool,
+    /// 848: whether a side-panel file tab draws the workspace tree beside its
+    /// file. Every file opens with the tree shown; the tab's topbar toggles it.
+    pub side_file_tree_open: bool,
+    /// 848: the tree column's width in logical points, dragged from the divider
+    /// between the tree and the file. Shared with the split element so a drag
+    /// survives the per-frame tree rebuild.
+    pub side_file_tree_width: Rc<RefCell<f32>>,
+    /// 848: whether the tree's divider is being dragged.
+    pub side_file_tree_resizing: Rc<RefCell<bool>>,
+    /// 849: the workspace files the "Open File" spotlight lists, newest first.
+    /// Read from the workspace when the spotlight opens, never per frame.
+    pub recent_files: Vec<RecentFile>,
+    /// 849: the "Open File" spotlight's open flag and query. It overlays the
+    /// shell and is dismissed by Escape or an outside press.
+    pub file_spotlight_open: bool,
+    pub file_spotlight_query: String,
+    /// 849: whether the list shows every row or the first four and the muted
+    /// "Show N more…" row.
+    pub file_spotlight_expanded: bool,
+    /// The keyboard selection in the filtered recent-file list.
+    pub file_spotlight_selected: usize,
+    pub file_spotlight_scroll: Rc<RefCell<ScrollState>>,
     /// The index in [`Self::side_tabs`] the panel is showing. Kept in range by
     /// the side-tab methods; a stale value falls back to Overview.
     pub active_side_tab: usize,
@@ -858,6 +1020,12 @@ pub struct UiState {
     pub side_swipe_accum: Rc<RefCell<f32>>,
     /// Send a prompt immediately while a turn runs instead of queueing it.
     pub send_immediately: bool,
+    /// Settings → General → Interface layout. Software Engineering is the
+    /// default; Knowledge Work draws the stored work summary instead of the
+    /// tool chain.
+    pub interface_layout: super::InterfaceLayout,
+    /// Whether ambient motion (the running tool shimmer, spinners) is off.
+    pub reduce_motion: bool,
     /// A saved host whose session just ended, offered for reconnect: the pane
     /// it ran in and the entry's name. Cleared by reconnecting or dismissing.
     pub ssh_reconnect_prompt: Option<(u64, String)>,
@@ -890,6 +1058,10 @@ pub struct UiState {
     /// pane id. Owned here for the same reason as the scroll offset: the element
     /// tree is rebuilt every frame.
     pub pane_usage_open: HashMap<u64, Rc<RefCell<bool>>>,
+    /// Per-pane open state of the transcript's running-work popover, keyed by
+    /// pane id. Owned here for the same reason as the usage disclosure: the
+    /// element tree is rebuilt every frame.
+    pub pane_running_work_open: HashMap<u64, Rc<RefCell<bool>>>,
     /// Files the pane's rich input carries, keyed by pane id: what the attach
     /// control picked and the chips over the editor draw. Owned here (the
     /// element is rebuilt every frame) and spent with the draft they belong to
@@ -982,10 +1154,67 @@ pub struct UiState {
     pub add_medium_draft: String,
     /// Whether the add-medium dialog's text field is focused.
     pub add_medium_focused: bool,
+    /// The Create Project modal: open/tab/target and the Remote resource tray.
+    /// App-owned so it survives the per-frame element rebuild.
+    pub new_project: crate::ui::new_project::NewProjectDialog,
     /// App-owned open flag for the terminal pane's "Run agent" menu.
     pub terminal_run_agent_menu_open: Rc<RefCell<bool>>,
     /// Whether the user has completed (or dismissed) the first-run flow. Kept
     /// in the backend store so a returning run skips the onboarding overlays
     /// and the getting-started tip.
     pub onboarding_done: bool,
+}
+
+impl UiState {
+    /// 902: any navigation leaves the full Automations surface first and
+    /// restores the side-panel state the page hid. Call this at the start of
+    /// every navigation handler so no two full surfaces can overlap.
+    pub fn leave_automations(&mut self) {
+        if !self.automations_open {
+            return;
+        }
+        self.automations_open = false;
+        if let Some(open) = self.automations_restore_sidebar.take() {
+            self.right_sidebar_open = open;
+        }
+    }
+}
+
+impl UiState {
+    /// Persist the reader's read set so unread completions keep their green dot
+    /// across restarts.
+    pub fn persist_read_conversations(&self, desktop: &goble_desktop_service::DesktopState) {
+        let json = serde_json::to_string(&self.read_conversations).unwrap_or_default();
+        if let Err(error) = desktop.set_ui_read_chats(&json) {
+            log::warn!("persist read conversations failed: {error}");
+        }
+    }
+
+    /// 908/909: whether an Overview/search section is enabled in Customize
+    /// Sections.
+    pub fn overview_section_enabled(&self, title: &str) -> bool {
+        !self.overview_hidden_sections.contains(title)
+    }
+
+    /// Toggle one section from the Customize Sections checklist.
+    pub fn toggle_overview_section(&mut self, title: &str) {
+        if !self.overview_hidden_sections.remove(title) {
+            self.overview_hidden_sections.insert(title.to_string());
+        }
+    }
+}
+
+#[cfg(test)]
+mod overview_section_tests {
+    use super::*;
+
+    #[test]
+    fn overview_sections_toggle_and_default_to_visible() {
+        let mut state = UiState::mock();
+        assert!(state.overview_section_enabled("Artifacts"));
+        state.toggle_overview_section("Artifacts");
+        assert!(!state.overview_section_enabled("Artifacts"));
+        state.toggle_overview_section("Artifacts");
+        assert!(state.overview_section_enabled("Artifacts"));
+    }
 }

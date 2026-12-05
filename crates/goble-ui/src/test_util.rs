@@ -89,6 +89,8 @@ pub fn bordered_control(commands: &[RenderCommand], app: &AppContext) -> Option<
 ///
 /// - a bordered control (a border and a fill over the same rect) — the shared
 ///   terminal command block's card, or a button;
+/// - a flat card: a border with a rounded corner and no fill, the shape a tool
+///   body and the answered-question card draw on the chat background;
 /// - a text highlight: a rounded fill no taller than the line of text it backs
 ///   (an inline code span in prose), which is not chrome around a row.
 ///
@@ -142,7 +144,11 @@ pub fn is_pill(command: &RenderCommand, commands: &[RenderCommand]) -> bool {
             corner_radius,
             ..
         } => *corner_radius > 0.0 && !has_border(rect) && !is_text_highlight(rect),
-        RenderCommand::StrokeRect { rect, .. } => !has_rounded_fill(rect),
+        RenderCommand::StrokeRect {
+            rect,
+            corner_radius,
+            ..
+        } => !has_rounded_fill(rect) && *corner_radius <= 0.0,
         _ => false,
     }
 }
@@ -213,19 +219,25 @@ pub fn assert_pill_free(commands: &[RenderCommand], what: &str) {
 }
 
 /// Assert the agent row `what` draws no border of its own. A border that is a
-/// control's own outline — a rounded fill under it, over the same rect (the
-/// shared terminal command block's card, a button) — is not the row's; every
-/// other border is, and fails. The rows that must draw no border whatsoever
-/// are locked one by one as well (a tool call, a pager card, the footer).
+/// control's or card's own outline — a rounded fill under it over the same
+/// rect (the shared terminal command block's card, a button), or the flat card
+/// a tool body draws (rounded border, no fill) — is not the row's; every square
+/// border is, and fails. The rows that must draw no border whatsoever are
+/// locked one by one as well (a tool call, a pager card, the footer).
 pub fn assert_no_row_border(commands: &[RenderCommand], what: &str) {
     let borders: Vec<String> = commands
         .iter()
         .filter_map(|command| match command {
-            RenderCommand::StrokeRect { rect, .. } => {
-                let backed = commands.iter().any(|other| {
-                    matches!(other, RenderCommand::FillRect { rect: fill, corner_radius, .. }
-                        if fill == rect && *corner_radius > 0.0)
-                });
+            RenderCommand::StrokeRect {
+                rect,
+                corner_radius,
+                ..
+            } => {
+                let backed = *corner_radius > 0.0
+                    || commands.iter().any(|other| {
+                        matches!(other, RenderCommand::FillRect { rect: fill, corner_radius, .. }
+                            if fill == rect && *corner_radius > 0.0)
+                    });
                 (!backed).then(|| format!("border {rect:?}"))
             }
             _ => None,

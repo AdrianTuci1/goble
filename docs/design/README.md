@@ -171,7 +171,7 @@ Terminal and Task Output share the inner Terminals/Background Tasks rail with a
 full-height 1 px separator. The floating file panel is movable by its titlebar,
 resizes from the bottom-right grip, raises on click, and keeps its dock toggle.
 Previews: `side-terminal-*`, `side-task-output-*`, `side-question-*`,
-`floating-file-*`, `floating-file-small-*`.
+`side-origin-*`, `side-insert-chip-*`, `floating-file-*`, `floating-file-small-*`.
 
 `docs/design/previews/` holds the headless-rendered screenshots used to check
 parity with the reference photos in `.refs/t3-new/`: shell (wide/narrow, dark
@@ -182,15 +182,24 @@ tab, the Side Question conversation, multiple tabs with `+` beside them and a
 reordered strip, the tight-width overflow strip, the split mid-resize state
 with the 1 pt inter-panel hairline, a stacked split's gutter band and close X,
 the file explorer opened from Files, the terminal shell (an interactive
-`user@host ~ %` prompt), the composer's project picker above the input (right-aligned), the Conversations
+`user@host ~ %` prompt), the composer's Pie-style context row (environment, folder and
+branch chips over the editor, plus the branch dropdown; dark and light), the Conversations
 heading with its new-chat "+" and shared project menu, the Automations panel
 (tasks and empty, switch on/off), the no-model announcement and the turn-driven
 scroll rail hover, the terminal rail with prev/next and per-window close, the
 square+hue colour control, the composer's model and permission trays, Settings
-(with an open select above later rows, integrations, General, Appearance with its in-field swatch,
-Appearance with the colour palette open, Shortcuts, narrow; no descriptions,
-floating close x), the diff reviewer, the floating file window (also over the sidebar and side panel, with no tiled duplicate) and the
-changed-files card. Next to them: the DSH-style right-aligned user bubble and
+(with an open select above later rows, integrations, General, Appearance in
+System/Light/Dark modes with the circular theme triple and mode-named palette
+section, the Appearance continuation with Code Preview open and the Chat
+Layout/Accessibility cards, Appearance with the colour palette open, Shortcuts,
+narrow; no general topbar, the muted "Settings" heading inside the one grey rail
+column, each page's title with a short muted description directly under it, and
+a floating close x over
+the sheet's top-right corner; Settings → Environment is also captured empty, with
+both add overlays, the delete confirmation and saved masked rows, dark and
+light — `environment-{empty,add-secret,add-variable,delete-secret,delete-variable,saved}-{dark,light}.png`), the diff
+reviewer, the floating file window (also over the sidebar and side panel, with
+no tiled duplicate) and the changed-files card. Next to them: the DSH-style right-aligned user bubble and
 inline image message (`chat-parity-*`), the slash menu floating above an
 unchanged composer (`slash-menu-*`), the Review tab (all changed files in one scroller, not one expanded file) beside the main chat
 (`split-review-*`), the file viewer with Review beside it
@@ -208,6 +217,14 @@ card on the chat background, "N files changed" + counts + chevron and a
 Review button, expanding to full-path rows with counts flush right; on narrow
 widths only the path shrinks, with a leading ellipsis.
 
+The transcript closes a reply that still has work in flight with its running-work
+summary (`running-summary-*`): a muted tool-row line just above the fork/usage
+row in the exact forms `1 task running`, `2 tasks and 3 subagents running`,
+`1 task and 1 subagent running` and `1 subagent running`, with no row when
+nothing runs. Hovering it opens the card list with one icon/name/status row per
+live task or subagent and a Stop at each card's trailing edge; the set covers
+every form plus the open popover, dark and light.
+
 The transcript also carries the expandable 1 px-border cards (`chat-questions-*`,
 `chat-steps-*`, `chat-command-*`): the questions card has an "N questions"
 header with the side-question glyph, bold questions and muted recommended
@@ -221,12 +238,40 @@ when their content fits and otherwise get one horizontal viewport with a
 visible track/thumb and edge fades; the transcript itself never scrolls
 sideways.
 
+Inline code and file/command tags (`chat-inline-chips-*`) are chips on the
+text's own line box: accent ink over a heavily desaturated accent tint mixed
+against the message surface, the same inset on both sides, and a rounded fill
+that never drops below the line. Links keep the accent ink and no chip. The
+end-of-turn artifact card (`chat-artifact-card-*`, `chat-artifact-cards-*`,
+`chat-artifact-none-*`) sits directly above "N files changed": a 1 px-border
+rounded card with the document mark, the bold title and the Markdown-stripped
+opening clamped to three lines; several artifacts stack newest first, and a
+turn that wrote no `.goble` document draws no card at all.
+
 The topbar Search opens the centered spotlight (`spotlight-*`): scope pill,
 query field, sort/filter menu and real conversation rows. `spotlight-compare-*`
 puts the supplied reference and the Goble render side by side at the same full
-window scale. Files open in the right panel's Files tab (`side-files-*`), not a
+window scale. Files open in the right panel's file tab (`side-files-*`), not a
 main pane; the left sidebar carries Projects/Conversations only and no file
-tree (`sidebar-no-files-*`). The review surface follows `review_target.webp`:
+tree (`sidebar-no-files-*`). A file tab draws the workspace tree beside the
+file under the tab's one topbar (`side-file-tree-*`): the tree is opened from
+the Review rail/diff, from the tree itself and from a link, its divider is
+dragged to resize the column, and the topbar's panel control folds it away.
+The viewer fills that tab flush to its edges (`side-file-tab-flush-*`): a code
+body keeps only its own line-number gutter, Markdown keeps its one documented
+5–7 px text inset (`side-file-tab-markdown-*`), and an image is fitted and
+centred (`side-file-tab-image-*`). The file scrolls under a fixed topbar and
+tree with the wheel/trackpad — vertically to the end of the file
+(`side-file-tab-scroll-middle-*`, `side-file-tab-scroll-end-*`) and
+horizontally for a long line — under a thin 3 px scrollbar; the tree scrolls
+independently.
+The side panel's "Open File" action opens the recent-file spotlight
+(`file-spotlight-*`), not a tree surface: the real workspace files, newest
+first, the first four rows and a muted "Show N more…" row that expands to the
+whole list, and a query field that filters them. `file-spotlight-expanded-*`
+is the expanded list. Choosing a row opens that file in a file tab with the
+tree beside it and closes the spotlight; an empty workspace says so. The
+review surface follows `review_target.webp`:
 full-width file cards with a 1 px rounded Border, the real per-extension file
 icon, bold name, left-truncated path, counts and a trailing chevron; the
 expanded file shows its inline diff inside the card with line numbers,
@@ -244,7 +289,12 @@ reserves no width: `side-tabs-rest-*` and `side-tabs-hover-*` are the same
 chips at rest and under the pointer, with Side Question selected in the rest
 frame so its resting pill can be measured against the hover chip, and
 `side-tabs-icons-*` shows every kind's leading glyph (Side Question, Files,
-Terminal, Task output, Review, Browser) inside pill chips. The shell material
+Terminal, Task output, Review, Browser) inside pill chips. The Side
+Question's origin and insert pass adds `side-origin-*`: the muted branch header
+(`Started during “…”` + Show) on the side bubble and the
+`Insert into main conversation` footer action; `side-insert-chip-*` shows the
+tinted blue queued chip (side-question glyph, blue title, muted continuation,
+dismiss) above the MAIN composer with the footer unchanged. The shell material
 (topbar, sidebar) is the grey `Surface`; the content
 material (`ContentBg`, the shell Bg pushed toward black) is shared by the
 panes, cards, workspace sheet, chat lane, spotlight and settings sheet. There

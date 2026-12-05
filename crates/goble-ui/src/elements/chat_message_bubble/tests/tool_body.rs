@@ -69,11 +69,12 @@ fn an_expanded_result_is_bounded_by_its_byte_cap() {
     let card = commands
         .iter()
         .find_map(|command| match command {
-            RenderCommand::FillRect {
+            RenderCommand::StrokeRect {
                 rect,
-                color,
+                width,
                 corner_radius,
-            } if *color == app.theme.color(ColorToken::SurfaceRaised)
+                ..
+            } if (*width - 1.0).abs() < 1e-5
                 && (*corner_radius - crate::elements::chat_typography::card_radius(&app)).abs()
                     < 0.01 =>
             {
@@ -81,7 +82,7 @@ fn an_expanded_result_is_bounded_by_its_byte_cap() {
             }
             _ => None,
         })
-        .expect("the expanded body is drawn on DSH's card");
+        .expect("the expanded body is drawn in its flat card");
     let cap = crate::elements::chat_typography::CARD_MAX_INNER_HEIGHT
         + 2.0 * crate::elements::chat_typography::CARD_PADDING.top
         + 1.0;

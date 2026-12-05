@@ -1,3 +1,4 @@
+use super::artifact::ChatArtifact;
 use super::fragment::ChatFragment;
 use super::tool_call::ToolCall;
 
@@ -22,12 +23,19 @@ pub enum ChatAction {
     /// id, which the app cancels the child's turn by; the parent's own turn is
     /// left running.
     StopSubAgent(String),
+    /// Stop the turn that owns a running tool call. The payload is the call's
+    /// id: the harness has no per-tool cancellation, so the app stops the turn
+    /// that owns the call, exactly as the running-work popover's Stop does.
+    StopTool(String),
     /// Copy text a block carries its own control for. The payload is the exact
     /// text the control stands for — a table's rows as CSV, say.
     CopyText(String),
     /// Open a workspace file named by an inline code mention. The payload is
     /// the path the mention drew, with any line suffix removed.
     OpenFile(String),
+    /// Reveal the turn a side question started from in its main conversation.
+    /// The payload is the origin message's store id.
+    ShowOrigin(String),
     Custom(String),
 }
 
@@ -41,6 +49,30 @@ pub struct ChatMessage {
     /// Tool invocations attached to an assistant message (the calls the agent
     /// made during this turn). Empty for user and tool-result rows.
     pub tool_calls: Vec<ToolCall>,
+    /// The `.goble` documents this turn created, newest first. Empty on a turn
+    /// that wrote none, and on every message before the turn that did: the
+    /// closing artifact card is per turn, never a conversation-wide list.
+    pub artifacts: Vec<ChatArtifact>,
+    /// The store row this message was parsed from, when it has one. The
+    /// transcript's row cache keys by it; a live/synthetic block leaves it
+    /// `None` and is keyed by its position and revision instead.
+    pub id: Option<String>,
+    /// A cheap revision stamped by the parser when the row was parsed. The row
+    /// cache compares it instead of hashing the whole transcript: a streaming
+    /// delta changes exactly one row's revision, so only that row rebuilds.
+    pub revision: u64,
+    /// The short natural-language summary of this turn's tool run. It is
+    /// computed and stored by the app in **both** interface layouts, so
+    /// Knowledge Work can draw it and Software Engineering can ignore it
+    /// without rebuilding or recomputing history.
+    pub work_summary: Option<String>,
+    /// The run's first tool row's RFC3339 timestamp, when the store carried
+    /// one. The "Worked for …"/"Working for …" parent reads its clock from it.
+    pub work_started_at: Option<String>,
+    /// The run's last observed row's RFC3339 timestamp. `None` while the run is
+    /// still going, which is what the parent's live "Working for …" label
+    /// reads.
+    pub work_finished_at: Option<String>,
 }
 
 impl ChatMessage {
@@ -51,11 +83,53 @@ impl ChatMessage {
             author_name: None,
             timestamp: None,
             tool_calls: Vec::new(),
+            artifacts: Vec::new(),
+            id: None,
+            revision: 0,
+            work_summary: None,
+            work_started_at: None,
+            work_finished_at: None,
         }
+    }
+
+    /// Name the store row this message came from and the revision of its
+    /// parsed content. The app's parse cache stamps these once per change.
+    pub fn with_identity(mut self, id: impl Into<String>, revision: u64) -> Self {
+        self.id = Some(id.into());
+        self.revision = revision;
+        self
+    }
+
+    /// Stamp a revision without a store id: a synthetic block that still wants
+    /// its row cache invalidated when its text changes.
+    pub fn with_revision(mut self, revision: u64) -> Self {
+        self.revision = revision;
+        self
     }
 
     pub fn with_tool_calls(mut self, tool_calls: Vec<ToolCall>) -> Self {
         self.tool_calls = tool_calls;
+        self
+    }
+
+    /// The `.goble` documents this turn created, newest first.
+    pub fn with_artifacts(mut self, artifacts: Vec<ChatArtifact>) -> Self {
+        self.artifacts = artifacts;
+        self
+    }
+
+    /// The turn's stored work-run record: its natural-language summary and the
+    /// span the parent row states. Set by the app when the transcript is
+    /// parsed, in both interface layouts.
+    pub fn with_work_run(
+        mut self,
+        summary: impl Into<String>,
+        started_at: Option<String>,
+        finished_at: Option<String>,
+    ) -> Self {
+        self.work_summary = Some(summary.into());
+        self.work_started_at = started_at;
+        self.work_finished_at = finished_at;
         self
     }
 

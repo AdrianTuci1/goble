@@ -21,20 +21,20 @@ use goble_ui::elements::settings::{
     SETTINGS_RAIL_WIDTH, SETTINGS_SECTION_GAP, SETTINGS_SHEET_PADDING, SETTINGS_SHEET_WIDTH,
 };
 use goble_ui::elements::{
-    AppContext, Axis, ConstrainedBox, Container, CrossAxisAlignment, Divider, Element,
+    AppContext, Axis, Code, ConstrainedBox, Container, CrossAxisAlignment, Divider, Element,
     EventContext, Expanded, Fill, Flex, Icon, IconButton, LayoutContext, MainAxisAlignment,
-    MainAxisSize, PaintContext, Point, Scrollable, SearchInput, SizeConstraint, Text, Tooltip,
-    TooltipPosition,
+    MainAxisSize, PaintContext, Point, Scrollable, SearchInput, SizeConstraint, Text, TextSpan,
+    Tooltip, TooltipPosition,
 };
 use goble_ui::event::DispatchedEvent;
 use goble_ui::geometry::{rectf, vec2f, Vector2F};
 use goble_ui::platform::text_atlas::FontWeight;
-use goble_ui::theme::ColorToken;
+use goble_ui::theme::{ColorToken, FontFamily};
 
 use crate::ui::SettingsCategory;
 
 use super::model::{
-    ActionModel, ActionStyle, ControlModel, PageModel, PageSearch, RowModel, SectionModel,
+    ActionModel, ActionStyle, ControlModel, PageBody, PageModel, PageSearch, RowModel, SectionModel,
 };
 use super::state::{SettingsAction, SettingsActions, SettingsUiState as State, StatusKind};
 
@@ -259,7 +259,7 @@ pub fn render_page_content(
     settings: &State,
     actions: &SettingsActions,
 ) -> Box<dyn Element> {
-    render_page_content_with(app, model, settings, actions, None, None)
+    render_page_content_with(app, model, settings, actions, None, None, None)
 }
 
 /// The page's sections with an optional page title and a leading block (the
@@ -272,6 +272,7 @@ pub fn render_page_content_with(
     settings: &State,
     actions: &SettingsActions,
     title: Option<&str>,
+    description: Option<&str>,
     lead: Option<Box<dyn Element>>,
 ) -> Box<dyn Element> {
     let mut children: Vec<Box<dyn Element>> = Vec::new();
@@ -284,6 +285,24 @@ pub fn render_page_content_with(
                 .with_color(app.theme.color(ColorToken::Text))
                 .finish(),
         );
+        // 1034: a short muted orientation line directly under the title. It is
+        // one line in practice and may wrap to at most two; it never becomes a
+        // paragraph between the title and the first section.
+        if let Some(description) = description.filter(|text| !text.trim().is_empty()) {
+            children.push(
+                goble_ui::elements::Empty::new()
+                    .with_size(vec2f(0.0, 4.0))
+                    .finish(),
+            );
+            children.push(
+                Text::new(description)
+                    .with_font_size(13.0)
+                    .with_line_height(1.3)
+                    .with_max_lines(2)
+                    .with_color(app.theme.color(ColorToken::Muted))
+                    .finish(),
+            );
+        }
         children.push(
             goble_ui::elements::Empty::new()
                 .with_size(vec2f(0.0, 14.0))
@@ -300,6 +319,15 @@ pub fn render_page_content_with(
     }
     if let Some(notice) = settings.notice.as_ref() {
         children.push(render_notice(app, notice, actions));
+    }
+    // The Environment page is the DSH composition: two heading rows with count
+    // badges and blue actions, explanatory copy and one empty/list card each.
+    // It is element-built rather than forced through the label/control row
+    // model; the page marker keeps the standard pages untouched.
+    if model.body == PageBody::Environment {
+        children.push(super::pages::environment::render_body(
+            app, settings, actions,
+        ));
     }
     let mut slot = 0usize;
     let section_count = model.sections.len();
@@ -408,8 +436,17 @@ fn render_section(
     if let Some(action) = section.header_action.as_ref() {
         element = element.with_header_action(action_button(app, action, actions));
     }
+    if section.hide_title {
+        element = element.without_title();
+    }
     if section.plain {
         element = element.plain();
+    }
+    if section.transparent_card {
+        element = element.with_transparent_card();
+    }
+    if section.row_separators {
+        element = element.with_row_separators();
     }
     if let Some(fold) = section.fold.as_ref() {
         let dispatch = actions.dispatch.clone();
@@ -456,6 +493,9 @@ fn render_row(
     // crosses into it (the row element expands only the text column).
     let mut element =
         SettingsRow::new(app, row.label.clone(), row.hint.clone()).with_focused(row_ring);
+    if !row.detail.is_empty() {
+        element = element.with_detail(row.detail.clone());
+    }
     if let Some(swatch) = row.swatch {
         element = element.with_swatch(swatch);
     }
@@ -473,11 +513,18 @@ fn render_row(
                 element.with_status(SettingsRowStatus::new(text.clone(), row_status_kind(*kind)));
         }
     }
-    if let Some(reset) = row.reset.as_ref() {
+    // The Appearance preset keeps its back-arrow beside the select (the
+    // reference puts it in the control column), so that row's reset rides in
+    // `render_control` instead of the label line.
+    let reset_in_control = row.id == "theme.preset";
+    if let Some(reset) = row.reset.as_ref().filter(|_| !reset_in_control) {
         element = element.with_reset(reset_button(app, reset, actions));
     }
     if let Some(control) = render_control(app, row, settings, actions, focused, false) {
         element = element.with_control(control);
+    }
+    if row.id == "theme.code_preview" && settings.code_preview_open {
+        element = element.with_body(code_preview_body(app));
     }
     if !row.children.is_empty() {
         let mut child_slot = *slot;
@@ -547,15 +594,20 @@ fn render_control(
             // dropdown lives at page level: its panel has to paint after the
             // rows it covers. Every other select keeps the shared control.
             if path == "theme.preset" {
-                let swatch = options.get(*selected).and_then(|label| {
-                    goble_ui::theme::ThemePreset::ALL
-                        .into_iter()
-                        .find(|preset| preset.display_name() == label)
-                        .map(|preset| preset.accent())
+                // The reference keeps the reset back-arrow immediately before
+                // the preset select, so both live in the control column.
+                let select = color_palette::theme_select_control(
+                    settings, actions, options, *selected, None, *disabled, focused,
+                );
+                return Some(match row.reset.as_ref() {
+                    Some(reset) => Flex::row()
+                        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                        .with_spacing(8.0)
+                        .with_child(reset_button(app, reset, actions))
+                        .with_child(select)
+                        .finish(),
+                    None => select,
                 });
-                return Some(color_palette::theme_select_control(
-                    settings, actions, options, *selected, swatch, *disabled, focused,
-                ));
             }
             let path = path.clone();
             // The open flag is app-owned, keyed by the control path: the tree is
@@ -599,10 +651,21 @@ fn render_control(
         } => {
             let path = path.clone();
             let dispatch = dispatch.clone();
-            SettingsSegmented::new(options.clone())
+            let mut segmented = SettingsSegmented::new(options.clone())
+                .with_icons(row.segment_icons.iter().copied())
+                .icon_only(row.segment_icon_only)
                 .with_selected(*selected)
                 .with_disabled(*disabled)
-                .with_focused(focused)
+                .with_focused(focused);
+            if row.segment_circular {
+                // The Appearance theme triple: a 36pt pill track with three
+                // equal 32pt circular controls inset 2pt, as the polish asks.
+                segmented = segmented
+                    .with_circular_segments()
+                    .with_height(36.0)
+                    .with_segment_radii(18.0, 16.0);
+            }
+            segmented
                 .with_on_change(move |index| {
                     (dispatch.borrow_mut())(super::model::segment_action(&path, index));
                 })
@@ -703,6 +766,25 @@ fn render_control(
                 .with_child(slider_output(app, output))
                 .with_child(slider)
                 .finish()
+        }
+        ControlModel::Disclosure { open, .. } => {
+            let forward = dispatch.clone();
+            let next = !*open;
+            IconButton::new(
+                Icon::new(if *open {
+                    "chevron-down"
+                } else {
+                    "chevron-right"
+                })
+                .with_size(13.0)
+                .with_theme_color(ColorToken::Muted, app)
+                .finish(),
+            )
+            .with_size(vec2f(24.0, 24.0))
+            .with_on_click(move || {
+                (forward.borrow_mut())(SettingsAction::ToggleCodePreview(next));
+            })
+            .finish()
         }
         ControlModel::KeyChips {
             keys,
@@ -895,6 +977,9 @@ fn render_sheet_row(
     // crosses into it (the row element expands only the text column).
     let mut element =
         SettingsRow::new(app, row.label.clone(), row.hint.clone()).with_focused(row_ring);
+    if !row.detail.is_empty() {
+        element = element.with_detail(row.detail.clone());
+    }
     if let Some(swatch) = row.swatch {
         element = element.with_swatch(swatch);
     }
@@ -1009,6 +1094,73 @@ fn action_button(
             (dispatch.borrow_mut())(forwarded.clone());
         })
         .finish()
+}
+
+/// The Appearance page's Code Preview disclosure body: a compact code sample
+/// painted with the same tokens as the rest of the page, in the terminal face.
+fn code_preview_body(app: &AppContext) -> Box<dyn Element> {
+    // The reference's TypeScript sample. Runs are painted by the same `Code`
+    // element the transcript's fences use, but the colours come from the live
+    // theme tokens so the panel reads in both the dark and light modes.
+    let code = Code::new("")
+        .with_highlighted_lines(typescript_preview_lines(app))
+        .with_font_size(12.5)
+        .with_line_height(1.65)
+        .with_color(app.theme.color(ColorToken::Text));
+    // The body under a SettingsRow is stretched, but the Code element measures
+    // its intrinsic text width; a full-width row around an Expanded child makes
+    // the panel span the card like the reference (the code itself stays
+    // left-aligned and unwrapped).
+    let code = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .with_child(Expanded::new(code.finish()).finish())
+        .finish();
+    Container::new(code)
+        .with_padding(goble_ui::elements::EdgeInsets::new(16.0, 14.0, 16.0, 14.0))
+        .with_background(Fill::Solid(app.theme.color(ColorToken::SurfaceRaised)))
+        .with_border(
+            goble_ui::elements::Border::all(1.0)
+                .with_border_color(app.theme.color(ColorToken::Border)),
+        )
+        .with_corner_radius(10.0)
+        .finish()
+}
+
+/// The Appearance Code Preview's TypeScript sample, split into the runs the
+/// reference colours: muted comment, accent keywords, cyan type, green string,
+/// primary identifiers and punctuation.
+fn typescript_preview_lines(app: &AppContext) -> Vec<Vec<TextSpan>> {
+    let text = app.theme.color(ColorToken::Text);
+    let muted = app.theme.color(ColorToken::Muted);
+    let keyword = app.theme.color(ColorToken::Accent);
+    let type_name = app.theme.color(ColorToken::Focus);
+    let string = app.theme.color(ColorToken::Success);
+    let span = |value: &str, color| {
+        TextSpan::plain(value.to_string())
+            .with_family(FontFamily::Mono)
+            .with_color(color)
+    };
+    vec![
+        vec![span("// Greet a user by name", muted)],
+        vec![
+            span("const ", keyword),
+            span("greet", text),
+            span(" = ", text),
+            span("(", text),
+            span("name", text),
+            span(": ", muted),
+            span("string", type_name),
+            span(") => {", text),
+        ],
+        vec![
+            span("  ", text),
+            span("return ", keyword),
+            span("`Hello, ${name}!`", string),
+            span(";", text),
+        ],
+        vec![span("};", text)],
+    ]
 }
 
 fn reset_button(
@@ -1225,6 +1377,32 @@ mod tests {
                 "shortcut.Command palette".to_string()
             )],
             "the trash press is honest: it asks to remap, it does not delete"
+        );
+    }
+
+    #[test]
+    fn the_code_preview_runs_carry_syntax_colors() {
+        let app = AppContext::default();
+        let lines = typescript_preview_lines(&app);
+        assert_eq!(
+            lines[0][0].color,
+            app.theme.color(ColorToken::Muted),
+            "the comment is the muted run"
+        );
+        assert_eq!(
+            lines[1][0].color,
+            app.theme.color(ColorToken::Accent),
+            "const is the keyword run"
+        );
+        assert_eq!(
+            lines[1][6].color,
+            app.theme.color(ColorToken::Focus),
+            "the string type is the type run"
+        );
+        assert_eq!(
+            lines[2][2].color,
+            app.theme.color(ColorToken::Success),
+            "the template literal is the string run"
         );
     }
 

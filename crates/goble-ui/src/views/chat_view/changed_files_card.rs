@@ -115,24 +115,31 @@ fn build_header(
         .with_child(stats)
         .with_child(chevron)
         .finish();
-    // The header (and its chevron) collapses/expands the whole card.
-    let left = {
+    // The whole header — title, counts, chevron and the free space before the
+    // Review button — is one hover/click target; the button keeps its own.
+    let header_row = {
         let expanded = expanded.clone();
-        HoverRow::new(left)
-            .with_padding(EdgeInsets::default())
-            .with_corner_radius(0.0)
-            .with_on_click(move || {
-                let next = !*expanded.borrow();
-                *expanded.borrow_mut() = next;
-            })
-            .finish()
+        HoverRow::new(
+            Flex::row()
+                .with_main_axis_size(MainAxisSize::Max)
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_child(left)
+                .finish(),
+        )
+        .with_padding(EdgeInsets::default())
+        .with_corner_radius(0.0)
+        .with_on_click(move || {
+            let next = !*expanded.borrow();
+            *expanded.borrow_mut() = next;
+        })
+        .finish()
     };
 
     let content = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(8.0)
-        .with_child(Expanded::new(left).finish())
+        .with_child(Expanded::new(header_row).finish())
         .with_child(review_button(app, on_review))
         .finish();
     Container::new(content)

@@ -474,10 +474,10 @@ pub fn build_chrome_row(
             .with_fill_width()
             .with_on_click(move || (on_start.borrow_mut())(id.clone()))
             .finish();
+        // No Tooltip wrapper here: a tooltip lays its child out at its natural
+        // width, which would stop the pill short of the More chip. The whole
+        // stretched pill remains the click target.
         let pill = ConstrainedBox::new(pill).with_height(26.0).finish();
-        let pill = Tooltip::new(pill, "Edit Conversation Title")
-            .with_position(TooltipPosition::Below)
-            .finish();
         Flex::row()
             .with_main_axis_size(MainAxisSize::Max)
             .with_cross_axis_alignment(CrossAxisAlignment::Center)

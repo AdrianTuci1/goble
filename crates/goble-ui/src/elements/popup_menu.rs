@@ -2229,17 +2229,29 @@ impl PopupMenuItemView {
             // One line, cut with an ellipsis at the row's own width: the menu
             // casing is a fixed panel, so a long description must not fold into
             // the row above it (the reference menu shows `…`).
+            // The description starts on the label's pen: past the icon and
+            // its gap, not at the row's own left padding.
+            let indent = if self.icon.is_some() {
+                self.icon_size + 8.0
+            } else {
+                0.0
+            };
+            let description = Text::new(ellipsize(
+                &description,
+                self.description_size,
+                FontWeight::Regular,
+                FontFamily::System,
+                (width - indent).max(0.0),
+            ))
+            .with_theme_color(ColorToken::Muted, app)
+            .with_font_size(self.description_size)
+            .with_max_lines(1)
+            .finish();
             content = content.with_child(
-                Text::new(ellipsize(
-                    &description,
-                    self.description_size,
-                    FontWeight::Regular,
-                    FontFamily::System,
-                    width,
-                ))
-                .with_theme_color(ColorToken::Muted, app)
-                .with_font_size(self.description_size)
-                .with_max_lines(1)
+                crate::elements::Padding::new(
+                    description,
+                    crate::elements::EdgeInsets::new(indent, 0.0, 0.0, 0.0),
+                )
                 .finish(),
             );
         }

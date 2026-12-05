@@ -29,7 +29,12 @@ pub fn approval_modes() -> Vec<&'static str> {
 pub fn palette_options(state: &SettingsUiState) -> Vec<(String, Option<String>)> {
     let dark = theme_bool(state, "dark", true);
     let mut options = vec![(
-        if dark { "Default Dark" } else { "Default Light" }.to_string(),
+        if dark {
+            "Default Dark"
+        } else {
+            "Default Light"
+        }
+        .to_string(),
         None,
     )];
     for preset in ThemePreset::ALL {
@@ -92,9 +97,7 @@ pub fn app_text(state: &SettingsUiState, key: &str) -> String {
         "interface_layout" => app
             .interface_layout
             .unwrap_or_else(|| InterfaceLayout::default().value().to_string()),
-        "font_family" => app
-            .font_family
-            .unwrap_or_else(|| "Google Sans".to_string()),
+        "font_family" => app.font_family.unwrap_or_else(|| "Google Sans".to_string()),
         _ => String::new(),
     }
 }
@@ -175,8 +178,9 @@ pub fn display_value(state: &SettingsUiState, path: &str) -> Option<String> {
     let key = segments.next()?;
     match section {
         "app" => match key {
-            "friendly_name" | "usage" | "approval_mode" | "interface_layout"
-            | "font_family" => Some(app_text(state, key)),
+            "friendly_name" | "usage" | "approval_mode" | "interface_layout" | "font_family" => {
+                Some(app_text(state, key))
+            }
             "scroll_speed" => Some(app_i64(state, key, 50).to_string()),
             "font_size" => Some(app_f64(state, key, 1.0).to_string()),
             "telemetry"

@@ -132,10 +132,7 @@ pub enum ControlModel {
     Buttons(Vec<ActionModel>),
     /// A disclosure row: a chevron that opens or closes a body under the row
     /// (the Appearance page's Code Preview).
-    Disclosure {
-        open: bool,
-        disabled: bool,
-    },
+    Disclosure { open: bool, disabled: bool },
     /// A row with no control at all (a status or explanation row).
     None,
 }
@@ -485,8 +482,9 @@ impl RowModel {
                 }
             }
             ControlModel::Slider { .. } => None,
-            ControlModel::Disclosure { open, disabled } => (!*disabled)
-                .then_some(SettingsAction::ToggleCodePreview(!*open)),
+            ControlModel::Disclosure { open, disabled } => {
+                (!*disabled).then_some(SettingsAction::ToggleCodePreview(!*open))
+            }
             ControlModel::KeyChips { action, .. } => action
                 .as_ref()
                 .filter(|action| !action.disabled)

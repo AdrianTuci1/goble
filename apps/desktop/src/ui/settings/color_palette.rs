@@ -273,14 +273,13 @@ fn commit_palette_on_close(state: &SettingsUiState, actions: &SettingsActions) {
     let Some(channel) = *state.color_palette_menu.borrow() else {
         return;
     };
-    let (path, key) = channel_pair(channel);
+    let (path, _key) = channel_pair(channel);
     // A live picker drag is the freshest value; otherwise a typed-but-not-
     // submitted hex draft is. No draft and no preview means nothing changed.
     let preview = state
         .color_preview
         .borrow()
         .and_then(|(target, color)| (target == channel).then(|| color.to_hex_string()));
-    let _stored = fields::theme_text(state, key).unwrap_or_default();
     let draft = state.draft(&path, "").to_string();
     let typed = ColorU::from_hex(&draft).map(|color| color.to_hex_string());
     let value = preview.or(typed);
@@ -680,12 +679,7 @@ impl Element for ColorPaletteControl {
         } else {
             self.display_color()
         };
-        let swatch = rectf(
-            origin.x + 8.0,
-            origin.y + (size.y - 20.0) / 2.0,
-            20.0,
-            20.0,
-        );
+        let swatch = rectf(origin.x + 8.0, origin.y + (size.y - 20.0) / 2.0, 20.0, 20.0);
         if let Some(renderer) = ctx.renderer.as_mut() {
             renderer.fill_rounded_rect(swatch, color, 5.0);
             renderer.stroke_rect(
@@ -697,7 +691,15 @@ impl Element for ColorPaletteControl {
                 5.0,
             );
         }
-        let hex = self.value.trim().to_string();
+        let previewing = matches!(
+            *self.state.color_preview.borrow(),
+            Some((target, _)) if target == self.channel
+        );
+        let hex = if previewing {
+            self.display_color().to_hex_string()
+        } else {
+            self.value.trim().to_string()
+        };
         let hex = if hex.starts_with('#') {
             hex
         } else if hex.is_empty() {
@@ -2241,9 +2243,9 @@ mod render_tests {
 mod file_tests {
     use super::*;
     use crate::actions::settings_actions::make_settings_actions;
-    use crate::ui::settings::model::ControlModel;
     use crate::media::MediaState;
     use crate::state::UiState;
+    use crate::ui::settings::model::ControlModel;
     use goble_core::store::Store;
     use goble_desktop_service::{DesktopState, ThreadStore};
     use std::sync::Arc;
@@ -2325,20 +2327,23 @@ mod file_tests {
         let _ = state;
     }
 
-
     #[test]
     fn closing_the_palette_applies_the_preview_and_reload_keeps_it() {
         let (_dir, desktop, state, actions) = fixture("[theme]\ndark = true\n");
         // Open the accent popover and pick a colour in it. Closing is the
         // commit gesture, not a cancel.
         *state.borrow().settings.color_palette_menu.borrow_mut() = Some(0);
-        *state.borrow().settings.color_preview.borrow_mut() =
-            Some((0, ColorU::hex(0x12ab34)));
+        *state.borrow().settings.color_preview.borrow_mut() = Some((0, ColorU::hex(0x12ab34)));
         {
             let settings = state.borrow().settings.clone();
             commit_palette_on_close(&settings, &actions);
         }
-        assert!(state.borrow().settings.color_palette_menu.borrow().is_none());
+        assert!(state
+            .borrow()
+            .settings
+            .color_palette_menu
+            .borrow()
+            .is_none());
         assert!(state.borrow().settings.color_preview.borrow().is_none());
         assert_eq!(
             crate::ui::settings::fields::theme_text(&state.borrow().settings, "accent"),
@@ -2386,7 +2391,12 @@ mod file_tests {
         )
         .unwrap();
         assert!(text.contains("primary = \"#abcdef\""), "{text}");
-        assert!(state.borrow().settings.color_palette_menu.borrow().is_none());
+        assert!(state
+            .borrow()
+            .settings
+            .color_palette_menu
+            .borrow()
+            .is_none());
     }
 
     #[test]
@@ -2432,7 +2442,6 @@ mod file_tests {
         );
     }
 
-
     #[test]
     fn selecting_a_preset_applies_live_and_reset_restores_the_reference_defaults() {
         let (_dir, desktop, state, actions) =
@@ -2444,7 +2453,10 @@ mod file_tests {
         {
             let state = state.borrow();
             assert_eq!(state.theme_preset.as_deref(), Some("goble-night"));
-            assert!(state.theme_accent.is_none(), "the preset drops the overrides");
+            assert!(
+                state.theme_accent.is_none(),
+                "the preset drops the overrides"
+            );
             assert!(state.theme_primary.is_none());
         }
         let page = crate::ui::settings::pages::page_model(
@@ -2509,5 +2521,36 @@ mod file_tests {
             crate::ui::settings::fields::theme_text(&state.borrow().settings, "accent"),
             None
         );
+    }
+
+    #[test]
+    fn font_and_seasonal_touches_are_persisted_and_reload() {
+        let (_dir, desktop, state, actions) = fixture("[app]\nfont_family = \"Google Sans\"\n");
+        actions.dispatch(SettingsAction::SetSelect {
+            path: "app.font_family".to_string(),
+            index: 2,
+        });
+        actions.dispatch(SettingsAction::SetToggle {
+            path: "app.seasonal_touches".to_string(),
+            value: true,
+        });
+        let text = std::fs::read_to_string(
+            desktop
+                .settings_path(goble_core::config::ConfigFile::Config)
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(text.contains("font_family = \"Hack\""), "{text}");
+        assert!(text.contains("seasonal_touches = true"), "{text}");
+        state.borrow_mut().refresh_settings_all(&desktop);
+        assert_eq!(
+            crate::ui::settings::fields::app_text(&state.borrow().settings, "font_family"),
+            "Hack"
+        );
+        assert!(crate::ui::settings::fields::app_bool(
+            &state.borrow().settings,
+            "seasonal_touches",
+            false
+        ));
     }
 }

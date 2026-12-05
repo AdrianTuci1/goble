@@ -785,6 +785,24 @@ mod tests {
     }
 
     #[test]
+    fn strong_contrast_moves_text_and_borders_further_from_the_background() {
+        let normal = Theme::dark();
+        let strong = Theme::dark().with_contrast(true);
+        assert_ne!(
+            strong.color(ColorToken::Text),
+            normal.color(ColorToken::Text)
+        );
+        assert_ne!(
+            strong.color(ColorToken::Border),
+            normal.color(ColorToken::Border)
+        );
+        assert_eq!(
+            Theme::dark().with_contrast(false).color(ColorToken::Text),
+            normal.color(ColorToken::Text)
+        );
+    }
+
+    #[test]
     fn accent_color_resolves() {
         assert_eq!(AccentColor::Blue.color(), ColorU::hex(0x9a9a9a));
     }

@@ -762,10 +762,14 @@ fn render_control(
             let forward = dispatch.clone();
             let next = !*open;
             IconButton::new(
-                Icon::new(if *open { "chevron-down" } else { "chevron-right" })
-                    .with_size(13.0)
-                    .with_theme_color(ColorToken::Muted, app)
-                    .finish(),
+                Icon::new(if *open {
+                    "chevron-down"
+                } else {
+                    "chevron-right"
+                })
+                .with_size(13.0)
+                .with_theme_color(ColorToken::Muted, app)
+                .finish(),
             )
             .with_size(vec2f(24.0, 24.0))
             .with_on_click(move || {

@@ -14,7 +14,6 @@
 //! and keeps the actual hex editing inside the popover.
 
 use goble_core::config::ConfigFile;
-use goble_ui::theme::ThemePreset;
 
 use super::super::fields;
 use super::super::model::{ControlModel, PageModel, RowModel, SectionModel};
@@ -107,7 +106,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
     let selected = fields::palette_index(state);
     let mut preset = RowModel::new("theme.preset", "Preset", "")
         .select("theme.preset", options, selected)
-    .with_reset(SettingsAction::ResetThemeColours);
+        .with_reset(SettingsAction::ResetThemeColours);
     if state.file_read_only() {
         preset = preset.disabled();
     }
@@ -130,24 +129,11 @@ pub fn page(state: &SettingsUiState) -> PageModel {
     }
 
     dark = dark.with_row(
-        RowModel::new("theme.code_preview", "Code Preview", "")
-            .disclosure(state.code_preview_open),
+        RowModel::new("theme.code_preview", "Code Preview", "").disclosure(state.code_preview_open),
     );
     sections.push(dark);
 
     PageModel::new(sections)
-}
-
-/// The appearance page's theme presets, exposed for the page's structure tests
-/// and for the popover's swatch lookup.
-pub fn preset_swatch(state: &SettingsUiState, index: usize) -> Option<goble_ui::color::ColorU> {
-    let options = fields::palette_options(state);
-    if let Some(Some(value)) = options.get(index).map(|(_, value)| value.as_deref()) {
-        if let Some(preset) = ThemePreset::from_key(value) {
-            return Some(preset.accent());
-        }
-    }
-    Some(color_palette::channel_color(state, "accent"))
 }
 
 #[cfg(test)]
@@ -183,13 +169,7 @@ mod tests {
                 .iter()
                 .map(|row| row.label.as_str())
                 .collect::<Vec<_>>(),
-            vec![
-                "Theme",
-                "Contrast",
-                "Font",
-                "Font size",
-                "Seasonal touches"
-            ]
+            vec!["Theme", "Contrast", "Font", "Font size", "Seasonal touches"]
         );
         assert_eq!(
             model.sections[1]

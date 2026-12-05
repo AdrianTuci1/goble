@@ -25,12 +25,12 @@ use crate::theme::{ColorToken, FontFamily};
 
 const CARD_RADIUS: f32 = 12.0;
 const HAIRLINE: f32 = 1.0;
-const TITLE_SIZE: f32 = 15.0;
+const TITLE_SIZE: f32 = 14.0;
 const ROW_SIZE: f32 = 13.0;
 const ROW_LINE: f32 = 20.0;
 const ROW_PAD_X: f32 = 14.0;
 const ROW_PAD_Y: f32 = 6.0;
-const HEADER_PAD_Y: f32 = 8.0;
+const HEADER_PAD_Y: f32 = 4.0;
 
 pub(super) fn build_changed_files_card(
     app: &AppContext,
@@ -106,7 +106,7 @@ fn build_header(
             Text::new(title)
                 .with_font_family(chat_typography::chat_font(app))
                 .with_font_size(TITLE_SIZE)
-                .with_line_height(22.0 / TITLE_SIZE)
+                .with_line_height(20.0 / TITLE_SIZE)
                 .with_weight(FontWeight::Medium)
                 .with_theme_color(ColorToken::Text, app)
                 .with_max_lines(1)

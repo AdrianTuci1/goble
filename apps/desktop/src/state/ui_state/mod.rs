@@ -43,7 +43,7 @@ mod work_dock;
 mod worker;
 mod workspace_rows;
 
-pub use agents::{PaneAgentState, TurnOutcome};
+pub use agents::{side_question_context, PaneAgentState, TurnOutcome};
 pub use file_menu::{FileMenu, FileRevertTarget};
 pub use inbox::{InboxItem, InboxKind};
 pub use onboarding::{ONBOARDING_STEPS, ONBOARDING_USAGE};
@@ -87,6 +87,21 @@ pub const SIDE_FILE_PANE_ID: u64 = u64::MAX - 2;
 /// placeholder like [`NEW_CONVERSATION_TITLE`], replaced by the first prompt's
 /// subject through the same title path a pane's conversation uses.
 pub const SIDE_AGENT_TITLE: &str = "New side question";
+
+/// How much of the main conversation a Side Question carries as context, in
+/// characters (roughly four per token).
+///
+/// The side question is answered against what was just discussed, so the most
+/// recent turns are read first and the walk stops when this budget is spent.
+/// The budget is deliberately a fraction of a model context window: the side
+/// question needs the recent thread, not the main conversation's whole
+/// lifetime, and its own exchange still has to fit beside it.
+pub const SIDE_QUESTION_CONTEXT_BUDGET: usize = 16_000;
+
+/// The longest single main-conversation message included in a Side Question's
+/// context. One huge tool result must not spend the whole budget before the
+/// turns around it are read.
+pub const SIDE_QUESTION_CONTEXT_MESSAGE_LIMIT: usize = 2_000;
 
 /// The name a fresh cloud agent draws while its conversation has no subject
 /// yet: a viewer pane starts on the worker, and the surface that opens for it
@@ -251,6 +266,20 @@ pub struct SidePanelConversationState {
     /// The file shown by the FileTab, per conversation.
     #[serde(default)]
     pub file_tab: Option<String>,
+    /// The Side Question conversation this panel owns, per conversation.
+    ///
+    /// A side question is a real chat of its own, but it is reached only
+    /// through this panel: the id travels with the origin conversation's side
+    /// panel state, so closing the panel or switching away and back restores
+    /// the same question. `None` means this conversation has not asked one yet.
+    #[serde(default)]
+    pub side_chat_id: Option<String>,
+    /// The side composer's unsent draft, per origin conversation.
+    #[serde(default)]
+    pub side_draft: String,
+    /// The main turn this side question started from, per origin conversation.
+    #[serde(default)]
+    pub side_origin: Option<SideQuestionOrigin>,
 }
 
 impl Default for SidePanelConversationState {
@@ -268,6 +297,9 @@ impl Default for SidePanelConversationState {
             file_tree_open: true,
             file_tree_width: 240.0,
             file_tab: None,
+            side_chat_id: None,
+            side_draft: String::new(),
+            side_origin: None,
         }
     }
 }

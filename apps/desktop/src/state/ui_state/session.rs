@@ -544,6 +544,18 @@ impl UiState {
             file_tree_open: self.side_file_tree_open,
             file_tree_width: *self.side_file_tree_width.borrow(),
             file_tab: self.side_file_tab.clone(),
+            // The Side Question belongs to the conversation whose panel this
+            // is: its conversation id, unsent draft and origin turn are saved
+            // beside the tabs so they come back with this conversation only.
+            side_chat_id: self
+                .pane_chat_id(super::SIDE_AGENT_PANE_ID)
+                .filter(|id| !id.is_empty()),
+            side_draft: self
+                .pane_sessions
+                .get(&super::SIDE_AGENT_PANE_ID)
+                .map(|session| session.draft.clone())
+                .unwrap_or_default(),
+            side_origin: self.side_question_origin.clone(),
         };
         if let Some(desktop) = desktop {
             if let Ok(json) = serde_json::to_string(&state) {
@@ -594,6 +606,11 @@ impl UiState {
                     .and_then(|json| serde_json::from_str(&json).ok())
             })
             .unwrap_or_default();
+        // Pull the side question's own binding out before the rest of the
+        // saved panel is consumed.
+        let side_chat_id = state.side_chat_id.clone();
+        let side_draft = state.side_draft.clone();
+        let side_origin = state.side_origin.clone();
         let restored = if state.tabs.is_empty() {
             vec![SideTabKind::Overview]
         } else {
@@ -654,6 +671,35 @@ impl UiState {
         self.side_file_tab = state.file_tab;
         self.side_file_tree_open = state.file_tree_open;
         *self.side_file_tree_width.borrow_mut() = state.file_tree_width;
+        self.restore_side_question_panel(side_chat_id, side_draft, side_origin, desktop);
+    }
+
+    /// Point the reserved side-panel Agent pane at `conversation_id`'s own side
+    /// question, or clear it when that conversation has not asked one yet.
+    ///
+    /// The side pane is a single reserved id shared by every origin
+    /// conversation, so its transcript is dropped whenever the binding changes;
+    /// [`Self::refresh_messages`] then re-reads the restored conversation from
+    /// the store. This is what keeps one conversation's side question out of
+    /// another conversation's panel while still bringing it back on return.
+    fn restore_side_question_panel(
+        &mut self,
+        chat_id: Option<String>,
+        draft: String,
+        origin: Option<super::SideQuestionOrigin>,
+        _desktop: Option<&DesktopState>,
+    ) {
+        let chat_id = chat_id.filter(|id| !id.is_empty());
+        let previous = self.pane_chat_id(super::SIDE_AGENT_PANE_ID);
+        if previous != chat_id {
+            self.pane_runtime.remove(&super::SIDE_AGENT_PANE_ID);
+            self.clear_pane_transcript_selection(super::SIDE_AGENT_PANE_ID);
+        }
+        let session = self.pane_sessions.entry(super::SIDE_AGENT_PANE_ID).or_default();
+        session.conversation_id = chat_id.unwrap_or_default();
+        session.draft = draft;
+        self.side_question_origin = origin;
+        self.side_composer_focused = false;
     }
 
     /// Drop a reveal request once the transcript reports it has scrolled the
@@ -806,7 +852,14 @@ impl UiState {
     ) -> Option<String> {
         let desktop = desktop?;
         let messages = desktop.list_chat_messages(source_id).unwrap_or_default();
-        let source = desktop.list_chats().into_iter().find(|c| c.id == source_id);
+        // A Side Question is hidden from the sidebar listing but is still a
+        // real row: `get_chat` finds it so Continue carries its title,
+        // provider and model into the new ordinary conversation.
+        let source = desktop
+            .list_chats()
+            .into_iter()
+            .find(|c| c.id == source_id)
+            .or_else(|| desktop.get_chat(source_id));
         let title = source
             .as_ref()
             .map(|c| format!("Fork of {}", c.title))

@@ -249,6 +249,12 @@ impl MessageParseCache {
         // message carrying it and of the call inside that message.
         let mut call_sites: HashMap<String, (usize, usize)> = HashMap::new();
         for row in rows {
+            // The hidden system context a Side Question is given at its start
+            // is request material, not a turn either side took: it must never
+            // be drawn as prose in the side transcript.
+            if row.role == "context" {
+                continue;
+            }
             let call_id = (row.role == "tool").then(|| tool_result_call_id(&row.content));
             if let Some((message_index, call_index)) =
                 call_id.and_then(|id| call_sites.get(id).copied())

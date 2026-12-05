@@ -1331,12 +1331,20 @@ pub fn make_actions(
                         // the bubble header and Show have a stable origin.
                         state.capture_side_question_origin();
                     }
-                    if state.can_run_agent_turn(pane_id) && !state.pane_owns_conversation(pane_id) {
-                        state.bind_pane_new_conversation_titled(
-                            pane_id,
-                            crate::state::SIDE_AGENT_TITLE,
-                            desktop_side_chat.as_deref(),
-                        );
+                    let newly_bound = state.can_run_agent_turn(pane_id)
+                        && !state.pane_owns_conversation(pane_id);
+                    if newly_bound {
+                        state.bind_side_question_conversation(desktop_side_chat.as_deref());
+                    }
+                    // The first side turn carries the main conversation's most
+                    // recent turns as hidden system context. It is written once,
+                    // before the question, so every later side turn reads the
+                    // same context from the side conversation's history. Main is
+                    // only read here.
+                    if newly_bound {
+                        if let Some(desktop) = desktop_side_chat.as_deref() {
+                            state.ensure_side_question_context(desktop);
+                        }
                     }
                     let ran = send_agent_prompt_with_attachments(
                         &mut state,

@@ -151,6 +151,10 @@ pub(crate) async fn stored_history(store: &Store, chat_id: &str) -> Vec<Message>
                 Some(Message {
                     role: match role.as_str() {
                         "system" => Role::System,
+                        // A Side Question's hidden context block is system
+                        // material: the question itself is the user turn that
+                        // follows it.
+                        "context" => Role::System,
                         "assistant" => Role::Assistant,
                         "tool_calls" => Role::Assistant,
                         "tool" => Role::Tool,

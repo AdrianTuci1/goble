@@ -144,6 +144,47 @@ fn test_chat_title_roundtrip() {
     assert_eq!(store.get_chat_title("missing").unwrap(), None);
 }
 
+/// A Side Question's conversation row is a real chat with its own messages, but
+/// it carries `side_question_of` and never enters the sidebar/spotlight listing
+/// or the archived/starred sets. Its origin is still readable from the row.
+#[test]
+fn test_side_question_chat_is_hidden_from_the_conversation_listing() {
+    let store = Store::open_in_memory().unwrap();
+    let ts = "2024-01-01T00:00:00Z";
+    store.insert_chat("main", "Main", None, None, ts, ts).unwrap();
+    store
+        .insert_side_question_chat("side", "New side question", "main", ts, ts)
+        .unwrap();
+
+    let listed: Vec<String> = store
+        .list_chats()
+        .unwrap()
+        .into_iter()
+        .map(|row| row.0)
+        .collect();
+    assert_eq!(
+        listed,
+        vec!["main".to_string()],
+        "the side question is not a sidebar conversation"
+    );
+    assert_eq!(
+        store.get_chat_side_question_of("side").unwrap(),
+        Some("main".to_string())
+    );
+    assert_eq!(store.get_chat_side_question_of("main").unwrap(), None);
+    assert_eq!(
+        store.get_chat_title("side").unwrap(),
+        Some("New side question".to_string()),
+        "the row is still a real conversation behind its origin"
+    );
+    assert!(
+        store.list_child_chats().unwrap().is_empty(),
+        "a side question is not a sub-agent child either"
+    );
+    assert!(store.archived_chat_ids().unwrap().is_empty());
+    assert!(store.starred_chat_ids().unwrap().is_empty());
+}
+
 /// A conversation's reported token counts accumulate across its model calls and
 /// are read back as one total. A provider that reports no cache accounting
 /// leaves the cached figure absent rather than folding in a zero, and a chat

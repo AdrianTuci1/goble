@@ -303,7 +303,7 @@ pub struct SideQuestion {
 }
 
 /// The main-conversation turn a Side Question started from.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SideQuestionOrigin {
     /// The main conversation's id.
     pub conversation_id: String,

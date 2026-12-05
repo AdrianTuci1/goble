@@ -67,6 +67,41 @@ impl Store {
         Ok(())
     }
 
+    /// Create a Side Question's own conversation row: a real chat with its own
+    /// messages, tied to the main `origin_chat_id` it was asked from.
+    ///
+    /// The row is deliberately absent from [`Self::list_chats`] and the other
+    /// listing reads: the one doorway to it is the origin conversation's side
+    /// panel, which holds its id. It is still an ordinary row for messages,
+    /// tokens, rename and delete, so the side tab can draw a real transcript.
+    pub fn insert_side_question_chat(
+        &self,
+        id: &str,
+        title: &str,
+        origin_chat_id: &str,
+        created_at: &str,
+        updated_at: &str,
+    ) -> Result<()> {
+        self.conn.lock().execute(
+            "INSERT INTO chats (id, title, side_question_of, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id, title, origin_chat_id, created_at, updated_at],
+        )?;
+        Ok(())
+    }
+
+    /// The main conversation a Side Question row belongs to, or `None` when
+    /// `id` is an ordinary conversation (or unknown).
+    pub fn get_chat_side_question_of(&self, id: &str) -> Result<Option<String>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare("SELECT side_question_of FROM chats WHERE id = ?1")?;
+        let mut rows = stmt.query(params![id])?;
+        if let Some(row) = rows.next()? {
+            Ok(row.get::<_, Option<String>>(0)?)
+        } else {
+            Ok(None)
+        }
+    }
+
     pub fn delete_chat(&self, id: &str) -> Result<()> {
         let conn = self.conn.lock();
         conn.execute("DELETE FROM chat_messages WHERE chat_id = ?1", params![id])?;
@@ -154,7 +189,7 @@ impl Store {
     pub fn archived_chat_ids(&self) -> Result<Vec<String>> {
         let conn = self.conn.lock();
         let mut stmt = conn.prepare(
-            "SELECT id FROM chats WHERE archived_at IS NOT NULL AND parent_chat_id IS NULL",
+            "SELECT id FROM chats WHERE archived_at IS NOT NULL AND parent_chat_id IS NULL AND side_question_of IS NULL",
         )?;
         let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
@@ -164,7 +199,9 @@ impl Store {
     pub fn starred_chat_ids(&self) -> Result<Vec<String>> {
         let conn = self.conn.lock();
         let mut stmt =
-            conn.prepare("SELECT id FROM chats WHERE starred != 0 AND parent_chat_id IS NULL")?;
+            conn.prepare(
+                "SELECT id FROM chats WHERE starred != 0 AND parent_chat_id IS NULL AND side_question_of IS NULL",
+            )?;
         let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
     }
@@ -394,7 +431,10 @@ impl Store {
         let sql = if children {
             "SELECT id, title, provider, model, created_at, updated_at FROM chats WHERE parent_chat_id IS NOT NULL ORDER BY updated_at DESC"
         } else {
-            "SELECT id, title, provider, model, created_at, updated_at FROM chats WHERE parent_chat_id IS NULL ORDER BY updated_at DESC"
+            // A Side Question is not a sidebar conversation: it carries
+            // `side_question_of` and is reached only through its origin's
+            // side panel, so it never enters the top-level listing.
+            "SELECT id, title, provider, model, created_at, updated_at FROM chats WHERE parent_chat_id IS NULL AND side_question_of IS NULL ORDER BY updated_at DESC"
         };
         let mut stmt = conn.prepare(sql)?;
         let rows = stmt.query_map([], |r| {

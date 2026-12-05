@@ -818,6 +818,96 @@ impl UiState {
         true
     }
 
+    /// Bind the side-panel Agent tab to a new Side Question conversation owned
+    /// by `origin_chat_id`.
+    ///
+    /// The side question is a real chat (its own id and messages) deliberately
+    /// created with `side_question_of` set, so the sidebar and spotlight leave
+    /// it out. Its id is recorded in the origin conversation's side-panel state
+    /// at once, so a switch away and back (or a restart) restores it.
+    pub fn bind_side_question_conversation(&mut self, desktop: Option<&DesktopState>) {
+        let Some(desktop) = desktop else {
+            return;
+        };
+        let origin = self
+            .side_question_origin
+            .as_ref()
+            .map(|origin| origin.conversation_id.clone())
+            .filter(|id| !id.is_empty())
+            .or_else(|| self.pane_chat_id(self.active_pane_id))
+            .filter(|id| !id.is_empty());
+        let Some(origin) = origin else {
+            return;
+        };
+        let conversation_id = match desktop.create_side_question_chat(&origin, SIDE_AGENT_TITLE) {
+            Ok(id) => id,
+            Err(error) => {
+                log::warn!("create_side_question_chat failed: {error}");
+                return;
+            }
+        };
+        if let Some(session) = self.pane_sessions.get_mut(&SIDE_AGENT_PANE_ID) {
+            session.conversation_id = conversation_id.clone();
+        } else {
+            self.pane_sessions
+                .entry(SIDE_AGENT_PANE_ID)
+                .or_default()
+                .conversation_id = conversation_id.clone();
+        }
+        self.clear_pane_transcript_selection(SIDE_AGENT_PANE_ID);
+        if let Some(panel) = self.side_panel_by_chat.get_mut(&origin) {
+            panel.side_chat_id = Some(conversation_id);
+            panel.side_origin = self.side_question_origin.clone();
+        }
+        // Save the binding immediately: the first send is exactly when the
+        // side question must survive a panel close or an app restart.
+        if self.selected_id.as_deref() == Some(origin.as_str()) {
+            self.persist_current_side_panel(desktop);
+        }
+    }
+
+    /// Give a just-bound Side Question the main conversation's recent turns as
+    /// a hidden `context` row, once.
+    ///
+    /// The row is the first thing in the side chat, so the model reads the
+    /// main thread as system context ahead of the question. It is not drawn:
+    /// [`crate::state::MessageParseCache`] skips `context` rows, while the
+    /// harness's history includes them as a system message. Main messages are
+    /// selected newest first until [`SIDE_QUESTION_CONTEXT_BUDGET`] is spent;
+    /// the main conversation itself is only read.
+    pub fn ensure_side_question_context(&mut self, desktop: &DesktopState) -> bool {
+        let Some(side_id) = self.pane_chat_id(SIDE_AGENT_PANE_ID).filter(|id| !id.is_empty())
+        else {
+            return false;
+        };
+        let existing = desktop.list_chat_messages(&side_id).unwrap_or_default();
+        if existing.iter().any(|row| row.role == "context") {
+            return false;
+        }
+        let origin = self
+            .side_question_origin
+            .as_ref()
+            .map(|origin| origin.conversation_id.clone())
+            .filter(|id| !id.is_empty())
+            .or_else(|| self.pane_chat_id(self.active_pane_id))
+            .filter(|id| !id.is_empty());
+        let Some(origin) = origin else {
+            return false;
+        };
+        let main = desktop.list_chat_messages(&origin).unwrap_or_default();
+        let context = side_question_context(&main, SIDE_QUESTION_CONTEXT_BUDGET);
+        if context.trim().is_empty() {
+            return false;
+        }
+        if desktop
+            .add_chat_message(&side_id, "context", &context)
+            .is_err()
+        {
+            return false;
+        }
+        true
+    }
+
     /// Show the main turn the open Side Question started from: switch to that
     /// conversation and ask its transcript to bring the origin row into view.
     ///
@@ -974,9 +1064,14 @@ impl UiState {
         // The fork is a new normal chat, so the sidebar and the main panel both
         // have to see it before it is opened.
         self.refresh_conversations(desktop);
-        self.open_conversation_tab(continued.clone(), Some(desktop));
+        // Close the side question on its ORIGIN conversation before opening
+        // the continued one: once the panel has swapped to the new tab it no
+        // longer describes the origin, and the origin would otherwise restore
+        // the question it just moved on the next switch back.
         self.close_side_question_tab();
         self.reset_side_question();
+        self.persist_current_side_panel(desktop);
+        self.open_conversation_tab(continued.clone(), Some(desktop));
         Some(continued)
     }
 
@@ -994,7 +1089,7 @@ impl UiState {
             .filter(|id| !id.is_empty());
         if let (Some(desktop), Some(id)) = (desktop, source.as_deref()) {
             let _ = desktop.cancel_chat_turn(id);
-            if let Err(e) = desktop.store_clone().delete_chat(id) {
+            if let Err(e) = desktop.delete_chat(id) {
                 log::warn!("delete_side_question: delete_chat failed: {e}");
                 return false;
             }
@@ -1008,6 +1103,9 @@ impl UiState {
         }
         self.close_side_question_tab();
         self.reset_side_question();
+        if let Some(desktop) = desktop {
+            self.persist_current_side_panel(desktop);
+        }
         self.refresh_space_labels();
         true
     }
@@ -1037,6 +1135,16 @@ impl UiState {
         self.clear_pane_transcript_selection(SIDE_AGENT_PANE_ID);
         self.side_composer_focused = false;
         self.side_question_origin = None;
+        // The conversation whose panel owned the side question forgets it too:
+        // a later switch back must not restore the conversation that Continue
+        // moved or Delete removed.
+        if let Some(conversation_id) = self.selected_id.clone() {
+            if let Some(state) = self.side_panel_by_chat.get_mut(&conversation_id) {
+                state.side_chat_id = None;
+                state.side_draft.clear();
+                state.side_origin = None;
+            }
+        }
     }
 
     /// The background work `pane_id` alone can be charged with, one row per
@@ -1212,6 +1320,85 @@ fn insert_detail(text: &str) -> String {
     if collapsed.chars().count() > 52 {
         out.push('…');
     }
+    out
+}
+
+/// The hidden system context a Side Question starts with: the main
+/// conversation's most recent user/assistant/tool turns, newest first, stopped
+/// when `budget` characters are spent.
+///
+/// The walk is strictly backwards from the newest message, so a budget that
+/// cannot hold the whole thread still holds what was just discussed. A single
+/// very large row is cut to [`SIDE_QUESTION_CONTEXT_MESSAGE_LIMIT`] (and to the
+/// remaining budget) rather than spending all of it and hiding the turns
+/// around it. The main conversation is only read; nothing is written to it.
+pub fn side_question_context(
+    messages: &[goble_desktop_service::ChatMessage],
+    budget: usize,
+) -> String {
+    let mut entries: Vec<String> = Vec::new();
+    let mut used = 0usize;
+    for message in messages.iter().rev() {
+        let Some(label) = side_context_role(&message.role) else {
+            continue;
+        };
+        let text = message.content.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let header = format!("[{label}]\n");
+        let header_len = header.chars().count();
+        let remaining = budget.saturating_sub(used);
+        if remaining <= header_len {
+            break;
+        }
+        let body_limit = (remaining - header_len).min(SIDE_QUESTION_CONTEXT_MESSAGE_LIMIT);
+        let body = truncate_chars(text, body_limit);
+        if body.is_empty() {
+            break;
+        }
+        let truncated = body.chars().count() < text.chars().count();
+        let body_len = body.chars().count();
+        entries.push(format!("{header}{body}\n\n"));
+        used += header_len + body_len + 2;
+        if truncated {
+            // The budget (or the per-message cap) is spent on the newest row:
+            // older turns would be incomplete echoes of it.
+            break;
+        }
+    }
+    if entries.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from(
+        "The main conversation's recent messages are included below as context for this side question. They are listed newest first; use them to answer the user without asking them to repeat what was just discussed. The main conversation is separate and must not be modified from here.\n\n",
+    );
+    out.push_str(&entries.concat());
+    out
+}
+
+/// The role label a main-conversation row contributes to side context. A
+/// notice, a previous context block and any other session-only row are not
+/// conversation turns and are left out.
+fn side_context_role(role: &str) -> Option<&'static str> {
+    match role {
+        "user" => Some("user"),
+        "assistant" | "tool_calls" => Some("assistant"),
+        "tool" => Some("tool"),
+        _ => None,
+    }
+}
+
+/// The first `limit` characters of `text`, never splitting a character.
+fn truncate_chars(text: &str, limit: usize) -> String {
+    if limit == 0 {
+        return String::new();
+    }
+    if text.chars().count() <= limit {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(limit.saturating_sub(1)).collect();
+    out.push('…');
     out
 }
 

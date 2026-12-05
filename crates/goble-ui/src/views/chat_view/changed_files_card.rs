@@ -128,6 +128,7 @@ fn build_header(
         )
         .with_padding(EdgeInsets::default())
         .with_corner_radius(0.0)
+        .with_hover_token(ColorToken::Selected)
         .with_on_click(move || {
             let next = !*expanded.borrow();
             *expanded.borrow_mut() = next;
@@ -172,8 +173,9 @@ fn review_button(app: &AppContext, on_review: Rc<RefCell<dyn FnMut()>>) -> Box<d
         )
         .finish();
     HoverRow::new(content)
-        .with_padding(EdgeInsets::new(5.0, 10.0, 5.0, 10.0))
-        .with_corner_radius(8.0)
+        // The reference's Review pill is a compact control, not a tall one.
+        .with_padding(EdgeInsets::new(3.0, 10.0, 3.0, 10.0))
+        .with_corner_radius(7.0)
         .with_hover_token(ColorToken::Selected)
         .with_on_click(move || (on_review.borrow_mut())())
         .finish()

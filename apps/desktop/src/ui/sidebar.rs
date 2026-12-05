@@ -118,8 +118,9 @@ pub fn build_sidebar(
     // topbar), not a separate panel: no card, no radius, no shadow. The layout
     // paints the single 1 px boundary rule.
     Container::new(column.finish())
+        // The sidebar is flush to the sheet on its trailing edge: square
+        // corners there, never a radius that would bite into the panes.
         .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
-        .with_corner_radius(crate::ui::shell::WORKSPACE_RADIUS)
         .with_padding(EdgeInsets::new(sm, xs, sm, xs))
         .finish()
 }

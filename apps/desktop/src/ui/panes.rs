@@ -118,11 +118,6 @@ pub fn build_active_space(
         .as_ref()
         .filter(|drag| drag.moved())
         .and_then(|drag| drag.drop_target);
-    // The gutters between panes (including the stacked split-down gap) are the
-    // secondary panel tone, not the sheet's content colour.
-    let content = Container::new(content)
-        .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
-        .finish();
     Box::new(PaneDropGhost::new(
         content,
         target,

@@ -1140,8 +1140,11 @@ impl ChatView {
         // (the cloud agent) may add one.
         let subtitle = self.empty_subtitle.clone();
 
-        let available = self.empty_available.unwrap_or(app.window_size.get());
-        let known = available.x > 0.0 && available.y > 0.0;
+        let window = app.window_size.get();
+        let available = self.empty_available.unwrap_or(window);
+        // A known window with a zero-width available area (a maximized side
+        // panel, a very narrow pane) is still "known": it must hide, not show.
+        let known = window.x > 0.0 && window.y > 0.0;
         // Not enough width for the greeting: drop the text. Not enough height:
         // drop the text and the mark.
         let show_text = !known || (available.x >= 320.0 && available.y >= 360.0);

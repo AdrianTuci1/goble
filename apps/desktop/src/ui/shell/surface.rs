@@ -51,7 +51,7 @@ impl WorkspaceSurface {
         // the topbar and the sidebar.
         Self {
             child,
-            fill: app.theme.color(ColorToken::ContentBg),
+            fill: app.theme.color(ColorToken::Surface),
             backdrop: app.theme.color(ColorToken::Surface),
             radius: WORKSPACE_RADIUS,
             size: None,

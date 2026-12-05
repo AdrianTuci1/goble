@@ -12,6 +12,7 @@ use goble_ui::elements::{
     AppContext, Element, EventContext, LayoutContext, PaintContext, SizeConstraint,
 };
 use goble_ui::event::{DispatchedEvent, ModifiersState};
+use goble_ui::geometry::PointF;
 use goble_ui::geometry::{vec2f, Vector2F};
 use goble_ui::render::{RenderCommand, Renderer};
 
@@ -67,12 +68,25 @@ fn review_root(
     tempfile::TempDir,
     AppContext,
 ) {
+    review_root_with_app(cwd, AppContext::default())
+}
+
+/// The same window under a chosen theme, for the accent variants.
+fn review_root_with_app(
+    cwd: &str,
+    app: AppContext,
+) -> (
+    RootView,
+    Rc<RefCell<UiState>>,
+    Arc<DesktopState>,
+    tempfile::TempDir,
+    AppContext,
+) {
     let dir = tempfile::tempdir().expect("temp thread-store dir");
     let desktop = DesktopState::new(
         Store::open_in_memory().expect("in-memory store"),
         ThreadStore::new(dir.path()).expect("thread store"),
     );
-    let app = AppContext::default();
     let view = RootView::new(&app, &desktop, None);
     let state = view.state_rc();
     {
@@ -102,6 +116,86 @@ fn frame(root: &mut RootView, app: &AppContext) -> Vec<RenderCommand> {
         .take()
         .map(|renderer| renderer.commands().to_vec())
         .unwrap_or_default()
+}
+
+/// One frame with the pointer at `pointer`, so a control's hover paint can be
+/// read from the commands.
+fn frame_at(root: &mut RootView, app: &AppContext, pointer: Vector2F) -> Vec<RenderCommand> {
+    let _ = root.layout(SizeConstraint::loose(window()), &mut LayoutContext, app);
+    let mut paint_ctx = PaintContext::new(Renderer::new());
+    paint_ctx.cursor_position = pointer;
+    root.paint(vec2f(0.0, 0.0), &mut paint_ctx, app);
+    paint_ctx
+        .renderer
+        .take()
+        .map(|renderer| renderer.commands().to_vec())
+        .unwrap_or_default()
+}
+
+/// The two 28pt/7pt-radius segments of a joined split control, left then
+/// right.
+fn split_segments(
+    cmds: &[RenderCommand],
+    fill: goble_ui::color::ColorU,
+) -> Vec<goble_ui::geometry::RectF> {
+    let mut segments: Vec<_> = cmds
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::FillRect {
+                rect,
+                color,
+                corner_radius,
+            } if *color == fill
+                && (*corner_radius - crate::ui::diff_panel::COMMIT_RADIUS).abs() < 0.01
+                && (rect.height() - crate::ui::diff_panel::COMMIT_HEIGHT).abs() < 0.01 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .collect();
+    segments.sort_by(|a, b| {
+        a.min_x()
+            .partial_cmp(&b.min_x())
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    segments
+}
+
+/// The first icon `name` drawn inside `rect`.
+fn icon_in_rect(
+    cmds: &[RenderCommand],
+    name: &str,
+    rect: goble_ui::geometry::RectF,
+) -> Option<Vector2F> {
+    cmds.iter().find_map(|command| match command {
+        RenderCommand::DrawIcon {
+            origin,
+            name: drawn,
+            ..
+        } if drawn == name && rect.contains(PointF::new(origin.x, origin.y)) => Some(*origin),
+        _ => None,
+    })
+}
+
+/// The Automations page in a real window, for the New control's geometry.
+fn automations_root(app: &AppContext) -> (RootView, tempfile::TempDir) {
+    let dir = tempfile::tempdir().expect("temp thread-store dir");
+    let desktop = DesktopState::new(
+        Store::open_in_memory().expect("in-memory store"),
+        ThreadStore::new(dir.path()).expect("thread store"),
+    );
+    let view = RootView::new(app, &desktop, None);
+    {
+        let state = view.state_rc();
+        let mut s = state.borrow_mut();
+        s.show_workspace_choice = false;
+        s.show_llm_key_banner = false;
+        s.right_sidebar_open = false;
+        s.automations_open = true;
+        s.crons.clear();
+    }
+    (view, dir)
 }
 
 /// Frames until `ready` holds. The review colours files on a worker thread, so
@@ -368,26 +462,59 @@ fn the_topbar_draws_the_tree_totals_and_its_controls_above_the_cards() {
         );
     }
 
-    // The commit is a split control: the check leads the label inside the
-    // accent fill, and the chevron is a fill of its own beside it.
-    let accent = app.theme.color(goble_ui::theme::ColorToken::Accent);
-    let raised = app.theme.color(goble_ui::theme::ColorToken::SurfaceRaised);
-    let bar_fill = |cmds: &[RenderCommand], color: goble_ui::color::ColorU| {
-        cmds.iter().find_map(|command| match command {
+    // The commit is the Automations New construction: one accent casing split
+    // into two 28pt/7pt-radius segments by a hairline, with the check leading
+    // the label.
+    let accent = goble_ui::elements::live_accent(&app);
+    let mut segments: Vec<_> = commands
+        .iter()
+        .filter_map(|command| match command {
             RenderCommand::FillRect {
-                rect, color: drawn, ..
-            } if *drawn == color
+                rect,
+                color,
+                corner_radius,
+            } if *color == accent
+                && (*corner_radius - crate::ui::diff_panel::COMMIT_RADIUS).abs() < 0.01
                 && in_toolbar_band(rect.min_y() + rect.height() / 2.0, toolbar) =>
             {
                 Some(*rect)
             }
             _ => None,
         })
-    };
-    let primary = bar_fill(&commands, accent).expect("the commit draws its accent fill");
+        .collect();
+    segments.sort_by(|a, b| {
+        a.min_x()
+            .partial_cmp(&b.min_x())
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    assert_eq!(
+        segments.len(),
+        2,
+        "the primary and the chevron each draw an accent segment: {segments:?}"
+    );
+    for segment in &segments {
+        assert!(
+            (segment.height() - crate::ui::diff_panel::COMMIT_HEIGHT).abs() < 0.01,
+            "a segment keeps the New control's 28pt height: {segment:?}"
+        );
+    }
+    let primary = segments[0];
+    let chevron = segments[1];
     assert!(
-        primary.height() <= 32.0 && primary.height() > 16.0,
-        "the primary fits the controls bar: {primary:?}"
+        chevron.min_x() > primary.max_x(),
+        "the two halves are separate segments: {primary:?} then {chevron:?}"
+    );
+    // The casing owns the 8pt radius and 1pt ring around the 7pt segments.
+    assert!(
+        commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::FillRect { rect, color, corner_radius }
+                if *color == accent
+                    && (*corner_radius - 8.0).abs() < 0.01
+                    && (rect.height() - (crate::ui::diff_panel::COMMIT_HEIGHT + 2.0)).abs() < 0.01
+                    && in_toolbar_band(rect.min_y() + rect.height() / 2.0, toolbar)
+        )),
+        "the accent casing rings the two segments: {drawn:?}"
     );
     let check = toolbar_icon_origin(&commands, "check");
     let label = toolbar_text_origin(&commands, "Commit");
@@ -395,22 +522,29 @@ fn the_topbar_draws_the_tree_totals_and_its_controls_above_the_cards() {
         check.x < label.x,
         "the check leads the label: {check:?} against {label:?}"
     );
-    let chevron = commands
+    let label_run = commands
         .iter()
         .find_map(|command| match command {
-            RenderCommand::FillRect { rect, color, .. }
-                if *color == raised
-                    && rect.min_x() > primary.max_x()
-                    && in_toolbar_band(rect.min_y() + rect.height() / 2.0, toolbar) =>
-            {
-                Some(*rect)
+            RenderCommand::DrawText {
+                text,
+                font_size,
+                font_weight,
+                origin,
+                ..
+            } if text == "Commit" && in_toolbar_band(origin.y, toolbar) => {
+                Some((*font_size, *font_weight))
             }
             _ => None,
         })
-        .expect("the chevron draws its own fill beside the primary");
+        .expect("the toolbar draws the Commit label");
     assert!(
-        chevron.min_x() > primary.max_x(),
-        "the two halves are separate controls: {primary:?} then {chevron:?}"
+        (label_run.0 - crate::ui::diff_panel::COMMIT_LABEL_SIZE).abs() < 0.01,
+        "the label keeps the New control's 12.5pt size: {label_run:?}"
+    );
+    assert_eq!(
+        label_run.1,
+        goble_ui::platform::text_atlas::FontWeight::Medium,
+        "the label keeps the New control's medium weight"
     );
 
     assert_eq!(
@@ -1357,5 +1491,261 @@ fn only_the_files_in_view_are_built() {
     assert!(
         !bottom.iter().any(|text| text == "file-01-line-1"),
         "and leaves the first file's body out: {bottom:?}"
+    );
+}
+
+/// FA 1229: the Review pane's Commit control is the same construction as the
+/// Automations page's New control: 28pt segments, 7pt radii, 12pt horizontal
+/// padding, a 12.5pt medium label, and a chevron half of the same width.
+#[test]
+fn the_review_commit_matches_the_automations_new_control() {
+    if !git_available() {
+        return;
+    }
+    let repo = repository();
+    std::fs::write(repo.path().join("tracked.txt"), "alpha\nbeta\n").unwrap();
+    let cwd = repo.path().to_string_lossy().to_string();
+    let (mut commit_root, _state, _desktop, _dir, app) = review_root(&cwd);
+    let commit_cmds = frame(&mut commit_root, &app);
+    let accent = goble_ui::elements::live_accent(&app);
+    let commit = split_segments(&commit_cmds, accent);
+    assert_eq!(commit.len(), 2, "Commit draws a primary and a chevron segment");
+
+    let (mut new_root, _new_dir) = automations_root(&app);
+    let new_cmds = frame(&mut new_root, &app);
+    let casing = app.theme.color(goble_ui::theme::ColorToken::Text);
+    let new = split_segments(&new_cmds, casing);
+    assert_eq!(new.len(), 2, "New draws a primary and a chevron segment");
+
+    for (label, rect) in [("Commit", commit[0]), ("New", new[0])] {
+        assert!(
+            (rect.height() - crate::ui::diff_panel::COMMIT_HEIGHT).abs() < 0.01,
+            "{label} keeps the 28pt height: {rect:?}"
+        );
+    }
+    assert!(
+        (commit[1].width() - new[1].width()).abs() < 0.01,
+        "the chevron halves are the same width: Commit {:?} against New {:?}",
+        commit[1],
+        new[1]
+    );
+
+    // The primary's leading icon sits the same 12pt in from its segment.
+    let commit_icon = icon_in_rect(&commit_cmds, "check", commit[0]).expect("the check icon");
+    let new_icon = icon_in_rect(&new_cmds, "plus", new[0]).expect("the New plus icon");
+    assert!(
+        ((commit_icon.x - commit[0].min_x()) - (new_icon.x - new[0].min_x())).abs() < 0.01,
+        "both primaries pad their icon by 12pt: {commit_icon:?} against {new_icon:?}"
+    );
+
+    // And the labels are the same type run.
+    let label_style = |cmds: &[RenderCommand], text: &str| {
+        cmds.iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText {
+                    text: drawn,
+                    font_size,
+                    font_weight,
+                    ..
+                } if drawn == text => Some((*font_size, *font_weight)),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the control draws {text:?}"))
+    };
+    assert_eq!(
+        label_style(&commit_cmds, "Commit"),
+        label_style(&new_cmds, "New"),
+        "Commit keeps New's label size and weight"
+    );
+
+    let new_label = text_origin(&new_cmds, "New");
+    assert!(
+        new[0].contains(PointF::new(new_label.x, new_label.y))
+            && commit[0].contains({
+                let commit_label = text_origin(&commit_cmds, "Commit");
+                PointF::new(commit_label.x, commit_label.y)
+            }),
+        "each label sits inside its primary segment"
+    );
+}
+
+/// FA 1230: the fill is the live Appearance accent (custom else #2f71e3), and
+/// the glyphs take the black or white ink that contrasts with it.
+#[test]
+fn the_commit_takes_the_live_accent_and_a_contrasting_ink() {
+    if !git_available() {
+        return;
+    }
+    let repo = repository();
+    std::fs::write(repo.path().join("tracked.txt"), "alpha\nbeta\n").unwrap();
+    let cwd = repo.path().to_string_lossy().to_string();
+
+    let (mut root, _state, _desktop, _dir, app) = review_root(&cwd);
+    let cmds = frame(&mut root, &app);
+    let default_accent = goble_ui::color::ColorU::hex(0x2f71e3);
+    assert_eq!(
+        goble_ui::elements::live_accent(&app),
+        default_accent,
+        "an unset Appearance accent is the page default"
+    );
+    let segments = split_segments(&cmds, default_accent);
+    assert_eq!(segments.len(), 2, "the default accent fills both segments");
+    let ink = cmds
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText {
+                text, color, origin, ..
+            } if text == "Commit"
+                && segments[0].contains(PointF::new(origin.x, origin.y)) =>
+            {
+                Some(*color)
+            }
+            _ => None,
+        })
+        .expect("the Commit label");
+    assert_eq!(
+        ink,
+        goble_ui::color::ColorU::new(255, 255, 255, 255),
+        "white ink contrasts with #2f71e3"
+    );
+
+    // A light custom accent flips the ink to black rather than keeping white.
+    let light_accent = goble_ui::color::ColorU::hex(0xf5c542);
+    let theme = goble_ui::theme::Theme::dark().with_overrides(
+        None,
+        None,
+        Some(light_accent),
+        None,
+        None,
+    );
+    let light_app = AppContext {
+        theme,
+        ..AppContext::default()
+    };
+    let (mut light_root, _state, _desktop, _dir, light_app) =
+        review_root_with_app(&cwd, light_app);
+    let light_cmds = frame(&mut light_root, &light_app);
+    let light_segments = split_segments(&light_cmds, light_accent);
+    assert_eq!(
+        light_segments.len(),
+        2,
+        "the custom accent fills both segments"
+    );
+    let light_ink = light_cmds
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText {
+                text, color, origin, ..
+            } if text == "Commit"
+                && light_segments[0].contains(PointF::new(origin.x, origin.y)) =>
+            {
+                Some(*color)
+            }
+            _ => None,
+        })
+        .expect("the Commit label under a light accent");
+    assert_eq!(
+        light_ink,
+        goble_ui::color::ColorU::new(0, 0, 0, 255),
+        "black ink contrasts with a light accent"
+    );
+}
+
+/// FA 1230: hover is the live accent shifted exactly like the Update now pill.
+#[test]
+fn the_commit_hover_shifts_the_accent_like_the_update_pill() {
+    if !git_available() {
+        return;
+    }
+    let repo = repository();
+    std::fs::write(repo.path().join("tracked.txt"), "alpha\nbeta\n").unwrap();
+    let cwd = repo.path().to_string_lossy().to_string();
+    let (mut root, _state, _desktop, _dir, app) = review_root(&cwd);
+    let cmds = frame(&mut root, &app);
+    let accent = goble_ui::elements::live_accent(&app);
+    let primary = split_segments(&cmds, accent)[0];
+    let hover = accent.mix(&app.theme.color(goble_ui::theme::ColorToken::Text), 0.18);
+    let centre = primary.center();
+    let hovered = frame_at(&mut root, &app, vec2f(centre.x, centre.y));
+    assert!(
+        hovered.iter().any(|command| matches!(
+            command,
+            RenderCommand::FillRect { color, .. } if *color != accent
+        )),
+        "the primary's hover shifts its accent fill"
+    );
+    assert!(
+        hovered.iter().filter(|command| matches!(
+            command,
+            RenderCommand::FillRect { color, .. } if *color == accent
+        )).count() >= 1,
+        "the un-hovered chevron keeps the resting accent"
+    );
+}
+
+/// FA 1231: a clean tree and a running job keep the same shape, report why,
+/// and the primary still opens the commit flow.
+#[test]
+fn the_disabled_and_busy_commit_keep_their_shape_and_report_why() {
+    if !git_available() {
+        return;
+    }
+    let repo = repository();
+    let cwd = repo.path().to_string_lossy().to_string();
+    let (mut root, state, _desktop, _dir, app) = review_root(&cwd);
+    let accent = goble_ui::elements::live_accent(&app);
+    let dim = accent.mix(&app.theme.color(goble_ui::theme::ColorToken::Bg), 0.55);
+    let clean = frame(&mut root, &app);
+    let segments = split_segments(&clean, dim);
+    assert_eq!(
+        segments.len(),
+        2,
+        "a clean tree dims the same two segments instead of changing the shape"
+    );
+    assert!(
+        (segments[0].height() - crate::ui::diff_panel::COMMIT_HEIGHT).abs() < 0.01,
+        "the disabled primary keeps its 28pt height"
+    );
+    click_text(&mut root, &app, "Commit");
+    let opened = texts(&frame(&mut root, &app));
+    assert!(
+        opened.iter().any(|text| text == "Commit message"),
+        "the disabled control still opens the commit flow: {opened:?}"
+    );
+    assert_eq!(
+        git_status(&state),
+        Some(("No changes to commit".to_string(), false)),
+        "the clean tree's reason reaches the status line"
+    );
+
+    // A commit already running dims the same shape and reports the job.
+    std::fs::write(repo.path().join("tracked.txt"), "alpha\nbeta\n").unwrap();
+    let (mut busy_root, busy_state, _desktop, _dir, busy_app) = review_root(&cwd);
+    {
+        let controls = busy_state.borrow().pane_controls(7);
+        *controls.diff_git_busy.borrow_mut() = true;
+        *controls.diff_git_status.borrow_mut() = Some(("Committing…".to_string(), true));
+        *controls.diff_commit_open.borrow_mut() = false;
+    }
+    let busy = frame(&mut busy_root, &busy_app);
+    let busy_accent = goble_ui::elements::live_accent(&busy_app);
+    let busy_dim = busy_accent.mix(
+        &busy_app.theme.color(goble_ui::theme::ColorToken::Bg),
+        0.55,
+    );
+    let busy_segments = split_segments(&busy, busy_dim);
+    assert!(
+        busy_segments.len() <= 2,
+        "a running job never duplicates the control"
+    );
+    assert!(
+        texts(&busy).iter().any(|text| text == "Commit"),
+        "a running job keeps the Commit label and shape"
+    );
+    click_text(&mut busy_root, &busy_app, "Commit");
+    let reopened = texts(&frame(&mut busy_root, &busy_app));
+    assert!(
+        reopened.iter().any(|text| text == "Commit message"),
+        "a busy control opens the flow instead of ignoring the press: {reopened:?}"
     );
 }

@@ -2568,6 +2568,14 @@ pub fn make_actions(
                         *controls.diff_commit_focus.borrow_mut() = !showing;
                         *controls.diff_commit_menu_open.borrow_mut() = false;
                     }
+                    DiffPanelAction::OpenCommit(reason) => {
+                        state.focus_pane(pane_id);
+                        let controls = state.pane_controls_mut(pane_id);
+                        *controls.diff_commit_open.borrow_mut() = true;
+                        *controls.diff_commit_focus.borrow_mut() = true;
+                        *controls.diff_commit_menu_open.borrow_mut() = false;
+                        *controls.diff_git_status.borrow_mut() = Some((reason, false));
+                    }
                     DiffPanelAction::SetCommitMessage(message) => {
                         let controls = state.pane_controls_mut(pane_id);
                         *controls.diff_commit_message.borrow_mut() = message;
@@ -2577,6 +2585,22 @@ pub fn make_actions(
                         state.focus_pane(pane_id);
                         let cwd = state.pane_cwd(pane_id);
                         let controls = state.pane_controls_mut(pane_id);
+                        if *controls.diff_git_busy.borrow() {
+                            // A second job would race the first. The control
+                            // keeps its shape; pressing it opens the flow and
+                            // reports the job already in progress.
+                            let reason = controls
+                                .diff_git_status
+                                .borrow()
+                                .as_ref()
+                                .map(|(text, _)| text.clone())
+                                .unwrap_or_else(|| "A git job is already running".to_string());
+                            *controls.diff_commit_open.borrow_mut() = true;
+                            *controls.diff_commit_focus.borrow_mut() = true;
+                            *controls.diff_commit_menu_open.borrow_mut() = false;
+                            *controls.diff_git_status.borrow_mut() = Some((reason, true));
+                            return;
+                        }
                         let message = controls.diff_commit_message.borrow().trim().to_string();
                         if message.is_empty() {
                             // A commit needs its message: the bar opens on the
@@ -2599,6 +2623,7 @@ pub fn make_actions(
                         *controls.diff_commit_menu_open.borrow_mut() = false;
                         *controls.diff_git_status.borrow_mut() =
                             Some(("Committing…".to_string(), true));
+                        *controls.diff_git_busy.borrow_mut() = true;
                         spawn_git_job(
                             cwd,
                             GitJob::Commit(message),
@@ -2616,6 +2641,7 @@ pub fn make_actions(
                         };
                         *controls.diff_git_status.borrow_mut() =
                             Some(("Pushing…".to_string(), true));
+                        *controls.diff_git_busy.borrow_mut() = true;
                         spawn_git_job(cwd, GitJob::Push, Arc::clone(&controls.diff_git_result));
                     }
                     DiffPanelAction::CreatePr => {
@@ -2629,6 +2655,7 @@ pub fn make_actions(
                         };
                         *controls.diff_git_status.borrow_mut() =
                             Some(("Opening a pull request…".to_string(), true));
+                        *controls.diff_git_busy.borrow_mut() = true;
                         spawn_git_job(cwd, GitJob::CreatePr, Arc::clone(&controls.diff_git_result));
                     }
                     DiffPanelAction::CopyLink(path) => {
@@ -2653,6 +2680,7 @@ pub fn make_actions(
                         };
                         *controls.diff_git_status.borrow_mut() =
                             Some((format!("Reverting {path}…"), true));
+                        *controls.diff_git_busy.borrow_mut() = true;
                         spawn_git_job(
                             cwd,
                             GitJob::Revert(path),
@@ -2722,6 +2750,7 @@ pub fn make_actions(
                             let controls = state.pane_controls(pane_id);
                             *controls.diff_git_status.borrow_mut() =
                                 Some((format!("Reverting {}…", revert.git_path), true));
+                            *controls.diff_git_busy.borrow_mut() = true;
                             controls.diff_git_result.clone()
                         })
                         .unwrap_or_else(|| Arc::new(std::sync::Mutex::new(None)));

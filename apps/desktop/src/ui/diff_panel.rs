@@ -28,7 +28,7 @@ use goble_ui::elements::{
     AppContext, Axis, Border, Button, ButtonVariant, ConstrainedBox, Container, CrossAxisAlignment,
     Divider, EdgeInsets, Element, Empty, Expanded, Fill, Flex, HoverRow, Icon, IconButton,
     KeyHandler, LayoutContext, MainAxisAlignment, MainAxisSize, PaintContext, Point, PopupMenu,
-    PopupMenuItem, PopupMenuPosition, ReviewTab, ReviewTabFile, Scrollable, SizeConstraint, Stack,
+    PopupMenuItem, PopupMenuPosition, Rect, ReviewTab, ReviewTabFile, Scrollable, SizeConstraint, Stack,
     Text, TextArea, TextInput, Tooltip, TooltipPosition, TopbarButton,
 };
 use goble_ui::geometry::{rectf, vec2f, Vector2F};
@@ -40,6 +40,7 @@ use super::file_menu;
 use super::file_view::{DiffEditor, FileKeys};
 use super::pickers::{DiffDetail, DiffFileDetail};
 use super::reviewer;
+use super::split_segment::SplitSegment;
 use super::{DiffPanelAction, UiActions, UiSnapshot};
 
 /// Width of the file list. The panel is a full pane, so the list stays a side
@@ -180,6 +181,8 @@ pub(crate) fn build_diff_pane(
                     open: commit_open,
                     menu_open: controls.diff_commit_menu_open.clone(),
                     status: controls.diff_git_status.borrow().clone(),
+                    busy: *controls.diff_git_busy.borrow(),
+                    has_changes: !detail.files.is_empty(),
                 },
             ))
         }
@@ -426,6 +429,11 @@ struct CommitView {
     open: bool,
     menu_open: Rc<RefCell<bool>>,
     status: Option<(String, bool)>,
+    /// A commit/push/pull-request job is running off the frame.
+    busy: bool,
+    /// The working tree has at least one changed file. A clean tree keeps the
+    /// same Commit shape, dimmed, and reports why.
+    has_changes: bool,
 }
 
 /// 223: the review's own 1 pt-separated icon row, directly under the general
@@ -725,6 +733,9 @@ fn review_controls(
         pane_id,
         commit.menu_open.clone(),
         compact,
+        commit.busy,
+        commit.has_changes,
+        commit.status.clone(),
     ));
 
     // DSH's own review-tab header: the changed-file selector, the selected
@@ -960,91 +971,251 @@ impl Element for PathLabel {
     }
 }
 
-/// The primary Commit button and its menu: push and the pull request. The menu
-/// is the split button's own chevron beside the primary, so the commit stays
-/// one press and the two jobs that reach the network sit behind it.
-fn commit_split(
-    app: &AppContext,
-    actions: &UiActions,
-    pane_id: u64,
-    open: Rc<RefCell<bool>>,
-    compact: bool,
-) -> Box<dyn Element> {
-    let trigger = Button::new(
-        Icon::new("chevron-down")
-            .with_size(12.0)
-            .with_theme_color(ColorToken::Muted, app)
-            .finish(),
-    )
-    .with_variant(ButtonVariant::Default)
-    .with_corner_radius(0.0)
-    .finish();
-    let items = vec![
-        PopupMenuItem::new("Push").with_icon("arrow-up"),
-        PopupMenuItem::new("Create pull request").with_icon("git-branch"),
-    ];
-    let on_select = actions.on_diff_panel.clone();
-    let menu = PopupMenu::new(trigger, items)
-        .with_open(open)
-        .with_position(PopupMenuPosition::BelowEnd)
-        .with_on_select(move |index| {
-            let action = match index {
-                0 => DiffPanelAction::Push,
-                1 => DiffPanelAction::CreatePr,
-                _ => return,
-            };
-            (on_select.borrow_mut())(pane_id, action);
-        })
-        .finish();
-    Flex::row()
-        .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_spacing(2.0)
-        .with_child(commit_button(app, actions, pane_id, compact))
-        .with_child(menu)
-        .finish()
+/// The review's joined Commit control: the same construction as the
+/// Automations page's New button — one solid casing split by a 1px rule into a
+/// primary half and a chevron half, each its own hover target. The casing is
+/// the live Appearance accent (a custom accent, else the page default), and the
+/// label/icon ink is the black or white that contrasts with that fill.
+///
+/// A busy job or a clean tree only dims the same shape: the geometry never
+/// changes, the reason is reported in the status line and tooltip, and the
+/// primary still opens the commit flow so the reason is never a silent no-op.
+pub(crate) const COMMIT_HEIGHT: f32 = 28.0;
+pub(crate) const COMMIT_RADIUS: f32 = 7.0;
+const COMMIT_CASING_RADIUS: f32 = 8.0;
+pub(crate) const COMMIT_LABEL_SIZE: f32 = 12.5;
+
+fn commit_accent(app: &AppContext) -> ColorU {
+    goble_ui::elements::live_accent(app)
 }
 
-/// The primary Commit control: the check, its label and the accent fill, square
-/// like the rest of the review. The toolbar and the commit bar both draw it, so
-/// a commit reads the same in either place. A compact toolbar drops the word
-/// and keeps the check, with the tooltip naming it.
-fn commit_button(
+fn commit_label(
     app: &AppContext,
-    actions: &UiActions,
-    pane_id: u64,
+    ink: ColorU,
     compact: bool,
+    icon: &'static str,
 ) -> Box<dyn Element> {
-    let mut label = Flex::row()
+    let mut row = Flex::row()
+        .with_main_axis_size(MainAxisSize::Min)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_spacing(4.0)
+        .with_spacing(6.0)
         .with_child(
-            Icon::new("check")
+            Icon::new(icon)
                 .with_size(12.0)
-                .with_theme_color(ColorToken::Text, app)
+                .with_color(ink)
                 .finish(),
         );
     if !compact {
-        label = label.with_child(
+        row = row.with_child(
             Text::new("Commit")
-                .with_font_size(TOOLBAR_TEXT)
-                .with_theme_color(ColorToken::Text, app)
+                .with_font_size(COMMIT_LABEL_SIZE)
+                .with_weight(FontWeight::Medium)
+                .with_color(ink)
                 .with_max_lines(1)
                 .finish(),
         );
     }
-    let on_commit = actions.on_diff_panel.clone();
-    let button = Button::new(label.finish())
-        .with_variant(ButtonVariant::Primary)
-        .with_corner_radius(0.0)
-        .with_on_click(move || (on_commit.borrow_mut())(pane_id, DiffPanelAction::Commit))
-        .finish();
-    if compact {
-        Tooltip::new(button, "Commit")
+    Container::new(row.finish())
+        .with_padding(EdgeInsets::new(12.0, 0.0, 12.0, 0.0))
+        .finish()
+}
+
+/// The joined control, with its callbacks handed in so the headless preview
+/// example draws the product control instead of a mock.
+pub(crate) fn build_commit_split_control(
+    app: &AppContext,
+    menu_open: Rc<RefCell<bool>>,
+    disabled: bool,
+    reason: Option<String>,
+    compact: bool,
+    on_primary: Rc<RefCell<dyn FnMut()>>,
+    on_menu: Rc<RefCell<dyn FnMut(usize)>>,
+) -> Box<dyn Element> {
+    let accent = commit_accent(app);
+    let dim = accent.mix(&app.theme.color(ColorToken::Bg), 0.55);
+    let casing = if disabled { dim } else { accent };
+    let ink = if disabled {
+        // Keep the same contrasting ink, pulled a step toward the fill so the
+        // dimmed control reads as unavailable without changing its shape.
+        super::split_segment::contrast_ink(accent).mix(&accent, 0.22)
+    } else {
+        super::split_segment::contrast_ink(accent)
+    };
+    let hover_fill = if disabled {
+        casing
+    } else {
+        // The same accent shift the topbar's Update now pill uses.
+        accent.mix(&app.theme.color(ColorToken::Text), 0.18)
+    };
+    let divider_color = casing.mix(&ink, 0.18);
+
+    let primary = SplitSegment::new(
+        ConstrainedBox::new(commit_label(app, ink, compact, "check")).finish(),
+        casing,
+        hover_fill,
+        COMMIT_RADIUS,
+        COMMIT_HEIGHT,
+    )
+    .with_on_click(move || (on_primary.borrow_mut())())
+    .finish();
+
+    let divider = ConstrainedBox::new(
+        Container::new(Rect::new().finish())
+            .with_background(Fill::Solid(divider_color))
+            .finish(),
+    )
+    .with_width(1.0)
+    .with_height(COMMIT_HEIGHT)
+    .finish();
+
+    let arrow = Container::new(
+        Icon::new("chevron-down")
+            .with_size(11.0)
+            .with_color(ink)
+            .finish(),
+    )
+    .with_padding(EdgeInsets::new(9.0, 0.0, 9.0, 0.0))
+    .finish();
+    let menu_trigger = SplitSegment::new(
+        arrow,
+        casing,
+        hover_fill,
+        COMMIT_RADIUS,
+        COMMIT_HEIGHT,
+    )
+    .finish();
+    let menu = PopupMenu::new(
+        menu_trigger,
+        vec![
+            PopupMenuItem::new("Push").with_icon("arrow-up"),
+            PopupMenuItem::new("Create pull request").with_icon("git-branch"),
+        ],
+    )
+    .with_open(menu_open)
+    .with_position(PopupMenuPosition::BelowEnd)
+    .with_on_select(move |index| (on_menu.borrow_mut())(index))
+    .finish();
+
+    let split = Container::new(
+        Flex::row()
+            .with_main_axis_size(MainAxisSize::Min)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(0.0)
+            .with_child(primary)
+            .with_child(divider)
+            .with_child(menu)
+            .finish(),
+    )
+    .with_background(Fill::Solid(casing))
+    .with_corner_radius(COMMIT_CASING_RADIUS)
+    .with_padding(EdgeInsets::uniform(1.0))
+    .finish();
+
+    if compact || reason.is_some() {
+        Tooltip::new(split, reason.as_deref().unwrap_or("Commit"))
             .with_position(TooltipPosition::Above)
             .finish()
     } else {
-        button
+        split
     }
+}
+
+/// The primary Commit control on its own, for the message bar under the
+/// toolbar: same height, radius, padding, label weight and accent as the split
+/// control's primary half.
+fn commit_primary(app: &AppContext, actions: &UiActions, pane_id: u64) -> Box<dyn Element> {
+    let accent = commit_accent(app);
+    let ink = super::split_segment::contrast_ink(accent);
+    let hover_fill = accent.mix(&app.theme.color(ColorToken::Text), 0.18);
+    let on_commit = actions.on_diff_panel.clone();
+    let primary = SplitSegment::new(
+        ConstrainedBox::new(commit_label(app, ink, false, "check")).finish(),
+        accent,
+        hover_fill,
+        COMMIT_RADIUS,
+        COMMIT_HEIGHT,
+    )
+    .with_on_click(move || (on_commit.borrow_mut())(pane_id, DiffPanelAction::Commit))
+    .finish();
+    Container::new(primary)
+        .with_background(Fill::Solid(accent))
+        .with_corner_radius(COMMIT_CASING_RADIUS)
+        .with_padding(EdgeInsets::uniform(1.0))
+        .finish()
+}
+
+/// The toolbar's Commit split, with the pane's own action wiring.
+fn commit_split(
+    app: &AppContext,
+    actions: &UiActions,
+    pane_id: u64,
+    menu_open: Rc<RefCell<bool>>,
+    compact: bool,
+    busy: bool,
+    has_changes: bool,
+    status: Option<(String, bool)>,
+) -> Box<dyn Element> {
+    let reason = if busy {
+        Some(
+            status
+                .as_ref()
+                .map(|(text, _)| text.clone())
+                .unwrap_or_else(|| "A git job is already running".to_string()),
+        )
+    } else if !has_changes {
+        Some("No changes to commit".to_string())
+    } else {
+        None
+    };
+    let disabled = reason.is_some();
+    let on_diff = actions.on_diff_panel.clone();
+    let primary_reason = reason.clone();
+    let on_primary: Rc<RefCell<dyn FnMut()>> = Rc::new(RefCell::new(move || {
+        let action = match primary_reason.clone() {
+            Some(reason) => DiffPanelAction::OpenCommit(reason),
+            None => DiffPanelAction::Commit,
+        };
+        (on_diff.borrow_mut())(pane_id, action);
+    }));
+    let on_menu_diff = actions.on_diff_panel.clone();
+    let on_menu: Rc<RefCell<dyn FnMut(usize)>> = Rc::new(RefCell::new(move |index| {
+        let action = match index {
+            0 => DiffPanelAction::Push,
+            1 => DiffPanelAction::CreatePr,
+            _ => return,
+        };
+        (on_menu_diff.borrow_mut())(pane_id, action);
+    }));
+    build_commit_split_control(
+        app,
+        menu_open,
+        disabled,
+        reason,
+        compact,
+        on_primary,
+        on_menu,
+    )
+}
+
+/// The product controls in the headless preview: Commit's split at its resting
+/// accent, or dimmed with the reason the real control reports.
+#[doc(hidden)]
+pub fn build_commit_preview_control(
+    app: &AppContext,
+    disabled: bool,
+    reason: Option<&str>,
+) -> Box<dyn Element> {
+    let noop: Rc<RefCell<dyn FnMut()>> = Rc::new(RefCell::new(|| {}));
+    let menu_noop: Rc<RefCell<dyn FnMut(usize)>> = Rc::new(RefCell::new(|_| {}));
+    build_commit_split_control(
+        app,
+        Rc::new(RefCell::new(false)),
+        disabled,
+        reason.map(str::to_string),
+        false,
+        noop,
+        menu_noop,
+    )
 }
 
 /// The bar under the topbar: the message the commit and its split button's
@@ -1072,8 +1243,8 @@ fn commit_bar(
         .with_on_focus_change(move |gained| *on_focus.borrow_mut() = gained)
         .with_on_submit(move || (on_submit.borrow_mut())(pane_id, DiffPanelAction::Commit))
         .finish();
-    // The bar's commit is the topbar's own control, so the two read the same.
-    let commit = commit_button(app, actions, pane_id, false);
+    // The bar's commit is the topbar's own primary, so the two read the same.
+    let commit = commit_primary(app, actions, pane_id);
     let close = icon_button(app, "close", "Close commit", {
         let on_close = actions.on_diff_panel.clone();
         move || (on_close.borrow_mut())(pane_id, DiffPanelAction::ToggleCommit)

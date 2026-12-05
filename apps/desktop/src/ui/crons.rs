@@ -3,124 +3,18 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use goble_ui::color::ColorU;
-use goble_ui::elements::interactive::{handle_mouse_event, InteractiveState};
 use goble_ui::elements::{
     AppContext, Axis, Border, Button, ButtonVariant, ConstrainedBox, Container, CrossAxisAlignment,
-    Divider, EdgeInsets, Element, EventContext, Expanded, Fill, Flex, HoverRow, Icon,
-    LayoutContext, MainAxisAlignment, MainAxisSize, PaintContext, Point, PopupMenu, PopupMenuItem,
-    PopupMenuPosition, Rect, Scrollable, SizeConstraint, Spacer, Switch, Text, TopbarButton,
+    Divider, EdgeInsets, Element, Expanded, Fill, Flex, HoverRow, Icon, LayoutContext,
+    MainAxisAlignment, MainAxisSize, PaintContext, PopupMenu, PopupMenuItem, PopupMenuPosition,
+    Rect, Scrollable, SizeConstraint, Spacer, Switch, Text, TopbarButton,
 };
-use goble_ui::event::DispatchedEvent;
-use goble_ui::geometry::{vec2f, Vector2F};
+use goble_ui::geometry::vec2f;
 use goble_ui::platform::text_atlas::FontWeight;
 use goble_ui::theme::{ColorToken, SpacingToken};
 
+use super::split_segment::SplitSegment;
 use super::{CronEntry, UiActions, UiSnapshot};
-
-/// One half of the joined New control. The fill is painted here rather than by
-/// a `HoverRow`, because the casing is the inverse surface (white in the dark
-/// theme, ink in the light one) and its hover step is a mix of the two — a
-/// theme `Hover` token would turn the white half into a dark plaque.
-struct SplitSegment {
-    content: Box<dyn Element>,
-    fill: ColorU,
-    hover_fill: ColorU,
-    corner_radius: f32,
-    height: f32,
-    on_click: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
-    state: InteractiveState,
-    size: Option<Vector2F>,
-    origin: Option<Point>,
-}
-
-impl SplitSegment {
-    fn new(
-        content: Box<dyn Element>,
-        fill: ColorU,
-        hover_fill: ColorU,
-        corner_radius: f32,
-        height: f32,
-    ) -> Self {
-        Self {
-            content,
-            fill,
-            hover_fill,
-            corner_radius,
-            height,
-            on_click: None,
-            state: InteractiveState::default(),
-            size: None,
-            origin: None,
-        }
-    }
-
-    fn with_on_click<F: FnMut() + 'static>(mut self, callback: F) -> Self {
-        self.on_click = Some(Rc::new(RefCell::new(callback)));
-        self
-    }
-}
-
-impl Element for SplitSegment {
-    fn layout(
-        &mut self,
-        constraint: SizeConstraint,
-        ctx: &mut LayoutContext,
-        app: &AppContext,
-    ) -> Vector2F {
-        let content = self.content.layout(constraint, ctx, app);
-        let size = vec2f(content.x, content.y.max(self.height));
-        self.size = Some(size);
-        size
-    }
-
-    fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, app: &AppContext) {
-        self.origin = Some(Point::from_vec2f(origin, Default::default()));
-        let size = self.size.unwrap_or(Vector2F::zero());
-        let bounds = goble_ui::geometry::rectf(origin.x, origin.y, size.x, size.y);
-        let fill = if ctx.hovered(bounds) {
-            self.hover_fill
-        } else {
-            self.fill
-        };
-        if let Some(renderer) = ctx.renderer.as_mut() {
-            renderer.fill_rounded_rect(bounds, fill, self.corner_radius);
-        }
-        let content_size = self.content.size().unwrap_or(Vector2F::zero());
-        self.content.paint(
-            vec2f(origin.x, origin.y + (size.y - content_size.y) / 2.0),
-            ctx,
-            app,
-        );
-    }
-
-    fn size(&self) -> Option<Vector2F> {
-        self.size
-    }
-
-    fn origin(&self) -> Option<Point> {
-        self.origin
-    }
-
-    fn dispatch_event(
-        &mut self,
-        event: &DispatchedEvent,
-        ctx: &mut EventContext,
-        _app: &AppContext,
-    ) -> bool {
-        let bounds = match self.bounds() {
-            Some(bounds) => bounds,
-            None => return false,
-        };
-        let cb = self.on_click.clone();
-        let mut on_click = move || {
-            if let Some(cb) = cb.as_ref() {
-                (cb.borrow_mut())();
-            }
-        };
-        handle_mouse_event(&mut self.state, event, bounds, ctx, &mut on_click)
-    }
-}
 
 /// Right-anchored crons drawer content: header with close, scrollable list of
 /// scheduled tasks, and a create button at the bottom.
@@ -433,6 +327,26 @@ pub fn build_automations_popover(
 /// into a create half and a chevron half, each its own hover target, with the
 /// menu hung from the arrow rather than from the whole button.
 fn build_new_split(app: &AppContext, state: &UiSnapshot, actions: &UiActions) -> Box<dyn Element> {
+    build_new_split_control(
+        app,
+        state.automations_new_menu_open.clone(),
+        actions.on_cron_create.clone(),
+    )
+}
+
+/// The same joined New control, with its callbacks handed in, so the headless
+/// preview example can draw the product control instead of a mock.
+#[doc(hidden)]
+pub fn build_new_preview_control(app: &AppContext) -> Box<dyn Element> {
+    let noop: Rc<RefCell<dyn FnMut()>> = Rc::new(RefCell::new(|| {}));
+    build_new_split_control(app, Rc::new(RefCell::new(false)), noop)
+}
+
+pub(crate) fn build_new_split_control(
+    app: &AppContext,
+    menu_open: Rc<RefCell<bool>>,
+    on_create: Rc<RefCell<dyn FnMut()>>,
+) -> Box<dyn Element> {
     const HEIGHT: f32 = 28.0;
     const RADIUS: f32 = 7.0;
 
@@ -445,7 +359,6 @@ fn build_new_split(app: &AppContext, state: &UiSnapshot, actions: &UiActions) ->
     let hover_fill = casing.mix(&ink, 0.10);
     let divider_color = casing.mix(&ink, 0.18);
 
-    let on_create = actions.on_cron_create.clone();
     let create_label = Container::new(
         Flex::row()
             .with_main_axis_size(MainAxisSize::Min)
@@ -468,6 +381,7 @@ fn build_new_split(app: &AppContext, state: &UiSnapshot, actions: &UiActions) ->
     )
     .with_padding(EdgeInsets::new(12.0, 0.0, 12.0, 0.0))
     .finish();
+    let on_primary = on_create.clone();
     let left = SplitSegment::new(
         ConstrainedBox::new(create_label).finish(),
         casing,
@@ -475,7 +389,7 @@ fn build_new_split(app: &AppContext, state: &UiSnapshot, actions: &UiActions) ->
         RADIUS,
         HEIGHT,
     )
-    .with_on_click(move || (on_create.borrow_mut())())
+    .with_on_click(move || (on_primary.borrow_mut())())
     .finish();
 
     let divider = ConstrainedBox::new(
@@ -495,7 +409,7 @@ fn build_new_split(app: &AppContext, state: &UiSnapshot, actions: &UiActions) ->
     )
     .with_padding(EdgeInsets::new(9.0, 0.0, 9.0, 0.0))
     .finish();
-    let on_menu_create = actions.on_cron_create.clone();
+    let on_menu_create = on_create.clone();
     let menu = PopupMenu::new(
         SplitSegment::new(arrow, casing, hover_fill, RADIUS, HEIGHT).finish(),
         vec![
@@ -505,7 +419,7 @@ fn build_new_split(app: &AppContext, state: &UiSnapshot, actions: &UiActions) ->
                 .with_description("Templates are not available yet"),
         ],
     )
-    .with_open(state.automations_new_menu_open.clone())
+    .with_open(menu_open)
     .with_position(PopupMenuPosition::BelowEnd)
     .with_on_select(move |index| {
         if index == 0 {

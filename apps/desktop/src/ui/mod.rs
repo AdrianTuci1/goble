@@ -55,6 +55,7 @@ mod build;
 mod pane;
 pub mod settings;
 mod shortcut_hints;
+mod split_segment;
 mod snapshot;
 mod top_overlay;
 mod types;

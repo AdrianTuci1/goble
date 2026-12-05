@@ -1171,6 +1171,7 @@ impl UiState {
                 *controls.diff_commit_message.borrow_mut() = String::new();
             }
             *controls.diff_git_status.borrow_mut() = Some((text, ok));
+            *controls.diff_git_busy.borrow_mut() = false;
             *controls.diff_refresh.borrow_mut() += 1;
         }
     }

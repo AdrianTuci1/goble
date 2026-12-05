@@ -948,6 +948,10 @@ pub struct PaneControls {
     /// away uncommitted work.
     pub diff_revert_confirm: Rc<RefCell<Option<String>>>,
     pub diff_git_status: Rc<RefCell<Option<(String, bool)>>>,
+    /// A commit/push/pull-request job is running off the frame. The Commit
+    /// control uses this to keep its shape while showing the reason it cannot
+    /// start a second job.
+    pub diff_git_busy: Rc<RefCell<bool>>,
     pub diff_git_result: DiffGitResult,
     /// Bumped when the review should read the working tree again; the diff
     /// cache keys on it, so a bump re-reads at once.
@@ -1032,6 +1036,7 @@ impl PaneControls {
             diff_commit_message: Rc::new(RefCell::new(String::new())),
             diff_revert_confirm: Rc::new(RefCell::new(None)),
             diff_git_status: Rc::new(RefCell::new(None)),
+            diff_git_busy: Rc::new(RefCell::new(false)),
             diff_git_result: Arc::new(Mutex::new(None)),
             diff_refresh: Rc::new(RefCell::new(0)),
             caret: Rc::new(RefCell::new(0)),

@@ -75,6 +75,10 @@ pub enum DiffPanelAction {
     OpenFileTab(String),
     /// Open or close the commit bar under the topbar.
     ToggleCommit,
+    /// Open the commit bar on its message field with the reason the control
+    /// is disabled or busy. The Commit shape stays the same, and pressing it
+    /// still opens the flow instead of being a silent no-op.
+    OpenCommit(String),
     /// Hold the commit bar's message as it is typed.
     SetCommitMessage(String),
     /// Stage every change and commit it with the bar's message.

@@ -33,6 +33,9 @@ const DIVIDER_HALF: f32 = 4.0;
 /// drag and layout time.
 pub const MIN_PANE_PX: f32 = 120.0;
 
+/// The draggable sliver at the leading edge of a stacked split's gap.
+const SPLIT_GAP_HANDLE: f32 = 8.0;
+
 pub struct SplitNode {
     axis: Axis,
     ratio: f32,
@@ -160,6 +163,8 @@ impl SplitNode {
                 DIVIDER_HALF * 2.0,
                 cross,
             ),
+            // A stacked split is resized from the TOP edge of its gap only:
+            // the free band below the handle is not a resize surface.
             Axis::Vertical => rectf(
                 origin.x(),
                 origin.y() + boundary
@@ -170,7 +175,7 @@ impl SplitNode {
                     }),
                 cross,
                 if self.gap > 0.0 {
-                    self.gap
+                    SPLIT_GAP_HANDLE
                 } else {
                     DIVIDER_HALF * 2.0
                 },

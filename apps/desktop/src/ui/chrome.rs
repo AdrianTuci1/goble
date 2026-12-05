@@ -639,10 +639,16 @@ pub fn build_chrome_row(
             .finish();
         // The live accent (a custom one from Settings, else the preset's own
         // accent), not the neutral UI token.
-        let accent = app
-            .theme
-            .custom_accent
-            .unwrap_or_else(|| app.theme.accent.color());
+        let accent = app.theme.custom_accent.unwrap_or_else(|| {
+            // Appearance's default Accent channel is #2f71e3; the neutral
+            // built-in accent is not what the page shows for an unset accent.
+            let base = app.theme.accent.color();
+            if base == goble_ui::ColorU::hex(0x9a9a9a) {
+                goble_ui::ColorU::hex(0x2f71e3)
+            } else {
+                base
+            }
+        });
         let pill = Container::new(label)
             .with_background(Fill::Solid(accent))
             .with_corner_radius(12.0)
@@ -650,7 +656,7 @@ pub fn build_chrome_row(
             .finish();
         let update = HoverRow::new(pill)
             .with_padding(EdgeInsets::default())
-            .with_quiet_hover()
+            .with_hover_token(ColorToken::Selected)
             .with_on_click(move || {
                 (dispatch.borrow_mut())(crate::ui::settings::state::SettingsAction::InstallUpdate)
             })

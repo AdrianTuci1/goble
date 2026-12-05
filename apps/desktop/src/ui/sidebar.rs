@@ -2948,7 +2948,23 @@ mod workspace_row_tests {
             pin.x > archive.x,
             "DSH's order is dots, Archive, Pin: {archive:?} then {pin:?}"
         );
-        let dotted = sidebar_icon(&commands, "dots-horizontal");
+        // The row's own ellipsis sits at the sheet's right edge. The sidebar's
+        // Customizations row also draws the three-dot glyph on the left, so
+        // scope this lookup to the row strip.
+        let dotted = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawIcon { name, origin, .. }
+                    if name == "dots-horizontal"
+                        && origin.x < crate::ui::SIDEBAR_WIDTH
+                        && origin.x > 100.0
+                        && origin.y > crate::ui::shell::TOPBAR_HEIGHT =>
+                {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the hovered row draws its dots: {commands:?}"));
         assert!(
             archive.x > dotted.x,
             "the tray's trigger leads the quick actions: {dotted:?}"

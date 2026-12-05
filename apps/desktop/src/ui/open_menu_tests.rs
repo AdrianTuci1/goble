@@ -629,7 +629,9 @@ fn open_session_tray(root: &mut Box<dyn Element>, state: &Rc<RefCell<UiState>>, 
         .iter()
         .find_map(|command| match command {
             RenderCommand::DrawIcon { name, origin, .. }
-                if name == "dots-horizontal" && origin.y > crate::ui::shell::TOPBAR_HEIGHT =>
+                if name == "dots-horizontal"
+                    && origin.y > crate::ui::shell::TOPBAR_HEIGHT
+                    && origin.x > 100.0 =>
             {
                 Some(*origin + vec2f(8.0, 8.0))
             }

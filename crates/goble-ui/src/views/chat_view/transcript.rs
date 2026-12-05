@@ -2024,11 +2024,9 @@ impl ChatView {
                 if has_closing {
                     closing = closing.with_spacing(8.0);
                     message_column = message_column.with_child(
-                        Padding::new(
-                            closing.finish(),
-                            EdgeInsets::new(20.0, 0.0, 20.0, 0.0),
-                        )
-                        .finish(),
+                        // The closing cards share the composer's column width:
+                        // no extra side inset beyond the content lane.
+                        closing.finish(),
                     );
                 }
             }

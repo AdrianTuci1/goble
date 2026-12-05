@@ -134,7 +134,7 @@ fn build_header(
                 ROW_PAD_X,
                 HEADER_PAD_Y,
             ))
-            .with_corner_radius(0.0)
+            .with_corner_radius(CARD_RADIUS)
             .with_hover_token(ColorToken::Selected)
             .with_on_click(move || {
                 let next = !*expanded.borrow();
@@ -164,10 +164,16 @@ fn review_button(app: &AppContext, on_review: Rc<RefCell<dyn FnMut()>>) -> Box<d
                 .finish(),
         )
         .finish();
-    HoverRow::new(content)
-        // Compact control; the header's own band carries the hover.
-        .with_padding(EdgeInsets::new(3.0, 6.0, 3.0, 6.0))
+    // One 1 px casing around the compact control.
+    let pill = Container::new(content)
+        .with_border(Border::all(HAIRLINE).with_border_color(app.theme.color(ColorToken::Border)))
         .with_corner_radius(7.0)
+        .with_padding(EdgeInsets::new(3.0, 6.0, 3.0, 6.0))
+        .finish();
+    HoverRow::new(pill)
+        // The header's own band carries the hover.
+        .with_padding(EdgeInsets::default())
+        .with_corner_radius(0.0)
         .with_quiet_hover()
         .with_on_click(move || (on_review.borrow_mut())())
         .finish()

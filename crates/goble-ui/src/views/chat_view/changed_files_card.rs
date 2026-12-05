@@ -31,6 +31,8 @@ const ROW_LINE: f32 = 20.0;
 const ROW_PAD_X: f32 = 16.0;
 const ROW_PAD_Y: f32 = 6.0;
 const HEADER_PAD_Y: f32 = 7.0;
+/// The header band's content height (the same box the Review pill takes).
+const HEADER_CONTENT_HEIGHT: f32 = 24.0;
 
 pub(super) fn build_changed_files_card(
     app: &AppContext,
@@ -122,6 +124,9 @@ fn build_header(
     // title column owns the header band, Review owns only itself.
     let header_left = {
         let expanded = expanded.clone();
+        let left = ConstrainedBox::new(left)
+            .with_height(HEADER_CONTENT_HEIGHT)
+            .finish();
         let mut row = HoverRow::new(left)
             .with_padding(EdgeInsets::default())
             .with_corner_radius(CARD_RADIUS)

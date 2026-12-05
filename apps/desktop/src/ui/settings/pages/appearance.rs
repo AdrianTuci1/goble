@@ -109,6 +109,13 @@ pub fn page(state: &SettingsUiState) -> PageModel {
                 "Save on close",
                 "Save file edits when closing.",
                 false,
+            ))
+            .with_row(toggle_row(
+                state,
+                "app.reduce_motion",
+                "Reduce motion",
+                "Stop ambient animation such as the running tool shimmer.",
+                false,
             )),
     );
     sections.push(

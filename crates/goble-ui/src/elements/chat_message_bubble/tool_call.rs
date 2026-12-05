@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use super::shimmer::shimmer_if;
 use super::tool_block_gesture::ToolBlockGesture;
 use super::tool_body::build_tool_call_body;
 use crate::color::ColorU;
@@ -17,11 +18,17 @@ use crate::elements::{
 };
 use crate::geometry::vec2f;
 use crate::theme::{ColorToken, FontFamily, SpacingToken};
+use chrono::{DateTime, Utc};
 use goble_core::harness::{subagent_subject, tool_row, ToolCallStatus, ToolKind};
 
 /// The prefix the app-owned fold map uses for a folded run, so a group's fold
 /// state never collides with the call that anchors the run.
 const VERB_GROUP_KEY_PREFIX: &str = "verb-group:";
+
+/// The app-owned fold key for a run's "Worked for …" parent. It is anchored by
+/// the run's first call, exactly as a group's key is, so the parent's open
+/// state survives the per-frame rebuild.
+const WORK_RUN_KEY_PREFIX: &str = "work-run:";
 
 /// A tool row's text size: the body text's 14 px, one step up from DSH's 13 px
 /// process-row tier, and its 24 px line. A sub-agent's card reads at the same
@@ -331,6 +338,65 @@ fn member_failed(call: &ToolCall) -> bool {
     call.status == ToolCallStatus::Error
 }
 
+/// The run's parent-row clock. A finished run states the span it observed; a
+/// running one states the live age of its start. A span the store could not
+/// timestamp states only the verb.
+fn work_parent_label(
+    started_at: Option<&str>,
+    finished_at: Option<&str>,
+    running: bool,
+) -> String {
+    let started = started_at.and_then(parse_timestamp);
+    if running {
+        return match started {
+            Some(started) => {
+                let elapsed = Utc::now().signed_duration_since(started);
+                format!("Working for {}", format_work_duration(elapsed.num_seconds()))
+            }
+            None => "Working…".to_string(),
+        };
+    }
+    let Some(started) = started else {
+        return "Worked".to_string();
+    };
+    let finished = finished_at.and_then(parse_timestamp).unwrap_or(started);
+    let elapsed = finished.signed_duration_since(started).num_seconds().max(0);
+    format!("Worked for {}", format_work_duration(elapsed))
+}
+
+fn parse_timestamp(value: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(value
+        .trim())
+        .ok()
+        .map(|time| time.with_timezone(&Utc))
+}
+
+/// A run's duration in the transcript's words: `38s`, `2m 14s`, `1h 04m`.
+/// A zero-length span states the smallest readable unit rather than `0s`.
+fn format_work_duration(seconds: i64) -> String {
+    let secs = seconds.max(1);
+    if secs < 60 {
+        return format!("{secs}s");
+    }
+    let (minutes, seconds) = (secs / 60, secs % 60);
+    if minutes < 60 {
+        return format!("{minutes}m {seconds:02}s");
+    }
+    format!("{}h {:02}m", minutes / 60, minutes % 60)
+}
+
+/// The app-owned key of the one "Worked for …" parent that owns a message's
+/// whole tool run.
+fn work_run_key(calls: &[ToolCall]) -> String {
+    format!("{WORK_RUN_KEY_PREFIX}{}", tool_fold_key(&calls[0], 0))
+}
+
+/// Whether the run's parent is open. The parent has two states; anything but
+/// `Expanded` is folded.
+fn work_run_open(fold: &Rc<RefCell<HashMap<String, ToolDisplayMode>>>, key: &str) -> bool {
+    fold.borrow().get(key).copied() == Some(ToolDisplayMode::Expanded)
+}
+
 /// One bucket of a chain's label: how many calls of a kind it holds, the
 /// distinct websites a web search reached, and the lines its edits touched.
 #[derive(Default)]
@@ -509,7 +575,29 @@ pub(crate) enum ToolFoldTarget {
 pub(crate) fn tool_fold_targets(
     tool_calls: &[ToolCall],
     fold: &HashMap<String, ToolDisplayMode>,
+    work_run: bool,
 ) -> Vec<ToolFoldTarget> {
+    if work_run && !tool_calls.is_empty() {
+        let key = work_run_key(tool_calls);
+        let open = fold.get(&key).copied() == Some(ToolDisplayMode::Expanded);
+        let mut targets = vec![ToolFoldTarget::Group {
+            key,
+            start: 0,
+            end: tool_calls.len(),
+        }];
+        if open {
+            for (index, call) in tool_calls.iter().enumerate() {
+                if file_tool_row(call).is_some() {
+                    continue;
+                }
+                targets.push(ToolFoldTarget::Call {
+                    key: tool_fold_key(call, index),
+                    index,
+                });
+            }
+        }
+        return targets;
+    }
     let mode_of = |index: usize| {
         let key = tool_fold_key(&tool_calls[index], index);
         fold.get(&key)
@@ -668,6 +756,7 @@ fn single_call_column(
     sub_agents: &HashMap<String, SubAgentRow>,
     sub_agent_model: &str,
     spinner_phase: f32,
+    animations: bool,
     on_action: &Option<Rc<RefCell<dyn FnMut(ChatAction) + 'static>>>,
     app: &crate::elements::AppContext,
 ) -> (Box<dyn Element>, bool) {
@@ -701,6 +790,7 @@ fn single_call_column(
         file_row.as_ref(),
         sub_agent_model,
         spinner_phase,
+        animations,
         on_action,
         app,
     );
@@ -753,6 +843,179 @@ fn single_call_column(
     )
 }
 
+/// One message's whole tool run, under the one parent row that owns it.
+///
+/// Software Engineering draws the parent as `Worked for 2m 14s` (or
+/// `Working for …` while the run is live) with a chevron; opening it draws every
+/// call as a child at the section's own indent. Knowledge Work draws the same
+/// parent as the stored natural-language summary, with no children. Both modes
+/// read the same stored record — switching layouts only changes this drawing.
+#[allow(clippy::too_many_arguments)]
+fn build_work_run_rows(
+    tool_calls: &[ToolCall],
+    fold: &Rc<RefCell<HashMap<String, ToolDisplayMode>>>,
+    hover: &Rc<RefCell<Option<String>>>,
+    sub_agents: &HashMap<String, SubAgentRow>,
+    sub_agent_model: &str,
+    spinner_phase: f32,
+    knowledge_work: bool,
+    animations: bool,
+    work_summary: Option<&str>,
+    work_started_at: Option<&str>,
+    work_finished_at: Option<&str>,
+    on_action: &Option<Rc<RefCell<dyn FnMut(ChatAction) + 'static>>>,
+    app: &crate::elements::AppContext,
+) -> Box<dyn Element> {
+    let running = tool_calls.iter().any(member_running);
+    let key = work_run_key(tool_calls);
+    let open = !knowledge_work && work_run_open(fold, &key);
+    let label = if knowledge_work {
+        work_summary
+            .map(str::to_string)
+            .unwrap_or_else(|| work_parent_label(work_started_at, work_finished_at, running))
+    } else {
+        work_parent_label(work_started_at, work_finished_at, running)
+    };
+    let header = work_run_header(
+        &label,
+        running,
+        open,
+        knowledge_work,
+        &key,
+        fold,
+        hover,
+        spinner_phase,
+        animations,
+        app,
+    );
+    if knowledge_work {
+        return header;
+    }
+    let mut column = Flex::column()
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .with_spacing(2.0)
+        .with_child(header);
+    if open {
+        for (index, call) in tool_calls.iter().enumerate() {
+            let (element, _) = single_call_column(
+                call,
+                index,
+                true,
+                fold,
+                hover,
+                sub_agents,
+                sub_agent_model,
+                spinner_phase,
+                animations,
+                on_action,
+                app,
+            );
+            column = column.with_child(element);
+        }
+        if running {
+            column = column.with_child(working_tail(spinner_phase, animations, app));
+        }
+    }
+    column.finish()
+}
+
+/// The parent row's own words. The disclosure chevron exists only when there
+/// are children to open; the Knowledge Work summary is a plain statement.
+#[allow(clippy::too_many_arguments)]
+fn work_run_header(
+    label: &str,
+    running: bool,
+    open: bool,
+    knowledge_work: bool,
+    key: &str,
+    fold: &Rc<RefCell<HashMap<String, ToolDisplayMode>>>,
+    hover: &Rc<RefCell<Option<String>>>,
+    spinner_phase: f32,
+    animations: bool,
+    app: &crate::elements::AppContext,
+) -> Box<dyn Element> {
+    let ink = if knowledge_work {
+        chat_typography::chat_ink_quiet(app)
+    } else {
+        app.theme.color(ColorToken::Muted)
+    };
+    let words = shimmer_if(
+        InlineText::new(vec![row_span(label.to_string(), ink, app)])
+            .with_font_size(TOOL_ROW_FONT_SIZE)
+            .with_line_height(TOOL_ROW_LINE_HEIGHT)
+            .with_fit_content(true)
+            .finish(),
+        running,
+        spinner_phase,
+        animations,
+    );
+    let mut row = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(6.0)
+        .with_child(words);
+    if !knowledge_work {
+        row = row.with_child(
+            Icon::new(if open {
+                "chevron-down"
+            } else {
+                "chevron-right"
+            })
+            .with_size(12.0)
+            .with_theme_color(ColorToken::Muted, app)
+            .finish(),
+        );
+    }
+    let row = row.finish();
+    if knowledge_work {
+        return row;
+    }
+    let toggle = fold.clone();
+    let toggle_key = key.to_string();
+    HoverRow::new(row)
+        .with_corner_radius(6.0)
+        .with_hover_token(ColorToken::SurfaceRaised)
+        .with_hover_inset(tool_row_hover_inset())
+        .with_hover_key(hover.clone(), key.to_string())
+        .with_on_click(move || {
+            let mut folds = toggle.borrow_mut();
+            let open = folds.get(&toggle_key).copied() == Some(ToolDisplayMode::Expanded);
+            folds.insert(
+                toggle_key.clone(),
+                if open {
+                    ToolDisplayMode::Collapsed
+                } else {
+                    ToolDisplayMode::Expanded
+                },
+            );
+        })
+        .finish()
+}
+
+/// The live tail at the end of an expanded chain, indented exactly like the
+/// run's child rows. It exists only while the run is running.
+fn working_tail(spinner_phase: f32, animations: bool, app: &crate::elements::AppContext) -> Box<dyn Element> {
+    let words = shimmer_if(
+        InlineText::new(vec![row_span(
+            "Working".to_string(),
+            chat_typography::chat_ink_quiet(app),
+            app,
+        )])
+        .with_font_size(TOOL_ROW_FONT_SIZE)
+        .with_line_height(TOOL_ROW_LINE_HEIGHT)
+        .with_fit_content(true)
+        .finish(),
+        true,
+        spinner_phase,
+        animations,
+    );
+    Padding::new(
+        words,
+        EdgeInsets::new(chat_typography::BODY_INDENT, 0.0, 0.0, 0.0),
+    )
+    .finish()
+}
+
 /// Tool invocations drawn as inline rows in the pager idiom: a status mark and
 /// the tool on the first row, then the body its own definition calls for.
 /// Nothing is wrapped in a border, a box or a card, and a call never carries a
@@ -776,9 +1039,31 @@ pub(super) fn build_tool_call_rows(
     sub_agents: &HashMap<String, SubAgentRow>,
     sub_agent_model: &str,
     spinner_phase: f32,
+    knowledge_work: bool,
+    animations: bool,
+    work_summary: Option<&str>,
+    work_started_at: Option<&str>,
+    work_finished_at: Option<&str>,
     on_action: &Option<Rc<RefCell<dyn FnMut(ChatAction) + 'static>>>,
     app: &crate::elements::AppContext,
 ) -> Box<dyn Element> {
+    if !tool_calls.is_empty() && (work_started_at.is_some() || work_summary.is_some()) {
+        return build_work_run_rows(
+            tool_calls,
+            fold,
+            hover,
+            sub_agents,
+            sub_agent_model,
+            spinner_phase,
+            knowledge_work,
+            animations,
+            work_summary,
+            work_started_at,
+            work_finished_at,
+            on_action,
+            app,
+        );
+    }
     let spacing = app.theme.spacing_px(SpacingToken::Sm);
     let mut column = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
     // The gap between two rows is a child rather than the column's own spacing,
@@ -815,6 +1100,7 @@ pub(super) fn build_tool_call_rows(
                 sub_agents,
                 sub_agent_model,
                 spinner_phase,
+                animations,
                 on_action,
                 app,
             );
@@ -907,6 +1193,7 @@ pub(super) fn build_tool_call_rows(
                 sub_agents,
                 sub_agent_model,
                 spinner_phase,
+                animations,
                 on_action,
                 app,
             );
@@ -991,6 +1278,9 @@ fn sub_agent_detail(record: &SubAgentRow, model: &str) -> String {
 /// full.
 fn file_tool_header(
     file: &FileToolRow,
+    running: bool,
+    spinner_phase: f32,
+    animations: bool,
     on_action: &Option<Rc<RefCell<dyn FnMut(ChatAction) + 'static>>>,
     app: &crate::elements::AppContext,
 ) -> Box<dyn Element> {
@@ -1012,10 +1302,15 @@ fn file_tool_header(
                 .with_family(family),
         );
     }
-    let words = InlineText::new(spans)
-        .with_font_size(TOOL_ROW_FONT_SIZE)
-        .with_line_height(TOOL_ROW_LINE_HEIGHT)
-        .finish();
+    let words = shimmer_if(
+        InlineText::new(spans)
+            .with_font_size(TOOL_ROW_FONT_SIZE)
+            .with_line_height(TOOL_ROW_LINE_HEIGHT)
+            .finish(),
+        running,
+        spinner_phase,
+        animations,
+    );
     let row = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
@@ -1067,11 +1362,20 @@ pub(super) fn tool_call_header(
     file_row: Option<&FileToolRow>,
     sub_agent_model: &str,
     spinner_phase: f32,
+    animations: bool,
     on_action: &Option<Rc<RefCell<dyn FnMut(ChatAction) + 'static>>>,
     app: &crate::elements::AppContext,
 ) -> Box<dyn Element> {
+    let running = member_running(call);
     if let Some(file) = file_row {
-        return file_tool_header(file, on_action, app);
+        return file_tool_header(
+            file,
+            running,
+            spinner_phase,
+            animations,
+            on_action,
+            app,
+        );
     }
     let arguments: serde_json::Value =
         serde_json::from_str(&call.arguments).unwrap_or(serde_json::Value::Null);
@@ -1088,7 +1392,14 @@ pub(super) fn tool_call_header(
         // The card reads the child's own record: its mark turns while the
         // child runs, and its controls are the two gestures the pane's dock
         // makes — enter the child, and stop it.
-        return sub_agent_card(record, sub_agent_model, spinner_phase, on_action, app);
+        return sub_agent_card(
+            record,
+            sub_agent_model,
+            spinner_phase,
+            animations,
+            on_action,
+            app,
+        );
     }
 
     // The row is one wrapping flow: the verb, the operand and the detail,
@@ -1141,11 +1452,16 @@ pub(super) fn tool_call_header(
         };
         spans.push(row_span(format!(" {detail}"), color, app));
     }
-    let name_words = InlineText::new(name_spans)
-        .with_font_size(TOOL_ROW_FONT_SIZE)
-        .with_line_height(TOOL_ROW_LINE_HEIGHT)
-        .with_fit_content(true)
-        .finish();
+    let name_words = shimmer_if(
+        InlineText::new(name_spans)
+            .with_font_size(TOOL_ROW_FONT_SIZE)
+            .with_line_height(TOOL_ROW_LINE_HEIGHT)
+            .with_fit_content(true)
+            .finish(),
+        running,
+        spinner_phase,
+        animations,
+    );
     let detail_words = InlineText::new(spans)
         .with_font_size(TOOL_ROW_FONT_SIZE)
         .with_line_height(TOOL_ROW_LINE_HEIGHT)
@@ -1202,11 +1518,12 @@ fn sub_agent_card(
     record: &SubAgentRow,
     model: &str,
     spinner_phase: f32,
+    animations: bool,
     on_action: &Option<Rc<RefCell<dyn FnMut(ChatAction) + 'static>>>,
     app: &crate::elements::AppContext,
 ) -> Box<dyn Element> {
     let running = record.is_running();
-    let _ = (spinner_phase, record.status_affordance());
+    let _ = record.status_affordance();
     // DSH's sub-agent row: one 13 / 24 process line in the quiet ink. The
     // status is stated in the words; no mark or icon leads the row.
     let quiet = chat_typography::chat_ink_quiet(app);
@@ -1225,10 +1542,15 @@ fn sub_agent_card(
         };
         spans.push(row_span(format!("{separator}{detail}"), quiet, app));
     }
-    let line = InlineText::new(spans)
-        .with_font_size(chat_typography::ROW_SIZE)
-        .with_line_height(chat_typography::ROW_LH)
-        .finish();
+    let line = shimmer_if(
+        InlineText::new(spans)
+            .with_font_size(chat_typography::ROW_SIZE)
+            .with_line_height(chat_typography::ROW_LH)
+            .finish(),
+        running,
+        spinner_phase,
+        animations,
+    );
     let sm = app.theme.spacing_px(SpacingToken::Sm);
     let mut row = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)

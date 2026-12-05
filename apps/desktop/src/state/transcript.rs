@@ -258,6 +258,10 @@ impl MessageParseCache {
                 if !body.is_empty() && call.result.as_deref().unwrap_or("").is_empty() {
                     call.result = Some(body);
                 }
+                // A result row is the last thing the harness wrote for that
+                // call, so it is the run's observed end until a later step
+                // says otherwise.
+                messages[message_index].work_finished_at = Some(row.created_at.clone());
                 continue;
             }
             let message = match self.entries.get(&row.id) {
@@ -282,7 +286,26 @@ impl MessageParseCache {
             messages.push(message);
         }
         self.entries = next;
-        promote_answered_questions(hide_internal_tools(merge_tool_chains(messages)))
+        let mut messages =
+            promote_answered_questions(hide_internal_tools(merge_tool_chains(messages)));
+        // The run's summary is a stored part of the turn, not a rendering
+        // choice: both interface layouts get it here, and the Knowledge Work
+        // view only decides whether to draw it.
+        for message in &mut messages {
+            if message.tool_calls.is_empty() {
+                continue;
+            }
+            if message.work_started_at.is_none() {
+                message.work_started_at = message.timestamp.clone();
+            }
+            if message.work_finished_at.is_none() {
+                message.work_finished_at = message.timestamp.clone();
+            }
+            message.work_summary = Some(
+                goble_ui::elements::chat_content::summarize_tool_calls(&message.tool_calls),
+            );
+        }
+        messages
     }
 
     /// How many rows this cache has parsed. Test observability for the
@@ -310,9 +333,20 @@ fn merge_tool_chains(messages: Vec<ChatMessage>) -> Vec<ChatMessage> {
             && !message.tool_calls.is_empty()
             && message.fragments.is_empty();
         if tool_only {
+            let started = message.work_started_at.clone();
+            let finished = message
+                .work_finished_at
+                .clone()
+                .or_else(|| message.timestamp.clone());
             if let Some(previous) = merged.last_mut() {
                 if previous.role == ChatRole::Assistant && !previous.tool_calls.is_empty() {
                     previous.tool_calls.extend(message.tool_calls);
+                    if previous.work_started_at.is_none() {
+                        previous.work_started_at = started;
+                    }
+                    if finished.is_some() {
+                        previous.work_finished_at = finished;
+                    }
                     continue;
                 }
             }
@@ -587,6 +621,9 @@ pub(crate) fn parse_chat_row(row: &goble_desktop_service::ChatMessage) -> ChatMe
         .with_identity(row.id.clone(), chat_row_revision(row));
     if let Some(tc) = row.tool_calls.as_deref() {
         message = message.with_tool_calls(ToolCall::from_llm_json(tc));
+    }
+    if !message.tool_calls.is_empty() {
+        message.work_started_at = Some(row.created_at.clone());
     }
     message
 }

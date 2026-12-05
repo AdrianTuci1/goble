@@ -254,6 +254,21 @@ impl ChatView {
         self
     }
 
+    /// Choose the interface layout for this transcript. Knowledge Work draws
+    /// the stored work summary in place of the tool chain; Software Engineering
+    /// draws the chain. It only changes what is rendered.
+    pub fn with_knowledge_work(mut self, knowledge_work: bool) -> Self {
+        self.knowledge_work = knowledge_work;
+        self
+    }
+
+    /// Whether the transcript may animate. Reduced motion turns the running
+    /// tool shimmer off; completed rows never shimmer either way.
+    pub fn with_animations(mut self, animations: bool) -> Self {
+        self.animations = animations;
+        self
+    }
+
     /// Set the whole-transcript filter (app-owned), applied to every terminal
     /// block in this conversation.
     pub fn with_global_terminal_filter(mut self, filter: Option<TerminalFilter>) -> Self {

@@ -6,6 +6,56 @@ use super::*;
 /// read by the next frame.
 pub type DiffGitResult = Arc<Mutex<Option<Result<String, String>>>>;
 
+/// The interface layout chosen in Settings → General → Interface layout.
+///
+/// Software Engineering is the product default and draws every run of tool
+/// calls as a "Worked for …" chain. Knowledge Work draws the same run as one
+/// short natural-language summary; the summary is computed and kept on the
+/// message in both modes, so switching only changes what is drawn.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub enum InterfaceLayout {
+    /// Research/writing mode: a summary instead of individual tool rows.
+    KnowledgeWork,
+    /// The full developer interface, and the default.
+    #[default]
+    SoftwareEngineering,
+}
+
+impl InterfaceLayout {
+    /// The value stored under `[app] interface_layout`.
+    pub fn config_value(self) -> &'static str {
+        match self {
+            Self::KnowledgeWork => "knowledge",
+            Self::SoftwareEngineering => "software",
+        }
+    }
+
+    /// Read the stored value. An absent or unknown value is the default;
+    /// `knowledge` (and the longer `knowledge-work` spelling) selects the
+    /// simplified mode.
+    pub fn from_config(value: Option<&str>) -> Self {
+        match value.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+            Some("knowledge") | Some("knowledge-work") | Some("knowledge_work") => {
+                Self::KnowledgeWork
+            }
+            _ => Self::SoftwareEngineering,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::KnowledgeWork => "Knowledge Work",
+            Self::SoftwareEngineering => "Software Engineering",
+        }
+    }
+
+    pub fn is_knowledge_work(self) -> bool {
+        self == Self::KnowledgeWork
+    }
+}
+
 /// Per-pane conversation identity + composer draft + working directory.
 ///
 /// Each chat leaf pane owns a distinct conversation in the store plus its own

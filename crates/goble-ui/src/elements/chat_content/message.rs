@@ -61,6 +61,18 @@ pub struct ChatMessage {
     /// cache compares it instead of hashing the whole transcript: a streaming
     /// delta changes exactly one row's revision, so only that row rebuilds.
     pub revision: u64,
+    /// The short natural-language summary of this turn's tool run. It is
+    /// computed and stored by the app in **both** interface layouts, so
+    /// Knowledge Work can draw it and Software Engineering can ignore it
+    /// without rebuilding or recomputing history.
+    pub work_summary: Option<String>,
+    /// The run's first tool row's RFC3339 timestamp, when the store carried
+    /// one. The "Worked for …"/"Working for …" parent reads its clock from it.
+    pub work_started_at: Option<String>,
+    /// The run's last observed row's RFC3339 timestamp. `None` while the run is
+    /// still going, which is what the parent's live "Working for …" label
+    /// reads.
+    pub work_finished_at: Option<String>,
 }
 
 impl ChatMessage {
@@ -74,6 +86,9 @@ impl ChatMessage {
             artifacts: Vec::new(),
             id: None,
             revision: 0,
+            work_summary: None,
+            work_started_at: None,
+            work_finished_at: None,
         }
     }
 
@@ -100,6 +115,21 @@ impl ChatMessage {
     /// The `.goble` documents this turn created, newest first.
     pub fn with_artifacts(mut self, artifacts: Vec<ChatArtifact>) -> Self {
         self.artifacts = artifacts;
+        self
+    }
+
+    /// The turn's stored work-run record: its natural-language summary and the
+    /// span the parent row states. Set by the app when the transcript is
+    /// parsed, in both interface layouts.
+    pub fn with_work_run(
+        mut self,
+        summary: impl Into<String>,
+        started_at: Option<String>,
+        finished_at: Option<String>,
+    ) -> Self {
+        self.work_summary = Some(summary.into());
+        self.work_started_at = started_at;
+        self.work_finished_at = finished_at;
         self
     }
 

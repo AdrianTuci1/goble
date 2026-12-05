@@ -1,3 +1,4 @@
+use goble_core::harness::ToolCallStatus;
 use crate::elements::{
     AppContext, Element, LayoutContext, PaintContext, Point, SelectionMove, SelectionPoint,
     SizeConstraint,
@@ -69,6 +70,13 @@ impl Element for ChatView {
     /// frames itself while a child is still working.
     fn wants_animation(&self) -> bool {
         self.sub_agents.values().any(|row| row.is_running())
+            || (self.animations
+                && self.messages.iter().any(|message| {
+                    message
+                        .tool_calls
+                        .iter()
+                        .any(|call| matches!(call.status, ToolCallStatus::Pending | ToolCallStatus::Running))
+                }))
             || self
                 .reveal
                 .as_ref()

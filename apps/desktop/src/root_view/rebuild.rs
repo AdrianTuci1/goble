@@ -630,6 +630,8 @@ impl RootView {
                 remote_status: s.remote_status_line(),
                 remote_config_path: s.remote_config_path.clone(),
                 vim_mode: s.vim_mode,
+                interface_layout: s.interface_layout,
+                reduce_motion: s.reduce_motion,
                 auto_save_on_close: s.auto_save_on_close,
                 pending_close_pane: s.pending_close_pane,
                 pending_close_file: s.pending_close_file.clone(),

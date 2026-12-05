@@ -2507,3 +2507,165 @@ fn a_command_body_keeps_the_wheel_out_of_the_transcript() {
         "only the output moves, got {line_after:?} against {line_before:?}"
     );
 }
+
+/// The run's single parent row: "Worked for {duration}", owning the child rows
+/// at the section's indent, with no Working tail once the run has finished.
+#[test]
+fn a_finished_tool_run_sits_under_one_worked_for_parent() {
+    let app = AppContext::default();
+    let calls = vec![
+        call(
+            "read_file",
+            r#"{"path":"src/a.rs"}"#,
+            ToolCallStatus::Finished,
+            Some("fn a() {}"),
+        ),
+        call(
+            "run_command",
+            r#"{"command":"cargo test"}"#,
+            ToolCallStatus::Finished,
+            Some("ok"),
+        ),
+    ];
+    let key = format!("work-run:{}", tool_fold_key(&calls[0], 0));
+    let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, Vec::new())
+        .with_tool_calls(calls)
+        .with_tool_fold(Rc::new(RefCell::new(HashMap::from([(
+            key,
+            ToolDisplayMode::Expanded,
+        )]))))
+        .with_work_summary(Some("Explored 1 file and ran 1 command.".to_string()))
+        .with_work_span(
+            Some("2026-01-01T00:00:00Z".to_string()),
+            Some("2026-01-01T00:00:38Z".to_string()),
+        );
+    let commands = paint_bubble(&mut bubble, &app);
+    let header = run_origin(&commands, "Worked for 38s");
+    let child = run_origin(&commands, "Run cargo test");
+    assert!(
+        (child.x - header.x - crate::elements::chat_typography::BODY_INDENT).abs() < 0.5,
+        "the child indents under the parent, got {child:?} against {header:?}"
+    );
+    assert!(
+        !commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawText { text, .. } if text == "Working"
+        )),
+        "a finished run draws no Working tail"
+    );
+}
+
+/// Knowledge Work draws the stored summary on the same parent row and hides
+/// every individual tool row, even when the run is open in the fold map.
+#[test]
+fn knowledge_work_draws_only_the_stored_summary() {
+    let app = AppContext::default();
+    let calls = vec![call(
+        "read_file",
+        r#"{"path":"src/a.rs"}"#,
+        ToolCallStatus::Finished,
+        Some("fn a() {}"),
+    )];
+    let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, Vec::new())
+        .with_tool_calls(calls)
+        .with_knowledge_work(true)
+        .with_work_summary(Some("Explored 1 file.".to_string()))
+        .with_work_span(
+            Some("2026-01-01T00:00:00Z".to_string()),
+            Some("2026-01-01T00:00:38Z".to_string()),
+        );
+    let commands = paint_bubble(&mut bubble, &app);
+    assert!(
+        commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawText { text, .. } if text == "Explored 1 file."
+        )),
+        "the summary is the parent row's words: {commands:?}"
+    );
+    assert!(
+        !commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawText { text, .. } if text.starts_with("Read")
+        )),
+        "no individual tool row is drawn"
+    );
+    assert!(
+        !commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawText { text, .. } if text.starts_with("Worked for")
+        )),
+        "the summary replaces the duration label"
+    );
+}
+
+/// A running run states "Working for …", draws the indented Working tail, and
+/// shimmers its text and the tail; reduced motion and completed runs do not.
+#[test]
+fn a_running_run_draws_the_working_tail_and_shimmer() {
+    let app = AppContext::default();
+    let calls = vec![call(
+        "run_command",
+        r#"{"command":"cargo test"}"#,
+        ToolCallStatus::Running,
+        None,
+    )];
+    let key = format!("work-run:{}", tool_fold_key(&calls[0], 0));
+    let bubble = |animations: bool, phase: f32| {
+        let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, Vec::new())
+            .with_tool_calls(calls.clone())
+            .with_tool_fold(Rc::new(RefCell::new(HashMap::from([(
+                key.clone(),
+                ToolDisplayMode::Expanded,
+            )]))))
+            .with_animations(animations)
+            .with_spinner_phase(phase)
+            .with_work_summary(Some("Ran 1 command.".to_string()))
+            .with_work_span(Some(chrono::Utc::now().to_rfc3339()), None);
+        paint_bubble(&mut bubble, &app)
+    };
+
+    let lit = bubble(true, 0.2);
+    assert!(
+        lit.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawText { text, .. } if text.starts_with("Working for")
+        )),
+        "the parent states the live duration: {lit:?}"
+    );
+    let parent_x = run_origin(&lit, "Working for").x;
+    let tail_x = run_origin(&lit, "Working").x;
+    assert!(
+        (tail_x - parent_x - crate::elements::chat_typography::BODY_INDENT).abs() < 0.5,
+        "the Working tail indents like the children, got {tail_x} against {parent_x}"
+    );
+    let band_x = |commands: &[RenderCommand]| {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::FillRect { rect, color, .. } if color.a < 255 => Some(rect.min_x()),
+                _ => None,
+            })
+            .expect("the shimmer band is drawn")
+    };
+    let later = bubble(true, 0.75);
+    assert!(
+        band_x(&later) > band_x(&lit),
+        "the band moves with the frame phase"
+    );
+
+    let still = bubble(false, 0.2);
+    assert!(
+        !still.iter().any(|command| matches!(
+            command,
+            RenderCommand::FillRect { color, .. } if color.a < 255
+        )),
+        "reduced motion draws no sweep"
+    );
+    assert!(
+        still.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawText { text, .. } if text == "Working"
+        )),
+        "the tail itself remains"
+    );
+}

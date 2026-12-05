@@ -1853,6 +1853,13 @@ impl ChatView {
                     .with_sub_agents(self.sub_agents.clone())
                     .with_sub_agent_model(self.sub_agent_model.clone())
                     .with_spinner_phase(self.spinner_phase)
+                    .with_knowledge_work(self.knowledge_work)
+                    .with_animations(self.animations)
+                    .with_work_summary(message.work_summary.clone())
+                    .with_work_span(
+                        message.work_started_at.clone(),
+                        message.work_finished_at.clone(),
+                    )
                     .with_global_terminal_filter(self.global_terminal_filter.clone())
                     .with_on_copy_terminal(self.on_copy_terminal.clone())
                     .with_on_action(move |action| {
@@ -2597,7 +2604,11 @@ impl ChatView {
     pub(super) fn expand_latest_fold(&mut self) -> bool {
         let mut fold = self.tool_fold.borrow_mut();
         for message in self.messages.iter().rev() {
-            let targets = tool_fold_targets(&message.tool_calls, &*fold);
+            let targets = tool_fold_targets(
+                &message.tool_calls,
+                &*fold,
+                message.work_started_at.is_some() || message.work_summary.is_some(),
+            );
             for target in targets.into_iter().rev() {
                 match target {
                     ToolFoldTarget::Group { key, .. } => {
@@ -2638,7 +2649,11 @@ impl ChatView {
     pub(super) fn collapse_latest_fold(&mut self) -> bool {
         let mut fold = self.tool_fold.borrow_mut();
         for message in self.messages.iter().rev() {
-            let targets = tool_fold_targets(&message.tool_calls, &*fold);
+            let targets = tool_fold_targets(
+                &message.tool_calls,
+                &*fold,
+                message.work_started_at.is_some() || message.work_summary.is_some(),
+            );
             for target in targets.into_iter().rev() {
                 match target {
                     ToolFoldTarget::Group { key, .. } => {

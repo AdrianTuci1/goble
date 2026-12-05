@@ -133,6 +133,13 @@ pub struct ChatView {
     /// The shared spinner phase a running child's card advances with, so its
     /// mark turns with the pane's dock and footer.
     spinner_phase: f32,
+    /// Whether the transcript draws the Knowledge Work layout: one summary
+    /// row instead of the individual tool chain. The app reads it from
+    /// Settings → General → Interface layout (`Software Engineering` default).
+    knowledge_work: bool,
+    /// Whether ambient motion (the running tool text's shimmer) is on. The app
+    /// sets it from `[app] reduce_motion`; reduced motion draws a still row.
+    animations: bool,
     /// The whole-transcript filter, applied to every terminal block (filtered
     /// via a bar above the transcript). App-owned so it survives the rebuild.
     global_terminal_filter: Option<TerminalFilter>,
@@ -409,6 +416,8 @@ impl ChatView {
             sub_agents: HashMap::new(),
             sub_agent_model: String::new(),
             spinner_phase: 0.0,
+            knowledge_work: false,
+            animations: true,
             global_terminal_filter: None,
             on_copy_terminal: None,
             empty_title: None,

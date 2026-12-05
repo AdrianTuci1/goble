@@ -666,3 +666,83 @@ fn the_harnesss_internal_lookups_are_not_drawn() {
         "a step with nothing to show is not a message: {messages:?}"
     );
 }
+
+/// The work summary and the run's span are part of the parsed turn, not a
+/// rendering choice: both interface layouts resolve the same stored record, and
+/// flipping the layout leaves it untouched. The renderer only decides whether
+/// to draw it.
+#[test]
+fn the_work_summary_is_stored_in_both_interface_layouts() {
+    use crate::state::InterfaceLayout;
+
+    let calls = r#"[
+        {"id":"r1","name":"read_file","arguments":{"path":"src/a.rs"},"status":"finished"},
+        {"id":"r2","name":"read_file","arguments":{"path":"src/b.rs"},"status":"finished"},
+        {"id":"c1","name":"run_command","arguments":{"command":"cargo test"},"status":"finished"}
+    ]"#;
+    let rows = vec![
+        goble_desktop_service::ChatMessage {
+            id: "m1".into(),
+            role: "assistant".into(),
+            content: String::new(),
+            tool_calls: Some(calls.to_string()),
+            created_at: "2026-09-10T00:00:00Z".into(),
+        },
+        goble_desktop_service::ChatMessage {
+            id: "m2".into(),
+            role: "tool".into(),
+            content: "r1\nfn a() {}".into(),
+            tool_calls: None,
+            created_at: "2026-09-10T00:00:04Z".into(),
+        },
+        goble_desktop_service::ChatMessage {
+            id: "m3".into(),
+            role: "tool".into(),
+            content: "r2\nfn b() {}".into(),
+            tool_calls: None,
+            created_at: "2026-09-10T00:00:19Z".into(),
+        },
+        goble_desktop_service::ChatMessage {
+            id: "m4".into(),
+            role: "tool".into(),
+            content: "c1\nok".into(),
+            tool_calls: None,
+            created_at: "2026-09-10T00:00:38Z".into(),
+        },
+    ];
+    let messages = MessageParseCache::default().resolve(&rows);
+    assert_eq!(messages.len(), 1, "the tool rows fold into one reply");
+    let message = &messages[0];
+    assert_eq!(
+        message.work_summary.as_deref(),
+        Some("Explored 2 files and ran 1 command."),
+        "the summary is computed at parse time, in Software Engineering too"
+    );
+    assert_eq!(message.work_started_at.as_deref(), Some("2026-09-10T00:00:00Z"));
+    assert_eq!(
+        message.work_finished_at.as_deref(),
+        Some("2026-09-10T00:00:38Z"),
+        "the last tool result settles the run's observed span"
+    );
+
+    let mut state = UiState::mock();
+    state.push_active_message(message.clone());
+    let stored = state
+        .chat_messages
+        .last()
+        .and_then(|message| message.work_summary.clone())
+        .expect("the reply is in app state with its summary");
+    for layout in [
+        InterfaceLayout::KnowledgeWork,
+        InterfaceLayout::SoftwareEngineering,
+        InterfaceLayout::KnowledgeWork,
+    ] {
+        state.interface_layout = layout;
+        assert_eq!(
+            state.chat_messages.last().and_then(|m| m.work_summary.clone()),
+            Some(stored.clone()),
+            "switching to {} neither recomputes nor drops the stored summary",
+            layout.label()
+        );
+    }
+}

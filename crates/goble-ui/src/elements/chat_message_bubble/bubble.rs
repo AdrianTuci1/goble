@@ -220,6 +220,17 @@ pub struct ChatMessageBubble {
     sub_agent_model: String,
     /// The shared spinner phase a running sub-agent card's mark advances with.
     spinner_phase: f32,
+    /// Whether this transcript draws the Knowledge Work layout: the stored
+    /// work summary instead of the individual tool chain.
+    knowledge_work: bool,
+    /// Whether the running tool text and the Working tail shimmer.
+    animations: bool,
+    /// The app-stored summary of this turn's tool run, drawn in Knowledge Work.
+    work_summary: Option<String>,
+    /// The run's RFC3339 start/finish. `finished` is `None` while running, so
+    /// the parent row can state a live "Working for …".
+    work_started_at: Option<String>,
+    work_finished_at: Option<String>,
     /// The whole-transcript filter, applied to every terminal block.
     global_terminal_filter: Option<TerminalFilter>,
     on_copy_terminal: Option<Rc<RefCell<dyn FnMut(String) + 'static>>>,
@@ -250,6 +261,11 @@ impl ChatMessageBubble {
             sub_agents: HashMap::new(),
             sub_agent_model: String::new(),
             spinner_phase: 0.0,
+            knowledge_work: false,
+            animations: true,
+            work_summary: None,
+            work_started_at: None,
+            work_finished_at: None,
             global_terminal_filter: None,
             on_copy_terminal: None,
             origin_header: None,
@@ -382,6 +398,37 @@ impl ChatMessageBubble {
     /// with, so it turns with the pane's dock and footer.
     pub fn with_spinner_phase(mut self, phase: f32) -> Self {
         self.spinner_phase = phase;
+        self
+    }
+
+    /// Draw the Knowledge Work layout for this message: one natural-language
+    /// summary row in place of the tool chain.
+    pub fn with_knowledge_work(mut self, knowledge_work: bool) -> Self {
+        self.knowledge_work = knowledge_work;
+        self
+    }
+
+    /// Whether the running tool text and the Working tail may shimmer.
+    pub fn with_animations(mut self, animations: bool) -> Self {
+        self.animations = animations;
+        self
+    }
+
+    /// The app-stored summary of this turn's tool run. It is set in both
+    /// layouts; Software Engineering simply does not draw it.
+    pub fn with_work_summary(mut self, summary: Option<String>) -> Self {
+        self.work_summary = summary;
+        self
+    }
+
+    /// The run's span, used by the parent row's duration and live label.
+    pub fn with_work_span(
+        mut self,
+        started_at: Option<String>,
+        finished_at: Option<String>,
+    ) -> Self {
+        self.work_started_at = started_at;
+        self.work_finished_at = finished_at;
         self
     }
 
@@ -528,6 +575,11 @@ impl ChatMessageBubble {
                 &self.sub_agents,
                 &self.sub_agent_model,
                 self.spinner_phase,
+                self.knowledge_work,
+                self.animations,
+                self.work_summary.as_deref(),
+                self.work_started_at.as_deref(),
+                self.work_finished_at.as_deref(),
                 &self.on_action,
                 app,
             );

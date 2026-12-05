@@ -643,6 +643,8 @@ impl UiState {
             side_tab_add_menu_open: Rc::new(RefCell::new(false)),
             side_swipe_accum: Rc::new(RefCell::new(0.0)),
             send_immediately: false,
+            interface_layout: super::super::InterfaceLayout::default(),
+            reduce_motion: false,
             ssh_reconnect_prompt: None,
             floating_drag: Rc::new(RefCell::new(None)),
             live_executions: HashMap::new(),

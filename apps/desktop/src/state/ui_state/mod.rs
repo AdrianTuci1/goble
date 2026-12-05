@@ -1003,6 +1003,12 @@ pub struct UiState {
     pub side_swipe_accum: Rc<RefCell<f32>>,
     /// Send a prompt immediately while a turn runs instead of queueing it.
     pub send_immediately: bool,
+    /// Settings → General → Interface layout. Software Engineering is the
+    /// default; Knowledge Work draws the stored work summary instead of the
+    /// tool chain.
+    pub interface_layout: super::InterfaceLayout,
+    /// Whether ambient motion (the running tool shimmer, spinners) is off.
+    pub reduce_motion: bool,
     /// A saved host whose session just ended, offered for reconnect: the pane
     /// it ran in and the entry's name. Cleared by reconnecting or dismissing.
     pub ssh_reconnect_prompt: Option<(u64, String)>,

@@ -9,6 +9,7 @@
 mod bubble;
 mod image;
 mod quote_rail;
+mod shimmer;
 mod read_excerpt;
 #[cfg(test)]
 mod tests;

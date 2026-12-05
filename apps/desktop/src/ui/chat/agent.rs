@@ -568,6 +568,11 @@ pub fn build_agent_chat(
         .with_on_stop_running_work(on_stop_running_work)
         .with_sub_agent_model(controls.model.clone())
         .with_spinner_phase(session.work_dock_phase)
+        // The interface layout and motion choices are window-wide Settings
+        // values. The work summary is already on each message, so switching
+        // layouts only changes what this frame draws.
+        .with_knowledge_work(state.interface_layout.is_knowledge_work())
+        .with_animations(!state.reduce_motion)
         // The pane's work dock: drawn under the header, above the transcript.
         .with_work_dock(work_dock)
         // A link inside a paragraph dispatches `ChatAction::OpenUrl`; a

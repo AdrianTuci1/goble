@@ -457,6 +457,12 @@ pub struct UiSnapshot {
     /// Whether the rich input uses modal (vim) editing, and which pane states
     /// to read for the mode badge.
     pub vim_mode: bool,
+    /// Settings → General → Interface layout: which transcript presentation the
+    /// app draws. The stored work summary is already on each message, so this is
+    /// the only switch a live layout change flips.
+    pub interface_layout: crate::state::InterfaceLayout,
+    /// Whether ambient motion is suppressed (`[app] reduce_motion`).
+    pub reduce_motion: bool,
     /// Whether closing a file pane with unsaved edits saves it first instead
     /// of asking.
     pub auto_save_on_close: bool,

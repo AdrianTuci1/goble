@@ -23,6 +23,7 @@ mod sub_agent_panel;
 mod tests;
 mod tool_call;
 mod work_dock;
+mod work_summary;
 
 pub use artifact::ChatArtifact;
 pub use block::{group_fragments_into_blocks, ChatBlock, InlineSpan, InlineStyle};
@@ -40,6 +41,7 @@ pub use sub_agent::{format_elapsed, SubAgentRow, SubAgentRowStatus};
 pub use sub_agent_panel::SubAgentPanel;
 pub use tool_call::{tool_fold_key, ToolCall, ToolDisplayMode};
 pub use work_dock::{WorkDock, WorkGroup, WorkRow, WorkSection};
+pub use work_summary::summarize_tool_calls;
 
 /// The elapsed time a sub-agent row states, shared by the transcript row's
 /// status line and the strip's own column so the two read the same clock.

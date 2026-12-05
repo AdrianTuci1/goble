@@ -274,6 +274,7 @@ pub fn make_actions(
     let desktop_toggle_star = desktop.clone();
     let on_session_rename_start = Rc::clone(&state);
     let on_session_rename_draft = Rc::clone(&state);
+    let on_session_rename_caret = Rc::clone(&state);
     let on_session_rename_commit = Rc::clone(&state);
     let desktop_session_rename_commit = desktop.clone();
     let on_session_rename_cancel = Rc::clone(&state);
@@ -2828,6 +2829,13 @@ pub fn make_actions(
         on_session_rename_draft: Rc::new(RefCell::new(move |draft: String| {
             on_session_rename_draft.borrow_mut().rename_draft(draft);
         })),
+        on_session_rename_caret: Rc::new(RefCell::new(
+            move |caret: usize, scroll: f32, select_all: bool| {
+                on_session_rename_caret
+                    .borrow_mut()
+                    .rename_caret(caret, scroll, select_all);
+            },
+        )),
         on_session_rename_commit: Rc::new(RefCell::new(move || {
             on_session_rename_commit
                 .borrow_mut()

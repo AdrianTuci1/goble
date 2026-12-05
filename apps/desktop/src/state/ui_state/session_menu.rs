@@ -133,7 +133,7 @@ pub struct ToastNotice {
 
 /// The "Rename conversation" dialog's state: the conversation it names, the
 /// draft, whether the field has the focus, and an inline error kept on failure.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SidebarRename {
     pub id: String,
     pub draft: String,
@@ -146,6 +146,12 @@ pub struct SidebarRename {
     /// keystroke the caret/selection belongs to the field, or deleting and
     /// typing would re-select on every rebuild.
     pub select_all: bool,
+    /// The insertion point, persisted so the per-frame element rebuild keeps
+    /// Arrow/Home/End movement instead of resetting the caret to the end.
+    pub caret: usize,
+    /// The horizontal scroll offset of the one-line editor, persisted for the
+    /// same reason: a caret at either end must stay visible.
+    pub scroll: f32,
 }
 
 /// The stop-and-archive confirmation's state: the conversation, the honest
@@ -258,6 +264,7 @@ impl UiState {
         else {
             return;
         };
+        let caret = name.chars().count();
         self.sidebar_rename = Some(SidebarRename {
             id: id.to_string(),
             draft: name,
@@ -265,6 +272,8 @@ impl UiState {
             error: None,
             inline: false,
             select_all: true,
+            caret,
+            scroll: 0.0,
         });
     }
 
@@ -280,6 +289,7 @@ impl UiState {
         else {
             return;
         };
+        let caret = name.chars().count();
         self.sidebar_rename = Some(SidebarRename {
             id: id.to_string(),
             draft: name,
@@ -287,15 +297,29 @@ impl UiState {
             error: None,
             inline: true,
             select_all: true,
+            caret,
+            scroll: 0.0,
         });
     }
 
     /// Replace the Rename dialog's draft.
     pub fn rename_draft(&mut self, draft: String) {
         if let Some(rename) = self.sidebar_rename.as_mut() {
+            rename.caret = rename.caret.min(draft.chars().count());
             rename.draft = draft;
             rename.error = None;
             rename.select_all = false;
+        }
+    }
+
+    /// The inline editor's caret moved (arrow/Home/End/click) or an edit
+    /// changed the selection and scroll. Stored beside the draft so the next
+    /// frame's rebuilt field starts exactly where this one ended.
+    pub fn rename_caret(&mut self, caret: usize, scroll: f32, select_all: bool) {
+        if let Some(rename) = self.sidebar_rename.as_mut() {
+            rename.caret = caret.min(rename.draft.chars().count());
+            rename.scroll = scroll.max(0.0);
+            rename.select_all = select_all;
         }
     }
 

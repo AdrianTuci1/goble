@@ -4760,7 +4760,7 @@ mod tests {
             goble_ui::theme::Theme::light(),
         ] {
             let mut app = AppContext::default();
-            app.theme = theme;
+            app.theme = theme.clone();
             let (mut root, state, _dir) = app_root_for(&app);
             let size = vec2f(1200.0, 800.0);
             {
@@ -5416,6 +5416,339 @@ mod tests {
             s.conversations[0].name, "Beta title",
             "Escape keeps the name"
         );
+    }
+
+    /// 1217-1220: the inline editor is one clipped line. Entry selects the
+    /// whole title once and pins the view at its beginning; Right/End scroll a
+    /// long title to its end and Home returns to the start; a later frame with
+    /// the same state does not re-select. Dark and light.
+    #[test]
+    fn the_inline_title_selects_once_and_scrolls_with_the_caret() {
+        let title = "Logic Pro MCP Control and Deep House Production Session with Arrangement Notes";
+        for theme in [goble_ui::theme::Theme::dark(), goble_ui::theme::Theme::light()] {
+            let mut app = AppContext::default();
+            app.theme = theme.clone();
+            let (mut root, state, _dir) = app_root_for(&app);
+            {
+                let mut s = state.borrow_mut();
+                s.conversations = vec![goble_ui::ConversationEntry::new(
+                    "title-id",
+                    title,
+                    "",
+                    "1d",
+                )];
+                s.selected_id = Some("title-id".to_string());
+            }
+            let size = vec2f(900.0, 700.0);
+            let commands = render_element(&mut root, size, &app);
+            let origin = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText { origin, text, .. }
+                        if text.starts_with("Logic Pro") && origin.y < crate::ui::chrome::CHROME_HEIGHT =>
+                    {
+                        Some(*origin)
+                    }
+                    _ => None,
+                })
+                .expect("the resting topbar title");
+            click(&mut root, &app, origin + vec2f(4.0, 4.0));
+
+            let commands = render_element(&mut root, size, &app);
+            let clip = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::ClipRect(rect)
+                        if rect.min_y() < crate::ui::chrome::CHROME_HEIGHT
+                            && rect.width() > 20.0
+                            && rect.height() < 28.0 =>
+                    {
+                        Some(*rect)
+                    }
+                    _ => None,
+                })
+                .expect("the one-line title viewport");
+            let run = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText {
+                        origin,
+                        text,
+                        max_width,
+                        ..
+                    } if text.starts_with("Logic Pro") && origin.y < crate::ui::chrome::CHROME_HEIGHT => {
+                        Some((*origin, *max_width))
+                    }
+                    _ => None,
+                })
+                .expect("the title run");
+            assert!(
+                run.1.is_infinite(),
+                "the title stays one unwrapped line ({theme:?})"
+            );
+            assert!(
+                (run.0.x - clip.min_x()).abs() < 0.5,
+                "entry shows the beginning of the title ({theme:?}): {:?} vs {clip:?}",
+                run.0
+            );
+            {
+                let s = state.borrow();
+                let rename = s.sidebar_rename.as_ref().expect("the inline editor");
+                assert!(rename.select_all, "entry selects the title once ({theme:?})");
+                assert_eq!(rename.scroll, 0.0, "entry starts at offset 0 ({theme:?})");
+                assert_eq!(
+                    rename.caret,
+                    title.chars().count(),
+                    "entry keeps the selection's insertion point at the end ({theme:?})"
+                );
+            }
+
+            // Right-arrow clears the one-time selection and reveals the end.
+            let mut ctx = EventContext::default();
+            let _ = root.dispatch_event(
+                &DispatchedEvent::KeyDown {
+                    key: "ArrowRight".to_string(),
+                    modifiers: Default::default(),
+                },
+                &mut ctx,
+                &app,
+            );
+            let (caret, scroll, selected) = {
+                let s = state.borrow();
+                let rename = s.sidebar_rename.as_ref().unwrap();
+                (rename.caret, rename.scroll, rename.select_all)
+            };
+            assert!(!selected, "the selection is cleared after the move ({theme:?})");
+            assert_eq!(caret, title.chars().count(), "Right lands at the end ({theme:?})");
+            assert!(scroll > 0.0, "the field scrolls to show the end ({theme:?})");
+
+            let commands = render_element(&mut root, size, &app);
+            let clip = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::ClipRect(rect)
+                        if rect.min_y() < crate::ui::chrome::CHROME_HEIGHT
+                            && rect.width() > 20.0
+                            && rect.height() < 28.0 =>
+                    {
+                        Some(*rect)
+                    }
+                    _ => None,
+                })
+                .expect("the one-line viewport");
+            let beam = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::FillRect { rect, color, .. }
+                        if *color == app.theme.color(ColorToken::Focus)
+                            && (rect.width() - 1.0).abs() < 0.5
+                            && rect.height() > 10.0 =>
+                    {
+                        Some(*rect)
+                    }
+                    _ => None,
+                })
+                .expect("the title caret");
+            assert!(
+                beam.min_x() >= clip.min_x() - 0.5 && beam.max_x() <= clip.max_x() + 0.5,
+                "the end caret is visible inside the clipped box ({theme:?}): \
+                 {beam:?} vs {clip:?}"
+            );
+
+            // A later frame from the same state is not re-selected.
+            let _ = render_element(&mut root, size, &app);
+            assert!(
+                !state
+                    .borrow()
+                    .sidebar_rename
+                    .as_ref()
+                    .unwrap()
+                    .select_all,
+                "select_all does not come back every frame ({theme:?})"
+            );
+
+            // Home returns to the start with offset 0.
+            let _ = root.dispatch_event(
+                &DispatchedEvent::KeyDown {
+                    key: "Home".to_string(),
+                    modifiers: Default::default(),
+                },
+                &mut ctx,
+                &app,
+            );
+            let (caret, scroll) = {
+                let s = state.borrow();
+                let rename = s.sidebar_rename.as_ref().unwrap();
+                (rename.caret, rename.scroll)
+            };
+            assert_eq!(caret, 0, "Home lands at the start ({theme:?})");
+            assert_eq!(scroll, 0.0, "Home clears the scroll ({theme:?})");
+            let commands = render_element(&mut root, size, &app);
+            let clip = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::ClipRect(rect)
+                        if rect.min_y() < crate::ui::chrome::CHROME_HEIGHT
+                            && rect.width() > 20.0
+                            && rect.height() < 28.0 =>
+                    {
+                        Some(*rect)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            let start = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText { origin, text, .. }
+                        if text.starts_with("Logic Pro")
+                            && origin.y < crate::ui::chrome::CHROME_HEIGHT =>
+                    {
+                        Some(*origin)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            assert!(
+                (start.x - clip.min_x()).abs() < 0.5,
+                "Home shows the beginning again ({theme:?}): {start:?} vs {clip:?}"
+            );
+
+            // End scrolls back to the far end.
+            let _ = root.dispatch_event(
+                &DispatchedEvent::KeyDown {
+                    key: "End".to_string(),
+                    modifiers: Default::default(),
+                },
+                &mut ctx,
+                &app,
+            );
+            let (caret, scroll) = {
+                let s = state.borrow();
+                let rename = s.sidebar_rename.as_ref().unwrap();
+                (rename.caret, rename.scroll)
+            };
+            assert_eq!(caret, title.chars().count(), "End lands at the end ({theme:?})");
+            assert!(scroll > 0.0, "End scrolls the field ({theme:?})");
+        }
+    }
+
+    /// 1220/1221: the editor keeps the resting pill's width exactly, and in a
+    /// narrow window its clipped text stops before the More control. Dark and
+    /// light.
+    #[test]
+    fn the_inline_title_matches_the_pill_and_never_reaches_more() {
+        let title = "Logic Pro MCP Control and Deep House Production Session with Arrangement Notes";
+        for theme in [goble_ui::theme::Theme::dark(), goble_ui::theme::Theme::light()] {
+            let mut app = AppContext::default();
+            app.theme = theme.clone();
+            let (mut root, state, _dir) = app_root_for(&app);
+            {
+                let mut s = state.borrow_mut();
+                s.conversations = vec![goble_ui::ConversationEntry::new(
+                    "title-id",
+                    title,
+                    "",
+                    "1d",
+                )];
+                s.selected_id = Some("title-id".to_string());
+                let pane = s.active_pane_id;
+                s.pane_runtime.entry(pane).or_default().messages = vec![
+                    ChatMessage::new(ChatRole::User, vec![ChatFragment::text("Hello")]),
+                ];
+            }
+            let size = vec2f(760.0, 600.0);
+            let commands = render_element(&mut root, size, &app);
+            let origin = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText { origin, text, .. }
+                        if text.starts_with("Logic Pro") && origin.y < crate::ui::chrome::CHROME_HEIGHT =>
+                    {
+                        Some(*origin)
+                    }
+                    _ => None,
+                })
+                .expect("the resting title");
+            // Hovering draws the resting pill's rounded band, whose width is
+            // the width the editor must keep.
+            let hovered = render_at(&mut root, &app, size, origin + vec2f(4.0, 4.0));
+            let pill = hovered
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::FillRect { rect, color, .. }
+                        if *color == app.theme.color(ColorToken::Selected)
+                            && rect.min_y() < crate::ui::chrome::CHROME_HEIGHT
+                            && rect.height() > 20.0
+                            && rect.height() < 30.0
+                            && rect.width() > 20.0 =>
+                    {
+                        Some(*rect)
+                    }
+                    _ => None,
+                })
+                .expect("the hovered resting pill");
+
+            click(&mut root, &app, origin + vec2f(4.0, 4.0));
+            let commands = render_element(&mut root, size, &app);
+            let clip = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::ClipRect(rect)
+                        if rect.min_y() < crate::ui::chrome::CHROME_HEIGHT
+                            && rect.width() > 20.0
+                            && rect.height() < 28.0 =>
+                    {
+                        Some(*rect)
+                    }
+                    _ => None,
+                })
+                .expect("the editor viewport");
+            assert!(
+                ((clip.width() + 20.0) - pill.width()).abs() < 1.5,
+                "the editor is the resting pill's width ({theme:?}): \
+                 editor {:.1} vs pill {:.1}",
+                clip.width() + 20.0,
+                pill.width()
+            );
+            let more = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawIcon { origin, name, .. }
+                        if name == "ellipsis-vertical" && origin.y < crate::ui::chrome::CHROME_HEIGHT =>
+                    {
+                        Some(*origin)
+                    }
+                    _ => None,
+                })
+                .expect("the More button");
+            assert!(
+                clip.max_x() + 10.0 < more.x,
+                "the clipped title stops before More in a narrow window ({theme:?}): \
+                 clip ends {:.1}, More glyph at {:.1}",
+                clip.max_x() + 10.0,
+                more.x
+            );
+            let run = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText {
+                        origin,
+                        text,
+                        max_width,
+                        ..
+                    } if text.starts_with("Logic Pro") && origin.y < crate::ui::chrome::CHROME_HEIGHT => {
+                        Some((*origin, *max_width))
+                    }
+                    _ => None,
+                })
+                .expect("the edited title");
+            assert!(run.1.is_infinite(), "the edited title is one line ({theme:?})");
+            assert!(
+                run.0.x >= clip.min_x() - 0.5,
+                "the title starts inside its clip ({theme:?})"
+            );
+        }
     }
 
     /// 203/206: the open review panel's trailing cluster is exactly the More

@@ -375,6 +375,7 @@ pub fn build_chrome_row(
         let on_submit = actions.on_session_rename_commit.clone();
         let on_cancel = actions.on_session_rename_cancel.clone();
         let on_blur = actions.on_session_rename_commit.clone();
+        let on_caret = actions.on_session_rename_caret.clone();
         // Editing keeps the title's exact footprint: no input frame, surface
         // or border — the bare text line is drawn in place, with only the
         // caret appearing to show that it is editable.
@@ -384,13 +385,19 @@ pub fn build_chrome_row(
             .with_focused(rename.focused)
             .with_select_all(rename.select_all)
             .with_plain(true)
-            // Fill exactly the narrowed editor box: a natural-width input
-            // would paint its plain background past the box, under the More
-            // button, on a narrow window.
+            // Fill exactly the narrowed editor box, but keep the value on one
+            // natural-width line inside it: the line scrolls/clips rather
+            // than wrapping to a second row or painting under More.
             .with_full_width(true)
+            .with_line_scroll(true)
+            .with_caret(rename.caret)
+            .with_scroll(rename.scroll)
             .with_font_size(14.5)
             .with_font_weight(FontWeight::Regular)
             .with_on_change(move |value| (on_change.borrow_mut())(value))
+            .with_on_caret_change(move |caret, scroll, select_all| {
+                (on_caret.borrow_mut())(caret, scroll, select_all)
+            })
             .with_on_submit(move || (on_submit.borrow_mut())())
             .with_on_focus_change(move |focused| {
                 if !focused {
@@ -419,18 +426,37 @@ pub fn build_chrome_row(
             + (controls as f32 + 1.0) * CONTROL_SPACING
             + update_w
             + 12.0;
-        // The editor uses the SAME narrowed box as the resting title; at a
+        // The editor uses the SAME narrowed box and the SAME visible width as
+        // the resting pill: the truncated label plus its 10 pt insets. At a
         // narrow width it must not jump to a wide minimum.
-        let available = if state.window_size.x > 0.0 {
+        let known_width = state.window_size.x > 0.0;
+        let box_max = if known_width {
             (state.window_size.x - sidebar_width - reserved).max(40.0)
         } else {
-            360.0
+            10_000.0
         };
-        // Match the resting pill's VISIBLE width (truncated label + its 10pt
-        // insets), not the whole free slot.
-        let max_chars = (available / 8.5).floor() as usize;
-        let shown_chars = rename.draft.chars().count().min(max_chars).max(1);
-        let editor_width = (shown_chars as f32 * 8.5 + 20.0).min(available);
+        let max_chars = if known_width {
+            (box_max / 8.5).floor() as usize
+        } else {
+            64
+        };
+        let shown = if max_chars < 4 {
+            String::new()
+        } else {
+            truncate_label(&rename.draft, max_chars)
+        };
+        let natural_width = if shown.is_empty() {
+            20.0
+        } else {
+            advance_width(
+                &shown,
+                14.5,
+                FontWeight::Regular,
+                FontFamily::System,
+                false,
+            ) + 20.0
+        };
+        let editor_width = natural_width.min(box_max);
         let editor = ConstrainedBox::new(editor)
             .with_width(editor_width)
             .with_height(26.0)
@@ -478,21 +504,40 @@ pub fn build_chrome_row(
             + update_w
             + 12.0;
         let known_width = state.window_size.x > 0.0;
-        let title_width = if known_width {
-            (state.window_size.x - sidebar_width - reserved).max(0.0)
+        let box_max = if known_width {
+            (state.window_size.x - sidebar_width - reserved).max(40.0)
         } else {
             10_000.0
         };
         let max_chars = if known_width {
-            (title_width / 8.5).floor() as usize
+            (box_max / 8.5).floor() as usize
         } else {
             64
         };
-        let label: Box<dyn Element> = if max_chars < 4 {
+        let label_text = if max_chars < 4 {
+            String::new()
+        } else {
+            truncate_label(&name, max_chars)
+        };
+        // The same measured visible width the inline editor uses, so entering
+        // edit mode does not move the text or resize the box.
+        let pill_width = if label_text.is_empty() {
+            20.0
+        } else {
+            advance_width(
+                &label_text,
+                14.5,
+                FontWeight::Regular,
+                FontFamily::System,
+                false,
+            ) + 20.0
+        }
+        .min(box_max);
+        let label: Box<dyn Element> = if label_text.is_empty() {
             Empty::new().finish()
         } else {
             Clipped::new(
-                Text::new(truncate_label(&name, max_chars))
+                Text::new(label_text)
                     .with_font_size(14.5)
                     .with_weight(FontWeight::Regular)
                     .with_theme_color(ColorToken::Text, app)
@@ -504,6 +549,7 @@ pub fn build_chrome_row(
         // No chip at rest: the title is plain text and the rounded band only
         // appears under the pointer (where the tooltip names the action).
         let pill = HoverRow::new(label)
+            .with_fill_width()
             .with_hover_token(ColorToken::Selected)
             // Same total vertical padding: the text sits 3px higher inside the
             // pill without changing the pill's box.
@@ -520,7 +566,7 @@ pub fn build_chrome_row(
         // narrow window the pill shrinks (and its label clips) instead of
         // running under the buttons.
         let pill = ConstrainedBox::new(pill)
-            .with_max_width(title_width.max(40.0))
+            .with_width(pill_width)
             .with_height(26.0)
             .finish();
         Flex::row()

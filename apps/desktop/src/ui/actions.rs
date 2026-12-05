@@ -383,6 +383,8 @@ pub struct UiActions {
     pub on_inline_title_rename: Rc<RefCell<dyn FnMut(String)>>,
     /// The Rename dialog's draft changed.
     pub on_session_rename_draft: Rc<RefCell<dyn FnMut(String)>>,
+    /// The inline title editor's caret/scroll/selection changed.
+    pub on_session_rename_caret: Rc<RefCell<dyn FnMut(usize, f32, bool)>>,
     /// Commit the Rename dialog (Enter or its Rename button).
     pub on_session_rename_commit: Rc<RefCell<dyn FnMut()>>,
     /// Cancel the Rename dialog (Escape or its backdrop).

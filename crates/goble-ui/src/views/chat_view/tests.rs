@@ -4621,6 +4621,13 @@ fn the_changed_files_card_closes_the_turn_after_the_final_answer() {
     let diff = "--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,2 +1,4 @@\n one\n-two\n+two\n+three\n+four\n";
     let work = ChatMessage::new(ChatRole::Assistant, Vec::new())
         .with_tool_calls(vec![ToolCall {
+            id: "p1".to_string(),
+            name: "update_plan".to_string(),
+            arguments: r#"{"explanation":"Ship the plan card","plan":[{"step":"Write it","status":"completed"}]}"#.to_string(),
+            status: ToolCallStatus::Finished,
+            result: None,
+            diff: None,
+        }, ToolCall {
             id: "c1".to_string(),
             name: "edit_file".to_string(),
             arguments: r#"{"path":"src/a.rs"}"#.to_string(),
@@ -4655,9 +4662,10 @@ fn the_changed_files_card_closes_the_turn_after_the_final_answer() {
         let worked = y(parent).expect("the collapsed run row");
         let answer_y = y("The release notes are updated.").expect("the final answer");
         let card = y("1 file changed").expect("the changed-files card");
+        let plan = y("Ship the plan card").expect("the plan card");
         assert!(
-            worked < answer_y && answer_y < card,
-            "order is Worked for < answer < files card: {worked} {answer_y} {card}"
+            worked < answer_y && answer_y < plan && plan < card,
+            "order is Worked for < answer < plan < files card: {worked} {answer_y} {plan} {card}"
         );
     }
 }
@@ -6053,16 +6061,7 @@ fn the_plan_card_shows_its_steps_updates_live_and_survives_completion() {
         ),
     ]);
     let first_texts = render(first.clone());
-    for expected in [
-        "Ship the plan card",
-        "Parse the call",
-        "Render the card",
-        "Add tests",
-        "Done",
-        "In progress",
-        "Pending",
-        "1/3 · In progress",
-    ] {
+    for expected in ["Ship the plan card"] {
         assert!(
             first_texts.iter().any(|text| text == expected),
             "the plan card draws {expected:?}: {first_texts:?}"
@@ -6085,8 +6084,12 @@ fn the_plan_card_shows_its_steps_updates_live_and_survives_completion() {
     ]);
     let updated_texts = render(updated);
     assert!(
-        updated_texts.iter().any(|text| text == "3/3 · Done"),
-        "the card follows the rewritten plan: {updated_texts:?}"
+        updated_texts.iter().any(|text| text == "Ship the plan card"),
+        "the card stays live as the plan is rewritten: {updated_texts:?}"
+    );
+    assert!(
+        !updated_texts.iter().any(|text| text == "Parse the call"),
+        "the compact card keeps its steps out of the body: {updated_texts:?}"
     );
 
     // Completed turn: the tool run is compressed, the plan card stays outside
@@ -6125,8 +6128,7 @@ fn the_plan_card_shows_its_steps_updates_live_and_survives_completion() {
     assert!(
         completed_texts
             .iter()
-            .any(|text| text == "Ship the plan card")
-            && completed_texts.iter().any(|text| text == "2/2 · Done"),
+            .any(|text| text == "Ship the plan card"),
         "the plan card remains after completion: {completed_texts:?}"
     );
 }

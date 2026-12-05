@@ -8,7 +8,7 @@
 
 mod bubble;
 mod image;
-mod plan_card;
+pub(crate) mod plan_card;
 mod quote_rail;
 mod shimmer;
 mod read_excerpt;

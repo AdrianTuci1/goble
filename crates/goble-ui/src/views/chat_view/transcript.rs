@@ -1987,19 +1987,21 @@ impl ChatView {
                     .rposition(|message| message.role == ChatRole::User)
                     .map(|index| index + 1)
                     .unwrap_or(0);
-                let turn_messages = self
+                let turn_messages: Vec<&ChatMessage> = self
                     .messages
                     .iter()
                     .skip(turn_start)
-                    .filter(|message| message.role == ChatRole::Assistant);
+                    .filter(|message| message.role == ChatRole::Assistant)
+                    .collect();
                 let turn_artifacts: Vec<_> = turn_messages
-                    .clone()
+                    .iter()
                     .rev()
                     .flat_map(|message| message.artifacts.iter().cloned())
                     .collect();
                 let summary = turn_messages
+                    .iter()
                     .rev()
-                    .find_map(changed_files_for_message)
+                    .find_map(|message| changed_files_for_message(message))
                     .filter(|summary| !summary.is_empty());
                 let mut closing =
                     Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
@@ -2010,6 +2012,22 @@ impl ChatView {
                 let on_open = self.on_open_artifact.clone().unwrap_or_else(|| {
                     Rc::new(RefCell::new(|_: String| {})) as Rc<RefCell<dyn FnMut(String)>>
                 });
+                // The plan closes the turn between the final answer and the
+                // files-changed card: it is not part of the collapsed run.
+                if let Some(plan) = turn_messages
+                    .iter()
+                    .rev()
+                    .find_map(|message| message.plan.clone())
+                {
+                    closing = closing.with_child(
+                        crate::elements::chat_message_bubble::plan_card::build_plan_card(
+                            app,
+                            &plan,
+                            Rc::clone(&on_open),
+                        ),
+                    );
+                    has_closing = true;
+                }
                 for artifact in &turn_artifacts {
                     closing = closing.with_child(build_artifact_card(
                         app,

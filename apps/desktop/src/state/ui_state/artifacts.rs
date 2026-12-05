@@ -294,7 +294,7 @@ impl UiState {
             });
         let now = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
         let title = plan.title.clone();
-        let preview = plan.summary();
+        let preview = plan.progress();
         let records = self
             .conversation_artifacts
             .entry(conversation_id.to_string())
@@ -418,7 +418,7 @@ fn plan_artifact_for_messages(
         display_path: path,
         conversation_id: conversation_id.to_string(),
         title: plan.title.clone(),
-        preview: plan.summary(),
+        preview: plan.progress(),
         created_at,
         updated_at,
         source: ArtifactSource::Plan,

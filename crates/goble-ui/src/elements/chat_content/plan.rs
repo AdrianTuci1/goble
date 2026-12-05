@@ -103,6 +103,8 @@ pub struct ChatPlan {
     /// The plan's title: the tool's title/explanation, or the Markdown
     /// document's first heading, or `Plan`.
     pub title: String,
+    /// The plan's prose description, when the tool supplied one.
+    pub description: String,
     pub steps: Vec<PlanStep>,
 }
 
@@ -199,7 +201,7 @@ impl ChatPlan {
     }
 
     /// A short, honest status line for the Artifacts row and the card header.
-    pub fn summary(&self) -> String {
+    pub fn progress(&self) -> String {
         format!(
             "{}/{} · {}",
             self.done_count(),
@@ -214,6 +216,8 @@ impl ChatPlan {
             object,
             &["title", "name", "summary", "explanation", "description"],
         );
+        let description = string_field(object, &["summary", "description", "explanation"])
+            .unwrap_or_default();
         if let Some(array) = ["todos", "plan", "steps", "items"]
             .iter()
             .find_map(|field| object.get(*field).and_then(Value::as_array))
@@ -223,6 +227,7 @@ impl ChatPlan {
                 return Some(Self {
                     key: key.to_string(),
                     title: fallback_title.unwrap_or_else(|| "Plan".to_string()),
+                    description,
                     steps,
                 });
             }
@@ -242,6 +247,7 @@ impl ChatPlan {
             title: fallback_title
                 .or(markdown_title)
                 .unwrap_or_else(|| "Plan".to_string()),
+            description,
             steps,
         })
     }
@@ -474,6 +480,6 @@ mod tests {
         ))
         .expect("a plan");
         assert_eq!(plan.artifact_path(), "plan:call-9");
-        assert_eq!(plan.summary(), "0/1 · Pending");
+        assert_eq!(plan.progress(), "0/1 · Pending");
     }
 }

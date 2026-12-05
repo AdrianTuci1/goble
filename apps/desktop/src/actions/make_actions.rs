@@ -1669,10 +1669,20 @@ pub fn make_actions(
                 // conversation's row could be written.
                 state.pane_controls_mut(pane_id).environment = medium_id.clone();
             } else if known {
-                // A pane with no environment of its own — every local pane — keeps
-                // selecting the window's environment, which is what its turns run
-                // on. An unknown id changes nothing; the menu still closes.
+                // A pane with no environment of its own — every local pane —
+                // selects the window's environment, which is what its turns run
+                // on. The tab it sits in carries that environment too, so the
+                // composer chip names the choice the user just made. An unknown
+                // id changes nothing; the menu still closes.
                 let _ = on_select_medium.borrow_mut().select_medium(&medium_id);
+                let mut state = on_select_harness_state.borrow_mut();
+                if let Some(space) = state
+                    .spaces
+                    .iter_mut()
+                    .find(|space| space.leaf_kind(pane_id).is_some())
+                {
+                    space.medium = medium_id.clone();
+                }
             }
             let mut state = on_select_harness_state.borrow_mut();
             {

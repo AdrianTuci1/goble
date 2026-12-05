@@ -730,12 +730,26 @@ impl PageSearch {
     }
 }
 
+/// A page body that is not made of the generic settings sections. The
+/// Environment page is the DSH composition — two heading rows with count
+/// badges and primary actions, explanatory copy, and one bordered list card
+/// each — so it is built from elements rather than forced through the
+/// label/control row model.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PageBody {
+    #[default]
+    Standard,
+    Environment,
+}
+
 /// One page: its sections plus the header line under the title.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PageModel {
     pub sections: Vec<SectionModel>,
     /// A page-level search field drawn above the sections.
     pub search: Option<PageSearch>,
+    /// The page's own body when it is not a list of standard sections.
+    pub body: PageBody,
 }
 
 impl PageModel {
@@ -743,11 +757,17 @@ impl PageModel {
         Self {
             sections,
             search: None,
+            body: PageBody::Standard,
         }
     }
 
     pub fn with_search(mut self, search: PageSearch) -> Self {
         self.search = Some(search);
+        self
+    }
+
+    pub fn with_body(mut self, body: PageBody) -> Self {
+        self.body = body;
         self
     }
 

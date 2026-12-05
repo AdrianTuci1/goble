@@ -104,12 +104,20 @@ impl Fixture {
     }
 
     fn dispatch(&self, action: SettingsAction) {
-        let actions = crate::actions::settings_actions::make_settings_actions(
+        let actions = self.actions();
+        (actions.dispatch.borrow_mut())(action);
+    }
+
+    fn actions(&self) -> crate::ui::settings::SettingsActions {
+        crate::actions::settings_actions::make_settings_actions(
             std::rc::Rc::clone(&self.state),
             Some(Arc::clone(&self.desktop)),
             std::rc::Rc::new(std::cell::RefCell::new(crate::media::MediaState::mock())),
-        );
-        (actions.dispatch.borrow_mut())(action);
+        )
+    }
+
+    fn dispatch_closure(&self) -> std::rc::Rc<std::cell::RefCell<dyn FnMut(SettingsAction)>> {
+        self.actions().dispatch
     }
 
     fn model(&self, page: SettingsCategory) -> pages::PageModel {
@@ -176,7 +184,7 @@ fn every_page_renders_from_a_real_config_file() {
         (SettingsCategory::Agent, "Approval"),
         (SettingsCategory::Environments, "Add a group"),
         (SettingsCategory::Hosts, "Saved hosts"),
-        (SettingsCategory::Secrets, "Vault"),
+        (SettingsCategory::Secrets, "Network secrets"),
         (SettingsCategory::Shortcuts, "Keyboard"),
         (SettingsCategory::Updates, "This build"),
         (SettingsCategory::Advanced, "config.toml"),
@@ -387,8 +395,9 @@ fn unavailable_rows_are_disabled_and_honest() {
     // cover.
     let providers = fixture.drawn_text(SettingsCategory::Providers);
     assert!(drawn_contains(&providers, "Sign in with Codex"));
-    let secrets = fixture.drawn_text(SettingsCategory::Secrets);
-    assert!(drawn_contains(&secrets, "1Password"));
+    let environment = fixture.drawn_text(SettingsCategory::Secrets);
+    assert!(drawn_contains(&environment, "Network secrets"));
+    assert!(drawn_contains(&environment, "Environment variables"));
     // The model is honest about the binding, not just the render: a disabled
     // row reports `disabled`.
     let model = fixture.model(SettingsCategory::Shortcuts);
@@ -1147,8 +1156,12 @@ fn every_settings_page_has_a_five_to_seven_word_header_description() {
         let description = page.description().trim();
         assert!(!description.is_empty(), "page {page:?} has no description");
         let words = description.split_whitespace().count();
+        // The Environment page keeps the DSH reference copy verbatim, which is
+        // longer than the five-to-seven-word rule the short pages follow.
+        let reference_copy = *page == SettingsCategory::Secrets
+            && description == crate::ui::settings::pages::environment::PAGE_DESCRIPTION;
         assert!(
-            (5..=7).contains(&words),
+            (5..=7).contains(&words) || reference_copy,
             "page {page:?} has a {words}-word header description: {description:?}"
         );
     }
@@ -1502,4 +1515,321 @@ fn browser_edit_opens_rules_editor_and_save_round_trips() {
         "https://allowed.example\nhttps://second.example"
     );
     assert_eq!(form.denied, "https://allowed.example/private");
+// Settings -> Environment (the former Secrets page)
+// ---------------------------------------------------------------------------
+
+/// The empty Environment page: the reference's two headings, count badges,
+/// blue add actions, muted proxy copy and the two bordered empty cards.
+#[test]
+fn the_environment_page_empty_state_matches_the_reference() {
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    let commands = fixture.drawn_text(SettingsCategory::Secrets);
+    for expected in [
+        "Network secrets",
+        "Environment variables",
+        "+ Add secret",
+        "+ Add variable",
+        "Never exposed inside your environment. Injected by the proxy only on requests to allowed hosts.",
+        "Available directly inside your environment. Code running in the environment can read these values.",
+        "No global network secrets saved yet.",
+        "No global environment variables saved yet.",
+    ] {
+        assert!(
+            drawn_contains(&commands, expected),
+            "the Environment page draws {expected:?}; got {commands:?}"
+        );
+    }
+    // Both count badges read zero.
+    assert_eq!(
+        commands.iter().filter(|text| text.as_str() == "0").count(),
+        2,
+        "one zero badge per section: {commands:?}"
+    );
+}
+
+/// Add Network Secret: the overlay opens with the first field focused, validates
+/// the required fields, then saves a row whose value is masked on the page.
+#[test]
+fn adding_a_network_secret_updates_the_list_and_masks_the_value() {
+    use crate::ui::settings::state::EnvironmentField;
+
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    fixture.dispatch(SettingsAction::EnvOpenSecret);
+    {
+        let state = fixture.state.borrow();
+        assert!(state.settings.environment_modal.is_some());
+        assert_eq!(
+            state.settings.focused_field.as_deref(),
+            Some(EnvironmentField::SecretName.id()),
+            "focus lands in the first field"
+        );
+    }
+
+    // An empty save is refused and leaves the modal up with a sentence.
+    fixture.dispatch(SettingsAction::EnvSaveModal);
+    {
+        let state = fixture.state.borrow();
+        assert!(state.settings.environment_modal.is_some());
+        assert!(state.settings.network_secrets.is_empty());
+    }
+
+    for (field, value) in [
+        (EnvironmentField::SecretName, "Service API Key"),
+        (EnvironmentField::SecretValue, "sk-live-super-secret"),
+        (EnvironmentField::AllowedHosts, "api.example.com"),
+        (EnvironmentField::PlaceholderEnv, "SERVICE_API_KEY"),
+    ] {
+        fixture.dispatch(SettingsAction::EnvModalField {
+            field,
+            value: value.to_string(),
+        });
+    }
+    fixture.dispatch(SettingsAction::EnvSaveModal);
+    {
+        let state = fixture.state.borrow();
+        assert!(state.settings.environment_modal.is_none(), "save closes");
+        assert_eq!(state.settings.network_secrets.len(), 1);
+        let entry = &state.settings.network_secrets[0];
+        assert_eq!(entry.name, "Service API Key");
+        assert_eq!(entry.auth_format, 0, "Bearer is the default");
+        assert_eq!(entry.allowed_hosts, "api.example.com");
+    }
+    let commands = fixture.drawn_text(SettingsCategory::Secrets);
+    assert!(drawn_contains(&commands, "Service API Key"));
+    assert!(
+        commands.iter().any(|text| text.contains("••••••••••")),
+        "the saved value is masked: {commands:?}"
+    );
+    assert!(
+        !commands.iter().any(|text| text.contains("sk-live-super-secret")),
+        "the saved value never reaches the page: {commands:?}"
+    );
+    // The badge follows the list.
+    assert!(
+        commands.iter().filter(|text| text.as_str() == "1").count() >= 1,
+        "the count badge shows one: {commands:?}"
+    );
+}
+
+/// Add Environment Variable: a multiline value saves and the list shows the
+/// key with a masked value.
+#[test]
+fn adding_an_environment_variable_updates_the_list() {
+    use crate::ui::settings::state::EnvironmentField;
+
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    fixture.dispatch(SettingsAction::EnvOpenVariable);
+    {
+        let state = fixture.state.borrow();
+        assert_eq!(
+            state.settings.focused_field.as_deref(),
+            Some(EnvironmentField::VariableName.id())
+        );
+    }
+    for (field, value) in [
+        (EnvironmentField::VariableName, "App Environment"),
+        (EnvironmentField::VariableKey, "APP_ENV"),
+        (
+            EnvironmentField::VariableValue,
+            "line one\nline two",
+        ),
+    ] {
+        fixture.dispatch(SettingsAction::EnvModalField {
+            field,
+            value: value.to_string(),
+        });
+    }
+    fixture.dispatch(SettingsAction::EnvSaveModal);
+    {
+        let state = fixture.state.borrow();
+        assert!(state.settings.environment_modal.is_none());
+        assert_eq!(state.settings.environment_variables.len(), 1);
+        let entry = &state.settings.environment_variables[0];
+        assert_eq!(entry.key, "APP_ENV");
+        assert_eq!(entry.value, "line one\nline two");
+    }
+    let commands = fixture.drawn_text(SettingsCategory::Secrets);
+    assert!(drawn_contains(&commands, "App Environment"));
+    assert!(
+        commands
+            .iter()
+            .any(|text| text.contains("APP_ENV") && text.contains("••••")),
+        "the variable row shows key plus masked value: {commands:?}"
+    );
+}
+
+/// Both overlays are the real primitives: a scrim, a rounded-16 card and a 1px
+/// border. Each draws its reference title, fields and blue save action.
+#[test]
+fn the_environment_overlays_draw_the_reference_forms() {
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    let app = AppContext::default();
+    let actions = crate::actions::settings_actions::make_settings_actions(
+        std::rc::Rc::clone(&fixture.state),
+        Some(Arc::clone(&fixture.desktop)),
+        std::rc::Rc::new(std::cell::RefCell::new(crate::media::MediaState::mock())),
+    );
+
+    fixture.dispatch(SettingsAction::EnvOpenSecret);
+    {
+        let state = fixture.state.borrow();
+        let panel = pages::environment::render_modal(&app, &state.settings, &actions)
+            .expect("the secret overlay is open");
+        let mut dialog = goble_ui::Dialog::new(panel)
+            .with_open(true)
+            .with_width(530.0)
+            .finish();
+        let commands = render_element(&mut dialog, vec2f(700.0, 1200.0), &app);
+        let texts: Vec<String> = commands
+            .iter()
+            .filter_map(|command| match command {
+                goble_ui::render::RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        for expected in [
+            "Add Network Secret",
+            "Never exposed inside your environment. The proxy injects this secret only on requests to allowed hosts.",
+            "Paste a single KEY=VALUE line or fill fields below",
+            "Paste .env",
+            "Name",
+            "Secret value",
+            "Allowed hosts",
+            "Auth format",
+            "Bearer",
+            "Placeholder env var",
+            "Cancel",
+            "Save Secret",
+        ] {
+            assert!(
+                drawn_contains(&texts, expected),
+                "the Add Network Secret overlay draws {expected:?}; got {texts:?}"
+            );
+        }
+        // The dialog paints a full-window scrim behind the card.
+        assert!(
+            commands.iter().any(|command| matches!(
+                command,
+                goble_ui::render::RenderCommand::FillRect { color, .. }
+                    if *color == goble_ui::color::ColorU::new(0, 0, 0, 110)
+            )),
+            "the modal has a scrim"
+        );
+    }
+
+    fixture.dispatch(SettingsAction::EnvCloseModal);
+    fixture.dispatch(SettingsAction::EnvOpenVariable);
+    {
+        let state = fixture.state.borrow();
+        let panel = pages::environment::render_modal(&app, &state.settings, &actions)
+            .expect("the variable overlay is open");
+        let mut dialog = goble_ui::Dialog::new(panel)
+            .with_open(true)
+            .with_width(530.0)
+            .finish();
+        let commands = render_element(&mut dialog, vec2f(700.0, 1200.0), &app);
+        let texts: Vec<String> = commands
+            .iter()
+            .filter_map(|command| match command {
+                goble_ui::render::RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        for expected in [
+            "Add Environment Variable",
+            "Code in the environment can read this value directly. Use Network Secrets for API keys instead.",
+            "Paste .env",
+            "Name",
+            "Key",
+            "Value",
+            "Cancel",
+            "Save Variable",
+        ] {
+            assert!(
+                drawn_contains(&texts, expected),
+                "the Add Environment Variable overlay draws {expected:?}; got {texts:?}"
+            );
+        }
+    }
+}
+
+/// The overlay closes on Escape (and Cancel/x dispatch the same action), and
+/// the saved rows support edit and delete.
+#[test]
+fn the_environment_overlay_closes_and_rows_edit_and_delete() {
+    use crate::ui::settings::state::EnvironmentField;
+
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    fixture.dispatch(SettingsAction::EnvOpenSecret);
+    fixture.dispatch(SettingsAction::EnvModalField {
+        field: EnvironmentField::SecretName,
+        value: "First".to_string(),
+    });
+    fixture.dispatch(SettingsAction::EnvModalField {
+        field: EnvironmentField::SecretValue,
+        value: "one".to_string(),
+    });
+    fixture.dispatch(SettingsAction::EnvModalField {
+        field: EnvironmentField::AllowedHosts,
+        value: "api.example.com".to_string(),
+    });
+    fixture.dispatch(SettingsAction::EnvSaveModal);
+
+    // Escape closes an open overlay through the settings key map.
+    fixture.dispatch(SettingsAction::EnvOpenSecret);
+    let dispatch = fixture.dispatch_closure();
+    let settings = fixture.state.borrow().settings.clone();
+    assert!(
+        crate::ui::settings::settings_key(
+            &dispatch,
+            &settings,
+            "Escape",
+            goble_ui::event::ModifiersState::default(),
+        ),
+        "Escape is consumed by the modal"
+    );
+    {
+        let state = fixture.state.borrow();
+        assert!(state.settings.environment_modal.is_none());
+    }
+
+    // Editing prefills the form; saving under a new name replaces the entry.
+    fixture.dispatch(SettingsAction::EnvEditSecret("First".to_string()));
+    {
+        let state = fixture.state.borrow();
+        match state.settings.environment_modal.as_ref() {
+            Some(crate::ui::settings::state::EnvironmentModal::Secret(form)) => {
+                assert_eq!(form.name, "First");
+                assert_eq!(form.value, "one");
+            }
+            other => panic!("the edit overlay is open: {other:?}"),
+        }
+    }
+    fixture.dispatch(SettingsAction::EnvModalField {
+        field: EnvironmentField::SecretName,
+        value: "Renamed".to_string(),
+    });
+    fixture.dispatch(SettingsAction::EnvSaveModal);
+    {
+        let state = fixture.state.borrow();
+        assert_eq!(state.settings.network_secrets.len(), 1);
+        assert_eq!(state.settings.network_secrets[0].name, "Renamed");
+    }
+
+    fixture.dispatch(SettingsAction::EnvDeleteSecret("Renamed".to_string()));
+    assert!(fixture.state.borrow().settings.network_secrets.is_empty());
+}
+
+/// The Paste .env parser takes the first KEY=VALUE line, skipping comments,
+/// `export`, and surrounding quotes.
+#[test]
+fn pasting_a_dotenv_line_fills_the_modal_fields() {
+    let parsed = crate::actions::settings_actions::parse_env_variable(
+        "# comment\n\nexport APP_ENV='production'\nIGNORED=later\n",
+    );
+    assert_eq!(
+        parsed,
+        Some(("APP_ENV".to_string(), "production".to_string()))
+    );
+    assert_eq!(crate::actions::settings_actions::parse_env_variable("nope"), None);
 }

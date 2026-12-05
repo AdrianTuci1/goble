@@ -199,6 +199,11 @@ impl UiState {
         // product default (Software Engineering), a stored value wins.
         self.settings.interface_layout =
             crate::ui::settings::fields::interface_layout(&self.settings);
+        self.interface_layout = super::super::InterfaceLayout::from_config(Some(
+            self.settings.interface_layout.value(),
+        ));
+        self.reduce_motion =
+            crate::ui::settings::fields::app_bool(&self.settings, "reduce_motion", false);
         // The Providers page's Accounts and Agent CLIs sections read the
         // catalog's PATH detection (a stat/resolve pass, no --version probe) so
         // a page opened from a restored layout is already populated. Only on

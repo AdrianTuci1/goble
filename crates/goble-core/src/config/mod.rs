@@ -285,6 +285,9 @@ pub struct AppConfig {
     /// Engineering.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub interface_layout: Option<String>,
+    /// Whether ambient motion (spinners, the running-tool shimmer) is off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reduce_motion: Option<bool>,
 }
 
 impl AppConfig {

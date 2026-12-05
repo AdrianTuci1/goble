@@ -1393,6 +1393,7 @@ fn app_view(app: &crate::config::AppConfig) -> AppView {
         vim_mode: app.vim_mode,
         send_immediately: app.send_immediately,
         interface_layout: app.interface_layout.clone(),
+        reduce_motion: app.reduce_motion,
     }
 }
 

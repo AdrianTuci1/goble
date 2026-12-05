@@ -86,6 +86,8 @@ fn handle(
             // Show the choice at once; without a service the page still
             // reflects it and the notice says the file was not touched.
             state.settings.interface_layout = layout;
+            state.interface_layout =
+                crate::state::InterfaceLayout::from_config(Some(layout.value()));
             let Some(desktop) = desktop else {
                 no_service(state);
                 return;

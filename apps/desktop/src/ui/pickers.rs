@@ -494,6 +494,11 @@ fn untracked_detail(root: &Path, path: &str) -> GitDiffFile {
 /// the selection handler recognises it before the checkout path.
 pub(crate) const NEW_WORKTREE_ROW: &str = "\u{0}goble-new-worktree";
 
+/// The composer folder menu's sentinel rows: New Project opens the modal and
+/// No Project clears the folder. Neither is a path.
+pub(crate) const NEW_PROJECT_ROW: &str = "\u{0}goble-new-project";
+pub(crate) const NO_PROJECT_ROW: &str = "\u{0}goble-no-project";
+
 /// The repository root `cwd` sits in, or `None` outside a work tree.
 pub(crate) fn repo_root(cwd: &str) -> Option<PathBuf> {
     if cwd.trim().is_empty() {

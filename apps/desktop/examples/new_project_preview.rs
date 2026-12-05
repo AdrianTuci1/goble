@@ -146,7 +146,7 @@ fn render_scene(
                 .iter()
                 .find_map(|command| match command {
                     RenderCommand::DrawText { text, origin, .. } if text == needle => {
-                        Some(*origin + vec2f(36.0, 8.0))
+                        Some(*origin + vec2f(72.0, 18.0))
                     }
                     _ => None,
                 })

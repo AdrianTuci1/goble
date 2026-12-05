@@ -603,7 +603,8 @@ fn work_in_a_new_worktree_leaves_the_checkout_untouched() {
 #[test]
 fn the_project_menu_opens_the_create_project_dialog_and_skip_closes_it() {
     let (desktop, _dir) = common::desktop_state();
-    let (mut root, _state, app) = mount(&desktop);
+    let (mut root, state, app) = mount(&desktop);
+    state.borrow_mut().set_active_pane_path(String::new());
     let commands = frame(&mut root, &app);
     let project = composer_text(&commands, "No Project").expect("the empty project chip");
     click(&mut root, &app, project + vec2f(8.0, 6.0));
@@ -753,13 +754,14 @@ fn a_chosen_ssh_host_persists_in_the_recent_list() {
     let folder = composer_text(&commands, "fsd-carla").expect("the project chip");
     click(&mut root, &app, folder + vec2f(8.0, 6.0));
     let commands = frame(&mut root, &app);
+    let texts = drawn_texts(&commands);
     let no_project = commands
         .iter()
         .find_map(|command| match command {
             RenderCommand::DrawText { text, origin, .. } if text == "No Project" => Some(*origin),
             _ => None,
         })
-        .expect("the project menu offers No Project");
+        .unwrap_or_else(|| panic!("the project menu offers No Project: {texts:?}"));
     click(&mut root, &app, no_project + vec2f(8.0, 6.0));
 
     let commands = frame(&mut root, &app);

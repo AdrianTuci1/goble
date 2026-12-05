@@ -1705,6 +1705,27 @@ pub fn make_actions(
         // recorded for the shell it will start and for its composer.
         on_select_dir: Rc::new(RefCell::new(move |pane_id: u64, path: String| {
             let mut state = on_select_dir.borrow_mut();
+            if path == crate::ui::pickers::NEW_PROJECT_ROW {
+                let flag = state.pane_controls(pane_id).dir_menu_open.clone();
+                *flag.borrow_mut() = false;
+                state.open_new_project_dialog(NewProjectTarget::Composer);
+                return;
+            }
+            if path == crate::ui::pickers::NO_PROJECT_ROW {
+                state.leave_automations();
+                state.set_pane_path(pane_id, String::new());
+                let flag = state.pane_controls(pane_id).dir_menu_open.clone();
+                *flag.borrow_mut() = false;
+                if let (Some(chat), Some(desktop)) = (
+                    state.pane_conversation_id(pane_id),
+                    desktop_select_dir.as_ref(),
+                ) {
+                    if let Err(e) = desktop.set_chat_working_dir(&chat, "") {
+                        log::warn!("set_chat_working_dir failed: {e}");
+                    }
+                }
+                return;
+            }
             let has_shell = state.terminal.borrow().sessions.contains_key(&pane_id);
             if has_shell {
                 run_terminal_command(

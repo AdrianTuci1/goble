@@ -742,6 +742,12 @@ pub fn build_chrome_row(
                 .finish(),
             )
             .finish();
+        let row = Container::new(row)
+            .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
+            .with_border(
+                Border::bottom(1.0).with_border_color(app.theme.color(ColorToken::Border)),
+            )
+            .finish();
         return ConstrainedBox::new(row)
             .with_height(CHROME_HEIGHT)
             .finish();

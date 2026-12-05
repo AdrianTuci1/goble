@@ -590,6 +590,18 @@ impl Border {
         }
     }
 
+    /// Only the trailing edge: the seam under a topbar band.
+    pub fn bottom(width: f32) -> Self {
+        Self {
+            width,
+            color: Fill::None,
+            top: false,
+            left: false,
+            bottom: true,
+            right: false,
+        }
+    }
+
     /// Only the leading edge: the rule that separates an inner rail from the
     /// content beside it.
     pub fn left(width: f32) -> Self {

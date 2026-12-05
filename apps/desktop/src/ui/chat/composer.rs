@@ -264,19 +264,35 @@ pub(crate) fn build_terminal_composer(
                     context.harness_menu_open.clone(),
                     move |idx| {
                         if let Some(id) = harness_ids.get(idx) {
-                            (on_select_harness.borrow_mut())(pane_id, id.clone());
+                            if !id.is_empty() {
+                                (on_select_harness.borrow_mut())(pane_id, id.clone());
+                            }
                         }
                     },
+                )
+                .with_harness_submenu_state(
+                    context.harness_submenu_index.clone(),
+                    context.harness_submenu_highlight.clone(),
+                    context.harness_submenu_keyboard.clone(),
                 );
             }
         }
         let dir_ids = context.dir_ids.clone();
         let on_select_dir = actions.on_select_dir.clone();
+        let on_bind_project = actions.on_bind_project.clone();
+        let on_clear_project = actions.on_clear_project.clone();
         composer = composer.with_dir_menu(
             context.dir_items.clone(),
             context.dir_menu_open.clone(),
             move |idx| {
-                if let Some(id) = dir_ids.get(idx) {
+                let Some(id) = dir_ids.get(idx) else {
+                    return;
+                };
+                if id == crate::ui::COMPOSER_NEW_PROJECT {
+                    (on_bind_project.borrow_mut())();
+                } else if id == crate::ui::COMPOSER_CLEAR_PROJECT {
+                    (on_clear_project.borrow_mut())();
+                } else {
                     (on_select_dir.borrow_mut())(pane_id, id.clone());
                 }
             },
@@ -293,7 +309,11 @@ pub(crate) fn build_terminal_composer(
                     context.branch_menu_open.clone(),
                     move |idx| {
                         if let Some(id) = branch_ids.get(idx) {
-                            (on_select_branch.borrow_mut())(pane_id, id.clone());
+                            // The header has no id; the worktree row carries
+                            // its own action, so only real branches route here.
+                            if !id.is_empty() && id != crate::ui::COMPOSER_NEW_WORKTREE {
+                                (on_select_branch.borrow_mut())(pane_id, id.clone());
+                            }
                         }
                     },
                 )

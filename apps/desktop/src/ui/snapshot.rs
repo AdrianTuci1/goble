@@ -211,6 +211,16 @@ pub struct PaneChatSnapshot {
 /// turn is scoped to. The harness is window-wide; the directory and branch are
 /// the pane's own, read off the machine when their menus open. The menu open
 /// flags are app-owned so they survive the per-frame element rebuild.
+///
+/// The project tray's New Project row: choosing it opens the native folder
+/// chooser and binds the picked directory to the current conversation.
+pub const COMPOSER_NEW_PROJECT: &str = "__new_project__";
+/// The project tray's No Project row: clear the project and hide the branch
+/// chip in the composer.
+pub const COMPOSER_CLEAR_PROJECT: &str = "__clear_project__";
+/// The branch tray's "Work in a New Worktree" action.
+pub const COMPOSER_NEW_WORKTREE: &str = "__new_worktree__";
+
 #[derive(Clone, Debug)]
 pub struct ComposerContext {
     pub harness_label: String,
@@ -220,6 +230,12 @@ pub struct ComposerContext {
     pub harness_ids: Vec<String>,
     pub harness_items: Vec<PopupMenuItem>,
     pub harness_menu_open: Rc<RefCell<bool>>,
+    /// The environment tray's SSH Host flyout state and search field.
+    pub harness_submenu_index: Rc<RefCell<Option<usize>>>,
+    pub harness_submenu_highlight: Rc<RefCell<usize>>,
+    pub harness_submenu_keyboard: Rc<std::cell::Cell<bool>>,
+    pub ssh_menu_query: Rc<RefCell<String>>,
+    pub ssh_menu_caret: Rc<RefCell<usize>>,
     pub dir_ids: Vec<String>,
     pub dir_items: Vec<PopupMenuItem>,
     /// The folder chip's label: the working directory's display name.

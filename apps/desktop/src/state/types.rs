@@ -871,6 +871,16 @@ pub struct PaneControls {
     /// and the highlight the arrows move has to survive that.
     pub model_index: Rc<RefCell<usize>>,
     pub harness_menu_open: Rc<RefCell<bool>>,
+    /// The open SSH Host flyout inside the environment tray: its parent row,
+    /// its keyboard row and whether the keyboard opened it. App-owned because
+    /// the composer (and the tray) is rebuilt every frame.
+    pub harness_submenu_index: Rc<RefCell<Option<usize>>>,
+    pub harness_submenu_highlight: Rc<RefCell<usize>>,
+    pub harness_submenu_keyboard: Rc<Cell<bool>>,
+    /// The SSH flyout's search query and caret, shared with its field so typing
+    /// filters the host rows on the next frame.
+    pub ssh_menu_query: Rc<RefCell<String>>,
+    pub ssh_menu_caret: Rc<RefCell<usize>>,
     pub dir_menu_open: Rc<RefCell<bool>>,
     /// The row the directory tray's keyboard highlight is on.
     pub dir_menu_highlight: Rc<RefCell<Option<usize>>>,
@@ -980,6 +990,11 @@ impl PaneControls {
             thinking: "on".to_string(),
             model_index: Rc::new(RefCell::new(0)),
             harness_menu_open: Rc::new(RefCell::new(false)),
+            harness_submenu_index: Rc::new(RefCell::new(None)),
+            harness_submenu_highlight: Rc::new(RefCell::new(0)),
+            harness_submenu_keyboard: Rc::new(Cell::new(false)),
+            ssh_menu_query: Rc::new(RefCell::new(String::new())),
+            ssh_menu_caret: Rc::new(RefCell::new(0)),
             dir_menu_open: Rc::new(RefCell::new(false)),
             dir_menu_highlight: Rc::new(RefCell::new(None)),
             dir_menu_scroll: PanelScroll::default(),

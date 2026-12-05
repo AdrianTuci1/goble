@@ -40,7 +40,7 @@ pub(super) fn split_active_pane(
 /// line in it. The pane is bound through [`TerminalRegistry::set_ssh_session`]
 /// before the line is written, so the existing chip and the agent's shell route
 /// read the session from the same place a typed `ssh host` line puts it.
-pub(super) fn open_ssh_host_pane(
+pub(crate) fn open_ssh_host_pane(
     state: &mut UiState,
     desktop: Option<&Arc<DesktopState>>,
     media: &MediaState,

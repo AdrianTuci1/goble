@@ -324,6 +324,21 @@ impl DesktopState {
         Ok(())
     }
 
+    /// The composer's recently chosen SSH hosts, as a JSON array of aliases.
+    pub fn get_ui_ssh_recents(&self) -> Option<String> {
+        self.store
+            .lock()
+            .get_setting("ui.ssh_recents")
+            .ok()
+            .flatten()
+    }
+
+    /// Persist the composer's recent SSH host list (most recent first).
+    pub fn set_ui_ssh_recents(&self, json: &str) -> anyhow::Result<()> {
+        self.store.lock().set_setting("ui.ssh_recents", json)?;
+        Ok(())
+    }
+
     /// Whether the user has completed (or dismissed) the first-run onboarding
     /// flow. A returning run skips the onboarding overlays and the
     /// getting-started tip when this is set.

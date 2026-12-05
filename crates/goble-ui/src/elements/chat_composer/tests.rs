@@ -646,6 +646,113 @@ fn the_menu_backed_controls_draw_a_trailing_chevron() {
     );
 }
 
+/// The context chips fit the pane's minimum width by wrapping, not by clipping
+/// or widening the composer: every run stays inside the width, and the long
+/// project name is ellipsized inside its own chip.
+#[test]
+fn the_context_chips_wrap_and_ellipsize_at_the_minimum_width() {
+    use crate::elements::chat_composer::COMPOSER_CONTEXT_ROW_HEIGHT;
+    use crate::render::RenderCommand;
+
+    const MIN_PANE: f32 = 360.0;
+    let app = AppContext::default();
+    let mut composer = ChatComposer::new()
+        .with_harness_label("This Computer")
+        .with_harness_icon("environment-computer")
+        .with_dir_label("a-very-long-project-name-that-cannot-fit-any-chip")
+        .with_dir_menu(
+            vec![PopupMenuItem::new("a-very-long-project-name")],
+            Rc::new(RefCell::new(false)),
+            |_| {},
+        )
+        .with_branch_label("feature/a-long-branch-name")
+        .with_branch_menu(
+            vec![PopupMenuItem::new("main")],
+            Rc::new(RefCell::new(false)),
+            |_| {},
+        )
+        .with_on_send(|_| {});
+    let (size, commands) = paint_composer_in(&app, &mut composer, vec2f(MIN_PANE, 700.0));
+    assert!(
+        size.x <= MIN_PANE + 0.01,
+        "the composer never grows past the pane: {size:?}"
+    );
+    let mut runs: Vec<(String, f32, f32)> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. }
+                if text == "This Computer"
+                    || text == "feature/a-long-branch-name"
+                    || text.ends_with('…') =>
+            {
+                Some((text.clone(), origin.x, origin.y))
+            }
+            _ => None,
+        })
+        .collect();
+    runs.sort_by(|a, b| a.2.total_cmp(&b.2));
+    assert!(
+        runs.iter().any(|(text, ..)| text.ends_with('…')),
+        "the long project/branch name ellipsizes instead of clipping: {runs:?}"
+    );
+    for (text, x, _) in &runs {
+        assert!(
+            *x < MIN_PANE,
+            "{text:?} is drawn inside the pane: {runs:?}"
+        );
+    }
+    let distinct_lines = runs
+        .iter()
+        .map(|(_, _, y)| (*y * 10.0).round() as i32)
+        .collect::<std::collections::BTreeSet<_>>();
+    assert!(
+        distinct_lines.len() > 1,
+        "at the minimum width the chips continue on another run: {runs:?}"
+    );
+    // A wrapped row is taller than the single-line context band.
+    assert!(
+        size.y > COMPOSER_CONTEXT_ROW_HEIGHT + 1.0,
+        "the segment grows to hold the wrapped row: {size:?}"
+    );
+}
+
+/// Without a project the chip reads "No Project" — not "Choose folder…" — and
+/// keeps its tray; the branch chip is simply absent.
+#[test]
+fn no_project_reads_no_project_and_hides_the_branch_chip() {
+    use crate::render::RenderCommand;
+
+    let app = AppContext::default();
+    let mut composer = ChatComposer::new()
+        .with_harness_label("This Computer")
+        .with_harness_icon("environment-computer")
+        .with_dir_label("")
+        .with_dir_menu(
+            vec![PopupMenuItem::new("No Project")],
+            Rc::new(RefCell::new(false)),
+            |_| {},
+        )
+        .with_branch_label("")
+        .with_on_send(|_| {});
+    let commands = paint_composer_in(&app, &mut composer, vec2f(760.0, 500.0)).1;
+    let texts = drawn_texts(&commands);
+    assert!(
+        texts.iter().any(|text| *text == "No Project"),
+        "the project chip names the no-project state: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|text| *text == "Choose folder…"),
+        "the old choose-folder copy is gone: {texts:?}"
+    );
+    assert!(
+        !commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawIcon { name, .. } if name == "branch"
+        )),
+        "no branch glyph while there is no project: {commands:?}"
+    );
+}
+
 /// The bound-shell session chip belonged to the retired folder band. The single
 /// composer names no host over its editor any more: both a bound and a local
 /// session draw the same one-card input (the host remains named in the pane's

@@ -71,7 +71,8 @@ pub use pane::{
 pub use snapshot::{
     AiSnapshot, ComposerContext, MediaNode, MediaProject, MediaSession, MediaSnapshot,
     PaneChatSnapshot, ProjectEntry, ProjectSessionEntry, ProjectsSnapshot, SubAgentViewSnapshot,
-    UiSnapshot, WorkerPaneSnapshot, WorkflowViewSnapshot,
+    UiSnapshot, WorkerPaneSnapshot, WorkflowViewSnapshot, COMPOSER_CLEAR_PROJECT,
+    COMPOSER_NEW_PROJECT, COMPOSER_NEW_WORKTREE,
 };
 pub use tab_menu::{TabMenuAction, TabMenuTab};
 pub use types::{

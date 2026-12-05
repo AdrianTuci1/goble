@@ -145,6 +145,13 @@ const ICON_FILES: &[(&str, &[u8])] = &[
     icon_bytes!("tools", "tools.svg"),
     icon_bytes!("link", "link.svg"),
     icon_bytes!("folder", "folder.svg"),
+    // The composer's Pie popovers: a project-add folder, the crossed-out
+    // folder that means "No Project", a branch with a plus for the new
+    // worktree, and the recents clock.
+    icon_bytes!("folder-plus", "folder-plus.svg"),
+    icon_bytes!("folder-slash", "folder-slash.svg"),
+    icon_bytes!("branch-plus", "branch-plus.svg"),
+    icon_bytes!("history", "history.svg"),
     // The harness a conversation runs on, one mark per provider family. They
     // lead the sidebar's conversation cards; the unfamiliar ones are the same
     // brand marks the providers publish, reduced to a silhouette because the

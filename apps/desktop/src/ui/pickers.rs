@@ -630,6 +630,71 @@ pub fn checkout_branch_command(branch: &str) -> String {
     format!("git checkout {}", shell_quote(branch))
 }
 
+/// Create a new git worktree for the repository at `cwd` and return
+/// `(path, branch)`. The original checkout is untouched: `git worktree add`
+/// creates a sibling directory and checks out a new branch there, leaving the
+/// repository's own HEAD and files exactly where they were.
+pub fn create_worktree(cwd: &str) -> Result<(String, String), String> {
+    let repo = std::path::Path::new(cwd);
+    if !repo.join(".git").exists() {
+        return Err("This project is not a git repository.".to_string());
+    }
+    let current = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["rev-parse", "--abbrev-ref", "HEAD"])
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .and_then(|out| String::from_utf8(out.stdout).ok())
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty() && name != "HEAD")
+        .ok_or_else(|| "Could not read the repository's branch.".to_string())?;
+    let parent = repo
+        .parent()
+        .ok_or_else(|| "The repository has no parent directory.".to_string())?;
+    let name = repo
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| "worktree".to_string());
+    // A deterministic sibling with a numeric suffix when it already exists;
+    // the branch gets the same suffix so choosing the action twice never
+    // collides.
+    let mut attempt = 1usize;
+    loop {
+        let suffix = if attempt == 1 {
+            String::new()
+        } else {
+            format!("-{attempt}")
+        };
+        let path = parent.join(format!("{name}-worktree{suffix}"));
+        let branch = format!("{current}-worktree{suffix}");
+        if !path.exists() {
+            let output = std::process::Command::new("git")
+                .arg("-C")
+                .arg(repo)
+                .args([
+                    "worktree",
+                    "add",
+                    "-b",
+                    &branch,
+                    &path.to_string_lossy(),
+                    "HEAD",
+                ])
+                .output()
+                .map_err(|error| format!("Could not run git worktree add: {error}"))?;
+            if output.status.success() {
+                return Ok((path.to_string_lossy().to_string(), branch));
+            }
+            return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+        }
+        attempt += 1;
+        if attempt > 64 {
+            return Err("Could not find a free worktree path.".to_string());
+        }
+    }
+}
+
 /// The rows both menus were last built from, kept per rebuild so an open menu
 /// is not re-read from the disk on every frame while a closed one costs
 /// nothing. Keyed by the directory they describe: a pane that moved lists its

@@ -5,8 +5,8 @@ use crate::elements::interactive::{contains, handle_mouse_event, InteractiveStat
 use crate::elements::{
     AppContext, Axis, Clipped, ConstrainedBox, Container, CrossAxisAlignment, Divider, EdgeInsets,
     Element, EventContext, Expanded, Fill, Flex, Icon, LayoutContext, MainAxisSize, MenuClose,
-    MenuId, MenuPointer, Padding, PaintContext, Point, ScrollState, Scrollable, SizeConstraint, Text,
-    DEFAULT_MENU_ID,
+    MenuId, MenuPointer, Padding, PaintContext, Point, ScrollState, Scrollable, SearchInput,
+    SizeConstraint, Text, DEFAULT_MENU_ID,
 };
 use crate::event::{DispatchedEvent, BUTTON_PRIMARY};
 use crate::geometry::{rectf, vec2f, PointF, RectF, Size2F, Vector2F};
@@ -52,6 +52,105 @@ const POPUP_GAP: f32 = popover::GAP;
 /// The gap between the hovered row and its tray (warp-new's action sidecar).
 const TRAY_GAP: f32 = 4.0;
 
+/// The visual scale of a menu casing. The app's shared menus keep the Overview
+/// measured defaults; the composer's Pie-style popovers ask for the reference's
+/// 14/12 type and its `Surface` casing with `SurfaceRaised` row bands.
+#[derive(Clone, Copy, Debug)]
+pub struct PopupMenuStyle {
+    /// A row label's type size.
+    pub label_size: f32,
+    /// A row description's type size.
+    pub description_size: f32,
+    /// A plain row's height; `None` keeps the Overview's measured 25pt row.
+    pub row_height: Option<f32>,
+    /// A row's hover/highlight band radius; `None` keeps the shared 6pt.
+    pub row_radius: Option<f32>,
+    /// A row's height when it carries a description.
+    pub description_row_height: f32,
+    /// The fill under the pointer / keyboard row. `None` keeps the shared
+    /// casing's quiet `SurfaceRaised`-over-`Selected` band.
+    pub hover_fill: Option<ColorToken>,
+    /// The panel's own fill.
+    pub panel_fill: ColorToken,
+    /// Draw the soft drop shadow under the casing.
+    pub shadow: bool,
+    /// The width a submenu flyout asks for; `None` keeps the shared 80% cap.
+    pub submenu_width: Option<f32>,
+}
+
+impl Default for PopupMenuStyle {
+    fn default() -> Self {
+        Self {
+            label_size: POPUP_ITEM_LABEL_SIZE,
+            description_size: POPUP_ITEM_DESCRIPTION_SIZE,
+            row_height: None,
+            row_radius: None,
+            description_row_height: POPUP_ITEM_WITH_DESCRIPTION_HEIGHT,
+            hover_fill: None,
+            panel_fill: ColorToken::SurfaceRaised,
+            shadow: false,
+            submenu_width: None,
+        }
+    }
+}
+
+/// The search field at the top of a submenu: the app owns the query and caret
+/// (the element tree is rebuilt every frame), and the host rebuilds the child
+/// rows already filtered by [`query`](Self::query).
+#[derive(Clone, Debug)]
+pub struct PopupMenuSearch {
+    pub query: Rc<RefCell<String>>,
+    pub caret: Rc<RefCell<usize>>,
+    pub placeholder: String,
+}
+
+impl PopupMenuSearch {
+    pub fn new(
+        query: Rc<RefCell<String>>,
+        caret: Rc<RefCell<usize>>,
+        placeholder: impl Into<String>,
+    ) -> Self {
+        Self {
+            query,
+            caret,
+            placeholder: placeholder.into(),
+        }
+    }
+
+    /// Type one character at the caret and report the new query.
+    pub fn insert(&self, ch: char) {
+        let mut query = self.query.borrow_mut();
+        let mut caret = self.caret.borrow_mut();
+        let at = query
+            .char_indices()
+            .nth(*caret)
+            .map(|(at, _)| at)
+            .unwrap_or(query.len());
+        query.insert(at, ch);
+        *caret = (*caret + 1).min(query.chars().count());
+    }
+
+    /// Delete the character before the caret and report whether there was one.
+    pub fn backspace(&self) -> bool {
+        let mut query = self.query.borrow_mut();
+        let mut caret = self.caret.borrow_mut();
+        if *caret == 0 {
+            return false;
+        }
+        let Some((at, ch)) = query.char_indices().nth(*caret - 1) else {
+            return false;
+        };
+        query.replace_range(at..at + ch.len_utf8(), "");
+        *caret -= 1;
+        true
+    }
+
+    pub fn clear(&self) {
+        self.query.borrow_mut().clear();
+        *self.caret.borrow_mut() = 0;
+    }
+}
+
 /// The line counts drawn at the trailing edge of a menu row: a changed file's
 /// additions and deletions, in the same green and red as the diff control.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -84,6 +183,14 @@ pub struct PopupMenuItem {
     /// drawn as a flyout beside the row: right normally, flipped left when the
     /// window edge leaves no room. An empty list makes this an ordinary row.
     pub children: Vec<PopupMenuItem>,
+    /// A group heading / project header: drawn as a label, never hovered,
+    /// never selected and skipped by the keyboard. A header with an icon is a
+    /// stronger project heading; one without is a quiet section heading.
+    pub header: bool,
+    /// A search field above this row's children. The flyout filters nothing
+    /// itself: the host rebuilds `children` from the shared query, so the
+    /// filter can name only what it means to search.
+    pub search: Option<PopupMenuSearch>,
     /// A row's own action, used by submenu rows (whose selection is not the
     /// parent menu's index). Parent rows without children keep using the
     /// menu-level `on_select(index)` callback.
@@ -117,6 +224,8 @@ impl PopupMenuItem {
             shortcut: None,
             separator_before: false,
             children: Vec::new(),
+            header: false,
+            search: None,
             on_select: None,
         }
     }
@@ -134,6 +243,12 @@ impl PopupMenuItem {
 
     pub fn selected(mut self) -> Self {
         self.selected = true;
+        self
+    }
+
+    /// Mark the row selected when `selected` is true.
+    pub fn selected_if(mut self, selected: bool) -> Self {
+        self.selected = selected;
         self
     }
 
@@ -173,11 +288,31 @@ impl PopupMenuItem {
         !self.children.is_empty()
     }
 
+    /// Draw this row as a non-interactive heading. With an icon it is the
+    /// project header the branch menu leads with; without one it is a muted
+    /// group label like "Recent" or "SSH Config".
+    pub fn as_header(mut self) -> Self {
+        self.header = true;
+        self.disabled = true;
+        self
+    }
+
+    /// Give this submenu parent a search field above its children.
+    pub fn with_search(mut self, search: PopupMenuSearch) -> Self {
+        self.search = Some(search);
+        self
+    }
+
     /// The row's own action, for a submenu child (or any row whose action should
     /// not go through the parent menu's index callback).
     pub fn with_on_select<F: FnMut() + 'static>(mut self, action: F) -> Self {
         self.on_select = Some(Rc::new(RefCell::new(action)));
         self
+    }
+
+    /// Whether Up/Down and Enter may land on this row.
+    pub fn is_selectable(&self) -> bool {
+        !self.disabled && !self.header
     }
 
     /// The row's own height: one line, or two when it carries a description.
@@ -323,6 +458,9 @@ pub struct PopupMenu {
     /// keep the defaults; the diff menu widens for file paths and squares its
     /// corners.
     max_width: f32,
+    /// The app's type/casing scale for this menu. The shared menus keep the
+    /// Overview's defaults; the composer's Pie popovers pass their own.
+    style: PopupMenuStyle,
     /// The tallest the panel's body may grow before its rows scroll. The
     /// Overview popover's own measured cap is the default; an app that knows
     /// the window height passes [`popover::max_height`].
@@ -345,9 +483,6 @@ pub struct PopupMenu {
     /// the window ends.
     window_width: Option<f32>,
     corner_radius: f32,
-    /// A row height override for this menu (the sidebar's view options are 44pt
-    /// tall); `None` keeps the shared casing's 32/48.
-    row_height: Option<f32>,
     /// The row glyph size (defaults to the shared casing's 14).
     icon_size: f32,
     /// The ink of the selected row's label. `None` keeps the shared casing's
@@ -388,13 +523,13 @@ impl PopupMenu {
             max_visible_rows: None,
             panel_scroll: PanelScroll::default(),
             max_width: POPUP_MAX_WIDTH,
+            style: PopupMenuStyle::default(),
             max_height: popover::MAX_HEIGHT,
             panel_max_height: popover::MAX_HEIGHT,
             panel_limits: None,
             scrollable: false,
             window_width: None,
             corner_radius: POPUP_PANEL_RADIUS,
-            row_height: None,
             icon_size: 14.0,
             selected_color: None,
             tray: None,
@@ -456,6 +591,12 @@ impl PopupMenu {
         self
     }
 
+    /// Use the app's own type/casing scale for this menu.
+    pub fn with_style(mut self, style: PopupMenuStyle) -> Self {
+        self.style = style;
+        self
+    }
+
     /// The widest the panel's rows may be. A menu of file paths asks for more
     /// room than the default item list.
     pub fn with_max_width(mut self, width: f32) -> Self {
@@ -479,7 +620,7 @@ impl PopupMenu {
     /// Override the row height for this menu (the Workspaces view options use
     /// the web's 44pt rows and 16pt glyphs).
     pub fn with_row_height(mut self, height: f32) -> Self {
-        self.row_height = Some(height);
+        self.style.row_height = Some(height);
         self
     }
 
@@ -738,11 +879,26 @@ impl PopupMenu {
         ))
     }
 
-    /// The row's own height: one line, or two when it carries a description.
+    /// One row's height under this menu's scale: a heading's compact line, a
+    /// described row's two lines, or a plain row.
+    fn height_for(&self, item: &PopupMenuItem) -> f32 {
+        if item.header {
+            return if item.icon.is_some() { 34.0 } else { 26.0 };
+        }
+        if item.description.is_some() {
+            return self.style.description_row_height;
+        }
+        self.style
+            .row_height
+            .or_else(|| item.description.as_ref().map(|_| item.height()))
+            .unwrap_or(POPUP_ITEM_HEIGHT)
+    }
+
+    /// The row's own height.
     fn item_height(&self, index: usize) -> f32 {
         self.items
             .get(index)
-            .map(PopupMenuItem::height)
+            .map(|item| self.height_for(item))
             .unwrap_or(POPUP_ITEM_HEIGHT)
     }
 
@@ -760,7 +916,7 @@ impl PopupMenu {
             if i == index {
                 break;
             }
-            top += item.height();
+            top += self.height_for(item);
         }
         top
     }
@@ -822,7 +978,10 @@ impl PopupMenu {
             let Some(item) = self.items.get(index).filter(|item| item.has_children()) else {
                 return;
             };
-            (self.build_submenu(index, item, app), POPUP_MAX_WIDTH * 0.8)
+            (
+                self.build_submenu(index, item, app),
+                self.style.submenu_width.unwrap_or(POPUP_MAX_WIDTH * 0.8),
+            )
         } else {
             let (Some(index), Some(hover_tray)) =
                 (*self.hover_index.borrow(), self.hover_tray.as_ref())
@@ -884,11 +1043,30 @@ impl PopupMenu {
         let highlight: Rc<RefCell<Option<usize>>> =
             Rc::new(RefCell::new(Some(*self.submenu_highlight.borrow())));
         let open = self.open.clone();
-        let row_radius = self.corner_radius.min(POPUP_ITEM_RADIUS);
+        let row_radius = self
+            .style
+            .row_radius
+            .unwrap_or_else(|| self.corner_radius.min(POPUP_ITEM_RADIUS));
         let keep_open = self.keep_open_on_select;
         let mut column = Flex::column()
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
             .with_spacing(POPUP_ITEM_SPACING);
+        // The search field is the flyout's own header, above the rows and not
+        // part of the item list (it never scrolls away from the filter it
+        // edits). It is borderless and sits on the casing fill.
+        if let Some(search) = item.search.as_ref() {
+            let field = SearchInput::new()
+                .with_value(search.query.borrow().clone())
+                .with_placeholder(search.placeholder.clone())
+                .with_caret(search.caret.clone())
+                .with_focused(true)
+                .with_icon(true)
+                .with_text_size(self.style.label_size)
+                .with_border(false)
+                .with_background(self.style.panel_fill)
+                .finish();
+            column = column.with_child(field);
+        }
         for (child_index, child) in item.children.iter().enumerate() {
             if child.separator_before {
                 column = column.with_child(
@@ -911,10 +1089,14 @@ impl PopupMenu {
                 child.description.clone(),
                 child.shortcut.clone(),
                 false,
+                child.header,
                 self.selected_color.unwrap_or(ColorToken::Accent),
                 self.max_width,
                 row_radius,
-                self.row_height,
+                self.height_for(child),
+                self.style.label_size,
+                self.style.description_size,
+                self.style.hover_fill,
                 self.icon_size,
                 move || {
                     if disabled {
@@ -932,11 +1114,38 @@ impl PopupMenu {
             column = column.with_child(row);
         }
         Container::new(column.finish())
-            .with_background(Fill::Solid(app.theme.color(ColorToken::SurfaceRaised)))
+            .with_background(Fill::Solid(app.theme.color(self.style.panel_fill)))
             .with_border(app.theme.color(ColorToken::Border).into())
             .with_corner_radius(self.corner_radius)
             .with_padding(EdgeInsets::uniform(POPUP_PANEL_PADDING))
             .finish()
+    }
+
+    /// The soft drop shadow under the casing: three expanding, fading rounded
+    /// layers. The renderer has no blur pass, so this is the standard trick —
+    /// each layer is drawn behind the panel and clipped by the panel's own
+    /// opaque fill, leaving a soft rim around it.
+    fn paint_panel_shadow(&self, ctx: &mut PaintContext, _app: &AppContext) {
+        let Some(bounds) = self.panel_bounds() else {
+            return;
+        };
+        let Some(renderer) = ctx.renderer.as_mut() else {
+            return;
+        };
+        for (expand, alpha) in [(6.0, 24u8), (3.5, 38), (1.5, 52)] {
+            let rect = RectF::new(
+                PointF::new(bounds.min_x() - expand, bounds.min_y() - expand + 2.0),
+                Size2F::new(
+                    bounds.width() + expand * 2.0,
+                    bounds.height() + expand * 2.0 + 2.0,
+                ),
+            );
+            renderer.fill_rounded_rect(
+                rect,
+                crate::color::ColorU::new(0, 0, 0, alpha),
+                self.corner_radius + expand,
+            );
+        }
     }
 
     /// Re-read which row the pointer is over from the paint-time cursor, which
@@ -957,6 +1166,9 @@ impl PopupMenu {
                     *self.submenu_index.borrow_mut() = Some(index);
                     *self.submenu_highlight.borrow_mut() = 0;
                     self.submenu_keyboard.set(false);
+                    if let Some(search) = self.items[index].search.as_ref() {
+                        search.clear();
+                    }
                 }
             } else {
                 *self.submenu_index.borrow_mut() = None;
@@ -998,13 +1210,49 @@ impl PopupMenu {
         // menu closes the menu itself).
         let open_submenu = *self.submenu_index.borrow();
         if let Some(parent) = open_submenu {
-            let children = self
-                .items
-                .get(parent)
+            let parent_item = self.items.get(parent);
+            let children = parent_item
                 .map(|item| item.children.as_slice())
                 .unwrap_or(&[]);
             let len = children.len();
-            let current = (*self.submenu_highlight.borrow()).min(len.saturating_sub(1));
+            // The flyout's search field owns typing first: the host filters the
+            // rows from the same query on the next frame, so the field is the
+            // filter and not a separate dialog.
+            if let Some(search) = parent_item.and_then(|item| item.search.as_ref()) {
+                match key.as_str() {
+                    "Backspace" => {
+                        search.backspace();
+                        *self.submenu_highlight.borrow_mut() = 0;
+                        return true;
+                    }
+                    "Escape" if !search.query.borrow().is_empty() => {
+                        search.clear();
+                        *self.submenu_highlight.borrow_mut() = 0;
+                        return true;
+                    }
+                    key if key.len() == 1 => {
+                        let ch = key.chars().next().expect("one character");
+                        if !ch.is_control() {
+                            search.insert(ch);
+                            *self.submenu_highlight.borrow_mut() = 0;
+                            return true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut current = (*self.submenu_highlight.borrow()).min(len.saturating_sub(1));
+            if !children.get(current).is_some_and(PopupMenuItem::is_selectable) {
+                if let Some(next) = (current..len).find(|index| children[*index].is_selectable()) {
+                    current = next;
+                } else if let Some(prev) = (0..current)
+                    .rev()
+                    .find(|index| children[*index].is_selectable())
+                {
+                    current = prev;
+                }
+                *self.submenu_highlight.borrow_mut() = current;
+            }
             match key.as_str() {
                 "ArrowDown" | "ArrowUp" => {
                     if len == 0 {
@@ -1014,7 +1262,7 @@ impl PopupMenu {
                     let mut index = current;
                     for _ in 0..len {
                         index = (index as isize + delta).rem_euclid(len as isize) as usize;
-                        if !children[index].disabled {
+                        if children[index].is_selectable() {
                             *self.submenu_highlight.borrow_mut() = index;
                             break;
                         }
@@ -1030,7 +1278,7 @@ impl PopupMenu {
                     } else {
                         (0..len).rev().collect()
                     };
-                    if let Some(index) = range.into_iter().find(|index| !children[*index].disabled)
+                    if let Some(index) = range.into_iter().find(|index| children[*index].is_selectable())
                     {
                         *self.submenu_highlight.borrow_mut() = index;
                     }
@@ -1046,7 +1294,7 @@ impl PopupMenu {
                     let Some(child) = children.get(current) else {
                         return true;
                     };
-                    if !child.disabled {
+                    if child.is_selectable() {
                         if let Some(action) = child.on_select.as_ref() {
                             (action.borrow_mut())();
                         }
@@ -1070,13 +1318,13 @@ impl PopupMenu {
                         // Nothing highlighted yet: the first enabled row is
                         // where a move starts.
                         *self.highlight_index.borrow_mut() =
-                            (0..len).find(|index| !self.items[*index].disabled);
+                            (0..len).find(|index| self.items[*index].is_selectable());
                         return true;
                     };
                     let mut index = current.min(len - 1);
                     for _ in 0..len {
                         index = (index as isize + delta).rem_euclid(len as isize) as usize;
-                        if !self.items[index].disabled {
+                        if self.items[index].is_selectable() {
                             *self.highlight_index.borrow_mut() = Some(index);
                             break;
                         }
@@ -1094,7 +1342,7 @@ impl PopupMenu {
                         (0..len).rev().collect()
                     };
                     if let Some(index) =
-                        range.into_iter().find(|index| !self.items[*index].disabled)
+                        range.into_iter().find(|index| self.items[*index].is_selectable())
                     {
                         *self.highlight_index.borrow_mut() = Some(index);
                     }
@@ -1107,7 +1355,7 @@ impl PopupMenu {
                     let Some(item) = self.items.get(index) else {
                         return false;
                     };
-                    if item.disabled {
+                    if !item.is_selectable() {
                         return true;
                     }
                     if item.has_children() {
@@ -1116,6 +1364,9 @@ impl PopupMenu {
                         *self.submenu_highlight.borrow_mut() = 0;
                         self.submenu_keyboard.set(true);
                         *self.hover_index.borrow_mut() = Some(index);
+                        if let Some(search) = item.search.as_ref() {
+                            search.clear();
+                        }
                         return true;
                     }
                     if key == "ArrowRight" {
@@ -1144,7 +1395,7 @@ impl PopupMenu {
     fn rows_height(&self) -> f32 {
         match self.items.len() {
             0 => 0.0,
-            len => self.item_top(len - 1) + self.items[len - 1].height(),
+            len => self.item_top(len - 1) + self.height_for(&self.items[len - 1]),
         }
     }
 
@@ -1163,13 +1414,13 @@ impl PopupMenu {
         // An open menu with no highlight starts on the item in force (or the
         // first row), the way a dropdown opens on the value it holds.
         let mut highlight = self.highlight_index.borrow_mut();
-        let stale = matches!(*highlight, Some(index) if index >= self.items.len());
+        let stale = matches!(*highlight, Some(index) if !self.items.get(index).is_some_and(PopupMenuItem::is_selectable));
         if highlight.is_none() || stale {
             *highlight = self
                 .items
                 .iter()
-                .position(|item| item.selected)
-                .or_else(|| (!self.items.is_empty()).then_some(0));
+                .position(|item| item.selected && item.is_selectable())
+                .or_else(|| self.items.iter().position(PopupMenuItem::is_selectable));
         }
         drop(highlight);
         if self.panel.is_none() {
@@ -1199,7 +1450,10 @@ impl PopupMenu {
         // A row inside a rounded casing is a control of its own: it is as round
         // as the reference's menu rows, never as round as the panel (whose
         // curve holds it), and never square (the diff menu's old look is gone).
-        let row_radius = self.corner_radius.min(POPUP_ITEM_RADIUS);
+        let row_radius = self
+            .style
+            .row_radius
+            .unwrap_or_else(|| self.corner_radius.min(POPUP_ITEM_RADIUS));
         for (index, item) in self.items.iter().enumerate() {
             // A pane separator is a full-width 1px rule between two groups of
             // rows, with four points of air above and below it.
@@ -1221,6 +1475,8 @@ impl PopupMenu {
             let description = item.description.clone();
             let shortcut = item.shortcut.clone();
             let has_children = item.has_children();
+            let header = item.header;
+            let item_search = item.search.clone();
             let submenu_index = self.submenu_index.clone();
             let submenu_highlight = self.submenu_highlight.clone();
             let submenu_keyboard = self.submenu_keyboard.clone();
@@ -1236,10 +1492,14 @@ impl PopupMenu {
                 description,
                 shortcut,
                 has_children,
+                header,
                 self.selected_color.unwrap_or(ColorToken::Accent),
                 self.max_width,
                 row_radius,
-                self.row_height,
+                self.height_for(item),
+                self.style.label_size,
+                self.style.description_size,
+                self.style.hover_fill,
                 self.icon_size,
                 move || {
                     if disabled {
@@ -1252,6 +1512,9 @@ impl PopupMenu {
                         *submenu_highlight.borrow_mut() = 0;
                         submenu_keyboard.set(false);
                         *hover_index.borrow_mut() = Some(index);
+                        if let Some(search) = item_search.as_ref() {
+                            search.clear();
+                        }
                         return;
                     }
                     if let Some(action) = own_action.as_ref() {
@@ -1277,7 +1540,7 @@ impl PopupMenu {
             if self.items.is_empty() {
                 0.0
             } else {
-                self.item_top(visible - 1) + self.items[visible - 1].height()
+                self.item_top(visible - 1) + self.height_for(&self.items[visible - 1])
             }
         });
         let height_cap = row_cap_height.map_or(max_body, |rows| rows.min(max_body));
@@ -1306,7 +1569,7 @@ impl PopupMenu {
             None => list,
         };
         Container::new(content)
-            .with_background(Fill::Solid(app.theme.color(ColorToken::SurfaceRaised)))
+            .with_background(Fill::Solid(app.theme.color(self.style.panel_fill)))
             .with_border(app.theme.color(ColorToken::Border).into())
             .with_corner_radius(self.corner_radius)
             .with_padding(EdgeInsets::uniform(POPUP_PANEL_PADDING))
@@ -1458,6 +1721,9 @@ impl Element for PopupMenu {
             // hovers while the menu paints over it (see `PaintContext::hovered`).
             ctx.enter_menu_surface();
             self.place_panel_in_window(origin, app);
+            if self.style.shadow {
+                self.paint_panel_shadow(ctx, app);
+            }
             if let Some(panel) = self.panel.as_mut() {
                 panel.paint(origin + self.panel_origin, ctx, app);
             }
@@ -1672,12 +1938,18 @@ struct PopupMenuItemView {
     shortcut: Option<String>,
     /// Whether this row opens a submenu (draws the trailing chevron).
     submenu: bool,
+    /// A quiet group heading or the branch menu's project header.
+    header: bool,
     /// The ink of the selected label (the menu's own choice).
     selected_color: ColorToken,
     max_width: f32,
     corner_radius: f32,
-    /// This menu's row height and glyph size overrides, if any.
-    row_height: Option<f32>,
+    /// The row's measured height, from the menu's own scale.
+    height: f32,
+    label_size: f32,
+    description_size: f32,
+    /// The explicit pointer/keyboard band, when the menu asks for a token.
+    hover_fill: Option<ColorToken>,
     icon_size: f32,
     state: InteractiveState,
     on_select: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
@@ -1703,10 +1975,14 @@ impl PopupMenuItemView {
         description: Option<String>,
         shortcut: Option<String>,
         submenu: bool,
+        header: bool,
         selected_color: ColorToken,
         max_width: f32,
         corner_radius: f32,
-        row_height: Option<f32>,
+        height: f32,
+        label_size: f32,
+        description_size: f32,
+        hover_fill: Option<ColorToken>,
         icon_size: f32,
         on_select: impl FnMut() + 'static,
     ) -> Self {
@@ -1721,10 +1997,14 @@ impl PopupMenuItemView {
             description,
             shortcut,
             submenu,
+            header,
             selected_color,
             max_width,
             corner_radius,
-            row_height,
+            height,
+            label_size,
+            description_size,
+            hover_fill,
             icon_size,
             state: InteractiveState::default(),
             on_select: Some(Rc::new(RefCell::new(on_select))),
@@ -1741,6 +2021,44 @@ impl PopupMenuItemView {
             return;
         }
         self.content_width = width;
+        // A heading is not a control: the branch menu's project header is
+        // primary ink, while a quiet section label ("Recent", "SSH Config") is
+        // muted. Neither takes a hover band or a selected stamp.
+        if self.header {
+            let heading_color = if self.icon.is_some() {
+                ColorToken::Text
+            } else {
+                ColorToken::Muted
+            };
+            let mut line = Flex::row()
+                .with_main_axis_size(MainAxisSize::Max)
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_spacing(8.0);
+            if let Some(icon_name) = self.icon.clone() {
+                line = line.with_child(
+                    Icon::new(icon_name)
+                        .with_size(self.icon_size)
+                        .with_theme_color(ColorToken::Muted, app)
+                        .finish(),
+                );
+            }
+            let size = self.label_size;
+            let weight = if self.icon.is_some() {
+                FontWeight::Medium
+            } else {
+                FontWeight::SemiBold
+            };
+            line = line.with_child(
+                Text::new(self.label.clone())
+                    .with_theme_color(heading_color, app)
+                    .with_font_size(size)
+                    .with_weight(weight)
+                    .with_max_lines(1)
+                    .finish(),
+            );
+            self.content = Some(line.finish());
+            return;
+        }
         let text_color = if self.disabled {
             ColorToken::Muted
         } else if self.selected {
@@ -1750,7 +2068,7 @@ impl PopupMenuItemView {
         };
         let text = Text::new(self.label.clone())
             .with_theme_color(text_color, app)
-            .with_font_size(POPUP_ITEM_LABEL_SIZE)
+            .with_font_size(self.label_size)
             .with_max_lines(1);
         // The row's first line: the glyph, the label, and whatever marks the
         // row's value at its trailing edge (a file's counts, the current
@@ -1824,13 +2142,13 @@ impl PopupMenuItemView {
             content = content.with_child(
                 Text::new(ellipsize(
                     &description,
-                    POPUP_ITEM_DESCRIPTION_SIZE,
+                    self.description_size,
                     FontWeight::Regular,
                     FontFamily::System,
                     width,
                 ))
                 .with_theme_color(ColorToken::Muted, app)
-                .with_font_size(POPUP_ITEM_DESCRIPTION_SIZE)
+                .with_font_size(self.description_size)
                 .with_max_lines(1)
                 .finish(),
             );
@@ -1838,16 +2156,9 @@ impl PopupMenuItemView {
         self.content = Some(content.finish());
     }
 
-    /// The row's own height: one line, or two when it carries a description.
+    /// The row's own height, measured by the menu's scale.
     fn height(&self) -> f32 {
-        if let Some(height) = self.row_height {
-            return height;
-        }
-        if self.description.is_some() {
-            POPUP_ITEM_WITH_DESCRIPTION_HEIGHT
-        } else {
-            POPUP_ITEM_HEIGHT
-        }
+        self.height
     }
 }
 
@@ -1953,12 +2264,14 @@ impl Element for PopupMenuItemView {
         // above the casing, not a full selection step — so the band stays a
         // quiet tint under the label and the trailing check.
         let highlighted = *self.highlight.borrow() == Some(self.index);
-        let bg = if (highlighted || ctx.hovered(hit)) && !self.disabled {
-            Some(
-                app.theme
+        let bg = if !self.header && (highlighted || ctx.hovered(hit)) && !self.disabled {
+            Some(match self.hover_fill {
+                Some(token) => app.theme.color(token),
+                None => app
+                    .theme
                     .color(ColorToken::SurfaceRaised)
                     .mix(&app.theme.color(ColorToken::Selected), 0.5),
-            )
+            })
         } else {
             None
         };
@@ -1988,6 +2301,9 @@ impl Element for PopupMenuItemView {
             Some(b) => b,
             None => return false,
         };
+        if self.header || self.disabled {
+            return false;
+        }
         let cb = self.on_select.clone();
         let mut on_select = move || {
             if let Some(cb) = cb.as_ref() {
@@ -3514,5 +3830,155 @@ mod diff_item_tests {
         }
         assert!(!texts.iter().any(|text| *text == "+0"), "{texts:?}");
         assert!(!texts.iter().any(|text| *text == "-0"), "{texts:?}");
+    }
+}
+
+#[cfg(test)]
+mod composer_menu_tests {
+    use super::*;
+    use crate::elements::{Empty, EventContext};
+    use crate::render::{RenderCommand, Renderer};
+    use crate::test_util::render_element;
+
+    fn trigger() -> Box<dyn Element> {
+        Empty::new().with_size(vec2f(120.0, 24.0)).finish()
+    }
+
+    fn frame(menu: &mut PopupMenu, app: &AppContext) {
+        menu.layout(
+            SizeConstraint::loose(vec2f(400.0, 500.0)),
+            &mut LayoutContext::default(),
+            app,
+        );
+        let mut ctx = PaintContext::new(Renderer::new());
+        menu.paint(vec2f(0.0, 0.0), &mut ctx, app);
+    }
+
+    fn press(menu: &mut PopupMenu, key: &str, app: &AppContext) -> bool {
+        let mut ctx = EventContext::default();
+        menu.dispatch_event(
+            &DispatchedEvent::KeyDown {
+                key: key.to_string(),
+                modifiers: crate::event::ModifiersState::default(),
+            },
+            &mut ctx,
+            app,
+        )
+    }
+
+    /// The composer's scale: 14/12 type, a `Surface` casing, a `SurfaceRaised`
+    /// hover band at radius 8, and a section heading that the keyboard skips.
+    #[test]
+    fn the_composer_style_draws_14_12_rows_and_skips_a_header() {
+        let app = AppContext::default();
+        let style = PopupMenuStyle {
+            label_size: 14.0,
+            description_size: 12.0,
+            row_height: Some(30.0),
+            row_radius: Some(8.0),
+            description_row_height: 44.0,
+            hover_fill: Some(ColorToken::SurfaceRaised),
+            panel_fill: ColorToken::Surface,
+            shadow: true,
+            submenu_width: None,
+        };
+        let items = vec![
+            PopupMenuItem::new("Recent").as_header(),
+            PopupMenuItem::new("worker2")
+                .with_icon("history")
+                .with_description("Runs on this machine"),
+        ];
+        let highlight: Rc<RefCell<Option<usize>>> = Rc::new(RefCell::new(None));
+        let mut menu = PopupMenu::new(trigger(), items)
+            .with_open(Rc::new(RefCell::new(true)))
+            .with_highlight_index(Rc::clone(&highlight))
+            .with_style(style);
+        frame(&mut menu, &app);
+        // The open menu starts on the first *selectable* row, not the heading.
+        assert_eq!(*highlight.borrow(), Some(1));
+
+        let commands = render_element(&mut (menu.finish()), vec2f(400.0, 500.0), &app);
+        let label = commands.iter().find_map(|command| match command {
+            RenderCommand::DrawText {
+                text, font_size, ..
+            } if text == "worker2" => Some(*font_size),
+            _ => None,
+        });
+        assert_eq!(label, Some(14.0), "the row label is 14pt: {commands:?}");
+        assert!(
+            commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::DrawText { text, font_size, .. }
+                    if text == "Runs on this machine" && (*font_size - 12.0).abs() < 0.01
+            )),
+            "the description is 12pt: {commands:?}"
+        );
+        assert!(
+            commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::FillRect { corner_radius, .. }
+                    if (*corner_radius - 12.0).abs() < 0.01
+            )),
+            "the panel keeps its 12pt casing: {commands:?}"
+        );
+    }
+
+    /// A search field on a submenu parent consumes typing into the app-owned
+    /// query and Backspace edits it, while Enter still runs the highlighted
+    /// host row.
+    #[test]
+    fn a_submenu_search_edits_the_shared_query_and_enter_runs_a_row() {
+        let app = AppContext::default();
+        let query = Rc::new(RefCell::new(String::new()));
+        let caret = Rc::new(RefCell::new(0));
+        let picked = Rc::new(RefCell::new(None));
+        let picked_row = Rc::clone(&picked);
+        let search = PopupMenuSearch::new(
+            Rc::clone(&query),
+            Rc::clone(&caret),
+            "Search Hosts…",
+        );
+        let ssh = PopupMenuItem::new("SSH Host").with_children(vec![
+            PopupMenuItem::new("Recent").as_header(),
+            PopupMenuItem::new("worker2")
+                .with_icon("history")
+                .with_on_select(move || *picked_row.borrow_mut() = Some("worker2")),
+        ])
+        .with_search(search);
+        let mut menu = PopupMenu::new(trigger(), vec![ssh])
+            .with_open(Rc::new(RefCell::new(true)));
+        frame(&mut menu, &app);
+        assert!(press(&mut menu, "Enter", &app), "Enter opens the flyout");
+        for ch in ["w", "o", "r"] {
+            assert!(press(&mut menu, ch, &app), "{ch:?} goes into the search");
+        }
+        assert_eq!(*query.borrow(), "wor");
+        assert!(press(&mut menu, "Backspace", &app));
+        assert_eq!(*query.borrow(), "wo");
+        assert!(press(&mut menu, "Enter", &app));
+        assert_eq!(*picked.borrow(), Some("worker2"));
+        assert!(!menu.is_open(), "choosing a host closes the menu");
+    }
+
+    /// A header row is not selectable: Enter on it does nothing, and an open
+    /// menu's initial highlight skips it for the first real action.
+    #[test]
+    fn a_header_row_takes_no_hover_or_selection() {
+        let app = AppContext::default();
+        let picked = Rc::new(RefCell::new(None));
+        let pick = Rc::clone(&picked);
+        let items = vec![
+            PopupMenuItem::new("fsd-carla")
+                .with_icon("folder")
+                .as_header(),
+            PopupMenuItem::new("main").selected(),
+        ];
+        let mut menu = PopupMenu::new(trigger(), items)
+            .with_open(Rc::new(RefCell::new(true)))
+            .with_on_select(move |index| *pick.borrow_mut() = Some(index));
+        frame(&mut menu, &app);
+        // The selected branch, not the header, is where the menu opens.
+        assert!(press(&mut menu, "Enter", &app));
+        assert_eq!(*picked.borrow(), Some(1));
     }
 }

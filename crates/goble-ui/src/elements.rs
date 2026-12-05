@@ -90,7 +90,8 @@ pub use padding::Padding;
 pub use page::Page;
 pub use pointer_menu::PointerMenu;
 pub use popup_menu::{
-    PanelScroll, PopupMenu, PopupMenuItem, PopupMenuPosition, MENU_MAX_VISIBLE_ROWS,
+    PanelScroll, PopupMenu, PopupMenuItem, PopupMenuPosition, PopupMenuSearch, PopupMenuStyle,
+    MENU_MAX_VISIBLE_ROWS,
 };
 pub use progress_bar::ProgressBar;
 pub use quick_action_button::QuickActionButton;

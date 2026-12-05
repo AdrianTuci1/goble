@@ -597,6 +597,8 @@ impl UiState {
             ssh_target_focused: false,
             ssh_config_path: String::new(),
             ssh_config_hosts: Vec::new(),
+            ssh_config_hosts_loaded: false,
+            ssh_recent_hosts: Vec::new(),
             ssh_target_error: None,
             sidebar_add_menu_open: Rc::new(RefCell::new(false)),
             conversations_add_menu_open: Rc::new(RefCell::new(false)),
@@ -711,6 +713,7 @@ impl UiState {
     pub fn refresh_from_desktop(&mut self, desktop: &DesktopState) {
         self.refresh_conversations(desktop);
         self.refresh_workspaces(desktop);
+        self.refresh_ssh_recents(desktop);
         self.refresh_crons(desktop);
         self.refresh_agent_name(desktop);
         self.refresh_settings_all(desktop);

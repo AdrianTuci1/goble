@@ -340,6 +340,8 @@ impl UiState {
             ssh_target_focused: false,
             ssh_config_path: String::new(),
             ssh_config_hosts: Vec::new(),
+            ssh_config_hosts_loaded: false,
+            ssh_recent_hosts: Vec::new(),
             ssh_target_error: None,
             sidebar_add_menu_open: Rc::new(RefCell::new(false)),
             conversations_add_menu_open: Rc::new(RefCell::new(false)),

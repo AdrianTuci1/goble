@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use super::band::BandCard;
@@ -13,7 +13,8 @@ use crate::elements::{
     ConstrainedBox, Container, ContextPill, CrossAxisAlignment, DiffSummary, EdgeInsets, Element,
     Empty, Expanded, Fill, Flex, Icon, LayoutContext, MainAxisSize, ModelTrayBounds, ModelTrayKey,
     Padding, PaintContext, PanelScroll, PillTraySide, Point, PopupMenu, PopupMenuItem,
-    PopupMenuPosition, ShortcutHint, SizeConstraint, SlashMenuItem, Spacer, Text, TextArea,
+    PopupMenuPosition, PopupMenuStyle, ShortcutHint, SizeConstraint, SlashMenuItem, Spacer, Text,
+    TextArea,
     Tooltip, TooltipPosition, Wrap, COMPOSER_CONTROL_RADIUS, CONTEXT_PILL_HEIGHT,
     CONTEXT_PILL_LABEL_SIZE,
 };
@@ -138,10 +139,26 @@ pub const COMPOSER_BAR_RESERVED_HEIGHT: f32 = COMPOSER_CARD_RESERVED_HEIGHT
     + COMPOSER_HINTS_GAP
     + COMPOSER_HINTS_ROW_HEIGHT;
 /// The environment menu is wider than the other dropdowns: its rows carry a
-/// description line under the label ("Clones this repo in a cloud
-/// environment…"), and the reference shows it cut with an ellipsis on one line
-/// rather than wrapped inside the row.
-const ENVIRONMENT_MENU_WIDTH: f32 = 308.0;
+/// description line under the label ("Runs in a cloud environment"), and the
+/// reference shows it on one line rather than wrapped inside the row.
+const ENVIRONMENT_MENU_WIDTH: f32 = 300.0;
+/// The SSH flyout's reference casing is wider than the environment menu: the
+/// search field, the two group headings and the host rows share one column.
+const SSH_MENU_WIDTH: f32 = 286.0;
+/// The project tray is a short list of project rows.
+const PROJECT_MENU_WIDTH: f32 = 262.0;
+/// The branch tray carries the project header, the branch rows and the
+/// two-line "Work in a New Worktree" action.
+const BRANCH_MENU_WIDTH: f32 = 300.0;
+/// The gap between two context chips, and between two wrapped runs of them.
+/// The reference keeps the chips tight so all three fit at the minimum width.
+pub const CONTEXT_CHIP_GAP: f32 = 4.0;
+pub const CONTEXT_CHIP_ROW_GAP: f32 = 2.0;
+/// The widest a single chip's label may grow before it ellipsizes. One long
+/// name never pushes a chip (or the row) past the pane.
+const CONTEXT_ENVIRONMENT_LABEL_MAX: f32 = 150.0;
+const CONTEXT_PROJECT_LABEL_MAX: f32 = 160.0;
+const CONTEXT_BRANCH_LABEL_MAX: f32 = 116.0;
 
 /// DSH's trigger cap (`.trigger { max-width: 360px }`): the chip never grows
 /// past it. A longer model name ellipsizes, and the effort gives its space up
@@ -319,6 +336,12 @@ pub struct ChatComposer {
     harness_icon: &'static str,
     harness_menu_items: Vec<PopupMenuItem>,
     harness_menu_open: Rc<RefCell<bool>>,
+    /// The open environment flyout's parent row, its keyboard row and whether
+    /// it was opened from the keyboard. App-owned so the SSH submenu survives
+    /// the per-frame rebuild.
+    harness_submenu_index: Option<Rc<RefCell<Option<usize>>>>,
+    harness_submenu_highlight: Option<Rc<RefCell<usize>>>,
+    harness_submenu_keyboard: Option<Rc<Cell<bool>>>,
     on_select_harness_item: Option<Rc<RefCell<dyn FnMut(usize) + 'static>>>,
     /// Whether the Pie-style context row over the editor is drawn. Hosts that
     /// still call `with_context_above_editor(true)` opt in; the row appears
@@ -570,6 +593,9 @@ impl ChatComposer {
             harness_icon: "environment-computer",
             harness_menu_items: Vec::new(),
             harness_menu_open: Rc::new(RefCell::new(false)),
+            harness_submenu_index: None,
+            harness_submenu_highlight: None,
+            harness_submenu_keyboard: None,
             on_select_harness_item: None,
             context_row: false,
             dir_label: String::new(),
@@ -687,6 +713,21 @@ impl ChatComposer {
         self.harness_menu_items = items;
         self.harness_menu_open = open;
         self.on_select_harness_item = Some(Rc::new(RefCell::new(callback)));
+        self
+    }
+
+    /// Share the environment tray's flyout state with the app, so the SSH Host
+    /// submenu stays open across the per-frame rebuild and the keyboard can
+    /// walk into it.
+    pub fn with_harness_submenu_state(
+        mut self,
+        index: Rc<RefCell<Option<usize>>>,
+        highlight: Rc<RefCell<usize>>,
+        keyboard: Rc<Cell<bool>>,
+    ) -> Self {
+        self.harness_submenu_index = Some(index);
+        self.harness_submenu_highlight = Some(highlight);
+        self.harness_submenu_keyboard = Some(keyboard);
         self
     }
 
@@ -1520,13 +1561,28 @@ impl ChatComposer {
             return None;
         }
         let mut chips: Vec<Box<dyn Element>> = Vec::new();
+        // The Pie popovers' own measured scale: 14pt labels, 12pt descriptions,
+        // a darker `Surface` casing and the reference's `SurfaceRaised` hover
+        // band. The `…` names in the chip stay one line.
+        let menu_style = PopupMenuStyle {
+            label_size: 14.0,
+            description_size: 12.0,
+            row_height: Some(30.0),
+            row_radius: Some(8.0),
+            description_row_height: 44.0,
+            hover_fill: Some(ColorToken::SurfaceRaised),
+            panel_fill: ColorToken::Surface,
+            shadow: true,
+            submenu_width: Some(SSH_MENU_WIDTH),
+        };
         if let Some(label) = self
             .harness_label
             .clone()
             .filter(|label| !label.trim().is_empty())
         {
             let mut chip = ContextPill::new(self.harness_icon, label)
-                .with_tooltip("Where this turn runs");
+                .with_tooltip("Where this turn runs")
+                .with_max_label_width(CONTEXT_ENVIRONMENT_LABEL_MAX);
             if let Some(cb) = self.on_select_harness_item.clone() {
                 chip = chip
                     .with_menu(
@@ -1535,17 +1591,29 @@ impl ChatComposer {
                         move |idx| (cb.borrow_mut())(idx),
                     )
                     .with_tray_side(PillTraySide::Above)
+                    .with_menu_style(menu_style)
                     .with_menu_max_width(ENVIRONMENT_MENU_WIDTH);
+                if let (Some(index), Some(highlight), Some(keyboard)) = (
+                    self.harness_submenu_index.clone(),
+                    self.harness_submenu_highlight.clone(),
+                    self.harness_submenu_keyboard.clone(),
+                ) {
+                    chip = chip.with_submenu_state(index, highlight, keyboard);
+                }
             }
             chips.push(chip.finish(app));
         }
-        if !self.dir_label.trim().is_empty() || self.on_select_dir_item.is_some() {
+        // The project chip is always one of the three: when no project is
+        // bound it says "No Project" rather than inviting a folder choice.
+        if self.on_select_dir_item.is_some() || !self.dir_label.trim().is_empty() {
             let label = if self.dir_label.trim().is_empty() {
-                "Choose folder…".to_string()
+                "No Project".to_string()
             } else {
                 self.dir_label.clone()
             };
-            let mut chip = ContextPill::new("folder", label).with_tooltip("Project folder");
+            let mut chip = ContextPill::new("folder", label)
+                .with_tooltip("Project")
+                .with_max_label_width(CONTEXT_PROJECT_LABEL_MAX);
             if let Some(cb) = self.on_select_dir_item.clone() {
                 chip = chip
                     .with_menu(
@@ -1554,13 +1622,16 @@ impl ChatComposer {
                         move |idx| (cb.borrow_mut())(idx),
                     )
                     .with_highlight_index(self.dir_menu_highlight.clone())
-                    .with_tray_side(PillTraySide::Above);
+                    .with_tray_side(PillTraySide::Above)
+                    .with_menu_style(menu_style)
+                    .with_menu_max_width(PROJECT_MENU_WIDTH);
             }
             chips.push(chip.finish(app));
         }
         if !self.branch_label.trim().is_empty() {
             let mut chip = ContextPill::new("branch", self.branch_label.clone())
-                .with_tooltip("Git branch");
+                .with_tooltip("Git branch")
+                .with_max_label_width(CONTEXT_BRANCH_LABEL_MAX);
             if let Some(cb) = self.on_select_branch_item.clone() {
                 chip = chip
                     .with_menu(
@@ -1569,17 +1640,23 @@ impl ChatComposer {
                         move |idx| (cb.borrow_mut())(idx),
                     )
                     .with_highlight_index(self.branch_menu_highlight.clone())
-                    .with_tray_side(PillTraySide::Above);
+                    .with_tray_side(PillTraySide::Above)
+                    .with_menu_style(menu_style)
+                    .with_menu_max_width(BRANCH_MENU_WIDTH);
             }
             chips.push(chip.finish(app));
         }
         if chips.is_empty() {
             return None;
         }
-        let row = Flex::row()
-            .with_main_axis_size(MainAxisSize::Min)
+        // Wrap, not a one-line row: at the pane's minimum width the three chips
+        // continue on the next run inside the same segment instead of clipping
+        // or widening the composer. A too-long name is ellipsized inside its
+        // own chip by the label cap above.
+        let row = Wrap::row()
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
-            .with_spacing(8.0)
+            .with_spacing(CONTEXT_CHIP_GAP)
+            .with_run_spacing(CONTEXT_CHIP_ROW_GAP)
             .with_children(chips)
             .finish();
         Some(

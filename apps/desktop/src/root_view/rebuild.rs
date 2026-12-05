@@ -23,6 +23,71 @@ use super::RootView;
 /// anyway, and a prompt only ever names a few.
 const MENTION_PATH_LIMIT: usize = 200;
 
+/// The action behind one row of the composer's SSH flyout: resolve the config
+/// alias, remember it as recent, adopt it as a workspace and open its terminal
+/// pane on the host. Unresolvable aliases report the honest remote-unavailable
+/// notice instead of opening a local shell that pretends to be remote.
+fn ssh_host_action(
+    state: Rc<RefCell<crate::state::UiState>>,
+    desktop: Option<std::sync::Arc<goble_desktop_service::DesktopState>>,
+    media: Rc<RefCell<crate::media::MediaState>>,
+    alias: String,
+) -> impl FnMut() + 'static {
+    move || {
+        let mut state = state.borrow_mut();
+        let target = format!("ssh:{alias}");
+        let Some(host) = state.ssh_workspace_host(&target) else {
+            state.show_toast(crate::state::ToastKind::RemoteUnavailable);
+            return;
+        };
+        state.note_ssh_recent(&alias, desktop.as_deref());
+        state.add_ssh_workspace(&alias, &alias, desktop.as_deref());
+        {
+            let media = media.borrow();
+            crate::actions::pane_ops::open_ssh_host_pane(
+                &mut state,
+                desktop.as_ref(),
+                &media,
+                &host,
+            );
+        }
+        *state.harness_menu_open.borrow_mut() = false;
+    }
+}
+
+/// The action behind "Work in a New Worktree": create a sibling worktree and
+/// move the pane there, leaving the original checkout's HEAD and files alone.
+fn new_worktree_action(
+    state: Rc<RefCell<crate::state::UiState>>,
+    desktop: Option<std::sync::Arc<goble_desktop_service::DesktopState>>,
+) -> impl FnMut() + 'static {
+    move || {
+        let mut state = state.borrow_mut();
+        let pane_id = state.active_pane_id;
+        let cwd = state
+            .pane_sessions
+            .get(&pane_id)
+            .map(|session| session.path.clone())
+            .unwrap_or_default();
+        match crate::ui::pickers::create_worktree(&cwd) {
+            Ok((path, _branch)) => {
+                state.set_pane_path(pane_id, path.clone());
+                if let (Some(chat), Some(desktop)) = (
+                    state.pane_conversation_id(pane_id),
+                    desktop.as_deref(),
+                ) {
+                    if let Err(error) = desktop.set_chat_working_dir(&chat, &path) {
+                        log::warn!("set_chat_working_dir failed: {error}");
+                    }
+                }
+            }
+            Err(error) => log::warn!("create_worktree failed for {cwd}: {error}"),
+        }
+        let flag = state.pane_controls_mut(pane_id).branch_menu_open.clone();
+        *flag.borrow_mut() = false;
+    }
+}
+
 impl RootView {
     /// Rebuild the element tree from the current app state.
     pub(super) fn rebuild(&mut self, app: &AppContext) {
@@ -96,6 +161,9 @@ impl RootView {
         // picker and explorer caches beside it: it is refilled when the page is
         // shown (or by its reload row) and never while the page draws.
         self.state.borrow_mut().ensure_ssh_hosts();
+        // The composer's SSH submenu lists `~/.ssh/config` without opening the
+        // Workspaces overlay; read it once, not every frame.
+        self.state.borrow_mut().ensure_ssh_config_hosts();
         // The update checker publishes from its own thread; the frame reads the
         // last word here rather than waiting for one.
         self.state.borrow_mut().refresh_update_view();
@@ -116,6 +184,16 @@ impl RootView {
                 harness_ids: Vec::new(),
                 harness_items: Vec::new(),
                 harness_menu_open: state_s.harness_menu_open.clone(),
+                harness_submenu_index: state_s
+                    .pane_controls
+                    .values()
+                    .next()
+                    .map(|controls| controls.harness_submenu_index.clone())
+                    .unwrap_or_default(),
+                harness_submenu_highlight: Rc::new(RefCell::new(0)),
+                harness_submenu_keyboard: Rc::new(std::cell::Cell::new(false)),
+                ssh_menu_query: Rc::new(RefCell::new(String::new())),
+                ssh_menu_caret: Rc::new(RefCell::new(0)),
                 dir_menu_open: state_s.dir_menu_open.clone(),
                 dir_menu_highlight: Rc::new(RefCell::new(None)),
                 dir_menu_scroll: state_s.dir_menu_scroll.clone(),
@@ -205,6 +283,13 @@ impl RootView {
                             .map(|session| session.path.clone())
                             .unwrap_or_default();
                         ctx.harness_menu_open = controls.harness_menu_open.clone();
+                        ctx.harness_submenu_index = controls.harness_submenu_index.clone();
+                        ctx.harness_submenu_highlight =
+                            controls.harness_submenu_highlight.clone();
+                        ctx.harness_submenu_keyboard =
+                            controls.harness_submenu_keyboard.clone();
+                        ctx.ssh_menu_query = controls.ssh_menu_query.clone();
+                        ctx.ssh_menu_caret = controls.ssh_menu_caret.clone();
 
                         // The environment chip names where this pane's work
                         // runs. A conversation on a worker keeps its own medium
@@ -225,6 +310,10 @@ impl RootView {
                             .unwrap_or_else(|| space_medium.clone());
                         ctx.harness_label = if environment == "local" {
                             "This Computer".to_string()
+                        } else if environment == "remote" {
+                            "Remote".to_string()
+                        } else if let Some(alias) = environment.strip_prefix("ssh:") {
+                            alias.to_string()
                         } else {
                             media
                                 .mediums
@@ -234,35 +323,102 @@ impl RootView {
                                 .unwrap_or_else(|| environment.clone())
                         };
                         ctx.harness_icon = medium_icon(&environment);
-                        ctx.harness_ids = media.mediums.iter().map(|m| m.id.clone()).collect();
-                        ctx.harness_items = media
-                            .mediums
+                        // The reference's environment menu is the three
+                        // places this machine can run work: here, a cloud
+                        // worker, or an SSH host with its own search flyout.
+                        ctx.harness_ids = vec![
+                            "local".to_string(),
+                            "remote".to_string(),
+                            String::new(),
+                        ];
+                        let query = controls.ssh_menu_query.borrow().trim().to_lowercase();
+                        let recent: Vec<String> = s
+                            .ssh_recent_hosts
                             .iter()
-                            .map(|m| {
-                                let label = if m.id == "local" {
-                                    "This Computer".to_string()
-                                } else {
-                                    m.label.clone()
-                                };
-                                let mut item =
-                                    PopupMenuItem::new(label).with_icon(medium_icon(&m.id));
-                                // The worker choice is not just a name: the
-                                // reference menu says what picking it does
-                                // ("clones this repo in a cloud
-                                // environment"), one ellipsized line under
-                                // the label. Only the remote environment
-                                // describes itself; the local computer is
-                                // self-evident.
-                                if crate::media::medium_routing(&m.id) == "remote" {
-                                    item = item
-                                        .with_description("Clones this repo in a cloud environment…");
-                                }
-                                if m.id == environment {
-                                    item = item.selected();
-                                }
-                                item
+                            .filter(|alias| {
+                                query.is_empty() || alias.to_lowercase().contains(&query)
                             })
+                            .cloned()
                             .collect();
+                        let config_hosts: Vec<goble_core::ssh_hosts::SshHost> = s
+                            .ssh_config_hosts
+                            .iter()
+                            .filter(|host| {
+                                (query.is_empty()
+                                    || host.alias.to_lowercase().contains(&query))
+                                    && !recent.iter().any(|alias| alias == &host.alias)
+                            })
+                            .cloned()
+                            .collect();
+                        let ssh_state = Rc::clone(&self.state);
+                        let ssh_desktop = self.desktop.clone();
+                        let ssh_media = Rc::clone(&self.media_state);
+                        let mut ssh_items: Vec<PopupMenuItem> = Vec::new();
+                        if !recent.is_empty() {
+                            ssh_items.push(PopupMenuItem::new("Recent").as_header());
+                            for alias in recent {
+                                ssh_items.push(
+                                    PopupMenuItem::new(alias.clone())
+                                        .with_icon("history")
+                                        .with_on_select(ssh_host_action(
+                                            Rc::clone(&ssh_state),
+                                            ssh_desktop.clone(),
+                                            Rc::clone(&ssh_media),
+                                            alias,
+                                        )),
+                                );
+                            }
+                        }
+                        if !config_hosts.is_empty() {
+                            ssh_items.push(PopupMenuItem::new("SSH Config").as_header());
+                            for host in config_hosts {
+                                ssh_items.push(
+                                    PopupMenuItem::new(host.alias.clone())
+                                        .with_icon("terminal-input")
+                                        .with_on_select(ssh_host_action(
+                                            Rc::clone(&ssh_state),
+                                            ssh_desktop.clone(),
+                                            Rc::clone(&ssh_media),
+                                            host.alias,
+                                        )),
+                                );
+                            }
+                        }
+                        let open_ssh = Rc::clone(&ssh_state);
+                        let open_ssh_desktop = ssh_desktop.clone();
+                        ssh_items.push(
+                            PopupMenuItem::new("+ Connect to SSH Host…")
+                                .with_icon("plus")
+                                .with_separator_before()
+                                .with_on_select(move || {
+                                    let mut state = open_ssh.borrow_mut();
+                                    state.open_ssh_target();
+                                    if let Some(desktop) = open_ssh_desktop.as_deref() {
+                                        // The overlay reads the same config;
+                                        // keep its path stable when the
+                                        // submenu already resolved it.
+                                        let _ = desktop;
+                                    }
+                                    *state.harness_menu_open.borrow_mut() = false;
+                                }),
+                        );
+                        ctx.harness_items = vec![
+                            PopupMenuItem::new("This Computer")
+                                .with_icon("monitor")
+                                .with_description("Runs on this machine")
+                                .selected_if(environment == "local"),
+                            PopupMenuItem::new("Remote")
+                                .with_icon("cloud")
+                                .with_description("Runs in a cloud environment")
+                                .selected_if(
+                                    environment != "local"
+                                        && crate::media::medium_routing(&environment) == "remote",
+                                ),
+                            PopupMenuItem::new("SSH Host")
+                                .with_icon("terminal-input")
+                                .with_children(ssh_items)
+                                .with_separator_before(),
+                        ];
 
                         ctx.dir_menu_open = controls.dir_menu_open.clone();
                         ctx.dir_menu_highlight = controls.dir_menu_highlight.clone();
@@ -276,82 +432,105 @@ impl RootView {
                                 .filter(|name| !name.trim().is_empty())
                                 .unwrap_or_else(|| cwd.clone())
                         };
-                        let dir_rows = pickers.directories(&cwd, *controls.dir_menu_open.borrow());
-                        ctx.dir_ids = dir_rows.iter().map(|row| row.path.clone()).collect();
-                        ctx.dir_items = dir_rows
+                        // The project tray is the reference's short list of
+                        // project folders, not a directory browser: the
+                        // workspaces the sidebar knows (the current cwd is
+                        // folded in when it is not one yet), then New Project
+                        // and No Project. Selection marks the folder the pane
+                        // currently sits in.
+                        let mut project_paths: Vec<(String, String)> = Vec::new();
+                        for workspace in &s.sidebar_workspaces {
+                            if workspace.path.trim().is_empty()
+                                || workspace.target.starts_with("ssh:")
+                                || project_paths
+                                    .iter()
+                                    .any(|(path, _)| path == &workspace.path)
+                            {
+                                continue;
+                            }
+                            project_paths.push((
+                                workspace.path.clone(),
+                                workspace.display_title(),
+                            ));
+                        }
+                        if !cwd.trim().is_empty()
+                            && !project_paths.iter().any(|(path, _)| path == &cwd)
+                        {
+                            project_paths.insert(0, (cwd.clone(), ctx.dir_label.clone()));
+                        }
+                        ctx.dir_ids = project_paths
                             .iter()
-                            .map(|row| {
-                                let icon = if row.label == PARENT_LABEL {
-                                    "arrow-up"
-                                } else {
-                                    "folder"
-                                };
-                                let mut item =
-                                    PopupMenuItem::new(row.label.clone()).with_icon(icon);
-                                if row.path == cwd {
+                            .map(|(path, _)| path.clone())
+                            .collect();
+                        ctx.dir_ids.push(crate::ui::COMPOSER_NEW_PROJECT.to_string());
+                        ctx.dir_ids.push(crate::ui::COMPOSER_CLEAR_PROJECT.to_string());
+                        ctx.dir_items = project_paths
+                            .iter()
+                            .map(|(path, label)| {
+                                let mut item = PopupMenuItem::new(label.clone())
+                                    .with_icon("folder");
+                                if path == &cwd {
                                     item = item.selected();
                                 }
                                 item
                             })
                             .collect();
-                        // The reference's last folder row: the native chooser.
-                        // It is the same bind-project gesture the old composer
-                        // pill used, so the chosen directory is persisted on the
-                        // conversation as well as shown over the input.
-                        {
-                            let choose_state = self.state.clone();
-                            let choose_desktop = self.desktop.clone();
-                            ctx.dir_ids.push(String::new());
-                            ctx.dir_items.push(
-                                PopupMenuItem::new("Choose folder…")
-                                    .with_icon("folder")
-                                    .with_separator_before()
-                                    .with_on_select(move || {
-                                        let Some(path) =
-                                            goble_ui::platform::current::pick_directory()
-                                        else {
-                                            return;
-                                        };
-                                        let mut state = choose_state.borrow_mut();
-                                        state.leave_automations();
-                                        state.set_active_pane_path(path.clone());
-                                        if let (Some(chat), Some(desktop)) = (
-                                            state.pane_conversation_id(state.active_pane_id),
-                                            choose_desktop.as_ref(),
-                                        ) {
-                                            if let Err(e) =
-                                                desktop.set_chat_working_dir(&chat, &path)
-                                            {
-                                                log::warn!(
-                                                    "set_chat_working_dir failed: {e}"
-                                                );
-                                            }
-                                        }
-                                    }),
-                            );
-                        }
+                        ctx.dir_items.push(
+                            PopupMenuItem::new("New Project")
+                                .with_icon("folder-plus")
+                                .with_separator_before(),
+                        );
+                        ctx.dir_items.push(
+                            PopupMenuItem::new("No Project")
+                                .with_icon("slash-folder")
+                                .with_separator_before(),
+                        );
 
                         // The pill names where the pane is; a directory that is
                         // no repository has no branch and draws no branch pill.
+                        // The tray leads with the project header the reference
+                        // shows, then the local branches, then the worktree
+                        // action that leaves this checkout untouched.
                         ctx.branch_label = controls.branch.clone();
                         ctx.branch_menu_open = controls.branch_menu_open.clone();
                         ctx.branch_menu_highlight = controls.branch_menu_highlight.clone();
                         let branch_rows =
                             pickers.branches(&cwd, *controls.branch_menu_open.borrow());
-                        ctx.branch_ids = branch_rows.iter().map(|row| row.name.clone()).collect();
-                        ctx.branch_items = branch_rows
-                            .iter()
-                            .map(|row| {
-                                // The composer's own fork glyph: the branch tray
-                                // uses the same mark as the pill it opens from.
-                                let mut item =
-                                    PopupMenuItem::new(row.name.clone()).with_icon("branch");
-                                if row.current {
-                                    item = item.selected();
-                                }
-                                item
-                            })
+                        let project_label = if ctx.dir_label.trim().is_empty() {
+                            "No Project".to_string()
+                        } else {
+                            ctx.dir_label.clone()
+                        };
+                        ctx.branch_ids = std::iter::once(String::new())
+                            .chain(branch_rows.iter().map(|row| row.name.clone()))
+                            .chain(std::iter::once(
+                                crate::ui::COMPOSER_NEW_WORKTREE.to_string(),
+                            ))
                             .collect();
+                        let mut branch_items = vec![PopupMenuItem::new(project_label)
+                            .with_icon("folder")
+                            .as_header()];
+                        for row in branch_rows {
+                            let mut item =
+                                PopupMenuItem::new(row.name.clone()).with_icon("branch");
+                            if row.current {
+                                item = item.selected();
+                            }
+                            branch_items.push(item);
+                        }
+                        if !cwd.trim().is_empty() {
+                            branch_items.push(
+                                PopupMenuItem::new("Work in a New Worktree")
+                                    .with_icon("branch-plus")
+                                    .with_description("Keeps your checkout untouched")
+                                    .with_separator_before()
+                                    .with_on_select(new_worktree_action(
+                                        Rc::clone(&self.state),
+                                        self.desktop.clone(),
+                                    )),
+                            );
+                        }
+                        ctx.branch_items = branch_items;
 
                         // The working tree's changes, for the diff control.
                         // Only a local pane's own directory is read: a worker

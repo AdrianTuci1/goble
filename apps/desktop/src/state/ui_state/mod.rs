@@ -895,6 +895,14 @@ pub struct UiState {
     pub ssh_target_focused: bool,
     pub ssh_config_path: String,
     pub ssh_config_hosts: Vec<goble_core::ssh_hosts::SshHost>,
+    /// Whether the config above has been read at least once. The composer's
+    /// SSH submenu reads it lazily; this keeps an empty config from being
+    /// reparsed on every frame.
+    pub ssh_config_hosts_loaded: bool,
+    /// Recently chosen SSH host aliases, most recent first. The composer's SSH
+    /// submenu draws its "Recent" group from this and writes it through the
+    /// `ui.ssh_recents` setting so it survives a restart.
+    pub ssh_recent_hosts: Vec<String>,
     pub ssh_target_error: Option<String>,
     /// Whether the Workspaces header's add menu is up.
     pub sidebar_add_menu_open: Rc<RefCell<bool>>,

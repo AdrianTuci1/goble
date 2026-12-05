@@ -471,6 +471,7 @@ pub fn build_chrome_row(
             // small inset on both sides.
             .with_padding(EdgeInsets::new(10.0, 5.0, 10.0, 7.0))
             .with_corner_radius(6.0)
+            .with_fill_width()
             .with_on_click(move || (on_start.borrow_mut())(id.clone()))
             .finish();
         let pill = ConstrainedBox::new(pill).with_height(26.0).finish();

@@ -11,7 +11,7 @@ use std::rc::Rc;
 use goble_ui::color::ColorU;
 use goble_ui::elements::interactive::contains;
 use goble_ui::elements::{
-    popover, AppContext, Axis, Border, ConstrainedBox, Container, CrossAxisAlignment, Divider,
+    popover, AppContext, Axis, Border, Clipped, ConstrainedBox, Container, CrossAxisAlignment, Divider,
     EdgeInsets, Element, Empty, EventContext, Expanded, Fill, Flex, HoverRow, Icon, KeyHandler,
     LayoutContext, MainAxisAlignment, MainAxisSize, MenuId, MenuPointer, PaintContext, Point, PopupMenu,
     PopupMenuItem, PopupMenuPosition, ScrollState, Scrollable, SearchInput, SizeConstraint, Spacer,
@@ -427,12 +427,35 @@ pub fn build_chrome_row(
         let name = active_conversation_name(state);
         let on_start = actions.on_inline_title_rename.clone();
         let id = selected_id.clone().unwrap_or_default();
-        let label = Text::new(truncate_label(&name, 64))
-            .with_font_size(14.5)
-            .with_weight(FontWeight::Medium)
-            .with_theme_color(ColorToken::Text, app)
-            .with_max_lines(1)
-            .finish();
+        // The title gets only the width the trailing controls leave it; it
+        // truncates (and then disappears) before it could run under them.
+        let panel_open_now = state.right_sidebar_open || state.side_panel_fraction > 0.0001;
+        let mut controls = if !state.active_conversation_empty {
+            2 + usize::from(!panel_open_now)
+        } else {
+            0
+        };
+        let update_w = if state.update.available.is_some() || state.update.ready_version.is_some() {
+            110.0
+        } else {
+            0.0
+        };
+        let reserved = controls as f32 * 38.0 + update_w + 32.0;
+        let title_width = (state.window_size.x - state.sidebar_width - reserved).max(0.0);
+        let max_chars = (title_width / 8.5).floor() as usize;
+        let label: Box<dyn Element> = if max_chars < 6 {
+            Empty::new().finish()
+        } else {
+            Clipped::new(
+                Text::new(truncate_label(&name, max_chars))
+                    .with_font_size(14.5)
+                    .with_weight(FontWeight::Medium)
+                    .with_theme_color(ColorToken::Text, app)
+                    .with_max_lines(1)
+                    .finish(),
+            )
+            .finish()
+        };
         // No chip at rest: the title is plain text and the rounded band only
         // appears under the pointer (where the tooltip names the action).
         let pill = HoverRow::new(label)

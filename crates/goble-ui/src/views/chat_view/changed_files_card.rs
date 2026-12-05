@@ -118,16 +118,16 @@ fn build_header(
     // The ENTIRE header is one hover/click target: both columns (title and
     // Review) and its full height. The text gets a small inset; Review is a
     // compact button inside the same band.
-    let content = Flex::row()
+    // The hover band covers the title column only: hovering Review must not
+    // light the header (the button carries its own hover).
+    let left_column = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_spacing(8.0)
-        .with_child(Expanded::new(left).finish())
-        .with_child(review_button(app, on_review))
+        .with_child(left)
         .finish();
-    let header = {
+    let header_left = {
         let expanded = expanded.clone();
-        HoverRow::new(content)
+        let mut row = HoverRow::new(left_column)
             .with_padding(EdgeInsets::new(
                 ROW_PAD_X,
                 HEADER_PAD_Y,
@@ -135,15 +135,25 @@ fn build_header(
                 HEADER_PAD_Y,
             ))
             .with_corner_radius(CARD_RADIUS)
-            .with_top_rounded_hover()
             .with_hover_token(ColorToken::Selected)
             .with_on_click(move || {
                 let next = !*expanded.borrow();
                 *expanded.borrow_mut() = next;
-            })
-            .finish()
+            });
+        // Expanded: only the card's top corners are rounded; collapsed: the
+        // header is the whole card, so its bottom follows the radius too.
+        if open {
+            row = row.with_top_rounded_hover();
+        }
+        row.finish()
     };
-    Container::new(header).finish()
+    let content = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_child(Expanded::new(header_left).finish())
+        .with_child(review_button(app, on_review))
+        .finish();
+    Container::new(content).finish()
 }
 
 fn review_button(app: &AppContext, on_review: Rc<RefCell<dyn FnMut()>>) -> Box<dyn Element> {

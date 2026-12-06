@@ -58,16 +58,16 @@ const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_LINES: usize = 2_000;
 /// How many monospace digits the line-number gutter reserves. The number is
 /// padded to it, so the columns line up under a monospace face.
-const GUTTER_DIGITS: usize = 5;
+pub const GUTTER_DIGITS: usize = 5;
 /// The size the file's own lines are drawn at, and their line box.
-const LINE_FONT_SIZE: f32 = 12.0;
-const LINE_HEIGHT: f32 = 1.35;
+pub const LINE_FONT_SIZE: f32 = 12.0;
+pub const LINE_HEIGHT: f32 = 1.35;
 /// One line's box: what a row of the body is laid out at, and so what a spacer
 /// standing in for a line the pane is not drawing has to take. A highlighted
 /// row's `Code` measures `ceil(LINE_FONT_SIZE * LINE_HEIGHT)` and a plain row's
 /// `Text` measures that line box unrounded, so the plain body is held to this
 /// height — one row of either kind measures exactly this, which a test pins.
-const LINE_BOX: f32 = 17.0;
+pub const LINE_BOX: f32 = 17.0;
 /// How many lines the read-only body draws before the pane has reported a
 /// viewport to size itself against. The first frame has no measurement, so it
 /// draws a screenful for the tallest pane; the frame after draws what fits.

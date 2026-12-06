@@ -68,6 +68,11 @@ const STATS_FROM: f32 = 400.0;
 /// Below this width the commit's label would crowd its chevron, so the commit
 /// keeps its check and its tooltip names it.
 const COMPACT_COMMIT: f32 = 280.0;
+/// The side-panel Review rail's share of the panel width, with the two bounds
+/// the real builder clamps it to.
+pub const REVIEW_RAIL_FRACTION: f32 = 0.40;
+pub const REVIEW_RAIL_MIN_WIDTH: f32 = 200.0;
+pub const REVIEW_RAIL_MAX_WIDTH: f32 = 420.0;
 /// The fixed heights the review column is measured in. An in-place editor reads
 /// the scroll region's offset against its own top (its rows are stacked with
 /// every other file's in one region), so each file's top is the sum of the
@@ -75,16 +80,16 @@ const COMPACT_COMMIT: f32 = 280.0;
 /// heights those blocks are laid out at, and a test pins the editor's rows to
 /// the same box the field uses.
 /// DSH's changed-file card header: a 40pt file tile in a 60pt row.
-pub(crate) const FILE_HEADER_HEIGHT: f32 = 31.0;
+pub const FILE_HEADER_HEIGHT: f32 = 31.0;
 const FILE_TILE_SIZE: f32 = 40.0;
 /// The height of the review's controls bar under the pane's topbar, and of the
 /// hairline that separates the two. The bars are the pane's overlay chrome, so
 /// the content column reserves their heights to start below them.
-const TOOLBAR_HEIGHT: f32 = 32.0;
-const TOOLBAR_SEPARATOR_HEIGHT: f32 = 1.0;
+pub const TOOLBAR_HEIGHT: f32 = 32.0;
+pub const TOOLBAR_SEPARATOR_HEIGHT: f32 = 1.0;
 /// The clear space between two file boxes, measured into the next box's top.
-const FILE_BOX_GAP: f32 = 0.0;
-const LIST_PAD_TOP: f32 = 0.0;
+pub const FILE_BOX_GAP: f32 = 0.0;
+pub const LIST_PAD_TOP: f32 = 0.0;
 /// How far above and below the viewport a file box is still built: enough for
 /// a wheel's next frame, so scrolling into a box never shows a hole.
 const VISIBLE_MARGIN: f32 = 320.0;
@@ -95,16 +100,16 @@ const FIRST_FRAME_VIEWPORT: f32 = 760.0;
 /// files fills one screenful per frame instead of paying for the whole list at
 /// once.
 const MAX_VISIBLE_READS: usize = 4;
-const DIFF_ROW_HEIGHT: f32 = 12.0 * 1.35;
-const DIFF_PAD_TOP: f32 = 8.0;
-const DIFF_PAD_BOTTOM: f32 = 8.0;
-const EDITOR_LINE_HEIGHT: f32 = 17.0;
+pub const DIFF_ROW_HEIGHT: f32 = 12.0 * 1.35;
+pub const DIFF_PAD_TOP: f32 = 8.0;
+pub const DIFF_PAD_BOTTOM: f32 = 8.0;
+pub const EDITOR_LINE_HEIGHT: f32 = 17.0;
 const EDITOR_PAD_TOP: f32 = 4.0;
 const EDITOR_PAD_BOTTOM: f32 = 8.0;
 const NOTE_HEIGHT: f32 = 28.0;
 /// The digits the in-place editor pads its line numbers to, the same gutter the
 /// file pane draws.
-const GUTTER_DIGITS: usize = 5;
+pub const GUTTER_DIGITS: usize = 5;
 const EDITOR_LINE_HEIGHT_FACTOR: f32 = 1.35;
 
 /// One horizontal offset per changed file, keyed by absolute path. A card's
@@ -227,7 +232,8 @@ pub(crate) fn build_diff_pane(
             .map(|bounds| bounds.width())
             .unwrap_or(1024.0);
         let rail_width = if sidebar {
-            (pane_width * 0.40).clamp(200.0, 420.0)
+            (pane_width * REVIEW_RAIL_FRACTION)
+                .clamp(REVIEW_RAIL_MIN_WIDTH, REVIEW_RAIL_MAX_WIDTH)
         } else {
             0.0
         };
@@ -369,7 +375,8 @@ pub(crate) fn build_review_tab(
         let selected = controls.diff_selected.borrow().clone();
         let expanded = controls.diff_expanded.borrow().clone();
         let rail_width = if show_rail {
-            (panel_width * 0.40).clamp(200.0, 420.0)
+            (panel_width * REVIEW_RAIL_FRACTION)
+                .clamp(REVIEW_RAIL_MIN_WIDTH, REVIEW_RAIL_MAX_WIDTH)
         } else {
             0.0
         };
@@ -980,10 +987,10 @@ impl Element for PathLabel {
 /// A busy job or a clean tree only dims the same shape: the geometry never
 /// changes, the reason is reported in the status line and tooltip, and the
 /// primary still opens the commit flow so the reason is never a silent no-op.
-pub(crate) const COMMIT_HEIGHT: f32 = 28.0;
-pub(crate) const COMMIT_RADIUS: f32 = 7.0;
-const COMMIT_CASING_RADIUS: f32 = 8.0;
-pub(crate) const COMMIT_LABEL_SIZE: f32 = 12.5;
+pub const COMMIT_HEIGHT: f32 = 28.0;
+pub const COMMIT_RADIUS: f32 = 7.0;
+pub const COMMIT_CASING_RADIUS: f32 = 8.0;
+pub const COMMIT_LABEL_SIZE: f32 = 12.5;
 
 fn commit_accent(app: &AppContext) -> ColorU {
     goble_ui::elements::live_accent(app)

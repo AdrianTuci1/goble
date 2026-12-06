@@ -28,6 +28,11 @@ use crate::ui::{DiffPanelAction, PaneKind, SideChatAction, SidebarView, UiAction
 #[path = "side_tabs.rs"]
 mod side_tabs;
 pub use side_tabs::build_side_tab_chip_preview;
+#[doc(hidden)]
+pub use side_tabs::{
+    TAB_CLOSE_FADE, TAB_CLOSE_SIZE, TAB_FONT_SIZE, TAB_GAP, TAB_ICON_SIZE, TAB_PADDING_X,
+    TAB_PADDING_Y, TAB_STRIP_SPACING,
+};
 
 /// The strip's height: the one row the window's chrome occupies.
 pub const CHROME_HEIGHT: f32 = 44.0;
@@ -39,7 +44,7 @@ pub const CHROME_HEIGHT: f32 = 44.0;
 pub const SIDE_TAB_TOPBAR_HEIGHT: f32 = 36.0;
 /// The quiet band above the strip's content. The Surface covers the whole 42 pt,
 /// so the padding reads as one continuous material, not as a second bar.
-const CHROME_TOP_PADDING: f32 = 4.0;
+pub const CHROME_TOP_PADDING: f32 = 4.0;
 /// The strip's content band, below [`CHROME_TOP_PADDING`]. The section rules
 /// span exactly this height, so every section bottom ends where the content
 /// sheet begins.
@@ -49,7 +54,7 @@ pub const OVERVIEW_WIDTH: f32 = 320.0;
 
 /// A top-row control's glyph. 15.5 pt reads clearly inside the strip without
 /// filling its hit box edge to edge.
-const CONTROL_ICON_SIZE: f32 = 14.0;
+pub const CONTROL_ICON_SIZE: f32 = 14.0;
 /// The nav arrows keep the previous optical size (everything else shrank 10%).
 const ARROW_ICON_SIZE: f32 = 15.5;
 /// More and Overview are 15% below the previous 15.5 px glyph.
@@ -57,10 +62,10 @@ const SMALL_ICON_SIZE: f32 = 13.2;
 /// A top-row control's square hit box. The 30 pt box is the compact end of the
 /// 29–30 pt range and still lets the four leading controls share the 200 pt
 /// sidebar section.
-const CONTROL_BUTTON_SIZE: f32 = 30.0;
+pub const CONTROL_BUTTON_SIZE: f32 = 30.0;
 /// The gap between two strip controls. It is deliberately tight: DSH's leading
 /// control cluster reads as one group rather than four separate buttons.
-const CONTROL_SPACING: f32 = 2.0;
+pub const CONTROL_SPACING: f32 = 2.0;
 /// The vertical padding that centers a 30 pt control row inside the 40 pt
 /// content band.
 const SECTION_VERTICAL_PADDING: f32 = (CHROME_HEIGHT - CONTROL_BUTTON_SIZE) / 2.0;
@@ -69,14 +74,14 @@ const SECTION_VERTICAL_PADDING: f32 = (CHROME_HEIGHT - CONTROL_BUTTON_SIZE) / 2.
 /// exception: they center on the full bar instead (see [`traffic_lights`]).
 const SECTION_TOP_PADDING: f32 = (CHROME_HEIGHT - CONTROL_BUTTON_SIZE) / 2.0;
 /// A section rule's width: one physical pixel, painted as a filled Empty.
-const SEPARATOR_WIDTH: f32 = 1.0;
+pub const SEPARATOR_WIDTH: f32 = 1.0;
 /// The main section's leading padding: the title starts where the pane area's
 /// own left edge does, not at the rule.
 const MAIN_SECTION_LEFT_PADDING: f32 = CONTROL_SPACING;
 /// The main section's trailing padding, before the More control.
 const MAIN_SECTION_RIGHT_PADDING: f32 = 12.0;
 /// The side-panel section's inset on both sides.
-const SIDE_SECTION_PADDING: f32 = 12.0;
+pub const SIDE_SECTION_PADDING: f32 = 12.0;
 
 // The Overview popover is the reference surface every other popover follows;
 // its dimensions come from the shared scale rather than local numbers.
@@ -95,6 +100,13 @@ const OVERVIEW_WORKFLOWS_KEY: &str = "chrome.overview.workflows";
 const OVERVIEW_SIDE_QUESTIONS_SEE_ALL: &str = "side-questions";
 const OVERVIEW_TASKS_SEE_ALL: &str = "background-tasks";
 const OVERVIEW_ARTIFACTS_SEE_ALL: &str = "artifacts";
+
+/// The Overview launcher's header and list geometry, kept in one place so the
+/// design sheet quotes the same values the builder uses.
+pub const OVERVIEW_MAX_WIDTH: f32 = 530.0;
+pub const OVERVIEW_HEADER_PADDING: f32 = 20.0;
+pub const OVERVIEW_HEADER_BOTTOM: f32 = 8.0;
+pub const OVERVIEW_LIST_BOTTOM: f32 = 12.0;
 
 thread_local! {
     // Session-only element state the snapshot has no field for: the tab
@@ -1401,7 +1413,7 @@ fn truncate_label(text: &str, max_chars: usize) -> String {
 /// The chip strip's width measurements, used to reveal the tab the state says
 /// is selected. These mirror `side_tabs.rs`'s chip geometry: the strip measures
 /// each chip at its natural label width, then clips and offsets the whole row.
-const TAB_STRIP_GAP: f32 = 4.0;
+pub const TAB_STRIP_GAP: f32 = 4.0;
 /// The chip row's height: the strip centres it on the bar's middle line.
 const TAB_STRIP_CHIP_HEIGHT: f32 = 30.0;
 
@@ -3390,14 +3402,18 @@ fn build_overview_content(
     // inset it while keeping the search field and kebab inside the same column.
     // A narrow, centred launcher column (the reference is ~380 px), not a
     // full-panel stretch.
-    const OVERVIEW_MAX_WIDTH: f32 = 530.0;
     let header = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_main_axis_alignment(MainAxisAlignment::Center)
         .with_child(
             ConstrainedBox::new(
                 Container::new(search_row)
-                    .with_padding(EdgeInsets::new(20.0, 20.0, 20.0, 8.0))
+                    .with_padding(EdgeInsets::new(
+                        OVERVIEW_HEADER_PADDING,
+                        OVERVIEW_HEADER_PADDING,
+                        OVERVIEW_HEADER_PADDING,
+                        OVERVIEW_HEADER_BOTTOM,
+                    ))
                     .finish(),
             )
             .with_max_width(OVERVIEW_MAX_WIDTH)
@@ -3410,7 +3426,12 @@ fn build_overview_content(
         .with_child(
             ConstrainedBox::new(
                 Container::new(list)
-                    .with_padding(EdgeInsets::new(20.0, 0.0, 20.0, 12.0))
+                    .with_padding(EdgeInsets::new(
+                        OVERVIEW_HEADER_PADDING,
+                        0.0,
+                        OVERVIEW_HEADER_PADDING,
+                        OVERVIEW_LIST_BOTTOM,
+                    ))
                     .finish(),
             )
             .with_max_width(OVERVIEW_MAX_WIDTH)

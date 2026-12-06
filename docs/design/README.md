@@ -8,6 +8,10 @@ This folder holds the Penpot-ready design source for Goble.
 - `component-catalog.md` — image contact sheets of the real components with
   spacing/alignment guides, plus the token names and sizes each sheet uses.
   PNGs live in `docs/design/catalog/`.
+- `side-panels.md` — dark/light sheets for each side-panel surface (Overview,
+  Review, File, Terminal and the general topbar), rendered at the panel's real
+  width from the real app tree. Clean and measured variants live in
+  `docs/design/side-panels/`.
 
 ## Workflow
 
@@ -175,6 +179,7 @@ full-height 1 px separator. The floating file panel is movable by its titlebar,
 resizes from the bottom-right grip, raises on click, and keeps its dock toggle.
 Previews: `side-terminal-*`, `side-task-output-*`, `side-question-*`,
 `side-origin-*`, `side-insert-chip-*`, `floating-file-*`, `floating-file-small-*`.
+The dedicated measured side-panel sheets are linked from `side-panels.md`.
 
 `docs/design/previews/` holds the headless-rendered screenshots used to check
 parity with the reference photos in `.refs/t3-new/`: shell (wide/narrow, dark

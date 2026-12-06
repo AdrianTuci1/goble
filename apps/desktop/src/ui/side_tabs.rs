@@ -27,20 +27,22 @@ use crate::ui::{UiActions, UiSnapshot};
 
 /// A chip's glyph and label sizes. The strip is chrome-scale: it sits in the
 /// 43 pt side section, not in the panel body.
-const TAB_ICON_SIZE: f32 = 14.0;
-const TAB_FONT_SIZE: f32 = 12.5;
-const TAB_PADDING_X: f32 = 8.0;
-const TAB_PADDING_Y: f32 = 5.0;
-const TAB_GAP: f32 = 6.0;
+pub const TAB_ICON_SIZE: f32 = 14.0;
+pub const TAB_FONT_SIZE: f32 = 12.5;
+pub const TAB_PADDING_X: f32 = 8.0;
+pub const TAB_PADDING_Y: f32 = 5.0;
+pub const TAB_GAP: f32 = 6.0;
+/// The gap the strip leaves between two chips.
+pub const TAB_STRIP_SPACING: f32 = 4.0;
 /// The close control's circular hover surface. The "x" overlays the trailing
 /// label: it is painted only on hover and reserves no width, so the chip is
 /// exactly as wide with or without a close control. The hit test is clipped at
 /// the chip's midpoint, so a click on the chip centre always selects.
-pub(crate) const TAB_CLOSE_SIZE: f32 = 14.0;
+pub const TAB_CLOSE_SIZE: f32 = 14.0;
 /// The width of the gradient that masks the label under the close surface.
 /// It runs from bare label to the chip's own fill over a generous band, so the
 /// trailing glyphs disappear into the chip rather than meeting the x head-on.
-const TAB_CLOSE_FADE: f32 = 24.0;
+pub const TAB_CLOSE_FADE: f32 = 24.0;
 
 /// The natural width of a chip whose label measures `label_width`. The close
 /// control sits inside the trailing padding, so it never adds width. The chrome
@@ -72,7 +74,7 @@ pub fn build_tab_strip(
     let mut row = Flex::row()
         .with_main_axis_size(MainAxisSize::Min)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_spacing(4.0);
+        .with_spacing(TAB_STRIP_SPACING);
     for (index, kind) in state.side_tabs.iter().enumerate() {
         // Overview is the panel's home surface, not a strip chip: the strip is
         // empty while it is the only surface, and every real tab (Terminal,

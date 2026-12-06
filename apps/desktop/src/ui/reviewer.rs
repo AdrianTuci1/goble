@@ -30,7 +30,7 @@ use goble_ui::elements::{
 use goble_ui::geometry::{rectf, vec2f, Vector2F};
 use goble_ui::platform::text_atlas::{wrapped_lines, FontWeight};
 /// 671: the 7px inner inset of every Review/explorer file row.
-pub(crate) const FILE_ROW_INSET: f32 = 7.0;
+pub const FILE_ROW_INSET: f32 = 7.0;
 
 use goble_ui::theme::{ColorToken, FontFamily};
 

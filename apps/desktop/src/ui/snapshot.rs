@@ -588,6 +588,10 @@ pub struct UiSnapshot {
     /// working directory) and its rows, flattened to what is on screen.
     pub explorer_root: String,
     pub explorer_rows: Vec<ExplorerRow>,
+    /// Whether any folder in the tree is open. The sticky root row's chevron
+    /// and its collapse-all control read this: a tree with an open folder is
+    /// expanded, an empty set is collapsed.
+    pub explorer_root_expanded: bool,
     /// The explorer row the pointer was over on the last frame, by path: the
     /// tree draws that row's chevron, icon and label in the main colour and
     /// every other row in the muted one, and hover is only known while the

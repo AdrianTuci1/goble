@@ -2011,7 +2011,7 @@ fn catalogue_tabs(app: &AppContext) -> Box<dyn Element> {
         app,
         "tabs",
         "Tabs, strips and sidebar rows",
-        "The side-panel chip strip (real SideTabChip), the generic TabBar, and the sidebar conversation / project rows. The chip is 25 pt tall from its own layout, while the chrome strip's scroller reserves a 30 pt row.",
+        "The side-panel chip strip (real SideTabChip), the generic TabBar, and the sidebar conversation / project rows. The chip is a fixed 28 pt tall (TAB_CHIP_HEIGHT), centred in the chrome strip's 30 pt row.",
         vec![
             section(app, "Side-panel tab strip", "chip states + add control", vec![s1, s2]),
             section(app, "Sidebar rows", "conversation / selected / hover / project", vec![s3]),

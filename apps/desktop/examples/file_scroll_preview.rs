@@ -266,14 +266,21 @@ fn main() -> anyhow::Result<()> {
             &out_dir.join(format!("find-bar-closed-{label}.png")),
         )?;
 
-        // 1298: the compact Review Commit beside the Automations New control,
-        // at their real shared box, with the disabled shape alongside.
+        // 1298 + FL 1316: the compact Review Commit beside the Automations New
+        // control, at their real shared box. Commit's outer ends are 100%
+        // capsule semicircles in every state, so the live, disabled and busy
+        // shapes are all on the sheet; New keeps its compact 6/7 register.
         let new = goble_app::ui::crons::build_new_preview_control(&app);
         let commit = goble_app::ui::diff_panel::build_commit_preview_control(&app, false, None);
         let disabled = goble_app::ui::diff_panel::build_commit_preview_control(
             &app,
             true,
             Some("Working tree clean"),
+        );
+        let busy = goble_app::ui::diff_panel::build_commit_preview_control(
+            &app,
+            true,
+            Some("Committing…"),
         );
         let group = |name: &str, control: Box<dyn Element>| -> Box<dyn Element> {
             Flex::column()
@@ -294,9 +301,10 @@ fn main() -> anyhow::Result<()> {
                 .with_main_axis_size(MainAxisSize::Min)
                 .with_cross_axis_alignment(CrossAxisAlignment::Start)
                 .with_spacing(28.0)
-                .with_child(group("Automations New", new))
-                .with_child(group("Review Commit", commit))
+                .with_child(group("Automations New · 6/7", new))
+                .with_child(group("Commit · live capsule", commit))
                 .with_child(group("Commit · disabled", disabled))
+                .with_child(group("Commit · busy", busy))
                 .finish(),
         )
         .with_background(Fill::Solid(app.theme.color(ColorToken::Bg)))
@@ -306,7 +314,7 @@ fn main() -> anyhow::Result<()> {
             &assets,
             &app,
             &mut sheet,
-            940.0,
+            1080.0,
             170.0,
             2.0,
             None,

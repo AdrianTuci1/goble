@@ -31,6 +31,10 @@ pub const TAB_ICON_SIZE: f32 = 14.0;
 pub const TAB_FONT_SIZE: f32 = 12.5;
 pub const TAB_PADDING_X: f32 = 8.0;
 pub const TAB_PADDING_Y: f32 = 5.0;
+/// 1317: every chip (rest, selected, hover, agent) is the same height, and the
+/// `+` control matches it, so the whole strip reads as one row on the topbar's
+/// centreline. The chip's own content is centred inside this box.
+pub const TAB_CHIP_HEIGHT: f32 = 28.0;
 pub const TAB_GAP: f32 = 6.0;
 /// The gap the strip leaves between two chips.
 pub const TAB_STRIP_SPACING: f32 = 4.0;
@@ -331,11 +335,16 @@ impl Element for SideTabChip {
             Vector2F::zero()
         };
         let width = chip_natural_width(self.label_size.x).min(constraint.max.x.max(0.0));
-        let height = self.label_size.y.max(TAB_ICON_SIZE).max(if self.closeable {
+        // 1317: one fixed pill height. A label's fractional line box used to
+        // make a chip 25 pt tall while the selected/hover fill, the agent chip
+        // and the 28 pt `+` sat on different boxes; the fixed height centres
+        // every one of them on the same line.
+        let content = self.label_size.y.max(TAB_ICON_SIZE).max(if self.closeable {
             TAB_CLOSE_SIZE
         } else {
             0.0
-        }) + TAB_PADDING_Y * 2.0;
+        });
+        let height = TAB_CHIP_HEIGHT.max(content + TAB_PADDING_Y * 2.0);
         let size = vec2f(width.max(constraint.min.x.min(constraint.max.x)), height);
         self.size = Some(size);
         size
@@ -800,6 +809,41 @@ mod tests {
             }
             _ => None,
         })
+    }
+
+    /// 1317: every tab chip is the same 28 pt pill, so a selected, plain,
+    /// hovered or agent chip cannot sit on a different line than its neighbours
+    /// (the `+` control is built at the same height).
+    #[test]
+    fn every_tab_chip_is_the_same_height() {
+        let app = AppContext::default();
+        for kind in [
+            SideTabKind::Agent,
+            SideTabKind::Files,
+            SideTabKind::Terminal,
+            SideTabKind::TaskOutput,
+            SideTabKind::Review,
+            SideTabKind::Browser,
+            SideTabKind::FileTab,
+        ] {
+            for selected in [false, true] {
+                let chip = laid_out_chip_of(
+                    &app,
+                    kind,
+                    None,
+                    selected,
+                    true,
+                    Rc::new(Cell::new(0)),
+                    Rc::new(Cell::new(0)),
+                );
+                let size = chip.size.expect("the laid-out chip");
+                assert!(
+                    (size.y - TAB_CHIP_HEIGHT).abs() < 0.01,
+                    "{kind:?} selected={selected} is {} pt, expected {TAB_CHIP_HEIGHT}",
+                    size.y
+                );
+            }
+        }
     }
 
     /// Clicking a chip selects it; the trailing close square closes it instead.

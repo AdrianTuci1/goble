@@ -1070,6 +1070,7 @@ mod raster;
 mod tests {
     use super::*;
     use std::cell::RefCell;
+    use std::collections::HashSet;
     use std::path::Path;
     use std::rc::Rc;
     use std::sync::Arc;
@@ -6399,6 +6400,208 @@ mod tests {
         );
     }
 
+    /// 1323–1326: a real File tab over a working directory whose last segment
+    /// is `tmp`, with enough rows that the tree scrolls. The sidebar is hidden
+    /// so the tree column is the only place a file name can be drawn.
+    fn files_tree_fixture(
+        app: &AppContext,
+    ) -> (
+        Box<dyn Element>,
+        Rc<RefCell<UiState>>,
+        tempfile::TempDir,
+        std::path::PathBuf,
+    ) {
+        let (root, state, store_dir) = app_root_for(app);
+        let workspace = tempfile::tempdir().expect("temp workspace");
+        let work = workspace.path().join("tmp");
+        std::fs::create_dir_all(work.join("src")).expect("seed src");
+        std::fs::create_dir_all(work.join("nested").join("deep")).expect("seed nested");
+        std::fs::write(work.join("src").join("main.rs"), "fn main() {}\n").expect("seed main.rs");
+        std::fs::write(work.join("nested").join("deep").join("note.md"), "# note\n")
+            .expect("seed note.md");
+        for index in 0..60 {
+            std::fs::create_dir(work.join(format!("folder_{index:02}"))).expect("seed folder");
+        }
+        let file = work.join("src").join("main.rs");
+        {
+            let mut s = state.borrow_mut();
+            s.sidebar_visible = false;
+            s.right_sidebar_open = true;
+            s.side_split_ratio = 0.45;
+            s.set_active_pane_path(work.to_string_lossy().to_string());
+            s.open_file_tab(file.to_string_lossy().to_string());
+            s.side_file_tree_open = true;
+            *s.side_file_tree_width.borrow_mut() = 240.0;
+            s.active_side_tab = s
+                .side_tabs
+                .iter()
+                .position(|tab| *tab == SideTabKind::FileTab)
+                .unwrap_or(0);
+            s.ensure_pane_controls();
+        }
+        (root, state, workspace, work)
+    }
+
+    /// The origin of a 14pt tree-row label, the size every Files row uses.
+    fn tree_label(commands: &[RenderCommand], label: &str) -> Vector2F {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText {
+                    text,
+                    origin,
+                    font_size,
+                    ..
+                } if text == label && *font_size == 14.0 => Some(*origin),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the tree draws the {label:?} row"))
+    }
+
+    /// 1323/1324/1327: the root row is `tmp`, never `/tmp/...`, at the same
+    /// 28pt row pitch and 14pt label as the entries under it, with its folder
+    /// glyph at the shared 16pt icon size.
+    #[test]
+    fn the_files_tree_root_row_is_the_folder_name_with_the_shared_row_style() {
+        let app = AppContext::default();
+        let (mut root, _state, _workspace, work) = files_tree_fixture(&app);
+        let commands = render_element(&mut root, vec2f(1200.0, 900.0), &app);
+
+        let root_label = tree_label(&commands, "tmp");
+        let child_label = tree_label(&commands, "folder_00");
+        assert!(
+            root_label.x > 0.0,
+            "the root row keeps the tree's side padding: {root_label:?}"
+        );
+        assert!(
+            root_label.x < child_label.x,
+            "the root row sits above its indented children: {root_label:?} {child_label:?}"
+        );
+        let pitch = child_label.y - root_label.y;
+        assert!(
+            (pitch - 28.0).abs() < 0.5,
+            "the root row is the same 28pt row as the entries: pitch {pitch}"
+        );
+        assert!(
+            commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::DrawIcon { name, size, origin, .. }
+                    if name == "folder"
+                        && (*size - 16.0).abs() < 0.01
+                        && (origin.y - root_label.y).abs() < 20.0
+            )),
+            "the root row carries the shared 16pt folder glyph"
+        );
+        assert!(
+            commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::DrawIcon { name, size, origin, .. }
+                    if name == "chevron-right"
+                        && (*size - 12.0).abs() < 0.01
+                        && (origin.y - root_label.y).abs() < 20.0
+            )),
+            "the root row carries its own disclosure chevron"
+        );
+        let absolute = work.to_string_lossy().to_string();
+        assert!(
+            !commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::DrawText { text, .. } if text == &absolute
+            )),
+            "the tree never draws the absolute working-directory path"
+        );
+    }
+
+    /// 1325/1327: a press on the root row expands every folder; the trailing
+    /// collapse-all control folds them all again, and a single folder row still
+    /// toggles only itself.
+    #[test]
+    fn the_files_tree_root_row_folds_every_folder_and_the_control_collapses_all() {
+        let app = AppContext::default();
+        let (mut root, state, _workspace, work) = files_tree_fixture(&app);
+        let commands = render_element(&mut root, vec2f(1200.0, 900.0), &app);
+        click(
+            &mut root,
+            &app,
+            tree_label(&commands, "tmp") + vec2f(2.0, 2.0),
+        );
+
+        let expanded = state.borrow().explorer_expanded.clone();
+        for dir in ["src", "nested", "nested/deep"] {
+            assert!(
+                expanded.contains(&work.join(dir).to_string_lossy().to_string()),
+                "the root row opens {dir}: {expanded:?}"
+            );
+        }
+        assert!(
+            expanded.len() > 60,
+            "the root row opens the whole tree, not just one level: {}",
+            expanded.len()
+        );
+
+        let commands = render_element(&mut root, vec2f(1200.0, 900.0), &app);
+        let collapse = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawIcon { name, origin, .. } if name == "chevrons-up-down" => {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the root row carries the collapse-all control");
+        click(&mut root, &app, collapse + vec2f(6.0, 6.0));
+        assert!(
+            state.borrow().explorer_expanded.is_empty(),
+            "the trailing control collapses every folder"
+        );
+
+        let commands = render_element(&mut root, vec2f(1200.0, 900.0), &app);
+        click(
+            &mut root,
+            &app,
+            tree_label(&commands, "folder_00") + vec2f(2.0, 2.0),
+        );
+        let expanded = state.borrow().explorer_expanded.clone();
+        assert_eq!(
+            expanded,
+            HashSet::from([work.join("folder_00").to_string_lossy().to_string()]),
+            "an individual folder still toggles only itself"
+        );
+    }
+
+    /// 1326/1327: the root row stays at the same window position while the
+    /// list under it scrolls. It is drawn above the scroll region, flush on it,
+    /// so no scrolled row can paint through a gap.
+    #[test]
+    fn the_files_tree_root_row_is_pinned_while_the_list_scrolls() {
+        let app = AppContext::default();
+        let (mut root, state, _workspace, _work) = files_tree_fixture(&app);
+        let commands = render_element(&mut root, vec2f(1200.0, 900.0), &app);
+        let before = tree_label(&commands, "tmp");
+
+        let scroll = state.borrow().explorer_scroll.clone();
+        let max = scroll.borrow().max_offset();
+        assert!(max > 100.0, "the fixture's tree scrolls: max {max}");
+        scroll.borrow_mut().scroll_by(max);
+
+        assert!(
+            scroll.borrow().offset() > 100.0,
+            "the list's offset really moved: {}",
+            scroll.borrow().offset()
+        );
+        let commands = render_element(&mut root, vec2f(1200.0, 900.0), &app);
+        let after = tree_label(&commands, "tmp");
+        assert_eq!(
+            after, before,
+            "the root row is pinned at the tree's top while the list moves"
+        );
+        let last = tree_label(&commands, "folder_59");
+        assert!(
+            last.y > after.y,
+            "a scrolled row paints below the pinned row: {last:?} {after:?}"
+        );
+    }
+
     /// 357: a missing model is one announcement that opens Settings → Models.
     #[test]
     fn the_no_model_announcement_opens_models_settings() {
@@ -9428,4 +9631,186 @@ mod tests {
                 .any(|text| text == "No recent files in this workspace yet."));
         }
     }
+
+    /// 1318: the File topbar draws the path as segments; clicking a folder
+    /// segment opens a popover of its siblings, and choosing a file there
+    /// navigates the tab to it.
+    #[test]
+    fn the_file_topbar_breadcrumbs_open_siblings_and_navigate() {
+        let app = AppContext::default();
+        let (mut root, state, _dir, _desktop) = app_root_with_desktop();
+        let workspace = tempfile::tempdir().expect("workspace");
+        std::fs::create_dir_all(workspace.path().join("src")).unwrap();
+        std::fs::create_dir_all(workspace.path().join("docs")).unwrap();
+        std::fs::write(workspace.path().join("src/main.rs"), "fn main() {}\n").unwrap();
+        std::fs::write(workspace.path().join("src/lib.rs"), "pub fn lib() {}\n").unwrap();
+        std::fs::write(workspace.path().join("docs/notes.md"), "# Notes\n").unwrap();
+        std::fs::write(workspace.path().join("README.md"), "# Readme\n").unwrap();
+        let main_path = workspace.path().join("src/main.rs");
+        let readme = workspace.path().join("README.md");
+        {
+            let mut s = state.borrow_mut();
+            s.set_active_pane_path(workspace.path().to_string_lossy().to_string());
+            s.open_file_tab(main_path.to_string_lossy().to_string());
+            s.side_file_tree_open = false;
+        }
+        let size = vec2f(1200.0, 900.0);
+        let commands = render_element(&mut root, size, &app);
+        let left = size.x * 0.5;
+        let crumb = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. }
+                    if text == "src" && origin.x > left =>
+                {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the src breadcrumb is drawn in the file topbar");
+        assert!(drawn_texts(&commands).iter().any(|text| text == "main.rs"));
+
+        // Open the src crumb's sibling menu.
+        let mut ctx = EventContext::default();
+        let at = vec2f(crumb.x + 8.0, crumb.y + 6.0);
+        for event in [
+            DispatchedEvent::MouseDown {
+                position: at,
+                button: 0,
+            },
+            DispatchedEvent::MouseUp {
+                position: at,
+                button: 0,
+            },
+        ] {
+            root.dispatch_event(&event, &mut ctx, &app);
+        }
+        let commands = render_element(&mut root, size, &app);
+        let texts = drawn_texts(&commands);
+        for sibling in ["docs", "README.md"] {
+            assert!(
+                texts.iter().any(|text| text == sibling),
+                "the src sibling menu lists {sibling}: {texts:?}"
+            );
+        }
+
+        // Choosing README.md opens that file in the same File tab.
+        let row = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == "README.md" => {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the sibling row is drawn");
+        let at = vec2f(row.x + 8.0, row.y + 6.0);
+        for event in [
+            DispatchedEvent::MouseDown {
+                position: at,
+                button: 0,
+            },
+            DispatchedEvent::MouseUp {
+                position: at,
+                button: 0,
+            },
+        ] {
+            root.dispatch_event(&event, &mut ctx, &app);
+        }
+        assert_eq!(
+            state.borrow().side_file_tab.as_deref(),
+            Some(readme.to_string_lossy().as_ref())
+        );
+    }
+
+    /// 1319: every File-topbar action keeps primary/secondary ink instead of
+    /// the muted disabled tone, and the two duplicate panel toggles are gone:
+    /// one control remains and it toggles the file sidebar.
+    #[test]
+    fn the_file_topbar_actions_are_not_muted_and_keep_one_sidebar_toggle() {
+        let app = AppContext::default();
+        let (mut root, state, _dir, _desktop) = app_root_with_desktop();
+        let workspace = tempfile::tempdir().expect("workspace");
+        std::fs::write(workspace.path().join("main.rs"), "fn main() {}\n").unwrap();
+        let path = workspace.path().join("main.rs");
+        {
+            let mut s = state.borrow_mut();
+            s.set_active_pane_path(workspace.path().to_string_lossy().to_string());
+            s.open_file_tab(path.to_string_lossy().to_string());
+            s.side_file_tree_open = false;
+        }
+        let size = vec2f(1200.0, 900.0);
+        let commands = render_element(&mut root, size, &app);
+        let ink = app.theme.color(ColorToken::Text);
+        let file_row = |y: f32| y >= 44.0 && y <= 82.0 && y <= size.y;
+        let icons: Vec<_> = commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawIcon {
+                    name, color, origin, ..
+                } if file_row(origin.y) && origin.x > size.x * 0.5 => {
+                    Some((name.clone(), *color))
+                }
+                _ => None,
+            })
+            .collect();
+        for expected in [
+            "search",
+            "dots-vertical",
+            "square-split-horizontal",
+            "refresh",
+        ] {
+            let color = icons
+                .iter()
+                .find_map(|(name, color)| (*name == expected).then_some(*color))
+                .unwrap_or_else(|| panic!("{expected} is in the file topbar: {icons:?}"));
+            assert_eq!(
+                color, ink,
+                "{expected} uses the normal icon ink, not the muted tone"
+            );
+        }
+        let toggles: Vec<_> = icons
+            .iter()
+            .filter(|(name, _)| name.starts_with("panel-left-outline") || name.starts_with("panel-right-outline"))
+            .collect();
+        assert_eq!(
+            toggles.len(),
+            1,
+            "exactly one file-sidebar toggle remains: {icons:?}"
+        );
+        assert_eq!(toggles[0].0, "panel-right-outline");
+        assert_eq!(toggles[0].1, ink, "the remaining toggle is not muted");
+
+        let tree = state.borrow().side_file_tree_open;
+        let at = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawIcon { name, origin, .. }
+                    if name == "panel-right-outline" && file_row(origin.y) =>
+                {
+                    Some(vec2f(origin.x + 5.0, origin.y + 5.0))
+                }
+                _ => None,
+            })
+            .expect("the toggle glyph");
+        let mut ctx = EventContext::default();
+        for event in [
+            DispatchedEvent::MouseDown {
+                position: at,
+                button: 0,
+            },
+            DispatchedEvent::MouseUp {
+                position: at,
+                button: 0,
+            },
+        ] {
+            root.dispatch_event(&event, &mut ctx, &app);
+        }
+        assert_ne!(
+            tree,
+            state.borrow().side_file_tree_open,
+            "the remaining toggle folds the file sidebar"
+        );
+    }
+
 }

@@ -313,8 +313,10 @@ pub fn make_actions(
     let on_sidebar_workspace_menu = Rc::clone(&state);
     let on_toast_dismiss = Rc::clone(&state);
     let on_toggle_explorer_dir = Rc::clone(&state);
+    let on_toggle_explorer_all = Rc::clone(&state);
     let on_explorer_file_click = Rc::clone(&state);
     let on_open_file_side = Rc::clone(&state);
+    let on_reveal_side_folder = Rc::clone(&state);
     let on_open_artifact = Rc::clone(&state);
     let on_open_files_tab = Rc::clone(&state);
     let on_file_spotlight = Rc::clone(&state);
@@ -3140,11 +3142,23 @@ pub fn make_actions(
                 state.explorer_expanded.insert(path);
             }
         })),
+        on_toggle_explorer_all: Rc::new(RefCell::new(move || {
+            let mut state = on_toggle_explorer_all.borrow_mut();
+            if !state.explorer_expanded.is_empty() {
+                state.explorer_expanded.clear();
+            } else {
+                let root = state.active_working_directory();
+                state.explorer_expanded = crate::ui::explorer::all_directories(&root);
+            }
+        })),
         on_explorer_file_click: Rc::new(RefCell::new(move |path: String| {
             on_explorer_file_click.borrow_mut().open_file_side(path);
         })),
         on_open_file_side: Rc::new(RefCell::new(move |path: String| {
             on_open_file_side.borrow_mut().open_file_side(path);
+        })),
+        on_reveal_side_folder: Rc::new(RefCell::new(move |path: String| {
+            on_reveal_side_folder.borrow_mut().reveal_side_folder(path);
         })),
         on_open_artifact: Rc::new(RefCell::new(move |path: String| {
             on_open_artifact.borrow_mut().open_artifact(path);

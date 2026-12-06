@@ -142,6 +142,17 @@ fn split_segments(
     cmds: &[RenderCommand],
     fill: goble_ui::color::ColorU,
 ) -> Vec<goble_ui::geometry::RectF> {
+    split_segments_with_radius(cmds, fill, crate::ui::diff_panel::COMMIT_RADIUS)
+}
+
+/// [`split_segments`] for controls that keep their own corner register
+/// (Automations' `New`), so the helper can find that control's rounded base
+/// alongside the square seam overlays.
+fn split_segments_with_radius(
+    cmds: &[RenderCommand],
+    fill: goble_ui::color::ColorU,
+    radius: f32,
+) -> Vec<goble_ui::geometry::RectF> {
     let mut pieces: Vec<_> = cmds
         .iter()
         .filter_map(|command| match command {
@@ -150,8 +161,7 @@ fn split_segments(
                 color,
                 corner_radius,
             } if *color == fill
-                && ((*corner_radius - crate::ui::diff_panel::COMMIT_RADIUS).abs() < 0.01
-                    || *corner_radius < 0.01)
+                && ((*corner_radius - radius).abs() < 0.01 || *corner_radius < 0.01)
                 && (rect.height() - crate::ui::diff_panel::COMMIT_HEIGHT).abs() < 0.01 =>
             {
                 Some(*rect)
@@ -173,7 +183,7 @@ fn split_segments(
                 *last = goble_ui::geometry::rectf(
                     last.min_x(),
                     last.min_y(),
-                    piece.max_x() - last.min_x(),
+                    piece.max_x().max(last.max_x()) - last.min_x(),
                     last.height(),
                 );
                 continue;
@@ -182,6 +192,78 @@ fn split_segments(
         segments.push(piece);
     }
     segments
+}
+
+/// The renderer's rounded-rectangle SDF coverage at one sample, mirroring
+/// `wgpu_render_engine/shaders.rs` (`softness = 0.7`). Used by the capsule
+/// test to read real corner pixels from the commands the real tree painted.
+fn rounded_rect_coverage(x: f32, y: f32, rect: goble_ui::geometry::RectF, radius: f32) -> f32 {
+    let radius = radius
+        .clamp(0.0, rect.width().min(rect.height()) * 0.5)
+        .max(0.0);
+    let half_x = rect.width() * 0.5;
+    let half_y = rect.height() * 0.5;
+    let local_x = x - rect.min_x();
+    let local_y = y - rect.min_y();
+    let qx = (local_x - half_x).abs() - half_x + radius;
+    let qy = (local_y - half_y).abs() - half_y + radius;
+    let dist = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - radius;
+    let t = (dist / 0.7).clamp(0.0, 1.0);
+    1.0 - (t * t * (3.0 - 2.0 * t))
+}
+
+/// Rasterize the fills that make up one split segment at two device pixels per
+/// point, in command order, and return the coverage mask. This is the real
+/// corner-pixel check: a square corner or a missing outer cap shows up here
+/// even when the command's radius field says the right number.
+fn segment_pixel_mask(
+    cmds: &[RenderCommand],
+    fill: goble_ui::color::ColorU,
+    segment: goble_ui::geometry::RectF,
+) -> (usize, usize, Vec<bool>) {
+    let scale = 2.0f32;
+    let width = (segment.width() * scale).ceil() as usize;
+    let height = (segment.height() * scale).ceil() as usize;
+    let mut alpha = vec![0.0f32; width * height];
+    for command in cmds {
+        let RenderCommand::FillRect {
+            rect,
+            color,
+            corner_radius,
+        } = command
+        else {
+            continue;
+        };
+        let overlaps = rect.min_x() < segment.max_x()
+            && rect.max_x() > segment.min_x()
+            && rect.min_y() < segment.max_y()
+            && rect.max_y() > segment.min_y();
+        let is_segment_piece = (*corner_radius - crate::ui::diff_panel::COMMIT_RADIUS).abs() < 0.01
+            || *corner_radius < 0.01;
+        if *color != fill
+            || !overlaps
+            || !is_segment_piece
+            || (rect.height() - crate::ui::diff_panel::COMMIT_HEIGHT).abs() >= 0.01
+        {
+            continue;
+        }
+        for py in 0..height {
+            for px in 0..width {
+                let x = segment.min_x() + (px as f32 + 0.5) / scale;
+                let y = segment.min_y() + (py as f32 + 0.5) / scale;
+                let coverage = rounded_rect_coverage(x, y, *rect, *corner_radius);
+                let at = py * width + px;
+                alpha[at] = coverage + alpha[at] * (1.0 - coverage);
+            }
+        }
+    }
+    let mask = alpha.into_iter().map(|value| value >= 0.5).collect();
+    (width, height, mask)
+}
+
+fn mask_pixel(mask: &(usize, usize, Vec<bool>), x: usize, y: usize) -> bool {
+    let (width, _height, pixels) = mask;
+    pixels[y * width + x]
 }
 
 /// The first icon `name` drawn inside `rect`.
@@ -484,9 +566,10 @@ fn the_topbar_draws_the_tree_totals_and_its_controls_above_the_cards() {
         );
     }
 
-    // The commit is the Automations New construction: one accent casing split
-    // into two compact 24pt/6pt-radius segments by a hairline, with the check
-    // leading the label.
+    // The commit shares the Automations New construction — one accent casing
+    // split into two compact 24pt segments by a hairline, with the check
+    // leading the label — but the casing and segments carry the 100% capsule
+    // radius (half the height) of FL 1316.
     let accent = goble_ui::elements::live_accent(&app);
     let mut segments: Vec<_> = commands
         .iter()
@@ -526,7 +609,8 @@ fn the_topbar_draws_the_tree_totals_and_its_controls_above_the_cards() {
         chevron.min_x() > primary.max_x(),
         "the two halves are separate segments: {primary:?} then {chevron:?}"
     );
-    // The casing owns the 7pt radius and 1pt ring around the 6pt segments.
+    // The casing owns the capsule radius and the 1pt ring around the segment
+    // caps; both radii are half their respective heights.
     assert!(
         commands.iter().any(|command| matches!(
             command,
@@ -1516,10 +1600,11 @@ fn only_the_files_in_view_are_built() {
     );
 }
 
-/// FA 1229: the Review pane's Commit control is the same construction as the
-/// Automations page's New control: compact 24pt segments, 6pt radii, 10pt
-/// horizontal padding, a 12pt medium label, and a chevron half of the same
-/// width.
+/// FA 1229 + FL 1316: the Review pane's Commit control shares the Automations
+/// page's New box (24pt segments, 10pt horizontal padding, a 12pt medium label
+/// and a chevron half of the same width), but Commit is a capsule: its 12pt
+/// segment radius is half the height and its 13pt casing radius is half the
+/// padded casing, while New keeps the compact 6/7 register.
 #[test]
 fn the_review_commit_matches_the_automations_new_control() {
     if !git_available() {
@@ -1537,7 +1622,11 @@ fn the_review_commit_matches_the_automations_new_control() {
     let (mut new_root, _new_dir) = automations_root(&app);
     let new_cmds = frame(&mut new_root, &app);
     let casing = app.theme.color(goble_ui::theme::ColorToken::Text);
-    let new = split_segments(&new_cmds, casing);
+    let new = split_segments_with_radius(
+        &new_cmds,
+        casing,
+        crate::ui::split_segment::SPLIT_SEGMENT_RADIUS,
+    );
     assert_eq!(new.len(), 2, "New draws a primary and a chevron segment");
 
     // 1298: the compact box itself, on both controls.
@@ -1546,12 +1635,21 @@ fn the_review_commit_matches_the_automations_new_control() {
         "the shared split box is 24 pt tall"
     );
     assert!(
-        (crate::ui::diff_panel::COMMIT_RADIUS - 6.0).abs() < 0.01,
-        "the segments keep the 6 pt radius"
+        (crate::ui::diff_panel::COMMIT_RADIUS - crate::ui::diff_panel::COMMIT_HEIGHT / 2.0).abs()
+            < 0.01,
+        "Commit's segment radius is half its height: a 100% capsule cap"
     );
     assert!(
-        (crate::ui::diff_panel::COMMIT_CASING_RADIUS - 7.0).abs() < 0.01,
-        "the casing keeps the 7 pt radius"
+        (crate::ui::diff_panel::COMMIT_CASING_RADIUS
+            - (crate::ui::diff_panel::COMMIT_RADIUS + crate::ui::split_segment::SPLIT_CASING_PAD))
+            .abs()
+            < 0.01,
+        "Commit's casing radius is half the padded casing, concentric with the caps"
+    );
+    assert!(
+        (crate::ui::split_segment::SPLIT_SEGMENT_RADIUS - 6.0).abs() < 0.01
+            && (crate::ui::split_segment::SPLIT_CASING_RADIUS - 7.0).abs() < 0.01,
+        "Automations' New keeps its compact 6/7 register"
     );
     for (label, rect) in [("Commit", commit[0]), ("New", new[0])] {
         assert!(
@@ -1606,6 +1704,188 @@ fn the_review_commit_matches_the_automations_new_control() {
                 PointF::new(commit_label.x, commit_label.y)
             }),
         "each label sits inside its primary segment"
+    );
+}
+
+/// FL 1316: Commit is a 100% capsule. Both outer ends are semicircles of the
+/// 24 pt box (segment radius = height / 2) and the 1 pt casing stays
+/// concentric with them (casing radius = casing height / 2). The test reads
+/// the real painted corner pixels, not only the command's radius field, and
+/// renders the same control live, disabled and busy so the capsule cannot
+/// change with state.
+#[test]
+fn the_commit_is_a_capsule_in_every_state() {
+    if !git_available() {
+        return;
+    }
+    let repo = repository();
+    std::fs::write(repo.path().join("tracked.txt"), "alpha\nbeta\n").unwrap();
+    let cwd = repo.path().to_string_lossy().to_string();
+    let (mut root, state, _desktop, _dir, app) = review_root(&cwd);
+
+    assert!(
+        (crate::ui::diff_panel::COMMIT_RADIUS - crate::ui::diff_panel::COMMIT_HEIGHT / 2.0).abs()
+            < 0.01,
+        "the segment radius is half the 24 pt height: a semicircular outer end"
+    );
+    assert!(
+        (crate::ui::diff_panel::COMMIT_CASING_RADIUS
+            - (crate::ui::diff_panel::COMMIT_HEIGHT / 2.0
+                + crate::ui::split_segment::SPLIT_CASING_PAD))
+            .abs()
+            < 0.01,
+        "the casing radius is half the padded casing, concentric with the caps"
+    );
+
+    let casing_of = |cmds: &[RenderCommand], fill: goble_ui::color::ColorU| {
+        cmds.iter()
+            .find_map(|command| match command {
+                RenderCommand::FillRect {
+                    rect,
+                    color,
+                    corner_radius,
+                } if *color == fill
+                    && (*corner_radius - crate::ui::diff_panel::COMMIT_CASING_RADIUS).abs()
+                        < 0.01 =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .expect("the commit casing fill")
+    };
+    let segment_fills = |cmds: &[RenderCommand], fill: goble_ui::color::ColorU| {
+        let fills: Vec<_> = cmds
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::FillRect {
+                    rect,
+                    color,
+                    corner_radius,
+                } if *color == fill
+                    && (*corner_radius - crate::ui::diff_panel::COMMIT_RADIUS).abs() < 0.01 =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            fills.len(),
+            2,
+            "one rounded cap command per segment: {fills:?}"
+        );
+        for fill_rect in &fills {
+            assert!(
+                (fill_rect.height() - crate::ui::diff_panel::COMMIT_HEIGHT).abs() < 0.01,
+                "the capsule segment is 24 pt tall: {fill_rect:?}"
+            );
+        }
+        fills
+    };
+
+    let live = frame(&mut root, &app);
+    let accent = goble_ui::elements::live_accent(&app);
+    let live_casing = casing_of(&live, accent);
+    assert!(
+        (live_casing.height() - crate::ui::diff_panel::COMMIT_HEIGHT - 2.0).abs() < 0.01,
+        "the casing is the padded 24 pt box: {live_casing:?}"
+    );
+    assert!(
+        (crate::ui::diff_panel::COMMIT_CASING_RADIUS * 2.0 - live_casing.height()).abs() < 0.01,
+        "the casing's radius is exactly half its height: {live_casing:?}"
+    );
+    segment_fills(&live, accent);
+
+    let live_segments = split_segments(&live, accent);
+    assert_eq!(live_segments.len(), 2);
+    let live_primary = segment_pixel_mask(&live, accent, live_segments[0]);
+    let live_chevron = segment_pixel_mask(&live, accent, live_segments[1]);
+
+    let (primary_w, primary_h, _) = live_primary;
+    assert!(
+        !mask_pixel(&live_primary, 0, 0)
+            && !mask_pixel(&live_primary, 0, primary_h - 1)
+            && mask_pixel(&live_primary, 0, primary_h / 2),
+        "the primary's outer-left end is a semicircle: corner pixels are outside the cap"
+    );
+    assert!(
+        mask_pixel(&live_primary, primary_w - 1, 0)
+            && mask_pixel(&live_primary, primary_w - 1, primary_h / 2),
+        "the primary is square against the 1 pt divider"
+    );
+    let (chevron_w, chevron_h, _) = live_chevron;
+    assert!(
+        mask_pixel(&live_chevron, 0, 0) && mask_pixel(&live_chevron, 0, chevron_h / 2),
+        "the chevron is square against the 1 pt divider"
+    );
+    assert!(
+        !mask_pixel(&live_chevron, chevron_w - 1, 0)
+            && !mask_pixel(&live_chevron, chevron_w - 1, chevron_h - 1)
+            && mask_pixel(&live_chevron, chevron_w - 1, chevron_h / 2),
+        "the chevron's outer-right end is a semicircle: corner pixels are outside the cap"
+    );
+
+    // Disabled: a clean tree dims the same capsule, pixel for pixel.
+    let clean_repo = repository();
+    let clean_cwd = clean_repo.path().to_string_lossy().to_string();
+    let (mut clean_root, _clean_state, _clean_desktop, _clean_dir, clean_app) =
+        review_root(&clean_cwd);
+    let clean = frame(&mut clean_root, &clean_app);
+    let clean_accent = goble_ui::elements::live_accent(&clean_app);
+    let dim = clean_accent.mix(
+        &clean_app.theme.color(goble_ui::theme::ColorToken::Bg),
+        0.55,
+    );
+    let clean_casing = casing_of(&clean, dim);
+    assert!(
+        (clean_casing.height() - live_casing.height()).abs() < 0.01
+            && (crate::ui::diff_panel::COMMIT_CASING_RADIUS * 2.0 - clean_casing.height()).abs()
+                < 0.01,
+        "the disabled casing keeps the capsule radius: {clean_casing:?}"
+    );
+    segment_fills(&clean, dim);
+    let clean_segments = split_segments(&clean, dim);
+    assert_eq!(clean_segments.len(), 2);
+    assert_eq!(
+        &segment_pixel_mask(&clean, dim, clean_segments[0]),
+        &live_primary,
+        "the disabled primary's pixels are the live capsule"
+    );
+    assert_eq!(
+        &segment_pixel_mask(&clean, dim, clean_segments[1]),
+        &live_chevron,
+        "the disabled chevron's pixels are the live capsule"
+    );
+
+    // Busy: a running job dims the same capsule too.
+    {
+        let controls = state.borrow().pane_controls(7);
+        *controls.diff_git_busy.borrow_mut() = true;
+        *controls.diff_git_status.borrow_mut() = Some(("Committing…".to_string(), true));
+        *controls.diff_commit_open.borrow_mut() = false;
+    }
+    let busy = frame(&mut root, &app);
+    let busy_dim = accent.mix(&app.theme.color(goble_ui::theme::ColorToken::Bg), 0.55);
+    let busy_casing = casing_of(&busy, busy_dim);
+    assert!(
+        (busy_casing.height() - live_casing.height()).abs() < 0.01
+            && (crate::ui::diff_panel::COMMIT_CASING_RADIUS * 2.0 - busy_casing.height()).abs()
+                < 0.01,
+        "the busy casing keeps the capsule radius: {busy_casing:?}"
+    );
+    segment_fills(&busy, busy_dim);
+    let busy_segments = split_segments(&busy, busy_dim);
+    assert_eq!(busy_segments.len(), 2);
+    assert_eq!(
+        &segment_pixel_mask(&busy, busy_dim, busy_segments[0]),
+        &live_primary,
+        "the busy primary's pixels are the live capsule"
+    );
+    assert_eq!(
+        &segment_pixel_mask(&busy, busy_dim, busy_segments[1]),
+        &live_chevron,
+        "the busy chevron's pixels are the live capsule"
     );
 }
 

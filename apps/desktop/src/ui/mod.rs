@@ -20,6 +20,7 @@ pub mod crons;
 pub mod customizations;
 pub mod diff_panel;
 pub mod explorer;
+pub mod file_breadcrumbs;
 pub mod file_find;
 pub mod file_menu;
 pub mod file_spotlight;

@@ -453,11 +453,18 @@ pub struct UiActions {
     pub on_toast_dismiss: Rc<RefCell<dyn FnMut()>>,
     /// Expand or collapse a directory in the project explorer, by path.
     pub on_toggle_explorer_dir: Rc<RefCell<dyn FnMut(String)>>,
+    /// Collapse every open folder in the project explorer, or open them all
+    /// when the tree is collapsed. The sticky root row and its trailing
+    /// control both call this; `Cmd/Ctrl+Shift+E` is its keyboard chord.
+    pub on_toggle_explorer_all: Rc<RefCell<dyn FnMut()>>,
     /// Hand a file path to the active pane's input, from a click in the project
     /// explorer or on a global-search result.
     pub on_explorer_file_click: Rc<RefCell<dyn FnMut(String)>>,
     /// Y: open a file in the side panel's Files tab (no pane split).
     pub on_open_file_side: Rc<RefCell<dyn FnMut(String)>>,
+    /// 1318: navigate the File-tab breadcrumb popover to a folder, revealing it
+    /// in the tab's tree.
+    pub on_reveal_side_folder: Rc<RefCell<dyn FnMut(String)>>,
     /// Open a Markdown artifact in the side panel's file tab, formatted.
     pub on_open_artifact: Rc<RefCell<dyn FnMut(String)>>,
     /// Y/849: the "Open File" launcher opens the recent-file spotlight.

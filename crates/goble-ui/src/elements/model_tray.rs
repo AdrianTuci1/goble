@@ -1351,6 +1351,10 @@ mod tests {
         );
         assert!(panel.min_x() >= popover::EDGE_MARGIN - 0.01);
         assert!(panel.max_x() <= 500.0 - popover::EDGE_MARGIN + 0.01);
+        assert!(
+            (panel.width() - MODEL_MENU_ROOT_WIDTH).abs() < 0.5,
+            "the first stage is the small root card: {panel:?}"
+        );
         assert_eq!(app.open_menus.id(), Some(MODEL_TRAY_MENU_ID));
     }
 }

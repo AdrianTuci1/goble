@@ -190,7 +190,11 @@ branch chips over the editor, plus the branch dropdown; dark and light), the Con
 heading with its new-chat "+" and shared project menu, the Automations panel
 (tasks and empty, switch on/off), the no-model announcement and the turn-driven
 scroll rail hover, the terminal rail with prev/next and per-window close, the
-square+hue colour control, the composer's model and permission trays, Settings
+square+hue colour control, the composer's name-only model chip and its model
+popover — first stage `Model / Reasoning level / Teamwork`, the provider/model
+destination and the reasoning-level destination (`composer-model-first-*`,
+`composer-model-open-*`, `composer-effort-open-*`, `popover-scale-model-*`) —
+and the permission tray, Settings
 (with an open select above later rows, integrations, General, Appearance in
 System/Light/Dark modes with the circular theme triple and mode-named palette
 section, the Appearance continuation with Code Preview open and the Chat

@@ -18,7 +18,7 @@ name: `buttons`, `controls`, `inputs`, `menus`, `cards`, `tabs`).
 | Buttons | [`catalog/buttons-dark.png`](catalog/buttons-dark.png) | [`catalog/buttons-light.png`](catalog/buttons-light.png) | Settings button registers (primary/large/secondary/ghost/destructive/disabled/hover/focus/icon), generic `Button`, real Automations **New** and Review **Commit** split controls. |
 | Controls | [`catalog/controls-dark.png`](catalog/controls-dark.png) | [`catalog/controls-light.png`](catalog/controls-light.png) | `SettingsToggle` off/on/hover/focus/disabled; `TeamworkSwitch` off/on; `SettingsSegmented`; key chips; `ContextPill` environment/project/branch/no-project; model chip; approval chip. |
 | Inputs | [`catalog/inputs-dark.png`](catalog/inputs-dark.png) | [`catalog/inputs-light.png`](catalog/inputs-light.png) | Settings text field rest/focus/error (field + error notice), `SearchInput` default/sidebar, caret, inline title editor, real `ChatComposer`. |
-| Menus | [`catalog/menus-dark.png`](catalog/menus-dark.png) | [`catalog/menus-light.png`](catalog/menus-light.png) | Popup menu row states (header/rest/hover/selected/disabled/separator/shortcut), hover submenu, model popover (providers + Effort), approval-mode popover. |
+| Menus | [`catalog/menus-dark.png`](catalog/menus-dark.png) | [`catalog/menus-light.png`](catalog/menus-light.png) | Popup menu row states (header/rest/hover/selected/disabled/separator/shortcut), hover submenu, model popover (Model/Reasoning level/Teamwork root, provider list, level list), approval-mode popover. |
 | Cards | [`catalog/cards-dark.png`](catalog/cards-dark.png) | [`catalog/cards-light.png`](catalog/cards-light.png) | Settings section + rows, empty state, changed-files card (expanded), artifact card, plan card, running/completed tool run row. |
 | Tabs | [`catalog/tabs-dark.png`](catalog/tabs-dark.png) | [`catalog/tabs-light.png`](catalog/tabs-light.png) | Side-panel chip rest/selected/hover+close/agent, add-tab `+`, full strip, generic `TabBar`, sidebar conversation/project rows, Settings rail. |
 
@@ -54,8 +54,8 @@ lg 16 / xl 24`.
 - `ContextPill`: height **24** (`CONTEXT_PILL_HEIGHT`), label **13**
   (`CONTEXT_PILL_LABEL_SIZE`), icon **14**, icon→label **8**, label→chevron
   **4**, side inset **8**, radius **6** (`COMPOSER_CONTROL_RADIUS`).
-- Model chip: same 24/13/8/6 geometry; effort caption **12**, name→effort gap
-  **6**, chevron **12**, width cap **360**.
+- Model chip: same 24/13/8/6 geometry; model name only (no effort caption),
+  chevron **12**, width cap **360**.
 - Approval chip: `ContextPill` with `Text` label and the mode's icon; 24/13/8/6.
 - `ShortcutHint` key cap: one pill per key, **2** between caps, **4** to the
   label, label **11**.
@@ -85,8 +85,12 @@ lg 16 / xl 24`.
   description **12**, row **30**, description row **44**, row radius **8**,
   `Surface` casing, `SurfaceRaised` hover, shadow. The model and approval
   popovers use this style.
-- Model popover: provider sections + models + **Effort** section + check on the
-  current row; tray caps at `popover::MAX_HEIGHT`.
+- Model popover: the first stage is the small **Model / Reasoning level /
+  Teamwork** card (**280** wide, standard casing); Model drills into provider
+  sections + models, Reasoning level drills into the model’s levels, each with
+  Back and a check on the current row; Teamwork toggles in place. The provider
+  list keeps the standard **344** width; every stage caps at
+  `popover::MAX_HEIGHT`.
 - Approval popover: four rows, each icon + label + description, check on the
   current mode.
 

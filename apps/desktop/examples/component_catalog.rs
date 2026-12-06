@@ -993,13 +993,6 @@ fn model_chip(app: &AppContext) -> Box<dyn Element> {
                 .finish(),
         )
         .with_child(
-            Text::new("High")
-                .with_theme_color(ColorToken::Muted, app)
-                .with_font_size(12.0)
-                .with_max_lines(1)
-                .finish(),
-        )
-        .with_child(
             Icon::new("chevron-down")
                 .with_size(12.0)
                 .with_theme_color(ColorToken::Muted, app)

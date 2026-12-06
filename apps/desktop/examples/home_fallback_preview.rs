@@ -111,7 +111,6 @@ fn seed(state: &mut UiState, scene: Scene, home: &Path, project: &Path) {
     state.sidebar_width = 250.0;
     state.side_panel_maximized = false;
     state.side_panel_anim = None;
-    state.sidebar_view = SidebarView::Agents;
 
     // 1346: a brand-new conversation has no project. Its empty pane directory
     // is exactly what the fallback fills, so the preview goes through the real
@@ -168,7 +167,13 @@ fn seed(state: &mut UiState, scene: Scene, home: &Path, project: &Path) {
     match scene {
         Scene::Files => {
             state.right_sidebar_open = false;
-            state.sidebar_view = SidebarView::Explorer;
+            state.sidebar_visible = false;
+            // The Files tree lives in a workspace pane now (the left sidebar
+            // is conversations-only), so the shot is the real Explorer pane.
+            let active_space = state.active_space;
+            if let Some(space) = state.spaces.get_mut(active_space) {
+                let _ = space.set_leaf_kind(pane, PaneKind::Explorer);
+            }
             state.explorer_expanded = HashSet::from([
                 home.to_string_lossy().to_string(),
                 home.join("Projects").to_string_lossy().to_string(),
@@ -181,6 +186,7 @@ fn seed(state: &mut UiState, scene: Scene, home: &Path, project: &Path) {
                     .join("src")
                     .to_string_lossy()
                     .to_string(),
+                home.join("Documents").to_string_lossy().to_string(),
             ]);
             state.side_file = None;
             state.side_file_tab = None;

@@ -182,7 +182,10 @@ Previews: `side-terminal-*`, `side-task-output-*`, `side-question-*`,
 The dedicated measured side-panel sheets are linked from `side-panels.md`.
 
 `docs/design/previews/` holds the headless-rendered screenshots used to check
-parity with the reference photos in `.refs/t3-new/`: shell (wide/narrow, dark
+parity with the reference photos in `.refs/t3-new/`: the no-project home
+workspace (`home-workspace-{files,breadcrumbs,terminal,project}-{dark,light}`,
+the Files tree root `~`, breadcrumbs rooted at `~`, the terminal cwd `~` and a
+chosen project overriding them), shell (wide/narrow, dark
 and light), an expanded stored workspace with no sessions (`sidebar-empty-workspace-*`),
 topbar with More open (plain, Split flyout, Copy flyout) and
 Overview open, the empty side panel's Start surface with its `+`, the Terminal

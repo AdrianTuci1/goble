@@ -10054,18 +10054,13 @@ mod tests {
         }
         let commands = render_element(&mut root, size, &app);
         let texts = drawn_texts(&commands);
-        for expected in ["Copy folder path", "Show in folder", "Show in Finder"] {
-            if expected == "Show in folder" || expected == "Show in Finder" {
-                continue;
-            }
-            assert!(
-                texts.iter().any(|text| text == expected),
-                "the folder menu draws {expected:?}: {texts:?}"
-            );
-        }
         // The platform's own reveal wording is one of the two labels; the menu
         // must carry exactly the one this host uses.
         let reveal = crate::ui::file_menu::show_in_file_manager_label();
+        assert!(
+            texts.iter().any(|text| text == "Copy folder path"),
+            "the folder menu draws its folder label: {texts:?}"
+        );
         assert!(
             texts.iter().any(|text| text == reveal),
             "the folder menu draws {reveal:?}: {texts:?}"
@@ -10123,8 +10118,30 @@ mod tests {
         right_click(&mut root, &app, crumb + vec2f(8.0, 6.0));
         assert_eq!(
             state.borrow().file_menu.borrow().as_ref().map(|menu| menu.path.clone()),
-            Some(file_path),
+            Some(file_path.clone()),
             "the file topbar opens the same menu for its file"
+        );
+
+        // The File tab chip in the side-panel strip is the file's third
+        // surface; a secondary press on it opens the same menu.
+        state.borrow_mut().dismiss_file_menu();
+        let commands = render_element(&mut root, size, &app);
+        let chip = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. }
+                    if text == "main.rs" && origin.x > left && origin.y < 44.0 =>
+                {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the side tab strip draws the FileTab chip");
+        right_click(&mut root, &app, chip + vec2f(8.0, 6.0));
+        assert_eq!(
+            state.borrow().file_menu.borrow().as_ref().map(|menu| menu.path.clone()),
+            Some(file_path),
+            "the File tab chip opens the same menu for its file"
         );
     }
 
@@ -10180,8 +10197,8 @@ mod tests {
             "the eye belongs to formatted mode"
         );
         assert!(
-            drawn_texts(&commands).iter().any(|text| text.contains("# Field guide")),
-            "source mode keeps the normal code view: {:?}",
+            drawn_texts(&commands).iter().any(|text| text == "```"),
+            "source mode keeps the normal code view with the fenced markers: {:?}",
             drawn_texts(&commands)
         );
 
@@ -10200,7 +10217,7 @@ mod tests {
             );
         }
         assert!(
-            !texts.iter().any(|text| text.contains("# Field guide")),
+            !texts.iter().any(|text| text == "```"),
             "formatted mode is not the raw source: {texts:?}"
         );
         assert!(
@@ -10234,7 +10251,7 @@ mod tests {
             "switching back returns the code glyph"
         );
         assert!(
-            drawn_texts(&commands).iter().any(|text| text.contains("# Field guide")),
+            drawn_texts(&commands).iter().any(|text| text == "```"),
             "switching back restores the source editor"
         );
     }

@@ -7593,6 +7593,270 @@ mod tests {
         }
     }
 
+    /// 1299/1300: the file tab's topbar magnifier opens the Find band under
+    /// that topbar; typing a query highlights every match in the code and the
+    /// label names the first of them.
+    #[test]
+    fn the_file_find_bar_opens_from_the_topbar_and_highlights_every_match() {
+        let app = AppContext::default();
+        let (mut root, state, _dir, _desktop) = app_root_with_desktop();
+        let path = _dir.path().join("find_me.txt");
+        std::fs::write(&path, "value one\nvalue_two\nvalued\nother\n").expect("write");
+        {
+            let mut s = state.borrow_mut();
+            s.open_file_tab(path.to_string_lossy().to_string());
+            s.side_file_tree_open = false;
+            s.active_side_tab = s
+                .side_tabs
+                .iter()
+                .position(|tab| *tab == SideTabKind::FileTab)
+                .unwrap_or(0);
+        }
+        let size = vec2f(1200.0, 1000.0);
+        let commands = render_element(&mut root, size, &app);
+        // The side panel's file topbar magnifier (not the sidebar's search).
+        let search = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawIcon { name, origin, .. }
+                    if *name == "search" && origin.x > size.x * 0.55 && origin.y > 35.0 =>
+                {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the file topbar draws a search icon");
+        click(&mut root, &app, search + vec2f(6.0, 6.0));
+
+        let commands = render_element(&mut root, size, &app);
+        let opened = drawn_texts(&commands);
+        for text in ["Find", "Aa", "ab", ".*", "No Results"] {
+            assert!(
+                opened.iter().any(|drawn| drawn == text),
+                "the open Find band draws {text:?}: {opened:?}"
+            );
+        }
+
+        state.borrow_mut().set_file_find_query("value".to_string());
+        let commands = render_element(&mut root, size, &app);
+        let texts = drawn_texts(&commands);
+        assert!(
+            texts.iter().any(|text| text == "1 of 3"),
+            "the query names the first of its three matches: {texts:?}"
+        );
+        let selection = app.theme.color(ColorToken::Selection);
+        let accent = goble_ui::elements::live_accent(&app);
+        let active = accent.mix(&app.theme.color(ColorToken::Bg), 0.80);
+        let bands = commands
+            .iter()
+            .filter(|command| {
+                matches!(
+                    command,
+                    RenderCommand::FillRect {
+                        color,
+                        corner_radius,
+                        ..
+                    } if *color == selection && (*corner_radius - 2.0).abs() < 0.01
+                )
+            })
+            .count();
+        let current = commands
+            .iter()
+            .filter(|command| matches!(command, RenderCommand::FillRect { color, .. } if *color == active))
+            .count();
+        assert_eq!(bands, 2, "the two non-current matches get selection bands");
+        assert_eq!(current, 1, "the current match gets the stronger band");
+        assert!(
+            texts.iter().any(|text| text.contains("value_two")),
+            "the code is still drawn under the bands: {texts:?}"
+        );
+    }
+
+    /// 1299/1300: `Aa`, `ab` and `.*` rerun the search, and a query with no
+    /// match says No Results.
+    #[test]
+    fn the_file_find_toggles_rerun_and_report_no_results() {
+        let app = AppContext::default();
+        let (mut root, state, _dir, _desktop) = app_root_with_desktop();
+        let path = _dir.path().join("find_toggles.txt");
+        std::fs::write(&path, "value one\nvalue_two\nvalued\nother\n").expect("write");
+        {
+            let mut s = state.borrow_mut();
+            s.open_file_tab(path.to_string_lossy().to_string());
+            s.side_file_tree_open = false;
+            s.open_file_find();
+            s.set_file_find_query("VALUE".to_string());
+        }
+        let size = vec2f(1200.0, 1000.0);
+        let label = |state: &Rc<RefCell<crate::state::UiState>>, root: &mut Box<dyn Element>| {
+            let commands = render_element(root, size, &app);
+            drawn_texts(&commands)
+        };
+        assert!(
+            label(&state, &mut root).iter().any(|text| text == "1 of 3"),
+            "the default search is case-insensitive"
+        );
+
+        state.borrow_mut().toggle_file_find_case();
+        let case_sensitive = label(&state, &mut root);
+        assert!(
+            case_sensitive.iter().any(|text| text == "No Results"),
+            "Aa makes the uppercase query miss: {case_sensitive:?}"
+        );
+        state.borrow_mut().toggle_file_find_case();
+        assert!(label(&state, &mut root).iter().any(|text| text == "1 of 3"));
+
+        state.borrow_mut().set_file_find_query("value".to_string());
+        state.borrow_mut().toggle_file_find_whole_word();
+        let whole = label(&state, &mut root);
+        assert!(
+            whole.iter().any(|text| text == "1 of 1"),
+            "ab only matches the standalone word: {whole:?}"
+        );
+
+        state.borrow_mut().toggle_file_find_whole_word();
+        state.borrow_mut().set_file_find_query("value_[a-z]+".to_string());
+        state.borrow_mut().toggle_file_find_regex();
+        let regex = label(&state, &mut root);
+        assert!(
+            regex.iter().any(|text| text == "1 of 1"),
+            ".* runs the query as a regex: {regex:?}"
+        );
+    }
+
+    /// 1300: next and previous move the current match and scroll the code to
+    /// it; the first match of a new query is revealed too.
+    #[test]
+    fn the_file_find_next_and_previous_move_and_scroll_to_the_match() {
+        let app = AppContext::default();
+        let (mut root, state, _dir, _desktop) = app_root_with_desktop();
+        let path = _dir.path().join("find_long.txt");
+        let body: String = (0..240)
+            .map(|line| match line {
+                100 => "needle first\n".to_string(),
+                200 => "needle second\n".to_string(),
+                other => format!("line {other}\n"),
+            })
+            .collect();
+        std::fs::write(&path, body).expect("write");
+        {
+            let mut s = state.borrow_mut();
+            s.open_file_tab(path.to_string_lossy().to_string());
+            s.side_file_tree_open = false;
+        }
+        let size = vec2f(1200.0, 1000.0);
+        let _ = render_element(&mut root, size, &app);
+        {
+            let mut s = state.borrow_mut();
+            s.open_file_find();
+            s.set_file_find_query("needle".to_string());
+        }
+        let first = render_element(&mut root, size, &app);
+        assert!(
+            drawn_texts(&first).iter().any(|text| text == "1 of 2"),
+            "the query starts on its first match"
+        );
+        let offset = state
+            .borrow()
+            .file_scroll
+            .get(&crate::state::SIDE_FILE_PANE_ID)
+            .expect("the viewer scroll")
+            .borrow()
+            .offset();
+        assert!(offset > 0.0, "the first match was scrolled into view: {offset}");
+        assert!(
+            drawn_texts(&first).iter().any(|text| text.contains("needle first")),
+            "the first match's line is drawn"
+        );
+
+        state.borrow_mut().next_file_find();
+        let second = render_element(&mut root, size, &app);
+        assert!(
+            drawn_texts(&second).iter().any(|text| text == "2 of 2"),
+            "next steps to the second match"
+        );
+        let second_lines = drawn_texts(&second);
+        assert!(
+            second_lines.iter().any(|text| text.contains("needle second")),
+            "the second match is drawn after the scroll: {second_lines:?}"
+        );
+        assert!(
+            !second_lines.iter().any(|text| text.contains("needle first")),
+            "the first match has scrolled out: {second_lines:?}"
+        );
+        let second_offset = state
+            .borrow()
+            .file_scroll
+            .get(&crate::state::SIDE_FILE_PANE_ID)
+            .expect("the viewer scroll")
+            .borrow()
+            .offset();
+        assert!(
+            second_offset > offset,
+            "next scrolled further down the file: {offset} -> {second_offset}"
+        );
+
+        state.borrow_mut().previous_file_find();
+        let back = render_element(&mut root, size, &app);
+        let back_lines = drawn_texts(&back);
+        assert!(back_lines.iter().any(|text| text == "1 of 2"));
+        assert!(
+            back_lines.iter().any(|text| text.contains("needle first")),
+            "previous returns to the first match: {back_lines:?}"
+        );
+        let back_offset = state
+            .borrow()
+            .file_scroll
+            .get(&crate::state::SIDE_FILE_PANE_ID)
+            .expect("the viewer scroll")
+            .borrow()
+            .offset();
+        assert!(
+            back_offset < second_offset,
+            "previous scrolled back up: {second_offset} -> {back_offset}"
+        );
+    }
+
+    /// 1300: closing the Find bar restores the plain code view.
+    #[test]
+    fn closing_the_file_find_bar_restores_the_code_view() {
+        let app = AppContext::default();
+        let (mut root, state, _dir, _desktop) = app_root_with_desktop();
+        let path = _dir.path().join("find_close.txt");
+        std::fs::write(&path, "value one\nvalue two\n").expect("write");
+        {
+            let mut s = state.borrow_mut();
+            s.open_file_tab(path.to_string_lossy().to_string());
+            s.side_file_tree_open = false;
+            s.open_file_find();
+            s.set_file_find_query("value".to_string());
+        }
+        let size = vec2f(1200.0, 1000.0);
+        let open = render_element(&mut root, size, &app);
+        assert!(drawn_texts(&open).iter().any(|text| text == "1 of 2"));
+        let selection = app.theme.color(ColorToken::Selection);
+        assert!(
+            open.iter().any(|command| matches!(command, RenderCommand::FillRect { color, .. } if *color == selection)),
+            "the open bar paints match bands"
+        );
+
+        state.borrow_mut().close_file_find();
+        let closed = render_element(&mut root, size, &app);
+        let texts = drawn_texts(&closed);
+        assert!(
+            !texts.iter().any(|text| text == "Aa" || text == "No Results" || text == "1 of 2"),
+            "the band is gone: {texts:?}"
+        );
+        assert!(
+            !closed.iter().any(|command| matches!(command, RenderCommand::FillRect { color, .. } if *color == selection)),
+            "the match bands are gone"
+        );
+        assert!(
+            texts.iter().any(|text| text.contains("value one")),
+            "the code is still there: {texts:?}"
+        );
+    }
+
     /// 937/940: the side-panel file tab draws its viewer flush to the tab. The
     /// 937/940: the side-panel file tab draws its viewer flush to the tab. The
     /// content background's left edge is the tab's content edge; the line

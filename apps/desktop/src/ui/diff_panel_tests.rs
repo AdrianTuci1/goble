@@ -132,13 +132,17 @@ fn frame_at(root: &mut RootView, app: &AppContext, pointer: Vector2F) -> Vec<Ren
         .unwrap_or_default()
 }
 
-/// The two 28pt/7pt-radius segments of a joined split control, left then
-/// right.
+/// The two compact segments of a joined split control, left then right.
+///
+/// A segment rounds only its outer corners, so it paints as one rounded cap
+/// plus one square run rather than a single rounded rect. The pieces are
+/// merged back into the segment they belong to, which is what the geometry
+/// assertions measure.
 fn split_segments(
     cmds: &[RenderCommand],
     fill: goble_ui::color::ColorU,
 ) -> Vec<goble_ui::geometry::RectF> {
-    let mut segments: Vec<_> = cmds
+    let mut pieces: Vec<_> = cmds
         .iter()
         .filter_map(|command| match command {
             RenderCommand::FillRect {
@@ -146,7 +150,8 @@ fn split_segments(
                 color,
                 corner_radius,
             } if *color == fill
-                && (*corner_radius - crate::ui::diff_panel::COMMIT_RADIUS).abs() < 0.01
+                && ((*corner_radius - crate::ui::diff_panel::COMMIT_RADIUS).abs() < 0.01
+                    || *corner_radius < 0.01)
                 && (rect.height() - crate::ui::diff_panel::COMMIT_HEIGHT).abs() < 0.01 =>
             {
                 Some(*rect)
@@ -154,11 +159,28 @@ fn split_segments(
             _ => None,
         })
         .collect();
-    segments.sort_by(|a, b| {
+    pieces.sort_by(|a, b| {
         a.min_x()
             .partial_cmp(&b.min_x())
             .unwrap_or(std::cmp::Ordering::Equal)
     });
+    let mut segments: Vec<goble_ui::geometry::RectF> = Vec::new();
+    for piece in pieces {
+        if let Some(last) = segments.last_mut() {
+            let same_band = (last.min_y() - piece.min_y()).abs() < 0.01
+                && (last.max_y() - piece.max_y()).abs() < 0.01;
+            if same_band && piece.min_x() <= last.max_x() + 0.51 {
+                *last = goble_ui::geometry::rectf(
+                    last.min_x(),
+                    last.min_y(),
+                    piece.max_x() - last.min_x(),
+                    last.height(),
+                );
+                continue;
+            }
+        }
+        segments.push(piece);
+    }
     segments
 }
 
@@ -463,8 +485,8 @@ fn the_topbar_draws_the_tree_totals_and_its_controls_above_the_cards() {
     }
 
     // The commit is the Automations New construction: one accent casing split
-    // into two 28pt/7pt-radius segments by a hairline, with the check leading
-    // the label.
+    // into two compact 24pt/6pt-radius segments by a hairline, with the check
+    // leading the label.
     let accent = goble_ui::elements::live_accent(&app);
     let mut segments: Vec<_> = commands
         .iter()
@@ -495,7 +517,7 @@ fn the_topbar_draws_the_tree_totals_and_its_controls_above_the_cards() {
     for segment in &segments {
         assert!(
             (segment.height() - crate::ui::diff_panel::COMMIT_HEIGHT).abs() < 0.01,
-            "a segment keeps the New control's 28pt height: {segment:?}"
+            "a segment keeps the New control's 24pt height: {segment:?}"
         );
     }
     let primary = segments[0];
@@ -504,13 +526,13 @@ fn the_topbar_draws_the_tree_totals_and_its_controls_above_the_cards() {
         chevron.min_x() > primary.max_x(),
         "the two halves are separate segments: {primary:?} then {chevron:?}"
     );
-    // The casing owns the 8pt radius and 1pt ring around the 7pt segments.
+    // The casing owns the 7pt radius and 1pt ring around the 6pt segments.
     assert!(
         commands.iter().any(|command| matches!(
             command,
             RenderCommand::FillRect { rect, color, corner_radius }
                 if *color == accent
-                    && (*corner_radius - 8.0).abs() < 0.01
+                    && (*corner_radius - crate::ui::diff_panel::COMMIT_CASING_RADIUS).abs() < 0.01
                     && (rect.height() - (crate::ui::diff_panel::COMMIT_HEIGHT + 2.0)).abs() < 0.01
                     && in_toolbar_band(rect.min_y() + rect.height() / 2.0, toolbar)
         )),
@@ -539,7 +561,7 @@ fn the_topbar_draws_the_tree_totals_and_its_controls_above_the_cards() {
         .expect("the toolbar draws the Commit label");
     assert!(
         (label_run.0 - crate::ui::diff_panel::COMMIT_LABEL_SIZE).abs() < 0.01,
-        "the label keeps the New control's 12.5pt size: {label_run:?}"
+        "the label keeps the New control's 12pt size: {label_run:?}"
     );
     assert_eq!(
         label_run.1,
@@ -1495,8 +1517,9 @@ fn only_the_files_in_view_are_built() {
 }
 
 /// FA 1229: the Review pane's Commit control is the same construction as the
-/// Automations page's New control: 28pt segments, 7pt radii, 12pt horizontal
-/// padding, a 12.5pt medium label, and a chevron half of the same width.
+/// Automations page's New control: compact 24pt segments, 6pt radii, 10pt
+/// horizontal padding, a 12pt medium label, and a chevron half of the same
+/// width.
 #[test]
 fn the_review_commit_matches_the_automations_new_control() {
     if !git_available() {
@@ -1517,10 +1540,23 @@ fn the_review_commit_matches_the_automations_new_control() {
     let new = split_segments(&new_cmds, casing);
     assert_eq!(new.len(), 2, "New draws a primary and a chevron segment");
 
+    // 1298: the compact box itself, on both controls.
+    assert!(
+        (crate::ui::diff_panel::COMMIT_HEIGHT - 24.0).abs() < 0.01,
+        "the shared split box is 24 pt tall"
+    );
+    assert!(
+        (crate::ui::diff_panel::COMMIT_RADIUS - 6.0).abs() < 0.01,
+        "the segments keep the 6 pt radius"
+    );
+    assert!(
+        (crate::ui::diff_panel::COMMIT_CASING_RADIUS - 7.0).abs() < 0.01,
+        "the casing keeps the 7 pt radius"
+    );
     for (label, rect) in [("Commit", commit[0]), ("New", new[0])] {
         assert!(
             (rect.height() - crate::ui::diff_panel::COMMIT_HEIGHT).abs() < 0.01,
-            "{label} keeps the 28pt height: {rect:?}"
+            "{label} keeps the 24pt height: {rect:?}"
         );
     }
     assert!(
@@ -1530,12 +1566,16 @@ fn the_review_commit_matches_the_automations_new_control() {
         new[1]
     );
 
-    // The primary's leading icon sits the same 12pt in from its segment.
+    // The primary's leading icon sits the same 10pt in from its segment.
     let commit_icon = icon_in_rect(&commit_cmds, "check", commit[0]).expect("the check icon");
     let new_icon = icon_in_rect(&new_cmds, "plus", new[0]).expect("the New plus icon");
     assert!(
-        ((commit_icon.x - commit[0].min_x()) - (new_icon.x - new[0].min_x())).abs() < 0.01,
-        "both primaries pad their icon by 12pt: {commit_icon:?} against {new_icon:?}"
+        ((commit_icon.x - commit[0].min_x()) - 10.0).abs() < 0.01,
+        "the compact primary pads its icon by 10pt: {commit_icon:?} in {commit:?}"
+    );
+    assert!(
+        ((new_icon.x - new[0].min_x()) - (commit_icon.x - commit[0].min_x())).abs() < 0.01,
+        "both primaries use the same inset: {commit_icon:?} against {new_icon:?}"
     );
 
     // And the labels are the same type run.
@@ -1570,7 +1610,7 @@ fn the_review_commit_matches_the_automations_new_control() {
 }
 
 /// 1290: the Review SIDE PANEL's Commit is the joined Automations-New split
-/// itself — label and chevron-down in one casing, a 28 pt segment height and
+/// itself — label and chevron-down in one casing, a 24 pt segment height and
 /// the live Appearance accent — not the old primary button plus detached
 /// chevron.
 #[test]
@@ -1601,7 +1641,7 @@ fn the_side_review_commit_uses_the_joined_split_control() {
     );
     assert!(
         (segments[0].height() - crate::ui::diff_panel::COMMIT_HEIGHT).abs() < 0.01,
-        "the side Commit keeps New's 28 pt segment height: {:?}",
+        "the side Commit keeps New's 24 pt segment height: {:?}",
         segments[0]
     );
     let label = text_origin(&commands, "Commit");
@@ -1775,7 +1815,7 @@ fn the_disabled_and_busy_commit_keep_their_shape_and_report_why() {
     );
     assert!(
         (segments[0].height() - crate::ui::diff_panel::COMMIT_HEIGHT).abs() < 0.01,
-        "the disabled primary keeps its 28pt height"
+        "the disabled primary keeps its 24pt height"
     );
     click_text(&mut root, &app, "Commit");
     let opened = texts(&frame(&mut root, &app));

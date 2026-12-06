@@ -935,7 +935,7 @@ fn catalogue_buttons(app: &AppContext) -> Box<dyn Element> {
         .with_callout(Callout::new(60.0, 4.0, "label 12.5 / 500", 0.0, -12.0));
     let section_d = vec![
         spec("Automations New · split", new_split, 760.0, split_guides)
-            .note("one casing, 1 pt divider, 12 pt primary inset, 9 pt chevron inset"),
+            .note("24 pt box · one casing · 1 pt divider · 10/7 pt insets"),
         spec(
             "Review Commit · split",
             commit_split,
@@ -960,7 +960,7 @@ fn catalogue_buttons(app: &AppContext) -> Box<dyn Element> {
         app,
         "buttons",
         "Buttons",
-        "Every button register in the app. Settings uses the compact 28 pt register; the large register is 32 pt. The two split controls are the real Automations New / Review Commit controls.",
+        "Every button register in the app. Settings uses the compact 28 pt register; the large register is 32 pt. The two split controls are the real Automations New / Review Commit controls at their shared compact 24 pt box.",
         vec![
             section(app, "Settings button registers", "28 / 32 pt · 8 pt radius · 13 pt label", vec![row(section_a), row(section_b)]),
             section(app, "Generic Button", "theme spacing drives padding", vec![row(section_c)]),

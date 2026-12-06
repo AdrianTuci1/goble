@@ -3,7 +3,9 @@
 //!
 //! Usage: cargo run -p goble-app --example file_scroll_preview
 //! Output: docs/design/previews/side-file-tab-{flush,scroll-middle,scroll-end,
-//!         markdown}-{dark,light}.png
+//!         markdown}-{dark,light}.png and the 1298/1299/1300 Find-bar +
+//!         compact Commit previews: find-bar-{open,no-results,toggles,next,
+//!         closed}-{dark,light}.png, review-commit-compact-{dark,light}.png.
 
 #[path = "../../../crates/goble-ui/examples/composer_preview/raster.rs"]
 mod raster;
@@ -17,8 +19,10 @@ use goble_app::root_view::RootView;
 use goble_app::state::{SideTabKind, UiState};
 use goble_core::store::Store;
 use goble_desktop_service::{DesktopState, ThreadStore};
-use goble_ui::elements::{AppContext, Element};
-use goble_ui::theme::Theme;
+use goble_ui::elements::{
+    AppContext, Container, CrossAxisAlignment, EdgeInsets, Element, Fill, Flex, MainAxisSize, Text,
+};
+use goble_ui::theme::{ColorToken, Theme};
 use goble_ui::{vec2f, Vector2F};
 
 fn window() -> Vector2F {
@@ -59,6 +63,11 @@ fn workspace() -> anyhow::Result<PathBuf> {
     std::fs::write(
         root.join("docs").join("guide.md"),
         format!("# Goble guide\n\n{markdown}"),
+    )?;
+    // 1299/1300: a short file with three targets for the Find-bar previews.
+    std::fs::write(
+        root.join("src").join("find_me.rs"),
+        "pub fn search_target(value: usize) -> usize {\n    let first = value + 1;\n    let second = value + 2;\n    first + second\n}\n\npub fn other() -> usize {\n    0\n}\n",
     )?;
     // A real PNG the image viewer opens: a deterministic gradient, so the
     // preview's fit is measurable rather than a placeholder mark.
@@ -201,6 +210,109 @@ fn main() -> anyhow::Result<()> {
             &mut element,
             &out_dir.join(format!("side-file-tab-markdown-{label}.png")),
         )?;
+
+        // 1299/1300: the Find bar over the file code. The tree folds away so
+        // the band and the code are the whole panel, as in the reference.
+        let find_path = root.join("src").join("find_me.rs");
+        let (mut element, state) = state_for(&app, &desktop, &root, find_path);
+        {
+            let mut s = state.borrow_mut();
+            s.side_file_tree_open = false;
+            s.open_file_find();
+            s.set_file_find_query("value".to_string());
+        }
+        let _ = raster::render_commands(&mut element, window(), &app);
+        render(
+            &assets,
+            &app,
+            &mut element,
+            &out_dir.join(format!("find-bar-open-{label}.png")),
+        )?;
+        state
+            .borrow_mut()
+            .set_file_find_query("missing_symbol".to_string());
+        render(
+            &assets,
+            &app,
+            &mut element,
+            &out_dir.join(format!("find-bar-no-results-{label}.png")),
+        )?;
+        {
+            let mut s = state.borrow_mut();
+            s.set_file_find_query("value".to_string());
+            s.toggle_file_find_case();
+            s.toggle_file_find_whole_word();
+            s.toggle_file_find_regex();
+        }
+        render(
+            &assets,
+            &app,
+            &mut element,
+            &out_dir.join(format!("find-bar-toggles-{label}.png")),
+        )?;
+        state.borrow_mut().next_file_find();
+        state.borrow_mut().next_file_find();
+        render(
+            &assets,
+            &app,
+            &mut element,
+            &out_dir.join(format!("find-bar-next-{label}.png")),
+        )?;
+        state.borrow_mut().close_file_find();
+        render(
+            &assets,
+            &app,
+            &mut element,
+            &out_dir.join(format!("find-bar-closed-{label}.png")),
+        )?;
+
+        // 1298: the compact Review Commit beside the Automations New control,
+        // at their real shared box, with the disabled shape alongside.
+        let new = goble_app::ui::crons::build_new_preview_control(&app);
+        let commit = goble_app::ui::diff_panel::build_commit_preview_control(&app, false, None);
+        let disabled = goble_app::ui::diff_panel::build_commit_preview_control(
+            &app,
+            true,
+            Some("Working tree clean"),
+        );
+        let group = |name: &str, control: Box<dyn Element>| -> Box<dyn Element> {
+            Flex::column()
+                .with_main_axis_size(MainAxisSize::Min)
+                .with_cross_axis_alignment(CrossAxisAlignment::Start)
+                .with_spacing(8.0)
+                .with_child(
+                    Text::new(name.to_string())
+                        .with_font_size(11.0)
+                        .with_theme_color(ColorToken::Muted, &app)
+                        .finish(),
+                )
+                .with_child(control)
+                .finish()
+        };
+        let mut sheet = Container::new(
+            Flex::row()
+                .with_main_axis_size(MainAxisSize::Min)
+                .with_cross_axis_alignment(CrossAxisAlignment::Start)
+                .with_spacing(28.0)
+                .with_child(group("Automations New", new))
+                .with_child(group("Review Commit", commit))
+                .with_child(group("Commit · disabled", disabled))
+                .finish(),
+        )
+        .with_background(Fill::Solid(app.theme.color(ColorToken::Bg)))
+        .with_padding(EdgeInsets::uniform(20.0))
+        .finish();
+        raster::render_element_to_png(
+            &assets,
+            &app,
+            &mut sheet,
+            940.0,
+            170.0,
+            2.0,
+            None,
+            &out_dir.join(format!("review-commit-compact-{label}.png")),
+        )?;
+        println!("wrote {}", out_dir.join(format!("review-commit-compact-{label}.png")).display());
     }
     Ok(())
 }

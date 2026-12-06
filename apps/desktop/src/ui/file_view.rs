@@ -1326,13 +1326,16 @@ fn build_file_view_impl(
         .filter(|buffer| buffer.borrow().editable())
         .cloned();
     let body = match &editing {
-        Some(buffer) => editor_view(
+        // 1300: the Find bar is a read mode over the code. While it is open the
+        // pane draws the read-only highlighted body, where the match bands can
+        // sit under the syntax runs; closing the bar brings the editor back.
+        Some(buffer) if find.is_none() => editor_view(
             state,
             pane_id,
             buffer,
             file.and_then(|file| file.runs.as_ref()),
         ),
-        None => match file {
+        _ => match file {
             Some(FileContent {
                 body: FileBody::Lines { shown, total },
                 runs,

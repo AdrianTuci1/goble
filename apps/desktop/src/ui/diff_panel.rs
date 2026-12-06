@@ -565,7 +565,7 @@ fn build_review_topbar(
     // 1290: the Review side panel's Commit is the same joined split control
     // as Automations' New: one casing, a 1 pt divider, the label and the
     // chevron-down in the same button, and the live Appearance accent fill.
-    // The control keeps its 28 pt segment height (30 pt with the casing) in
+    // The control keeps its 24 pt segment height (26 pt with the casing) in
     // every state; a clean tree or a running git job only dims it and reports
     // why in the tooltip.
     let controls = state.pane_controls.get(&pane_id).cloned();

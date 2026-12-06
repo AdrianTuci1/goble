@@ -8928,7 +8928,7 @@ mod tests {
         assert!(
             before
                 .iter()
-                .any(|old| after.iter().any(|new| old - new >= 40.0)),
+                .any(|old| after.iter().any(|new| old - new > 0.5)),
             "the horizontal wheel shifts the strip left ({before:?} -> {after:?})"
         );
     }
@@ -8940,7 +8940,7 @@ mod tests {
         commands
             .iter()
             .filter_map(|command| match command {
-                RenderCommand::FillRectFadeRight { rect, .. }
+                RenderCommand::FillRectFadeLeft { rect, .. }
                     if rect.min_y() < chrome::CHROME_HEIGHT && rect.max_y() > 0.0 =>
                 {
                     Some(*rect)

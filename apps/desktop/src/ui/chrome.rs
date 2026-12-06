@@ -1595,8 +1595,8 @@ impl TabStripScroller {
             return None;
         }
         let offset = self.scroll.borrow().painted_offset();
-        let remaining = self.chips_width() - (offset + self.scroll_size.x);
-        if remaining <= 0.5 {
+        let max = self.scroll.borrow().max_offset();
+        if max - offset <= 0.5 {
             return None;
         }
         let width = TAB_STRIP_FADE_WIDTH.min(self.scroll_size.x);
@@ -1681,7 +1681,7 @@ impl Element for TabStripScroller {
         // add control and the window controls are untouched.
         if let Some(fade) = self.trailing_fade_rect(vec2f(origin.x, origin.y), chips_y) {
             if let Some(renderer) = ctx.renderer.as_mut() {
-                renderer.fill_rect_fade_right(fade, app.theme.color(ColorToken::Surface), 0.0);
+                renderer.fill_rect_fade_left(fade, app.theme.color(ColorToken::Surface), 0.0);
             }
         }
         let add_size = self.add.size().unwrap_or(Vector2F::zero());

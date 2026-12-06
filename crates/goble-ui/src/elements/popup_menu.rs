@@ -7,9 +7,9 @@ use crate::elements::switch_visual::{
 };
 use crate::elements::{
     AppContext, Axis, Clipped, ConstrainedBox, Container, CrossAxisAlignment, Divider, EdgeInsets,
-    Element, Empty, EventContext, Expanded, Fill, Flex, Icon, LayoutContext, MainAxisSize, MenuClose,
-    MenuId, MenuPointer, Padding, PaintContext, Point, ScrollState, Scrollable, SearchInput,
-    SizeConstraint, Text, DEFAULT_MENU_ID,
+    Element, Empty, EventContext, Expanded, Fill, Flex, Icon, LayoutContext, MainAxisSize,
+    MenuClose, MenuId, MenuPointer, Padding, PaintContext, Point, ScrollState, Scrollable,
+    SearchInput, SizeConstraint, Text, DEFAULT_MENU_ID,
 };
 use crate::event::{DispatchedEvent, BUTTON_PRIMARY};
 use crate::geometry::{rectf, vec2f, PointF, RectF, Size2F, Vector2F};

@@ -14,7 +14,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use goble_core::store::Store;
-use goble_desktop_service::{DesktopState, ThreadStore};
+use goble_desktop_service::{DesktopState, ModelGroup, ThreadStore};
 use goble_ui::elements::{
     AppContext, ApprovalMode, Element, EventContext, LayoutContext, PaintContext, SizeConstraint,
 };
@@ -687,28 +687,32 @@ fn the_session_row_tray_registers_and_closes_from_outside() {
 #[test]
 fn the_composer_model_card_registers_and_closes_from_outside() {
     let app = AppContext::default();
-    let (mut root, state, _desktop, _dir) = seeded(&app);
+    let (mut root, state, desktop, _dir) = seeded(&app);
     let _ = frame(&mut root, &app, None);
     let pane_id = state.borrow().active_pane_id;
-
-    *state
-        .borrow_mut()
-        .pane_controls_mut(pane_id)
-        .model_tray_open
-        .borrow_mut() = true;
-    let commands = frame(&mut root, &app, None);
+    {
+        use goble_harness_types::HarnessModel;
+        let mut s = state.borrow_mut();
+        s.model_groups = vec![ModelGroup {
+            harness: "anthropic".to_string(),
+            label: "Anthropic".to_string(),
+            models: vec![HarnessModel::new("claude-opus-4", "Claude Opus 4")
+                .with_thinking(vec!["low".to_string(), "high".to_string()])],
+        }];
+        let controls = s.pane_controls_mut(pane_id);
+        controls.model = "claude-opus-4".to_string();
+        controls.thinking = "low".to_string();
+        *controls.model_tray_open.borrow_mut() = true;
+    }
+    // The first frame builds the popover's measured panel; the second paints
+    // it (the standard menu lays out and paints through the registry).
+    let _ = frame(&mut root, &app, None);
+    let _ = frame(&mut root, &app, None);
     assert_eq!(
         state.borrow().open_menu,
         Some("composer.model"),
         "the composer model card registered as the open menu"
     );
-    // 559: the card opens on Model / Effort / Enable agent teamwork.
-    for label in ["Model", "Effort", "Enable agent teamwork"] {
-        assert!(
-            text_origin(&commands, label).is_some(),
-            "the first level draws {label:?}"
-        );
-    }
 
     // Hover over the card belongs to the card: the transcript behind it keeps
     // its own hover state empty.

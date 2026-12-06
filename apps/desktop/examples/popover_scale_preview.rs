@@ -144,6 +144,17 @@ fn apply_scenario(name: &str, state: &mut UiState, repo_path: &Path) {
         "model-open" | "model-hover" => {
             setup_model_tray(state, "claude-sonnet-4", "high", "root");
         }
+        "model-teamwork-off" | "model-teamwork-on" | "model-teamwork-toggle" => {
+            setup_model_tray(state, "claude-sonnet-4", "high", "effort");
+            let on = name != "model-teamwork-off";
+            state.agent_teamwork = on;
+            let pane = state.active_pane_id;
+            state
+                .pane_controls_mut(pane)
+                .model_tray_state
+                .borrow_mut()
+                .teamwork = on;
+        }
         "permissions" | "permissions-hover" => {
             let pane = state.active_pane_id;
             *state
@@ -230,6 +241,7 @@ fn hover_label(scenario: &str) -> Option<&'static str> {
         "view-options-hover" => Some("Flat list"),
         "permissions-hover" => Some("Auto"),
         "model-hover" => Some("Claude Opus 4"),
+        "model-teamwork-toggle" => Some("Teamwork"),
         _ => None,
     }
 }
@@ -341,6 +353,9 @@ fn main() -> anyhow::Result<()> {
     let scenarios = [
         "model-open",
         "model-hover",
+        "model-teamwork-off",
+        "model-teamwork-on",
+        "model-teamwork-toggle",
         "permissions",
         "permissions-hover",
         "more",

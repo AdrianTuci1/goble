@@ -3262,8 +3262,8 @@ fn the_model_card_reports_the_model_and_level_the_host_wires() {
         &mut LayoutContext::default(),
         &app,
     );
-    // Enter takes the row in force (the first model), through the host's
-    // callback, and closes the popover.
+    // Enter picks the model in force through the host's callback and opens
+    // the second stage in the same casing; it does not close.
     assert!(
         composer.dispatch_event(&key("Enter"), &mut ctx, &app),
         "the open popover takes Enter"
@@ -3273,10 +3273,13 @@ fn the_model_card_reports_the_model_and_level_the_host_wires() {
         &[0],
         "Enter takes the model in force, through the host's callback"
     );
-    assert!(!*open.borrow(), "the pick closes the popover");
+    assert!(
+        *open.borrow(),
+        "the model pick opens the effort stage instead of closing"
+    );
 
-    // Reopening starts on the model in force; one arrow reaches the next model.
-    *open.borrow_mut() = true;
+    // The host rebuilds after the stage change. The second stage opens on the
+    // level in force; one arrow reaches Off, and Enter reports it and closes.
     let _ = composer.layout(
         SizeConstraint::loose(vec2f(600.0, 500.0)),
         &mut LayoutContext::default(),
@@ -3285,31 +3288,11 @@ fn the_model_card_reports_the_model_and_level_the_host_wires() {
     assert!(composer.dispatch_event(&key("ArrowDown"), &mut ctx, &app));
     assert!(composer.dispatch_event(&key("Enter"), &mut ctx, &app));
     assert_eq!(
-        chosen.borrow().as_slice(),
-        &[0, 1],
-        "Enter takes the row the arrow moved to"
-    );
-    assert!(!*open.borrow(), "the pick closes the popover");
-
-    // The effort section reports the level by the id its harness names.
-    *open.borrow_mut() = true;
-    *open.borrow_mut() = true;
-    let _ = composer.layout(
-        SizeConstraint::loose(vec2f(600.0, 500.0)),
-        &mut LayoutContext::default(),
-        &app,
-    );
-    // Current model -> next model -> Effort heading is skipped -> On -> Off.
-    for _ in 0..3 {
-        assert!(composer.dispatch_event(&key("ArrowDown"), &mut ctx, &app));
-    }
-    assert!(composer.dispatch_event(&key("Enter"), &mut ctx, &app));
-    assert_eq!(
         levels.borrow().as_slice(),
         &["off".to_string()],
         "the level is reported by its harness id"
     );
-    assert!(!*open.borrow(), "and the pick closes the popover");
+    assert!(!*open.borrow(), "and the level pick closes the popover");
 
     // Escape closes an open popover.
     *open.borrow_mut() = true;
@@ -3320,6 +3303,65 @@ fn the_model_card_reports_the_model_and_level_the_host_wires() {
     );
     assert!(composer.dispatch_event(&key("Escape"), &mut ctx, &app));
     assert!(!*open.borrow(), "Escape closes the popover");
+}
+
+/// FC: the standalone footer switch is gone; Teamwork lives only in the model
+/// popover's second stage.
+#[test]
+fn the_composer_footer_has_no_teamwork_and_the_popover_row_does() {
+    use crate::elements::{
+        ComposerModelTray, ModelTrayHarness, ModelTrayModel, ModelTrayPane, ModelTrayState,
+    };
+
+    let app = AppContext::default();
+    let state = Rc::new(RefCell::new(ModelTrayState {
+        seeded: true,
+        ..ModelTrayState::default()
+    }));
+    let open = Rc::new(RefCell::new(false));
+    let tray = ComposerModelTray::new(
+        vec![
+            ModelTrayHarness::new("goble", "Goble").with_models(vec![ModelTrayModel::new(
+                "m1",
+                "Model One",
+            )
+            .with_thinking(vec!["on".to_string()])]),
+        ],
+        state.clone(),
+        open.clone(),
+    )
+    .with_current("m1", "on");
+    let mut composer = ChatComposer::new()
+        .with_model_label("Model One")
+        .with_model_tray(tray);
+    let (_, closed) = paint_composer_in(&app, &mut composer, vec2f(600.0, 500.0));
+    let closed_texts = drawn_texts(&closed);
+    assert!(
+        !closed_texts.iter().any(|text| text == "Teamwork"),
+        "the composer footer no longer draws Teamwork: {closed_texts:?}"
+    );
+
+    // Stage two is where the row lives now.
+    {
+        let mut state = state.borrow_mut();
+        state.pane = ModelTrayPane::Effort;
+        state.teamwork = false;
+    }
+    *open.borrow_mut() = true;
+    let (_, open_commands) = paint_composer_in(&app, &mut composer, vec2f(600.0, 500.0));
+    let texts = drawn_texts(&open_commands);
+    assert!(
+        texts.iter().any(|text| text == "Teamwork"),
+        "the open popover draws the Teamwork row: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|text| text == "Back"),
+        "the second stage has its back control: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|text| text == "Off"),
+        "the row states the current value: {texts:?}"
+    );
 }
 
 /// 454/457: an integration with no key is an honest Configure status row, not

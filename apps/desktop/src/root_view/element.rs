@@ -136,6 +136,11 @@ impl Element for RootView {
         if self.redraw_requested {
             return true;
         }
+        // A flyout with a pending hover-grace swap/close needs the frame that
+        // applies it, even if the pointer has come to rest.
+        if goble_ui::elements::popup_menu::hover_grace_pending() {
+            return true;
+        }
         // 1031: keep the frame clock alive while the background integration
         // detection pass is running, so its rows reach the Providers page as
         // soon as the thread lands them instead of at the next idle beat.

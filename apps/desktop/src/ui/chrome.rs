@@ -108,7 +108,7 @@ thread_local! {
         Rc::new(RefCell::new(ScrollState::default()));
     static OVERVIEW_SCROLL: Rc<RefCell<ScrollState>> =
         Rc::new(RefCell::new(ScrollState::default()));
-    static OVERVIEW_HIGHLIGHT: Cell<usize> = Cell::new(0);
+    static OVERVIEW_HIGHLIGHT: Cell<Option<usize>> = Cell::new(None);
     static SIDE_TAB_REVEAL: Cell<Option<(usize, usize, i32)>> = Cell::new(None);
 }
 
@@ -1854,7 +1854,7 @@ impl OverviewPopover {
 
     fn close(&self) {
         (self.on_close.borrow_mut())();
-        OVERVIEW_HIGHLIGHT.with(|highlight| highlight.set(0));
+        OVERVIEW_HIGHLIGHT.with(|highlight| highlight.set(None));
         overview_scroll().borrow_mut().reset();
     }
 
@@ -1880,10 +1880,19 @@ impl OverviewPopover {
                 if len == 0 {
                     return true;
                 }
-                let delta = if key == "ArrowDown" { 1 } else { -1 };
-                let current = OVERVIEW_HIGHLIGHT.with(Cell::get).min(len - 1) as isize;
-                let next = (current + delta).rem_euclid(len as isize) as usize;
-                OVERVIEW_HIGHLIGHT.with(|highlight| highlight.set(next));
+                let down = key == "ArrowDown";
+                let next = match OVERVIEW_HIGHLIGHT.with(Cell::get) {
+                    Some(current) => {
+                        let current = current.min(len - 1) as isize;
+                        let delta = if down { 1 } else { -1 };
+                        (current + delta).rem_euclid(len as isize) as usize
+                    }
+                    // No row is highlighted on open: the first Down starts at
+                    // the top, the first Up at the bottom.
+                    None if down => 0,
+                    None => len - 1,
+                };
+                OVERVIEW_HIGHLIGHT.with(|highlight| highlight.set(Some(next)));
                 true
             }
             "Enter" => {
@@ -1891,8 +1900,12 @@ impl OverviewPopover {
                 if len == 0 {
                     return true;
                 }
-                let index = OVERVIEW_HIGHLIGHT.with(Cell::get).min(len - 1);
-                let action = &self.actions[index];
+                // Opening the popover highlights nothing; Enter before the
+                // pointer or a key highlights a row does nothing.
+                let Some(index) = OVERVIEW_HIGHLIGHT.with(Cell::get) else {
+                    return true;
+                };
+                let action = &self.actions[index.min(len - 1)];
                 (action.run.borrow_mut())();
                 if action.closes {
                     self.close();
@@ -1914,7 +1927,7 @@ impl Element for OverviewPopover {
         self.window = constraint.max.x.is_finite().then_some(constraint.max);
         if !*self.open.borrow() {
             self.pointer_inside = false;
-            OVERVIEW_HIGHLIGHT.with(|highlight| highlight.set(0));
+            OVERVIEW_HIGHLIGHT.with(|highlight| highlight.set(None));
             overview_scroll().borrow_mut().reset();
             self.size = None;
             return Vector2F::zero();
@@ -2449,7 +2462,7 @@ fn build_overview_popover_content(
         app,
         "review-file",
         "Review",
-        flat.len() == highlight,
+        Some(flat.len()) == highlight,
         review,
         true,
         Rc::clone(&on_close),
@@ -2463,7 +2476,7 @@ fn build_overview_popover_content(
         app,
         "file",
         "Files",
-        flat.len() == highlight,
+        Some(flat.len()) == highlight,
         files,
         true,
         Rc::clone(&on_close),
@@ -2477,7 +2490,7 @@ fn build_overview_popover_content(
         app,
         "terminal-square",
         "Terminal",
-        flat.len() == highlight,
+        Some(flat.len()) == highlight,
         terminal,
         true,
         Rc::clone(&on_close),
@@ -2503,7 +2516,7 @@ fn build_overview_popover_content(
             "Background Tasks",
             tasks.len(),
             tasks_collapsed,
-            flat.len() == highlight,
+            Some(flat.len()) == highlight,
             OVERVIEW_TASKS_KEY,
             Rc::clone(&on_toggle_section),
         );
@@ -2538,7 +2551,7 @@ fn build_overview_popover_content(
             "Subagents",
             subagents.len(),
             subagents_collapsed,
-            flat.len() == highlight,
+            Some(flat.len()) == highlight,
             OVERVIEW_SUBAGENTS_KEY,
             Rc::clone(&on_toggle_section),
         );
@@ -2556,7 +2569,7 @@ fn build_overview_popover_content(
                 let run: Rc<RefCell<dyn FnMut()>> = Rc::new(RefCell::new(move || {
                     (on_open.borrow_mut())(active, child.clone())
                 }));
-                let selected = flat.len() == highlight;
+                let selected = Some(flat.len()) == highlight;
                 let (row, action) = overview_action_row(
                     app,
                     "message-plus-square",
@@ -2578,7 +2591,7 @@ fn build_overview_popover_content(
         "Workflows",
         state.workflows.len(),
         workflows_collapsed,
-        flat.len() == highlight,
+        Some(flat.len()) == highlight,
         OVERVIEW_WORKFLOWS_KEY,
         Rc::clone(&on_toggle_section),
     );
@@ -2594,7 +2607,7 @@ fn build_overview_popover_content(
                 let on_workflows = actions.on_workflows.clone();
                 let run: Rc<RefCell<dyn FnMut()>> =
                     Rc::new(RefCell::new(move || (on_workflows.borrow_mut())()));
-                let selected = flat.len() == highlight;
+                let selected = Some(flat.len()) == highlight;
                 let (row, action) = overview_action_row(
                     app,
                     "workflow",

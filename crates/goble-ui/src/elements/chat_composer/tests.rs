@@ -2045,8 +2045,8 @@ fn a_composer_menu_shares_the_apps_keyboard_highlight() {
     let _ = paint_composer_in(&app, &mut composer, vec2f(600.0, 500.0));
     assert_eq!(
         *highlight.borrow(),
-        Some(0),
-        "the open attach menu starts on the item in force"
+        None,
+        "the open attach menu starts with no highlighted row"
     );
 
     let mut ctx = crate::elements::EventContext::default();
@@ -2061,6 +2061,8 @@ fn a_composer_menu_shares_the_apps_keyboard_highlight() {
         )
     };
     assert!(key(&mut composer, "ArrowDown"), "the menu takes the arrow");
+    assert_eq!(*highlight.borrow(), Some(0), "Down starts at the first row");
+    assert!(key(&mut composer, "ArrowDown"));
     assert_eq!(*highlight.borrow(), Some(1));
     assert!(key(&mut composer, "Enter"), "and Enter");
     assert_eq!(*picked.borrow(), Some(1));

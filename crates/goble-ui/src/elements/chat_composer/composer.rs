@@ -1866,25 +1866,31 @@ impl ChatComposer {
         match key.as_str() {
             "ArrowDown" | "ArrowUp" => {
                 let len = items.len();
-                let current = self
-                    .attach_menu_highlight
-                    .borrow()
-                    .unwrap_or(0)
-                    .min(len - 1);
-                let next = if key == "ArrowDown" {
-                    (current + 1) % len
-                } else {
-                    (current + len - 1) % len
+                let down = key == "ArrowDown";
+                let next = match *self.attach_menu_highlight.borrow() {
+                    Some(current) => {
+                        let current = current.min(len - 1);
+                        if down {
+                            (current + 1) % len
+                        } else {
+                            (current + len - 1) % len
+                        }
+                    }
+                    // Opening the card highlights nothing: the first Down
+                    // starts at the top, the first Up at the bottom.
+                    None if down => 0,
+                    None => len - 1,
                 };
                 *self.attach_menu_highlight.borrow_mut() = Some(next);
                 true
             }
             "Enter" | "Tab" if !modifiers.shift => {
-                let index = self
-                    .attach_menu_highlight
-                    .borrow()
-                    .unwrap_or(0)
-                    .min(items.len() - 1);
+                // Nothing is highlighted on open; take no row until the
+                // pointer or a key has highlighted one.
+                let Some(index) = *self.attach_menu_highlight.borrow() else {
+                    return true;
+                };
+                let index = index.min(items.len() - 1);
                 *self.attach_menu_open.borrow_mut() = false;
                 self.fire_attach_row(&actions, custom, index);
                 true

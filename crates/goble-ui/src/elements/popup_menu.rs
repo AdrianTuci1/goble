@@ -1,5 +1,7 @@
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use crate::elements::interactive::{contains, handle_mouse_event, InteractiveState};
 use crate::elements::switch_visual::{
@@ -54,6 +56,82 @@ pub const MENU_MAX_VISIBLE_ROWS: usize = 8;
 const POPUP_GAP: f32 = popover::GAP;
 /// The gap between the hovered row and its tray (warp-new's action sidecar).
 const TRAY_GAP: f32 = 4.0;
+/// A flyout submenu shares its parent's edge: zero points between the two
+/// casings, so the pointer crosses from the parent row straight into the
+/// flyout without a gutter to fall through.
+const SUBMENU_GAP: f32 = 0.0;
+/// The hover grace window: the time a flyout stays up after the pointer leaves
+/// its parent row (or its casing) before it closes or swaps to another parent.
+/// It is what lets the pointer cross a diagonal path to the flyout, and what
+/// keeps a fast pass over another parent row from flickering the submenu.
+pub const SUBMENU_GRACE: Duration = Duration::from_millis(160);
+
+/// One pending hover-intent transition for an open flyout.
+#[derive(Clone, Copy)]
+struct GraceIntent {
+    /// The parent row the pointer moved to (`Some`), or `None` when it left
+    /// both menus and the flyout should close.
+    target: Option<usize>,
+    since: Instant,
+}
+
+#[derive(Default)]
+struct GraceState {
+    pending: Option<GraceIntent>,
+}
+
+thread_local! {
+    /// Hover grace must survive the per-frame element rebuild, exactly like the
+    /// app-owned submenu cell. Menus are single-threaded and one is open at a
+    /// time, so keying the timer by the menu's shared id is enough.
+    static SUBMENU_GRACES: RefCell<HashMap<MenuId, GraceState>> =
+        RefCell::new(HashMap::new());
+}
+
+fn clear_grace(id: MenuId) {
+    SUBMENU_GRACES.with(|graces| {
+        if let Some(state) = graces.borrow_mut().get_mut(&id) {
+            state.pending = None;
+        }
+    });
+}
+
+fn start_grace(id: MenuId, target: Option<usize>) {
+    SUBMENU_GRACES.with(|graces| {
+        graces.borrow_mut().entry(id).or_default().pending = Some(GraceIntent {
+            target,
+            since: Instant::now(),
+        });
+    });
+}
+
+/// The pending target and whether its grace window has elapsed. An elapsed
+/// intent is consumed; a live one is left for the next frame.
+fn poll_grace(id: MenuId) -> Option<(Option<usize>, bool)> {
+    SUBMENU_GRACES.with(|graces| {
+        let mut graces = graces.borrow_mut();
+        let state = graces.entry(id).or_default();
+        let intent = state.pending?;
+        let elapsed = intent.since.elapsed() >= SUBMENU_GRACE;
+        if elapsed {
+            state.pending = None;
+        }
+        Some((intent.target, elapsed))
+    })
+}
+
+/// Whether a flyout is inside its hover-grace window. The host's frame clock
+/// asks this so the pending swap/close lands after [`SUBMENU_GRACE`] even when
+/// the pointer has come to rest (an idle window would otherwise not paint the
+/// frame that applies it).
+pub fn hover_grace_pending() -> bool {
+    SUBMENU_GRACES.with(|graces| {
+        graces
+            .borrow()
+            .values()
+            .any(|state| state.pending.is_some())
+    })
+}
 /// The shared switch a row may carry as its trailing control. The geometry is
 /// the app's one switch shape: a 32x18 capsule track with an 18/2 radius and a
 /// circular knob, so a menu row's toggle cannot drift from Settings.
@@ -505,8 +583,8 @@ pub struct PopupMenu {
     hover_index: Rc<RefCell<Option<usize>>>,
     /// The item the keyboard is on, shared with the app. Like the hover cell
     /// the tree is rebuilt every frame, so the row Up/Down moved to has to live
-    /// outside the element. `None` while the menu is closed; an open menu with
-    /// no highlight starts on the item marked `.selected()` (or the first row).
+    /// outside the element. `None` on open and while the menu is closed; the
+    /// first Up/Down starts the highlight.
     highlight_index: Rc<RefCell<Option<usize>>>,
     /// The parent row whose submenu flyout is open, shared with the app like
     /// the hover cell. `None` leaves every flyout closed.
@@ -588,6 +666,9 @@ pub struct PopupMenu {
     /// cyan (`Focus`) so its current choice reads as bright as its neighbours.
     selected_color: Option<ColorToken>,
     tray: Option<Box<dyn Element>>,
+    /// Whether the tray is a submenu flyout (flush edge) rather than the
+    /// hovered row's action sidecar (`TRAY_GAP` away).
+    tray_is_submenu: bool,
     tray_size: Option<Vector2F>,
     tray_origin: Vector2F,
     size: Option<Vector2F>,
@@ -633,6 +714,7 @@ impl PopupMenu {
             icon_size: 14.0,
             selected_color: None,
             tray: None,
+            tray_is_submenu: false,
             tray_size: None,
             tray_origin: Vector2F::zero(),
             size: None,
@@ -815,8 +897,8 @@ impl PopupMenu {
 
     /// Share the keyboard highlight with the app, so Up/Down/Enter survive the
     /// per-frame rebuild (the open flag is app-owned for the same reason). An
-    /// open menu with no highlight starts on its `.selected()` item, or the
-    /// first row; a closed menu resets the cell to `None`.
+    /// open menu starts with no highlight; a closed menu resets the cell to
+    /// `None`.
     pub fn with_highlight_index(mut self, highlight_index: Rc<RefCell<Option<usize>>>) -> Self {
         self.highlight_index = highlight_index;
         self
@@ -889,6 +971,9 @@ impl PopupMenu {
         let open = Rc::clone(&self.open);
         let close = self.close_handle();
         let on_trigger = self.on_trigger.clone();
+        let highlight = Rc::clone(&self.highlight_index);
+        let submenu = Rc::clone(&self.submenu_index);
+        let submenu_keyboard = Rc::clone(&self.submenu_keyboard);
         Rc::new(RefCell::new(move || {
             if *open.borrow() {
                 *open.borrow_mut() = false;
@@ -899,6 +984,13 @@ impl PopupMenu {
             }
             menus.open(id, close.clone());
             *open.borrow_mut() = true;
+            // A fresh opening starts with no row highlighted and no flyout:
+            // the app-owned cells survive the per-frame rebuild, so they have
+            // to be put back here rather than in the element.
+            *highlight.borrow_mut() = None;
+            *submenu.borrow_mut() = None;
+            submenu_keyboard.set(false);
+            clear_grace(id);
         }))
     }
 
@@ -1108,6 +1200,7 @@ impl PopupMenu {
         app: &AppContext,
     ) {
         self.tray = None;
+        self.tray_is_submenu = false;
         self.tray_size = None;
         self.tray_origin = Vector2F::zero();
 
@@ -1115,6 +1208,7 @@ impl PopupMenu {
         // tray keeps that sidecar for rows without children. The flyout has
         // priority so a menu cannot accidentally show both.
         let submenu = *self.submenu_index.borrow();
+        self.tray_is_submenu = submenu.is_some();
         let (mut tray, width): (Box<dyn Element>, f32) = if let Some(index) = submenu {
             let Some(item) = self.items.get(index).filter(|item| item.has_children()) else {
                 return;
@@ -1160,11 +1254,16 @@ impl PopupMenu {
         // is) means there is no edge to run into, so the tray opens rightwards.
         let menu_left = self.origin.map(|o| o.x()).unwrap_or(0.0);
         let limit = self.window_width.unwrap_or(constraint.max.x);
-        let fits_right = !limit.is_finite() || menu_left + panel_right + TRAY_GAP + size.x <= limit;
-        let x = if fits_right {
-            panel_right + TRAY_GAP
+        let gap = if submenu.is_some() {
+            SUBMENU_GAP
         } else {
-            self.panel_origin.x - TRAY_GAP - size.x
+            TRAY_GAP
+        };
+        let fits_right = !limit.is_finite() || menu_left + panel_right + gap + size.x <= limit;
+        let x = if fits_right {
+            panel_right + gap
+        } else {
+            self.panel_origin.x - gap - size.x
         };
         self.tray_origin = vec2f(x, row_top);
         self.tray_size = Some(size);
@@ -1293,44 +1392,124 @@ impl PopupMenu {
         }
     }
 
+    /// Open `index`'s flyout, resetting its keyboard row. `keyboard` marks a
+    /// flyout that keeps its own sticky state (Right/click) rather than one the
+    /// pointer is merely crossing.
+    fn open_submenu(&self, index: usize, keyboard: bool) {
+        let Some(item) = self.items.get(index).filter(|item| item.has_children()) else {
+            self.close_submenu();
+            return;
+        };
+        *self.hover_index.borrow_mut() = Some(index);
+        *self.submenu_index.borrow_mut() = Some(index);
+        *self.submenu_highlight.borrow_mut() = 0;
+        self.submenu_keyboard.set(keyboard);
+        if let Some(search) = item.search.as_ref() {
+            search.clear();
+        }
+        clear_grace(self.menu_id);
+    }
+
+    fn close_submenu(&self) {
+        *self.submenu_index.borrow_mut() = None;
+        self.submenu_keyboard.set(false);
+        clear_grace(self.menu_id);
+    }
+
     /// Re-read which row the pointer is over from the paint-time cursor, which
     /// is where hover lives in this framework. The pointer over the tray itself
     /// keeps the tray open, so it can be moved onto and clicked, and so does a
-    /// pointer in the gap between the row and the tray (see
-    /// [`Self::tray_corridor`]): the two are four points apart, and a pointer
-    /// crossing that gap would otherwise drop the row and the tray with it.
+    /// pointer in the corridor between the row and the tray (see
+    /// [`Self::tray_corridor`]); a flyout shares its parent's edge, so that
+    /// corridor is only the parent's own casing padding.
+    ///
+    /// A flyout is sticky: leaving its parent row starts a [`SUBMENU_GRACE`]
+    /// timer instead of closing it at once, so the pointer can cross to the
+    /// flyout and a quick pass over another parent row does not flicker it. Once
+    /// the pointer is inside the flyout the timer is dropped; the flyout then
+    /// stays until an outside click, another parent row replaces it, or Escape.
     fn track_hover(&mut self, ctx: &PaintContext, app: &AppContext) {
         let over_row = (0..self.items.len())
             .find(|i| self.row_bounds(*i, app).is_some_and(|row| ctx.hovered(row)));
-        if let Some(index) = over_row {
-            *self.hover_index.borrow_mut() = Some(index);
-            // Hover intent: a row with children opens its flyout, a plain row
-            // closes whatever flyout the row above it had opened.
-            if self.items[index].has_children() {
-                if *self.submenu_index.borrow() != Some(index) {
-                    *self.submenu_index.borrow_mut() = Some(index);
-                    *self.submenu_highlight.borrow_mut() = 0;
-                    self.submenu_keyboard.set(false);
-                    if let Some(search) = self.items[index].search.as_ref() {
-                        search.clear();
-                    }
-                }
-            } else {
-                *self.submenu_index.borrow_mut() = None;
-            }
-            return;
-        }
-        let over_tray = self.tray_bounds().is_some_and(|tray| ctx.hovered(tray));
+        let current = *self.submenu_index.borrow();
         let hovered = *self.hover_index.borrow();
+        let over_tray = self.tray_bounds().is_some_and(|tray| ctx.hovered(tray));
         let in_corridor = hovered
             .and_then(|index| self.row_bounds(index, app))
             .and_then(|row| self.tray_corridor(row))
             .is_some_and(|corridor| ctx.hovered(corridor));
-        if !over_tray && !in_corridor {
-            *self.hover_index.borrow_mut() = None;
-            if !self.submenu_keyboard.get() {
-                *self.submenu_index.borrow_mut() = None;
+
+        // On the flyout or in the corridor leading to it: the flyout owns the
+        // pointer, no matter what row of the parent sits beside it.
+        if over_tray || in_corridor {
+            clear_grace(self.menu_id);
+            if let Some(index) = current {
+                *self.hover_index.borrow_mut() = Some(index);
             }
+            return;
+        }
+
+        if let Some(index) = over_row {
+            *self.hover_index.borrow_mut() = Some(index);
+            if current == Some(index) {
+                // The row that owns the open flyout.
+                clear_grace(self.menu_id);
+                return;
+            }
+            if current.is_some() {
+                // Another parent row while a flyout is up: keep the flyout
+                // through the grace window, then swap (or close on a leaf row).
+                let target = self
+                    .items
+                    .get(index)
+                    .filter(|item| item.has_children())
+                    .map(|_| index);
+                let expired = match poll_grace(self.menu_id) {
+                    Some((pending, expired)) if pending == target => expired,
+                    _ => {
+                        if target.is_none() && self.submenu_keyboard.get() {
+                            // A keyboard-opened flyout is not dismissed by the
+                            // pointer passing over a leaf row.
+                            clear_grace(self.menu_id);
+                            return;
+                        }
+                        start_grace(self.menu_id, target);
+                        false
+                    }
+                };
+                if expired {
+                    match target {
+                        Some(index) => self.open_submenu(index, false),
+                        None => self.close_submenu(),
+                    }
+                }
+                return;
+            }
+            // No flyout yet: hover intent opens a parent row immediately.
+            if self.items[index].has_children() {
+                self.open_submenu(index, false);
+            } else {
+                clear_grace(self.menu_id);
+            }
+            return;
+        }
+
+        // Off the rows and off the flyout: drop the row highlight at once and
+        // give the flyout the grace window before it goes.
+        *self.hover_index.borrow_mut() = None;
+        if current.is_some() && !self.submenu_keyboard.get() {
+            let expired = match poll_grace(self.menu_id) {
+                Some((None, expired)) => expired,
+                _ => {
+                    start_grace(self.menu_id, None);
+                    false
+                }
+            };
+            if expired {
+                self.close_submenu();
+            }
+        } else {
+            clear_grace(self.menu_id);
         }
     }
 
@@ -1465,10 +1644,17 @@ impl PopupMenu {
                     let delta = if key == "ArrowDown" { 1 } else { -1 };
                     let current = *self.highlight_index.borrow();
                     let Some(current) = current else {
-                        // Nothing highlighted yet: the first enabled row is
-                        // where a move starts.
-                        *self.highlight_index.borrow_mut() =
-                            (0..len).find(|index| self.items[*index].is_selectable());
+                        // Nothing is highlighted on open. The first Down starts
+                        // at the top and the first Up at the bottom, so the
+                        // keyboard is not already sitting on a row.
+                        let start = if key == "ArrowDown" {
+                            (0..len).find(|index| self.items[*index].is_selectable())
+                        } else {
+                            (0..len)
+                                .rev()
+                                .find(|index| self.items[*index].is_selectable())
+                        };
+                        *self.highlight_index.borrow_mut() = start;
                         return true;
                     };
                     let mut index = current.min(len - 1);
@@ -1500,8 +1686,11 @@ impl PopupMenu {
                     true
                 }
                 "ArrowRight" | "Enter" => {
+                    // The menu owns these keys even when no row is highlighted:
+                    // opening highlights nothing, so Right/Enter before a move
+                    // are a no-op rather than a shortcut for the surface behind.
                     let Some(index) = *self.highlight_index.borrow() else {
-                        return false;
+                        return true;
                     };
                     let Some(item) = self.items.get(index) else {
                         return false;
@@ -1560,18 +1749,16 @@ impl PopupMenu {
             *self.highlight_index.borrow_mut() = None;
             *self.submenu_index.borrow_mut() = None;
             self.submenu_keyboard.set(false);
+            clear_grace(self.menu_id);
             return;
         }
-        // An open menu with no highlight starts on the item in force (or the
-        // first row), the way a dropdown opens on the value it holds.
+        // Opening a menu must not highlight anything: the first row, and the
+        // item in force, are drawn from their own state (label ink/check), not
+        // as a hovered row. The pointer or a key starts the highlight.
         let mut highlight = self.highlight_index.borrow_mut();
         let stale = matches!(*highlight, Some(index) if !self.items.get(index).is_some_and(PopupMenuItem::is_selectable));
-        if highlight.is_none() || stale {
-            *highlight = self
-                .items
-                .iter()
-                .position(|item| item.selected && item.is_selectable())
-                .or_else(|| self.items.iter().position(PopupMenuItem::is_selectable));
+        if stale {
+            *highlight = None;
         }
         drop(highlight);
         if self.panel.is_none() {
@@ -1751,9 +1938,9 @@ impl PopupMenu {
         if !self.scrollable {
             return;
         }
-        let highlighted = *self.highlight_index.borrow();
-        let Some(index) = highlighted.or_else(|| self.items.iter().position(|item| item.selected))
-        else {
+        // Only an explicit pointer/keyboard highlight scrolls the panel; an
+        // open menu showing no hover stays where it is.
+        let Some(index) = *self.highlight_index.borrow() else {
             return;
         };
         if self.panel_scroll.revealed() == Some(index) {
@@ -1903,8 +2090,13 @@ impl Element for PopupMenu {
                     (limit, self.tray_size, self.panel_size)
                 {
                     let margin = popover::EDGE_MARGIN;
-                    let right = origin.x + self.panel_origin.x + panel_size.x + TRAY_GAP;
-                    let left = origin.x + self.panel_origin.x - TRAY_GAP - tray_size.x;
+                    let gap = if self.tray_is_submenu {
+                        SUBMENU_GAP
+                    } else {
+                        TRAY_GAP
+                    };
+                    let right = origin.x + self.panel_origin.x + panel_size.x + gap;
+                    let left = origin.x + self.panel_origin.x - gap - tray_size.x;
                     let x = if right + tray_size.x <= limit - margin {
                         right
                     } else {
@@ -3054,6 +3246,149 @@ mod tests {
             tray.max_x() <= panel_right + 1.0,
             "the flyout flipped to the left of the parent panel: {tray:?} vs {panel_right}"
         );
+        let panel = menu.panel_bounds().expect("the parent panel");
+        assert!(
+            (tray.max_x() - panel.min_x()).abs() < 0.01,
+            "the flipped flyout still shares the parent's edge: tray {tray:?}, panel {panel:?}"
+        );
+    }
+
+    /// The flyout's casing touches the parent panel's casing: no gutter for the
+    /// pointer to fall through, and no visible seam.
+    #[test]
+    fn a_submenu_flyout_shares_the_parent_panels_edge() {
+        let fired = Rc::new(RefCell::new(Vec::new()));
+        let (mut menu, _open, submenu, _highlight, _keyboard) =
+            menu_with_a_submenu(Rc::clone(&fired));
+        let app = AppContext::default();
+        let at = vec2f(0.0, 0.0);
+        lay_out_open(&mut menu, &app, 900.0, at);
+        hover_item(&mut menu, 1, &app, 900.0, at);
+        assert_eq!(*submenu.borrow(), Some(1), "the flyout is open");
+        let panel = menu.panel_bounds().expect("the parent panel");
+        let tray = menu.tray_bounds().expect("the flyout");
+        assert!(
+            (tray.min_x() - panel.max_x()).abs() < 0.01,
+            "the flyout opens flush against the parent's right edge: tray {tray:?}, panel {panel:?}"
+        );
+    }
+
+    /// The pointer can leave the parent row, cross the parent casing's own
+    /// padding and enter the flyout without the grace timer closing it; once
+    /// inside it stays past the grace window.
+    #[test]
+    fn the_pointer_can_cross_from_a_parent_row_into_its_flyout() {
+        let fired = Rc::new(RefCell::new(Vec::new()));
+        let (mut menu, _open, submenu, _highlight, _keyboard) =
+            menu_with_a_submenu(Rc::clone(&fired));
+        let app = AppContext::default();
+        let at = vec2f(0.0, 0.0);
+        lay_out_open(&mut menu, &app, 900.0, at);
+        hover_item(&mut menu, 1, &app, 900.0, at);
+        assert_eq!(*submenu.borrow(), Some(1));
+
+        let row = menu.row_bounds(1, &app).expect("the parent row");
+        let tray = menu.tray_bounds().expect("the flyout");
+        let crossing = vec2f(
+            (row.max_x() + tray.min_x()) / 2.0,
+            row.min_y() + row.height() / 2.0,
+        );
+        move_pointer(&mut menu, crossing, &app, 900.0, at);
+        assert_eq!(
+            *submenu.borrow(),
+            Some(1),
+            "the flyout survives the pointer crossing its shared edge"
+        );
+        assert!(menu.tray.is_some(), "and is still drawn");
+
+        let inside = vec2f(tray.min_x() + 8.0, tray.min_y() + 8.0);
+        move_pointer(&mut menu, inside, &app, 900.0, at);
+        std::thread::sleep(SUBMENU_GRACE * 2);
+        move_pointer(&mut menu, inside, &app, 900.0, at);
+        assert_eq!(
+            *submenu.borrow(),
+            Some(1),
+            "once the pointer is inside, the flyout stays up past the grace window"
+        );
+    }
+
+    /// Moving onto a different parent row keeps the current flyout through the
+    /// grace window (no flicker), then swaps to the new row's flyout.
+    #[test]
+    fn another_parent_row_replaces_the_flyout_after_the_grace_delay() {
+        let app = AppContext::default();
+        let open = Rc::new(RefCell::new(true));
+        let submenu = Rc::new(RefCell::new(None));
+        let highlight = Rc::new(RefCell::new(0));
+        let keyboard = Rc::new(Cell::new(false));
+        let items = vec![
+            PopupMenuItem::new("Edit").with_children(vec![PopupMenuItem::new("Edit one")]),
+            PopupMenuItem::new("Split").with_children(vec![PopupMenuItem::new("Split right")]),
+        ];
+        let mut menu = PopupMenu::new(trigger(), items)
+            .with_open(open)
+            .with_submenu_state(
+                Rc::clone(&submenu),
+                Rc::clone(&highlight),
+                Rc::clone(&keyboard),
+            );
+        let at = vec2f(0.0, 0.0);
+        lay_out_open(&mut menu, &app, 600.0, at);
+        hover_item(&mut menu, 1, &app, 600.0, at);
+        assert_eq!(*submenu.borrow(), Some(1));
+
+        let first = menu.row_bounds(0, &app).expect("the first parent row");
+        let on_first = vec2f(first.min_x() + 8.0, first.min_y() + first.height() / 2.0);
+        move_pointer(&mut menu, on_first, &app, 600.0, at);
+        assert_eq!(
+            *submenu.borrow(),
+            Some(1),
+            "the old flyout stays through the grace delay"
+        );
+
+        std::thread::sleep(SUBMENU_GRACE * 2);
+        move_pointer(&mut menu, on_first, &app, 600.0, at);
+        assert_eq!(
+            *submenu.borrow(),
+            Some(0),
+            "after the grace delay the new parent's flyout replaces the old one"
+        );
+    }
+
+    /// Leaving both menus starts the same grace timer; after it, the flyout
+    /// closes. A click outside both while it is open dismisses the menu at once.
+    #[test]
+    fn leaving_both_menus_closes_the_flyout_after_the_grace_delay() {
+        let fired = Rc::new(RefCell::new(Vec::new()));
+        let (mut menu, open, submenu, _highlight, _keyboard) =
+            menu_with_a_submenu(Rc::clone(&fired));
+        let app = AppContext::default();
+        let at = vec2f(0.0, 0.0);
+        lay_out_open(&mut menu, &app, 600.0, at);
+        hover_item(&mut menu, 1, &app, 600.0, at);
+        assert_eq!(*submenu.borrow(), Some(1));
+
+        let outside = vec2f(5.0, 380.0);
+        move_pointer(&mut menu, outside, &app, 600.0, at);
+        assert_eq!(
+            *submenu.borrow(),
+            Some(1),
+            "leaving both menus does not close the flyout on the first frame"
+        );
+        std::thread::sleep(SUBMENU_GRACE * 2);
+        move_pointer(&mut menu, outside, &app, 600.0, at);
+        assert_eq!(
+            *submenu.borrow(),
+            None,
+            "the flyout closes once the grace window has passed"
+        );
+        assert!(*open.borrow(), "the parent menu is still open");
+
+        // An outside click dismisses the menu (and its flyout) immediately.
+        hover_item(&mut menu, 1, &app, 600.0, at);
+        assert_eq!(*submenu.borrow(), Some(1));
+        click_at(&mut menu, 5.0, 380.0, &app);
+        assert!(!*open.borrow(), "an outside click closes the parent menu");
     }
 
     #[test]
@@ -3202,10 +3537,14 @@ mod tests {
                 }
             })
             .collect();
-        PopupMenu::new(trigger(), items)
+        let mut menu = PopupMenu::new(trigger(), items)
             .with_open(Rc::new(RefCell::new(true)))
             .with_max_visible_rows(MENU_MAX_VISIBLE_ROWS)
-            .with_panel_scroll(scroll.clone())
+            .with_panel_scroll(scroll.clone());
+        if let Some(index) = highlighted {
+            menu = menu.with_highlight_index(Rc::new(RefCell::new(Some(index))));
+        }
+        menu
     }
 
     /// A directory with more entries than the cap draws a window of the cap's
@@ -3394,8 +3733,8 @@ mod tests {
         )
     }
 
-    /// An open menu with no app highlight starts on the item in force, and the
-    /// keys move that highlight through enabled rows only.
+    /// An open menu highlights nothing; the first Down starts on the first
+    /// enabled row, and the keys move that highlight through enabled rows only.
     #[test]
     fn arrow_keys_move_the_highlight_through_enabled_rows() {
         let highlight: Rc<RefCell<Option<usize>>> = Rc::new(RefCell::new(None));
@@ -3412,21 +3751,21 @@ mod tests {
 
         assert_eq!(
             *highlight.borrow(),
-            Some(2),
-            "an open menu starts on the item in force"
+            None,
+            "an open menu starts with no highlighted row"
         );
 
         assert!(press(&mut menu, "ArrowDown", &app));
         assert_eq!(
             *highlight.borrow(),
             Some(0),
-            "the highlight wraps past the last row and skips the disabled one"
+            "the first Down starts on the first enabled row"
         );
         assert!(press(&mut menu, "ArrowUp", &app));
         assert_eq!(
             *highlight.borrow(),
             Some(2),
-            "and wraps back the other way over the disabled row"
+            "Up wraps back over the disabled row"
         );
     }
 
@@ -3446,6 +3785,8 @@ mod tests {
         let app = AppContext::default();
         lay_out_open(&mut menu, &app, 600.0, vec2f(0.0, 0.0));
 
+        assert!(press(&mut menu, "ArrowDown", &app));
+        assert_eq!(*highlight.borrow(), Some(0), "the first Down starts at row zero");
         assert!(press(&mut menu, "ArrowDown", &app));
         assert_eq!(*highlight.borrow(), Some(1));
         assert!(press(&mut menu, "Enter", &app));
@@ -3486,9 +3827,9 @@ mod tests {
         let app = AppContext::default();
         lay_out_open(&mut menu, &app, 600.0, vec2f(0.0, 0.0));
 
-        // The menu opens on row zero even though it is disabled; Enter there
+        // No row is highlighted on open; Enter with nothing highlighted
         // neither selects nor closes.
-        assert_eq!(*highlight.borrow(), Some(0));
+        assert_eq!(*highlight.borrow(), None);
         assert!(press(&mut menu, "Enter", &app));
         assert_eq!(*picked.borrow(), None);
         assert!(*open.borrow());
@@ -4147,8 +4488,9 @@ mod composer_menu_tests {
             .with_highlight_index(Rc::clone(&highlight))
             .with_style(style);
         frame(&mut menu, &app);
-        // The open menu starts on the first *selectable* row, not the heading.
-        assert_eq!(*highlight.borrow(), Some(1));
+        // Opening highlights nothing: the heading is not hovered, and neither
+        // is the first selectable row until a key moves there.
+        assert_eq!(*highlight.borrow(), None);
 
         let commands = render_element(&mut (menu.finish()), vec2f(400.0, 500.0), &app);
         let label = commands.iter().find_map(|command| match command {
@@ -4197,6 +4539,9 @@ mod composer_menu_tests {
             .with_search(search);
         let mut menu = PopupMenu::new(trigger(), vec![ssh]).with_open(Rc::new(RefCell::new(true)));
         frame(&mut menu, &app);
+        // Opening highlights nothing: Down lands on the SSH Host row, then
+        // Enter opens its flyout.
+        assert!(press(&mut menu, "ArrowDown", &app));
         assert!(press(&mut menu, "Enter", &app), "Enter opens the flyout");
         for ch in ["w", "o", "r"] {
             assert!(press(&mut menu, ch, &app), "{ch:?} goes into the search");
@@ -4226,7 +4571,11 @@ mod composer_menu_tests {
             .with_open(Rc::new(RefCell::new(true)))
             .with_on_select(move |index| *pick.borrow_mut() = Some(index));
         frame(&mut menu, &app);
-        // The selected branch, not the header, is where the menu opens.
+        // Nothing is highlighted on open; the first Down skips the heading and
+        // lands on the selected branch.
+        assert!(press(&mut menu, "Enter", &app));
+        assert_eq!(*picked.borrow(), None);
+        assert!(press(&mut menu, "ArrowDown", &app));
         assert!(press(&mut menu, "Enter", &app));
         assert_eq!(*picked.borrow(), Some(1));
     }

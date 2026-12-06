@@ -442,8 +442,8 @@ mod tests {
         element.paint(vec2f(0.0, 0.0), &mut PaintContext::default(), &app);
         assert_eq!(
             *highlight.borrow(),
-            Some(0),
-            "the open tray starts on the item in force"
+            None,
+            "the open tray starts with no highlighted row"
         );
 
         let mut ctx = EventContext::default();
@@ -458,6 +458,8 @@ mod tests {
             )
         };
         assert!(press(&mut element, "ArrowDown"), "the tray takes the arrow");
+        assert_eq!(*highlight.borrow(), Some(0), "Down starts on the first row");
+        assert!(press(&mut element, "ArrowDown"));
         assert_eq!(*highlight.borrow(), Some(1));
         assert!(press(&mut element, "Enter"), "and Enter");
         assert_eq!(*picked.borrow(), Some(1), "Enter takes the highlighted row");

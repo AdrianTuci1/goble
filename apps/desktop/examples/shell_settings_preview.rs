@@ -2441,12 +2441,12 @@ fn main() -> anyhow::Result<()> {
                 // Copy (row 4) in the open menu, then open its flyout with
                 // Right — the same keys the app handles.
                 if name != "panel-more" {
-                    // One frame with the menu open: its rebuild puts the
-                    // keyboard on the first row, so the Down count below lands
-                    // on Split/Copy rather than just seeding the highlight.
+                    // No row is highlighted on open now: the first Down seeds
+                    // row zero, then each further Down walks one row, so Split
+                    // (row 3) needs four and Copy (row 4) five.
                     let _ = raster::render_commands(&mut root, size, &app);
                     let mut ctx = EventContext::default();
-                    let steps = if name == "panel-more-copy" { 4 } else { 3 };
+                    let steps = if name == "panel-more-copy" { 5 } else { 4 };
                     for _ in 0..steps {
                         let _ = root.dispatch_event(
                             &DispatchedEvent::KeyDown {

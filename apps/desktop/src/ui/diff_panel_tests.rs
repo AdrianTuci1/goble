@@ -2140,3 +2140,326 @@ fn the_disabled_and_busy_commit_keep_their_shape_and_report_why() {
         "a busy control opens the flow instead of ignoring the press: {reopened:?}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// FN/FO: staged vs unstaged files sidebar
+// ---------------------------------------------------------------------------
+
+/// The review rail is the trailing share of the pane, so its x band is
+/// derived from its own title instead of assuming a window position.
+fn raw_origin(cmds: &[RenderCommand], text: &str) -> Option<Vector2F> {
+    cmds.iter().find_map(|command| match command {
+        RenderCommand::DrawText {
+            origin,
+            text: drawn,
+            ..
+        } if drawn == text => Some(*origin),
+        _ => None,
+    })
+}
+
+fn rail_left(cmds: &[RenderCommand]) -> Option<f32> {
+    raw_origin(cmds, "Staged changes")
+        .or_else(|| raw_origin(cmds, "Changes"))
+        .map(|origin| origin.x - 10.0)
+}
+
+fn in_rail(origin: Vector2F, left: f32) -> bool {
+    origin.x >= left - 20.0 && origin.x < left + 280.0
+}
+
+fn rail_origin(cmds: &[RenderCommand], text: &str) -> Option<Vector2F> {
+    let left = rail_left(cmds)?;
+    cmds.iter().find_map(|command| match command {
+        RenderCommand::DrawText {
+            origin,
+            text: drawn,
+            ..
+        } if drawn == text && in_rail(*origin, left) => Some(*origin),
+        _ => None,
+    })
+}
+
+fn rail_origin_in(cmds: &[RenderCommand], text: &str, left: f32) -> Option<Vector2F> {
+    cmds.iter().find_map(|command| match command {
+        RenderCommand::DrawText {
+            origin,
+            text: drawn,
+            ..
+        } if drawn == text && in_rail(*origin, left) => Some(*origin),
+        _ => None,
+    })
+}
+
+fn rail_texts(cmds: &[RenderCommand]) -> Vec<String> {
+    let Some(left) = rail_left(cmds) else {
+        return Vec::new();
+    };
+    cmds.iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { origin, text, .. } if in_rail(*origin, left) => {
+                Some(text.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// FN 1330-1333: a clean tree draws both sections and their empty states, in
+/// order, with no comparison-column stand-in for the rail.
+#[test]
+fn the_review_sidebar_draws_both_empty_sections() {
+    if !git_available() {
+        return;
+    }
+    let repo = repository();
+    let cwd = repo.path().to_string_lossy().to_string();
+    let (mut root, state, _desktop, _dir, app) = review_root(&cwd);
+    // The rail's x band is only stable with the left app sidebar folded.
+    state.borrow_mut().sidebar_visible = false;
+
+    let commands = frame(&mut root, &app);
+    let drawn = rail_texts(&commands);
+    assert_eq!(
+        drawn.iter().filter(|text| *text == "Staged changes").count(),
+        1,
+        "the first section is titled once: {drawn:?}"
+    );
+    assert_eq!(
+        drawn.iter().filter(|text| *text == "Changes").count(),
+        1,
+        "the second section is titled once: {drawn:?}"
+    );
+    assert_eq!(
+        drawn.iter().filter(|text| *text == "No file changes").count(),
+        2,
+        "both empty sections explain themselves: {drawn:?}"
+    );
+    let staged = rail_origin(&commands, "Staged changes").expect("the staged title");
+    let changes = rail_origin(&commands, "Changes").expect("the changes title");
+    assert!(
+        staged.y < changes.y,
+        "Staged changes comes before Changes: {staged:?} then {changes:?}"
+    );
+    let empties: Vec<f32> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { origin, text, .. }
+                if text == "No file changes"
+                    && rail_left(&commands).is_some_and(|left| in_rail(*origin, left)) =>
+            {
+                Some(origin.y)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(empties.len(), 2);
+    assert!(staged.y < empties[0] && empties[0] < changes.y);
+    assert!(changes.y < empties[1]);
+}
+
+/// FN: the rail splits the index's files from the working tree's. A staged
+/// file is only under "Staged changes"; an untracked file is only under
+/// "Changes".
+#[test]
+fn the_review_sidebar_groups_staged_and_unstaged_files() {
+    if !git_available() {
+        return;
+    }
+    let repo = repository();
+    std::fs::write(repo.path().join("tracked.txt"), "one\ntwo\n").unwrap();
+    git(&repo.path().to_path_buf(), &["add", "tracked.txt"]);
+    std::fs::write(repo.path().join("new.txt"), "gamma\n").unwrap();
+    let cwd = repo.path().to_string_lossy().to_string();
+    let (mut root, state, _desktop, _dir, app) = review_root(&cwd);
+    // The rail's x band is only stable with the left app sidebar folded.
+    state.borrow_mut().sidebar_visible = false;
+
+    let commands = frame(&mut root, &app);
+    let drawn = rail_texts(&commands);
+    assert!(
+        !drawn.iter().any(|text| text == "No file changes"),
+        "both sections have rows: {drawn:?}"
+    );
+    let staged_title = rail_origin(&commands, "Staged changes").expect("staged title");
+    let changes_title = rail_origin(&commands, "Changes").expect("changes title");
+    let staged_row = rail_origin(&commands, "tracked.txt").expect("the staged row");
+    let unstaged_row = rail_origin(&commands, "new.txt").expect("the unstaged row");
+    assert!(
+        staged_title.y < staged_row.y && staged_row.y < changes_title.y,
+        "the staged file sits under its own title: {staged_title:?} {staged_row:?} {changes_title:?}"
+    );
+    assert!(
+        changes_title.y < unstaged_row.y,
+        "the untracked file sits under Changes: {changes_title:?} {unstaged_row:?}"
+    );
+}
+
+/// FN: each side is independently empty: staged-only leaves Changes empty, and
+/// unstaged-only leaves Staged changes empty.
+#[test]
+fn the_review_sidebar_handles_one_sided_changes() {
+    if !git_available() {
+        return;
+    }
+
+    // Staged only: one modification is in the index.
+    let staged_repo = repository();
+    std::fs::write(staged_repo.path().join("tracked.txt"), "one\ntwo\n").unwrap();
+    git(&staged_repo.path().to_path_buf(), &["add", "tracked.txt"]);
+    let staged_cwd = staged_repo.path().to_string_lossy().to_string();
+    let (mut staged_root, staged_state, _desktop, _dir, staged_app) = review_root(&staged_cwd);
+    staged_state.borrow_mut().sidebar_visible = false;
+    let staged = frame(&mut staged_root, &staged_app);
+    assert_eq!(times(&staged, "No file changes"), 1, "only Changes is empty");
+    let staged_title = rail_origin(&staged, "Staged changes").expect("staged title");
+    let staged_row = rail_origin(&staged, "tracked.txt").expect("staged row");
+    let changes_title = rail_origin(&staged, "Changes").expect("changes title");
+    let empty = rail_origin(&staged, "No file changes").expect("empty state");
+    assert!(staged_title.y < staged_row.y && staged_row.y < changes_title.y);
+    assert!(
+        changes_title.y < empty.y,
+        "the empty state is under Changes: {changes_title:?} {empty:?}"
+    );
+
+    // Unstaged only: the same file is modified but not added.
+    let unstaged_repo = repository();
+    std::fs::write(unstaged_repo.path().join("tracked.txt"), "one\ntwo\n").unwrap();
+    let unstaged_cwd = unstaged_repo.path().to_string_lossy().to_string();
+    let (mut unstaged_root, unstaged_state, _desktop, _dir, unstaged_app) = review_root(&unstaged_cwd);
+    unstaged_state.borrow_mut().sidebar_visible = false;
+    let unstaged = frame(&mut unstaged_root, &unstaged_app);
+    assert_eq!(times(&unstaged, "No file changes"), 1, "only Staged is empty");
+    let staged_title = rail_origin(&unstaged, "Staged changes").expect("staged title");
+    let empty = rail_origin(&unstaged, "No file changes").expect("empty state");
+    let changes_title = rail_origin(&unstaged, "Changes").expect("changes title");
+    let changes_row = rail_origin(&unstaged, "tracked.txt").expect("unstaged row");
+    assert!(
+        staged_title.y < empty.y && empty.y < changes_title.y,
+        "the empty state is under Staged changes: {staged_title:?} {empty:?} {changes_title:?}"
+    );
+    assert!(changes_title.y < changes_row.y);
+}
+
+/// FN: a file edited after it was staged is honestly listed on both sides,
+/// because it has both an index diff and a working-tree diff.
+#[test]
+fn a_partially_staged_file_appears_in_both_sections() {
+    if !git_available() {
+        return;
+    }
+    let repo = repository();
+    std::fs::write(repo.path().join("tracked.txt"), "one\ntwo\n").unwrap();
+    git(&repo.path().to_path_buf(), &["add", "tracked.txt"]);
+    std::fs::write(repo.path().join("tracked.txt"), "one\ntwo\nthree\n").unwrap();
+    let cwd = repo.path().to_string_lossy().to_string();
+    let (mut root, state, _desktop, _dir, app) = review_root(&cwd);
+    // The rail's x band is only stable with the left app sidebar folded.
+    state.borrow_mut().sidebar_visible = false;
+
+    let commands = frame(&mut root, &app);
+    let rows = commands
+        .iter()
+        .filter(|command| matches!(command, RenderCommand::DrawText { origin, text, .. }
+            if text == "tracked.txt"
+                && rail_left(&commands).is_some_and(|left| in_rail(*origin, left))))
+        .count();
+    assert_eq!(
+        rows, 2,
+        "the index and working-tree diffs both list it: {:?}",
+        rail_texts(&commands)
+    );
+}
+
+/// FO 1336-1337: the rail has no horizontal rules: neither under its titles
+/// nor between its rows, and neither between the two sections.
+#[test]
+fn the_review_sidebar_has_no_horizontal_rules() {
+    if !git_available() {
+        return;
+    }
+    let repo = repository();
+    std::fs::write(repo.path().join("tracked.txt"), "one\ntwo\n").unwrap();
+    git(&repo.path().to_path_buf(), &["add", "tracked.txt"]);
+    std::fs::write(repo.path().join("new.txt"), "gamma\n").unwrap();
+    let cwd = repo.path().to_string_lossy().to_string();
+    let (mut root, state, _desktop, _dir, app) = review_root(&cwd);
+    // The rail's x band is only stable with the left app sidebar folded.
+    state.borrow_mut().sidebar_visible = false;
+
+    let commands = frame(&mut root, &app);
+    let top = rail_origin(&commands, "Staged changes").expect("staged title").y;
+    let border = app.theme.color(goble_ui::theme::ColorToken::Border);
+    let rules: Vec<_> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::FillRect { rect, color, .. }
+                if *color == border
+                    && rect.height() <= 1.5
+                    && rect.width() > 20.0
+                    && rail_left(&commands).is_some_and(|left| {
+                        rect.min_x() >= left - 20.0 && rect.min_x() < left + 280.0
+                    })
+                    && rect.min_y() >= top - 2.0 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        rules.is_empty(),
+        "the sidebar draws no horizontal separators: {rules:?}"
+    );
+}
+
+/// FN: the two sections share one scroll region, so the rail carries the wheel
+/// from the staged block into the changes block.
+#[test]
+fn the_review_sidebar_sections_scroll_together() {
+    if !git_available() {
+        return;
+    }
+    let repo = repository();
+    for index in 1..=24 {
+        std::fs::write(
+            repo.path().join(format!("file-{index:02}.txt")),
+            format!("line {index}\n"),
+        )
+        .unwrap();
+    }
+    let cwd = repo.path().to_string_lossy().to_string();
+    let (mut root, state, _desktop, _dir, app) = review_root(&cwd);
+    state.borrow_mut().sidebar_visible = false;
+
+    let top = frame(&mut root, &app);
+    let left = raw_origin(&top, "Staged changes")
+        .expect("the rail's first title")
+        .x
+        - 10.0;
+    assert!(
+        rail_origin_in(&top, "file-01.txt", left).is_some(),
+        "the first unstaged file opens the rail"
+    );
+    assert!(
+        rail_origin_in(&top, "file-24.txt", left).is_none(),
+        "the tail is below the rail's viewport"
+    );
+
+    state
+        .borrow()
+        .pane_controls(7)
+        .diff_list_scroll
+        .borrow_mut()
+        .scroll_by(100_000.0);
+    let bottom = frame(&mut root, &app);
+    assert!(
+        rail_origin_in(&bottom, "file-24.txt", left).is_some(),
+        "the rail scrolls to its last file: {:?}",
+        rail_texts(&bottom)
+    );
+    assert!(
+        rail_origin_in(&bottom, "Staged changes", left).is_none(),
+        "the section titles scroll with the one shared region"
+    );
+}

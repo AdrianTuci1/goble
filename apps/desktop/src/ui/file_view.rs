@@ -1618,7 +1618,17 @@ fn file_title(
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
             .with_spacing(6.0);
         for file in &files {
-            row = row.with_child(file_chip(app, actions, pane_id, file, file == path));
+            let chip = file_chip(app, actions, pane_id, file, file == path);
+            // 1359: every file chip in the pane's topbar is a surface of that
+            // file, so its own secondary press opens the shared path menu.
+            let on_menu = actions.on_file_menu.clone();
+            let menu_path = file.clone();
+            row = row.with_child(super::file_menu::context_click(
+                chip,
+                Rc::new(RefCell::new(move |at| {
+                    (on_menu.borrow_mut())(menu_path.clone(), menu_path.clone(), at);
+                })),
+            ));
         }
         if let Some(detail) = detail {
             row = row.with_child(
@@ -1704,7 +1714,16 @@ fn file_title(
                 .finish(),
         );
     }
-    row.finish()
+    // 1359: the open file's topbar is a surface of the file, so a secondary
+    // press on its title opens Copy file path / Show in Finder.
+    let on_menu = actions.on_file_menu.clone();
+    let menu_path = path.to_string();
+    super::file_menu::context_click(
+        row.finish(),
+        Rc::new(RefCell::new(move |at| {
+            (on_menu.borrow_mut())(menu_path.clone(), menu_path.clone(), at);
+        })),
+    )
 }
 
 /// One file in a pane's chip row. The file the pane shows is filled in and

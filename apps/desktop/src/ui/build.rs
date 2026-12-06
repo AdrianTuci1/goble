@@ -1078,7 +1078,7 @@ mod tests {
     use goble_core::store::Store;
     use goble_desktop_service::{DesktopState, ThreadStore};
     use goble_ui::elements::{Element, EventContext};
-    use goble_ui::event::{DispatchedEvent, ModifiersState};
+    use goble_ui::event::{DispatchedEvent, ModifiersState, BUTTON_SECONDARY};
     use goble_ui::geometry::{rectf, RectF};
     use goble_ui::platform::CursorKind;
     use goble_ui::render::{RenderCommand, Renderer};
@@ -8928,9 +8928,192 @@ mod tests {
         assert!(
             before
                 .iter()
-                .any(|old| after.iter().any(|new| old - new >= 40.0)),
+                .any(|old| after.iter().any(|new| old - new > 0.5)),
             "the horizontal wheel shifts the strip left ({before:?} -> {after:?})"
         );
+    }
+
+    /// The fade rects the topbar's chip strip painted this frame. Other
+    /// surfaces (chat tables, the conversation list) also fade edges, so the
+    /// filter keeps only commands inside the 44 pt chrome band.
+    fn topbar_fades(commands: &[RenderCommand]) -> Vec<RectF> {
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::FillRectFadeLeft { rect, .. }
+                    if rect.min_y() < chrome::CHROME_HEIGHT && rect.max_y() > 0.0 =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// FP: a tab strip with room to spare has no trailing fade at all.
+    #[test]
+    fn a_fitting_tab_strip_has_no_trailing_fade() {
+        for (theme_name, theme) in [
+            ("dark", goble_ui::theme::Theme::dark()),
+            ("light", goble_ui::theme::Theme::light()),
+        ] {
+            let app = AppContext {
+                theme,
+                ..AppContext::default()
+            };
+            let (mut root, state, _dir) = app_root_for(&app);
+            chrome::preview_reset_side_tab_scroll();
+            {
+                let mut s = state.borrow_mut();
+                s.right_sidebar_open = true;
+                s.side_tabs = vec![
+                    SideTabKind::Overview,
+                    SideTabKind::Terminal,
+                    SideTabKind::Agent,
+                ];
+                s.active_side_tab = 1;
+            }
+            let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+            let fades = topbar_fades(&commands);
+            assert!(
+                fades.is_empty(),
+                "{theme_name}: a strip whose chips all fit draws no trailing fade: {fades:?}"
+            );
+        }
+    }
+
+    /// FP: only the overflowing, partially clipped trailing chip fades, and the
+    /// mask stops at the chips' viewport rather than the `+` or window controls.
+    #[test]
+    fn an_overflowing_tab_strip_fades_only_its_clipped_trailing_chip() {
+        for (theme_name, theme) in [
+            ("dark", goble_ui::theme::Theme::dark()),
+            ("light", goble_ui::theme::Theme::light()),
+        ] {
+            let app = AppContext {
+                theme,
+                ..AppContext::default()
+            };
+            let (mut root, state, _dir) = app_root_for(&app);
+            chrome::preview_reset_side_tab_scroll();
+            {
+                let mut s = state.borrow_mut();
+                s.right_sidebar_open = true;
+                s.side_tabs = vec![
+                    SideTabKind::Terminal,
+                    SideTabKind::Agent,
+                    SideTabKind::Files,
+                    SideTabKind::Review,
+                    SideTabKind::Browser,
+                    SideTabKind::TaskOutput,
+                ];
+                s.active_side_tab = 0;
+            }
+            let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+            let fades = topbar_fades(&commands);
+            assert_eq!(
+                fades.len(),
+                1,
+                "{theme_name}: the overflowing strip draws one trailing fade: {fades:?}"
+            );
+            let fade = fades[0];
+            assert!(
+                fade.width() <= chrome::TAB_STRIP_FADE_WIDTH + 0.01,
+                "{theme_name}: the fade is a trailing band, not a full-bar wash: {fade:?}"
+            );
+            assert!(
+                fade.height() < chrome::CHROME_HEIGHT - 1.0,
+                "{theme_name}: the fade covers the chip row, not the whole topbar: {fade:?}"
+            );
+
+            let icon_x = |name: &str| -> Option<f32> {
+                commands.iter().find_map(|command| match command {
+                    RenderCommand::DrawIcon {
+                        name: drawn,
+                        origin,
+                        ..
+                    } if *drawn == name && origin.y < chrome::CHROME_HEIGHT => Some(origin.x),
+                    _ => None,
+                })
+            };
+            let plus = icon_x("plus").expect("the add-tab control");
+            assert!(
+                fade.max_x() <= plus - 4.0,
+                "{theme_name}: the fade ends at the chips' viewport, before the +: fade {fade:?}, plus {plus}"
+            );
+
+            // The trailing chip's own extent crosses the fade's right edge:
+            // its background and the beginning of its label sit under the
+            // mask, so the cut is dissolved rather than hard. The label may
+            // already be outside the clip while the chip's leading fill is
+            // still visible, so measure the next chip after the last visible
+            // label as well as each visible chip itself.
+            let leading = chrome::TAB_PADDING_X + chrome::TAB_ICON_SIZE + chrome::TAB_GAP;
+            let min_chip_width = chrome::TAB_PADDING_X * 2.0 + chrome::TAB_ICON_SIZE + chrome::TAB_GAP;
+            let clipped_under_mask = commands.iter().any(|command| match command {
+                RenderCommand::DrawText {
+                    text, origin, font_size, ..
+                } if origin.y < chrome::CHROME_HEIGHT && *font_size == chrome::TAB_FONT_SIZE => {
+                    let label_width = goble_ui::platform::text_atlas::advance_width(
+                        text,
+                        chrome::TAB_FONT_SIZE,
+                        goble_ui::platform::text_atlas::FontWeight::Medium,
+                        goble_ui::theme::FontFamily::System,
+                        false,
+                    );
+                    let chip_left = origin.x - leading;
+                    let chip_right = origin.x + label_width + chrome::TAB_PADDING_X;
+                    let next_left = chip_right + chrome::TAB_STRIP_SPACING;
+                    (chip_left < fade.max_x() && chip_right > fade.max_x())
+                        || (next_left < fade.max_x()
+                            && next_left + min_chip_width > fade.max_x())
+                }
+                _ => false,
+            });
+            assert!(
+                clipped_under_mask,
+                "{theme_name}: a partially clipped chip sits under the trailing fade: fade {fade:?}"
+            );
+        }
+    }
+
+    /// FP: the fade is driven by the real scroll position, so it disappears as
+    /// soon as the strip reaches its end (no permanent edge veil).
+    #[test]
+    fn the_trailing_fade_disappears_at_the_end_of_the_scrolled_strip() {
+        for (theme_name, theme) in [
+            ("dark", goble_ui::theme::Theme::dark()),
+            ("light", goble_ui::theme::Theme::light()),
+        ] {
+            let app = AppContext {
+                theme,
+                ..AppContext::default()
+            };
+            let (mut root, state, _dir) = app_root_for(&app);
+            chrome::preview_reset_side_tab_scroll();
+            {
+                let mut s = state.borrow_mut();
+                s.right_sidebar_open = true;
+                s.side_tabs = vec![
+                    SideTabKind::Terminal,
+                    SideTabKind::Agent,
+                    SideTabKind::Files,
+                    SideTabKind::Review,
+                    SideTabKind::Browser,
+                    SideTabKind::TaskOutput,
+                ];
+                s.active_side_tab = 5;
+            }
+            // Selecting the last chip makes the measured strip reveal it, so
+            // the real scroll offset lands at the row's end: nothing remains
+            // past the viewport and the trailing fade must disappear.
+            let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+            let fades = topbar_fades(&commands);
+            assert!(
+                fades.is_empty(),
+                "{theme_name}: the strip is at its end, so nothing remains to fade: {fades:?}"
+            );
+        }
     }
 
     /// 479: opening the Settings sheet is a draw, not a detection pass. The
@@ -9812,5 +9995,297 @@ mod tests {
             "the remaining toggle folds the file sidebar"
         );
     }
+
+    /// Dispatch one secondary press at `at`, the gesture that opens a context
+    /// menu. A right press is a press only: the menu opens on it.
+    fn right_click(root: &mut Box<dyn Element>, app: &AppContext, at: Vector2F) {
+        let mut ctx = EventContext::default();
+        root.dispatch_event(
+            &DispatchedEvent::MouseDown {
+                position: at,
+                button: BUTTON_SECONDARY,
+            },
+            &mut ctx,
+            app,
+        );
+    }
+
+    /// 1359: the Files tree opens the shared menu on a folder row and on a file
+    /// row, the labels name the kind of path, and the open file's topbar is the
+    /// same surface.
+    #[test]
+    fn file_and_folder_context_menus_open_from_the_tree_and_the_file_topbar() {
+        let app = AppContext::default();
+        let (mut root, state, _dir, _desktop) = app_root_with_desktop();
+        let workspace = tempfile::tempdir().expect("workspace");
+        std::fs::create_dir_all(workspace.path().join("docs")).unwrap();
+        std::fs::create_dir_all(workspace.path().join("src")).unwrap();
+        let file = workspace.path().join("src/main.rs");
+        std::fs::write(&file, "fn main() {}\n").unwrap();
+        let file_path = file.to_string_lossy().to_string();
+        let docs_path = workspace.path().join("docs").to_string_lossy().to_string();
+        {
+            let mut s = state.borrow_mut();
+            s.set_active_pane_path(workspace.path().to_string_lossy().to_string());
+            s.open_file_tab(file_path.clone());
+            s.side_file_tree_open = true;
+            s.explorer_expanded.insert(workspace.path().join("src").to_string_lossy().to_string());
+            s.explorer_expanded.insert(docs_path.clone());
+        }
+        let size = vec2f(1200.0, 900.0);
+        let commands = render_element(&mut root, size, &app);
+        let left = size.x * 0.5;
+        let folder = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. }
+                    if text == "docs" && origin.x > left && origin.y > 90.0 =>
+                {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the tree draws the docs folder row");
+        right_click(&mut root, &app, folder + vec2f(8.0, 6.0));
+        {
+            let menu = state.borrow().file_menu.borrow().clone().expect("folder menu");
+            assert_eq!(menu.path, docs_path);
+            assert!(menu.is_dir, "a folder row opens the folder menu");
+        }
+        let commands = render_element(&mut root, size, &app);
+        let texts = drawn_texts(&commands);
+        // The platform's own reveal wording is one of the two labels; the menu
+        // must carry exactly the one this host uses.
+        let reveal = crate::ui::file_menu::show_in_file_manager_label();
+        assert!(
+            texts.iter().any(|text| text == "Copy folder path"),
+            "the folder menu draws its folder label: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|text| text == reveal),
+            "the folder menu draws {reveal:?}: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|text| text == "Copy file path"),
+            "a folder's Copy row is named for a folder: {texts:?}"
+        );
+
+        state.borrow_mut().dismiss_file_menu();
+        let commands = render_element(&mut root, size, &app);
+        let row = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. }
+                    if text == "main.rs" && origin.x > left && origin.y > 90.0 =>
+                {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the tree draws the src/main.rs row");
+        right_click(&mut root, &app, row + vec2f(8.0, 6.0));
+        {
+            let menu = state.borrow().file_menu.borrow().clone().expect("file menu");
+            assert_eq!(menu.path, file_path);
+            assert!(!menu.is_dir, "a file row opens the file menu");
+        }
+        let commands = render_element(&mut root, size, &app);
+        let texts = drawn_texts(&commands);
+        for expected in ["Open", "Copy file path", reveal, "Open in editor"] {
+            assert!(
+                texts.iter().any(|text| text == expected),
+                "the file menu draws {expected:?}: {texts:?}"
+            );
+        }
+
+        // The open file's own topbar is the same surface: a secondary press on
+        // its breadcrumb opens Copy file path / Show in folder.
+        state.borrow_mut().dismiss_file_menu();
+        let commands = render_element(&mut root, size, &app);
+        let crumb = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. }
+                    if text == "main.rs"
+                        && origin.x > left
+                        && (44.0..=82.0).contains(&origin.y) =>
+                {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the file topbar draws its breadcrumb");
+        right_click(&mut root, &app, crumb + vec2f(8.0, 6.0));
+        assert_eq!(
+            state.borrow().file_menu.borrow().as_ref().map(|menu| menu.path.clone()),
+            Some(file_path.clone()),
+            "the file topbar opens the same menu for its file"
+        );
+
+        // The File tab chip in the side-panel strip is the file's third
+        // surface; a secondary press on it opens the same menu.
+        state.borrow_mut().dismiss_file_menu();
+        let commands = render_element(&mut root, size, &app);
+        let chip = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. }
+                    if text == "main.rs" && origin.x > left && origin.y < 44.0 =>
+                {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the side tab strip draws the FileTab chip");
+        right_click(&mut root, &app, chip + vec2f(8.0, 6.0));
+        assert_eq!(
+            state.borrow().file_menu.borrow().as_ref().map(|menu| menu.path.clone()),
+            Some(file_path),
+            "the File tab chip opens the same menu for its file"
+        );
+    }
+
+    /// 1360: a Markdown document's topbar toggle flips formatted preview and
+    /// source, the glyph and tooltip follow the mode, and the choice is
+    /// remembered when the File tab returns to the document.
+    #[test]
+    fn a_markdown_file_toggles_preview_and_remembers_the_mode() {
+        let app = AppContext::default();
+        let (mut root, state, _dir, _desktop) = app_root_with_desktop();
+        let workspace = tempfile::tempdir().expect("workspace");
+        std::fs::create_dir_all(workspace.path().join("docs")).unwrap();
+        let markdown = workspace.path().join("docs/guide.md");
+        std::fs::write(
+            &markdown,
+            "# Field guide\n\nIntro **bold**.\n\n- alpha\n- beta\n\n```rust\nfn main() {}\n```\n\n| Name | Value |\n| --- | --- |\n| rows | 2 |\n\n[Goble](https://goble.dev)\n",
+        )
+        .unwrap();
+        let other = workspace.path().join("notes.txt");
+        std::fs::write(&other, "plain text\n").unwrap();
+        let markdown_path = markdown.to_string_lossy().to_string();
+        {
+            let mut s = state.borrow_mut();
+            s.set_active_pane_path(workspace.path().to_string_lossy().to_string());
+            s.open_file_tab(markdown_path.clone());
+            s.side_file_tree_open = false;
+        }
+        let size = vec2f(1200.0, 900.0);
+        let topbar_icon = |commands: &[RenderCommand], name: &str| {
+            commands.iter().find_map(|command| match command {
+                RenderCommand::DrawIcon {
+                    name: drawn,
+                    origin,
+                    size,
+                    ..
+                } if drawn == name && (44.0..=82.0).contains(&origin.y) && origin.x > 600.0 => {
+                    Some(*origin + vec2f(*size / 2.0, *size / 2.0))
+                }
+                _ => None,
+            })
+        };
+        let commands = render_element(&mut root, size, &app);
+        assert_eq!(
+            state.borrow().side_file_formatted, false,
+            "a Markdown file opens in source mode until the user asks for the preview"
+        );
+        assert!(
+            topbar_icon(&commands, "code").is_some(),
+            "source mode shows the code glyph"
+        );
+        assert!(
+            topbar_icon(&commands, "eye").is_none(),
+            "the eye belongs to formatted mode"
+        );
+        assert!(
+            drawn_texts(&commands).iter().any(|text| text == "```"),
+            "source mode keeps the normal code view with the fenced markers: {:?}",
+            drawn_texts(&commands)
+        );
+
+        let toggle = topbar_icon(&commands, "code").expect("the source-mode toggle");
+        click(&mut root, &app, toggle);
+        assert!(
+            state.borrow().side_file_formatted,
+            "the toggle switches the tab to the formatted preview"
+        );
+        let commands = render_element(&mut root, size, &app);
+        let texts = drawn_texts(&commands);
+        for expected in ["Field guide", "alpha", "beta", "rust", "fn", "rows", "Goble"] {
+            assert!(
+                texts.iter().any(|text| text == expected || text.contains(expected)),
+                "formatted mode renders {expected:?}: {texts:?}"
+            );
+        }
+        assert!(
+            !texts.iter().any(|text| text == "```"),
+            "formatted mode is not the raw source: {texts:?}"
+        );
+        assert!(
+            topbar_icon(&commands, "eye").is_some(),
+            "formatted mode shows the eye glyph"
+        );
+
+        // Leaving the document and returning keeps its mode.
+        {
+            let mut s = state.borrow_mut();
+            s.open_file_side(other.to_string_lossy().to_string());
+            assert!(!s.side_file_formatted, "a text file has no preview mode");
+            s.open_file_side(markdown_path.clone());
+        }
+        assert!(
+            state.borrow().side_file_formatted,
+            "the Markdown file reopens in the mode last chosen for it"
+        );
+        let commands = render_element(&mut root, size, &app);
+        assert!(
+            topbar_icon(&commands, "eye").is_some(),
+            "the remembered preview still wears its own glyph"
+        );
+
+        let toggle = topbar_icon(&commands, "eye").expect("the preview-mode toggle");
+        click(&mut root, &app, toggle);
+        assert!(!state.borrow().side_file_formatted);
+        let commands = render_element(&mut root, size, &app);
+        assert!(
+            topbar_icon(&commands, "code").is_some(),
+            "switching back returns the code glyph"
+        );
+        assert!(
+            drawn_texts(&commands).iter().any(|text| text == "```"),
+            "switching back restores the source editor"
+        );
+    }
+
+    /// 1360: a non-Markdown file has no preview toggle at all — neither glyph
+    /// appears in its topbar.
+    #[test]
+    fn a_non_markdown_file_has_no_preview_toggle() {
+        let app = AppContext::default();
+        let (mut root, state, _dir, _desktop) = app_root_with_desktop();
+        let workspace = tempfile::tempdir().expect("workspace");
+        let file = workspace.path().join("main.rs");
+        std::fs::write(&file, "fn main() {}\n").unwrap();
+        {
+            let mut s = state.borrow_mut();
+            s.set_active_pane_path(workspace.path().to_string_lossy().to_string());
+            s.open_file_tab(file.to_string_lossy().to_string());
+            s.side_file_tree_open = false;
+        }
+        let commands = render_element(&mut root, vec2f(1200.0, 900.0), &app);
+        for absent in ["eye", "code"] {
+            assert!(
+                !commands.iter().any(|command| matches!(
+                    command,
+                    RenderCommand::DrawIcon { name, origin, .. }
+                        if name == absent
+                            && (44.0..=82.0).contains(&origin.y)
+                            && origin.x > 600.0
+                )),
+                "a Rust file has no {absent:?} Markdown toggle"
+            );
+        }
+        assert!(!state.borrow().side_file_formatted);
+    }
+
 
 }

@@ -356,6 +356,25 @@ pub(crate) fn build_file_breadcrumbs(
 mod tests {
     use super::*;
 
+    /// 1346: in the home workspace the root crumb reads `~`, not the user's
+    /// absolute home path, and the file is still relative to that root.
+    #[test]
+    fn the_home_workspace_root_crumb_reads_as_tilde() {
+        let Some(home) = crate::state::home_directory() else {
+            return;
+        };
+        let crumbs = crumbs_for(&format!("{home}/notes.md"), &home);
+        assert_eq!(crumbs[0].label, "~", "the home root is `~`: {crumbs:?}");
+        assert!(
+            !crumbs[0].label.contains('/'),
+            "no absolute path: {crumbs:?}"
+        );
+        assert_eq!(
+            crumbs.last().map(|crumb| crumb.label.as_str()),
+            Some("notes.md")
+        );
+    }
+
     #[test]
     fn a_workspace_path_splits_into_root_folders_and_file() {
         let root = std::env::temp_dir();

@@ -84,11 +84,14 @@ fn children(dir: &str) -> Vec<Entry> {
 /// never its absolute path. A filesystem root (`/`) has no segment to draw, so
 /// it keeps its path — the one case where the path is the name.
 pub(crate) fn root_display_name(root: &str) -> String {
-    Path::new(root)
+    // 1346: the home fallback's root reads `~`, the same label the composer
+    // and breadcrumbs give it; any other directory keeps its own last segment.
+    let shown = crate::state::display_path(root);
+    Path::new(&shown)
         .file_name()
         .map(|name| name.to_string_lossy().to_string())
         .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| root.to_string())
+        .unwrap_or(shown)
 }
 
 /// Every directory under `root`, recursively, for the root row's "expand all".
@@ -375,16 +378,18 @@ pub(crate) fn build_explorer(
             row = Tooltip::new(row, file_hint)
                 .with_position(TooltipPosition::Below)
                 .finish();
-            // A right press on the file row opens the shared context menu at
-            // the pointer; the row's own press still opens the file docked.
-            let menu_path = menu_path.clone();
-            row = file_menu::context_click(
-                row,
-                Rc::new(RefCell::new(move |at| {
-                    (on_file_menu.borrow_mut())(menu_path.clone(), menu_path.clone(), at);
-                })),
-            );
         }
+        // A right press on a file or folder row opens the shared context menu
+        // at the pointer; the row's own press still opens the file or folds the
+        // folder. A folder gets the same wrapper as a file, so Copy folder path
+        // and Show in Finder are reachable from every row of the tree.
+        let menu_path = menu_path.clone();
+        row = file_menu::context_click(
+            row,
+            Rc::new(RefCell::new(move |at| {
+                (on_file_menu.borrow_mut())(menu_path.clone(), menu_path.clone(), at);
+            })),
+        );
         list = list.with_child(row);
     }
 
@@ -445,19 +450,31 @@ pub(crate) fn build_explorer(
             .finish(),
         );
         let on_toggle_all = actions.on_toggle_explorer_all.clone();
-        column = column.with_child(
-            HoverRow::new(content.finish())
-                .with_padding(EdgeInsets::new(
-                    crate::ui::reviewer::FILE_ROW_INSET,
-                    ITEM_PADDING,
-                    crate::ui::reviewer::FILE_ROW_INSET,
-                    ITEM_PADDING,
-                ))
-                .with_corner_radius(ROW_RADIUS)
-                .with_hover_key(state.explorer_hover.clone(), hover_key)
-                .with_on_click(move || (on_toggle_all.borrow_mut())())
-                .finish(),
-        );
+        let root_menu_path = state.explorer_root.clone();
+        let on_root_menu = actions.on_file_menu.clone();
+        let root_row = HoverRow::new(content.finish())
+            .with_padding(EdgeInsets::new(
+                crate::ui::reviewer::FILE_ROW_INSET,
+                ITEM_PADDING,
+                crate::ui::reviewer::FILE_ROW_INSET,
+                ITEM_PADDING,
+            ))
+            .with_corner_radius(ROW_RADIUS)
+            .with_hover_key(state.explorer_hover.clone(), hover_key)
+            .with_on_click(move || (on_toggle_all.borrow_mut())())
+            .finish();
+        // The root row is a folder too: its context menu copies the root path
+        // and reveals the root in the platform's file manager.
+        column = column.with_child(file_menu::context_click(
+            root_row,
+            Rc::new(RefCell::new(move |at| {
+                (on_root_menu.borrow_mut())(
+                    root_menu_path.clone(),
+                    root_menu_path.clone(),
+                    at,
+                );
+            })),
+        ));
     }
     column = column.with_child(
         Expanded::new(
@@ -500,6 +517,11 @@ mod tests {
     /// path as the one name it can draw.
     #[test]
     fn the_root_row_names_only_the_folder() {
+        // 1346: the home workspace itself is the one root named `~`.
+        if let Some(home) = crate::state::home_directory() {
+            assert_eq!(root_display_name(&home), "~");
+            assert_eq!(root_display_name(&format!("{home}/")), "~");
+        }
         assert_eq!(root_display_name("/tmp"), "tmp");
         assert_eq!(root_display_name("/tmp/"), "tmp");
         assert_eq!(root_display_name("/Users/me/work/goble"), "goble");

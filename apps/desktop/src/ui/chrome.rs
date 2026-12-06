@@ -129,6 +129,26 @@ fn side_tab_scroll() -> Rc<RefCell<ScrollState>> {
     SIDE_TAB_SCROLL.with(Rc::clone)
 }
 
+/// Reset the session-only tab-strip offset. Preview and test scenes share the
+/// process-wide strip state, so a scene that starts at the strip's end must be
+/// able to put it back at the start before its own measuring frame.
+#[doc(hidden)]
+pub fn preview_reset_side_tab_scroll() {
+    side_tab_scroll().borrow_mut().reset();
+    SIDE_TAB_REVEAL.with(|last| last.set(None));
+}
+
+/// Move the real tab-strip offset to `fraction` of its measured scroll range.
+/// Previews use it after the measuring frame to render the overflowed strip
+/// scrolled to its end; the paint code reads the same state a wheel would move.
+#[doc(hidden)]
+pub fn preview_scroll_side_tabs_to(fraction: f32) {
+    let scroll = side_tab_scroll();
+    let mut state = scroll.borrow_mut();
+    let max = state.max_offset();
+    state.scroll_by(max * fraction.clamp(0.0, 1.0));
+}
+
 fn overview_scroll() -> Rc<RefCell<ScrollState>> {
     OVERVIEW_SCROLL.with(Rc::clone)
 }
@@ -1447,6 +1467,10 @@ const TAB_STRIP_ADD_GAP: f32 = 4.0;
 /// trailing window-control group (maximize + toggle). The strip's own trailing
 /// edge is the group's leading edge, so the `+` is placed 30 pt in from it.
 pub const TAB_STRIP_TRAILING_GAP: f32 = 30.0;
+/// The width of the mask that dissolves the trailing, partially clipped chip
+/// into the bar. It is clipped to the chips' own viewport, so it can never
+/// paint over the fixed `+` or the window controls to its right.
+pub const TAB_STRIP_FADE_WIDTH: f32 = 24.0;
 
 impl TabStripScroller {
     fn new(app: &AppContext, state: &UiSnapshot, actions: &UiActions) -> Self {
@@ -1560,6 +1584,30 @@ impl TabStripScroller {
         }
     }
 
+    /// The trailing mask, in window coordinates, while chips remain clipped
+    /// past the viewport's right edge. It is derived from the measured chip row
+    /// and the real scroll offset: no overflow (the row fits) and the end of
+    /// the row (nothing left to scroll to) both return `None`, so the fade is
+    /// never permanent. It spans the chips' own clipped viewport only, never
+    /// the fixed `+` or the window controls.
+    fn trailing_fade_rect(&self, origin: Vector2F, chips_y: f32) -> Option<RectF> {
+        if !self.overflow || self.scroll_size.x <= 0.0 {
+            return None;
+        }
+        let offset = self.scroll.borrow().painted_offset();
+        let max = self.scroll.borrow().max_offset();
+        if max - offset <= 0.5 {
+            return None;
+        }
+        let width = TAB_STRIP_FADE_WIDTH.min(self.scroll_size.x);
+        Some(rectf(
+            origin.x + self.scroll_size.x - width,
+            chips_y,
+            width,
+            self.scroll_size.y,
+        ))
+    }
+
     fn pointer_inside(&self, position: Vector2F) -> bool {
         let Some(origin) = self.origin else {
             return false;
@@ -1625,6 +1673,17 @@ impl Element for TabStripScroller {
         let size = self.size.unwrap_or(Vector2F::zero());
         let chips_y = origin.y + ((size.y - self.scroll_size.y) / 2.0).max(0.0);
         self.scrollable.paint(vec2f(origin.x, chips_y), ctx, app);
+        // The chips are clipped by the viewport, so the trailing one would end
+        // in a sharp cut. Paint the bar's own material over the last band of
+        // the viewport, ramping to opaque at its edge: the chip's fill and label
+        // dissolve into the bar instead. It is painted after the clipped row
+        // and before the `+`, and its rect stops at the viewport edge, so the
+        // add control and the window controls are untouched.
+        if let Some(fade) = self.trailing_fade_rect(vec2f(origin.x, origin.y), chips_y) {
+            if let Some(renderer) = ctx.renderer.as_mut() {
+                renderer.fill_rect_fade_left(fade, app.theme.color(ColorToken::Surface), 0.0);
+            }
+        }
         let add_size = self.add.size().unwrap_or(Vector2F::zero());
         let add_x = if self.overflow {
             (origin.x + size.x - TAB_STRIP_TRAILING_GAP - add_size.x).max(origin.x)
@@ -3635,8 +3694,19 @@ fn side_tab_topbar(
             // 1318: the topbar title is the clickable path breadcrumb row, not
             // one truncated string.
             if !path.is_empty() {
-                title = Some(super::file_breadcrumbs::build_file_breadcrumbs(
+                let breadcrumbs = super::file_breadcrumbs::build_file_breadcrumbs(
                     app, state, actions, &path,
+                );
+                // 1359: the open file's topbar is one of its surfaces: a
+                // secondary press on the path offers Copy file path and the
+                // platform reveal.
+                let on_menu = actions.on_file_menu.clone();
+                let menu_path = path.clone();
+                title = Some(super::file_menu::context_click(
+                    breadcrumbs,
+                    Rc::new(RefCell::new(move |at| {
+                        (on_menu.borrow_mut())(menu_path.clone(), menu_path.clone(), at);
+                    })),
                 ));
             }
             let on_diff = actions.on_diff_panel.clone();
@@ -3666,6 +3736,34 @@ fn side_tab_topbar(
             )
             .with_position(TooltipPosition::Below)
             .finish();
+            // 1360: only a Markdown document gets the mode toggle. The glyph
+            // names the mode the tab is in (code for source, eye for the
+            // formatted preview) and the tooltip names what the press does, so
+            // the control never asks the user to guess.
+            let markdown = !path.is_empty() && crate::state::is_markdown_file(&path);
+            let markdown_toggle = markdown.then(|| {
+                let on_markdown = actions.on_toggle_markdown_preview.clone();
+                Tooltip::new(
+                    TopbarButton::new(
+                        Icon::new(if state.side_file_formatted { "eye" } else { "code" })
+                            .with_size(14.0)
+                            .with_theme_color(ColorToken::Text, app)
+                            .finish(),
+                    )
+                    .with_size(24.0)
+                    .with_corner_radius(6.0)
+                    .with_active(state.side_file_formatted)
+                    .with_on_click(move || (on_markdown.borrow_mut())())
+                    .finish(),
+                    if state.side_file_formatted {
+                        "Show source code"
+                    } else {
+                        "Show formatted preview"
+                    },
+                )
+                .with_position(TooltipPosition::Below)
+                .finish()
+            });
             let kebab = TopbarButton::new(
                 Icon::new("dots-vertical")
                     .with_size(14.0)
@@ -3738,20 +3836,20 @@ fn side_tab_topbar(
             )
             .with_position(TooltipPosition::Below)
             .finish();
-            (
-                label,
-                Some(
-                    Flex::row()
-                        .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                        .with_spacing(2.0)
-                        .with_child(find)
-                        .with_child(kebab)
-                        .with_child(diff)
-                        .with_child(refresh)
-                        .with_child(file_tree)
-                        .finish(),
-                ),
-            )
+            let mut controls = Flex::row()
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_spacing(2.0)
+                .with_child(find);
+            if let Some(toggle) = markdown_toggle {
+                controls = controls.with_child(toggle);
+            }
+            let controls = controls
+                .with_child(kebab)
+                .with_child(diff)
+                .with_child(refresh)
+                .with_child(file_tree)
+                .finish();
+            (label, Some(controls))
         }
         SideTabKind::Review => ("Review".to_string(), None),
     };

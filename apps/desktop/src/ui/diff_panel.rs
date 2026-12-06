@@ -1333,9 +1333,6 @@ fn body(
     content_width: f32,
     rail_width: f32,
 ) -> Box<dyn Element> {
-    if detail.files.is_empty() {
-        return empty_state(app, "No open changes");
-    }
     // A selected file the working tree no longer has leaves every file in the
     // view rather than an empty pane.
     let selected = selected.filter(|path| detail.files.iter().any(|file| file.path == *path));
@@ -1350,29 +1347,38 @@ fn body(
     // second file list — each file opens inline under its own header.
     let keyboard_expanded = expanded.clone();
     let edit_focus = Rc::clone(&focus);
-    row = row.with_child(
-        Expanded::new(diff_list(
-            app,
-            actions,
-            pane_id,
-            detail,
-            selected,
-            expanded,
-            editing,
-            focus,
-            editors,
-            hscroll,
-            visible,
-            active,
-            scroll,
-            revert,
-            &view,
-            content_width,
-        ))
-        .finish(),
-    );
+    if detail.files.is_empty() {
+        // FN: a clean tree still owns the rail, because both of its sections
+        // have their own "No file changes" state; only the comparison column
+        // is empty.
+        *visible.borrow_mut() = Vec::new();
+        row = row.with_child(
+            Expanded::new(empty_state(app, "No open changes")).finish(),
+        );
+    } else {
+        row = row.with_child(
+            Expanded::new(diff_list(
+                app,
+                actions,
+                pane_id,
+                detail,
+                selected,
+                expanded,
+                editing,
+                focus,
+                editors,
+                hscroll,
+                visible,
+                active,
+                scroll,
+                revert,
+                &view,
+                content_width,
+            ))
+            .finish(),
+        );
+    }
     if sidebar {
-        let _ = list_scroll;
         row = row
             .with_child(divider(app))
             .with_child(reviewer::files_changed_rail(
@@ -1382,6 +1388,7 @@ fn body(
                 detail,
                 selected_path.as_deref(),
                 rail_width,
+                list_scroll,
             ));
     }
     let row = row.finish();

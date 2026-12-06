@@ -46,6 +46,7 @@ mod workspace_rows;
 
 pub use agents::{side_question_context, PaneAgentState, TurnOutcome};
 pub use file_menu::{FileMenu, FileRevertTarget};
+pub use file_spotlight::is_markdown_file;
 pub use inbox::{InboxItem, InboxKind};
 pub use onboarding::{ONBOARDING_STEPS, ONBOARDING_USAGE};
 pub use pane_move::{PaneDrag, PaneDrop, PaneMove};
@@ -1023,8 +1024,13 @@ pub struct UiState {
     /// the Files tab.
     pub side_file: Option<String>,
     /// Whether the side panel's file tab draws its file as formatted Markdown
-    /// (an artifact) instead of the ordinary text editor.
+    /// (an artifact, or a Markdown file whose preview the user turned on)
+    /// instead of the ordinary text editor.
     pub side_file_formatted: bool,
+    /// The Markdown files the user chose to view formatted, keyed by path. The
+    /// tab's current mode is `side_file_formatted`; this map is what makes the
+    /// mode stick when the File tab returns to the same document.
+    pub markdown_preview_modes: HashMap<String, bool>,
     /// 616: the path the hover-opened file tab shows.
     pub side_file_tab: Option<String>,
     /// The most recently opened file anywhere (a chat link, the explorer, the

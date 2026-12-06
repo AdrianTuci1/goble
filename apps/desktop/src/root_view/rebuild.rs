@@ -428,14 +428,19 @@ impl RootView {
                         ctx.dir_menu_open = controls.dir_menu_open.clone();
                         ctx.dir_menu_highlight = controls.dir_menu_highlight.clone();
                         ctx.dir_menu_scroll = controls.dir_menu_scroll.clone();
+                        // The home workspace reads `~` (1346), exactly like
+                        // the terminal header and breadcrumb root: the chip
+                        // must not spell the user's absolute home path. Every
+                        // other directory keeps its own last segment.
                         ctx.dir_label = if cwd.trim().is_empty() {
                             String::new()
                         } else {
-                            std::path::Path::new(&cwd)
+                            let shown = crate::state::display_path(&cwd);
+                            std::path::Path::new(&shown)
                                 .file_name()
                                 .map(|name| name.to_string_lossy().to_string())
                                 .filter(|name| !name.trim().is_empty())
-                                .unwrap_or_else(|| cwd.clone())
+                                .unwrap_or(shown)
                         };
                         // The project tray is the reference's short list of
                         // project folders, not a directory browser: the

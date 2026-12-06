@@ -48,6 +48,36 @@ panel lists the segment's siblings with the current entry marked. The File row
 keeps one `panel-right` toggle for its tree/sidebar, in primary ink like the
 find, menu, diff and reload controls.
 
+## FS: file context menus and the Markdown preview toggle
+
+Generator: `apps/desktop/examples/file_menu_preview.rs`
+Run: `cargo run -p goble-app --example file_menu_preview`
+
+| Scene | Dark | Light |
+| --- | --- | --- |
+| Folder row context menu (`Copy folder path` + the platform reveal) | [`file-menu-folder-dark.png`](previews/file-menu-folder-dark.png) | [`file-menu-folder-light.png`](previews/file-menu-folder-light.png) |
+| File row context menu (`Copy file path`, open/float/reveal/editor) | [`file-menu-file-dark.png`](previews/file-menu-file-dark.png) | [`file-menu-file-light.png`](previews/file-menu-file-light.png) |
+| Markdown File tab in source mode (code, gutter, find control) | [`file-markdown-code-dark.png`](previews/file-markdown-code-dark.png) | [`file-markdown-code-light.png`](previews/file-markdown-code-light.png) |
+| Markdown File tab in formatted preview (headings, list, code, table, link) | [`file-markdown-preview-dark.png`](previews/file-markdown-preview-dark.png) | [`file-markdown-preview-light.png`](previews/file-markdown-preview-light.png) |
+| Non-Markdown file: no preview toggle in the topbar | [`file-non-markdown-dark.png`](previews/file-non-markdown-dark.png) | [`file-non-markdown-light.png`](previews/file-non-markdown-light.png) |
+
+The menu is the shared `PopupMenu` hung from the pointer over the row: a file
+keeps Open, Open in floating panel, Copy file path, the platform reveal,
+Revert when a real git backend resolves it, and Open in editor; a folder keeps
+Copy folder path and the reveal. The reveal row is localized like the
+workspace menu (`Show in Finder` on macOS, `Show in folder` elsewhere). The
+same menu opens from a Files-tree row, the File tab chip, the File tab
+breadcrumbs and a docked file pane's topbar.
+
+A `.md`/`.markdown` File tab adds one topbar control: the `code` glyph while
+the tab shows the source editor, the `eye` glyph while it shows the formatted
+preview. Pressing it switches instantly between the two, and the chosen mode is
+remembered for that document when the tab leaves and returns. Source mode is
+the ordinary code view with its line-number gutter and Find; formatted mode is
+the same `goble-ui` Markdown renderer the transcript uses, so headings, lists,
+fenced code, links, tables and blockquotes keep the app's typography, at the
+documented single 6 px inset. A non-Markdown file has no toggle at all.
+
 ## What each frame is
 
 - **Overview** — the real `build_overview_content`: `SearchInput`, the

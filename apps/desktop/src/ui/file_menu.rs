@@ -33,8 +33,10 @@ pub enum FileMenuAction {
     Open,
     /// Open the file as one window over the current layout.
     OpenFloating,
-    /// Copy the path shown for the file.
+    /// Copy the path shown for the file or folder.
     CopyPath,
+    /// Reveal the file or folder in the platform's file manager.
+    RevealInFinder,
     /// Restore the file from `HEAD` (or remove an untracked one). Offered only
     /// when the real git backend resolved the file.
     Revert,
@@ -42,14 +44,46 @@ pub enum FileMenuAction {
     OpenEditor,
 }
 
+/// The Copy-path row's label: a directory is not a file, and naming the wrong
+/// one in a menu is the kind of detail a context menu must not get wrong.
+pub(crate) fn copy_path_label(is_dir: bool) -> &'static str {
+    if is_dir {
+        "Copy folder path"
+    } else {
+        "Copy file path"
+    }
+}
+
+/// The reveal row's label: DSH localizes the same action per platform
+/// (`menu.finder` "Show in Finder" on macOS, `menu.reveal` "Show in folder"
+/// elsewhere), so the row reads the platform's own file manager.
+pub(crate) fn show_in_file_manager_label() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Show in Finder"
+    } else {
+        "Show in folder"
+    }
+}
+
 /// The rows the menu draws, in order, as `(label, action)`. The list is one
 /// value so a row and the action choosing it cannot drift apart, and the
 /// Revert row exists only for a real backend.
 pub(crate) fn rows(target: &FileMenu) -> Vec<(&'static str, FileMenuAction)> {
+    let reveal = show_in_file_manager_label();
+    let copy = copy_path_label(target.is_dir);
+    if target.is_dir {
+        // A folder has no code body to open, float or edit: its menu keeps the
+        // two path actions the reference gives a directory.
+        return vec![
+            (copy, FileMenuAction::CopyPath),
+            (reveal, FileMenuAction::RevealInFinder),
+        ];
+    }
     let mut rows = vec![
         ("Open", FileMenuAction::Open),
         ("Open in floating panel", FileMenuAction::OpenFloating),
-        ("Copy path", FileMenuAction::CopyPath),
+        (copy, FileMenuAction::CopyPath),
+        (reveal, FileMenuAction::RevealInFinder),
     ];
     if target.revert.is_some() {
         rows.push(("Revert", FileMenuAction::Revert));
@@ -64,6 +98,7 @@ fn enabled(target: &FileMenu, action: FileMenuAction) -> bool {
         FileMenuAction::Open | FileMenuAction::OpenFloating | FileMenuAction::OpenEditor => {
             Path::new(&target.path).exists()
         }
+        FileMenuAction::RevealInFinder => Path::new(&target.path).exists(),
         FileMenuAction::CopyPath | FileMenuAction::Revert => true,
     }
 }
@@ -81,6 +116,7 @@ pub(crate) fn build_file_menu(target: &FileMenu, actions: &UiActions) -> Box<dyn
                 FileMenuAction::Open => item.with_icon("file"),
                 FileMenuAction::OpenFloating => item.with_icon("fullscreen-enter"),
                 FileMenuAction::CopyPath => item.with_icon("copy"),
+                FileMenuAction::RevealInFinder => item.with_icon("folder-open"),
                 FileMenuAction::Revert => item.with_icon("undo"),
                 FileMenuAction::OpenEditor => item.with_icon("maximize-01"),
             };
@@ -207,6 +243,7 @@ mod tests {
         (
             FileMenu {
                 path: path.to_string_lossy().to_string(),
+                is_dir: false,
                 copy_path: "src/main.rs".to_string(),
                 at: vec2f(120.0, 80.0),
                 revert: revert.then(|| FileRevertTarget {
@@ -245,6 +282,7 @@ mod tests {
 
     #[test]
     fn the_menu_lists_the_shared_file_actions() {
+        let reveal = show_in_file_manager_label();
         let (without_revert_target, _dir) = target(true, false);
         let without_revert = rows(&without_revert_target);
         assert_eq!(
@@ -255,7 +293,8 @@ mod tests {
             vec![
                 "Open",
                 "Open in floating panel",
-                "Copy path",
+                "Copy file path",
+                reveal,
                 "Open in editor"
             ]
         );
@@ -274,7 +313,8 @@ mod tests {
             vec![
                 "Open",
                 "Open in floating panel",
-                "Copy path",
+                "Copy file path",
+                reveal,
                 "Revert",
                 "Open in editor"
             ],
@@ -282,14 +322,50 @@ mod tests {
         );
     }
 
+    /// A folder's menu names its path as a folder's and keeps only the actions
+    /// that apply to a directory: copy it, reveal it.
+    #[test]
+    fn a_folder_menu_has_the_folder_labels_and_path_actions() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let folder = dir.path().join("docs");
+        std::fs::create_dir(&folder).expect("folder");
+        let target = FileMenu {
+            path: folder.to_string_lossy().to_string(),
+            is_dir: true,
+            copy_path: folder.to_string_lossy().to_string(),
+            at: vec2f(10.0, 10.0),
+            revert: None,
+        };
+        let drawn = rows(&target);
+        assert_eq!(
+            drawn,
+            vec![
+                ("Copy folder path", FileMenuAction::CopyPath),
+                (show_in_file_manager_label(), FileMenuAction::RevealInFinder),
+            ],
+            "a folder has no code body to open, float or edit"
+        );
+        assert_eq!(copy_path_label(false), "Copy file path");
+        assert_ne!(copy_path_label(false), copy_path_label(true));
+    }
+
     #[test]
     fn a_deleted_file_disables_the_rows_that_need_it_on_disk() {
-        let (target, _dir) = target(false, true);
-        assert!(enabled(&target, FileMenuAction::CopyPath));
-        assert!(enabled(&target, FileMenuAction::Revert));
-        assert!(!enabled(&target, FileMenuAction::Open));
-        assert!(!enabled(&target, FileMenuAction::OpenFloating));
-        assert!(!enabled(&target, FileMenuAction::OpenEditor));
+        let (gone, _dir) = target(false, true);
+        assert!(enabled(&gone, FileMenuAction::CopyPath));
+        assert!(enabled(&gone, FileMenuAction::Revert));
+        assert!(!enabled(&gone, FileMenuAction::Open));
+        assert!(!enabled(&gone, FileMenuAction::OpenFloating));
+        assert!(!enabled(&gone, FileMenuAction::OpenEditor));
+        assert!(
+            !enabled(&gone, FileMenuAction::RevealInFinder),
+            "a path that is gone cannot be revealed"
+        );
+        let (existing, _dir) = target(true, false);
+        assert!(
+            enabled(&existing, FileMenuAction::RevealInFinder),
+            "an existing file can be revealed"
+        );
     }
 
     #[test]
@@ -309,7 +385,8 @@ mod tests {
         for label in [
             "Open",
             "Open in floating panel",
-            "Copy path",
+            "Copy file path",
+            show_in_file_manager_label(),
             "Revert",
             "Open in editor",
         ] {
@@ -369,11 +446,17 @@ mod tests {
         let _ = render(&mut menu);
 
         let mut ctx = EventContext::default();
+        // Opening highlights nothing (the reference's rule); the first Down
+        // puts the highlight on the first row, then Enter takes it.
+        let down = DispatchedEvent::KeyDown {
+            key: "ArrowDown".to_string(),
+            modifiers: ModifiersState::none(),
+        };
+        assert!(menu.dispatch_event(&down, &mut ctx, &app));
         let enter = DispatchedEvent::KeyDown {
             key: "Enter".to_string(),
             modifiers: ModifiersState::none(),
         };
-        // The menu opens with the first row highlighted; Enter takes it.
         assert!(menu.dispatch_event(&enter, &mut ctx, &app));
         assert!(
             state.borrow().file_menu.borrow().is_none(),

@@ -73,7 +73,9 @@ impl UiState {
         self.last_opened_file = Some(path.clone());
         self.side_files_show_explorer = false;
         self.side_file = Some(path.clone());
-        self.side_file_formatted = false;
+        // A Markdown document reopens in the mode the user last chose for it;
+        // every other file has only the source view.
+        self.side_file_formatted = self.remembered_markdown_preview(&path);
         self.side_file_tree_open = true;
         self.file_spotlight_open = false;
         if keep_file_tab {
@@ -106,8 +108,9 @@ impl UiState {
         self.last_opened_file = Some(path.clone());
         self.side_files_show_explorer = false;
         self.side_file = Some(path.clone());
-        self.side_file_tab = Some(path);
+        self.side_file_tab = Some(path.clone());
         self.side_file_formatted = true;
+        self.markdown_preview_modes.insert(path, true);
         self.side_file_tree_open = true;
         self.file_spotlight_open = false;
         self.add_side_tab(super::SideTabKind::FileTab);
@@ -642,6 +645,7 @@ impl UiState {
             side_review: None,
             side_file: None,
             side_file_formatted: false,
+            markdown_preview_modes: HashMap::new(),
             conversation_artifacts: HashMap::new(),
             side_file_tab: None,
             last_opened_file: None,

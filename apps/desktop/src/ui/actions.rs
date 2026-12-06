@@ -367,6 +367,9 @@ pub struct UiActions {
     pub on_file_menu_action: Rc<RefCell<dyn FnMut(FileMenuAction)>>,
     /// The file context menu closed itself (outside press, Escape or a row).
     pub on_file_menu_close: Rc<RefCell<dyn FnMut()>>,
+    /// 1360: switch the File tab's Markdown document between its formatted
+    /// preview and the source editor.
+    pub on_toggle_markdown_preview: Rc<RefCell<dyn FnMut()>>,
     /// Toggle the sidebar conversation list between "a few cards" and the full,
     /// scrollable list.
     pub on_toggle_conversations_expanded: Rc<RefCell<dyn FnMut()>>,

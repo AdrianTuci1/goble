@@ -236,8 +236,8 @@ impl UiState {
         self.last_opened_file = Some(path.clone());
         self.side_files_show_explorer = false;
         self.side_file = Some(path.clone());
+        self.side_file_formatted = self.remembered_markdown_preview(&path);
         self.side_file_tab = Some(path);
-        self.side_file_formatted = false;
         self.side_file_tree_open = true;
         self.file_spotlight_open = false;
         self.add_side_tab(SideTabKind::FileTab);

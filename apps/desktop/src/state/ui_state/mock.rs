@@ -378,6 +378,7 @@ impl UiState {
             side_review: None,
             side_file: None,
             side_file_formatted: false,
+            markdown_preview_modes: HashMap::new(),
             conversation_artifacts: HashMap::new(),
             side_file_tab: None,
             last_opened_file: None,

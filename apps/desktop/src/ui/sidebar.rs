@@ -858,11 +858,7 @@ fn workspace_menu_items(actions: &UiActions, workspace: &WorkspaceSection) -> Ve
 /// (`menu.finder` "Show in Finder" on macOS, `menu.reveal` "Show in folder"
 /// elsewhere), so the row reads the platform's own file manager.
 fn show_in_file_manager_label() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "Show in Finder"
-    } else {
-        "Show in folder"
-    }
+    super::file_menu::show_in_file_manager_label()
 }
 
 /// A group row plus its expanded rows, as one block.

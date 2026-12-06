@@ -50,7 +50,7 @@ pub(crate) fn build_side_file_surface(
     if let Some(view) = find.as_ref() {
         super::file_find::reveal_current(state, view);
     }
-    let viewer = if state.side_file_formatted {
+    let viewer = if state.side_file_formatted && crate::state::is_markdown_file(path) {
         super::file_view::build_artifact_view(app, state, actions, pane_id, path)
     } else {
         // The tab's topbar is the one header; the file surface must not draw a

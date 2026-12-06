@@ -3694,8 +3694,19 @@ fn side_tab_topbar(
             // 1318: the topbar title is the clickable path breadcrumb row, not
             // one truncated string.
             if !path.is_empty() {
-                title = Some(super::file_breadcrumbs::build_file_breadcrumbs(
+                let breadcrumbs = super::file_breadcrumbs::build_file_breadcrumbs(
                     app, state, actions, &path,
+                );
+                // 1359: the open file's topbar is one of its surfaces: a
+                // secondary press on the path offers Copy file path and the
+                // platform reveal.
+                let on_menu = actions.on_file_menu.clone();
+                let menu_path = path.clone();
+                title = Some(super::file_menu::context_click(
+                    breadcrumbs,
+                    Rc::new(RefCell::new(move |at| {
+                        (on_menu.borrow_mut())(menu_path.clone(), menu_path.clone(), at);
+                    })),
                 ));
             }
             let on_diff = actions.on_diff_panel.clone();
@@ -3725,6 +3736,34 @@ fn side_tab_topbar(
             )
             .with_position(TooltipPosition::Below)
             .finish();
+            // 1360: only a Markdown document gets the mode toggle. The glyph
+            // names the mode the tab is in (code for source, eye for the
+            // formatted preview) and the tooltip names what the press does, so
+            // the control never asks the user to guess.
+            let markdown = !path.is_empty() && crate::state::is_markdown_file(&path);
+            let markdown_toggle = markdown.then(|| {
+                let on_markdown = actions.on_toggle_markdown_preview.clone();
+                Tooltip::new(
+                    TopbarButton::new(
+                        Icon::new(if state.side_file_formatted { "eye" } else { "code" })
+                            .with_size(14.0)
+                            .with_theme_color(ColorToken::Text, app)
+                            .finish(),
+                    )
+                    .with_size(24.0)
+                    .with_corner_radius(6.0)
+                    .with_active(state.side_file_formatted)
+                    .with_on_click(move || (on_markdown.borrow_mut())())
+                    .finish(),
+                    if state.side_file_formatted {
+                        "Show source code"
+                    } else {
+                        "Show formatted preview"
+                    },
+                )
+                .with_position(TooltipPosition::Below)
+                .finish()
+            });
             let kebab = TopbarButton::new(
                 Icon::new("dots-vertical")
                     .with_size(14.0)
@@ -3797,20 +3836,20 @@ fn side_tab_topbar(
             )
             .with_position(TooltipPosition::Below)
             .finish();
-            (
-                label,
-                Some(
-                    Flex::row()
-                        .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                        .with_spacing(2.0)
-                        .with_child(find)
-                        .with_child(kebab)
-                        .with_child(diff)
-                        .with_child(refresh)
-                        .with_child(file_tree)
-                        .finish(),
-                ),
-            )
+            let mut controls = Flex::row()
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_spacing(2.0)
+                .with_child(find);
+            if let Some(toggle) = markdown_toggle {
+                controls = controls.with_child(toggle);
+            }
+            let controls = controls
+                .with_child(kebab)
+                .with_child(diff)
+                .with_child(refresh)
+                .with_child(file_tree)
+                .finish();
+            (label, Some(controls))
         }
         SideTabKind::Review => ("Review".to_string(), None),
     };

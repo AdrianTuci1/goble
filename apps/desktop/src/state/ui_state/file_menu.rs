@@ -15,6 +15,10 @@ pub struct FileMenu {
     /// The absolute path the menu acts on: opening it, floating it, and
     /// handing it to the platform's editor.
     pub path: String,
+    /// Whether the target is a folder. A folder's menu keeps only the two row
+    /// actions that make sense for a directory (copy its path, reveal it); a
+    /// file also gets its open/revert rows.
+    pub is_dir: bool,
     /// The path "Copy path" writes: the absolute path for an explorer row, and
     /// the repository-relative path a changed-file card already shows.
     pub copy_path: String,
@@ -40,9 +44,11 @@ impl UiState {
     /// against the real git backend here, once per opening, rather than per
     /// frame.
     pub fn open_file_menu(&mut self, path: String, copy_path: String, at: goble_ui::Vector2F) {
+        let is_dir = Path::new(&path).is_dir();
         let revert = file_revert_target(&path);
         *self.file_menu.borrow_mut() = Some(FileMenu {
             path,
+            is_dir,
             copy_path,
             at,
             revert,

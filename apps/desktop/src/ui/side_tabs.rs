@@ -103,19 +103,37 @@ pub fn build_tab_strip(
         } else {
             (None, None)
         };
-        row = row.with_child(
-            SideTabChip::new(
-                app,
-                *kind,
-                label,
-                favicon,
-                selected,
-                true,
-                move || (on_select.borrow_mut())(SideTabAction::Select(index)),
-                move || (on_close.borrow_mut())(SideTabAction::Close(index)),
-            )
-            .finish(),
-        );
+        let chip = SideTabChip::new(
+            app,
+            *kind,
+            label,
+            favicon,
+            selected,
+            true,
+            move || (on_select.borrow_mut())(SideTabAction::Select(index)),
+            move || (on_close.borrow_mut())(SideTabAction::Close(index)),
+        )
+        .finish();
+        // 1359: the File tab itself is one of the open file's surfaces, so a
+        // secondary press on its chip offers the same path actions as the
+        // topbar and the tree.
+        let chip = if *kind == SideTabKind::FileTab {
+            match state.side_file_tab.clone() {
+                Some(path) => {
+                    let on_menu = actions.on_file_menu.clone();
+                    crate::ui::file_menu::context_click(
+                        chip,
+                        Rc::new(RefCell::new(move |at| {
+                            (on_menu.borrow_mut())(path.clone(), path.clone(), at);
+                        })),
+                    )
+                }
+                None => chip,
+            }
+        } else {
+            chip
+        };
+        row = row.with_child(chip);
     }
     row.finish()
 }

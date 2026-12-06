@@ -1078,7 +1078,7 @@ mod tests {
     use goble_core::store::Store;
     use goble_desktop_service::{DesktopState, ThreadStore};
     use goble_ui::elements::{Element, EventContext};
-    use goble_ui::event::{DispatchedEvent, ModifiersState};
+    use goble_ui::event::{DispatchedEvent, ModifiersState, BUTTON_SECONDARY};
     use goble_ui::geometry::{rectf, RectF};
     use goble_ui::platform::CursorKind;
     use goble_ui::render::{RenderCommand, Renderer};
@@ -9995,5 +9995,280 @@ mod tests {
             "the remaining toggle folds the file sidebar"
         );
     }
+
+    /// Dispatch one secondary press at `at`, the gesture that opens a context
+    /// menu. A right press is a press only: the menu opens on it.
+    fn right_click(root: &mut Box<dyn Element>, app: &AppContext, at: Vector2F) {
+        let mut ctx = EventContext::default();
+        root.dispatch_event(
+            &DispatchedEvent::MouseDown {
+                position: at,
+                button: BUTTON_SECONDARY,
+            },
+            &mut ctx,
+            app,
+        );
+    }
+
+    /// 1359: the Files tree opens the shared menu on a folder row and on a file
+    /// row, the labels name the kind of path, and the open file's topbar is the
+    /// same surface.
+    #[test]
+    fn file_and_folder_context_menus_open_from_the_tree_and_the_file_topbar() {
+        let app = AppContext::default();
+        let (mut root, state, _dir, _desktop) = app_root_with_desktop();
+        let workspace = tempfile::tempdir().expect("workspace");
+        std::fs::create_dir_all(workspace.path().join("docs")).unwrap();
+        std::fs::create_dir_all(workspace.path().join("src")).unwrap();
+        let file = workspace.path().join("src/main.rs");
+        std::fs::write(&file, "fn main() {}\n").unwrap();
+        let file_path = file.to_string_lossy().to_string();
+        let docs_path = workspace.path().join("docs").to_string_lossy().to_string();
+        {
+            let mut s = state.borrow_mut();
+            s.set_active_pane_path(workspace.path().to_string_lossy().to_string());
+            s.open_file_tab(file_path.clone());
+            s.side_file_tree_open = true;
+            s.explorer_expanded.insert(workspace.path().join("src").to_string_lossy().to_string());
+            s.explorer_expanded.insert(docs_path.clone());
+        }
+        let size = vec2f(1200.0, 900.0);
+        let commands = render_element(&mut root, size, &app);
+        let left = size.x * 0.5;
+        let folder = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. }
+                    if text == "docs" && origin.x > left && origin.y > 90.0 =>
+                {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the tree draws the docs folder row");
+        right_click(&mut root, &app, folder + vec2f(8.0, 6.0));
+        {
+            let menu = state.borrow().file_menu.borrow().clone().expect("folder menu");
+            assert_eq!(menu.path, docs_path);
+            assert!(menu.is_dir, "a folder row opens the folder menu");
+        }
+        let commands = render_element(&mut root, size, &app);
+        let texts = drawn_texts(&commands);
+        for expected in ["Copy folder path", "Show in folder", "Show in Finder"] {
+            if expected == "Show in folder" || expected == "Show in Finder" {
+                continue;
+            }
+            assert!(
+                texts.iter().any(|text| text == expected),
+                "the folder menu draws {expected:?}: {texts:?}"
+            );
+        }
+        // The platform's own reveal wording is one of the two labels; the menu
+        // must carry exactly the one this host uses.
+        let reveal = crate::ui::file_menu::show_in_file_manager_label();
+        assert!(
+            texts.iter().any(|text| text == reveal),
+            "the folder menu draws {reveal:?}: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|text| text == "Copy file path"),
+            "a folder's Copy row is named for a folder: {texts:?}"
+        );
+
+        state.borrow_mut().dismiss_file_menu();
+        let commands = render_element(&mut root, size, &app);
+        let row = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. }
+                    if text == "main.rs" && origin.x > left && origin.y > 90.0 =>
+                {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the tree draws the src/main.rs row");
+        right_click(&mut root, &app, row + vec2f(8.0, 6.0));
+        {
+            let menu = state.borrow().file_menu.borrow().clone().expect("file menu");
+            assert_eq!(menu.path, file_path);
+            assert!(!menu.is_dir, "a file row opens the file menu");
+        }
+        let commands = render_element(&mut root, size, &app);
+        let texts = drawn_texts(&commands);
+        for expected in ["Open", "Copy file path", reveal, "Open in editor"] {
+            assert!(
+                texts.iter().any(|text| text == expected),
+                "the file menu draws {expected:?}: {texts:?}"
+            );
+        }
+
+        // The open file's own topbar is the same surface: a secondary press on
+        // its breadcrumb opens Copy file path / Show in folder.
+        state.borrow_mut().dismiss_file_menu();
+        let commands = render_element(&mut root, size, &app);
+        let crumb = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. }
+                    if text == "main.rs"
+                        && origin.x > left
+                        && (44.0..=82.0).contains(&origin.y) =>
+                {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the file topbar draws its breadcrumb");
+        right_click(&mut root, &app, crumb + vec2f(8.0, 6.0));
+        assert_eq!(
+            state.borrow().file_menu.borrow().as_ref().map(|menu| menu.path.clone()),
+            Some(file_path),
+            "the file topbar opens the same menu for its file"
+        );
+    }
+
+    /// 1360: a Markdown document's topbar toggle flips formatted preview and
+    /// source, the glyph and tooltip follow the mode, and the choice is
+    /// remembered when the File tab returns to the document.
+    #[test]
+    fn a_markdown_file_toggles_preview_and_remembers_the_mode() {
+        let app = AppContext::default();
+        let (mut root, state, _dir, _desktop) = app_root_with_desktop();
+        let workspace = tempfile::tempdir().expect("workspace");
+        std::fs::create_dir_all(workspace.path().join("docs")).unwrap();
+        let markdown = workspace.path().join("docs/guide.md");
+        std::fs::write(
+            &markdown,
+            "# Field guide\n\nIntro **bold**.\n\n- alpha\n- beta\n\n```rust\nfn main() {}\n```\n\n| Name | Value |\n| --- | --- |\n| rows | 2 |\n\n[Goble](https://goble.dev)\n",
+        )
+        .unwrap();
+        let other = workspace.path().join("notes.txt");
+        std::fs::write(&other, "plain text\n").unwrap();
+        let markdown_path = markdown.to_string_lossy().to_string();
+        {
+            let mut s = state.borrow_mut();
+            s.set_active_pane_path(workspace.path().to_string_lossy().to_string());
+            s.open_file_tab(markdown_path.clone());
+            s.side_file_tree_open = false;
+        }
+        let size = vec2f(1200.0, 900.0);
+        let topbar_icon = |commands: &[RenderCommand], name: &str| {
+            commands.iter().find_map(|command| match command {
+                RenderCommand::DrawIcon {
+                    name: drawn,
+                    origin,
+                    size,
+                    ..
+                } if drawn == name && (44.0..=82.0).contains(&origin.y) && origin.x > 600.0 => {
+                    Some(*origin + vec2f(*size / 2.0, *size / 2.0))
+                }
+                _ => None,
+            })
+        };
+        let commands = render_element(&mut root, size, &app);
+        assert_eq!(
+            state.borrow().side_file_formatted, false,
+            "a Markdown file opens in source mode until the user asks for the preview"
+        );
+        assert!(
+            topbar_icon(&commands, "code").is_some(),
+            "source mode shows the code glyph"
+        );
+        assert!(
+            topbar_icon(&commands, "eye").is_none(),
+            "the eye belongs to formatted mode"
+        );
+        assert!(
+            drawn_texts(&commands).iter().any(|text| text.contains("# Field guide")),
+            "source mode keeps the normal code view: {:?}",
+            drawn_texts(&commands)
+        );
+
+        let toggle = topbar_icon(&commands, "code").expect("the source-mode toggle");
+        click(&mut root, &app, toggle);
+        assert!(
+            state.borrow().side_file_formatted,
+            "the toggle switches the tab to the formatted preview"
+        );
+        let commands = render_element(&mut root, size, &app);
+        let texts = drawn_texts(&commands);
+        for expected in ["Field guide", "alpha", "beta", "rust", "fn", "rows", "Goble"] {
+            assert!(
+                texts.iter().any(|text| text == expected || text.contains(expected)),
+                "formatted mode renders {expected:?}: {texts:?}"
+            );
+        }
+        assert!(
+            !texts.iter().any(|text| text.contains("# Field guide")),
+            "formatted mode is not the raw source: {texts:?}"
+        );
+        assert!(
+            topbar_icon(&commands, "eye").is_some(),
+            "formatted mode shows the eye glyph"
+        );
+
+        // Leaving the document and returning keeps its mode.
+        {
+            let mut s = state.borrow_mut();
+            s.open_file_side(other.to_string_lossy().to_string());
+            assert!(!s.side_file_formatted, "a text file has no preview mode");
+            s.open_file_side(markdown_path.clone());
+        }
+        assert!(
+            state.borrow().side_file_formatted,
+            "the Markdown file reopens in the mode last chosen for it"
+        );
+        let commands = render_element(&mut root, size, &app);
+        assert!(
+            topbar_icon(&commands, "eye").is_some(),
+            "the remembered preview still wears its own glyph"
+        );
+
+        let toggle = topbar_icon(&commands, "eye").expect("the preview-mode toggle");
+        click(&mut root, &app, toggle);
+        assert!(!state.borrow().side_file_formatted);
+        let commands = render_element(&mut root, size, &app);
+        assert!(
+            topbar_icon(&commands, "code").is_some(),
+            "switching back returns the code glyph"
+        );
+        assert!(
+            drawn_texts(&commands).iter().any(|text| text.contains("# Field guide")),
+            "switching back restores the source editor"
+        );
+    }
+
+    /// 1360: a non-Markdown file has no preview toggle at all — neither glyph
+    /// appears in its topbar.
+    #[test]
+    fn a_non_markdown_file_has_no_preview_toggle() {
+        let app = AppContext::default();
+        let (mut root, state, _dir, _desktop) = app_root_with_desktop();
+        let workspace = tempfile::tempdir().expect("workspace");
+        let file = workspace.path().join("main.rs");
+        std::fs::write(&file, "fn main() {}\n").unwrap();
+        {
+            let mut s = state.borrow_mut();
+            s.set_active_pane_path(workspace.path().to_string_lossy().to_string());
+            s.open_file_tab(file.to_string_lossy().to_string());
+            s.side_file_tree_open = false;
+        }
+        let commands = render_element(&mut root, vec2f(1200.0, 900.0), &app);
+        for absent in ["eye", "code"] {
+            assert!(
+                !commands.iter().any(|command| matches!(
+                    command,
+                    RenderCommand::DrawIcon { name, origin, .. }
+                        if name == absent
+                            && (44.0..=82.0).contains(&origin.y)
+                            && origin.x > 600.0
+                )),
+                "a Rust file has no {absent:?} Markdown toggle"
+            );
+        }
+        assert!(!state.borrow().side_file_formatted);
+    }
+
 
 }

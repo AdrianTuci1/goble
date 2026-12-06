@@ -322,6 +322,7 @@ pub fn make_actions(
     let on_open_files_tab = Rc::clone(&state);
     let on_file_spotlight = Rc::clone(&state);
     let on_toggle_side_file_tree = Rc::clone(&state);
+    let on_toggle_markdown_preview = Rc::clone(&state);
     let on_file_find = Rc::clone(&state);
     let on_open_explorer = Rc::clone(&state);
     let desktop_explorer = desktop.clone();
@@ -2749,6 +2750,13 @@ pub fn make_actions(
                 FileMenuAction::CopyPath => {
                     crate::clipboard::copy_text(&target.copy_path);
                 }
+                FileMenuAction::RevealInFinder => {
+                    // The platform call is the real one (NSWorkspace on macOS,
+                    // the desktop's file manager elsewhere); on failure the
+                    // state raises the same reveal toast the workspace row
+                    // uses, so the menu never pretends the folder opened.
+                    state.reveal_workspace_in_file_manager(&target.path);
+                }
                 FileMenuAction::Revert => {
                     let Some(revert) = target.revert else {
                         return;
@@ -3203,6 +3211,11 @@ pub fn make_actions(
             on_toggle_side_file_tree
                 .borrow_mut()
                 .toggle_side_file_tree();
+        })),
+        on_toggle_markdown_preview: Rc::new(RefCell::new(move || {
+            on_toggle_markdown_preview
+                .borrow_mut()
+                .toggle_side_file_markdown();
         })),
         on_file_find: Rc::new(RefCell::new(
             move |action: crate::ui::file_find::FileFindAction| {

@@ -613,7 +613,9 @@ fn card_directory(state: &UiSnapshot, entry: &ConversationEntry) -> String {
         .map(|pane| pane.composer_path.trim())
         .filter(|path| !path.is_empty());
     match pane_path.unwrap_or_else(|| state.composer_path.trim()) {
-        "" => crate::state::current_dir_display(),
+        // 1346: a card with no directory yet would run in the home workspace,
+        // so its hover card names that instead of the process cwd.
+        "" => crate::state::home_workspace_path(),
         path => path.to_string(),
     }
 }

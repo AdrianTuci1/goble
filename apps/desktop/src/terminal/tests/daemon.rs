@@ -674,3 +674,39 @@ fn launch_sweeps_the_sessions_no_pane_owns() {
     assert_eq!(left[0].pane_id, "pane-1");
     assert_eq!(left[0].session_id, kept.session_id);
 }
+
+/// 1346: a pane with no project resolves its shell cwd to the OS user's home
+/// directory and the real PTY starts there, instead of in an empty string.
+#[test]
+fn a_no_project_pane_shell_starts_in_the_home_workspace() {
+    let home = crate::state::home_workspace_path();
+    if !Path::new(&home).is_dir() {
+        return;
+    }
+    let mut state = UiState::mock();
+    state
+        .pane_sessions
+        .get_mut(&1)
+        .expect("pane 1 has a session")
+        .path
+        .clear();
+    state.ensure_pane_sessions(None);
+    let cwd = state.active_working_directory();
+    assert_eq!(cwd, home, "the no-project pane resolves home");
+
+    let daemon = TestDaemon::start();
+    let mut session = daemon.open(1, &cwd, None);
+    session.write(b"pwd\n");
+    assert!(
+        wait_for(|| {
+            session.pump();
+            session
+                .snapshot(48)
+                .lines
+                .iter()
+                .any(|line| line.contains(&home))
+        }),
+        "the shell starts in home; screen held:\n{}",
+        session.snapshot(48).lines.join("\n")
+    );
+}

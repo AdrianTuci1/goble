@@ -24,8 +24,9 @@ use super::prompt::{
 };
 use crate::media::MediaState;
 use crate::state::{
-    default_pane_path, routing_to_str, DiffGitResult, InboxKind, SideTabAction, SideTabKind,
-    SpaceMenu, SpacePressRun, UiState, MULTI_CLICK_INTERVAL_MS, NEW_CONVERSATION_TITLE,
+    default_pane_path, home_workspace_path, routing_to_str, DiffGitResult, InboxKind,
+    SideTabAction, SideTabKind, SpaceMenu, SpacePressRun, UiState, MULTI_CLICK_INTERVAL_MS,
+    NEW_CONVERSATION_TITLE,
 };
 use crate::terminal::{classify_input, InputClass};
 use crate::ui::color_picker::ColorTarget;
@@ -1726,16 +1727,25 @@ pub fn make_actions(
             }
             if path == crate::ui::pickers::NO_PROJECT_ROW {
                 state.leave_content_pages();
-                state.set_pane_path(pane_id, String::new());
+                // 1346: "No Project" is the home workspace, not an empty one.
+                // The pane keeps a real directory so the file tree, search,
+                // shell cwd and composer context keep working, and the choice
+                // is persisted with the pane and its conversation like a
+                // project choice is.
+                let home = home_workspace_path();
+                state.set_pane_path(pane_id, home.clone());
+                // The project is gone, so the branch it showed is gone too.
+                state.pane_controls_mut(pane_id).branch.clear();
                 let flag = state.pane_controls(pane_id).dir_menu_open.clone();
                 *flag.borrow_mut() = false;
                 if let (Some(chat), Some(desktop)) = (
                     state.pane_conversation_id(pane_id),
                     desktop_select_dir.as_ref(),
                 ) {
-                    if let Err(e) = desktop.set_chat_working_dir(&chat, "") {
+                    if let Err(e) = desktop.set_chat_working_dir(&chat, &home) {
                         log::warn!("set_chat_working_dir failed: {e}");
                     }
+                    state.save_panes(desktop);
                 }
                 return;
             }
@@ -2981,12 +2991,21 @@ pub fn make_actions(
         on_clear_project: Rc::new(RefCell::new(move || {
             let mut state = on_clear_project.borrow_mut();
             state.leave_content_pages();
-            state.set_active_pane_path(String::new());
-            if let Some(chat) = state.pane_conversation_id(state.active_pane_id) {
+            // 1346: clearing the project returns the pane to the user's home
+            // directory — a real workspace for the Files tree, file search,
+            // shell cwd and composer context. A project chosen later overrides
+            // it again, and the choice is persisted with the pane (and the
+            // conversation when one is bound).
+            let home = home_workspace_path();
+            let pane = state.active_pane_id;
+            state.set_active_pane_path(home.clone());
+            state.pane_controls_mut(pane).branch.clear();
+            if let Some(chat) = state.pane_conversation_id(pane) {
                 if let Some(desktop) = desktop_clear_project.as_ref() {
-                    if let Err(e) = desktop.set_chat_working_dir(&chat, "") {
+                    if let Err(e) = desktop.set_chat_working_dir(&chat, &home) {
                         log::warn!("set_chat_working_dir failed: {e}");
                     }
+                    state.save_panes(desktop);
                 }
             }
         })),
@@ -4977,11 +4996,12 @@ fn create_conversation_space(
     state.workspace_routing = Some(WorkspaceRouting::from_routing(routing));
     ensure_pane_hover(state, id);
     // A new conversation starts unbound: the project is chosen explicitly from
-    // the composer's project pill, so it lands under "Not in project" until
-    // then. A workspace row's New session sets its path immediately after.
+    // the composer's project pill, so it lands in the home workspace until
+    // then (1346). A workspace row's New session sets its path immediately
+    // after, overriding the fallback.
     let project_id = media.borrow().default_project_for_medium(&medium_id);
     let path = if title == NEW_CONVERSATION_TITLE {
-        String::new()
+        home_workspace_path()
     } else {
         default_pane_path(&project_id, desktop_state)
     };

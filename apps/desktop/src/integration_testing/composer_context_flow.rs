@@ -82,7 +82,9 @@ fn drawn_texts(commands: &[RenderCommand]) -> Vec<&str> {
 /// The first drawn run of `text`, wherever it is (chip or open menu).
 fn drawn_text(commands: &[RenderCommand], text: &str) -> Option<Vector2F> {
     commands.iter().find_map(|command| match command {
-        RenderCommand::DrawText { text: run, origin, .. } if run == text => Some(*origin),
+        RenderCommand::DrawText {
+            text: run, origin, ..
+        } if run == text => Some(*origin),
         _ => None,
     })
 }
@@ -376,7 +378,10 @@ fn the_environment_popover_lists_the_three_places_and_a_searchable_ssh_flyout() 
     let commands = frame(&mut root, &app);
     let texts = drawn_texts(&commands);
     for row in ["This Computer", "Remote", "SSH Host"] {
-        assert!(texts.iter().any(|text| *text == row), "missing {row:?}: {texts:?}");
+        assert!(
+            texts.iter().any(|text| *text == row),
+            "missing {row:?}: {texts:?}"
+        );
     }
     for detail in ["Runs on this machine", "Runs in a cloud environment"] {
         assert!(
@@ -427,18 +432,23 @@ fn the_environment_popover_lists_the_three_places_and_a_searchable_ssh_flyout() 
     );
 }
 
-/// EH: No Project clears the project, the chip says "No Project", and the
-/// branch chip disappears, leaving the environment + project pair.
+/// EH + 1346: No Project returns the pane to the home workspace — not an
+/// empty directory — hides the branch it left behind, and a project chosen
+/// afterwards overrides home again. Switching back to No Project returns home.
 #[test]
-fn no_project_clears_the_project_and_hides_the_branch_chip() {
+fn no_project_falls_back_to_home_and_a_project_overrides_it() {
     let (desktop, dir) = common::desktop_state();
     let repo = dir.path().join("fsd-carla");
     if !make_repo(&repo, "main") {
         return;
     }
+    let home = goble_app::state::home_workspace_path();
     let (mut root, state, app) = mount(&desktop);
     {
         let mut s = state.borrow_mut();
+        // The repository is one of the project tray's rows, so a project can
+        // be chosen back from the same menu.
+        s.add_workspace(repo.to_str().expect("utf8 path"), None);
         s.set_active_pane_path(repo.to_string_lossy().to_string());
         assert_eq!(s.pane_controls(s.active_pane_id).branch, "main");
     }
@@ -454,19 +464,30 @@ fn no_project_clears_the_project_and_hides_the_branch_chip() {
         let s = state.borrow();
         let pane = s.active_pane_id;
         assert_eq!(
-            s.pane_sessions.get(&pane).map(|session| session.path.as_str()),
-            Some(""),
-            "No Project clears the working directory"
+            s.pane_sessions
+                .get(&pane)
+                .map(|session| session.path.as_str()),
+            Some(home.as_str()),
+            "No Project resolves to the OS user's home directory"
+        );
+        assert_eq!(
+            s.active_working_directory(),
+            home,
+            "the Files tree, file search and terminal cwd read home"
         );
         assert_eq!(
             s.pane_controls(pane).branch,
             "",
-            "No Project clears the branch"
+            "No Project clears the branch it was on"
+        );
+        assert_eq!(
+            s.composer_path, home,
+            "the composer context resolves home too"
         );
     }
     assert!(
-        composer_text(&commands, "No Project").is_some(),
-        "the project chip reads No Project: {texts:?}"
+        composer_text(&commands, "~").is_some(),
+        "the project chip names home as ~: {texts:?}"
     );
     assert!(
         composer_text(&commands, "This Computer").is_some(),
@@ -481,7 +502,59 @@ fn no_project_clears_the_project_and_hides_the_branch_chip() {
             )
         })
         .count();
-    assert_eq!(branch_icons, 0, "no branch chip without a project: {texts:?}");
+    assert_eq!(
+        branch_icons, 0,
+        "no branch chip without a project: {texts:?}"
+    );
+
+    // Choosing the repository again overrides the home fallback.
+    let home_chip = composer_text(&commands, "~").expect("home chip");
+    click(&mut root, &app, home_chip + vec2f(8.0, 6.0));
+    let commands = frame(&mut root, &app);
+    // The tray is painted last; the sidebar may also carry the workspace row
+    // with the same label, so take the menu's own run.
+    let repo_row = commands
+        .iter()
+        .rev()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. } if text == "fsd-carla" => Some(*origin),
+            _ => None,
+        })
+        .expect("project row");
+    click(&mut root, &app, repo_row + vec2f(8.0, 6.0));
+    {
+        let s = state.borrow();
+        let pane = s.active_pane_id;
+        assert_eq!(
+            s.pane_sessions
+                .get(&pane)
+                .map(|session| session.path.as_str()),
+            Some(repo.to_str().expect("utf8 path")),
+            "the chosen project overrides the home fallback"
+        );
+        assert_eq!(
+            s.active_working_directory(),
+            repo.to_string_lossy(),
+            "the cwd-following surfaces move to the project"
+        );
+        assert_eq!(s.pane_controls(pane).branch, "main");
+    }
+
+    // And No Project from the project's own chip returns to home once more.
+    let commands = frame(&mut root, &app);
+    let project = composer_text(&commands, "fsd-carla").expect("project chip again");
+    click(&mut root, &app, project + vec2f(8.0, 6.0));
+    let commands = frame(&mut root, &app);
+    let clear = drawn_text(&commands, "No Project").expect("No Project row again");
+    click(&mut root, &app, clear + vec2f(8.0, 6.0));
+    let s = state.borrow();
+    assert_eq!(
+        s.pane_sessions
+            .get(&s.active_pane_id)
+            .map(|session| session.path.as_str()),
+        Some(home.as_str()),
+        "switching back to No Project returns to home"
+    );
 }
 
 /// EH: Work in a New Worktree moves the pane to a sibling worktree without
@@ -540,7 +613,10 @@ fn work_in_a_new_worktree_leaves_the_checkout_untouched() {
         "main",
         "the original checkout is untouched"
     );
-    let worktree_branch = git(Path::new(&worktree_path), &["rev-parse", "--abbrev-ref", "HEAD"]);
+    let worktree_branch = git(
+        Path::new(&worktree_path),
+        &["rev-parse", "--abbrev-ref", "HEAD"],
+    );
     assert!(
         worktree_branch.ends_with("-worktree"),
         "the worktree has its own branch: {worktree_branch}"
@@ -561,7 +637,9 @@ fn a_chosen_ssh_host_persists_in_the_recent_list() {
         s.note_ssh_recent("worker2", Some(&desktop));
         assert_eq!(s.ssh_recent_hosts, vec!["worker2".to_string()]);
     }
-    let stored = desktop.get_ui_ssh_recents().expect("the recent list persisted");
+    let stored = desktop
+        .get_ui_ssh_recents()
+        .expect("the recent list persisted");
     assert!(
         stored.contains("worker2"),
         "the store holds the recent host: {stored}"

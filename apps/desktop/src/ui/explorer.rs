@@ -84,11 +84,14 @@ fn children(dir: &str) -> Vec<Entry> {
 /// never its absolute path. A filesystem root (`/`) has no segment to draw, so
 /// it keeps its path — the one case where the path is the name.
 pub(crate) fn root_display_name(root: &str) -> String {
-    Path::new(root)
+    // 1346: the home fallback's root reads `~`, the same label the composer
+    // and breadcrumbs give it; any other directory keeps its own last segment.
+    let shown = crate::state::display_path(root);
+    Path::new(&shown)
         .file_name()
         .map(|name| name.to_string_lossy().to_string())
         .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| root.to_string())
+        .unwrap_or(shown)
 }
 
 /// Every directory under `root`, recursively, for the root row's "expand all".
@@ -500,6 +503,11 @@ mod tests {
     /// path as the one name it can draw.
     #[test]
     fn the_root_row_names_only_the_folder() {
+        // 1346: the home workspace itself is the one root named `~`.
+        if let Some(home) = crate::state::home_directory() {
+            assert_eq!(root_display_name(&home), "~");
+            assert_eq!(root_display_name(&format!("{home}/")), "~");
+        }
         assert_eq!(root_display_name("/tmp"), "tmp");
         assert_eq!(root_display_name("/tmp/"), "tmp");
         assert_eq!(root_display_name("/Users/me/work/goble"), "goble");

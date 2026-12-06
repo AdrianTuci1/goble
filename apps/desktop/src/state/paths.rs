@@ -80,7 +80,7 @@ pub(crate) fn ensure_all_chat_pane_sessions(state: &mut UiState, desktop: Option
         collect_leaf_pane_ids(&space.root, &mut leaf_ids);
         collect_chat_leaf_pane_ids(&space.root, &mut chat_ids);
     }
-    let default_path = current_dir_display();
+    let default_path = home_workspace_path();
     for id in leaf_ids {
         state
             .pane_sessions
@@ -91,6 +91,15 @@ pub(crate) fn ensure_all_chat_pane_sessions(state: &mut UiState, desktop: Option
                 path: default_path.clone(),
                 daemon_session_id: String::new(),
             });
+    }
+    // 1346: a pane restored from a build before the home fallback (or one
+    // whose project was cleared while it was closed) has an empty directory.
+    // The home fallback is what "no project" means now, so an empty path is
+    // filled rather than left as a workspace the file tree cannot open.
+    for session in state.pane_sessions.values_mut() {
+        if session.path.trim().is_empty() {
+            session.path = default_path.clone();
+        }
     }
     let mut created = false;
     let mut adopted_selection = false;
@@ -121,7 +130,12 @@ pub(crate) fn ensure_all_chat_pane_sessions(state: &mut UiState, desktop: Option
 }
 
 /// Resolve a pane's initial working directory from a project's directory when
-/// known, else fall back to the process cwd (a sane default).
+/// known, else fall back to the OS user's home directory.
+///
+/// 1346: no project is not an empty workspace. A fresh conversation, a new
+/// terminal pane and a pane whose project was cleared all work in the home
+/// directory, so the file tree, file search, shell cwd and composer context
+/// have a real directory to resolve against.
 pub fn default_pane_path(project_id: &str, desktop: Option<&DesktopState>) -> String {
     if let Some(desktop) = desktop {
         for p in desktop.list_projects() {
@@ -130,7 +144,7 @@ pub fn default_pane_path(project_id: &str, desktop: Option<&DesktopState>) -> St
             }
         }
     }
-    current_dir_display()
+    home_workspace_path()
 }
 
 /// One initial space with a single chat leaf. Nobody has named it, so its tab
@@ -148,6 +162,26 @@ pub(crate) fn current_dir_display() -> String {
     std::env::current_dir()
         .map(|p| p.display().to_string())
         .unwrap_or_else(|_| "/".to_string())
+}
+
+/// 1346: the workspace a pane uses when it has no project — the current OS
+/// user's home directory.
+///
+/// This is the same home `display_path` collapses to `~`, so every surface
+/// names the fallback consistently: the Files root reads `~` (or the folder's
+/// own name), a file under it reads `~/…`, and the terminal/composer cwd is
+/// the directory itself. When the environment names no home (a bare test
+/// process), the process cwd is the only directory left to stand in.
+pub fn home_workspace_path() -> String {
+    resolve_home_workspace(home_directory().as_deref())
+}
+
+/// [`home_workspace_path`] with the home passed in, so the fallback is testable
+/// without changing the process environment.
+fn resolve_home_workspace(home: Option<&str>) -> String {
+    home.map(str::to_string)
+        .filter(|home| !home.is_empty())
+        .unwrap_or_else(current_dir_display)
 }
 
 /// A path as the UI labels it: the home directory collapses to `~`, the way
@@ -346,6 +380,63 @@ mod tests {
     fn an_empty_path_stays_empty() {
         assert_eq!(collapse_home("", Some("/Users/me")), "");
         assert_eq!(display_path(""), "");
+    }
+
+    /// 1346: with no project, the workspace is the OS user's home directory —
+    /// never empty and never the process cwd.
+    #[test]
+    fn the_home_fallback_is_the_home_directory() {
+        assert_eq!(
+            resolve_home_workspace(Some("/Users/me")),
+            "/Users/me",
+            "the fallback is the home itself"
+        );
+        assert_eq!(
+            resolve_home_workspace(Some("/Users/me/")),
+            "/Users/me/",
+            "the home is used verbatim once found"
+        );
+        assert_eq!(
+            resolve_home_workspace(None),
+            current_dir_display(),
+            "without a home the process cwd is the only directory left"
+        );
+        let Some(home) = home_directory() else {
+            return;
+        };
+        assert_eq!(home_workspace_path(), home);
+        assert!(
+            !home_workspace_path().is_empty(),
+            "the fallback workspace is always a directory"
+        );
+    }
+
+    /// 1346: an empty pane/conversation directory restored from an older build
+    /// is migrated to home; a chosen project is left untouched.
+    #[test]
+    fn an_empty_pane_directory_is_filled_with_home() {
+        let Some(home) = home_directory() else {
+            return;
+        };
+        let mut state = UiState::mock();
+        state.pane_sessions.entry(1).or_default().path.clear();
+        state.pane_sessions.entry(2).or_default().path = "/tmp/goble-project".to_string();
+        ensure_all_chat_pane_sessions(&mut state, None);
+        assert_eq!(state.pane_sessions[&1].path, home);
+        assert_eq!(
+            state.pane_sessions[&2].path, "/tmp/goble-project",
+            "a chosen project still overrides the fallback"
+        );
+    }
+
+    /// 1346: a pane created without a project starts in home.
+    #[test]
+    fn a_pane_without_a_project_starts_in_home() {
+        assert_eq!(default_pane_path("", None), home_workspace_path());
+        assert_eq!(
+            default_pane_path("not-a-known-project", None),
+            home_workspace_path()
+        );
     }
 
     /// The real environment's home directory collapses the same way its

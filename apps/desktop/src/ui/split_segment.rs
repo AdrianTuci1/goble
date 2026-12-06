@@ -56,42 +56,35 @@ fn fill_segment(
         renderer.fill_rounded_rect(bounds, fill, radius);
         return;
     }
-    let left = corners == SegmentCorners::Left;
-    if left {
-        renderer.fill_rounded_rect(
-            rectf(bounds.min_x(), bounds.min_y(), radius * 2.0, bounds.height()),
-            fill,
-            radius,
-        );
-        renderer.fill_rect(
-            rectf(
-                bounds.min_x() + radius,
-                bounds.min_y(),
-                (bounds.width() - radius).max(0.0),
-                bounds.height(),
-            ),
-            fill,
-        );
-    } else {
-        renderer.fill_rect(
-            rectf(
-                bounds.min_x(),
-                bounds.min_y(),
-                (bounds.width() - radius).max(0.0),
-                bounds.height(),
-            ),
-            fill,
-        );
-        renderer.fill_rounded_rect(
-            rectf(
-                bounds.max_x() - radius * 2.0,
-                bounds.min_y(),
-                radius * 2.0,
-                bounds.height(),
-            ),
-            fill,
-            radius,
-        );
+    // Paint the whole segment rounded, then square off the seam side. Painting
+    // a rounded half plus a square half leaves a notch at the divider (the
+    // rounded half also rounds its inner corners); overlaying a square band on
+    // the seam keeps the outer end round and the divider edge flush.
+    renderer.fill_rounded_rect(bounds, fill, radius);
+    match corners {
+        SegmentCorners::Left => {
+            renderer.fill_rect(
+                rectf(
+                    bounds.min_x() + radius,
+                    bounds.min_y(),
+                    (bounds.width() - radius).max(0.0),
+                    bounds.height(),
+                ),
+                fill,
+            );
+        }
+        SegmentCorners::Right => {
+            renderer.fill_rect(
+                rectf(
+                    bounds.min_x(),
+                    bounds.min_y(),
+                    (bounds.width() - radius).max(0.0),
+                    bounds.height(),
+                ),
+                fill,
+            );
+        }
+        SegmentCorners::All => {}
     }
 }
 

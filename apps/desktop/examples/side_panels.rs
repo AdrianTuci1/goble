@@ -77,16 +77,18 @@ enum Scene {
     File,
     Terminal,
     Topbar,
+    TabsFull,
 }
 
 impl Scene {
-    fn all() -> [Self; 5] {
+    fn all() -> [Self; 6] {
         [
             Self::Overview,
             Self::Review,
             Self::File,
             Self::Terminal,
             Self::Topbar,
+            Self::TabsFull,
         ]
     }
 
@@ -97,6 +99,7 @@ impl Scene {
             Self::File => "file",
             Self::Terminal => "terminal",
             Self::Topbar => "topbar",
+            Self::TabsFull => "tabs-full",
         }
     }
 
@@ -107,6 +110,7 @@ impl Scene {
             Self::File => "File panel (one file open)",
             Self::Terminal => "Terminal panel",
             Self::Topbar => "General side-panel topbar",
+            Self::TabsFull => "General topbar · full tab strip (+ exactly 30 pt)",
         }
     }
 
@@ -277,6 +281,23 @@ fn build_scene(app: &AppContext, scene: Scene) -> anyhow::Result<BuiltScene> {
                     SideTabKind::Agent,
                     SideTabKind::Files,
                     SideTabKind::Review,
+                ];
+                s.side_file = None;
+                s.side_file_tab = None;
+                s.active_side_tab = 2;
+            }
+            Scene::TabsFull => {
+                // Six distinct kinds at a narrow split overflow the measured
+                // strip, so the shot proves the `+` stops exactly 30 pt before
+                // the window controls and the chips clip/scroll behind it.
+                s.side_split_ratio = 0.33;
+                s.side_tabs = vec![
+                    SideTabKind::Terminal,
+                    SideTabKind::Agent,
+                    SideTabKind::Files,
+                    SideTabKind::Review,
+                    SideTabKind::Browser,
+                    SideTabKind::TaskOutput,
                 ];
                 s.side_file = None;
                 s.side_file_tab = None;
@@ -1070,7 +1091,7 @@ fn paint_guides(
                 vline(&mut r, app, first.x, body_y, panel.max_y() - body_y);
             }
         }
-        Scene::Topbar => {
+        Scene::Topbar | Scene::TabsFull => {
             tag(
                 &mut r,
                 app,
@@ -1152,7 +1173,7 @@ fn render_scene(app: &AppContext, scene: Scene) -> anyhow::Result<Shot> {
             commands = render_frame(&mut root, app, None);
             metrics = detect_metrics(&commands, app, scene);
         }
-        Scene::Topbar => {
+        Scene::Topbar | Scene::TabsFull => {
             // Hover the last chip so its close affordance is in the shot; the
             // pointer position is the chip text the real element drew.
             let cursor = commands.iter().find_map(|command| match command {

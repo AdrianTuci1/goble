@@ -28,6 +28,7 @@ use; the measured variants print the frame bounds those constants produced.
 | File (one file open) | [`file-dark.png`](side-panels/file-dark.png) | [`file-light.png`](side-panels/file-light.png) | [`file-measured-dark.png`](side-panels/file-measured-dark.png) | [`file-measured-light.png`](side-panels/file-measured-light.png) |
 | Terminal | [`terminal-dark.png`](side-panels/terminal-dark.png) | [`terminal-light.png`](side-panels/terminal-light.png) | [`terminal-measured-dark.png`](side-panels/terminal-measured-dark.png) | [`terminal-measured-light.png`](side-panels/terminal-measured-light.png) |
 | General topbar | [`topbar-dark.png`](side-panels/topbar-dark.png) | [`topbar-light.png`](side-panels/topbar-light.png) | [`topbar-measured-dark.png`](side-panels/topbar-measured-dark.png) | [`topbar-measured-light.png`](side-panels/topbar-measured-light.png) |
+| General topbar · full strip (`+` at 30 pt) | [`tabs-full-dark.png`](side-panels/tabs-full-dark.png) | [`tabs-full-light.png`](side-panels/tabs-full-light.png) | [`tabs-full-measured-dark.png`](side-panels/tabs-full-measured-dark.png) | [`tabs-full-measured-light.png`](side-panels/tabs-full-measured-light.png) |
 
 ## What each frame is
 
@@ -42,7 +43,8 @@ use; the measured variants print the frame bounds those constants produced.
 - **Review** — the real `build_review_tab` over a temporary git repository
   with three changed files (two tracked edits and one untracked document). It
   shows the Review tab's own 36 pt row (`Uncommitted` selector, `+13/−3`
-  totals, the 28 pt Commit split, kebab/search/sidebar controls), the diff
+  totals, the real Automations-New Commit split — label + chevron-down in one
+  accent casing at a 28 pt segment height — kebab/search/sidebar controls), the diff
   column with an expanded `side-panels.md` card and an expanded `panels.rs`
   card, a folded `theme.rs` card, and the right-hand `Files Changed` rail
   (40% of the panel, clamped 200–420 pt; measured 226 pt here). There is no
@@ -51,7 +53,11 @@ use; the measured variants print the frame bounds those constants produced.
 - **File** — the real `build_side_file_surface` with the workspace tree open:
   the FileTab topbar (full path title, tree toggle, `⋮`, diff, reload and
   panel/sidebar controls), the 252 pt explorer column, the 1 pt divider, and
-  the syntax-coloured viewer with its five-digit line-number gutter.
+  the syntax-coloured viewer with its five-digit line-number gutter. The tab
+  chip wears the file's own Rust type glyph (the Files-tree asset), the page
+  and the tree paint the app `Bg`, and the tree rows draw only each entry's
+  basename. The sidebar's trailing 1 px rule and resize edge are unchanged
+  behind the panel.
 - **Terminal** — the real `build_terminal_dock` in the panel with a real
   `TerminalSession` screen. The frame selects a shell line (drag selection) and
   opens the live right-click `Copy`/`Paste` menu through the terminal's own
@@ -104,6 +110,8 @@ is **25 pt** (the sheet prints the measured 25).
 | Close `×` (`TAB_CLOSE_SIZE`) | **14** (overlays the trailing label, adds no width) |
 | Chip radius | height / 2 = **12.5** |
 | Add `+` | **28 × 28**, radius **7**, glyph **14** |
+| `+` → chip gap while room remains | **4** (`TAB_STRIP_ADD_GAP`) |
+| `+` → trailing control group when full | **30** exactly (`TAB_STRIP_TRAILING_GAP`) |
 | Maximize / close control | **30 × 30**, radius **15**, glyph **14** |
 
 ### Overview (`build_overview_content`)
@@ -187,3 +195,18 @@ right-click events through the real event handlers, then rasterizes. It writes
 the same `metrics.txt` on every run. No app behaviour is changed by the sheet;
 the only library edits are `pub` re-exports of the geometry constants the
 generator and this document quote.
+
+## Full-window companion shots
+
+The side-panel sheets crop to the panel. Two full-window shots keep the sidebar
+edge in frame so the 1 px trailing rule and its drag affordance can be checked
+next to the File panel, and show the full strip at rest/overflow:
+
+- File panel + sidebar rule: [`side-polish-file-dark.png`](../previews/side-polish-file-dark.png),
+  [`side-polish-file-light.png`](../previews/side-polish-file-light.png)
+- Overflowing strip (`+` exactly 30 pt before the controls):
+  [`side-polish-tabs-full-dark.png`](../previews/side-polish-tabs-full-dark.png),
+  [`side-polish-tabs-full-light.png`](../previews/side-polish-tabs-full-light.png)
+
+Generator: `apps/desktop/examples/side_panel_polish_preview.rs`
+Run: `cargo run -p goble-app --example side_panel_polish_preview`

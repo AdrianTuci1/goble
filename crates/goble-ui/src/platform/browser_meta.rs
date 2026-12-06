@@ -20,6 +20,15 @@ pub struct BrowserMeta {
     pub title: String,
     /// The page's favicon, once the page has supplied one.
     pub favicon: Option<BrowserFavicon>,
+    /// Whether the native WebView can move back in its own history. The winit
+    /// loop refreshes it from Wry after every frame, so the Browser topbar's
+    /// Back control is disabled exactly when the platform says there is no
+    /// previous page.
+    #[serde(default)]
+    pub can_go_back: bool,
+    /// Whether the native WebView can move forward in its own history.
+    #[serde(default)]
+    pub can_go_forward: bool,
 }
 
 /// One decoded favicon ready to be drawn as a square image.

@@ -110,8 +110,95 @@ impl Element for FaviconIcon {
 
 /// 1007: the Browser tab's single thin chrome bar.
 pub(crate) const BROWSER_BAR_HEIGHT: f32 = 36.0;
-/// The URL pill's minimum height inside that bar.
+/// The URL field's minimum height inside that bar: the standard 32 pt control.
 pub(crate) const BROWSER_URL_MIN_HEIGHT: f32 = 32.0;
+/// The Browser topbar's five controls, in order. The URL field is the middle
+/// one; the four icon-only controls share the side-panel topbar's 26 pt box.
+#[allow(dead_code)] // quoted by the topbar acceptance test.
+pub(crate) const BROWSER_TOPBAR_CONTROLS: [&str; 5] =
+    ["Back", "Forward", "Reload", "URL", "Open external"];
+/// The side-panel topbar's icon-control box and glyph, matching the Terminal
+/// and Files tab controls.
+const BROWSER_CONTROL_SIZE: f32 = 26.0;
+const BROWSER_CONTROL_ICON: f32 = 14.0;
+const BROWSER_CONTROL_RADIUS: f32 = 6.0;
+const BROWSER_CONTROL_SPACING: f32 = 2.0;
+const BROWSER_BAR_SPACING: f32 = 6.0;
+
+/// Commit an address typed into the Browser URL field. A bare host becomes
+/// `https://host`; localhost (and the loopback literals) keep `http://` because
+/// that is what a local dev server serves; an explicit scheme is left alone so
+/// `file:`/`about:` reach the WebView unchanged; paths, ports, queries and
+/// fragments are preserved. `None` for an empty field.
+pub(crate) fn normalize_browser_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return Some(trimmed.to_string());
+    }
+    if let Some(rest) = trimmed.strip_prefix("//") {
+        return Some(format!("https://{rest}"));
+    }
+    // `localhost:3000` is a host and port, not a `localhost:` scheme; any
+    // other explicit scheme (about:, file:, data:) is a real URL already.
+    if explicit_scheme(&lower) {
+        return Some(trimmed.to_string());
+    }
+    let authority = lower.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority
+        .strip_prefix('[')
+        .map(|rest| rest.split(']').next().unwrap_or(rest))
+        .unwrap_or_else(|| authority.split(':').next().unwrap_or(authority));
+    let local =
+        host == "localhost" || host == "127.0.0.1" || host == "::1" || host.ends_with(".localhost");
+    let scheme = if local { "http" } else { "https" };
+    Some(format!("{scheme}://{trimmed}"))
+}
+
+/// Whether `url` starts with an explicit URI scheme. A host:port such as
+/// `localhost:3000` or `example.com:8080` is not a scheme (the part after the
+/// colon starts with a digit), so it still receives the bare-host prefix.
+fn explicit_scheme(url: &str) -> bool {
+    let Some((scheme, rest)) = url.split_once(':') else {
+        return false;
+    };
+    let mut chars = scheme.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !first.is_ascii_alphabetic() {
+        return false;
+    }
+    if !chars.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '+' | '-' | '.')) {
+        return false;
+    }
+    !rest.chars().next().is_some_and(|ch| ch.is_ascii_digit())
+}
+
+/// Enter in the URL field: normalize the draft, make it the live URL (which is
+/// what loads the native page on the next paint), and leave the field at rest.
+fn commit_browser_url(
+    live: &Rc<RefCell<String>>,
+    draft: &Rc<RefCell<String>>,
+    focused: &Rc<RefCell<bool>>,
+    select_all: &Rc<RefCell<bool>>,
+    caret: &Rc<RefCell<usize>>,
+    scroll: &Rc<RefCell<f32>>,
+) {
+    let Some(next) = normalize_browser_url(&draft.borrow()) else {
+        *focused.borrow_mut() = false;
+        return;
+    };
+    *caret.borrow_mut() = next.chars().count();
+    *scroll.borrow_mut() = 0.0;
+    *select_all.borrow_mut() = false;
+    *draft.borrow_mut() = next.clone();
+    *live.borrow_mut() = next;
+    *focused.borrow_mut() = false;
+}
 
 pub(crate) fn build_browser_tab(app: &AppContext, state: &UiSnapshot) -> Box<dyn Element> {
     let current_url = state.browser_url.borrow().clone();
@@ -123,16 +210,34 @@ pub(crate) fn build_browser_tab(app: &AppContext, state: &UiSnapshot) -> Box<dyn
     let url = state.browser_url.clone();
     let draft = state.browser_url_draft.clone();
     let focused = state.browser_url_focused.clone();
+    let caret = state.browser_url_caret.clone();
+    let scroll = state.browser_url_scroll.clone();
+    let select_all = state.browser_url_select_all.clone();
     // Keep the draft in step with the live URL whenever the field is not being
-    // edited (a new tab, back/forward, a restored conversation).
+    // edited (a new tab, back/forward, a restored conversation). The caret
+    // follows that resting value so the next focus lands at its end.
     if !*focused.borrow() {
-        *draft.borrow_mut() = shown_url.clone();
+        let resting = shown_url.clone();
+        if *draft.borrow() != resting {
+            *draft.borrow_mut() = resting.clone();
+        }
+        *caret.borrow_mut() = resting.chars().count();
+        *scroll.borrow_mut() = 0.0;
+        *select_all.borrow_mut() = false;
     }
     let draft_for_change = draft.clone();
+    let select_for_change = select_all.clone();
     let focus_for_change = focused.clone();
+    let select_for_focus = select_all.clone();
     let draft_for_submit = draft.clone();
     let live_for_submit = url.clone();
     let focus_for_submit = focused.clone();
+    let select_for_submit = select_all.clone();
+    let caret_for_submit = caret.clone();
+    let scroll_for_submit = scroll.clone();
+    let caret_for_change = caret.clone();
+    let scroll_for_change = scroll.clone();
+    let select_for_caret = select_all.clone();
     // Enter commits the draft: the live URL changes, which makes the native
     // view load it; typing itself never navigates.
     let field = TextInput::new()
@@ -140,72 +245,114 @@ pub(crate) fn build_browser_tab(app: &AppContext, state: &UiSnapshot) -> Box<dyn
         .with_placeholder("https://")
         .with_plain(true)
         .with_full_width(true)
+        .with_line_scroll(true)
+        .with_caret(*caret.borrow())
+        .with_scroll(*scroll.borrow())
+        .with_select_all(*select_all.borrow())
         .with_font_size(13.0)
         .with_focused(*focused.borrow())
-        .with_on_change(move |value| *draft_for_change.borrow_mut() = value)
-        .with_on_focus_change(move |gained| *focus_for_change.borrow_mut() = gained)
+        .with_on_change(move |value| {
+            *draft_for_change.borrow_mut() = value;
+            *select_for_change.borrow_mut() = false;
+        })
+        .with_on_caret_change(move |next_caret, next_scroll, selected| {
+            *caret_for_change.borrow_mut() = next_caret;
+            *scroll_for_change.borrow_mut() = next_scroll;
+            *select_for_caret.borrow_mut() = selected;
+        })
+        .with_on_focus_change(move |gained| {
+            *focus_for_change.borrow_mut() = gained;
+            // A URL bar selects its whole value when it takes focus, so the
+            // first typed character replaces the old address.
+            *select_for_focus.borrow_mut() = gained;
+        })
         .with_on_submit(move || {
-            let next = draft_for_submit.borrow().clone();
-            *live_for_submit.borrow_mut() = next;
-            *focus_for_submit.borrow_mut() = false;
+            commit_browser_url(
+                &live_for_submit,
+                &draft_for_submit,
+                &focus_for_submit,
+                &select_for_submit,
+                &caret_for_submit,
+                &scroll_for_submit,
+            );
         })
         .finish();
+    let (can_go_back, can_go_forward) = {
+        // The element tree and the native WebView share one page record; the
+        // winit loop writes Wry's history availability into it after a frame.
+        let meta = app.window_control.browser_meta_handle();
+        let meta = meta.borrow();
+        (meta.can_go_back, meta.can_go_forward)
+    };
     let control_back = app.window_control.clone();
     let control_forward = app.window_control.clone();
     let control_reload = app.window_control.clone();
+    let external_url = url.clone();
     let left = Flex::row()
         .with_main_axis_size(MainAxisSize::Min)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_spacing(8.0)
-        .with_child(TooltipButton::new(app, "arrow-left", "Back", move || {
-            control_back.browser_back()
-        }))
-        .with_child(TooltipButton::new(app, "arrow-right", "Forward", move || {
-            control_forward.browser_forward()
-        }))
-        .with_child(TooltipButton::new(app, "refresh", "Reload", move || {
-            control_reload.browser_reload()
-        }))
+        .with_spacing(BROWSER_CONTROL_SPACING)
+        .with_child(TooltipButton::new(
+            app,
+            "arrow-left",
+            "Back",
+            !can_go_back,
+            move || control_back.browser_back(),
+        ))
+        .with_child(TooltipButton::new(
+            app,
+            "arrow-right",
+            "Forward",
+            !can_go_forward,
+            move || control_forward.browser_forward(),
+        ))
+        .with_child(TooltipButton::new(
+            app,
+            "refresh",
+            "Reload",
+            false,
+            move || control_reload.browser_reload(),
+        ))
         .finish();
-    // One rounded field: sliders mark + plain input, single 1 px casing.
-    let url_pill = Container::new(
+    let focused_now = *focused.borrow();
+    // The standard field casing: 32 pt, 8 pt radius, 1 px hairline that turns
+    // to the focus token while the field owns the keyboard. The address itself
+    // is a bare, scrolling one-line TextInput inside it.
+    let url_field = Container::new(
         Flex::row()
             .with_main_axis_size(MainAxisSize::Max)
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
-            .with_spacing(10.0)
-            .with_child(
-                Icon::new("sliders-two")
-                    .with_size(14.0)
-                    .with_theme_color(ColorToken::Muted, app)
-                    .finish(),
-            )
             .with_child(Expanded::new(field).finish())
             .finish(),
     )
     .with_background(Fill::Solid(app.theme.color(ColorToken::SurfaceRaised)))
-    .with_border(Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)))
-    .with_corner_radius(BROWSER_URL_MIN_HEIGHT / 2.0)
-    .with_padding(EdgeInsets::new(12.0, 0.0, 12.0, 0.0))
+    .with_border(Border::all(1.0).with_border_color(if focused_now {
+        app.theme.color(ColorToken::Focus)
+    } else {
+        app.theme.color(ColorToken::Border)
+    }))
+    .with_corner_radius(app.theme.radius_px())
+    .with_padding(EdgeInsets::new(10.0, 0.0, 10.0, 0.0))
     .finish();
-    let url_pill = goble_ui::elements::ConstrainedBox::new(url_pill)
+    let url_field = goble_ui::elements::ConstrainedBox::new(url_field)
         .with_height(BROWSER_URL_MIN_HEIGHT)
         .finish();
-    let right = Flex::row()
-        .with_main_axis_size(MainAxisSize::Min)
-        .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_spacing(10.0)
-        .with_child(TooltipButton::new(app, "archive-arrow-down", "Download", || {}))
-        .with_child(TooltipButton::new(app, "globe", "Translate", || {}))
-        .with_child(TooltipButton::new(app, "image", "Screenshot", || {}))
-        .with_child(TooltipButton::new(app, "link", "Open in browser", || {}))
-        .finish();
+    let external = TooltipButton::new(app, "link", "Open external", false, move || {
+        let current = external_url.borrow().clone();
+        if current.trim().is_empty() {
+            return;
+        }
+        if let Err(error) = crate::state::open_external_url(&current) {
+            log::warn!("Browser external open refused {current}: {error}");
+        }
+    });
     let bar = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_spacing(10.0)
+        .with_spacing(BROWSER_BAR_SPACING)
         .with_child(left)
-        .with_child(Expanded::new(url_pill).finish())
-        .with_child(right)
+        .with_child(Expanded::new(url_field).finish())
+        .with_child(external)
         .finish();
     let bar = Container::new(bar)
         .with_padding(EdgeInsets::new(10.0, 2.0, 10.0, 2.0))
@@ -347,15 +494,25 @@ impl TooltipButton {
         app: &AppContext,
         icon: &'static str,
         tooltip: &str,
+        disabled: bool,
         on_click: impl FnMut() + 'static,
     ) -> Box<dyn Element> {
+        // Enabled controls use primary ink; an unavailable Back/Forward dims
+        // to the muted token and takes no press, exactly like the app's other
+        // icon-only topbar controls.
+        let color = if disabled {
+            ColorToken::Muted
+        } else {
+            ColorToken::Text
+        };
         let icon = Icon::new(icon)
-            .with_size(13.0)
-            .with_theme_color(ColorToken::Muted, app)
+            .with_size(BROWSER_CONTROL_ICON)
+            .with_theme_color(color, app)
             .finish();
         let button = goble_ui::elements::TopbarButton::new(icon)
-            .with_size(24.0)
-            .with_corner_radius(6.0)
+            .with_size(BROWSER_CONTROL_SIZE)
+            .with_corner_radius(BROWSER_CONTROL_RADIUS)
+            .with_disabled(disabled)
             .with_on_click(on_click)
             .finish();
         goble_ui::elements::Tooltip::new(button, tooltip.to_string())
@@ -400,8 +557,17 @@ impl Element for TooltipButton {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+
+    use goble_core::store::Store;
+    use goble_desktop_service::{DesktopState, ThreadStore};
     use goble_ui::elements::{LayoutContext, PaintContext, SizeConstraint};
     use goble_ui::geometry::{vec2f, Vector2F};
+    use goble_ui::render::RenderCommand;
+    use goble_ui::test_util::render_element;
+
+    use crate::root_view::RootView;
+    use crate::state::SideTabKind;
 
     /// A child that fills whatever box the browser surface offers, so the test
     /// reads the surface's own recorded native-view bounds rather than a
@@ -426,7 +592,7 @@ mod tests {
     }
 
     #[test]
-    fn the_browser_chrome_is_thin_with_a_minimum_url_pill() {
+    fn the_browser_chrome_is_thin_with_a_standard_url_field() {
         assert_eq!(BROWSER_BAR_HEIGHT, 36.0);
         assert_eq!(BROWSER_URL_MIN_HEIGHT, 32.0);
     }
@@ -453,5 +619,300 @@ mod tests {
         assert_eq!(rect.min_y(), 47.0);
         assert_eq!(rect.width(), area.x);
         assert_eq!(rect.height(), area.y);
+    }
+
+    #[test]
+    fn a_bare_host_becomes_https_and_paths_survive() {
+        assert_eq!(
+            normalize_browser_url("example.com").as_deref(),
+            Some("https://example.com")
+        );
+        assert_eq!(
+            normalize_browser_url("  example.com/docs?q=1#top  ").as_deref(),
+            Some("https://example.com/docs?q=1#top")
+        );
+        assert_eq!(
+            normalize_browser_url("www.example.com:8443/a").as_deref(),
+            Some("https://www.example.com:8443/a")
+        );
+    }
+
+    #[test]
+    fn localhost_keeps_http_and_an_explicit_scheme_is_untouched() {
+        assert_eq!(
+            normalize_browser_url("localhost:3000").as_deref(),
+            Some("http://localhost:3000")
+        );
+        assert_eq!(
+            normalize_browser_url("localhost:3000/preview").as_deref(),
+            Some("http://localhost:3000/preview")
+        );
+        assert_eq!(
+            normalize_browser_url("127.0.0.1:8080/x").as_deref(),
+            Some("http://127.0.0.1:8080/x")
+        );
+        assert_eq!(
+            normalize_browser_url("http://localhost:3000").as_deref(),
+            Some("http://localhost:3000")
+        );
+        assert_eq!(
+            normalize_browser_url("HTTPS://Example.COM/a").as_deref(),
+            Some("HTTPS://Example.COM/a")
+        );
+        assert_eq!(
+            normalize_browser_url("about:blank").as_deref(),
+            Some("about:blank")
+        );
+        assert_eq!(normalize_browser_url("   "), None);
+    }
+
+    #[test]
+    fn enter_commits_the_normalized_url_and_rests_the_field() {
+        let live = Rc::new(RefCell::new(String::new()));
+        let draft = Rc::new(RefCell::new("example.com/a".to_string()));
+        let focused = Rc::new(RefCell::new(true));
+        let select_all = Rc::new(RefCell::new(true));
+        let caret = Rc::new(RefCell::new(4));
+        let scroll = Rc::new(RefCell::new(12.0));
+        commit_browser_url(&live, &draft, &focused, &select_all, &caret, &scroll);
+        assert_eq!(*live.borrow(), "https://example.com/a");
+        assert_eq!(*draft.borrow(), "https://example.com/a");
+        assert!(!*focused.borrow());
+        assert!(!*select_all.borrow());
+        assert_eq!(*caret.borrow(), "https://example.com/a".chars().count());
+        assert_eq!(*scroll.borrow(), 0.0);
+    }
+
+    #[test]
+    fn wry_history_availability_reaches_the_shared_page_record() {
+        let control = WindowControl::default();
+        let meta = control.browser_meta_handle();
+        assert!(!meta.borrow().can_go_back);
+        assert!(!meta.borrow().can_go_forward);
+        control.note_browser_history(true, false);
+        assert!(meta.borrow().can_go_back);
+        assert!(!meta.borrow().can_go_forward);
+        control.note_browser_history(false, true);
+        assert!(!meta.borrow().can_go_back);
+        assert!(meta.borrow().can_go_forward);
+    }
+
+    /// The Browser tab's own topbar has exactly the five controls in order:
+    /// Back, Forward, Reload, the editable URL, and Open external. The four
+    /// icons are 26 pt side-panel topbar controls; unavailable history dims.
+    #[test]
+    fn the_browser_topbar_is_exactly_five_controls_in_order() {
+        assert_eq!(BROWSER_TOPBAR_CONTROLS.len(), 5);
+        let dir = tempfile::tempdir().expect("temp thread-store dir");
+        let desktop = Arc::new(DesktopState::new(
+            Store::open_in_memory().expect("in-memory store"),
+            ThreadStore::new(dir.path()).expect("thread store"),
+        ));
+        let app = AppContext::default();
+        let view = RootView::new(&app, &desktop, None);
+        {
+            let state = view.state_rc();
+            let mut s = state.borrow_mut();
+            s.show_workspace_choice = false;
+            s.show_llm_key_banner = false;
+            s.show_onboarding_tip = false;
+            s.crons_open = false;
+            s.right_sidebar_open = true;
+            s.side_split_ratio = 0.5;
+            s.side_tabs = vec![SideTabKind::Browser];
+            s.active_side_tab = 0;
+            *s.browser_url.borrow_mut() = "https://www.google.com/".to_string();
+            *s.browser_url_draft.borrow_mut() = "https://www.google.com/".to_string();
+            *s.browser_url_focused.borrow_mut() = false;
+        }
+        let mut root: Box<dyn Element> = Box::new(view);
+        let commands = render_element(&mut root, vec2f(1400.0, 900.0), &app);
+
+        let url_origin = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. }
+                    if text == "https://www.google.com/" =>
+                {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the URL field draws the current URL: {commands:?}"));
+
+        // The browser bar's own band: the URL run is vertically centred in the
+        // 36 pt bar, so a tight band around it holds only that bar's icons.
+        let mut icons: Vec<(f32, String, goble_ui::color::ColorU)> = commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawIcon {
+                    name,
+                    origin,
+                    color,
+                    ..
+                } if (origin.y - url_origin.y).abs() <= 14.0
+                    && origin.x >= url_origin.x - 150.0 =>
+                {
+                    Some((origin.x, name.clone(), *color))
+                }
+                _ => None,
+            })
+            .collect();
+        icons.sort_by(|left, right| left.0.total_cmp(&right.0));
+        let names: Vec<&str> = icons.iter().map(|(_, name, _)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["arrow-left", "arrow-right", "refresh", "link"],
+            "the topbar's four icon-only controls, in order"
+        );
+        // Exactly five controls: the four icons plus the URL field, and nothing
+        // else in the bar (no stop/download/translate/screenshot or extra menu).
+        assert_eq!(
+            BROWSER_TOPBAR_CONTROLS,
+            ["Back", "Forward", "Reload", "URL", "Open external"]
+        );
+        assert!(
+            icons
+                .windows(2)
+                .all(|pair| pair[1].0 - pair[0].0 >= BROWSER_CONTROL_SIZE),
+            "each icon is a 26 pt control"
+        );
+        let url_x = url_origin.x;
+        assert!(
+            icons[2].0 < url_x && url_x < icons[3].0,
+            "the URL sits between Reload and Open external"
+        );
+
+        // Both history directions are unavailable in this frame: Back and
+        // Forward dim to muted ink (Reload stays primary ink).
+        let muted = app.theme.color(ColorToken::Muted);
+        let text = app.theme.color(ColorToken::Text);
+        assert_eq!(icons[0].2, muted, "unavailable Back is dimmed");
+        assert_eq!(icons[1].2, muted, "unavailable Forward is dimmed");
+        assert_eq!(icons[2].2, text, "Reload stays available");
+        assert_eq!(icons[3].2, text, "Open external stays available");
+
+        // A real Wry history update lights the Back control up.
+        app.window_control.note_browser_history(true, false);
+        let commands = render_element(&mut root, vec2f(1400.0, 900.0), &app);
+        let url_origin = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. }
+                    if text == "https://www.google.com/" =>
+                {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the URL field is drawn");
+        let back = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawIcon {
+                    name,
+                    origin,
+                    color,
+                    ..
+                } if name == "arrow-left" && (origin.y - url_origin.y).abs() <= 14.0 => {
+                    Some(*color)
+                }
+                _ => None,
+            })
+            .expect("Back is drawn");
+        assert_eq!(back, text, "available Back uses primary ink");
+    }
+
+    /// The URL field is a real editable field: a press focuses it and selects
+    /// the whole current URL, typing replaces that selection, and Enter
+    /// normalizes the draft and makes it the live URL (which loads the page).
+    #[test]
+    fn the_url_field_focuses_selects_types_and_commits_on_enter() {
+        let dir = tempfile::tempdir().expect("temp thread-store dir");
+        let desktop = Arc::new(DesktopState::new(
+            Store::open_in_memory().expect("in-memory store"),
+            ThreadStore::new(dir.path()).expect("thread store"),
+        ));
+        let app = AppContext::default();
+        let view = RootView::new(&app, &desktop, None);
+        let state = view.state_rc();
+        {
+            let mut s = state.borrow_mut();
+            s.show_workspace_choice = false;
+            s.show_llm_key_banner = false;
+            s.show_onboarding_tip = false;
+            s.crons_open = false;
+            s.right_sidebar_open = true;
+            s.side_split_ratio = 0.5;
+            s.side_tabs = vec![SideTabKind::Browser];
+            s.active_side_tab = 0;
+            *s.browser_url.borrow_mut() = "https://www.google.com/".to_string();
+            *s.browser_url_draft.borrow_mut() = "https://www.google.com/".to_string();
+            *s.browser_url_focused.borrow_mut() = false;
+            *s.browser_url_select_all.borrow_mut() = false;
+        }
+        let mut root: Box<dyn Element> = Box::new(view);
+        let commands = render_element(&mut root, vec2f(1400.0, 900.0), &app);
+        let url_origin = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. }
+                    if text == "https://www.google.com/" =>
+                {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the URL is drawn");
+        let mut ctx = goble_ui::elements::EventContext::default();
+        let press = goble_ui::event::DispatchedEvent::MouseDown {
+            position: vec2f(url_origin.x + 2.0, url_origin.y + 6.0),
+            button: goble_ui::event::BUTTON_PRIMARY,
+        };
+        assert!(root.dispatch_event(&press, &mut ctx, &app));
+        assert!(*state.borrow().browser_url_focused.borrow());
+        assert!(
+            *state.borrow().browser_url_select_all.borrow(),
+            "focusing the URL selects the whole address"
+        );
+
+        // The next frame paints that selection, then typing replaces it.
+        let commands = render_element(&mut root, vec2f(1400.0, 900.0), &app);
+        let selection = app.theme.color(ColorToken::Selection);
+        assert!(
+            commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::FillRect { color, .. } if *color == selection
+            )),
+            "the focused URL paints its selected run"
+        );
+        for key in "localhost:3000".chars() {
+            let typed = goble_ui::event::DispatchedEvent::KeyDown {
+                key: key.to_string(),
+                modifiers: Default::default(),
+            };
+            root.dispatch_event(&typed, &mut ctx, &app);
+        }
+        assert_eq!(
+            state.borrow().browser_url_draft.borrow().as_str(),
+            "localhost:3000"
+        );
+        assert!(!*state.borrow().browser_url_select_all.borrow());
+
+        let enter = goble_ui::event::DispatchedEvent::KeyDown {
+            key: "Enter".to_string(),
+            modifiers: Default::default(),
+        };
+        root.dispatch_event(&enter, &mut ctx, &app);
+        assert_eq!(
+            state.borrow().browser_url.borrow().as_str(),
+            "http://localhost:3000",
+            "Enter normalizes localhost for the native view to load"
+        );
+        assert_eq!(
+            state.borrow().browser_url_draft.borrow().as_str(),
+            "http://localhost:3000"
+        );
+        assert!(!*state.borrow().browser_url_focused.borrow());
     }
 }

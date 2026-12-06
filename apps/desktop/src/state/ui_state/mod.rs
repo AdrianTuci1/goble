@@ -994,6 +994,14 @@ pub struct UiState {
     pub browser_url_draft: Rc<RefCell<String>>,
     /// Whether the URL bar owns the keyboard.
     pub browser_url_focused: Rc<RefCell<bool>>,
+    /// The URL bar's insertion point and horizontal scroll, kept across the
+    /// per-frame element rebuild so Arrow/Home/End editing does not jump to
+    /// the end of the URL on every frame.
+    pub browser_url_caret: Rc<RefCell<usize>>,
+    pub browser_url_scroll: Rc<RefCell<f32>>,
+    /// Whether the whole URL is selected (the URL bar selects all on focus;
+    /// the first typed character replaces it).
+    pub browser_url_select_all: Rc<RefCell<bool>>,
     /// 1015/1017: the live page record the platform WebView writes. It is the
     /// same handle `WindowControl` holds (assigned in `RootView::new`), so a
     /// title or favicon update reaches this frame without a reopen.

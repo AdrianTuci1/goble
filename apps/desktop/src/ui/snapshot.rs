@@ -305,6 +305,9 @@ pub struct UiSnapshot {
     pub browser_url: std::rc::Rc<std::cell::RefCell<String>>,
     pub browser_url_draft: std::rc::Rc<std::cell::RefCell<String>>,
     pub browser_url_focused: std::rc::Rc<std::cell::RefCell<bool>>,
+    pub browser_url_caret: std::rc::Rc<std::cell::RefCell<usize>>,
+    pub browser_url_scroll: std::rc::Rc<std::cell::RefCell<f32>>,
+    pub browser_url_select_all: std::rc::Rc<std::cell::RefCell<bool>>,
     /// 1015: the active page's document title. Empty until the WebView reports
     /// one (or after navigation), when the chip falls back to the hostname.
     pub browser_title: String,

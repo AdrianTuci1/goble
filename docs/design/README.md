@@ -321,3 +321,11 @@ hamburger instead of the rail. The Settings sheet uses a full-height
 secondary rail (small muted heading, primary-text menu labels, no search field,
 no user footer, no row/section rules) and long 120 pt Interface Layout tiles
 with an 8 pt gap.
+
+## Design sheets PDF
+
+[`goble-design-sheets.pdf`](goble-design-sheets.pdf) collects every current
+sheet at full resolution, one image per page: the component catalog
+(`catalog/`), the side-panel surfaces (`side-panels/`) and the latest product
+previews (`previews/`). It is regenerated from those PNGs; the images remain the
+source files.

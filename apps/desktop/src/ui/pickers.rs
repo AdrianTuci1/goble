@@ -191,6 +191,11 @@ pub struct DiffFileDetail {
     /// The file was past the read cap, so the panel shows its name and counts
     /// without the diff body.
     pub truncated: bool,
+    /// The file has changes staged in the index (`git diff --cached`).
+    pub staged: bool,
+    /// The file has changes in the working tree (`git diff`), or is untracked.
+    /// A file edited after it was staged is both staged and unstaged.
+    pub unstaged: bool,
 }
 
 /// The working tree's changed files with their full diffs, plus the branch
@@ -238,6 +243,8 @@ struct GitDiffFile {
     hunks: Vec<Hunk>,
     binary: bool,
     truncated: bool,
+    staged: bool,
+    unstaged: bool,
 }
 
 /// Read the working tree's changed files together with their unified diffs.
@@ -259,6 +266,10 @@ fn diff_detail_with(cwd: &str, previous: Option<&DiffDetail>) -> Option<DiffDeta
 
 fn git_diff(cwd: &str) -> Option<GitDiff> {
     let root = repo_root(cwd)?;
+    // Which side of the index a change lives on. `git diff HEAD` can fold the
+    // two areas into one comparison, so the rail asks the index and the
+    // working tree directly; a partially staged file is honestly both.
+    let (staged_paths, unstaged_paths) = change_paths(&root);
     let mut sections: BTreeMap<String, RawDiffSection> = BTreeMap::new();
     collect_tracked_sections(&root, &mut sections);
 
@@ -270,6 +281,8 @@ fn git_diff(cwd: &str) -> Option<GitDiff> {
             let removed = hunks.iter().map(Hunk::removed).sum::<usize>() as u32;
             GitDiffFile {
                 absolute_path: root.join(&path).to_string_lossy().to_string(),
+                staged: staged_paths.contains(&path),
+                unstaged: unstaged_paths.contains(&path),
                 path,
                 added,
                 removed,
@@ -323,6 +336,8 @@ fn assemble_detail(read: GitDiff, previous: Option<&DiffDetail>) -> DiffDetail {
                 prepared,
                 binary: file.binary,
                 truncated: file.truncated,
+                staged: file.staged,
+                unstaged: file.unstaged,
             }
         })
         .collect();
@@ -445,6 +460,7 @@ fn untracked_detail(root: &Path, path: &str) -> GitDiffFile {
     let mut file = GitDiffFile {
         path: path.to_string(),
         absolute_path: absolute.to_string_lossy().to_string(),
+        unstaged: true,
         ..GitDiffFile::default()
     };
     let Ok(metadata) = std::fs::metadata(&absolute) else {
@@ -527,6 +543,30 @@ fn git_output(cwd: &str, args: &[&str]) -> Option<std::process::Output> {
         .output()
         .ok()?;
     output.status.success().then_some(output)
+}
+
+/// The paths whose changes sit in the index, and the paths whose changes sit
+/// in the working tree. Both reads are plain `git diff` names, so they answer
+/// for staged-only, unstaged-only and partially staged files alike; an unborn
+/// branch's staged files still appear because `--cached` compares against the
+/// empty tree. Untracked files are not in either diff and are added by the
+/// caller as unstaged.
+fn change_paths(root: &Path) -> (HashSet<String>, HashSet<String>) {
+    let staged = diff_name_paths(root, &["diff", "--cached", "--name-only", "-z", "--"]);
+    let unstaged = diff_name_paths(root, &["diff", "--name-only", "-z", "--"]);
+    (staged, unstaged)
+}
+
+fn diff_name_paths(root: &Path, args: &[&str]) -> HashSet<String> {
+    let Some(output) = git_output(&root.to_string_lossy(), args) else {
+        return HashSet::new();
+    };
+    output
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|raw| !raw.is_empty())
+        .map(|raw| String::from_utf8_lossy(raw).to_string())
+        .collect()
 }
 
 /// One row of `--numstat` output: `added\tremoved\tpath`, where a binary file
@@ -1217,6 +1257,51 @@ mod tests {
                 .iter()
                 .all(|line| line.kind == DiffLineKind::Added),
             "every line of a new file is an addition"
+        );
+    }
+
+    #[test]
+    fn the_diff_detail_marks_staged_and_unstaged_changes() {
+        if !git_available() {
+            return;
+        }
+        let repo = repository();
+        let cwd = repo.path().to_string_lossy().to_string();
+
+        // A staged edit and an untracked file are on opposite sides of the
+        // index; the rail reads the real diff names, not a guess from status.
+        std::fs::write(repo.path().join("tracked.txt"), "one\ntwo\n").unwrap();
+        git(repo.path(), &["add", "tracked.txt"]);
+        std::fs::write(repo.path().join("new.txt"), "gamma\n").unwrap();
+
+        let detail = diff_detail(&cwd).expect("a repository");
+        let tracked = detail
+            .files
+            .iter()
+            .find(|file| file.path == "tracked.txt")
+            .expect("the staged file");
+        assert!(tracked.staged, "the index holds the edit");
+        assert!(!tracked.unstaged, "the working tree matches the index");
+
+        let untracked = detail
+            .files
+            .iter()
+            .find(|file| file.path == "new.txt")
+            .expect("the untracked file");
+        assert!(!untracked.staged, "an untracked file is not in the index");
+        assert!(untracked.unstaged, "an untracked file is a working-tree change");
+
+        // Editing the staged file again gives it a second, unstaged diff.
+        std::fs::write(repo.path().join("tracked.txt"), "one\ntwo\nthree\n").unwrap();
+        let detail = diff_detail(&cwd).expect("a repository");
+        let tracked = detail
+            .files
+            .iter()
+            .find(|file| file.path == "tracked.txt")
+            .expect("the partially staged file");
+        assert!(
+            tracked.staged && tracked.unstaged,
+            "a file edited after staging has both sides: {tracked:?}"
         );
     }
 

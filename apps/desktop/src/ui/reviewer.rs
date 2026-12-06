@@ -23,7 +23,7 @@ use goble_ui::color::ColorU;
 use goble_ui::elements::diff::{DiffLineKind, Hunk};
 use goble_ui::elements::{
     file_icon_name, AppContext, Axis, Border, Button, ButtonVariant, ConstrainedBox, Container,
-    CrossAxisAlignment, Divider, EdgeInsets, Element, Empty, Expanded, Flex, HoverRow, Icon,
+    CrossAxisAlignment, EdgeInsets, Element, Empty, Expanded, Flex, HoverRow, Icon,
     LayoutContext, MainAxisSize, PaintContext, Point, PopupMenu, PopupMenuItem, PopupMenuPosition,
     ScrollState, Scrollable, SizeConstraint, Text, TextSpan, Tooltip, TooltipPosition,
 };
@@ -1458,6 +1458,12 @@ mod ui_tests {
 /// rows are text/badge led (type letter, filename, abbreviated path), with no
 /// per-row icon cluster; clicking a row selects that file in the stack. This is
 /// the one file-list rail — the diff stack beside it is not a second list.
+///
+/// FN: the rail is split into the index's files ("Staged changes") and the
+/// working tree's ("Changes"), each with its own empty state. A partially
+/// staged file is listed under both because its two diffs really are two
+/// changes. The sections share one scroll region, so a long list of either
+/// scrolls as one document.
 pub(crate) fn files_changed_rail(
     app: &AppContext,
     actions: &UiActions,
@@ -1465,90 +1471,150 @@ pub(crate) fn files_changed_rail(
     detail: &DiffDetail,
     selected: Option<&str>,
     width: f32,
+    scroll: Rc<RefCell<ScrollState>>,
 ) -> Box<dyn Element> {
-    let mut list = Flex::column()
+    let staged: Vec<&DiffFileDetail> = detail.files.iter().filter(|file| file.staged).collect();
+    let unstaged: Vec<&DiffFileDetail> = detail.files.iter().filter(|file| file.unstaged).collect();
+    let list = Flex::column()
         .with_main_axis_size(MainAxisSize::Min)
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .with_spacing(0.0);
-    for file in detail.files.iter() {
-        let path = file.path.clone();
-        let absolute = file.absolute_path.clone();
-        let sel = selected == Some(file.path.as_str());
-        let open_absolute = absolute.clone();
-        let on_diff = actions.on_diff_panel.clone();
-        let on_files = actions.on_open_file_side.clone();
-        let row = Flex::row()
-            .with_main_axis_size(MainAxisSize::Max)
-            .with_cross_axis_alignment(CrossAxisAlignment::Center)
-            .with_spacing(7.0)
-            .with_child(
-                FileTypeIcon::new(file_type_icon(&file.path), 16.0).finish(),
-            )
-            .with_child(
-                Text::new(status_of(file).letter())
-                    .with_font_family(FontFamily::Mono)
-                    .with_font_size(10.0)
-                    .with_theme_color(status_of(file).color(), app)
-                    .finish(),
-            )
-            .with_child(
-                Text::new(short_name(&file.path))
-                    .with_font_family(FontFamily::System)
-                    .with_font_size(13.0)
-                    .with_weight(FontWeight::SemiBold)
-                    .with_theme_color(ColorToken::Text, app)
-                    .with_max_lines(1)
-                    .finish(),
-            )
-            .with_child(
-                Expanded::new(
-                    Text::new(short_dir(&file.path))
-                        .with_font_family(FontFamily::System)
-                        .with_font_size(13.0)
-                        .with_theme_color(ColorToken::Muted, app)
-                        .with_max_lines(1)
-                        .finish(),
-                )
-                .finish(),
-            )
-            .finish();
-        // 471: flat full-bleed rows; no background at rest, only the hover/
-        // selected surface. The 1px rule is the row's only separator.
-        let row = HoverRow::new(
-            Container::new(row)
-                .with_padding(EdgeInsets::new(FILE_ROW_INSET, 9.0, FILE_ROW_INSET, 9.0))
-                .finish(),
-        )
-        .with_selected(sel)
-        .with_on_click(move || {
-            (on_diff.borrow_mut())(pane_id, DiffPanelAction::Select(Some(path.clone())));
-            // The file tab reads the real file, so the action carries the path
-            // on disk rather than git's repository-relative one.
-            (on_diff.borrow_mut())(pane_id, DiffPanelAction::OpenFileTab(open_absolute.clone()));
-        })
-        .finish();
-        list = list.with_child(row);
-    }
-    // 226: the rail is one full-height bordered column: a fixed header above a
-    // scroll region for the rows.
+        .with_spacing(0.0)
+        .with_child(rail_section(
+            app,
+            actions,
+            pane_id,
+            "Staged changes",
+            &staged,
+            selected,
+        ))
+        .with_child(rail_section(
+            app,
+            actions,
+            pane_id,
+            "Changes",
+            &unstaged,
+            selected,
+        ));
+    // FO: no horizontal rules here. The section title's spacing marks the
+    // blocks, the way the other sidebars separate their groups.
     let rail = Flex::column()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
         .with_child(
+            Expanded::new(
+                Scrollable::new(list.finish(), Axis::Vertical)
+                    .with_state(scroll)
+                    .finish(),
+            )
+            .finish(),
+        )
+        .finish();
+    ConstrainedBox::new(rail).with_width(width).finish()
+}
+
+/// One titled group of the rail: its files, or the smaller muted empty state.
+fn rail_section(
+    app: &AppContext,
+    actions: &UiActions,
+    pane_id: u64,
+    title: &str,
+    files: &[&DiffFileDetail],
+    selected: Option<&str>,
+) -> Box<dyn Element> {
+    let mut section = Flex::column()
+        .with_main_axis_size(MainAxisSize::Min)
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .with_spacing(0.0)
+        .with_child(
             Container::new(
-                Text::new("Files Changed")
+                Text::new(title)
                     .with_font_size(12.0)
+                    .with_line_height(16.0 / 12.0)
                     .with_weight(FontWeight::Medium)
                     .with_theme_color(ColorToken::Muted, app)
                     .finish(),
             )
-            .with_padding(EdgeInsets::new(0.0, 10.0, 0.0, 10.0))
+            .with_padding(EdgeInsets::new(10.0, 12.0, 10.0, 2.0))
+            .finish(),
+        );
+    if files.is_empty() {
+        section = section.with_child(
+            Container::new(
+                Text::new("No file changes")
+                    .with_font_size(11.0)
+                    .with_line_height(16.0 / 11.0)
+                    .with_theme_color(ColorToken::Muted, app)
+                    .finish(),
+            )
+            .with_padding(EdgeInsets::new(10.0, 0.0, 10.0, 8.0))
+            .finish(),
+        );
+    } else {
+        for file in files {
+            section = section.with_child(rail_row(app, actions, pane_id, file, selected));
+        }
+    }
+    section.finish()
+}
+
+fn rail_row(
+    app: &AppContext,
+    actions: &UiActions,
+    pane_id: u64,
+    file: &DiffFileDetail,
+    selected: Option<&str>,
+) -> Box<dyn Element> {
+    let path = file.path.clone();
+    let open_absolute = file.absolute_path.clone();
+    let on_diff = actions.on_diff_panel.clone();
+    let row = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(7.0)
+        .with_child(FileTypeIcon::new(file_type_icon(&file.path), 16.0).finish())
+        .with_child(
+            Text::new(status_of(file).letter())
+                .with_font_family(FontFamily::Mono)
+                .with_font_size(10.0)
+                .with_theme_color(status_of(file).color(), app)
+                .finish(),
+        )
+        .with_child(
+            Text::new(short_name(&file.path))
+                .with_font_family(FontFamily::System)
+                .with_font_size(13.0)
+                .with_weight(FontWeight::SemiBold)
+                .with_theme_color(ColorToken::Text, app)
+                .with_max_lines(1)
+                .finish(),
+        )
+        .with_child(
+            Expanded::new(
+                Text::new(short_dir(&file.path))
+                    .with_font_family(FontFamily::System)
+                    .with_font_size(13.0)
+                    .with_theme_color(ColorToken::Muted, app)
+                    .with_max_lines(1)
+                    .finish(),
+            )
             .finish(),
         )
-        .with_child(Divider::horizontal().finish())
-        .with_child(Expanded::new(Scrollable::new(list.finish(), Axis::Vertical).finish()).finish())
         .finish();
-    ConstrainedBox::new(rail).with_width(width).finish()
+    // 471: flat full-bleed rows; no background at rest, only the hover/
+    // selected surface. No rule between rows either.
+    HoverRow::new(
+        Container::new(row)
+            .with_padding(EdgeInsets::new(FILE_ROW_INSET, 9.0, FILE_ROW_INSET, 9.0))
+            .finish(),
+    )
+    .with_selected(selected == Some(file.path.as_str()))
+    .with_on_click(move || {
+        (on_diff.borrow_mut())(pane_id, DiffPanelAction::Select(Some(path.clone())));
+        // The file tab reads the real file, so the action carries the path
+        // on disk rather than git's repository-relative one.
+        (on_diff.borrow_mut())(pane_id, DiffPanelAction::OpenFileTab(open_absolute.clone()));
+    })
+    .finish()
 }
 
 fn short_name(path: &str) -> String {

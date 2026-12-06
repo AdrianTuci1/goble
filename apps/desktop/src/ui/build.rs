@@ -9631,4 +9631,186 @@ mod tests {
                 .any(|text| text == "No recent files in this workspace yet."));
         }
     }
+
+    /// 1318: the File topbar draws the path as segments; clicking a folder
+    /// segment opens a popover of its siblings, and choosing a file there
+    /// navigates the tab to it.
+    #[test]
+    fn the_file_topbar_breadcrumbs_open_siblings_and_navigate() {
+        let app = AppContext::default();
+        let (mut root, state, _dir, _desktop) = app_root_with_desktop();
+        let workspace = tempfile::tempdir().expect("workspace");
+        std::fs::create_dir_all(workspace.path().join("src")).unwrap();
+        std::fs::create_dir_all(workspace.path().join("docs")).unwrap();
+        std::fs::write(workspace.path().join("src/main.rs"), "fn main() {}\n").unwrap();
+        std::fs::write(workspace.path().join("src/lib.rs"), "pub fn lib() {}\n").unwrap();
+        std::fs::write(workspace.path().join("docs/notes.md"), "# Notes\n").unwrap();
+        std::fs::write(workspace.path().join("README.md"), "# Readme\n").unwrap();
+        let main_path = workspace.path().join("src/main.rs");
+        let readme = workspace.path().join("README.md");
+        {
+            let mut s = state.borrow_mut();
+            s.set_active_pane_path(workspace.path().to_string_lossy().to_string());
+            s.open_file_tab(main_path.to_string_lossy().to_string());
+            s.side_file_tree_open = false;
+        }
+        let size = vec2f(1200.0, 900.0);
+        let commands = render_element(&mut root, size, &app);
+        let left = size.x * 0.5;
+        let crumb = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. }
+                    if text == "src" && origin.x > left =>
+                {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the src breadcrumb is drawn in the file topbar");
+        assert!(drawn_texts(&commands).iter().any(|text| text == "main.rs"));
+
+        // Open the src crumb's sibling menu.
+        let mut ctx = EventContext::default();
+        let at = vec2f(crumb.x + 8.0, crumb.y + 6.0);
+        for event in [
+            DispatchedEvent::MouseDown {
+                position: at,
+                button: 0,
+            },
+            DispatchedEvent::MouseUp {
+                position: at,
+                button: 0,
+            },
+        ] {
+            root.dispatch_event(&event, &mut ctx, &app);
+        }
+        let commands = render_element(&mut root, size, &app);
+        let texts = drawn_texts(&commands);
+        for sibling in ["docs", "README.md"] {
+            assert!(
+                texts.iter().any(|text| text == sibling),
+                "the src sibling menu lists {sibling}: {texts:?}"
+            );
+        }
+
+        // Choosing README.md opens that file in the same File tab.
+        let row = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == "README.md" => {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the sibling row is drawn");
+        let at = vec2f(row.x + 8.0, row.y + 6.0);
+        for event in [
+            DispatchedEvent::MouseDown {
+                position: at,
+                button: 0,
+            },
+            DispatchedEvent::MouseUp {
+                position: at,
+                button: 0,
+            },
+        ] {
+            root.dispatch_event(&event, &mut ctx, &app);
+        }
+        assert_eq!(
+            state.borrow().side_file_tab.as_deref(),
+            Some(readme.to_string_lossy().as_ref())
+        );
+    }
+
+    /// 1319: every File-topbar action keeps primary/secondary ink instead of
+    /// the muted disabled tone, and the two duplicate panel toggles are gone:
+    /// one control remains and it toggles the file sidebar.
+    #[test]
+    fn the_file_topbar_actions_are_not_muted_and_keep_one_sidebar_toggle() {
+        let app = AppContext::default();
+        let (mut root, state, _dir, _desktop) = app_root_with_desktop();
+        let workspace = tempfile::tempdir().expect("workspace");
+        std::fs::write(workspace.path().join("main.rs"), "fn main() {}\n").unwrap();
+        let path = workspace.path().join("main.rs");
+        {
+            let mut s = state.borrow_mut();
+            s.set_active_pane_path(workspace.path().to_string_lossy().to_string());
+            s.open_file_tab(path.to_string_lossy().to_string());
+            s.side_file_tree_open = false;
+        }
+        let size = vec2f(1200.0, 900.0);
+        let commands = render_element(&mut root, size, &app);
+        let ink = app.theme.color(ColorToken::Text);
+        let file_row = |y: f32| y >= 44.0 && y <= 82.0 && y <= size.y;
+        let icons: Vec<_> = commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawIcon {
+                    name, color, origin, ..
+                } if file_row(origin.y) && origin.x > size.x * 0.5 => {
+                    Some((name.clone(), *color))
+                }
+                _ => None,
+            })
+            .collect();
+        for expected in [
+            "search",
+            "dots-vertical",
+            "square-split-horizontal",
+            "refresh",
+        ] {
+            let color = icons
+                .iter()
+                .find_map(|(name, color)| (*name == expected).then_some(*color))
+                .unwrap_or_else(|| panic!("{expected} is in the file topbar: {icons:?}"));
+            assert_eq!(
+                color, ink,
+                "{expected} uses the normal icon ink, not the muted tone"
+            );
+        }
+        let toggles: Vec<_> = icons
+            .iter()
+            .filter(|(name, _)| name.starts_with("panel-left-outline") || name.starts_with("panel-right-outline"))
+            .collect();
+        assert_eq!(
+            toggles.len(),
+            1,
+            "exactly one file-sidebar toggle remains: {icons:?}"
+        );
+        assert_eq!(toggles[0].0, "panel-right-outline");
+        assert_eq!(toggles[0].1, ink, "the remaining toggle is not muted");
+
+        let tree = state.borrow().side_file_tree_open;
+        let at = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawIcon { name, origin, .. }
+                    if name == "panel-right-outline" && file_row(origin.y) =>
+                {
+                    Some(vec2f(origin.x + 5.0, origin.y + 5.0))
+                }
+                _ => None,
+            })
+            .expect("the toggle glyph");
+        let mut ctx = EventContext::default();
+        for event in [
+            DispatchedEvent::MouseDown {
+                position: at,
+                button: 0,
+            },
+            DispatchedEvent::MouseUp {
+                position: at,
+                button: 0,
+            },
+        ] {
+            root.dispatch_event(&event, &mut ctx, &app);
+        }
+        assert_ne!(
+            tree,
+            state.borrow().side_file_tree_open,
+            "the remaining toggle folds the file sidebar"
+        );
+    }
+
 }

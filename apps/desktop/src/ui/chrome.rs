@@ -3444,6 +3444,7 @@ fn side_tab_topbar(
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(2.0);
+    let mut title: Option<Box<dyn Element>> = None;
     let (label, trailing): (String, Option<Box<dyn Element>>) = match kind {
         SideTabKind::Terminal => {
             let toggle = {
@@ -3631,6 +3632,13 @@ fn side_tab_topbar(
             } else {
                 crate::state::display_path(&path)
             };
+            // 1318: the topbar title is the clickable path breadcrumb row, not
+            // one truncated string.
+            if !path.is_empty() {
+                title = Some(super::file_breadcrumbs::build_file_breadcrumbs(
+                    app, state, actions, &path,
+                ));
+            }
             let on_diff = actions.on_diff_panel.clone();
             let pane_id = state.active_pane_id;
             // 1299: the magnifier opens the Find band under this topbar. It is
@@ -3643,7 +3651,7 @@ fn side_tab_topbar(
                         .with_color(if state.file_find_open {
                             app.theme.color(ColorToken::Accent)
                         } else {
-                            app.theme.color(ColorToken::Muted)
+                            app.theme.color(ColorToken::Text)
                         })
                         .finish(),
                 )
@@ -3661,7 +3669,7 @@ fn side_tab_topbar(
             let kebab = TopbarButton::new(
                 Icon::new("dots-vertical")
                     .with_size(14.0)
-                    .with_theme_color(ColorToken::Muted, app)
+                    .with_theme_color(ColorToken::Text, app)
                     .finish(),
             )
             .with_size(24.0)
@@ -3671,7 +3679,7 @@ fn side_tab_topbar(
                 TopbarButton::new(
                     Icon::new("square-split-horizontal")
                         .with_size(14.0)
-                        .with_theme_color(ColorToken::Muted, app)
+                        .with_theme_color(ColorToken::Text, app)
                         .finish(),
                 )
                 .with_size(24.0)
@@ -3691,7 +3699,7 @@ fn side_tab_topbar(
                 TopbarButton::new(
                     Icon::new("refresh")
                         .with_size(14.0)
-                        .with_theme_color(ColorToken::Muted, app)
+                        .with_theme_color(ColorToken::Text, app)
                         .finish(),
                 )
                 .with_size(24.0)
@@ -3702,19 +3710,31 @@ fn side_tab_topbar(
             )
             .with_position(TooltipPosition::Below)
             .finish();
-            let on_files = actions.on_open_files_tab.clone();
-            let sidebar = Tooltip::new(
+            // 1319: the leftmost of the two panel toggles is gone. The one
+            // remaining control toggles the file sidebar (the tab's tree) and
+            // keeps the normal secondary icon ink, like the rest of the row.
+            let on_tree = actions.on_toggle_side_file_tree.clone();
+            let tree_icon = if state.side_file_tree_open {
+                "panel-right-filled"
+            } else {
+                "panel-right-outline"
+            };
+            let file_tree = Tooltip::new(
                 TopbarButton::new(
-                    Icon::new("panel-right-outline")
+                    Icon::new(tree_icon)
                         .with_size(14.0)
-                        .with_theme_color(ColorToken::Muted, app)
+                        .with_theme_color(ColorToken::Text, app)
                         .finish(),
                 )
                 .with_size(24.0)
                 .with_corner_radius(6.0)
-                .with_on_click(move || (on_files.borrow_mut())())
+                .with_on_click(move || (on_tree.borrow_mut())())
                 .finish(),
-                "Files",
+                if state.side_file_tree_open {
+                    "Hide file sidebar"
+                } else {
+                    "Show file sidebar"
+                },
             )
             .with_position(TooltipPosition::Below)
             .finish();
@@ -3724,29 +3744,26 @@ fn side_tab_topbar(
                     Flex::row()
                         .with_cross_axis_alignment(CrossAxisAlignment::Center)
                         .with_spacing(2.0)
-                        .with_child(side_file_tree_toggle(app, state, actions))
                         .with_child(find)
                         .with_child(kebab)
                         .with_child(diff)
                         .with_child(refresh)
-                        .with_child(sidebar)
+                        .with_child(file_tree)
                         .finish(),
                 ),
             )
         }
         SideTabKind::Review => ("Review".to_string(), None),
     };
-    row = row.with_child(
-        Expanded::new(
-            Text::new(label)
-                .with_font_size(12.5)
-                .with_weight(FontWeight::Medium)
-                .with_theme_color(ColorToken::Text, app)
-                .with_max_lines(1)
-                .finish(),
-        )
-        .finish(),
-    );
+    let title: Box<dyn Element> = title.unwrap_or_else(|| {
+        Text::new(label)
+            .with_font_size(12.5)
+            .with_weight(FontWeight::Medium)
+            .with_theme_color(ColorToken::Text, app)
+            .with_max_lines(1)
+            .finish()
+    });
+    row = row.with_child(Expanded::new(title).finish());
     if let Some(trailing) = trailing {
         row = row.with_child(trailing);
     }

@@ -65,6 +65,28 @@ impl UiState {
         self.open_file_side(path);
     }
 
+    /// 1318: navigate a File-tab breadcrumb popover to a folder. The folder is
+    /// revealed in the tab's own tree (its ancestors and itself expanded) so
+    /// the selection lands on a visible row, and the tab keeps its file.
+    pub fn reveal_side_folder(&mut self, path: String) {
+        self.side_file_tree_open = true;
+        self.right_sidebar_open = true;
+        let root = self.active_working_directory();
+        let root = root.trim_end_matches('/');
+        if root.is_empty() || path != root && !path.starts_with(&format!("{root}/")) {
+            return;
+        }
+        self.explorer_expanded.insert(root.to_string());
+        let mut current = path.trim_end_matches('/').to_string();
+        while current.len() > root.len() {
+            self.explorer_expanded.insert(current.clone());
+            match current.rsplit_once('/') {
+                Some((parent, _)) => current = parent.to_string(),
+                None => break,
+            }
+        }
+    }
+
     /// 848: show or hide the tree column beside the side-panel file.
     pub fn toggle_side_file_tree(&mut self) {
         self.side_file_tree_open = !self.side_file_tree_open;

@@ -1,0 +1,403 @@
+//! 1318: the File tab's clickable path breadcrumbs.
+//!
+//! The path is a row of segments — the workspace root, every folder, then the
+//! file. Each segment is its own popover trigger: the panel lists the entries
+//! beside that segment (the workspace root lists its own children), with the
+//! current entry marked. Picking a file opens it in this tab; picking a folder
+//! reveals it in the tab's tree. Paths are shown workspace-relative when the
+//! open file is inside the workspace, and absolute otherwise.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use goble_ui::elements::{
+    popover, AppContext, CrossAxisAlignment, EdgeInsets, Element, Flex, HoverRow, Icon,
+    MainAxisSize, PopupMenu, PopupMenuItem, PopupMenuPosition, Text,
+};
+use goble_ui::platform::text_atlas::FontWeight;
+use goble_ui::theme::ColorToken;
+
+use crate::ui::chrome::TopLayer;
+use crate::ui::{UiActions, UiSnapshot};
+
+/// The path type size: the File topbar's own 12.5 pt label.
+const CRUMB_FONT_SIZE: f32 = 12.5;
+/// A segment's horizontal padding.
+const CRUMB_PADDING_X: f32 = 5.0;
+/// A segment's vertical padding. Together with the 15 pt line this keeps the
+/// trigger the same 24 pt height as the tab's trailing controls.
+const CRUMB_PADDING_Y: f32 = 4.0;
+/// The disclosure glyph that says a segment opens a sibling menu.
+const CRUMB_CHEVRON: f32 = 9.0;
+
+thread_local! {
+    /// The open flag of each segment's popover. The tree is rebuilt every
+    /// frame, so the `PopupMenu`'s own `Rc` would be a fresh, closed one each
+    /// time; the key names the current file and the segment so a popover stays
+    /// open across frames and closes when the path changes.
+    static CRUMB_MENUS: RefCell<HashMap<String, Rc<RefCell<bool>>>> =
+        RefCell::new(HashMap::new());
+}
+
+/// Close every breadcrumb popover. The preview harness calls this between
+/// scenes so one shot's open menu cannot leak into the next.
+#[doc(hidden)]
+pub fn close_menus() {
+    CRUMB_MENUS.with(|menus| menus.borrow_mut().clear());
+}
+
+/// The persistent open flag for `file_path`'s segment `index`.
+fn menu_open(file_path: &str, index: usize) -> Rc<RefCell<bool>> {
+    let key = format!("{file_path}\u{1f}{index}");
+    CRUMB_MENUS.with(|menus| menus.borrow_mut().entry(key).or_default().clone())
+}
+
+/// Drop the popover flags of a previous file, so opening another file cannot
+/// inherit an open sibling menu from the one before it.
+fn forget_other_files(file_path: &str) {
+    let prefix = format!("{file_path}\u{1f}");
+    CRUMB_MENUS.with(|menus| menus.borrow_mut().retain(|key, _| key.starts_with(&prefix)));
+}
+
+/// One clickable piece of the path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Crumb {
+    label: String,
+    path: String,
+    is_dir: bool,
+    current: bool,
+    /// The workspace root segment: its popover lists the root's children
+    /// rather than the root's siblings (there is no parent inside the
+    /// workspace to list).
+    root: bool,
+}
+
+/// The path's display label: the last component, with `/` and the home
+/// directory collapsing to a readable name.
+fn label_of(path: &str) -> String {
+    let trimmed = path.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return "/".to_string();
+    }
+    let shown = crate::state::display_path(trimmed);
+    let last = shown.rsplit('/').next().unwrap_or(&shown);
+    if last.is_empty() {
+        "/".to_string()
+    } else {
+        last.to_string()
+    }
+}
+
+/// The entries the popover for `crumb` lists: the directory the crumb sits in
+/// for a folder/file, or the workspace root itself for the root crumb.
+fn listing_directory(crumb: &Crumb) -> String {
+    if crumb.root {
+        return crumb.path.clone();
+    }
+    match crumb.path.rsplit_once('/') {
+        Some((parent, _)) if !parent.is_empty() => parent.to_string(),
+        Some(_) => "/".to_string(),
+        None => String::new(),
+    }
+}
+
+/// One directory entry the popover can navigate to.
+#[derive(Clone, Debug)]
+struct Entry {
+    name: String,
+    path: String,
+    is_dir: bool,
+}
+
+/// Read one level of the path's directory, directories first and then
+/// alphabetically — the same order the Files tree uses.
+fn entries_of(dir: &str) -> Vec<Entry> {
+    let Ok(read) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut entries: Vec<Entry> = read
+        .flatten()
+        .map(|entry| {
+            let path = entry.path();
+            Entry {
+                name: entry.file_name().to_string_lossy().to_string(),
+                path: path.to_string_lossy().to_string(),
+                is_dir: path.is_dir(),
+            }
+        })
+        .collect();
+    entries.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    entries
+}
+
+/// Split the absolute `path` into the root/folder/file crumbs the topbar
+/// draws. Inside `workspace_root` the row starts at the workspace's own name
+/// and every following label is the relative component; outside it the row is
+/// the absolute path.
+fn crumbs_for(path: &str, workspace_root: &str) -> Vec<Crumb> {
+    let path = path.trim_end_matches('/');
+    let root = workspace_root.trim_end_matches('/');
+    let inside_workspace =
+        !root.is_empty() && (path == root || path.starts_with(&format!("{root}/")));
+
+    let (root_path, root_label, parts): (String, String, Vec<String>) = if inside_workspace {
+        let relative = path
+            .strip_prefix(root)
+            .unwrap_or("")
+            .trim_start_matches('/');
+        (
+            root.to_string(),
+            label_of(root),
+            relative
+                .split('/')
+                .filter(|part| !part.is_empty())
+                .map(ToString::to_string)
+                .collect(),
+        )
+    } else if path.starts_with('/') {
+        (
+            "/".to_string(),
+            "/".to_string(),
+            path.trim_start_matches('/')
+                .split('/')
+                .filter(|part| !part.is_empty())
+                .map(ToString::to_string)
+                .collect(),
+        )
+    } else {
+        (
+            String::new(),
+            label_of(workspace_root),
+            path.split('/')
+                .filter(|part| !part.is_empty())
+                .map(ToString::to_string)
+                .collect(),
+        )
+    };
+
+    let mut crumbs = vec![Crumb {
+        label: root_label,
+        path: root_path.clone(),
+        is_dir: true,
+        current: false,
+        root: true,
+    }];
+    let mut prefix = root_path;
+    for (index, part) in parts.iter().enumerate() {
+        if prefix == "/" {
+            prefix = format!("/{part}");
+        } else if prefix.is_empty() {
+            prefix = part.clone();
+        } else {
+            prefix = format!("{prefix}/{part}");
+        }
+        let last = index + 1 == parts.len();
+        let is_dir = !last
+            || std::fs::metadata(&prefix)
+                .map(|metadata| metadata.is_dir())
+                .unwrap_or(false);
+        crumbs.push(Crumb {
+            label: label_of(part),
+            path: prefix.clone(),
+            is_dir,
+            current: last,
+            root: false,
+        });
+    }
+    // The root crumb is current only when the path is the workspace itself
+    // (a File tab normally names a file, but a restored/edge path can be a
+    // folder).
+    if crumbs.len() == 1 {
+        if let Some(first) = crumbs.first_mut() {
+            first.current = path == root || path == "/";
+        }
+    }
+    crumbs
+}
+
+/// The trigger label: the segment text plus the small disclosure that says a
+/// click opens the sibling list. The current entry is drawn in primary ink;
+/// every other segment is secondary ink with the standard hover band.
+fn trigger(app: &AppContext, crumb: &Crumb) -> Box<dyn Element> {
+    let token = if crumb.current {
+        ColorToken::Text
+    } else {
+        ColorToken::Muted
+    };
+    let weight = if crumb.current {
+        FontWeight::Medium
+    } else {
+        FontWeight::Regular
+    };
+    let label = Text::new(crumb.label.clone())
+        .with_font_size(CRUMB_FONT_SIZE)
+        .with_weight(weight)
+        .with_theme_color(token, app)
+        .with_max_lines(1)
+        .finish();
+    let chevron = Icon::new("chevron-down")
+        .with_size(CRUMB_CHEVRON)
+        .with_theme_color(ColorToken::Muted, app)
+        .finish();
+    let content = Flex::row()
+        .with_main_axis_size(MainAxisSize::Min)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(3.0)
+        .with_child(label)
+        .with_child(chevron)
+        .finish();
+    HoverRow::new(content)
+        .with_padding(EdgeInsets::new(
+            CRUMB_PADDING_X,
+            CRUMB_PADDING_Y,
+            CRUMB_PADDING_X,
+            CRUMB_PADDING_Y,
+        ))
+        .with_corner_radius(5.0)
+        .with_hover_token(ColorToken::Selected)
+        .with_selected(crumb.current)
+        .finish()
+}
+
+/// One segment as a real menu: the panel lists the crumb's siblings, the
+/// current entry is marked, and choosing a row navigates this tab.
+fn crumb_menu(
+    app: &AppContext,
+    state: &UiSnapshot,
+    actions: &UiActions,
+    crumb: &Crumb,
+    open: Rc<RefCell<bool>>,
+) -> Box<dyn Element> {
+    let directory = listing_directory(crumb);
+    let entries = entries_of(&directory);
+    let open_file = actions.on_open_file_side.clone();
+    let reveal_folder = actions.on_reveal_side_folder.clone();
+    let current_path = crumb.path.clone();
+    let mut items = Vec::new();
+    if entries.is_empty() {
+        items.push(PopupMenuItem::new("No entries in this folder").disabled());
+    }
+    for entry in entries {
+        let path = entry.path.clone();
+        let is_dir = entry.is_dir;
+        let open_file = Rc::clone(&open_file);
+        let reveal_folder = Rc::clone(&reveal_folder);
+        let icon = if is_dir {
+            "folder"
+        } else {
+            goble_ui::elements::file_icon_name(&entry.name)
+        };
+        items.push(
+            PopupMenuItem::new(entry.name)
+                .with_icon(icon)
+                .selected_if(path == current_path)
+                .with_on_select(move || {
+                    if is_dir {
+                        (reveal_folder.borrow_mut())(path.clone());
+                    } else {
+                        (open_file.borrow_mut())(path.clone());
+                    }
+                }),
+        );
+    }
+    let menu = PopupMenu::new(trigger(app, crumb), items)
+        .with_position(PopupMenuPosition::Below)
+        .with_max_width(320.0)
+        .with_max_visible_rows(12)
+        .with_max_height(popover::max_height(state.window_size.y))
+        .with_window_width(state.window_size.x)
+        .with_menu_id("chrome.file-breadcrumb")
+        .with_open(open)
+        .finish();
+    TopLayer::new(menu).finish()
+}
+
+/// Build the breadcrumb row for `path`. The File tab's topbar puts this in its
+/// expanding title slot, so the trailing action icons stay at the panel edge.
+pub(crate) fn build_file_breadcrumbs(
+    app: &AppContext,
+    state: &UiSnapshot,
+    actions: &UiActions,
+    path: &str,
+) -> Box<dyn Element> {
+    forget_other_files(path);
+    let crumbs = crumbs_for(path, &state.composer_path);
+    let mut row = Flex::row()
+        .with_main_axis_size(MainAxisSize::Min)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(1.0);
+    for (index, crumb) in crumbs.iter().enumerate() {
+        if index > 0 {
+            row = row.with_child(
+                Icon::new("chevron-right")
+                    .with_size(CRUMB_CHEVRON)
+                    .with_theme_color(ColorToken::Muted, app)
+                    .finish(),
+            );
+        }
+        row = row.with_child(crumb_menu(
+            app,
+            state,
+            actions,
+            crumb,
+            menu_open(path, index),
+        ));
+    }
+    row.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_workspace_path_splits_into_root_folders_and_file() {
+        let root = std::env::temp_dir();
+        let root_s = root.to_string_lossy().to_string();
+        let path = root.join("src").join("ui").join("chrome.rs");
+        let path_s = path.to_string_lossy().to_string();
+        let crumbs = crumbs_for(&path_s, &root_s);
+        assert_eq!(crumbs.len(), 4, "{crumbs:?}");
+        assert!(crumbs[0].root && crumbs[0].current == false);
+        assert_eq!(crumbs[1].label, "src");
+        assert_eq!(crumbs[2].label, "ui");
+        assert_eq!(crumbs[3].label, "chrome.rs");
+        assert!(crumbs[3].current);
+        assert!(!crumbs[3].is_dir || !path.exists());
+        assert!(crumbs[1].path.ends_with("/src"));
+        assert!(crumbs[3].path.ends_with("/src/ui/chrome.rs"));
+    }
+
+    #[test]
+    fn a_path_outside_the_workspace_starts_at_slash() {
+        let crumbs = crumbs_for("/opt/other/file.txt", "/home/me/workspace");
+        assert_eq!(crumbs[0].path, "/");
+        assert_eq!(crumbs[0].label, "/");
+        assert_eq!(crumbs[1].label, "opt");
+        assert_eq!(crumbs.last().map(|c| c.label.as_str()), Some("file.txt"));
+    }
+
+    #[test]
+    fn the_popover_lists_the_sibling_entries() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::create_dir(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("README.md"), "x").unwrap();
+        let crumbs = crumbs_for(
+            &dir.path().join("src").to_string_lossy(),
+            &dir.path().to_string_lossy(),
+        );
+        let listing = listing_directory(crumbs.last().expect("the src crumb"));
+        let entries = entries_of(&listing);
+        let names: Vec<_> = entries.iter().map(|entry| entry.name.as_str()).collect();
+        assert_eq!(names, vec!["src", "README.md"]);
+        assert!(entries[0].is_dir);
+        assert_eq!(listing, dir.path().to_string_lossy());
+        assert!(entries.iter().all(|entry| entry.path != crumbs[0].path));
+    }
+}

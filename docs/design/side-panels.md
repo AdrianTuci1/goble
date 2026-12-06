@@ -30,6 +30,24 @@ use; the measured variants print the frame bounds those constants produced.
 | General topbar | [`topbar-dark.png`](side-panels/topbar-dark.png) | [`topbar-light.png`](side-panels/topbar-light.png) | [`topbar-measured-dark.png`](side-panels/topbar-measured-dark.png) | [`topbar-measured-light.png`](side-panels/topbar-measured-light.png) |
 | General topbar · full strip (`+` at 30 pt) | [`tabs-full-dark.png`](side-panels/tabs-full-dark.png) | [`tabs-full-light.png`](side-panels/tabs-full-light.png) | [`tabs-full-measured-dark.png`](side-panels/tabs-full-measured-dark.png) | [`tabs-full-measured-light.png`](side-panels/tabs-full-measured-light.png) |
 
+## 1317–1319: aligned chips, File breadcrumbs and the File topbar
+
+Generator: `apps/desktop/examples/breadcrumbs_preview.rs`
+Run: `cargo run -p goble-app --example breadcrumbs_preview`
+
+| Scene | Dark | Light |
+| --- | --- | --- |
+| General topbar chips (selected, hover, agent, `+`) all 28 pt and centred | [`side-tabs-aligned-dark.png`](previews/side-tabs-aligned-dark.png) | [`side-tabs-aligned-light.png`](previews/side-tabs-aligned-light.png) |
+| File topbar breadcrumbs with the `src` sibling popover open | [`file-breadcrumbs-popover-dark.png`](previews/file-breadcrumbs-popover-dark.png) | [`file-breadcrumbs-popover-light.png`](previews/file-breadcrumbs-popover-light.png) |
+| File topbar actions and its one non-muted sidebar toggle | [`file-topbar-buttons-dark.png`](previews/file-topbar-buttons-dark.png) | [`file-topbar-buttons-light.png`](previews/file-topbar-buttons-light.png) |
+
+The chip pill is a fixed **28 pt** (`TAB_CHIP_HEIGHT`) so the selected/filled
+chip, a hovered chip, the agent chip and the 28 pt `+` share one centreline.
+The File topbar's path is a clickable segment per root/folder/file; the open
+panel lists the segment's siblings with the current entry marked. The File row
+keeps one `panel-right` toggle for its tree/sidebar, in primary ink like the
+find, menu, diff and reload controls.
+
 ## What each frame is
 
 - **Overview** — the real `build_overview_content`: `SearchInput`, the
@@ -108,7 +126,8 @@ is **25 pt** (the sheet prints the measured 25).
 | Icon → label gap (`TAB_GAP`) | **6** |
 | Gap between chips (`TAB_STRIP_SPACING`) | **4** |
 | Close `×` (`TAB_CLOSE_SIZE`) | **14** (overlays the trailing label, adds no width) |
-| Chip radius | height / 2 = **12.5** |
+| Chip height (`TAB_CHIP_HEIGHT`) | **28** |
+| Chip radius | height / 2 = **14** |
 | Add `+` | **28 × 28**, radius **7**, glyph **14** |
 | `+` → chip gap while room remains | **4** (`TAB_STRIP_ADD_GAP`) |
 | `+` → trailing control group when full | **30** exactly (`TAB_STRIP_TRAILING_GAP`) |

@@ -636,6 +636,18 @@ pub struct UiSnapshot {
     pub side_file_tree_open: bool,
     pub side_file_tree_width: std::rc::Rc<std::cell::RefCell<f32>>,
     pub side_file_tree_resizing: std::rc::Rc<std::cell::RefCell<bool>>,
+    /// 1299/1300: the side file tab's Find bar.
+    pub file_find_open: bool,
+    pub file_find_query: String,
+    pub file_find_case_sensitive: bool,
+    pub file_find_whole_word: bool,
+    pub file_find_regex: bool,
+    pub file_find_current: usize,
+    pub file_find_focus: bool,
+    pub file_find_caret: usize,
+    pub file_find_scroll: f32,
+    pub file_find_total: std::rc::Rc<std::cell::RefCell<usize>>,
+    pub file_find_scroll_pending: std::rc::Rc<std::cell::RefCell<bool>>,
     /// 849: the "Open File" spotlight's real recent files and its controls.
     pub recent_files: Vec<crate::state::RecentFile>,
     pub file_spotlight_open: bool,

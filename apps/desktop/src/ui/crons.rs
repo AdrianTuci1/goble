@@ -13,7 +13,11 @@ use goble_ui::geometry::vec2f;
 use goble_ui::platform::text_atlas::FontWeight;
 use goble_ui::theme::{ColorToken, SpacingToken};
 
-use super::split_segment::SplitSegment;
+use super::split_segment::{
+    SegmentCorners, SplitSegment, SPLIT_CASING_PAD, SPLIT_CASING_RADIUS, SPLIT_CHEVRON_ICON,
+    SPLIT_CHEVRON_PAD, SPLIT_GAP, SPLIT_HEIGHT, SPLIT_LABEL_SIZE, SPLIT_PRIMARY_ICON,
+    SPLIT_PRIMARY_PAD, SPLIT_SEGMENT_RADIUS,
+};
 use super::{CronEntry, UiActions, UiSnapshot};
 
 /// Right-anchored crons drawer content: header with close, scrollable list of
@@ -347,9 +351,8 @@ pub(crate) fn build_new_split_control(
     menu_open: Rc<RefCell<bool>>,
     on_create: Rc<RefCell<dyn FnMut()>>,
 ) -> Box<dyn Element> {
-    const HEIGHT: f32 = 28.0;
-    const RADIUS: f32 = 7.0;
-
+    // 1298: the compact box Review's Commit shares: a 24 pt segment, a 1 pt
+    // divider and tight 10/7 pt insets.
     // The casing is the inverse surface: white in the dark theme, ink in the
     // light one, so the control reads as a solid button on either page. The
     // hover step is the two mixed, never the theme `Hover` token (which would
@@ -363,32 +366,33 @@ pub(crate) fn build_new_split_control(
         Flex::row()
             .with_main_axis_size(MainAxisSize::Min)
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
-            .with_spacing(6.0)
+            .with_spacing(SPLIT_GAP)
             .with_child(
                 Icon::new("plus")
-                    .with_size(12.0)
+                    .with_size(SPLIT_PRIMARY_ICON)
                     .with_color(ink)
                     .finish(),
             )
             .with_child(
                 Text::new("New")
-                    .with_font_size(12.5)
+                    .with_font_size(SPLIT_LABEL_SIZE)
                     .with_weight(FontWeight::Medium)
                     .with_color(ink)
                     .finish(),
             )
             .finish(),
     )
-    .with_padding(EdgeInsets::new(12.0, 0.0, 12.0, 0.0))
+    .with_padding(EdgeInsets::new(SPLIT_PRIMARY_PAD, 0.0, SPLIT_PRIMARY_PAD, 0.0))
     .finish();
     let on_primary = on_create.clone();
     let left = SplitSegment::new(
         ConstrainedBox::new(create_label).finish(),
         casing,
         hover_fill,
-        RADIUS,
-        HEIGHT,
+        SPLIT_SEGMENT_RADIUS,
+        SPLIT_HEIGHT,
     )
+    .with_corners(SegmentCorners::Left)
     .with_on_click(move || (on_primary.borrow_mut())())
     .finish();
 
@@ -398,20 +402,28 @@ pub(crate) fn build_new_split_control(
             .finish(),
     )
     .with_width(1.0)
-    .with_height(HEIGHT)
+    .with_height(SPLIT_HEIGHT)
     .finish();
 
     let arrow = Container::new(
         Icon::new("chevron-down")
-            .with_size(11.0)
+            .with_size(SPLIT_CHEVRON_ICON)
             .with_color(ink)
             .finish(),
     )
-    .with_padding(EdgeInsets::new(9.0, 0.0, 9.0, 0.0))
+    .with_padding(EdgeInsets::new(SPLIT_CHEVRON_PAD, 0.0, SPLIT_CHEVRON_PAD, 0.0))
     .finish();
     let on_menu_create = on_create.clone();
     let menu = PopupMenu::new(
-        SplitSegment::new(arrow, casing, hover_fill, RADIUS, HEIGHT).finish(),
+        SplitSegment::new(
+            arrow,
+            casing,
+            hover_fill,
+            SPLIT_SEGMENT_RADIUS,
+            SPLIT_HEIGHT,
+        )
+        .with_corners(SegmentCorners::Right)
+        .finish(),
         vec![
             PopupMenuItem::new("Blank automation").with_description("Start from scratch"),
             PopupMenuItem::new("From template")
@@ -439,8 +451,8 @@ pub(crate) fn build_new_split_control(
             .finish(),
     )
     .with_background(Fill::Solid(casing))
-    .with_corner_radius(8.0)
-    .with_padding(EdgeInsets::uniform(1.0))
+    .with_corner_radius(SPLIT_CASING_RADIUS)
+    .with_padding(EdgeInsets::uniform(SPLIT_CASING_PAD))
     .finish()
 }
 

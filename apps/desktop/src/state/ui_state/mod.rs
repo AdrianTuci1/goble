@@ -23,6 +23,7 @@ mod agents;
 mod artifacts;
 mod chat_paging;
 mod close;
+mod file_find;
 mod file_menu;
 mod file_spotlight;
 mod inbox;
@@ -1034,6 +1035,20 @@ pub struct UiState {
     pub side_file_tree_width: Rc<RefCell<f32>>,
     /// 848: whether the tree's divider is being dragged.
     pub side_file_tree_resizing: Rc<RefCell<bool>>,
+    /// 1299/1300: the file tab's Find bar: open flag, query, the three search
+    /// options, which match is current, focus and the request to scroll the
+    /// code to that match. The matches themselves are derived each frame.
+    pub file_find_open: bool,
+    pub file_find_query: String,
+    pub file_find_case_sensitive: bool,
+    pub file_find_whole_word: bool,
+    pub file_find_regex: bool,
+    pub file_find_current: usize,
+    pub file_find_focus: bool,
+    pub file_find_caret: usize,
+    pub file_find_scroll: f32,
+    pub file_find_total: Rc<RefCell<usize>>,
+    pub file_find_scroll_pending: Rc<RefCell<bool>>,
     /// 849: the workspace files the "Open File" spotlight lists, newest first.
     /// Read from the workspace when the spotlight opens, never per frame.
     pub recent_files: Vec<RecentFile>,

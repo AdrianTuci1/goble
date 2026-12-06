@@ -3633,6 +3633,31 @@ fn side_tab_topbar(
             };
             let on_diff = actions.on_diff_panel.clone();
             let pane_id = state.active_pane_id;
+            // 1299: the magnifier opens the Find band under this topbar. It is
+            // a normal trailing control, so the row's height never changes.
+            let on_find = actions.on_file_find.clone();
+            let find = Tooltip::new(
+                TopbarButton::new(
+                    Icon::new("search")
+                        .with_size(14.0)
+                        .with_color(if state.file_find_open {
+                            app.theme.color(ColorToken::Accent)
+                        } else {
+                            app.theme.color(ColorToken::Muted)
+                        })
+                        .finish(),
+                )
+                .with_size(24.0)
+                .with_corner_radius(6.0)
+                .with_active(state.file_find_open)
+                .with_on_click(move || {
+                    (on_find.borrow_mut())(crate::ui::file_find::FileFindAction::Toggle)
+                })
+                .finish(),
+                "Find in file",
+            )
+            .with_position(TooltipPosition::Below)
+            .finish();
             let kebab = TopbarButton::new(
                 Icon::new("dots-vertical")
                     .with_size(14.0)
@@ -3700,6 +3725,7 @@ fn side_tab_topbar(
                         .with_cross_axis_alignment(CrossAxisAlignment::Center)
                         .with_spacing(2.0)
                         .with_child(side_file_tree_toggle(app, state, actions))
+                        .with_child(find)
                         .with_child(kebab)
                         .with_child(diff)
                         .with_child(refresh)

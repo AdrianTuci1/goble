@@ -180,6 +180,15 @@ impl FileContent {
     pub(crate) fn runs(&self) -> Option<&Rc<Vec<HighlightedLine>>> {
         self.runs.as_ref()
     }
+
+    /// The text lines the view draws, for the Find bar. `None` for an image or
+    /// a file that is not text.
+    pub(crate) fn lines(&self) -> Option<&[String]> {
+        match &self.body {
+            FileBody::Lines { shown, .. } => Some(shown),
+            _ => None,
+        }
+    }
 }
 
 /// A size as the title spells it: whole kilobytes and megabytes, because the
@@ -1204,7 +1213,7 @@ pub(crate) fn build_file_view(
     pane_id: u64,
     path: &str,
 ) -> Box<dyn Element> {
-    build_file_view_impl(app, state, actions, pane_id, path, true, true)
+    build_file_view_impl(app, state, actions, pane_id, path, true, true, None)
 }
 
 /// 770: the same file surface without its own header, for the floating window
@@ -1216,7 +1225,7 @@ pub(crate) fn build_file_view_without_header(
     pane_id: u64,
     path: &str,
 ) -> Box<dyn Element> {
-    build_file_view_impl(app, state, actions, pane_id, path, false, true)
+    build_file_view_impl(app, state, actions, pane_id, path, false, true, None)
 }
 
 /// 937: the side-panel file tab's viewer. It is the headerless surface with no
@@ -1230,8 +1239,9 @@ pub(crate) fn build_side_file_view(
     actions: &UiActions,
     pane_id: u64,
     path: &str,
+    find: Option<&super::file_find::FindView>,
 ) -> Box<dyn Element> {
-    build_file_view_impl(app, state, actions, pane_id, path, false, false)
+    build_file_view_impl(app, state, actions, pane_id, path, false, false, find)
 }
 
 /// The side panel's formatted Markdown artifact view.
@@ -1303,6 +1313,7 @@ fn build_file_view_impl(
     path: &str,
     show_header: bool,
     wrapper_pad: bool,
+    find: Option<&super::file_find::FindView>,
 ) -> Box<dyn Element> {
     let sm = app.theme.spacing_px(SpacingToken::Sm);
     let file = state.pane_files.get(&pane_id);
@@ -1326,7 +1337,15 @@ fn build_file_view_impl(
                 body: FileBody::Lines { shown, total },
                 runs,
                 ..
-            }) => lines_view(app, state, pane_id, Rc::clone(shown), runs.as_ref(), *total),
+            }) => lines_view(
+                app,
+                state,
+                pane_id,
+                Rc::clone(shown),
+                runs.as_ref(),
+                *total,
+                find,
+            ),
             // 939: an image is fitted to the tab, with no wrapper inset and no
             // scroll range of its own — the viewport is its frame.
             Some(FileContent {
@@ -2134,6 +2153,7 @@ fn lines_view(
     lines: Rc<Vec<String>>,
     runs: Option<&Rc<Vec<HighlightedLine>>>,
     total: usize,
+    find: Option<&super::file_find::FindView>,
 ) -> Box<dyn Element> {
     let window = drawn_window(state, pane_id, lines.len());
     let mut list = Flex::column()
@@ -2150,7 +2170,8 @@ fn lines_view(
         let runs = runs
             .and_then(|runs| runs.get(index))
             .filter(|runs| !runs.is_empty());
-        list = list.with_child(line_row(app, index + 1, line, runs));
+        let matches = find.map(|find| find.line_matches(index)).unwrap_or(&[]);
+        list = list.with_child(line_row(app, index + 1, line, runs, matches));
     }
     if window.end < lines.len() {
         list = list.with_child(filler(lines.len() - window.end));
@@ -2189,6 +2210,7 @@ fn line_row(
     number: usize,
     line: &str,
     runs: Option<&HighlightedLine>,
+    matches: &[(usize, usize, bool)],
 ) -> Box<dyn Element> {
     let text: Box<dyn Element> = match runs {
         // One line's runs are one entry of the lines `Code` paints.
@@ -2204,6 +2226,13 @@ fn line_row(
             .with_theme_color(ColorToken::Text, app)
             .with_max_lines(1)
             .finish(),
+    };
+    // The Find bar's matches paint as a selection band under the ordinary run,
+    // so the syntax colours above them stay the file's own.
+    let text: Box<dyn Element> = if matches.is_empty() {
+        text
+    } else {
+        super::file_find::highlight_line(app, line, text, matches)
     };
     // `Code` rounds a line box up to a whole pixel and `Text` does not, so a
     // plain line would advance a fraction short of a highlighted one and walk
@@ -3222,8 +3251,8 @@ mod tests {
         let constraint = SizeConstraint::loose(Vector2F::new(600.0, 400.0));
         let mut ctx = LayoutContext;
 
-        let mut plain = line_row(&app, 1, line, None);
-        let mut highlighted = line_row(&app, 1, line, Some(&runs[0]));
+        let mut plain = line_row(&app, 1, line, None, &[]);
+        let mut highlighted = line_row(&app, 1, line, Some(&runs[0]), &[]);
         assert_eq!(
             plain.layout(constraint, &mut ctx, &app).y,
             LINE_BOX,

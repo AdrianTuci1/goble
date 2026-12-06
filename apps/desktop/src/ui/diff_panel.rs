@@ -977,10 +977,10 @@ impl Element for PathLabel {
 /// A busy job or a clean tree only dims the same shape: the geometry never
 /// changes, the reason is reported in the status line and tooltip, and the
 /// primary still opens the commit flow so the reason is never a silent no-op.
-pub const COMMIT_HEIGHT: f32 = 28.0;
-pub const COMMIT_RADIUS: f32 = 7.0;
-pub const COMMIT_CASING_RADIUS: f32 = 8.0;
-pub const COMMIT_LABEL_SIZE: f32 = 12.5;
+pub const COMMIT_HEIGHT: f32 = super::split_segment::SPLIT_HEIGHT;
+pub const COMMIT_RADIUS: f32 = super::split_segment::SPLIT_SEGMENT_RADIUS;
+pub const COMMIT_CASING_RADIUS: f32 = super::split_segment::SPLIT_CASING_RADIUS;
+pub const COMMIT_LABEL_SIZE: f32 = super::split_segment::SPLIT_LABEL_SIZE;
 
 fn commit_accent(app: &AppContext) -> ColorU {
     goble_ui::elements::live_accent(app)
@@ -995,10 +995,10 @@ fn commit_label(
     let mut row = Flex::row()
         .with_main_axis_size(MainAxisSize::Min)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_spacing(6.0)
+        .with_spacing(super::split_segment::SPLIT_GAP)
         .with_child(
             Icon::new(icon)
-                .with_size(12.0)
+                .with_size(super::split_segment::SPLIT_PRIMARY_ICON)
                 .with_color(ink)
                 .finish(),
         );
@@ -1013,7 +1013,12 @@ fn commit_label(
         );
     }
     Container::new(row.finish())
-        .with_padding(EdgeInsets::new(12.0, 0.0, 12.0, 0.0))
+        .with_padding(EdgeInsets::new(
+            super::split_segment::SPLIT_PRIMARY_PAD,
+            0.0,
+            super::split_segment::SPLIT_PRIMARY_PAD,
+            0.0,
+        ))
         .finish()
 }
 
@@ -1053,6 +1058,7 @@ pub(crate) fn build_commit_split_control(
         COMMIT_RADIUS,
         COMMIT_HEIGHT,
     )
+    .with_corners(super::split_segment::SegmentCorners::Left)
     .with_on_click(move || (on_primary.borrow_mut())())
     .finish();
 
@@ -1067,11 +1073,16 @@ pub(crate) fn build_commit_split_control(
 
     let arrow = Container::new(
         Icon::new("chevron-down")
-            .with_size(11.0)
+            .with_size(super::split_segment::SPLIT_CHEVRON_ICON)
             .with_color(ink)
             .finish(),
     )
-    .with_padding(EdgeInsets::new(9.0, 0.0, 9.0, 0.0))
+    .with_padding(EdgeInsets::new(
+        super::split_segment::SPLIT_CHEVRON_PAD,
+        0.0,
+        super::split_segment::SPLIT_CHEVRON_PAD,
+        0.0,
+    ))
     .finish();
     let menu_trigger = SplitSegment::new(
         arrow,
@@ -1080,6 +1091,7 @@ pub(crate) fn build_commit_split_control(
         COMMIT_RADIUS,
         COMMIT_HEIGHT,
     )
+    .with_corners(super::split_segment::SegmentCorners::Right)
     .finish();
     let menu = PopupMenu::new(
         menu_trigger,
@@ -1105,7 +1117,9 @@ pub(crate) fn build_commit_split_control(
     )
     .with_background(Fill::Solid(casing))
     .with_corner_radius(COMMIT_CASING_RADIUS)
-    .with_padding(EdgeInsets::uniform(1.0))
+    .with_padding(EdgeInsets::uniform(
+        super::split_segment::SPLIT_CASING_PAD,
+    ))
     .finish();
 
     if compact || reason.is_some() {
@@ -1137,7 +1151,9 @@ fn commit_primary(app: &AppContext, actions: &UiActions, pane_id: u64) -> Box<dy
     Container::new(primary)
         .with_background(Fill::Solid(accent))
         .with_corner_radius(COMMIT_CASING_RADIUS)
-        .with_padding(EdgeInsets::uniform(1.0))
+        .with_padding(EdgeInsets::uniform(
+            super::split_segment::SPLIT_CASING_PAD,
+        ))
         .finish()
 }
 

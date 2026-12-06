@@ -466,6 +466,9 @@ pub struct UiActions {
     pub on_file_spotlight: Rc<RefCell<dyn FnMut(crate::ui::file_spotlight::FileSpotlightAction)>>,
     /// 848: show or hide the tree column beside a side-panel file.
     pub on_toggle_side_file_tree: Rc<RefCell<dyn FnMut()>>,
+    /// 1299/1300: one dispatch for the side file tab's Find bar (open/close,
+    /// query, toggles, next/previous).
+    pub on_file_find: Rc<RefCell<dyn FnMut(crate::ui::file_find::FileFindAction)>>,
     /// 285: open the workspace file explorer from the Files side tab.
     pub on_open_explorer: Rc<RefCell<dyn FnMut()>>,
     /// Open a file in a file pane and arrange the active space as floating

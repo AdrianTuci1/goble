@@ -54,6 +54,8 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # walk in-process when it does not (see `src/ui/global_search.rs`).
 walkdir = "2"
 anyhow = "1.0"
+# The file find bar searches one file's text with literal/regex toggles.
+regex = { workspace = true }
 async-trait = { workspace = true }
 pollster = "0.4"
 log = "0.4"

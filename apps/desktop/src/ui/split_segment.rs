@@ -19,6 +19,82 @@ use goble_ui::elements::{
 use goble_ui::event::DispatchedEvent;
 use goble_ui::geometry::{rectf, vec2f, Vector2F};
 
+/// The compact box the joined split controls share (Review's Commit and
+/// Automations' New): a 24 pt segment in a 26 pt casing, a 1 pt divider, a
+/// 10 pt primary inset and a 7 pt chevron inset. The owner's 1298 correction
+/// took these down from the old 28/12/9 register.
+pub(crate) const SPLIT_HEIGHT: f32 = 24.0;
+pub(crate) const SPLIT_SEGMENT_RADIUS: f32 = 6.0;
+pub(crate) const SPLIT_CASING_RADIUS: f32 = 7.0;
+pub(crate) const SPLIT_CASING_PAD: f32 = 1.0;
+pub(crate) const SPLIT_PRIMARY_PAD: f32 = 10.0;
+pub(crate) const SPLIT_CHEVRON_PAD: f32 = 7.0;
+pub(crate) const SPLIT_LABEL_SIZE: f32 = 12.0;
+pub(crate) const SPLIT_GAP: f32 = 5.0;
+pub(crate) const SPLIT_PRIMARY_ICON: f32 = 11.0;
+pub(crate) const SPLIT_CHEVRON_ICON: f32 = 10.0;
+
+/// Which corners a segment rounds. The outer half of a joined control keeps
+/// the casing's radius; the half that meets the divider stays square, so the
+/// 1 pt rule is a clean seam rather than a notch between two capsules.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SegmentCorners {
+    All,
+    Left,
+    Right,
+}
+
+fn fill_segment(
+    renderer: &mut goble_ui::render::Renderer,
+    bounds: goble_ui::geometry::RectF,
+    fill: ColorU,
+    radius: f32,
+    corners: SegmentCorners,
+) {
+    let radius = radius.min(bounds.width() / 2.0).min(bounds.height() / 2.0).max(0.0);
+    if radius <= 0.0 || corners == SegmentCorners::All {
+        renderer.fill_rounded_rect(bounds, fill, radius);
+        return;
+    }
+    let left = corners == SegmentCorners::Left;
+    if left {
+        renderer.fill_rounded_rect(
+            rectf(bounds.min_x(), bounds.min_y(), radius * 2.0, bounds.height()),
+            fill,
+            radius,
+        );
+        renderer.fill_rect(
+            rectf(
+                bounds.min_x() + radius,
+                bounds.min_y(),
+                (bounds.width() - radius).max(0.0),
+                bounds.height(),
+            ),
+            fill,
+        );
+    } else {
+        renderer.fill_rect(
+            rectf(
+                bounds.min_x(),
+                bounds.min_y(),
+                (bounds.width() - radius).max(0.0),
+                bounds.height(),
+            ),
+            fill,
+        );
+        renderer.fill_rounded_rect(
+            rectf(
+                bounds.max_x() - radius * 2.0,
+                bounds.min_y(),
+                radius * 2.0,
+                bounds.height(),
+            ),
+            fill,
+            radius,
+        );
+    }
+}
+
 /// The black or white ink that reads against `fill`.
 ///
 /// The two candidates' WCAG contrast ratios are compared directly, so a light
@@ -48,6 +124,7 @@ pub(crate) struct SplitSegment {
     fill: ColorU,
     hover_fill: ColorU,
     corner_radius: f32,
+    corners: SegmentCorners,
     height: f32,
     on_click: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
     state: InteractiveState,
@@ -68,6 +145,7 @@ impl SplitSegment {
             fill,
             hover_fill,
             corner_radius,
+            corners: SegmentCorners::All,
             height,
             on_click: None,
             state: InteractiveState::default(),
@@ -78,6 +156,11 @@ impl SplitSegment {
 
     pub(crate) fn with_on_click<F: FnMut() + 'static>(mut self, callback: F) -> Self {
         self.on_click = Some(Rc::new(RefCell::new(callback)));
+        self
+    }
+
+    pub(crate) fn with_corners(mut self, corners: SegmentCorners) -> Self {
+        self.corners = corners;
         self
     }
 }
@@ -105,7 +188,7 @@ impl Element for SplitSegment {
             self.fill
         };
         if let Some(renderer) = ctx.renderer.as_mut() {
-            renderer.fill_rounded_rect(bounds, fill, self.corner_radius);
+            fill_segment(renderer, bounds, fill, self.corner_radius, self.corners);
         }
         let content_size = self.content.size().unwrap_or(Vector2F::zero());
         self.content.paint(

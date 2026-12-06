@@ -319,6 +319,7 @@ pub fn make_actions(
     let on_open_files_tab = Rc::clone(&state);
     let on_file_spotlight = Rc::clone(&state);
     let on_toggle_side_file_tree = Rc::clone(&state);
+    let on_file_find = Rc::clone(&state);
     let on_open_explorer = Rc::clone(&state);
     let desktop_explorer = desktop.clone();
     let on_open_file_floating = Rc::clone(&state);
@@ -3170,6 +3171,26 @@ pub fn make_actions(
                 .borrow_mut()
                 .toggle_side_file_tree();
         })),
+        on_file_find: Rc::new(RefCell::new(
+            move |action: crate::ui::file_find::FileFindAction| {
+                use crate::ui::file_find::FileFindAction;
+                let mut state = on_file_find.borrow_mut();
+                match action {
+                    FileFindAction::Toggle => state.toggle_file_find(),
+                    FileFindAction::Close => state.close_file_find(),
+                    FileFindAction::Query(query) => state.set_file_find_query(query),
+                    FileFindAction::Focus(focused) => state.set_file_find_focus(focused),
+                    FileFindAction::Caret(caret, scroll) => {
+                        state.set_file_find_caret(caret, scroll)
+                    }
+                    FileFindAction::ToggleCase => state.toggle_file_find_case(),
+                    FileFindAction::ToggleWholeWord => state.toggle_file_find_whole_word(),
+                    FileFindAction::ToggleRegex => state.toggle_file_find_regex(),
+                    FileFindAction::Next => state.next_file_find(),
+                    FileFindAction::Previous => state.previous_file_find(),
+                }
+            },
+        )),
         on_open_explorer: Rc::new(RefCell::new(move || {
             let mut state = on_open_explorer.borrow_mut();
             open_explorer_pane(&mut state, desktop_explorer.as_ref());

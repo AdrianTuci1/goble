@@ -40,34 +40,48 @@ pub(crate) fn build_side_file_surface(
     pane_id: u64,
     path: &str,
 ) -> Box<dyn Element> {
+    // 1299/1300: the Find bar sits between the tab's own topbar and the code.
+    // The search is derived from the lines the snapshot read, and a pending
+    // next/previous step moves the viewer's scroll before the rows it draws
+    // are chosen.
+    let find = state
+        .file_find_open
+        .then(|| super::file_find::evaluate(state));
+    if let Some(view) = find.as_ref() {
+        super::file_find::reveal_current(state, view);
+    }
     let viewer = if state.side_file_formatted {
         super::file_view::build_artifact_view(app, state, actions, pane_id, path)
     } else {
         // The tab's topbar is the one header; the file surface must not draw a
         // second breadcrumb row under it, and 937 removes its wrapper inset so
         // the viewer fills the tab flush to the edges.
-        super::file_view::build_side_file_view(app, state, actions, pane_id, path)
+        super::file_view::build_side_file_view(app, state, actions, pane_id, path, find.as_ref())
     };
-    if !state.side_file_tree_open {
-        return viewer;
+    let content: Box<dyn Element> = if !state.side_file_tree_open {
+        viewer
+    } else {
+        // 1289: the tree column is part of the file page, so it shares the app
+        // `Bg` the viewer paints instead of the shell's grey `Surface`.
+        let tree = Container::new(super::explorer::build_explorer(app, state, actions))
+            .with_background(Fill::Solid(app.theme.color(ColorToken::Bg)))
+            .finish();
+        FileTreeSplit {
+            tree,
+            viewer,
+            width: state.side_file_tree_width.clone(),
+            resizing: state.side_file_tree_resizing.clone(),
+            size: None,
+            origin: None,
+            available_width: 0.0,
+            tree_width: 0.0,
+        }
+        .finish()
+    };
+    match find.as_ref() {
+        Some(view) => super::file_find::with_find_bar(app, state, actions, content, view),
+        None => content,
     }
-
-    // 1289: the tree column is part of the file page, so it shares the app
-    // `Bg` the viewer paints instead of the shell's grey `Surface`.
-    let tree = Container::new(super::explorer::build_explorer(app, state, actions))
-        .with_background(Fill::Solid(app.theme.color(ColorToken::Bg)))
-        .finish();
-    FileTreeSplit {
-        tree,
-        viewer,
-        width: state.side_file_tree_width.clone(),
-        resizing: state.side_file_tree_resizing.clone(),
-        size: None,
-        origin: None,
-        available_width: 0.0,
-        tree_width: 0.0,
-    }
-    .finish()
 }
 
 /// The tree and the viewer in one row, split by a draggable divider. The width

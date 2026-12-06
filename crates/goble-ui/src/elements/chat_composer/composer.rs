@@ -12,9 +12,8 @@ use crate::elements::{
     ConstrainedBox, Container, ContextPill, CrossAxisAlignment, DiffSummary, EdgeInsets, Element,
     Empty, EventContext, Expanded, Fill, Flex, Icon, LayoutContext, MainAxisSize, Padding,
     PaintContext, PanelScroll, PillTraySide, Point, PopupMenu, PopupMenuItem, PopupMenuPosition,
-    PopupMenuStyle, ShortcutHint, SizeConstraint, SlashMenuItem, Spacer, TeamworkSwitch, Text,
-    TextArea, Tooltip, TooltipPosition, Wrap, COMPOSER_CONTROL_RADIUS, CONTEXT_PILL_HEIGHT,
-    CONTEXT_PILL_LABEL_SIZE,
+    PopupMenuStyle, ShortcutHint, SizeConstraint, SlashMenuItem, Spacer, Text, TextArea, Tooltip,
+    TooltipPosition, Wrap, COMPOSER_CONTROL_RADIUS, CONTEXT_PILL_HEIGHT, CONTEXT_PILL_LABEL_SIZE,
 };
 use crate::event::{DispatchedEvent, ModifiersState};
 use crate::geometry::{vec2f, PointF, Vector2F};
@@ -409,16 +408,6 @@ pub struct ChatComposer {
     /// levels. The band itself is the host's, drawn in the slot over the input;
     /// the control toggles its open flag and the composer routes its keys.
     model_tray: Option<ComposerModelTray>,
-    /// The agent-teamwork mode the composer's footer toggle drives. `None`
-    /// leaves the control out entirely (a non-native harness, a viewer pane).
-    teamwork: Option<bool>,
-    /// Report a teamwork toggle to the host, which persists it and rebuilds
-    /// the next frame. The footer control never keeps a second copy.
-    on_toggle_teamwork: Option<Rc<RefCell<dyn FnMut(bool) + 'static>>>,
-    /// Whether the footer switch animates its knob between states. The app
-    /// turns this on; headless previews leave it off so one painted frame is
-    /// already on the state it names.
-    teamwork_animated: bool,
     /// The attach (`+`) menu's app-owned open flag and keyboard highlight. The
     /// menu is a DSH-style card anchored above the `+`, not an immediate
     /// picker: the host owns both cells so the card survives the per-frame
@@ -577,9 +566,6 @@ impl ChatComposer {
             model_menu_open: Rc::new(RefCell::new(false)),
             on_select_model_item: None,
             model_tray: None,
-            teamwork: None,
-            on_toggle_teamwork: None,
-            teamwork_animated: false,
             attach_menu_open: Rc::new(RefCell::new(false)),
             attach_menu_highlight: Rc::new(RefCell::new(None)),
             attach_menu_items: Vec::new(),
@@ -1353,28 +1339,6 @@ impl ChatComposer {
         self
     }
 
-    /// Draw the composer footer's agent-teamwork switch. The value is the
-    /// app's persisted mode; the callback reports a press so the host flips
-    /// its state and writes the setting, and the next frame draws the new
-    /// state. Without this call the footer has no switch.
-    pub fn with_composer_teamwork<F: FnMut(bool) + 'static>(
-        mut self,
-        enabled: bool,
-        callback: F,
-    ) -> Self {
-        self.teamwork = Some(enabled);
-        self.on_toggle_teamwork = Some(Rc::new(RefCell::new(callback)));
-        self
-    }
-
-    /// Animate the footer switch's knob between states. The app enables this;
-    /// a headless preview leaves it off so the one painted frame is already on
-    /// the state the switch names.
-    pub fn with_teamwork_animation(mut self, animated: bool) -> Self {
-        self.teamwork_animated = animated;
-        self
-    }
-
     pub fn value(&self) -> String {
         self.value.borrow().clone()
     }
@@ -1832,30 +1796,6 @@ impl ChatComposer {
         }
     }
 
-    /// The footer's agent-teamwork switch: the reference pill track with a
-    /// circular knob, the app's persisted mode, and a tooltip that names the
-    /// control and its state. A narrow footer drops the word and keeps the
-    /// switch, so the model chip and approval control always fit.
-    fn teamwork_control(&self, app: &AppContext) -> Option<Box<dyn Element>> {
-        let enabled = self.teamwork?;
-        let compact = self.layout_width.is_some_and(|width| width < 560.0);
-        let mut switch = TeamworkSwitch::new(enabled)
-            .with_animation(self.teamwork_animated)
-            .with_label_color(app.theme.color(ColorToken::Muted));
-        if !compact {
-            switch = switch.with_label("Teamwork");
-        }
-        if let Some(cb) = self.on_toggle_teamwork.clone() {
-            switch = switch.with_on_change(move |value| (cb.borrow_mut())(value));
-        }
-        let state = if enabled { "On" } else { "Off" };
-        Some(
-            Tooltip::new(switch.finish(), format!("Teamwork · {state}"))
-                .with_position(TooltipPosition::Above)
-                .finish(),
-        )
-    }
-
     /// The approval-mode control: the mode the pane runs under, next to the
     /// model it runs on. The control opens the four-mode menu; Shift+Tab cycles
     /// them without opening it. The label is the mode's own word, so the pane
@@ -2135,9 +2075,6 @@ impl ChatComposer {
         } else {
             if let Some(label) = self.model_label.clone() {
                 children.push(self.model_control(app, label));
-            }
-            if let Some(teamwork) = self.teamwork_control(app) {
-                children.push(teamwork);
             }
             if let Some(mode) = self.approval_mode {
                 children.push(self.approval_control(app, mode));

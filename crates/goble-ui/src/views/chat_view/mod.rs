@@ -253,10 +253,6 @@ pub struct ChatView {
     /// and their thinking levels) instead of one flat list. `None` keeps the
     /// flat band.
     composer_model_tray: Option<ComposerModelTray>,
-    /// The app's persisted agent-teamwork mode and the callback a footer press
-    /// reports to. `None` leaves the composer's switch out.
-    composer_teamwork: Option<bool>,
-    on_composer_teamwork: Option<Rc<RefCell<dyn FnMut(bool) + 'static>>>,
     /// The composer's attach (`+`) card: its app-owned open flag and keyboard
     /// highlight. `None` on a view that leaves the cell with the composer's own
     /// (short-lived) session — the app always passes one so the card survives
@@ -478,8 +474,6 @@ impl ChatView {
             composer_model_index: Rc::new(RefCell::new(0)),
             on_select_model_item: None,
             composer_model_tray: None,
-            composer_teamwork: None,
-            on_composer_teamwork: None,
             composer_attach_menu_open: None,
             composer_attach_menu_highlight: None,
             composer_harness_label: None,

@@ -2431,7 +2431,7 @@ impl ChatView {
             // introduces a conversation that has not started: it is drawn over
             // the editor while the transcript is empty and retires as soon as
             // the first message exists. Everything else about the composer —
-            // editor, attach, model, effort, teamwork, footer and hints — is
+            // editor, attach, model, effort, footer and hints — is
             // the same rich card in both states.
             .with_context_above_editor(self.context_row && self.messages.is_empty())
             // The agent bar is the pane's bottom surface, like the shell bar:
@@ -2598,16 +2598,6 @@ impl ChatView {
         // its footer and routes its keys, the band above the input draws it.
         if let Some(tray) = self.composer_model_tray.clone() {
             composer = composer.with_model_tray(tray);
-        }
-        // The footer's Teamwork switch: the app-owned persisted mode and the
-        // callback that flips it. The knob follows the setting on the next
-        // frame; reduced-motion leaves it a snap.
-        if let (Some(enabled), Some(cb)) =
-            (self.composer_teamwork, self.on_composer_teamwork.clone())
-        {
-            composer = composer
-                .with_composer_teamwork(enabled, move |value| (cb.borrow_mut())(value))
-                .with_teamwork_animation(self.animations);
         }
         // The slash-command menu: the draft is its query, so the host hands the
         // view the commands it matches and the view keeps the editor focused.

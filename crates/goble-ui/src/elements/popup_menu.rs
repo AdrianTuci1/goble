@@ -2,9 +2,12 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use crate::elements::interactive::{contains, handle_mouse_event, InteractiveState};
+use crate::elements::switch_visual::{
+    paint_round_switch, progress_for, wants_animation as switch_wants_animation,
+};
 use crate::elements::{
     AppContext, Axis, Clipped, ConstrainedBox, Container, CrossAxisAlignment, Divider, EdgeInsets,
-    Element, EventContext, Expanded, Fill, Flex, Icon, LayoutContext, MainAxisSize, MenuClose,
+    Element, Empty, EventContext, Expanded, Fill, Flex, Icon, LayoutContext, MainAxisSize, MenuClose,
     MenuId, MenuPointer, Padding, PaintContext, Point, ScrollState, Scrollable, SearchInput,
     SizeConstraint, Text, DEFAULT_MENU_ID,
 };
@@ -51,6 +54,11 @@ pub const MENU_MAX_VISIBLE_ROWS: usize = 8;
 const POPUP_GAP: f32 = popover::GAP;
 /// The gap between the hovered row and its tray (warp-new's action sidecar).
 const TRAY_GAP: f32 = 4.0;
+/// The shared switch a row may carry as its trailing control. The geometry is
+/// the app's one switch shape: a 32x18 capsule track with an 18/2 radius and a
+/// circular knob, so a menu row's toggle cannot drift from Settings.
+const POPUP_SWITCH_WIDTH: f32 = 32.0;
+const POPUP_SWITCH_HEIGHT: f32 = 18.0;
 
 /// The visual scale of a menu casing. The app's shared menus keep the Overview
 /// measured defaults; the composer's Pie-style popovers ask for the reference's
@@ -213,6 +221,17 @@ pub struct PopupMenuItem {
     /// "Not connected"). Unlike `shortcut` it keeps the menu's system face and
     /// label size, so it reads as a state beside the label.
     pub trailing: Option<String>,
+    /// Draw the shared switch at the row's trailing edge, checked or not. The
+    /// whole row remains the control: a press or Enter toggles it instead of
+    /// opening a submenu. `None` keeps the row switchless.
+    pub switch: Option<bool>,
+    /// Draw a trailing disclosure chevron. Unlike [`Self::children`] it does
+    /// not open a flyout; the row itself reports its action, which is what the
+    /// model list uses to open its second stage in the same casing.
+    pub chevron: bool,
+    /// Keep the panel open after this row runs. Stage transitions and the
+    /// Teamwork switch use it; a normal pick still closes the menu.
+    pub keep_open: bool,
     /// Draw the panel's 1px pane separator above this row. The reference's
     /// branch menu separates the branches from "Work in a New Worktree" with
     /// it; `None` keeps the row in the ordinary flow.
@@ -246,6 +265,8 @@ impl std::fmt::Debug for PopupMenuItem {
             .field("disabled", &self.disabled)
             .field("shortcut", &self.shortcut)
             .field("trailing", &self.trailing)
+            .field("switch", &self.switch)
+            .field("chevron", &self.chevron)
             .field("children", &self.children.len())
             .finish()
     }
@@ -262,6 +283,9 @@ impl PopupMenuItem {
             description: None,
             shortcut: None,
             trailing: None,
+            switch: None,
+            chevron: false,
+            keep_open: false,
             separator_before: false,
             children: Vec::new(),
             header: false,
@@ -313,6 +337,26 @@ impl PopupMenuItem {
     /// A muted second line under the label saying what the item does.
     pub fn with_description(mut self, description: impl Into<String>) -> Self {
         self.description = Some(description.into());
+        self
+    }
+
+    /// Draw the shared switch at the row's trailing edge. The row remains the
+    /// hit target; `checked` is only the visual state the caller owns.
+    pub fn with_switch(mut self, checked: bool) -> Self {
+        self.switch = Some(checked);
+        self
+    }
+
+    /// Draw a trailing disclosure chevron for a row that opens a second stage
+    /// in the same panel (not a flyout).
+    pub fn with_chevron(mut self) -> Self {
+        self.chevron = true;
+        self
+    }
+
+    /// Keep the panel open after this row's action.
+    pub fn with_keep_open(mut self) -> Self {
+        self.keep_open = true;
         self
     }
 
@@ -1186,6 +1230,8 @@ impl PopupMenu {
                 child.description.clone(),
                 child.shortcut.clone(),
                 child.trailing.clone(),
+                child.switch,
+                child.chevron,
                 self.style.label_size,
                 false,
                 child.header,
@@ -1537,6 +1583,7 @@ impl PopupMenu {
         let on_select = self.on_select.clone();
         let open = self.open.clone();
         let highlight = self.highlight_index.clone();
+        let menu_keeps_open = self.keep_open_on_select;
         let mut column = Flex::column()
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
             .with_spacing(POPUP_ITEM_SPACING);
@@ -1580,6 +1627,9 @@ impl PopupMenu {
             let description = item.description.clone();
             let shortcut = item.shortcut.clone();
             let trailing = item.trailing.clone();
+            let switch = item.switch;
+            let chevron = item.chevron;
+            let row_keeps_open = item.keep_open;
             let has_children = item.has_children();
             let header = item.header;
             let item_search = item.search.clone();
@@ -1598,6 +1648,8 @@ impl PopupMenu {
                 description,
                 shortcut,
                 trailing,
+                switch,
+                chevron,
                 self.style.label_size,
                 has_children,
                 header,
@@ -1633,7 +1685,9 @@ impl PopupMenu {
                     } else if let Some(cb) = cb.as_ref() {
                         (cb.borrow_mut())(index);
                     }
-                    *is_open.borrow_mut() = false;
+                    if !menu_keeps_open && !row_keeps_open {
+                        *is_open.borrow_mut() = false;
+                    }
                 },
             )
             .finish();
@@ -2048,6 +2102,10 @@ struct PopupMenuItemView {
     description: Option<String>,
     shortcut: Option<String>,
     trailing: Option<String>,
+    /// The shared switch at the trailing edge, when the row carries one.
+    switch: Option<bool>,
+    /// A disclosure chevron that opens a second stage in the same panel.
+    chevron: bool,
     /// Whether this row opens a submenu (draws the trailing chevron).
     submenu: bool,
     /// A quiet group heading or the branch menu's project header.
@@ -2087,6 +2145,8 @@ impl PopupMenuItemView {
         description: Option<String>,
         shortcut: Option<String>,
         trailing: Option<String>,
+        switch: Option<bool>,
+        chevron: bool,
         label_size: f32,
         submenu: bool,
         header: bool,
@@ -2111,6 +2171,8 @@ impl PopupMenuItemView {
             description,
             shortcut,
             trailing,
+            switch,
+            chevron,
             submenu,
             header,
             selected_color,
@@ -2242,9 +2304,20 @@ impl PopupMenuItemView {
                     .finish(),
             );
         }
+        // A switch is painted by the row after its content; this box reserves
+        // the shared 32x18 track's slot so the label and its state stay clear
+        // of it. The row itself is still the press target.
+        if self.switch.is_some() {
+            line = line.with_child(
+                Empty::new()
+                    .with_size(vec2f(POPUP_SWITCH_WIDTH, POPUP_SWITCH_HEIGHT))
+                    .finish(),
+            );
+        }
         // A submenu row says it opens a flyout with the disclosure chevron at
-        // the trailing edge, where the reference puts it.
-        if self.submenu {
+        // the trailing edge, where the reference puts it. A stage chevron says
+        // the same thing but keeps the action in this panel.
+        if self.submenu || self.chevron {
             line = line.with_child(
                 Icon::new("chevron-right")
                     .with_size(14.0)
@@ -2434,6 +2507,43 @@ impl Element for PopupMenuItemView {
         if let Some(content) = self.content.as_mut() {
             content.paint(origin + self.content_origin, ctx, app);
         }
+        let switch_hovered = !self.disabled && ctx.hovered(hit);
+        if let (Some(checked), Some(renderer)) = (self.switch, ctx.renderer.as_mut()) {
+            let track = rectf(
+                origin.x + size.x - POPUP_ITEM_PADDING_X - POPUP_SWITCH_WIDTH,
+                origin.y + (size.y - POPUP_SWITCH_HEIGHT) / 2.0,
+                POPUP_SWITCH_WIDTH,
+                POPUP_SWITCH_HEIGHT,
+            );
+            let progress = progress_for(vec2f(track.min_x(), track.min_y()), checked, true);
+            paint_round_switch(
+                renderer,
+                app,
+                track,
+                checked,
+                progress,
+                switch_hovered,
+                self.disabled,
+            );
+        }
+    }
+
+    fn wants_animation(&self) -> bool {
+        let Some(origin) = self.origin else {
+            return false;
+        };
+        let Some(checked) = self.switch else {
+            return false;
+        };
+        let size = self.size.unwrap_or(Vector2F::zero());
+        switch_wants_animation(
+            vec2f(
+                origin.x() + size.x - POPUP_ITEM_PADDING_X - POPUP_SWITCH_WIDTH,
+                origin.y() + (size.y - POPUP_SWITCH_HEIGHT) / 2.0,
+            ),
+            checked,
+            true,
+        )
     }
 
     fn size(&self) -> Option<Vector2F> {

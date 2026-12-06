@@ -1569,6 +1569,77 @@ fn the_review_commit_matches_the_automations_new_control() {
     );
 }
 
+/// 1290: the Review SIDE PANEL's Commit is the joined Automations-New split
+/// itself — label and chevron-down in one casing, a 28 pt segment height and
+/// the live Appearance accent — not the old primary button plus detached
+/// chevron.
+#[test]
+fn the_side_review_commit_uses_the_joined_split_control() {
+    if !git_available() {
+        return;
+    }
+    let repo = repository();
+    std::fs::write(repo.path().join("tracked.txt"), "alpha\nbeta\n").unwrap();
+    let cwd = repo.path().to_string_lossy().to_string();
+    let (mut root, state, _desktop, _dir, app) = review_root(&cwd);
+    {
+        let mut s = state.borrow_mut();
+        s.right_sidebar_open = true;
+        s.side_panel_maximized = true;
+        s.side_tabs = vec![crate::state::SideTabKind::Review];
+        s.active_side_tab = 0;
+        s.select_diff_file(7, None);
+    }
+    let commands = frame(&mut root, &app);
+    let accent = goble_ui::elements::live_accent(&app);
+    let segments = split_segments(&commands, accent);
+    assert_eq!(
+        segments.len(),
+        2,
+        "the side panel's Commit draws one primary and one chevron segment: {:?}",
+        segments
+    );
+    assert!(
+        (segments[0].height() - crate::ui::diff_panel::COMMIT_HEIGHT).abs() < 0.01,
+        "the side Commit keeps New's 28 pt segment height: {:?}",
+        segments[0]
+    );
+    let label = text_origin(&commands, "Commit");
+    assert!(
+        segments[0].contains(PointF::new(label.x, label.y)),
+        "the Commit label sits inside the primary segment: {label:?} in {:?}",
+        segments[0]
+    );
+    icon_in_rect(&commands, "chevron-down", segments[1])
+        .expect("the chevron-down sits inside the second half of the same casing");
+
+    // The casing is one continuous rounded rect: the accent fills both
+    // segments and the 1 pt divider between them is inside it.
+    let casing = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::FillRect {
+                rect,
+                color,
+                corner_radius,
+            } if *color == accent
+                && (*corner_radius - crate::ui::diff_panel::COMMIT_CASING_RADIUS).abs() < 0.01 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .expect("the split's accent casing");
+    assert!(
+        casing.contains(PointF::new(segments[0].min_x(), segments[0].min_y()))
+            && casing.contains(PointF::new(
+                segments[1].max_x() - 0.5,
+                segments[1].max_y() - 0.5,
+            )),
+        "both halves share one casing: {casing:?}"
+    );
+}
+
 /// FA 1230: the fill is the live Appearance accent (custom else #2f71e3), and
 /// the glyphs take the black or white ink that contrasts with it.
 #[test]

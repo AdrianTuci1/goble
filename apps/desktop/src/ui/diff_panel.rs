@@ -562,54 +562,33 @@ fn build_review_topbar(
                 .finish(),
         )
         .finish();
-    let commit = {
-        let on_diff = on_diff.clone();
-        Button::new(
-            Text::new("Commit")
-                .with_font_size(12.0)
-                .with_theme_color(ColorToken::Text, app)
-                .finish(),
-        )
-        .with_variant(ButtonVariant::Primary)
-        .with_on_click(move || (on_diff.borrow_mut())(pane_id, DiffPanelAction::ToggleCommit))
-        .finish()
-    };
-    let commit_menu = PopupMenu::new(
-        TopbarButton::new(
-            Icon::new("chevron-down")
-                .with_size(11.0)
-                .with_theme_color(ColorToken::Text, app)
-                .finish(),
-        )
-        .with_size(22.0)
-        .with_corner_radius(6.0)
-        .finish(),
-        vec![
-            PopupMenuItem::new("Amend").with_description("Amend the last commit"),
-            PopupMenuItem::new("Push").with_description("Push the current branch"),
-        ],
-    )
-    .with_open(state.review_commit_open.clone())
-    .with_position(PopupMenuPosition::Below)
-    .with_max_height(popover::max_height(state.window_size.y))
-    .with_on_select(|_| {})
-    .finish();
-    let split = Flex::row()
-        .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_spacing(0.0)
-        .with_child(commit)
-        .with_child(
-            ConstrainedBox::new(
-                Container::new(Empty::new().finish())
-                    .with_background(Fill::Solid(app.theme.color(ColorToken::Border)))
-                    .finish(),
-            )
-            .with_width(1.0)
-            .with_height(18.0)
-            .finish(),
-        )
-        .with_child(commit_menu)
-        .finish();
+    // 1290: the Review side panel's Commit is the same joined split control
+    // as Automations' New: one casing, a 1 pt divider, the label and the
+    // chevron-down in the same button, and the live Appearance accent fill.
+    // The control keeps its 28 pt segment height (30 pt with the casing) in
+    // every state; a clean tree or a running git job only dims it and reports
+    // why in the tooltip.
+    let controls = state.pane_controls.get(&pane_id).cloned();
+    let commit_busy = controls
+        .as_ref()
+        .is_some_and(|controls| *controls.diff_git_busy.borrow());
+    let commit_status = controls
+        .as_ref()
+        .and_then(|controls| controls.diff_git_status.borrow().clone());
+    let commit_menu_open = controls
+        .as_ref()
+        .map(|controls| controls.diff_commit_menu_open.clone())
+        .unwrap_or_else(|| Rc::new(RefCell::new(false)));
+    let split = commit_split(
+        app,
+        actions,
+        pane_id,
+        commit_menu_open,
+        false,
+        commit_busy,
+        files > 0,
+        commit_status,
+    );
     let on_diff_kebab = on_diff.clone();
     let kebab = Tooltip::new(
         TopbarButton::new(

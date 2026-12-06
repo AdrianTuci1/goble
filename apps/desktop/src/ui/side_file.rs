@@ -52,8 +52,10 @@ pub(crate) fn build_side_file_surface(
         return viewer;
     }
 
+    // 1289: the tree column is part of the file page, so it shares the app
+    // `Bg` the viewer paints instead of the shell's grey `Surface`.
     let tree = Container::new(super::explorer::build_explorer(app, state, actions))
-        .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
+        .with_background(Fill::Solid(app.theme.color(ColorToken::Bg)))
         .finish();
     FileTreeSplit {
         tree,

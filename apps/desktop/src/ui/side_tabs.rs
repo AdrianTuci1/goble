@@ -201,15 +201,24 @@ impl SideTabChip {
         } else {
             ColorToken::Muted
         };
+        let label_text = label.unwrap_or_else(|| kind.title().to_string());
         let icon: Box<dyn Element> = if kind == SideTabKind::Browser {
             FaviconIcon::new(app, favicon, TAB_ICON_SIZE, token).finish()
+        } else if kind == SideTabKind::FileTab {
+            // 1287: a file tab wears the file's own type glyph, the same
+            // multi-colour asset the Files tree draws for that name, instead
+            // of the generic tab icon.
+            crate::ui::reviewer::FileTypeIcon::new(
+                crate::ui::reviewer::file_type_icon(&label_text),
+                TAB_ICON_SIZE,
+            )
+            .finish()
         } else {
             Icon::new(kind.icon())
                 .with_size(TAB_ICON_SIZE)
                 .with_theme_color(token, app)
                 .finish()
         };
-        let label_text = label.unwrap_or_else(|| kind.title().to_string());
         let label = Text::new(label_text.clone())
             .with_font_size(TAB_FONT_SIZE)
             .with_weight(FontWeight::Medium)
@@ -1046,13 +1055,26 @@ mod tests {
             );
             let size = chip.size.unwrap();
             let commands = paint_chip(&mut chip, &app, Some(vec2f(size.x / 2.0, size.y / 2.0)));
-            assert!(
-                commands.iter().any(
-                    |command| matches!(command, RenderCommand::DrawIcon { name, .. } if *name == kind.icon())
-                ),
-                "{kind:?} keeps its {} icon",
-                kind.icon()
-            );
+            if kind == SideTabKind::FileTab {
+                // 1287: a file tab shows the file's own type asset instead of
+                // the generic tab glyph.
+                assert!(
+                    commands.iter().any(|command| matches!(
+                        command,
+                        RenderCommand::DrawImage { source, .. }
+                            if source.starts_with("file-type:")
+                    )),
+                    "{kind:?} draws its file-type asset"
+                );
+            } else {
+                assert!(
+                    commands.iter().any(
+                        |command| matches!(command, RenderCommand::DrawIcon { name, .. } if *name == kind.icon())
+                    ),
+                    "{kind:?} keeps its {} icon",
+                    kind.icon()
+                );
+            }
         }
     }
 
@@ -1348,6 +1370,55 @@ mod tests {
             !commands.iter().any(|command| matches!(command, RenderCommand::FillRect { rect, .. } if (*rect == image.0))),
             "the favicon has no white plate behind it"
         );
+    }
+
+    /// 1287: an active file tab draws the file's own multi-colour type glyph
+    /// (the same asset the Files tree uses), not the generic tab icon.
+    #[test]
+    fn a_file_chip_draws_the_files_own_type_icon() {
+        let app = AppContext::default();
+        for (name, source) in [
+            ("lib.rs", "file-type:file-rust"),
+            ("README.md", "file-type:file-markdown"),
+            ("widget.tsx", "file-type:file-typescript"),
+        ] {
+            let mut chip = SideTabChip::new(
+                &app,
+                SideTabKind::FileTab,
+                Some(name.to_string()),
+                None,
+                true,
+                true,
+                || {},
+                || {},
+            );
+            let size = chip.layout(
+                SizeConstraint::loose(vec2f(300.0, 40.0)),
+                &mut LayoutContext::default(),
+                &app,
+            );
+            let commands = paint_chip(&mut chip, &app, None);
+            let image = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawImage { rect, source, .. } if source == source => {
+                        Some((*rect, source))
+                    }
+                    _ => None,
+                });
+            let (rect, drawn) = image.unwrap_or_else(|| panic!("{name}: {commands:?}"));
+            assert_eq!(drawn, source);
+            assert_eq!(rect.width(), TAB_ICON_SIZE);
+            assert_eq!(rect.height(), TAB_ICON_SIZE);
+            assert_eq!(rect.min_y(), (size.y - TAB_ICON_SIZE) / 2.0);
+            assert!(
+                !commands.iter().any(|command| matches!(
+                    command,
+                    RenderCommand::DrawIcon { name, .. } if name == "file"
+                )),
+                "{name} does not fall back to the generic file glyph"
+            );
+        }
     }
 
     /// 1017: a page with no favicon yet keeps the globe, so the chip never

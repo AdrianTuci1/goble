@@ -23,6 +23,7 @@ use goble_ui::platform::text_atlas::{advance_width, FontWeight};
 use goble_ui::theme::{ColorToken, FontFamily};
 
 use crate::state::{SideTabAction, SideTabKind};
+use crate::ui::browser::browser_tab_label;
 use crate::ui::{DiffPanelAction, PaneKind, SideChatAction, SidebarView, UiActions, UiSnapshot};
 
 #[path = "side_tabs.rs"]
@@ -121,7 +122,7 @@ thread_local! {
     static OVERVIEW_SCROLL: Rc<RefCell<ScrollState>> =
         Rc::new(RefCell::new(ScrollState::default()));
     static OVERVIEW_HIGHLIGHT: Cell<Option<usize>> = Cell::new(None);
-    static SIDE_TAB_REVEAL: Cell<Option<(usize, usize, i32)>> = Cell::new(None);
+    static SIDE_TAB_REVEAL: Cell<Option<(usize, usize)>> = Cell::new(None);
 }
 
 fn side_tab_scroll() -> Rc<RefCell<ScrollState>> {
@@ -908,13 +909,7 @@ pub fn build_chrome_row(
             // until that path stops stealing the clicks.
             // No scroll container between the pointer and the chips: the row
             // is laid out directly in the bar so the chips own every press.
-            let chips = side_tabs::build_tab_strip(app, state, actions);
-            Flex::row()
-                .with_main_axis_size(MainAxisSize::Max)
-                .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                .with_child(Expanded::new(chips).finish())
-                .with_child(side_tab_add_menu(app, state, actions))
-                .finish()
+            TabStripScroller::new(app, state, actions).finish()
         } else {
             // With no open tab the panel shows the Overview menu in its body;
             // the "+" is not part of the bar in that state.
@@ -962,13 +957,22 @@ pub fn build_chrome_row(
         )
         .with_position(TooltipPosition::Below)
         .finish();
+        // The window controls are one trailing group. The tab strip's
+        // section ends on the group's leading edge, so when the chips
+        // overflow the `+` measures its exact 30 pt gap from that edge.
+        let trailing_group = Flex::row()
+            .with_main_axis_size(MainAxisSize::Min)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(CONTROL_SPACING)
+            .with_child(max_button)
+            .with_child(close_button)
+            .finish();
         let side_section = Flex::row()
             .with_main_axis_size(MainAxisSize::Max)
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
-            .with_spacing(CONTROL_SPACING)
+            .with_spacing(0.0)
             .with_child(Expanded::new(tab_strip).finish())
-            .with_child(max_button)
-            .with_child(close_button)
+            .with_child(trailing_group)
             .finish();
         let side_section = Container::new(side_section)
             .with_padding(EdgeInsets::new(
@@ -1428,22 +1432,25 @@ struct TabStripScroller {
     widths: Vec<f32>,
     active: usize,
     tabs: usize,
-    indices: Vec<usize>,
-    on_reorder: Rc<RefCell<dyn FnMut(SideTabAction)>>,
-    drag: Option<(f32, usize, usize)>,
     scroll: Rc<RefCell<ScrollState>>,
     size: Option<Vector2F>,
     origin: Option<Point>,
     scroll_size: Vector2F,
+    overflow: bool,
+    pointer: Option<Vector2F>,
 }
 
-/// The gap between the chips' viewport and the fixed `+` control.
+/// The gap between the chips' viewport and the fixed `+` control while the
+/// chips still fit.
 const TAB_STRIP_ADD_GAP: f32 = 4.0;
+/// 1288: when the chips overflow, the `+` keeps EXACTLY this distance from the
+/// trailing window-control group (maximize + toggle). The strip's own trailing
+/// edge is the group's leading edge, so the `+` is placed 30 pt in from it.
+pub const TAB_STRIP_TRAILING_GAP: f32 = 30.0;
 
 impl TabStripScroller {
     fn new(app: &AppContext, state: &UiSnapshot, actions: &UiActions) -> Self {
         let mut widths = Vec::new();
-        let mut indices = Vec::new();
         let mut active = 0;
         for (index, kind) in state.side_tabs.iter().enumerate() {
             if matches!(*kind, SideTabKind::Overview | SideTabKind::NewTab) {
@@ -1452,23 +1459,24 @@ impl TabStripScroller {
             if index == state.active_side_tab {
                 active = widths.len();
             }
-            let label_text = if *kind == SideTabKind::FileTab {
+            let label_text: String = if *kind == SideTabKind::FileTab {
                 state
                     .side_file_tab
                     .as_deref()
-                    .map(|path| path.rsplit('/').next().unwrap_or(path))
-                    .unwrap_or("File")
+                    .map(|path| path.rsplit('/').next().unwrap_or(path).to_string())
+                    .unwrap_or_else(|| "File".to_string())
+            } else if *kind == SideTabKind::Browser {
+                browser_tab_label(state)
             } else {
-                kind.title()
+                kind.title().to_string()
             };
             let label = advance_width(
-                label_text,
+                &label_text,
                 12.5,
                 FontWeight::Medium,
                 FontFamily::System,
                 false,
             );
-            indices.push(index);
             // The same function the chip element lays itself out with: the
             // close x overlays the label and adds no width, so the measuring
             // pass and the painted chip cannot drift apart.
@@ -1477,10 +1485,9 @@ impl TabStripScroller {
         let tabs = widths.len();
         let scroll = side_tab_scroll();
         // Only the chips live inside the clipped, scrollable viewport. The `+`
-        // control is a sibling OUTSIDE it: it keeps its place right beside the
-        // visible chips until the room runs out, and its add menu is never
-        // clipped by the strip's viewport (it used to scroll out of view and
-        // paint behind the window controls).
+        // is a sibling OUTSIDE it: while there is room it sits immediately
+        // after the last chip; when the row overflows it stops exactly 30 pt
+        // before the window controls and the chips clip/scroll behind it.
         let scrollable = Scrollable::new(
             side_tabs::build_tab_strip(app, state, actions),
             Axis::Horizontal,
@@ -1493,14 +1500,17 @@ impl TabStripScroller {
             widths,
             active,
             tabs,
-            indices,
-            on_reorder: actions.on_side_tab.clone(),
-            drag: None,
             scroll,
             size: None,
             origin: None,
             scroll_size: Vector2F::zero(),
+            overflow: false,
+            pointer: None,
         }
+    }
+
+    fn finish(self) -> Box<dyn Element> {
+        Box::new(self)
     }
 
     /// The natural width of the chip row, gaps included.
@@ -1521,7 +1531,10 @@ impl TabStripScroller {
         // atlas rounds advances). Quantise it, so a manual horizontal scroll
         // is not mistaken for a selection change and snapped back to the
         // selected chip every frame.
-        let key = (self.active, self.tabs, viewport.round() as i32);
+        // Only a selection change re-reveals. A viewport that settles a few
+        // points after the first frame (or a live resize) must not snap a
+        // manual horizontal scroll back to the selected chip.
+        let key = (self.active, self.tabs);
         let already = SIDE_TAB_REVEAL.with(|last| last.get() == Some(key));
         if already {
             return;
@@ -1546,24 +1559,15 @@ impl TabStripScroller {
             state.scroll_by(target - current);
         }
     }
-}
 
-impl TabStripScroller {
-    /// The visual chip index under `x`, relative to the strip origin.
-    fn chip_at(&self, x: f32) -> Option<usize> {
-        let mut left = -self.scroll.borrow().offset();
-        for (index, width) in self.widths.iter().enumerate() {
-            if x >= left && x < left + width {
-                return Some(index);
-            }
-            left += width + TAB_STRIP_GAP;
-        }
-        None
-    }
-
-    fn chip_left(&self, index: usize) -> f32 {
-        let widths: f32 = self.widths.iter().take(index).sum();
-        -self.scroll.borrow().offset() + widths + TAB_STRIP_GAP * index as f32
+    fn pointer_inside(&self, position: Vector2F) -> bool {
+        let Some(origin) = self.origin else {
+            return false;
+        };
+        position.x >= origin.x()
+            && position.x <= origin.x() + self.scroll_size.x
+            && position.y >= origin.y()
+            && position.y <= origin.y() + self.size.map(|size| size.y).unwrap_or(0.0)
     }
 }
 
@@ -1583,7 +1587,17 @@ impl Element for TabStripScroller {
         // Chips centre on the bar's own middle line: the scroll viewport is the
         // chip row's height, not the full strip.
         let chips_height = TAB_STRIP_CHIP_HEIGHT.min(height);
-        let viewport_width = (constraint.max.x - add_size.x - TAB_STRIP_ADD_GAP).max(0.0);
+        let available = constraint.max.x.max(0.0);
+        let trailing_room = add_size.x + TAB_STRIP_ADD_GAP + TAB_STRIP_TRAILING_GAP;
+        let trailing = if available >= trailing_room {
+            TAB_STRIP_TRAILING_GAP
+        } else {
+            0.0
+        };
+        let viewport_limit = (available - add_size.x - TAB_STRIP_ADD_GAP - trailing).max(0.0);
+        let natural = self.chips_width();
+        self.overflow = natural > viewport_limit + 0.5;
+        let viewport_width = natural.min(viewport_limit);
         self.scroll_size = self.scrollable.layout(
             SizeConstraint::new(
                 vec2f(viewport_width, chips_height),
@@ -1593,10 +1607,15 @@ impl Element for TabStripScroller {
             app,
         );
         self.reveal_selected(self.scroll_size.x);
-        let size = vec2f(
-            (self.scroll_size.x + TAB_STRIP_ADD_GAP + add_size.x).min(constraint.max.x),
-            height,
-        );
+        // While the chips fit, the row ends immediately after the `+`; when
+        // they overflow it takes the whole section so the `+` can stop 30 pt
+        // short of the trailing controls.
+        let width = if self.overflow {
+            available
+        } else {
+            (self.scroll_size.x + TAB_STRIP_ADD_GAP + add_size.x).min(available)
+        };
+        let size = vec2f(width, height);
         self.size = Some(size);
         size
     }
@@ -1606,20 +1625,12 @@ impl Element for TabStripScroller {
         let size = self.size.unwrap_or(Vector2F::zero());
         let chips_y = origin.y + ((size.y - self.scroll_size.y) / 2.0).max(0.0);
         self.scrollable.paint(vec2f(origin.x, chips_y), ctx, app);
-        if let Some((_, _, target)) = self.drag {
-            if let Some(renderer) = ctx.renderer.as_mut() {
-                let x = origin.x + self.chip_left(target) - TAB_STRIP_GAP / 2.0;
-                renderer.fill_rect(
-                    rectf(x, origin.y + 4.0, 2.0, self.scroll_size.y - 8.0),
-                    app.theme.color(ColorToken::Accent),
-                );
-            }
-        }
         let add_size = self.add.size().unwrap_or(Vector2F::zero());
-        // The + sits right beside the visible chips; only when they overflow
-        // the viewport is it pushed to the viewport's fixed trailing edge.
-        let room = (size.x - add_size.x - TAB_STRIP_ADD_GAP).max(0.0);
-        let add_x = origin.x + self.chips_width().min(room) + TAB_STRIP_ADD_GAP;
+        let add_x = if self.overflow {
+            (origin.x + size.x - TAB_STRIP_TRAILING_GAP - add_size.x).max(origin.x)
+        } else {
+            origin.x + self.scroll_size.x + TAB_STRIP_ADD_GAP
+        };
         self.add.paint(
             vec2f(add_x, origin.y + (size.y - add_size.y) / 2.0),
             ctx,
@@ -1641,83 +1652,25 @@ impl Element for TabStripScroller {
         ctx: &mut EventContext,
         app: &AppContext,
     ) -> bool {
-        if let DispatchedEvent::MouseDown { position, button } = event {
-            if *button == 0 {
-                if let Some(origin) = self.origin {
-                    let x = position.x - origin.x();
-                    if x >= 0.0 && x <= self.scroll_size.x {
-                        if let Some(index) = self.chip_at(x) {
-                            self.drag = Some((x, index, index));
-                            let _ = self.scrollable.dispatch_event(event, ctx, app);
-                            return true;
-                        }
-                    }
-                }
-            }
+        if let DispatchedEvent::MouseMove { position } = event {
+            self.pointer = Some(*position);
         }
-        if let Some((start, from, _target)) = self.drag {
-            match event {
-                DispatchedEvent::MouseMove { position } => {
-                    if let Some(origin) = self.origin {
-                        let x = position.x - origin.x();
-                        // A real click carries a little pointer jitter. Keep it
-                        // a click until the pointer is clearly dragging, or a
-                        // chip would reorder instead of switching content.
-                        let mut target = if (x - start).abs() > 4.0 {
-                            self.tabs.saturating_sub(1)
-                        } else {
-                            from
-                        };
-                        if (x - start).abs() > 4.0 {
-                            for index in 0..self.tabs {
-                                if x < self.chip_left(index) + self.widths[index] / 2.0 {
-                                    target = index;
-                                    break;
-                                }
-                            }
-                        }
-                        self.drag = Some((start, from, target));
-                        return true;
-                    }
-                }
-                DispatchedEvent::MouseUp { position, .. } => {
-                    if let Some((_, from, to)) = self.drag.take() {
-                        if from != to {
-                            let from_state = self.indices.get(from).copied();
-                            let to_state = self.indices.get(to).copied();
-                            if let (Some(from_state), Some(to_state)) = (from_state, to_state) {
-                                (self.on_reorder.borrow_mut())(SideTabAction::Reorder(
-                                    from_state, to_state,
-                                ));
-                            }
-                            return true;
-                        }
-                        // A press and release on one chip is a CLICK: select it
-                        // here, not only through the chip's own handler (which
-                        // the strip's press path can swallow). A release in the
-                        // chip's trailing close zone closes it instead.
-                        if let Some(state_index) = self.indices.get(from).copied() {
-                            let x = self
-                                .origin
-                                .map(|origin| position.x - origin.x())
-                                .unwrap_or(0.0);
-                            let right = self.chip_left(from)
-                                + self.widths.get(from).copied().unwrap_or(0.0);
-                            let close_from = right - side_tabs::close_inset_from_right();
-                            if x >= close_from {
-                                (self.on_reorder.borrow_mut())(SideTabAction::Close(state_index));
-                            } else {
-                                (self.on_reorder.borrow_mut())(SideTabAction::Select(state_index));
-                            }
-                            return true;
-                        }
-                    }
-                }
-                _ => {}
+        // A press outside the clipped viewport belongs to the `+`, never to a
+        // chip the strip has scrolled out of sight.
+        let pointer_inside = match event {
+            DispatchedEvent::MouseDown { position, .. }
+            | DispatchedEvent::MouseUp { position, .. } => self.pointer_inside(*position),
+            _ => self
+                .pointer
+                .map(|position| self.pointer_inside(position))
+                .unwrap_or(false),
+        };
+        if pointer_inside || !matches!(event, DispatchedEvent::Scroll { .. })
+            && !matches!(event, DispatchedEvent::MouseDown { .. } | DispatchedEvent::MouseUp { .. })
+        {
+            if self.scrollable.dispatch_event(event, ctx, app) {
+                return true;
             }
-        }
-        if self.scrollable.dispatch_event(event, ctx, app) {
-            return true;
         }
         self.add.dispatch_event(event, ctx, app)
     }
@@ -2674,6 +2627,16 @@ pub fn build_side_panel(
     // The panel's starting surface is Overview itself — the launcher with its
     // search input — never a separate static "Start" list.
     let start_surface = add_open || state.side_tabs.is_empty();
+    // 1289: the file surface (its tab and the tree beside the code) sits on
+    // the app's own `Bg` material, not the side panel's `ContentBg` and not
+    // the tree's old `Surface`. The viewer and the tree are one continuous
+    // page, so they use the same background.
+    let file_surface = !start_surface && matches!(kind, SideTabKind::FileTab | SideTabKind::Files);
+    let panel_bg = if file_surface {
+        ColorToken::Bg
+    } else {
+        ColorToken::ContentBg
+    };
     let content: Box<dyn Element> = if start_surface {
         build_overview_content(app, state, actions)
     } else {
@@ -2850,13 +2813,14 @@ pub fn build_side_panel(
     // the main card (which crosses under it by the canceled gutter).
     let inset = crate::ui::panes::PANE_AREA_INSET + crate::ui::panes::PANE_INSET;
     let body = Container::new(body)
-        .with_background(Fill::Solid(app.theme.color(ColorToken::ContentBg)))
+        .with_background(Fill::Solid(app.theme.color(panel_bg)))
         .finish();
     // The side panel is its own black surface (agent, terminal, files and
     // review tabs all sit on `Bg`), so it reads apart from the grey sidebar and
-    // topbar material.
+    // topbar material. The file tab is explicitly `Bg` (1289); every other
+    // surface keeps the panel's `ContentBg`.
     Container::new(body)
-        .with_background(Fill::Solid(app.theme.color(ColorToken::ContentBg)))
+        .with_background(Fill::Solid(app.theme.color(panel_bg)))
         .finish()
 }
 

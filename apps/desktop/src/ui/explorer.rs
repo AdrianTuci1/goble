@@ -520,6 +520,35 @@ mod tests {
         );
     }
 
+    /// 1292: rows carry only the entry's file name. The full path lives on the
+    /// row's `path` for actions, but the tree never draws the parents.
+    #[test]
+    fn nested_rows_draw_only_the_file_name() {
+        let home = tempfile::tempdir().expect("temp home");
+        std::fs::create_dir_all(home.path().join("a").join("b").join("c")).unwrap();
+        std::fs::write(home.path().join("a/b/c/deep.rs"), "fn deep() {}").unwrap();
+        let root = home.path().to_string_lossy().to_string();
+        let mut expanded = HashSet::new();
+        for dir in ["a", "a/b", "a/b/c"] {
+            expanded.insert(home.path().join(dir).to_string_lossy().to_string());
+        }
+        let rows = ExplorerCache::default().rows(&root, &expanded, true);
+        let deep = rows
+            .iter()
+            .find(|row| row.path.ends_with("a/b/c/deep.rs"))
+            .expect("the nested file is a row");
+        assert_eq!(deep.name, "deep.rs", "the drawn name is the basename");
+        assert_eq!(deep.depth, 3);
+        for row in &rows {
+            assert!(
+                !row.name.contains('/') && !row.name.contains(&root),
+                "no row draws a path or parent: {:?}",
+                row.name
+            );
+        }
+    }
+
+    /// Opening a subdirectory draws its children one level in, and closing it
     /// Opening a subdirectory draws its children one level in, and closing it
     /// takes them away again.
     #[test]

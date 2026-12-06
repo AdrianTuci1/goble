@@ -2354,6 +2354,87 @@ mod tests {
         }
     }
 
+    /// 1291: the sidebar's trailing 1 px rule and its draggable edge are
+    /// visible while a File tab owns the side panel. Dragging the edge changes
+    /// and persists the sidebar width.
+    #[test]
+    fn the_sidebar_edge_rule_and_drag_work_in_the_file_panel() {
+        let app = AppContext::default();
+        let (mut root, state, _dir, desktop) = app_root_with_desktop();
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("rule.rs");
+        std::fs::write(&path, "fn main() {}\n").expect("write");
+        let width = {
+            let mut s = state.borrow_mut();
+            s.open_file_tab(path.to_string_lossy().to_string());
+            s.side_file_tree_open = true;
+            s.sidebar_width
+        };
+        let size = vec2f(1400.0, 900.0);
+        let commands = render_element(&mut root, size, &app);
+        let rule_count = thin_rules(&commands)
+            .iter()
+            .filter(|rect| {
+                rect.width() <= 1.5
+                    && rect.height() >= 100.0
+                    && (rect.min_x() - (width - 0.5)).abs() < 1.0
+            })
+            .count();
+        assert_eq!(
+            rule_count, 1,
+            "the File panel keeps the sidebar's one 1 px trailing rule at {width}"
+        );
+
+        let mid_y = sheet_top() + (size.y - sheet_top()) / 2.0;
+        paint_with_pointer(&mut root, &app, vec2f(width, mid_y));
+        assert_eq!(
+            app.window_control.cursor(),
+            CursorKind::EwResize,
+            "the sidebar edge shows the resize cursor in the File panel"
+        );
+
+        let mut ctx = EventContext::default();
+        assert!(root.dispatch_event(
+            &DispatchedEvent::MouseDown {
+                position: vec2f(width, mid_y),
+                button: 0,
+            },
+            &mut ctx,
+            &app,
+        ));
+        assert!(state.borrow().sidebar_dragging);
+        let _ = render_element(&mut root, size, &app);
+        assert!(root.dispatch_event(
+            &DispatchedEvent::MouseMove {
+                position: vec2f(width + 80.0, mid_y),
+            },
+            &mut ctx,
+            &app,
+        ));
+        let moved = {
+            let mut s = state.borrow_mut();
+            s.sidebar_dragging = true;
+            s.sidebar_width
+        };
+        assert!(
+            (moved - (width + 80.0)).abs() < 1.0,
+            "the drag widens the sidebar: {width} -> {moved}"
+        );
+        let _ = root.dispatch_event(
+            &DispatchedEvent::MouseUp {
+                position: vec2f(width + 80.0, mid_y),
+                button: 0,
+            },
+            &mut ctx,
+            &app,
+        );
+        assert!(!state.borrow().sidebar_dragging, "mouse up ends the drag");
+        assert!(
+            (desktop.get_ui_sidebar_width().unwrap_or_default() - moved).abs() < 0.5,
+            "the dragged width is persisted"
+        );
+    }
+
     fn sheet_top() -> f32 {
         shell::TOPBAR_HEIGHT + shell::TOPBAR_BOTTOM_BAND
     }
@@ -5259,6 +5340,22 @@ mod tests {
             menu - plus > 20.0,
             "the + stays left of the trailing icons: plus {plus}, menu {menu}"
         );
+        // With room to spare the `+` follows the last chip immediately: a
+        // 4 pt strip gap, the chip's own 8 pt trailing pad, and the 7 pt
+        // inset of the 14 pt glyph inside its 28 pt control.
+        let label_width = goble_ui::platform::text_atlas::advance_width(
+            "Side Question",
+            crate::ui::chrome::TAB_FONT_SIZE,
+            goble_ui::platform::text_atlas::FontWeight::Medium,
+            goble_ui::theme::FontFamily::System,
+            false,
+        );
+        let last_chip_right = side_question + label_width + crate::ui::chrome::TAB_PADDING_X;
+        let expected = last_chip_right + 4.0 + 7.0;
+        assert!(
+            (plus - expected).abs() < 1.51,
+            "the + follows the last chip immediately: plus {plus}, chip end {last_chip_right}, expected {expected}"
+        );
     }
 
     /// 1199: with the tab row full, the `+` stops 20–30 px before the
@@ -5298,10 +5395,19 @@ mod tests {
         let menu = icon_x("panel-right-filled")
             .or_else(|| icon_x("panel-right-outline"))
             .expect("the side-panel toggle");
-        let gap = menu - plus;
+        // The `+` is a 28 pt control with a 14 pt glyph centred in it; the
+        // maximize control is the first member of the 30 pt trailing group.
+        // Its leading edge is therefore 8 pt left of its glyph, and the `+`'s
+        // trailing edge is 7 pt right of its glyph.
+        let maximize = icon_x("fullscreen-enter")
+            .or_else(|| icon_x("fullscreen-exit"))
+            .expect("the maximize control");
+        let plus_right = plus + 7.0 + 14.0;
+        let group_left = maximize - (30.0 - 14.0) / 2.0;
+        let gap = group_left - plus_right;
         assert!(
-            gap > 20.0 && gap < 120.0,
-            "the + stays clear of the controls when the strip is full: {gap}"
+            (gap - 30.0).abs() < 0.51,
+            "the + sits exactly 30 pt before the trailing controls when the strip is full: {gap} (plus glyph {plus}, maximize glyph {maximize}, toggle {menu})"
         );
     }
 
@@ -7441,6 +7547,53 @@ mod tests {
         );
     }
 
+    /// 1289: the side-panel file page paints the app `Bg` across both the tree
+    /// column and the viewer, not the shell `Surface` and not the panel's
+    /// `ContentBg`. A custom background makes the three tones distinguishable.
+    #[test]
+    fn a_side_file_tab_paints_the_app_background() {
+        let bg = ColorU::hex(0x20262e);
+        let theme = goble_ui::theme::Theme::dark().with_overrides(None, None, None, Some(bg), None);
+        let app = AppContext {
+            theme,
+            ..AppContext::default()
+        };
+        let (mut root, state, _dir, _desktop) = app_root_for_with_desktop(&app);
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("src/lib.rs"), "fn main() {}\n").unwrap();
+        {
+            let mut s = state.borrow_mut();
+            s.open_file_tab(
+                dir.path()
+                    .join("src/lib.rs")
+                    .to_string_lossy()
+                    .to_string(),
+            );
+            s.side_file_tree_open = true;
+            *s.side_file_tree_width.borrow_mut() = 220.0;
+        }
+        let size = vec2f(1200.0, 1000.0);
+        let commands = render_element(&mut root, size, &app);
+        let background = app.theme.color(ColorToken::Bg);
+        let surface = app.theme.color(ColorToken::Surface);
+        let content = app.theme.color(ColorToken::ContentBg);
+        assert_eq!(background, bg);
+        assert_ne!(background, surface, "the test can tell Bg from Surface");
+        assert_eq!(content, bg, "ContentBg follows Bg unless overridden");
+        for point in [
+            vec2f(size.x - 150.0, 400.0),
+            vec2f(size.x - 360.0, 400.0),
+        ] {
+            assert_eq!(
+                topmost_fill(&commands, point),
+                Some(background),
+                "the file panel paints Bg at {point:?}"
+            );
+        }
+    }
+
+    /// 937/940: the side-panel file tab draws its viewer flush to the tab. The
     /// 937/940: the side-panel file tab draws its viewer flush to the tab. The
     /// content background's left edge is the tab's content edge; the line
     /// number gutter starts on that same edge (it used to start 8 pt in, on the

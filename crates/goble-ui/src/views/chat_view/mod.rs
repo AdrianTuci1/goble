@@ -48,6 +48,8 @@ mod tests;
 /// The type lives with the tray element, so the composer can hold it without
 /// reaching into a view; this module re-exports it beside the pane that uses it.
 pub use crate::elements::ComposerModelTray;
+pub use artifact_card::build_artifact_card;
+pub use changed_files_card::build_changed_files_card;
 
 /// A request to reveal one transcript message: the host stores it while the
 /// frame reveals the row's painted position, then reads `applied` back so the

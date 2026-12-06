@@ -27,6 +27,7 @@ use crate::ui::{DiffPanelAction, PaneKind, SideChatAction, SidebarView, UiAction
 
 #[path = "side_tabs.rs"]
 mod side_tabs;
+pub use side_tabs::build_side_tab_chip_preview;
 
 /// The strip's height: the one row the window's chrome occupies.
 pub const CHROME_HEIGHT: f32 = 44.0;

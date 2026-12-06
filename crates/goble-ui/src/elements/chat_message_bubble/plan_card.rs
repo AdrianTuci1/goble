@@ -36,7 +36,7 @@ const TEXT_GAP: f32 = 6.0;
 
 /// Build the plan card for one message. `on_open` receives the plan's
 /// artifact path; the app focuses the plan's entry in the Artifacts section.
-pub(crate) fn build_plan_card(
+pub fn build_plan_card(
     app: &crate::elements::AppContext,
     plan: &ChatPlan,
     on_open: Rc<RefCell<dyn FnMut(String)>>,

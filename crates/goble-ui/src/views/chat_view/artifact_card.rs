@@ -138,7 +138,7 @@ impl Element for ClampedText {
 
 /// Build one artifact card. Title and preview clamp themselves inside the card
 /// at layout time, so the card is correct at every lane width.
-pub(super) fn build_artifact_card(
+pub fn build_artifact_card(
     app: &AppContext,
     artifact: &ChatArtifact,
     on_open: Rc<RefCell<dyn FnMut(String)>>,

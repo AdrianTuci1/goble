@@ -114,6 +114,29 @@ pub fn build_tab_strip(
     row.finish()
 }
 
+/// Preview-only constructor for the real side-panel chip, so the committed
+/// component catalog draws the product chip instead of a mock.
+#[doc(hidden)]
+pub fn build_side_tab_chip_preview(
+    app: &AppContext,
+    kind: SideTabKind,
+    label: Option<&str>,
+    selected: bool,
+    closeable: bool,
+) -> Box<dyn Element> {
+    SideTabChip::new(
+        app,
+        kind,
+        label.map(str::to_string),
+        None,
+        selected,
+        closeable,
+        || {},
+        || {},
+    )
+    .finish()
+}
+
 /// Wrap side-panel content so a horizontal scroll gesture steps the tab strip.
 /// Vertical travel is delegated to the wrapped surface unchanged, which is what
 /// keeps the Overview's own list scrolling inside the panel.

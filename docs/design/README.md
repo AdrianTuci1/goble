@@ -5,6 +5,9 @@ This folder holds the Penpot-ready design source for Goble.
 ## Files
 
 - `goble-tokens.json` — DTCG design tokens (colors, spacing, radius, typography, density, shadows). Import it into Penpot via the **Tokens** panel.
+- `component-catalog.md` — image contact sheets of the real components with
+  spacing/alignment guides, plus the token names and sizes each sheet uses.
+  PNGs live in `docs/design/catalog/`.
 
 ## Workflow
 

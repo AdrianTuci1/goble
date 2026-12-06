@@ -914,9 +914,8 @@ pub fn make_actions(
                 let controls = state.pane_controls_mut(pane_id);
                 controls.model = model.clone();
                 *controls.model_menu_open.borrow_mut() = false;
-                // The model popover stays up: its model pick opens the Effort
-                // stage in the same casing. The level pick (or an outside
-                // press) is what closes it.
+                // The model tray closes with the pick: the chip shows the new
+                // model, and the next open starts on the root menu.
             }
             if pane_id == state.active_pane_id {
                 state.selected_model = model;

@@ -4,9 +4,7 @@ use std::rc::Rc;
 use super::band::BandCard;
 use super::hints_row::ComposerHintsRow;
 use super::proposal::CommandProposalUi;
-use crate::color::ColorU;
 use crate::elements::conversation_list_item::truncate_with_ellipsis;
-use crate::elements::text::measure_text;
 use crate::elements::{
     harness_bar_mark, popover, AppContext, ApprovalMode, Border, ComposerButton, ComposerModelTray,
     ConstrainedBox, Container, ContextPill, CrossAxisAlignment, DiffSummary, EdgeInsets, Element,
@@ -158,69 +156,25 @@ const CONTEXT_PROJECT_LABEL_MAX: f32 = 160.0;
 const CONTEXT_BRANCH_LABEL_MAX: f32 = 116.0;
 
 /// DSH's trigger cap (`.trigger { max-width: 360px }`): the chip never grows
-/// past it. A longer model name ellipsizes, and the effort gives its space up
-/// first (`flex-shrink: 1000` in `ModelSelect.module.css`).
+/// past it. A longer model name ellipsizes, but the chip is only ever the model
+/// name — the reasoning level is reachable from the popover, never captioned
+/// here.
 const MODEL_CHIP_MAX_WIDTH: f32 = 360.0;
 /// The chip's fixed chrome inside that cap: the 8pt inset on both sides, the
 /// 6pt gap before the chevron, and the 12pt chevron.
 const MODEL_CHIP_CHROME: f32 = 8.0 * 2.0 + 6.0 + 12.0;
-/// The gap a shown effort takes between the name and itself.
-const MODEL_CHIP_EFFORT_GAP: f32 = 6.0;
-/// Below this the effort has no readable word left, so it drops out of the chip
-/// entirely — the way DSH's 1000× shrink factor ellipsizes it away before the
-/// model name loses a pixel.
-const MODEL_CHIP_EFFORT_MIN: f32 = 12.0;
 /// What the chip's own row leaves outside it: the card inset (6 a side) and the
 /// input segment's 16/8 padding. A chip longer than that would paint out of the
 /// card, so the cap shrinks with a narrow pane instead of only stopping at
 /// DSH's 360pt design cap.
 const MODEL_CHIP_FOOTER_INSET: f32 = 6.0 * 2.0 + 16.0 + 8.0;
 
-/// DSH's `label-caption` tone: one step below `Muted` (`label-secondary`). The
-/// theme carries two text tiers, so the caption is the muted tone pulled toward
-/// the page background, so the effort and the chevron on the chip read dimmer
-/// than the model name beside them (`ModelSelect.module.css` `.triggerEffort`,
-/// `.chevron`).
-fn caption_color(app: &AppContext) -> ColorU {
-    app.theme
-        .color(ColorToken::Muted)
-        .mix(&app.theme.color(ColorToken::Bg), 0.35)
-}
-
-/// Fit the chip's value into DSH's 360pt cap: the effort shrinks first and drops
-/// out before the model name loses a pixel, then the name ellipsizes. The chip
-/// is one 28pt line, so the fit happens in the builder rather than letting a
-/// long run wrap over the footer.
-fn fit_model_chip(
-    name: String,
-    effort: Option<String>,
-    max_width: f32,
-) -> (String, Option<String>) {
+/// Fit the chip's model name into DSH's 360pt cap. The chip is one line, so the
+/// fit happens in the builder rather than letting a long run wrap over the
+/// footer.
+fn fit_model_chip(name: String, max_width: f32) -> String {
     let max = max_width.max(MODEL_CHIP_FOOTER_INSET + 24.0);
-    let name_width = measure_text(&name, CONTROL_TEXT_SIZE, 1.2, f32::INFINITY).x;
-    if let Some(effort) = effort {
-        let effort_width = measure_text(&effort, CONTROL_TEXT_SIZE, 1.2, f32::INFINITY).x;
-        let total = MODEL_CHIP_CHROME + MODEL_CHIP_EFFORT_GAP + name_width + effort_width;
-        if total <= max {
-            return (name, Some(effort));
-        }
-        let effort_max = (max - MODEL_CHIP_CHROME - MODEL_CHIP_EFFORT_GAP - name_width).max(0.0);
-        if effort_max >= MODEL_CHIP_EFFORT_MIN {
-            return (
-                name,
-                Some(truncate_with_ellipsis(
-                    &effort,
-                    CONTROL_TEXT_SIZE,
-                    1.2,
-                    effort_max,
-                )),
-            );
-        }
-        // The effort cannot carry a readable word any more: it goes first, and
-        // the name gets the whole cap.
-        return (fit_model_chip_name(&name, max), None);
-    }
-    (fit_model_chip_name(&name, max), None)
+    fit_model_chip_name(&name, max)
 }
 
 /// Ellipsize the model name into whatever the chip's cap leaves for it.
@@ -1628,10 +1582,10 @@ impl ChatComposer {
     /// app-standard model popover anchored above it (see `elements::model_tray`).
     ///
     /// The chip is the same quiet control as the context pills: 24pt tall, an
-    /// 8pt inset, the 13pt model name, the 12pt effort caption after it, the
-    /// reference's 6pt gap and a 12pt chevron, the shared 6pt control radius,
-    /// and the standard hover band. A closed chip reads muted; an open one
-    /// takes the primary ink. A pane with no model configured reads
+    /// 8pt inset, the 13pt model name (and only the name — no reasoning-level
+    /// caption), the reference's 6pt gap and a 12pt chevron, the shared 6pt
+    /// control radius, and the standard hover band. A closed chip reads muted;
+    /// an open one takes the primary ink. A pane with no model configured reads
     /// [`MODEL_NOT_CONFIGURED`] rather than a model name.
     fn model_control(&self, app: &AppContext, label: String) -> Box<dyn Element> {
         // The catalogue's own display name, with the host label as the fallback
@@ -1654,43 +1608,22 @@ impl ChatComposer {
                 .model_tray
                 .as_ref()
                 .is_some_and(|tray| *tray.open.borrow());
-        // The effort the chip shows: the level in force, or the provider default
-        // when the model offers levels but none is set. `None` when the model
-        // advertises no levels, so the chip never states a made-up effort.
-        let effort = self.model_tray.as_ref().and_then(|tray| {
-            let levels = tray
-                .harnesses
-                .iter()
-                .flat_map(|group| group.models.iter())
-                .find(|model| model.id == tray.model)
-                .map(|model| model.thinking.as_slice())
-                .unwrap_or(&[]);
-            if levels.is_empty() {
-                return None;
-            }
-            if tray.level.trim().is_empty() {
-                Some("Default".to_string())
-            } else if levels.iter().any(|level| level == &tray.level) {
-                Some(crate::elements::level_label(&tray.level))
-            } else {
-                Some("Default".to_string())
-            }
-        });
         // The chip never grows past DSH's 360pt cap or the footer it sits in: a
-        // long name ellipsizes. The chip is one compact line.
+        // long name ellipsizes. The chip is one compact line and names only the
+        // model; the reasoning level lives in the popover, not beside the name.
         let chip_cap = self
             .layout_width
             .map(|width| {
                 (width - MODEL_CHIP_FOOTER_INSET)
                     .min(MODEL_CHIP_MAX_WIDTH)
-                    .max(MODEL_CHIP_CHROME + MODEL_CHIP_EFFORT_MIN)
+                    .max(MODEL_CHIP_CHROME + 24.0)
             })
             .unwrap_or(MODEL_CHIP_MAX_WIDTH);
-        let (text, effort) = fit_model_chip(text, effort, chip_cap);
+        let text = fit_model_chip(text, chip_cap);
 
-        // The standard chip geometry: 13pt label, 12pt effort caption, an 8pt
-        // inset on both sides, 6pt gaps and a 12pt chevron.
-        let mut row = Flex::row()
+        // The standard chip geometry: a 13pt label, an 8pt inset on both sides,
+        // a 6pt gap and a 12pt chevron.
+        let row = Flex::row()
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
             .with_spacing(6.0)
             .with_child(
@@ -1706,22 +1639,13 @@ impl ChatComposer {
                     .with_font_size(CONTEXT_PILL_LABEL_SIZE)
                     .with_max_lines(1)
                     .finish(),
-            );
-        if let Some(effort) = effort {
-            row = row.with_child(
-                Text::new(effort)
-                    .with_color(caption_color(app))
-                    .with_font_size(12.0)
-                    .with_max_lines(1)
+            )
+            .with_child(
+                Icon::new("chevron-down")
+                    .with_size(12.0)
+                    .with_theme_color(ColorToken::Muted, app)
                     .finish(),
             );
-        }
-        row = row.with_child(
-            Icon::new("chevron-down")
-                .with_size(12.0)
-                .with_theme_color(ColorToken::Muted, app)
-                .finish(),
-        );
         let button = ComposerButton::new(row.finish())
             .with_height(CONTEXT_PILL_HEIGHT)
             .with_h_pad(8.0)

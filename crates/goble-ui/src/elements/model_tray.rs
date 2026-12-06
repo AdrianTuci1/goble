@@ -3,15 +3,19 @@
 //!
 //! The popover is a [`PopupMenu`] in [`PopupMenuStyle::popover`] — the same
 //! rounded 12 casing, hairline border, soft shadow, hover band, section labels
-//! and 14/12 type scale as the approval-mode popover. It has two stages in that
-//! one casing:
+//! and 14/12 type scale as the approval-mode popover. The composer chip shows
+//! only the model name; every other choice lives in this one casing:
 //!
-//! - **Models**: the providers the pane can run, each heading followed by its
-//!   models. The model in force carries the trailing check; every model has the
-//!   disclosure chevron that opens the second stage.
-//! - **Effort**: a Back row returning to the model list, the selected model's
-//!   thinking levels under an **Effort** heading, and the **Teamwork** row with
-//!   the shared round switch, its short description and its On/Off state.
+//! - **Root**: the first stage is the small three-row menu — **Model** and
+//!   **Reasoning level** (each with its current value and a chevron) and the
+//!   **Teamwork** row with the shared round switch. The switch toggles in
+//!   place, so it never opens a stage of its own.
+//! - **Model**: the providers the pane can run, each heading followed by its
+//!   models, with a Back row returning to the root. The model in force carries
+//!   the trailing check.
+//! - **Reasoning level**: the selected model's thinking levels under a
+//!   **Reasoning level** heading, the level in force checked, and a Back row
+//!   returning to the root.
 //!
 //! The tree is rebuilt every frame, so the stage, the selection and the
 //! keyboard highlight live in the app-owned [`ModelTrayState`]. A taken model is
@@ -34,6 +38,11 @@ pub const MODEL_TRAY_MENU_ID: &str = "composer.model";
 /// The old model list cap, kept as a public constant for hosts that referenced
 /// it. The standard popover scrolls by the window height, not a fixed row count.
 pub const MODEL_TRAY_ROWS: usize = 8;
+
+/// The first-stage menu is a small settings-style card (the reference's 240pt
+/// root menu widened just enough for the Teamwork description); the model list
+/// keeps the standard popover width. Both use the same casing, radius and type.
+const MODEL_MENU_ROOT_WIDTH: f32 = 280.0;
 
 /// One provider a pane can run, as the popover recognises it: the name its
 /// section heading shows and the models that provider runs.
@@ -107,9 +116,10 @@ pub fn level_label(level: &str) -> String {
     }
 }
 
-/// Which stage of the one casing is showing. `Root` and `Model` both mean the
-/// model list (the app/preview names predate the two-stage wording); `Effort`
-/// is the second stage with the levels and the Teamwork row.
+/// Which stage of the one casing is showing. `Root` is the first-stage menu
+/// (Model, Reasoning level, Teamwork); `Model` is the provider/model selector;
+/// `Effort` is the reasoning-level chooser. The old enum names are kept so
+/// every host and preview that sets a pane keeps compiling.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ModelTrayPane {
     #[default]
@@ -119,16 +129,18 @@ pub enum ModelTrayPane {
 }
 
 impl ModelTrayPane {
-    fn is_second_stage(self) -> bool {
-        self == Self::Effort
+    /// Whether this stage drills down from the root menu (both destinations
+    /// carry a Back row; the root does not).
+    fn is_drilled(self) -> bool {
+        self != Self::Root
     }
 }
 
 /// The app-owned selection and stage the popover and its key router share.
 #[derive(Clone, Debug, Default)]
 pub struct ModelTrayState {
-    /// The stage in force. A pick or its chevron sets `Effort`; Back (or
-    /// Escape in the second stage) returns to the model list.
+    /// The stage in force. A root cell opens `Model` or `Effort`; Back (or
+    /// Escape in a drilled stage) returns to the root menu.
     pub pane: ModelTrayPane,
     /// Legacy scratch kept for hosts that seeded the old card.
     pub cell: usize,
@@ -157,8 +169,8 @@ impl ModelTrayState {
         self.pane
     }
 
-    /// Place the card on the model list, on the pane's model and level. Called
-    /// once per open, so every open starts on the model list again.
+    /// Place the card on the root menu, on the pane's model and level. Called
+    /// once per open, so every open starts on the first stage again.
     pub fn seed(&mut self, harnesses: &[ModelTrayHarness], model: &str, level: &str) {
         let flat = flat_models(harnesses);
         self.pane = ModelTrayPane::Root;
@@ -277,13 +289,18 @@ fn provider_icon(harness: &str) -> &'static str {
 /// What a popover row does when taken. Section headings carry no action.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum RowAction {
-    /// Pick a model by flat catalogue index and open the Effort stage.
+    /// Open the provider/model selector from the root menu.
+    OpenModel,
+    /// Open the reasoning-level chooser from the root menu.
+    OpenLevel,
+    /// Pick a model by flat catalogue index; the chip updates and the popover
+    /// closes.
     Model(usize),
-    /// Pick a thinking level, named by the harness id.
+    /// Pick a thinking level, named by the harness id; the popover closes.
     Level(String),
-    /// Return from the Effort stage to the model list.
+    /// Return from a drilled stage to the root menu.
     Back,
-    /// Flip the app-owned Teamwork mode.
+    /// Flip the app-owned Teamwork mode in place.
     Teamwork,
 }
 
@@ -300,23 +317,35 @@ struct TrayActions {
 }
 
 impl TrayActions {
-    /// Run one row and leave the menu in the state a pick means: a model opens
-    /// the second stage, Back returns to the first, Teamwork stays open, and an
-    /// effort pick puts the menu away. Returns `true` when the panel stays up.
+    /// Run one row and leave the menu in the state that action means. A root
+    /// cell drills in, Back returns to the root, Teamwork stays put, and a model
+    /// or level pick updates the chip and puts the popover away. Returns `true`
+    /// when the panel stays up.
     fn take(&self, action: Option<&RowAction>) -> bool {
         match action {
+            Some(RowAction::OpenModel) => {
+                self.state.borrow_mut().pane = ModelTrayPane::Model;
+                *self.highlight.borrow_mut() = None;
+                true
+            }
+            Some(RowAction::OpenLevel) => {
+                self.state.borrow_mut().pane = ModelTrayPane::Effort;
+                *self.highlight.borrow_mut() = None;
+                true
+            }
             Some(RowAction::Model(row)) => {
                 {
                     let mut state = self.state.borrow_mut();
                     state.row = *row;
                     state.level = 0;
-                    state.pane = ModelTrayPane::Effort;
+                    state.pane = ModelTrayPane::Root;
                 }
                 *self.highlight.borrow_mut() = None;
                 if let Some(cb) = self.on_select_model.as_ref() {
                     (cb.borrow_mut())(*row);
                 }
-                true
+                *self.open.borrow_mut() = false;
+                false
             }
             Some(RowAction::Level(level)) => {
                 if let Some(cb) = self.on_select_level.as_ref() {
@@ -328,10 +357,7 @@ impl TrayActions {
                 false
             }
             Some(RowAction::Back) => {
-                {
-                    let mut state = self.state.borrow_mut();
-                    state.pane = ModelTrayPane::Root;
-                }
+                self.state.borrow_mut().pane = ModelTrayPane::Root;
                 *self.highlight.borrow_mut() = None;
                 true
             }
@@ -361,30 +387,117 @@ fn popover_rows(
     pane: ModelTrayPane,
     teamwork: bool,
 ) -> (Vec<PopupMenuItem>, Vec<Option<RowAction>>) {
-    if pane.is_second_stage() {
-        return effort_rows(harnesses, current_model, current_level, teamwork);
+    match pane {
+        ModelTrayPane::Root => root_rows(harnesses, current_model, current_level, teamwork),
+        ModelTrayPane::Model => model_rows(harnesses, current_model),
+        ModelTrayPane::Effort => level_rows(harnesses, current_model, current_level),
     }
-    model_rows(harnesses, current_model)
 }
 
-/// Stage one: providers and their models.
+/// The model's display name, falling back to the host id while the catalogue
+/// does not hold it.
+fn current_model_name(harnesses: &[ModelTrayHarness], current_model: &str) -> String {
+    model_by_id(harnesses, current_model)
+        .map(|model| model.name.clone())
+        .unwrap_or_else(|| current_model.to_string())
+}
+
+/// The current level's display value on the root cell. A model that offers no
+/// levels says so honestly instead of inventing an effort.
+fn current_level_value(
+    harnesses: &[ModelTrayHarness],
+    current_model: &str,
+    current_level: &str,
+) -> String {
+    let Some(model) = model_by_id(harnesses, current_model) else {
+        return "Default".to_string();
+    };
+    if model.thinking.is_empty() {
+        return "None".to_string();
+    }
+    if current_level.trim().is_empty() {
+        return "Default".to_string();
+    }
+    if model.thinking.iter().any(|level| level == current_level) {
+        level_label(current_level)
+    } else {
+        "Default".to_string()
+    }
+}
+
+/// Stage one: the small menu that routes to Model, Reasoning level, or flips
+/// Teamwork in place. The two destination cells carry their current values and
+/// a trailing chevron, the way the reference's root menu does.
+fn root_rows(
+    harnesses: &[ModelTrayHarness],
+    current_model: &str,
+    current_level: &str,
+    teamwork: bool,
+) -> (Vec<PopupMenuItem>, Vec<Option<RowAction>>) {
+    let mut items = Vec::new();
+    let mut actions = Vec::new();
+
+    items.push(
+        PopupMenuItem::new("Model")
+            .with_trailing(current_model_name(harnesses, current_model))
+            .with_chevron()
+            .with_keep_open(),
+    );
+    actions.push(Some(RowAction::OpenModel));
+
+    items.push(
+        PopupMenuItem::new("Reasoning level")
+            .with_trailing(current_level_value(harnesses, current_model, current_level))
+            .with_chevron()
+            .with_keep_open(),
+    );
+    actions.push(Some(RowAction::OpenLevel));
+
+    items.push(
+        PopupMenuItem::new("Teamwork")
+            .with_description("Let agents coordinate on shared tasks")
+            .with_trailing(if teamwork { "On" } else { "Off" })
+            .with_switch(teamwork)
+            .with_keep_open(),
+    );
+    actions.push(Some(RowAction::Teamwork));
+
+    (items, actions)
+}
+
+/// Stage two: Back and the providers/models the pane can run.
 fn model_rows(
     harnesses: &[ModelTrayHarness],
     current_model: &str,
 ) -> (Vec<PopupMenuItem>, Vec<Option<RowAction>>) {
     let mut items = Vec::new();
     let mut actions = Vec::new();
+    items.push(
+        PopupMenuItem::new("Back")
+            .with_icon("chevron-left")
+            .with_keep_open(),
+    );
+    actions.push(Some(RowAction::Back));
+
     let groups: Vec<&ModelTrayHarness> = harnesses
         .iter()
         .filter(|group| !group.models.is_empty())
         .collect();
     if groups.is_empty() {
-        items.push(PopupMenuItem::new("No models configured").as_header());
+        items.push(
+            PopupMenuItem::new("No models configured")
+                .with_separator_before()
+                .as_header(),
+        );
         actions.push(None);
         return (items, actions);
     }
 
-    items.push(PopupMenuItem::new("Models").as_header());
+    items.push(
+        PopupMenuItem::new("Models")
+            .with_separator_before()
+            .as_header(),
+    );
     actions.push(None);
     let mut flat = 0usize;
     for group in groups {
@@ -399,9 +512,7 @@ fn model_rows(
             items.push(
                 PopupMenuItem::new(model.name.clone())
                     .with_icon(provider_icon(&group.harness))
-                    .selected_if(model.id == current_model)
-                    .with_chevron()
-                    .with_keep_open(),
+                    .selected_if(model.id == current_model),
             );
             actions.push(Some(RowAction::Model(flat)));
             flat += 1;
@@ -410,12 +521,11 @@ fn model_rows(
     (items, actions)
 }
 
-/// Stage two: Back, the current model's effort levels, and the Teamwork row.
-fn effort_rows(
+/// Stage two: Back and the current model's reasoning levels.
+fn level_rows(
     harnesses: &[ModelTrayHarness],
     current_model: &str,
     current_level: &str,
-    teamwork: bool,
 ) -> (Vec<PopupMenuItem>, Vec<Option<RowAction>>) {
     let mut items = Vec::new();
     let mut actions = Vec::new();
@@ -432,14 +542,14 @@ fn effort_rows(
         .unwrap_or_default();
     if levels.is_empty() {
         items.push(
-            PopupMenuItem::new("No effort levels for this model")
+            PopupMenuItem::new("No reasoning levels for this model")
                 .with_separator_before()
                 .as_header(),
         );
         actions.push(None);
     } else {
         items.push(
-            PopupMenuItem::new("Effort")
+            PopupMenuItem::new("Reasoning level")
                 .with_separator_before()
                 .as_header(),
         );
@@ -449,16 +559,6 @@ fn effort_rows(
             actions.push(Some(RowAction::Level(level)));
         }
     }
-
-    items.push(
-        PopupMenuItem::new("Teamwork")
-            .with_description("Let agents coordinate on shared tasks")
-            .with_trailing(if teamwork { "On" } else { "Off" })
-            .with_switch(teamwork)
-            .with_separator_before()
-            .with_keep_open(),
-    );
-    actions.push(Some(RowAction::Teamwork));
     (items, actions)
 }
 
@@ -557,10 +657,10 @@ impl ModelKeyRouter {
                 true
             }
             "Escape" => {
-                // The second stage backs out to the model list first; another
-                // Escape (or Escape on the first stage) puts the popover away.
+                // A drilled stage backs out to the root menu first; another
+                // Escape (or Escape on the root) puts the popover away.
                 let mut state = self.state.borrow_mut();
-                if state.pane.is_second_stage() {
+                if state.pane.is_drilled() {
                     state.pane = ModelTrayPane::Root;
                     *self.highlight.borrow_mut() = None;
                 } else {
@@ -729,11 +829,17 @@ impl ComposerModelTray {
         });
         let actions_for_menu = Rc::clone(&actions);
         let tray_for_menu = tray;
+        // The first stage and the level chooser are the small settings-style
+        // card; only the provider/model list takes the standard popover width.
+        let max_width = match pane {
+            ModelTrayPane::Model => popover::WIDTH,
+            ModelTrayPane::Root | ModelTrayPane::Effort => MODEL_MENU_ROOT_WIDTH,
+        };
         let mut menu = PopupMenu::new(trigger, (*items).clone())
             .with_menu_id(MODEL_TRAY_MENU_ID)
             .with_style(PopupMenuStyle::popover())
             .with_position(PopupMenuPosition::AboveEnd)
-            .with_max_width(popover::WIDTH)
+            .with_max_width(max_width)
             .with_max_height(self.max_height)
             .with_keyboard_enabled(keys_enabled)
             .with_highlight_index(Rc::clone(&highlight))
@@ -745,7 +851,7 @@ impl ComposerModelTray {
                     .cloned();
                 let _ = tray_for_menu.take(action.as_ref());
             });
-        // Every open starts on the model list with the app's persisted Teamwork
+        // Every open starts on the root menu with the app's persisted Teamwork
         // value, then runs the host's own open action (focusing the composer).
         let state_for_open = Rc::clone(&self.state);
         let harnesses = Rc::clone(&self.harnesses);
@@ -855,7 +961,7 @@ mod tests {
     }
 
     #[test]
-    fn stage_one_lists_providers_and_models_with_a_chevron() {
+    fn the_root_menu_routes_to_model_reasoning_and_teamwork() {
         let rows = popover_rows(
             &harnesses(),
             "deepseek-flash",
@@ -863,25 +969,116 @@ mod tests {
             ModelTrayPane::Root,
             false,
         );
-        assert_eq!(rows.0[0].label, "Models");
-        assert!(rows.0[0].header);
-        assert_eq!(rows.0[1].label, "DeepSeek");
-        assert!(rows.0[1].header && rows.0[1].icon.is_some());
-        let flash = item(&rows, "DeepSeek Flash");
-        assert!(flash.selected, "the model in force carries the check");
-        assert!(flash.chevron, "every model opens the second stage");
-        assert_eq!(rows.1[2], Some(RowAction::Model(0)));
-        assert_eq!(rows.1[3], Some(RowAction::Model(1)));
-        assert_eq!(rows.1[5], Some(RowAction::Model(2)));
+        assert_eq!(
+            rows.0
+                .iter()
+                .map(|row| row.label.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Model", "Reasoning level", "Teamwork"],
+            "the first stage is the small three-row menu"
+        );
+        let model = item(&rows, "Model");
+        assert_eq!(model.trailing.as_deref(), Some("DeepSeek Flash"));
+        assert!(model.chevron && model.keep_open);
+        let level = item(&rows, "Reasoning level");
+        assert_eq!(level.trailing.as_deref(), Some("On"));
+        assert!(level.chevron && level.keep_open);
+        let teamwork = item(&rows, "Teamwork");
+        assert_eq!(teamwork.switch, Some(false));
+        assert_eq!(teamwork.trailing.as_deref(), Some("Off"));
+        assert!(teamwork.keep_open);
+        assert_eq!(
+            rows.1,
+            vec![
+                Some(RowAction::OpenModel),
+                Some(RowAction::OpenLevel),
+                Some(RowAction::Teamwork),
+            ]
+        );
         assert!(
-            !rows.0.iter().any(|row| row.label == "Teamwork"),
-            "Teamwork lives in the second stage, not the model list"
+            !rows.0.iter().any(|row| row.label == "DeepSeek"),
+            "the provider list lives in the Model stage, not the root menu"
         );
     }
 
     #[test]
-    fn picking_a_model_opens_the_effort_stage_and_keeps_the_casing_up() {
+    fn the_model_destination_opens_the_provider_list_and_back_returns_root() {
         let state = Rc::new(RefCell::new(ModelTrayState {
+            seeded: true,
+            ..ModelTrayState::default()
+        }));
+        let open = Rc::new(RefCell::new(true));
+        let tray = ComposerModelTray::new(harnesses(), state.clone(), open.clone())
+            .with_current("deepseek-flash", "on");
+        let actions = tray.actions();
+        assert!(actions.take(Some(&RowAction::OpenModel)));
+        assert_eq!(state.borrow().pane(), ModelTrayPane::Model);
+        assert!(*open.borrow(), "the destination opens in the same casing");
+
+        let rows = popover_rows(
+            &harnesses(),
+            "deepseek-flash",
+            "on",
+            state.borrow().pane(),
+            false,
+        );
+        assert_eq!(rows.0[0].label, "Back");
+        assert_eq!(rows.0[1].label, "Models");
+        assert!(rows.0[1].header);
+        let flash = item(&rows, "DeepSeek Flash");
+        assert!(flash.selected, "the model in force carries the check");
+        assert!(!flash.chevron, "a model is a pick, not another stage");
+        assert_eq!(rows.1[3], Some(RowAction::Model(0)));
+        assert_eq!(rows.1[4], Some(RowAction::Model(1)));
+        assert_eq!(rows.1[6], Some(RowAction::Model(2)));
+
+        assert!(actions.take(Some(&RowAction::Back)));
+        assert_eq!(state.borrow().pane(), ModelTrayPane::Root);
+        assert!(*open.borrow(), "Back keeps the popover up on the root menu");
+    }
+
+    #[test]
+    fn the_reasoning_destination_opens_the_level_list_with_the_current_check() {
+        let state = Rc::new(RefCell::new(ModelTrayState {
+            seeded: true,
+            ..ModelTrayState::default()
+        }));
+        let open = Rc::new(RefCell::new(true));
+        let tray = ComposerModelTray::new(harnesses(), state.clone(), open.clone())
+            .with_current("deepseek-flash", "on");
+        let actions = tray.actions();
+        assert!(actions.take(Some(&RowAction::OpenLevel)));
+        assert_eq!(state.borrow().pane(), ModelTrayPane::Effort);
+        assert!(*open.borrow());
+
+        let rows = popover_rows(
+            &harnesses(),
+            "deepseek-flash",
+            "on",
+            state.borrow().pane(),
+            false,
+        );
+        assert_eq!(rows.0[0].label, "Back");
+        assert_eq!(rows.0[1].label, "Reasoning level");
+        assert!(rows.0[1].header);
+        assert!(item(&rows, "On").selected);
+        assert!(!item(&rows, "Off").selected);
+        assert_eq!(rows.1[2], Some(RowAction::Level("off".to_string())));
+        assert_eq!(rows.1[3], Some(RowAction::Level("on".to_string())));
+        assert!(
+            !rows.0.iter().any(|row| row.label == "Teamwork"),
+            "Teamwork stays on the root menu"
+        );
+
+        assert!(actions.take(Some(&RowAction::Back)));
+        assert_eq!(state.borrow().pane(), ModelTrayPane::Root);
+        assert!(*open.borrow());
+    }
+
+    #[test]
+    fn picking_a_model_reports_it_and_closes() {
+        let state = Rc::new(RefCell::new(ModelTrayState {
+            pane: ModelTrayPane::Model,
             seeded: true,
             ..ModelTrayState::default()
         }));
@@ -892,46 +1089,22 @@ mod tests {
             .with_current("deepseek-flash", "on")
             .with_on_select_model(move |row| *log.borrow_mut() = Some(row));
         let actions = tray.actions();
-        assert!(actions.take(Some(&RowAction::Model(1))));
+        assert!(!actions.take(Some(&RowAction::Model(1))));
         assert_eq!(*picked.borrow(), Some(1));
-        assert_eq!(state.borrow().pane(), ModelTrayPane::Effort);
-        assert!(*open.borrow(), "the model pick opens stage two in place");
-        let rows = popover_rows(
-            &harnesses(),
-            "deepseek-pro",
-            "",
-            state.borrow().pane(),
-            false,
-        );
-        assert_eq!(rows.0[0].label, "Back");
-        assert!(rows.0[0].icon == Some("chevron-left"));
-    }
-
-    #[test]
-    fn back_returns_to_the_model_list_without_closing() {
-        let state = Rc::new(RefCell::new(ModelTrayState {
-            pane: ModelTrayPane::Effort,
-            seeded: true,
-            ..ModelTrayState::default()
-        }));
-        let open = Rc::new(RefCell::new(true));
-        let tray = ComposerModelTray::new(harnesses(), state.clone(), open.clone());
-        let actions = tray.actions();
-        assert!(actions.take(Some(&RowAction::Back)));
         assert_eq!(state.borrow().pane(), ModelTrayPane::Root);
         assert!(
-            *open.borrow(),
-            "Back keeps the popover up on the model list"
+            !*open.borrow(),
+            "the model pick updates the chip and puts the popover away"
         );
     }
 
     #[test]
-    fn the_teamwork_row_draws_off_and_on_and_toggles_through_the_host() {
+    fn the_teamwork_row_draws_off_and_on_and_toggles_in_place() {
         let off = popover_rows(
             &harnesses(),
             "deepseek-flash",
             "on",
-            ModelTrayPane::Effort,
+            ModelTrayPane::Root,
             false,
         );
         let row = item(&off, "Teamwork");
@@ -944,7 +1117,6 @@ mod tests {
         assert!(row.keep_open);
 
         let state = Rc::new(RefCell::new(ModelTrayState {
-            pane: ModelTrayPane::Effort,
             seeded: true,
             ..ModelTrayState::default()
         }));
@@ -959,6 +1131,11 @@ mod tests {
         assert!(actions.take(Some(&RowAction::Teamwork)));
         assert_eq!(*reported.borrow(), Some(true));
         assert!(state.borrow().teamwork);
+        assert_eq!(
+            state.borrow().pane(),
+            ModelTrayPane::Root,
+            "the switch never opens an extra stage"
+        );
         assert!(
             *open.borrow(),
             "the switch stays on screen while it toggles"
@@ -968,7 +1145,7 @@ mod tests {
             &harnesses(),
             "deepseek-flash",
             "on",
-            ModelTrayPane::Effort,
+            ModelTrayPane::Root,
             true,
         );
         let row = item(&on, "Teamwork");
@@ -996,7 +1173,7 @@ mod tests {
     }
 
     #[test]
-    fn keyboard_enter_moves_from_a_model_to_the_teamwork_row() {
+    fn keyboard_enter_opens_a_destination_and_down_reaches_teamwork_in_place() {
         let state = Rc::new(RefCell::new(ModelTrayState {
             seeded: true,
             ..ModelTrayState::default()
@@ -1023,62 +1200,68 @@ mod tests {
             key: name.to_string(),
             modifiers: crate::event::ModifiersState::none(),
         };
-        // The current model is the selected row, so Enter opens stage two.
+        // The root menu focuses its first cell; Enter opens the Model stage.
         assert!(composer.dispatch_event(&key("Enter"), &mut ctx, &app));
-        assert_eq!(state.borrow().pane(), ModelTrayPane::Effort);
-        // The host rebuilds the tree after the stage change, so the next key
-        // routes through stage two's rows.
+        assert_eq!(state.borrow().pane(), ModelTrayPane::Model);
+        // Escape backs out to the root menu without closing.
+        assert!(composer.dispatch_event(&key("Escape"), &mut ctx, &app));
+        assert_eq!(state.borrow().pane(), ModelTrayPane::Root);
+        assert!(*open.borrow());
+        // The host rebuilds after the stage change; two Downs reach Teamwork.
         let _ = composer.layout(
             SizeConstraint::loose(vec2f(600.0, 500.0)),
             &mut LayoutContext::default(),
             &app,
         );
-        // Stage two opens on the selected level; one Down reaches Teamwork.
+        assert!(composer.dispatch_event(&key("ArrowDown"), &mut ctx, &app));
         assert!(composer.dispatch_event(&key("ArrowDown"), &mut ctx, &app));
         assert!(composer.dispatch_event(&key("Enter"), &mut ctx, &app));
         assert_eq!(*reported.borrow(), Some(true));
         assert!(state.borrow().teamwork);
+        assert_eq!(state.borrow().pane(), ModelTrayPane::Root);
         assert!(*open.borrow(), "Enter on Teamwork keeps the row focusable");
     }
 
     #[test]
-    fn escape_backs_out_of_the_effort_stage_before_closing() {
-        let state = Rc::new(RefCell::new(ModelTrayState {
-            pane: ModelTrayPane::Effort,
-            seeded: true,
-            ..ModelTrayState::default()
-        }));
-        let open = Rc::new(RefCell::new(true));
-        let tray = ComposerModelTray::new(harnesses(), state.clone(), open.clone())
-            .with_current("deepseek-flash", "on");
-        let mut composer = crate::elements::ChatComposer::new()
-            .with_model_label("DeepSeek Flash")
-            .with_model_tray(tray)
-            .with_focused(true);
-        let app = AppContext::default();
-        let _ = composer.layout(
-            SizeConstraint::loose(vec2f(600.0, 500.0)),
-            &mut LayoutContext::default(),
-            &app,
-        );
-        let mut ctx = crate::elements::EventContext::default();
-        let escape = crate::event::DispatchedEvent::KeyDown {
-            key: "Escape".to_string(),
-            modifiers: crate::event::ModifiersState::none(),
-        };
-        assert!(composer.dispatch_event(&escape, &mut ctx, &app));
-        assert_eq!(state.borrow().pane(), ModelTrayPane::Root);
-        assert!(
-            *open.borrow(),
-            "the first Escape only leaves the level stage"
-        );
-        assert!(composer.dispatch_event(&escape, &mut ctx, &app));
-        assert!(!*open.borrow(), "the second Escape closes the popover");
+    fn escape_backs_out_of_a_drilled_stage_before_closing() {
+        for pane in [ModelTrayPane::Model, ModelTrayPane::Effort] {
+            let state = Rc::new(RefCell::new(ModelTrayState {
+                pane,
+                seeded: true,
+                ..ModelTrayState::default()
+            }));
+            let open = Rc::new(RefCell::new(true));
+            let tray = ComposerModelTray::new(harnesses(), state.clone(), open.clone())
+                .with_current("deepseek-flash", "on");
+            let mut composer = crate::elements::ChatComposer::new()
+                .with_model_label("DeepSeek Flash")
+                .with_model_tray(tray)
+                .with_focused(true);
+            let app = AppContext::default();
+            let _ = composer.layout(
+                SizeConstraint::loose(vec2f(600.0, 500.0)),
+                &mut LayoutContext::default(),
+                &app,
+            );
+            let mut ctx = crate::elements::EventContext::default();
+            let escape = crate::event::DispatchedEvent::KeyDown {
+                key: "Escape".to_string(),
+                modifiers: crate::event::ModifiersState::none(),
+            };
+            assert!(composer.dispatch_event(&escape, &mut ctx, &app));
+            assert_eq!(state.borrow().pane(), ModelTrayPane::Root);
+            assert!(
+                *open.borrow(),
+                "{pane:?}: the first Escape only leaves the drilled stage"
+            );
+            assert!(composer.dispatch_event(&escape, &mut ctx, &app));
+            assert!(!*open.borrow(), "the second Escape closes the popover");
+        }
     }
 
     #[test]
     fn the_switch_track_uses_the_live_accent_and_a_circular_track() {
-        let commands = paint_tray(ModelTrayPane::Effort, true, Some(0xff8800));
+        let commands = paint_tray(ModelTrayPane::Root, true, Some(0xff8800));
         let accent = crate::color::ColorU::hex(0xff8800);
         let track = commands
             .iter()
@@ -1092,7 +1275,7 @@ mod tests {
                 }
                 _ => None,
             })
-            .expect("the Teamwork row paints the shared switch track");
+            .expect("the root Teamwork row paints the shared switch track");
         assert_eq!(track.2, 9.0, "track radius is 50% of the 18pt height");
         assert_eq!(track.1, accent, "on fills with the live Appearance accent");
         let text = commands.iter().filter_map(|command| match command {
@@ -1100,13 +1283,13 @@ mod tests {
             _ => None,
         });
         let texts: Vec<&str> = text.collect();
-        for label in ["Back", "Effort", "Teamwork", "On"] {
+        for label in ["Model", "Reasoning level", "Teamwork", "On"] {
             assert!(
                 texts.contains(&label),
-                "stage two draws {label:?}: {texts:?}"
+                "the first stage draws {label:?}: {texts:?}"
             );
         }
-        let off = paint_tray(ModelTrayPane::Effort, false, None);
+        let off = paint_tray(ModelTrayPane::Root, false, None);
         let off_track = off
             .iter()
             .find_map(|command| match command {

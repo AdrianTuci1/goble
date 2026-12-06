@@ -781,7 +781,9 @@ fn review_tab_header(
         .files
         .iter()
         .map(|file| ReviewTabFile {
-            path: file.path.clone(),
+            // The Review list names a file by its workspace-relative path; the
+            // absolute path stays on `paths` for selection/open actions.
+            path: relative_to_root(&detail.root, &file.path),
             added: u64::from(file.added),
             removed: u64::from(file.removed),
             status: reviewer::status_of(file)
@@ -840,6 +842,15 @@ fn review_tab_header(
             (on_other.borrow_mut())(pane_id, DiffPanelAction::CopyPaths(copy_paths.clone()));
         })
         .finish()
+}
+
+/// A file path relative to the workspace root, for the Review list.
+fn relative_to_root(root: &str, path: &str) -> String {
+    let root = crate::state::display_path(root);
+    std::path::Path::new(path)
+        .strip_prefix(std::path::Path::new(&root))
+        .map(|relative| relative.to_string_lossy().to_string())
+        .unwrap_or_else(|_| path.to_string())
 }
 
 /// A label cut to at most `max` characters, ending in an ellipsis when it was

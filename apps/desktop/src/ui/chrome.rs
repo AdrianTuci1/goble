@@ -129,6 +129,26 @@ fn side_tab_scroll() -> Rc<RefCell<ScrollState>> {
     SIDE_TAB_SCROLL.with(Rc::clone)
 }
 
+/// Reset the session-only tab-strip offset. Preview and test scenes share the
+/// process-wide strip state, so a scene that starts at the strip's end must be
+/// able to put it back at the start before its own measuring frame.
+#[doc(hidden)]
+pub fn preview_reset_side_tab_scroll() {
+    side_tab_scroll().borrow_mut().reset();
+    SIDE_TAB_REVEAL.with(|last| last.set(None));
+}
+
+/// Move the real tab-strip offset to `fraction` of its measured scroll range.
+/// Previews use it after the measuring frame to render the overflowed strip
+/// scrolled to its end; the paint code reads the same state a wheel would move.
+#[doc(hidden)]
+pub fn preview_scroll_side_tabs_to(fraction: f32) {
+    let scroll = side_tab_scroll();
+    let mut state = scroll.borrow_mut();
+    let max = state.max_offset();
+    state.scroll_by(max * fraction.clamp(0.0, 1.0));
+}
+
 fn overview_scroll() -> Rc<RefCell<ScrollState>> {
     OVERVIEW_SCROLL.with(Rc::clone)
 }
@@ -1447,6 +1467,10 @@ const TAB_STRIP_ADD_GAP: f32 = 4.0;
 /// trailing window-control group (maximize + toggle). The strip's own trailing
 /// edge is the group's leading edge, so the `+` is placed 30 pt in from it.
 pub const TAB_STRIP_TRAILING_GAP: f32 = 30.0;
+/// The width of the mask that dissolves the trailing, partially clipped chip
+/// into the bar. It is clipped to the chips' own viewport, so it can never
+/// paint over the fixed `+` or the window controls to its right.
+pub const TAB_STRIP_FADE_WIDTH: f32 = 24.0;
 
 impl TabStripScroller {
     fn new(app: &AppContext, state: &UiSnapshot, actions: &UiActions) -> Self {
@@ -1560,6 +1584,30 @@ impl TabStripScroller {
         }
     }
 
+    /// The trailing mask, in window coordinates, while chips remain clipped
+    /// past the viewport's right edge. It is derived from the measured chip row
+    /// and the real scroll offset: no overflow (the row fits) and the end of
+    /// the row (nothing left to scroll to) both return `None`, so the fade is
+    /// never permanent. It spans the chips' own clipped viewport only, never
+    /// the fixed `+` or the window controls.
+    fn trailing_fade_rect(&self, origin: Vector2F, chips_y: f32) -> Option<RectF> {
+        if !self.overflow || self.scroll_size.x <= 0.0 {
+            return None;
+        }
+        let offset = self.scroll.borrow().painted_offset();
+        let remaining = self.chips_width() - (offset + self.scroll_size.x);
+        if remaining <= 0.5 {
+            return None;
+        }
+        let width = TAB_STRIP_FADE_WIDTH.min(self.scroll_size.x);
+        Some(rectf(
+            origin.x + self.scroll_size.x - width,
+            chips_y,
+            width,
+            self.scroll_size.y,
+        ))
+    }
+
     fn pointer_inside(&self, position: Vector2F) -> bool {
         let Some(origin) = self.origin else {
             return false;
@@ -1625,6 +1673,17 @@ impl Element for TabStripScroller {
         let size = self.size.unwrap_or(Vector2F::zero());
         let chips_y = origin.y + ((size.y - self.scroll_size.y) / 2.0).max(0.0);
         self.scrollable.paint(vec2f(origin.x, chips_y), ctx, app);
+        // The chips are clipped by the viewport, so the trailing one would end
+        // in a sharp cut. Paint the bar's own material over the last band of
+        // the viewport, ramping to opaque at its edge: the chip's fill and label
+        // dissolve into the bar instead. It is painted after the clipped row
+        // and before the `+`, and its rect stops at the viewport edge, so the
+        // add control and the window controls are untouched.
+        if let Some(fade) = self.trailing_fade_rect(vec2f(origin.x, origin.y), chips_y) {
+            if let Some(renderer) = ctx.renderer.as_mut() {
+                renderer.fill_rect_fade_right(fade, app.theme.color(ColorToken::Surface), 0.0);
+            }
+        }
         let add_size = self.add.size().unwrap_or(Vector2F::zero());
         let add_x = if self.overflow {
             (origin.x + size.x - TAB_STRIP_TRAILING_GAP - add_size.x).max(origin.x)

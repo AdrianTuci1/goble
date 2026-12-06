@@ -8933,6 +8933,189 @@ mod tests {
         );
     }
 
+    /// The fade rects the topbar's chip strip painted this frame. Other
+    /// surfaces (chat tables, the conversation list) also fade edges, so the
+    /// filter keeps only commands inside the 44 pt chrome band.
+    fn topbar_fades(commands: &[RenderCommand]) -> Vec<RectF> {
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::FillRectFadeRight { rect, .. }
+                    if rect.min_y() < chrome::CHROME_HEIGHT && rect.max_y() > 0.0 =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// FP: a tab strip with room to spare has no trailing fade at all.
+    #[test]
+    fn a_fitting_tab_strip_has_no_trailing_fade() {
+        for (theme_name, theme) in [
+            ("dark", goble_ui::theme::Theme::dark()),
+            ("light", goble_ui::theme::Theme::light()),
+        ] {
+            let app = AppContext {
+                theme,
+                ..AppContext::default()
+            };
+            let (mut root, state, _dir) = app_root_for(&app);
+            chrome::preview_reset_side_tab_scroll();
+            {
+                let mut s = state.borrow_mut();
+                s.right_sidebar_open = true;
+                s.side_tabs = vec![
+                    SideTabKind::Overview,
+                    SideTabKind::Terminal,
+                    SideTabKind::Agent,
+                ];
+                s.active_side_tab = 1;
+            }
+            let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+            let fades = topbar_fades(&commands);
+            assert!(
+                fades.is_empty(),
+                "{theme_name}: a strip whose chips all fit draws no trailing fade: {fades:?}"
+            );
+        }
+    }
+
+    /// FP: only the overflowing, partially clipped trailing chip fades, and the
+    /// mask stops at the chips' viewport rather than the `+` or window controls.
+    #[test]
+    fn an_overflowing_tab_strip_fades_only_its_clipped_trailing_chip() {
+        for (theme_name, theme) in [
+            ("dark", goble_ui::theme::Theme::dark()),
+            ("light", goble_ui::theme::Theme::light()),
+        ] {
+            let app = AppContext {
+                theme,
+                ..AppContext::default()
+            };
+            let (mut root, state, _dir) = app_root_for(&app);
+            chrome::preview_reset_side_tab_scroll();
+            {
+                let mut s = state.borrow_mut();
+                s.right_sidebar_open = true;
+                s.side_tabs = vec![
+                    SideTabKind::Terminal,
+                    SideTabKind::Agent,
+                    SideTabKind::Files,
+                    SideTabKind::Review,
+                    SideTabKind::Browser,
+                    SideTabKind::TaskOutput,
+                ];
+                s.active_side_tab = 0;
+            }
+            let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+            let fades = topbar_fades(&commands);
+            assert_eq!(
+                fades.len(),
+                1,
+                "{theme_name}: the overflowing strip draws one trailing fade: {fades:?}"
+            );
+            let fade = fades[0];
+            assert!(
+                fade.width() <= chrome::TAB_STRIP_FADE_WIDTH + 0.01,
+                "{theme_name}: the fade is a trailing band, not a full-bar wash: {fade:?}"
+            );
+            assert!(
+                fade.height() < chrome::CHROME_HEIGHT - 1.0,
+                "{theme_name}: the fade covers the chip row, not the whole topbar: {fade:?}"
+            );
+
+            let icon_x = |name: &str| -> Option<f32> {
+                commands.iter().find_map(|command| match command {
+                    RenderCommand::DrawIcon {
+                        name: drawn,
+                        origin,
+                        ..
+                    } if *drawn == name && origin.y < chrome::CHROME_HEIGHT => Some(origin.x),
+                    _ => None,
+                })
+            };
+            let plus = icon_x("plus").expect("the add-tab control");
+            assert!(
+                fade.max_x() <= plus - 4.0,
+                "{theme_name}: the fade ends at the chips' viewport, before the +: fade {fade:?}, plus {plus}"
+            );
+
+            // The trailing chip's own extent crosses the fade's right edge:
+            // its background and the beginning of its label sit under the
+            // mask, so the cut is dissolved rather than hard. The label may
+            // already be outside the clip while the chip's leading fill is
+            // still visible, so measure the next chip after the last visible
+            // label as well as each visible chip itself.
+            let leading = chrome::TAB_PADDING_X + chrome::TAB_ICON_SIZE + chrome::TAB_GAP;
+            let min_chip_width = chrome::TAB_PADDING_X * 2.0 + chrome::TAB_ICON_SIZE + chrome::TAB_GAP;
+            let clipped_under_mask = commands.iter().any(|command| match command {
+                RenderCommand::DrawText {
+                    text, origin, font_size, ..
+                } if origin.y < chrome::CHROME_HEIGHT && *font_size == chrome::TAB_FONT_SIZE => {
+                    let label_width = goble_ui::platform::text_atlas::advance_width(
+                        text,
+                        chrome::TAB_FONT_SIZE,
+                        goble_ui::platform::text_atlas::FontWeight::Medium,
+                        goble_ui::theme::FontFamily::System,
+                        false,
+                    );
+                    let chip_left = origin.x - leading;
+                    let chip_right = origin.x + label_width + chrome::TAB_PADDING_X;
+                    let next_left = chip_right + chrome::TAB_STRIP_SPACING;
+                    (chip_left < fade.max_x() && chip_right > fade.max_x())
+                        || (next_left < fade.max_x()
+                            && next_left + min_chip_width > fade.max_x())
+                }
+                _ => false,
+            });
+            assert!(
+                clipped_under_mask,
+                "{theme_name}: a partially clipped chip sits under the trailing fade: fade {fade:?}"
+            );
+        }
+    }
+
+    /// FP: the fade is driven by the real scroll position, so it disappears as
+    /// soon as the strip reaches its end (no permanent edge veil).
+    #[test]
+    fn the_trailing_fade_disappears_at_the_end_of_the_scrolled_strip() {
+        for (theme_name, theme) in [
+            ("dark", goble_ui::theme::Theme::dark()),
+            ("light", goble_ui::theme::Theme::light()),
+        ] {
+            let app = AppContext {
+                theme,
+                ..AppContext::default()
+            };
+            let (mut root, state, _dir) = app_root_for(&app);
+            chrome::preview_reset_side_tab_scroll();
+            {
+                let mut s = state.borrow_mut();
+                s.right_sidebar_open = true;
+                s.side_tabs = vec![
+                    SideTabKind::Terminal,
+                    SideTabKind::Agent,
+                    SideTabKind::Files,
+                    SideTabKind::Review,
+                    SideTabKind::Browser,
+                    SideTabKind::TaskOutput,
+                ];
+                s.active_side_tab = 5;
+            }
+            // Selecting the last chip makes the measured strip reveal it, so
+            // the real scroll offset lands at the row's end: nothing remains
+            // past the viewport and the trailing fade must disappear.
+            let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+            let fades = topbar_fades(&commands);
+            assert!(
+                fades.is_empty(),
+                "{theme_name}: the strip is at its end, so nothing remains to fade: {fades:?}"
+            );
+        }
+    }
+
     /// 479: opening the Settings sheet is a draw, not a detection pass. The
     /// first frame must be effectively instant and must not populate the
     /// integration cache from PATH.

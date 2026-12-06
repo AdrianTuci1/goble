@@ -977,9 +977,16 @@ impl Element for PathLabel {
 /// A busy job or a clean tree only dims the same shape: the geometry never
 /// changes, the reason is reported in the status line and tooltip, and the
 /// primary still opens the commit flow so the reason is never a silent no-op.
+///
+/// FL 1316: Commit is a 100% capsule, not a compact rounded rectangle. A
+/// segment's radius is half its height, so each outer end is a true
+/// semicircle; the casing's radius is half the padded casing height, so the
+/// 1 pt ring stays concentric with both caps. These are constants rather
+/// than per-state values, so the disabled and busy controls cannot drift to a
+/// different radius. Automations' `New` keeps the compact 6/7 register.
 pub const COMMIT_HEIGHT: f32 = super::split_segment::SPLIT_HEIGHT;
-pub const COMMIT_RADIUS: f32 = super::split_segment::SPLIT_SEGMENT_RADIUS;
-pub const COMMIT_CASING_RADIUS: f32 = super::split_segment::SPLIT_CASING_RADIUS;
+pub const COMMIT_RADIUS: f32 = COMMIT_HEIGHT / 2.0;
+pub const COMMIT_CASING_RADIUS: f32 = COMMIT_HEIGHT / 2.0 + super::split_segment::SPLIT_CASING_PAD;
 pub const COMMIT_LABEL_SIZE: f32 = super::split_segment::SPLIT_LABEL_SIZE;
 
 fn commit_accent(app: &AppContext) -> ColorU {

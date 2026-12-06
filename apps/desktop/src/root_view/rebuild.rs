@@ -626,6 +626,10 @@ impl RootView {
                 &s.explorer_expanded,
                 explorer_visible,
             );
+            // The sticky root row's disclosure: a tree with any open folder is
+            // expanded, so its chevron and collapse-all control point the way
+            // the next press will move the tree.
+            let explorer_root_expanded = explorer_rows.iter().any(|row| row.is_dir && row.expanded);
             // Every file view on screen reads its file here, once — when the
             // file changed — instead of per frame in the element tree, and the
             // same pass highlights the lines it just read. Only the active
@@ -969,6 +973,7 @@ impl RootView {
                 },
                 explorer_root: explorer_root.clone(),
                 explorer_rows,
+                explorer_root_expanded,
                 explorer_hover: s.explorer_hover.clone(),
                 sidebar_hover_row: s.sidebar_hover_row.clone(),
                 sidebar_focus_row: s.sidebar_focus_row.clone(),

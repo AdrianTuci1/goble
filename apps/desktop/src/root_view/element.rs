@@ -399,6 +399,12 @@ impl Element for RootView {
                     (actions.on_new_terminal.borrow_mut())();
                     return true;
                 }
+                // Cmd/Ctrl+Shift+E folds or unfolds the whole Files tree: every
+                // open folder closes, or every folder under the root opens.
+                if has_ctrl_cmd && modifiers.shift && key.eq_ignore_ascii_case("e") {
+                    (actions.on_toggle_explorer_all.borrow_mut())();
+                    return true;
+                }
                 // Cmd/Ctrl+Shift+L cycles the active space's layout through
                 // BSP, master-stack, floating and carousel.
                 if has_ctrl_cmd && modifiers.shift && key.eq_ignore_ascii_case("l") {

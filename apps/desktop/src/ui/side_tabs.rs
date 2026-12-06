@@ -1376,48 +1376,54 @@ mod tests {
     /// (the same asset the Files tree uses), not the generic tab icon.
     #[test]
     fn a_file_chip_draws_the_files_own_type_icon() {
-        let app = AppContext::default();
-        for (name, source) in [
-            ("lib.rs", "file-type:file-rust"),
-            ("README.md", "file-type:file-markdown"),
-            ("widget.tsx", "file-type:file-typescript"),
+        for (theme_name, theme) in [
+            ("dark", goble_ui::theme::Theme::dark()),
+            ("light", goble_ui::theme::Theme::light()),
         ] {
-            let mut chip = SideTabChip::new(
-                &app,
-                SideTabKind::FileTab,
-                Some(name.to_string()),
-                None,
-                true,
-                true,
-                || {},
-                || {},
-            );
-            let size = chip.layout(
-                SizeConstraint::loose(vec2f(300.0, 40.0)),
-                &mut LayoutContext::default(),
-                &app,
-            );
-            let commands = paint_chip(&mut chip, &app, None);
-            let image = commands
-                .iter()
-                .find_map(|command| match command {
+            let app = AppContext {
+                theme,
+                ..AppContext::default()
+            };
+            for (name, source) in [
+                ("lib.rs", "file-type:file-rust"),
+                ("README.md", "file-type:file-markdown"),
+                ("widget.tsx", "file-type:file-typescript"),
+            ] {
+                let mut chip = SideTabChip::new(
+                    &app,
+                    SideTabKind::FileTab,
+                    Some(name.to_string()),
+                    None,
+                    true,
+                    true,
+                    || {},
+                    || {},
+                );
+                let size = chip.layout(
+                    SizeConstraint::loose(vec2f(300.0, 40.0)),
+                    &mut LayoutContext::default(),
+                    &app,
+                );
+                let commands = paint_chip(&mut chip, &app, None);
+                let image = commands.iter().find_map(|command| match command {
                     RenderCommand::DrawImage { rect, source, .. } if source == source => {
                         Some((*rect, source))
                     }
                     _ => None,
                 });
-            let (rect, drawn) = image.unwrap_or_else(|| panic!("{name}: {commands:?}"));
-            assert_eq!(drawn, source);
-            assert_eq!(rect.width(), TAB_ICON_SIZE);
-            assert_eq!(rect.height(), TAB_ICON_SIZE);
-            assert_eq!(rect.min_y(), (size.y - TAB_ICON_SIZE) / 2.0);
-            assert!(
-                !commands.iter().any(|command| matches!(
-                    command,
-                    RenderCommand::DrawIcon { name, .. } if name == "file"
-                )),
-                "{name} does not fall back to the generic file glyph"
-            );
+                let (rect, drawn) = image.unwrap_or_else(|| panic!("{name}: {commands:?}"));
+                assert_eq!(drawn, source);
+                assert_eq!(rect.width(), TAB_ICON_SIZE);
+                assert_eq!(rect.height(), TAB_ICON_SIZE);
+                assert_eq!(rect.min_y(), (size.y - TAB_ICON_SIZE) / 2.0);
+                assert!(
+                    !commands.iter().any(|command| matches!(
+                        command,
+                        RenderCommand::DrawIcon { name, .. } if name == "file"
+                    )),
+                    "{theme_name}/{name} does not fall back to the generic file glyph"
+                );
+            }
         }
     }
 

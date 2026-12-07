@@ -10,6 +10,9 @@ pub use super::fallback::*;
 /// + the command palette instead of a native OS menu bar.
 pub mod menus;
 
+/// The macOS menu-bar extra (app icon near the clock).
+pub mod status_item;
+
 /// Open the OS file picker — AppKit's `NSOpenPanel` in open mode — and return
 /// the absolute path of the file the user chose, or `None` when they cancelled
 /// or there is no panel to open.
@@ -176,7 +179,7 @@ pub fn position_traffic_lights(window: &winit::window::Window) {
         // Reference constants (Electron trafficLightPosition plus the standard
         // 12 pt button / 20 pt pitch): top-left group at (16, 18).
         const X: f64 = 16.0;
-        const TOP: f64 = 20.0;
+        const TOP: f64 = 21.0;
         const PITCH: f64 = 20.0;
         for index in 0..3isize {
             let button: *mut AnyObject = msg_send![ns_window, standardWindowButton: index];

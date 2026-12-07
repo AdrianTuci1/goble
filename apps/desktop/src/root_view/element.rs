@@ -57,6 +57,8 @@ impl Element for RootView {
     }
 
     fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, app: &AppContext) {
+        #[cfg(target_os = "macos")]
+        self.refresh_status_item();
         self.origin = Some(Point::from_vec2f(origin, Default::default()));
         // The menu that was open on the previous frame owns the pointer over its
         // own surface: seed the gate before anything paints, so the rows, pills

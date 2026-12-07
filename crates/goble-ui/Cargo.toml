@@ -74,7 +74,7 @@ objc = "0.2"
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "alloc", "NSString", "NSObject", "NSGeometry"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = [
-    "std", "alloc", "NSApplication", "NSMenu", "NSMenuItem", "NSResponder", "NSControl",
+    "std", "alloc", "NSApplication", "NSMenu", "NSMenuItem", "NSResponder", "NSControl", "NSStatusBar", "NSStatusItem", "NSStatusBarButton", "NSButton", "NSView",
     "NSEvent", "NSScreen", "NSWindow", "NSRunningApplication", "objc2-core-foundation",
     # The attach control's open panel (`NSOpenPanel`, an `NSSavePanel`/`NSPanel`).
     "NSOpenPanel", "NSSavePanel", "NSPanel",

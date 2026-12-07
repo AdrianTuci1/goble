@@ -624,8 +624,8 @@ fn file_rows_keep_a_one_line_action_and_open_their_detail() {
         "the read's detail draws its file content, got {rows:?}"
     );
     assert!(
-        rows.iter().any(|row| row.contains("fn main")),
-        "the write's detail draws its content/diff, got {rows:?}"
+        rows.iter().any(|row| row.contains("wrote src/new.rs")),
+        "the write's detail draws its recorded result, got {rows:?}"
     );
     assert!(
         rows.iter()
@@ -1636,19 +1636,23 @@ fn two_collapsed_tool_rows_touch_and_an_open_one_keeps_its_gap() {
 
     let band = crate::elements::chat_typography::BAND_PADDING_Y * 2.0;
     let sm = app.theme.spacing_px(crate::theme::SpacingToken::Sm);
-    // A call still running draws no body, so a pair of them isolates the gap.
-    let pending = |path: &str| {
-        call(
-            "read_file",
-            &format!(r#"{{\"path\":\"{path}\"}}"#),
+    // A question is a run break: two of them draw two standalone ACTION rows,
+    // so the pitch between two collapsed rows is isolated.
+    let pending = |question: &str| {
+        let mut call = call(
+            "ask_user",
+            &format!(r#"{{"question":"{question}"}}"#),
             ToolCallStatus::Running,
             None,
-        )
+        );
+        // Distinct ids keep each call's fold its own.
+        call.id = format!("question-{question}");
+        call
     };
-    let pending_calls = || vec![pending("src/lib.rs"), pending("src/other.rs")];
+    let pending_calls = || vec![pending("first"), pending("second")];
 
-    let (one, one_height) = paint_tool_calls(vec![pending("src/lib.rs")]);
-    assert_eq!(baselines(&one).len(), 1, "a collapsed read is one row");
+    let (one, one_height) = paint_tool_calls(vec![pending("first")]);
+    assert_eq!(baselines(&one).len(), 1, "a collapsed question is one row");
     let row_height = one_height - band;
 
     let (touching, two_height) = paint_tool_calls(pending_calls());
@@ -1671,8 +1675,8 @@ fn two_collapsed_tool_rows_touch_and_an_open_one_keeps_its_gap() {
     // its own detail below; it never reflows the row above it.
     let modes = [ToolDisplayMode::Collapsed, ToolDisplayMode::Expanded];
     let (open, open_height) = paint_tool_calls_with_modes(pending_calls(), Some(&modes));
-    let first = run_origin(&open, "Read file · lib.rs");
-    let second = run_origin(&open, "Read file · other.rs");
+    let first = run_origin(&open, "Asking · first");
+    let second = run_origin(&open, "Asking · second");
     assert!(
         (second.y - first.y - row_height - sm).abs() < 0.5,
         "an open neighbour keeps the collapsed row's gap: {} apart against {} + {}",
@@ -2441,7 +2445,7 @@ fn a_command_body_scrolls_under_its_sticky_header() {
         .y;
     let before = paint_bubble_at(&mut bubble, &app, 400.0);
     let header_before = run_origin(&before, "Command");
-    let line_before = run_origin(&before, "output line 10");
+    let line_before = run_origin(&before, "output line 5");
     let card_before = before
         .iter()
         .find_map(|command| match command {
@@ -2467,7 +2471,7 @@ fn a_command_body_scrolls_under_its_sticky_header() {
         &app,
     );
     let consumed = bubble.dispatch_event(
-        &DispatchedEvent::scroll(vec2f(0.0, -120.0)),
+        &DispatchedEvent::scroll(vec2f(0.0, -32.0)),
         &mut event_ctx,
         &app,
     );
@@ -2602,7 +2606,7 @@ fn a_command_body_keeps_the_wheel_out_of_the_transcript() {
 
     let before = render_element(&mut page, vec2f(400.0, 300.0), &app);
     let header_before = run_origin(&before, "Command");
-    let line_before = run_origin(&before, "output line 10");
+    let line_before = run_origin(&before, "output line 5");
     let mut event_ctx = crate::elements::EventContext::default();
     page.dispatch_event(
         &DispatchedEvent::MouseMove {
@@ -2613,7 +2617,7 @@ fn a_command_body_keeps_the_wheel_out_of_the_transcript() {
     );
     assert!(
         page.dispatch_event(
-            &DispatchedEvent::scroll(vec2f(0.0, -120.0)),
+            &DispatchedEvent::scroll(vec2f(0.0, -32.0)),
             &mut event_ctx,
             &app,
         ),
@@ -2935,6 +2939,7 @@ fn reduced_motion_keeps_running_glyphs_still_in_dark_and_light() {
     use crate::theme::Theme;
 
     for theme in [Theme::dark(), Theme::light()] {
+        let theme_name = theme.name;
         let app = AppContext {
             theme,
             ..AppContext::default()
@@ -3151,4 +3156,315 @@ fn a_combined_phase_line_groups_reads_and_searches() {
     );
     // Keep the key binding compiled as the app-owned phase identity.
     let _ = phase_key;
+}
+
+/// The ACTION contract, one row per tool family: icon + short verb + at most
+/// one short subject. The subject is a basename, host or first token — never
+/// the full path, command or argument payload.
+#[test]
+fn every_tool_family_maps_to_its_short_action_line() {
+    use super::super::tool_call::action_line_for;
+
+    let cases: [(&str, serde_json::Value, &str, &str); 17] = [
+        (
+            "read_file",
+            serde_json::json!({ "path": "/home/u/project/src/panel.rs" }),
+            "Reading file · panel.rs",
+            "Read file · panel.rs",
+        ),
+        (
+            "write_file",
+            serde_json::json!({ "path": "crates/goble-ui/src/theme.rs", "content": "x" }),
+            "Editing file · theme.rs",
+            "Edited file · theme.rs",
+        ),
+        (
+            "edit_file",
+            serde_json::json!({ "path": "theme.rs", "old_text": "a", "new_text": "b" }),
+            "Editing file · theme.rs",
+            "Edited file · theme.rs",
+        ),
+        (
+            "delete_file",
+            serde_json::json!({ "path": "src/old.rs" }),
+            "Deleting file · old.rs",
+            "Deleted file · old.rs",
+        ),
+        (
+            "run_command",
+            serde_json::json!({ "command": "cargo test -p goble-ui --lib" }),
+            "Running command · cargo test",
+            "Ran command · cargo test",
+        ),
+        (
+            "grep",
+            serde_json::json!({ "pattern": "TODO", "path": "crates" }),
+            "Searching · TODO",
+            "Searched · TODO",
+        ),
+        (
+            "web_search",
+            serde_json::json!({ "query": "async rust" }),
+            "Searching web · async",
+            "Searched web · async",
+        ),
+        (
+            "web_fetch",
+            serde_json::json!({ "url": "https://example.com/docs/page?q=1" }),
+            "Fetching · example.com",
+            "Fetched · example.com",
+        ),
+        (
+            "list_dir",
+            serde_json::json!({ "path": "/home/u/project/src" }),
+            "Listing · src",
+            "Listed · src",
+        ),
+        (
+            "read_file",
+            serde_json::json!({ "path": "/home/u/.grok/skills/deploy/SKILL.md" }),
+            "Reading skill · deploy",
+            "Read skill · deploy",
+        ),
+        (
+            "memory_search",
+            serde_json::json!({ "query": "release notes" }),
+            "Searching memory · release",
+            "Searched memory · release",
+        ),
+        (
+            "search_tool",
+            serde_json::json!({ "query": "postgres server" }),
+            "Searching tools · postgres",
+            "Searched tools · postgres",
+        ),
+        (
+            "use_tool",
+            serde_json::json!({ "name": "save_issue", "input": { "title": "Bug" } }),
+            "Calling tool · save_issue",
+            "Called tool · save_issue",
+        ),
+        (
+            "ask_user",
+            serde_json::json!({ "question": "Which environment?" }),
+            "Asking · Which",
+            "Asked · Which",
+        ),
+        (
+            "run_agent",
+            serde_json::json!({ "description": "map the call sites" }),
+            "Agent · map",
+            "Agent · map",
+        ),
+        (
+            "list_entities",
+            serde_json::json!({ "kind": "agent" }),
+            "List Entities · agent",
+            "List Entities · agent",
+        ),
+        (
+            "update_plan",
+            serde_json::json!({ "plan": "ship it" }),
+            "Plan",
+            "Plan",
+        ),
+    ];
+    for (name, arguments, running, finished) in cases {
+        let call = ToolCall {
+            id: format!("mapping-{name}"),
+            name: name.to_string(),
+            arguments: arguments.to_string(),
+            status: ToolCallStatus::Finished,
+            result: None,
+            diff: None,
+        };
+        assert_eq!(
+            action_line_for(&call, true),
+            running,
+            "{name} while running"
+        );
+        assert_eq!(action_line_for(&call, false), finished, "{name} finished");
+    }
+}
+
+/// A very long ACTION stays one fixed 24 pt line and is clipped on the right:
+/// it never wraps, grows the row or spills into a second line, and the expanded
+/// state adds its detail below without moving the ACTION's height.
+#[test]
+fn a_very_long_action_is_one_fixed_clipped_line() {
+    let long = "a".repeat(512);
+    let call = call(
+        "list_entities",
+        &format!(r#"{{"kind":"{long}"}}"#),
+        ToolCallStatus::Finished,
+        Some("1 entity"),
+    );
+    let app = AppContext::default();
+    let (commands, _) =
+        paint_tool_calls_in_width(vec![call.clone()], ToolDisplayMode::Collapsed, 260.0);
+    assert_eq!(
+        drawn_rows(&commands),
+        1,
+        "a long ACTION draws exactly one row, got {:?}",
+        drawn_row_texts(&commands)
+    );
+    let clip = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::ClipRect(rect) if (rect.height() - 24.0).abs() < 0.01 => Some(*rect),
+            _ => None,
+        })
+        .expect("the ACTION paints under its right-side clip");
+    assert!(
+        clip.width() <= 260.0,
+        "the ACTION clip stays inside the pane, got {clip:?}"
+    );
+
+    // Opening the detail does not change the ACTION's height: a second 24 pt
+    // clip is the same row, and the detail's clips are below it.
+    let (expanded, _) = paint_tool_calls_in_width(vec![call], ToolDisplayMode::Expanded, 260.0);
+    let action_clips: Vec<_> = expanded
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::ClipRect(rect) if (rect.height() - 24.0).abs() < 0.01 => Some(*rect),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        action_clips
+            .iter()
+            .any(|rect| (rect.width() - clip.width()).abs() < 0.5),
+        "the ACTION keeps its measured width when expanded, got {action_clips:?}"
+    );
+
+    // The line is painted once, however long the subject is.
+    let action_rows = drawn_row_texts(&expanded)
+        .into_iter()
+        .filter(|row| row.starts_with("List Entities · "))
+        .count();
+    assert_eq!(action_rows, 1, "the long ACTION is one run, not wrapped");
+}
+
+/// The expanded detail owns the full request and result: the whole command,
+/// stdout, stderr, exit code and status each in their own block. A narrow pane
+/// never widens the ACTION above it.
+#[test]
+fn expanded_detail_keeps_the_full_command_output_stderr_and_status() {
+    let command = "cargo test -p goble-ui --lib -- --nocapture --test-threads=1";
+    let result = serde_json::json!({
+        "stdout": "running 3 tests\nall tests passed",
+        "stderr": "warning: unused variable",
+        "exit_code": 0
+    })
+    .to_string();
+    let call = call(
+        "run_command",
+        &serde_json::json!({ "command": command }).to_string(),
+        ToolCallStatus::Finished,
+        Some(&result),
+    );
+    let (commands, _) = paint_tool_calls_with_fold(vec![call], Some(ToolDisplayMode::Expanded));
+    let rows = drawn_row_texts(&commands);
+    assert!(
+        rows.join(" ").contains(command),
+        "the detail states the whole command, got {rows:?}"
+    );
+    assert!(
+        rows.iter().any(|row| row.contains("running 3 tests")),
+        "the stdout block is drawn, got {rows:?}"
+    );
+    assert!(
+        rows.iter().any(|row| row.contains("all tests passed")),
+        "the whole stdout is present, got {rows:?}"
+    );
+    assert!(
+        rows.iter().any(|row| row.contains("unused variable")),
+        "the stderr block is drawn separately, got {rows:?}"
+    );
+    assert!(
+        rows.iter().any(|row| row.contains("exit code: 0")),
+        "the status block states the exit code, got {rows:?}"
+    );
+    assert!(
+        rows.iter().any(|row| row.contains("status: done")),
+        "the status block states the outcome, got {rows:?}"
+    );
+}
+
+/// The three-level compact chain keeps every line to one row in both themes:
+/// the L1 header and each L2 phase clip instead of wrapping when the label is
+/// longer than the pane.
+#[test]
+fn a_three_level_chain_stays_one_line_in_dark_and_light() {
+    use crate::theme::Theme;
+
+    let calls = vec![
+        call(
+            "read_file",
+            r#"{"path":"src/a.rs"}"#,
+            ToolCallStatus::Finished,
+            Some("fn a() {}"),
+        ),
+        call(
+            "run_command",
+            r#"{"command":"cargo test -p goble-ui"}"#,
+            ToolCallStatus::Finished,
+            Some("ok"),
+        ),
+        call(
+            "edit_file",
+            r#"{"path":"src/b.rs","old_text":"let a = 1;","new_text":"let a = 2;"}"#,
+            ToolCallStatus::Finished,
+            Some("edited"),
+        ),
+    ];
+    let work_key = format!("work-run:{}", tool_fold_key(&calls[0], 0));
+    for theme in [Theme::dark(), Theme::light()] {
+        let theme_name = theme.name;
+        let app = AppContext {
+            theme,
+            ..AppContext::default()
+        };
+        let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, Vec::new())
+            .with_tool_calls(calls.clone())
+            .with_tool_fold(Rc::new(RefCell::new(HashMap::from([(
+                work_key.clone(),
+                ToolDisplayMode::Expanded,
+            )]))))
+            .with_work_span(
+                Some("2026-01-01T00:00:00Z".to_string()),
+                Some("2026-01-01T00:01:00Z".to_string()),
+            );
+        let commands = paint_bubble_at(&mut bubble, &app, 240.0);
+        let texts = drawn_texts(&commands);
+        let labels = [
+            "Worked for 1m 00s",
+            "Explored 1 file",
+            "Ran 1 command",
+            "Edited 1 file +1/-1",
+        ];
+        for label in labels {
+            assert!(
+                texts.iter().any(|text| text == label),
+                "the {label:?} line is drawn in {theme_name}"
+            );
+        }
+        assert_eq!(
+            drawn_rows(&commands),
+            4,
+            "L1 plus three L2 rows stay one line each in {theme_name}: {:?}",
+            drawn_row_texts(&commands)
+        );
+        // Each of the four header/phase rows has its own 24 pt clip.
+        let action_clips = commands
+            .iter()
+            .filter(|command| {
+                matches!(command, RenderCommand::ClipRect(rect) if (rect.height() - 24.0).abs() < 0.01)
+            })
+            .count();
+        assert!(
+            action_clips >= 4,
+            "each compact chain line is clipped to one row in {theme_name}, got {action_clips}"
+        );
+    }
 }

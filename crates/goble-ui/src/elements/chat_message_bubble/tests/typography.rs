@@ -652,10 +652,10 @@ fn run_containing(commands: &[RenderCommand], needle: &str) -> (Vector2F, f32, f
         .unwrap_or_else(|| panic!("the run {needle:?} is drawn, got {commands:?}"))
 }
 
-/// A tool row is DSH's 24 px high and its words begin in the prose column:
-/// no leading mark, cell or gap shifts them.
+/// A tool row is DSH's 24 px high; its family glyph leads the words by the
+/// ACTION's fixed 13 pt glyph + 6 pt gap, and neither grows the row.
 #[test]
-fn a_tool_row_is_twenty_four_high_with_no_leading_mark() {
+fn a_tool_row_is_twenty_four_high_with_its_leading_glyph() {
     let app = AppContext::default();
     let call = call(
         "credentials",
@@ -687,10 +687,25 @@ fn a_tool_row_is_twenty_four_high_with_no_leading_mark() {
         words_size * words_lh,
         24.0,
     );
+    let glyph_origin = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawIcon {
+                name, origin, size, ..
+            } if name == "tools" => Some((*origin, *size)),
+            _ => None,
+        })
+        .expect("the ACTION's family glyph is drawn");
+    approx("the glyph size", glyph_origin.1, 13.0);
     approx(
-        "the words start at the band's text origin",
+        "the words start after the 13 pt glyph and its 6 pt gap",
+        words_origin.x - glyph_origin.0.x,
+        13.0 + 6.0,
+    );
+    approx(
+        "the words start after the ACTION's glyph and gap from the band's text origin",
         words_origin.x,
-        chat_typography::BAND_PADDING_X,
+        chat_typography::BAND_PADDING_X + 13.0 + 6.0,
     );
 }
 
@@ -766,7 +781,7 @@ fn the_tool_body_card_sits_four_px_under_its_row() {
         fold,
         600.0,
     );
-    let words_y = run_containing(&commands, "Run").0.y;
+    let words_y = run_containing(&commands, "Ran command").0.y;
     let card_radius = chat_typography::card_radius(&app);
     let card = commands
         .iter()

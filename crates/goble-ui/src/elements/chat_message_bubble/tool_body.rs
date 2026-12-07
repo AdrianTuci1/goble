@@ -9,7 +9,7 @@ use crate::elements::chat_content::{
 };
 use crate::elements::chat_typography;
 use crate::elements::{
-    parse_unified_diff, Axis, Border, Clipped, ConstrainedBox, Container, CrossAxisAlignment, Diff,
+    parse_unified_diff, Axis, Border, ConstrainedBox, Container, CrossAxisAlignment, Diff,
     DiffLine, DiffLineKind, Divider, EdgeInsets, Element, Flex, Hunk, Icon, InlineText, Padding,
     ScrollState, Scrollable, TerminalData, TerminalLine, TerminalStatus, Text, TextSpan,
     TopbarButton,
@@ -58,7 +58,6 @@ thread_local! {
 pub(super) fn clear_body_scrolls() {
     BODY_SCROLL.with(|cache| cache.borrow_mut().clear());
 }
-
 
 /// The scroll region of the expanded body drawn under the tool row `key`,
 /// created on first use and kept for the next frame so a wheel over an
@@ -118,11 +117,7 @@ fn request_detail(
     match kind {
         ToolKind::Execute => argument_str(arguments, "command")
             .map(|command| DetailBlock::new("Command", vec![row(command)])),
-        ToolKind::Read
-        | ToolKind::Create
-        | ToolKind::Edit
-        | ToolKind::Delete
-        | ToolKind::List => {
+        ToolKind::Read | ToolKind::Create | ToolKind::Edit | ToolKind::Delete | ToolKind::List => {
             let mut rows = Vec::new();
             if let Some(path) = path {
                 rows.push(row(path));
@@ -134,8 +129,9 @@ fn request_detail(
             }
             (!rows.is_empty()).then(|| DetailBlock::new("Path", rows))
         }
-        ToolKind::WebFetch => argument_str(arguments, "url")
-            .map(|url| DetailBlock::new("URL", vec![row(url)])),
+        ToolKind::WebFetch => {
+            argument_str(arguments, "url").map(|url| DetailBlock::new("URL", vec![row(url)]))
+        }
         ToolKind::Search => {
             let mut rows = Vec::new();
             if let Some(pattern) =
@@ -154,8 +150,9 @@ fn request_detail(
         }
         ToolKind::Ask => argument_str(arguments, "question")
             .map(|question| DetailBlock::new("Question", vec![row(question)])),
-        ToolKind::Skill => argument_str(arguments, "path")
-            .map(|path| DetailBlock::new("Path", vec![row(path)])),
+        ToolKind::Skill => {
+            argument_str(arguments, "path").map(|path| DetailBlock::new("Path", vec![row(path)]))
+        }
         ToolKind::UseTool | ToolKind::Other => {
             let rows = argument_rows(arguments, app);
             (!rows.is_empty()).then(|| DetailBlock::new("Arguments", rows))
@@ -299,7 +296,11 @@ fn timing_of(call: &ToolCall) -> Option<String> {
 /// The status block: state, exit code and timing, plus the diffstat for a
 /// mutation. This is the only place the full outcome is stated; the ACTION
 /// above never carries it.
-fn status_detail(call: &ToolCall, kind: ToolKind, app: &crate::elements::AppContext) -> DetailBlock {
+fn status_detail(
+    call: &ToolCall,
+    kind: ToolKind,
+    app: &crate::elements::AppContext,
+) -> DetailBlock {
     let label = match call.status {
         ToolCallStatus::Pending => "pending",
         ToolCallStatus::Running => "running",
@@ -337,10 +338,7 @@ fn status_detail(call: &ToolCall, kind: ToolKind, app: &crate::elements::AppCont
                 .with_color(app.theme.color(ColorToken::Muted)),
         );
     }
-    if matches!(
-        kind,
-        ToolKind::Create | ToolKind::Edit | ToolKind::Delete
-    ) {
+    if matches!(kind, ToolKind::Create | ToolKind::Edit | ToolKind::Delete) {
         let (added, removed) = call_diff_totals(call);
         if added + removed > 0 {
             spans.push(
@@ -372,7 +370,11 @@ fn detail_block(
         .with_main_axis_size(crate::elements::MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(8.0)
-        .with_child(crate::elements::Expanded::new(caption).with_flex(1.0).finish());
+        .with_child(
+            crate::elements::Expanded::new(caption)
+                .with_flex(1.0)
+                .finish(),
+        );
     for control in block.controls.drain(..) {
         title_row = title_row.with_child(control);
     }
@@ -459,10 +461,7 @@ pub(super) fn tool_detail_card(
         .and_then(|value| value.as_str().map(str::to_string))
         .filter(|stderr| !stderr.trim().is_empty())
     {
-        blocks.push(DetailBlock::new(
-            "Stderr",
-            expanded_text_rows(&stderr, app),
-        ));
+        blocks.push(DetailBlock::new("Stderr", expanded_text_rows(&stderr, app)));
     }
     blocks.push(status_detail(call, kind, app));
 
@@ -491,36 +490,6 @@ pub(super) fn tool_detail_card(
     )
 }
 
-/// An expanded tool body as one flat card: a 1 px border and the card radius on
-/// the chat background, no raised fill. It starts on the row's own text origin
-/// (only a call inside an opened cluster is indented, by the column that holds
-/// it) and is capped with a nested scroll past
-/// [`chat_typography::CARD_MAX_INNER_HEIGHT`].
-pub(super) fn tool_body_card(
-    key: &str,
-    rows: Vec<Box<dyn Element>>,
-    app: &crate::elements::AppContext,
-) -> Box<dyn Element> {
-    let mut column = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
-    for row in rows {
-        column = column.with_child(row);
-    }
-    let scroll = Scrollable::new(column.finish(), Axis::Vertical)
-        .with_state(body_scroll_state(key))
-        .with_fit_content(true)
-        .finish();
-    let card = Container::new(
-        ConstrainedBox::new(scroll)
-            .with_max_height(chat_typography::CARD_MAX_INNER_HEIGHT)
-            .finish(),
-    )
-    .with_border(Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)))
-    .with_corner_radius(chat_typography::card_radius(app))
-    .with_padding(chat_typography::CARD_PADDING)
-    .finish();
-    card
-}
-
 /// The command a terminal call ran, when it carries one.
 pub(super) fn command_of(call: &ToolCall) -> Option<String> {
     if tool_kind_for(&call.name) != ToolKind::Execute {
@@ -529,133 +498,6 @@ pub(super) fn command_of(call: &ToolCall) -> Option<String> {
     let arguments: serde_json::Value =
         serde_json::from_str(&call.arguments).unwrap_or(serde_json::Value::Null);
     argument_str(&arguments, "command").map(str::to_string)
-}
-
-/// The expanded body of a terminal/command call: a sticky header over a nested
-/// output viewport.
-///
-/// The header is a sibling of the scroller, not its first row, so the command
-/// and its controls stay put while the output moves under the wheel. The
-/// viewport is capped at the same body height a tool card uses; a wheel over it
-/// is consumed by the nested [`Scrollable`] and never reaches the transcript
-/// behind it, so scrolling a command's output never jumps the page.
-pub(super) fn command_tool_body_card(
-    key: &str,
-    command: &str,
-    call: &ToolCall,
-    rows: Vec<Box<dyn Element>>,
-    on_action: &Option<Rc<RefCell<dyn FnMut(ChatAction) + 'static>>>,
-    app: &crate::elements::AppContext,
-) -> Box<dyn Element> {
-    let muted = ColorToken::Muted;
-    let command_text = Text::new(one_line(command))
-        .with_font_family(FontFamily::Mono)
-        .with_font_size(chat_typography::CODE_SIZE)
-        .with_line_height(chat_typography::CODE_SMALL_LH)
-        .with_theme_color(ColorToken::Text, app)
-        .with_max_lines(1)
-        .finish();
-    let command_text = ConstrainedBox::new(Clipped::new(command_text).finish()).finish();
-
-    let (status_label, status_token) = match command_status(call.status) {
-        TerminalStatus::Running => ("running", ColorToken::Accent),
-        TerminalStatus::Success => ("done", ColorToken::Success),
-        TerminalStatus::Error => ("failed", ColorToken::Error),
-        TerminalStatus::Idle => ("idle", ColorToken::Muted),
-    };
-    // The status is a short chip, not a flexible label: bound it to its own
-    // measured width so a narrow header can never paint it past the card.
-    let family = chat_typography::chat_font(app);
-    let status_width = crate::platform::text_atlas::measure_text_family(
-        status_label,
-        10.5,
-        1.4,
-        f32::INFINITY,
-        FontWeight::Regular,
-        family,
-        false,
-    )
-    .x;
-    let status = Text::new(status_label)
-        .with_font_family(family)
-        .with_font_size(10.5)
-        .with_line_height(1.4)
-        .with_theme_color(status_token, app)
-        .with_max_lines(1)
-        .finish();
-    let status = ConstrainedBox::new(status)
-        .with_max_width(status_width + 0.5)
-        .finish();
-
-    let copy_text = match call.result.as_deref().map(str::trim_end) {
-        Some(output) if !output.is_empty() => format!("{command}\n{output}"),
-        _ => command.to_string(),
-    };
-    let copy = command_control(
-        "copy",
-        muted,
-        ChatAction::CopyText(copy_text),
-        on_action,
-        app,
-    );
-    let mut header = Flex::row()
-        .with_main_axis_size(crate::elements::MainAxisSize::Max)
-        .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_spacing(8.0)
-        .with_child(
-            crate::elements::Expanded::new(command_text)
-                .with_flex(1.0)
-                .finish(),
-        )
-        .with_child(status)
-        .with_child(copy);
-    if on_action.is_some()
-        && matches!(
-            call.status,
-            ToolCallStatus::Pending | ToolCallStatus::Running
-        )
-    {
-        header = header.with_child(command_control(
-            "stop",
-            ColorToken::Error,
-            ChatAction::StopTool(call.id.clone()),
-            on_action,
-            app,
-        ));
-    }
-    let header = Container::new(header.finish())
-        .with_padding(EdgeInsets::new(12.0, 8.0, 10.0, 8.0))
-        .finish();
-
-    let mut body = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
-    if rows.is_empty() {
-        body = body.with_child(tool_body_row("no output", ColorToken::Muted, app));
-    } else {
-        for row in rows {
-            body = body.with_child(row);
-        }
-    }
-    let output = Scrollable::new(
-        Padding::new(body.finish(), EdgeInsets::new(12.0, 8.0, 12.0, 10.0)).finish(),
-        Axis::Vertical,
-    )
-    .with_state(body_scroll_state(key))
-    .with_fit_content(true)
-    .finish();
-    let output = ConstrainedBox::new(output)
-        .with_max_height(chat_typography::CARD_MAX_INNER_HEIGHT)
-        .finish();
-
-    let column = Flex::column()
-        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .with_child(header)
-        .with_child(Divider::horizontal().finish())
-        .with_child(output)
-        .finish();
-    Container::new(column)
-        .with_border(Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)))
-        .with_corner_radius(chat_typography::card_radius(app))
-        .finish()
 }
 
 /// One icon control in a command's sticky header: a copy, and the stop a

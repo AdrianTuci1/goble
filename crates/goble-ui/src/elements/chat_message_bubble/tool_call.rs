@@ -227,19 +227,16 @@ impl Element for ActionClip {
         let Some(clip) = self.clip_rect() else {
             return;
         };
-        let clipped = clip.width() > 0.0;
-        if clipped {
-            if let Some(renderer) = ctx.renderer.as_mut() {
-                renderer.clip_rect(clip);
-            }
+        // Always clip, even at zero width: an ACTION in a crushed slot must
+        // paint nothing rather than spill from under its chip.
+        if let Some(renderer) = ctx.renderer.as_mut() {
+            renderer.clip_rect(clip);
         }
         if let Some(child) = self.child.as_mut() {
             child.paint(origin, ctx, app);
         }
-        if clipped {
-            if let Some(renderer) = ctx.renderer.as_mut() {
-                renderer.pop_clip();
-            }
+        if let Some(renderer) = ctx.renderer.as_mut() {
+            renderer.pop_clip();
         }
     }
 
@@ -277,7 +274,12 @@ fn action_token(text: &str) -> String {
         .split_whitespace()
         .next()
         .unwrap_or_default()
-        .trim_matches(|character| matches!(character, '"' | '\'' | '`'))
+        .trim_matches(|character| {
+            matches!(
+                character,
+                '"' | '\'' | '`' | '\u{201c}' | '\u{201d}' | '\u{2018}' | '\u{2019}'
+            )
+        })
         .to_string()
 }
 
@@ -387,15 +389,13 @@ fn tool_action(call: &ToolCall, running: bool) -> ToolAction {
         verb.to_string()
     };
     let subject = match kind {
-        ToolKind::Read
-        | ToolKind::Create
-        | ToolKind::Edit
-        | ToolKind::Delete
-        | ToolKind::List => action_basename(path),
+        ToolKind::Read | ToolKind::Create | ToolKind::Edit | ToolKind::Delete | ToolKind::List => {
+            action_basename(path)
+        }
         ToolKind::Skill => parsed.subject.clone(),
-        ToolKind::Execute => action_command(
-            argument_str(&arguments, "command").unwrap_or(parsed.subject.as_str()),
-        ),
+        ToolKind::Execute => {
+            action_command(argument_str(&arguments, "command").unwrap_or(parsed.subject.as_str()))
+        }
         ToolKind::Search => {
             let pattern = argument_str(&arguments, "pattern")
                 .or_else(|| argument_str(&arguments, "query"))
@@ -429,6 +429,13 @@ fn tool_action(call: &ToolCall, running: bool) -> ToolAction {
         verb,
         subject,
     }
+}
+
+/// The ACTION line a call draws, exposed to the render tests so the per-tool
+/// mapping is asserted against the same builder the transcript uses.
+#[cfg(test)]
+pub(super) fn action_line_for(call: &ToolCall, running: bool) -> String {
+    tool_action(call, running).line()
 }
 
 /// A process-row run: the Settings family, so both a row's words and its

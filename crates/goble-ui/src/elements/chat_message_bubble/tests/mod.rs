@@ -673,6 +673,11 @@ fn assert_runs_fit(commands: &[RenderCommand], width: f32) {
             ..
         } = command
         {
+            // An infinite wrap width marks a run the ACTION paints under its
+            // own right-side clip: it is deliberately one line, not wrapped.
+            if !max_width.is_finite() {
+                continue;
+            }
             assert!(
                 origin.x + max_width <= width + 0.5,
                 "{text:?} is drawn past the {width}-wide pane (origin {origin:?}, max width {max_width})"

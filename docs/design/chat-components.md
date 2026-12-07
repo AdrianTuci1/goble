@@ -112,6 +112,72 @@ States: [preparing](chat-components/tool-run-preparing-dark.png),
 [file row](chat-components/tool-call-file-dark.png). Light variants use the
 same slugs with `-light`.
 
+### ACTION line contract
+
+Every tool call draws one **ACTION** line with a fixed **24 pt** row height:
+
+- icon (the family glyph at **13 pt**, or the file's own coloured type icon at
+  **14 pt**) + **6 pt** gap;
+- a short verb — present tense while running, past tense once settled;
+- at most one short subject, separated by ` ·`;
+- the line is laid out on one line and **clipped on the right** inside the
+  hover chip. There is no wrap, no second line, no ellipsis at the clip edge and
+  no spill past the chip. Hover and the expanded state never change the ACTION's
+  height; the chevron stays pinned at the trailing edge.
+- the subject is a **basename, host or first token**, never a full path, command
+  line, JSON payload or result. A command keeps its program and first plain
+  argument (`cargo test`); everything else is measured/scrollable detail.
+- a file action's click still opens the file; its chevron opens the detail. A
+  non-file action's click toggles the detail.
+
+`crates/goble-ui/src/elements/chat_message_bubble/tool_call.rs` is the single
+implementation (`tool_action`, `ActionClip`, `TOOL_ACTION_HEIGHT`).
+
+| Family | Icon | Running verb | Settled verb | Subject | Expanded detail blocks |
+| --- | --- | --- | --- | --- | --- |
+| `read_file` / `read` | file-type icon | `Reading file` | `Read file` | basename | Path · File content · Status |
+| `write_file` / `write` | file-type icon | `Editing file` | `Edited file` | basename | Path · Diff/result · Status |
+| `edit_file` / `edit` | file-type icon | `Editing file` | `Edited file` | basename | Path · Diff · Status (+A/−D) |
+| `delete_file` | `trash-02` | `Deleting file` | `Deleted file` | basename | Path · Diff/result · Status |
+| `run_command` / `bash` | `terminal` | `Running command` | `Ran command` | program + first token | Command · Output · Stderr · Status/exit |
+| `grep` / `search` | `search` | `Searching` | `Searched` | first token of the pattern | Query · Matches · Status |
+| `web_search` | `globe` | `Searching web` | `Searched web` | first query token | Query · Matches · Status |
+| `web_fetch` / `fetch` | `globe` | `Fetching` | `Fetched` | URL host | URL · Result · Status |
+| `list_dir` / `ls` | `folder` | `Listing` | `Listed` | basename | Path · Result · Status |
+| `skill` (a `SKILL.md` read) | `sparkle` | `Reading skill` | `Read skill` | skill name | Path · File content · Status |
+| `memory_search` | `database` | `Searching memory` | `Searched memory` | first query token | Query · Matches · Status |
+| `search_tool` | `tools` | `Searching tools` | `Searched tools` | first query token | Query · Result · Status |
+| `use_tool` | `plug` | `Calling tool` | `Called tool` | tool name | Arguments · Result · Status |
+| `ask_user` | `message-chat-square` | `Asking` | `Asked` | first question token | Question · Answer · Status |
+| `create_agent` / `run_agent` | `robot` | `Agent` | `Agent` | first description token | Agent/result · Status |
+| unclaimed tool (`list_entities`, …) | `tools` | display name | display name | first string argument token | Arguments · Result · Status |
+| plan tool (`update_plan`, `todo_write`, …) | `timeline` | `Plan` | `Plan` | — | the plan card is the detail |
+
+### EXPANDED detail contract
+
+The detail is a **separate card under the ACTION**, never part of the action
+chip. It is composed of blocks, each with its own caption and its own capped
+scroll region (`DETAIL_BLOCK_HEIGHT = 128 pt`):
+
+1. **Request** — the full path, arguments, URL, query or command, wrapped inside
+   the card. Never the shortened ACTION subject.
+2. **Content** — the family's own block: `Command`/`Output` for a command,
+   `Diff` for a mutation, `File content` for a read, `Matches`/`Result`/`Answer`
+   for the others. A structured result's `stdout` is used when present.
+3. **Stderr** — only when the result carries a separate stderr field.
+4. **Status** — `status: running|done|failed`, the exit code when the result
+   states one, the timing when present, and the `+A/−D` diffstat for a mutation.
+
+Long blocks scroll vertically; long lines wrap inside the card. Neither ever
+widens or grows the ACTION row above. Command copy/stop controls live in the
+Request block's caption row.
+
+**Preview evidence:** `docs/design/previews/tool-action-long-{dark,light}.png`
+(a very long action clipped, full path/content detail),
+`tool-action-detail-{dark,light}.png` (command/output/stderr/exit/status),
+`tool-action-mapping-{dark,light}.png` (per-family ACTION rows) and
+`tool-action-chain-{dark,light}.png` (L1 + three L2 groups one line each).
+
 ## 2. Terminal command
 
 Source: `crates/goble-ui/src/elements/terminal_block/{block,data,filter}.rs`,

@@ -83,12 +83,20 @@ fn an_expanded_result_is_bounded_by_its_byte_cap() {
             _ => None,
         })
         .expect("the expanded body is drawn in its flat card");
-    let cap = crate::elements::chat_typography::CARD_MAX_INNER_HEIGHT
-        + 2.0 * crate::elements::chat_typography::CARD_PADDING.top
-        + 1.0;
+    // The detail is several blocks now; each block's own viewport is capped,
+    // so the frame paints at most one cap per block rather than the whole
+    // megabyte.
+    let tallest_clip = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::ClipRect(rect) => Some(rect.height()),
+            _ => None,
+        })
+        .fold(0.0_f32, f32::max);
+    let cap = super::super::tool_body::DETAIL_BLOCK_HEIGHT + 0.5;
     assert!(
-        card.height() <= cap,
-        "the body card is capped at DSH's max height ({cap}), got {card:?}"
+        tallest_clip <= cap,
+        "every detail block is capped at {cap} inner points, got a {tallest_clip} clip for {card:?}"
     );
 }
 

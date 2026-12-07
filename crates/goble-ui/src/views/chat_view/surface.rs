@@ -15,7 +15,6 @@ use crate::elements::{
     TranscriptSelection,
 };
 use crate::geometry::{rectf, RectF, Vector2F};
-use crate::theme::ColorToken;
 
 pub(super) struct TranscriptSurface {
     child: Box<dyn Element>,
@@ -91,12 +90,12 @@ impl Element for TranscriptSurface {
         let Some(renderer) = ctx.renderer.as_mut() else {
             return;
         };
-        let band = app.theme.color(ColorToken::Selection);
-        // The band is the desaturated accent, and the glyphs over it are
-        // redrawn in the background colour: a selected line reads as inverted
-        // text, the way a terminal's own selection does, instead of staying the
-        // same colour under a tint.
-        let contrast = app.theme.color(ColorToken::Bg);
+        // The live Appearance accent supplies the band: the accent mixed toward
+        // the background, so a custom accent repaints the highlight and its
+        // selected glyphs together. The ink is the theme side that stays
+        // furthest from the band, which keeps custom accents readable.
+        let band = crate::elements::accent::highlight_band(app);
+        let contrast = crate::elements::accent::highlight_ink(app, band);
         renderer.clip_rect(bounds);
         for rect in rects {
             renderer.fill_rect(rect, band);

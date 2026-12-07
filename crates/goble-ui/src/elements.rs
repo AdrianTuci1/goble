@@ -36,6 +36,10 @@ pub use diff::{
     ReviewTabFile, ReviewTabHeader, ReviewTabState, SplitDiffRow, SplitRow,
 };
 pub mod markdown;
+pub use accent::{
+    chip_fill, highlight_band, highlight_ink, readable_accent, CHIP_BG_MIX, HIGHLIGHT_BG_MIX,
+    MIN_ACCENT_CONTRAST,
+};
 pub use chat_message_bubble::{ChatMessageBubble, FileImageView};
 pub use checkbox::Checkbox;
 pub use chip::Chip;
@@ -747,6 +751,7 @@ where
     }
 }
 
+pub mod accent;
 pub mod agent_card;
 pub mod align;
 pub mod app_mark;

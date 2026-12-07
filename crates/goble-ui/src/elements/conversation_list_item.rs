@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use crate::color::ColorU;
 use crate::elements::interactive::{contains, handle_mouse_event, InteractiveState};
 use crate::elements::{
     popover, AppContext, AppMark, Border, Container, CrossAxisAlignment, EdgeInsets, Element,
@@ -2679,16 +2680,18 @@ fn sidebar_time_text(text: String, app: &AppContext) -> Box<dyn Element> {
 fn status_cell_width(status: ConversationStatus, time_label: &str) -> f32 {
     match status {
         ConversationStatus::Running => SIDEBAR_RUNNING_RING,
-        ConversationStatus::Waiting
-        | ConversationStatus::Error
-        | ConversationStatus::Success => SIDEBAR_STATUS_DOT,
-        ConversationStatus::Stopped | ConversationStatus::Default => measure_text(
-            time_label,
-            SIDEBAR_TIME_SIZE,
-            SIDEBAR_TIME_LINE,
-            f32::INFINITY,
-        )
-        .x,
+        ConversationStatus::Waiting | ConversationStatus::Error | ConversationStatus::Success => {
+            SIDEBAR_STATUS_DOT
+        }
+        ConversationStatus::Stopped | ConversationStatus::Default => {
+            measure_text(
+                time_label,
+                SIDEBAR_TIME_SIZE,
+                SIDEBAR_TIME_LINE,
+                f32::INFINITY,
+            )
+            .x
+        }
     }
 }
 
@@ -2700,9 +2703,8 @@ fn resting_cluster_width(
     remote: bool,
     starred: bool,
 ) -> f32 {
-    let mut width = SIDEBAR_HARNESS_MARK
-        + SIDEBAR_TRAILING_GAP
-        + status_cell_width(status, time_label);
+    let mut width =
+        SIDEBAR_HARNESS_MARK + SIDEBAR_TRAILING_GAP + status_cell_width(status, time_label);
     if remote {
         width += SIDEBAR_TRAILING_GAP + SIDEBAR_HARNESS_MARK;
     }
@@ -3103,18 +3105,18 @@ impl SidebarGroupRow {
         self
     }
 
-    /// The glyph the row leads with on this frame.
-    fn glyph(&self) -> (&'static str, f32, ColorToken) {
+    /// The glyph the row leads with on this frame. An active workspace folder
+    /// takes the live Appearance accent (readable on the sidebar surface), so
+    /// a custom accent repaints the folder with the rest of the accent-driven
+    /// UI instead of leaving a fixed blue.
+    fn glyph(&self, app: &AppContext) -> (&'static str, f32, ColorU) {
+        let resting = if self.active {
+            crate::elements::accent::readable_accent(app, app.theme.color(ColorToken::Surface))
+        } else {
+            app.theme.color(ColorToken::Muted)
+        };
         if let Some(icon) = self.leading_icon {
-            return (
-                icon,
-                SIDEBAR_HEADER_ICON,
-                if self.active {
-                    ColorToken::Focus
-                } else {
-                    ColorToken::Muted
-                },
-            );
+            return (icon, SIDEBAR_HEADER_ICON, resting);
         }
         if self.hovered {
             (
@@ -3124,7 +3126,7 @@ impl SidebarGroupRow {
                     SIDEBAR_ICON_TRIANGLE_RIGHT
                 },
                 SIDEBAR_PIN_SIZE,
-                ColorToken::Muted,
+                app.theme.color(ColorToken::Muted),
             )
         } else {
             (
@@ -3134,11 +3136,7 @@ impl SidebarGroupRow {
                     SIDEBAR_ICON_FOLDER_CLOSE
                 },
                 SIDEBAR_HEADER_ICON,
-                if self.active {
-                    ColorToken::Focus
-                } else {
-                    ColorToken::Muted
-                },
+                resting,
             )
         }
     }
@@ -3355,13 +3353,10 @@ impl SidebarGroupRow {
         }
         let menu_open = self.menu_open();
         let highlight = self.ui.borrow().highlight;
-        let (glyph, size, color) = self.glyph();
+        let (glyph, size, color) = self.glyph(app);
         let leading = (!self.hide_leading_icon).then(|| {
             sidebar_leading_slot(
-                Icon::new(glyph)
-                    .with_size(size)
-                    .with_theme_color(color, app)
-                    .finish(),
+                Icon::new(glyph).with_size(size).with_color(color).finish(),
                 size,
             )
         });
@@ -3378,6 +3373,14 @@ impl SidebarGroupRow {
         if let Some(leading) = leading {
             row = row.with_child(leading);
         }
+        // The active workspace's label takes the same live accent as its
+        // folder, made readable on the sidebar surface; the rest keep the
+        // primary label ink.
+        let label_ink = if self.active {
+            crate::elements::accent::readable_accent(app, app.theme.color(ColorToken::Surface))
+        } else {
+            app.theme.color(ColorToken::Text)
+        };
         let mut row = row.with_child(
             Expanded::new(
                 Padding::new(
@@ -3385,7 +3388,7 @@ impl SidebarGroupRow {
                         .with_font_size(SIDEBAR_TITLE_SIZE)
                         .with_line_height(SIDEBAR_TITLE_LINE / SIDEBAR_TITLE_SIZE)
                         .with_max_lines(1)
-                        .with_theme_color(ColorToken::Text, app)
+                        .with_color(label_ink)
                         .finish(),
                     EdgeInsets::new(0.0, 0.0, 0.0, 0.0),
                 )
@@ -4466,9 +4469,7 @@ impl SidebarSessionRow {
                     .with_color_token(ColorToken::Muted)
                     .finish(),
             ),
-            ConversationStatus::Waiting => {
-                Some(sidebar_status_dot(ColorToken::Warning, app))
-            }
+            ConversationStatus::Waiting => Some(sidebar_status_dot(ColorToken::Warning, app)),
             ConversationStatus::Error => Some(sidebar_status_dot(ColorToken::Error, app)),
             // 1388: Done is one simple dot in the live Appearance accent, not
             // a success icon or a check.
@@ -4476,7 +4477,6 @@ impl SidebarSessionRow {
             ConversationStatus::Stopped | ConversationStatus::Default => None,
         }
     }
-
 
     fn ensure_root(&mut self, app: &AppContext, title_width: Option<f32>) {
         if self.child.is_some() {
@@ -4600,7 +4600,20 @@ impl SidebarSessionRow {
         let row = row
             .with_child(
                 Expanded::new(
-                    Padding::new(title, EdgeInsets::new(if self.leading_mark { SIDEBAR_LABEL_GAP } else { 0.0 }, 0.0, 6.0, 0.0)).finish(),
+                    Padding::new(
+                        title,
+                        EdgeInsets::new(
+                            if self.leading_mark {
+                                SIDEBAR_LABEL_GAP
+                            } else {
+                                0.0
+                            },
+                            0.0,
+                            6.0,
+                            0.0,
+                        ),
+                    )
+                    .finish(),
                 )
                 .finish(),
             )
@@ -5545,6 +5558,76 @@ mod sidebar_workspaces_tests {
         assert!((band.min_x() - SIDEBAR_PAINT_INSET).abs() < 0.01);
     }
 
+    /// GN: the active workspace's folder icon and label take the live
+    /// Appearance accent (not the fixed Focus blue) and stay readable on both
+    /// the dark and the light sidebar. A custom accent repaints both.
+    #[test]
+    fn an_active_workspace_folder_and_label_follow_the_live_accent() {
+        use crate::theme::Theme;
+
+        for theme in [Theme::dark(), Theme::light()] {
+            for accent in [None, Some(ColorU::hex(0x8b5cf6))] {
+                let mut theme = theme.clone();
+                theme.custom_accent = accent;
+                let app = AppContext {
+                    theme,
+                    ..AppContext::default()
+                };
+                let expected = crate::elements::accent::readable_accent(
+                    &app,
+                    app.theme.color(ColorToken::Surface),
+                );
+                let mut row: Box<dyn Element> = SidebarGroupRow::new("goble", false)
+                    .with_active(true)
+                    .finish();
+                let commands = render_element(&mut row, vec2f(240.0, 32.0), &app);
+
+                let folder = commands
+                    .iter()
+                    .find_map(|command| match command {
+                        RenderCommand::DrawIcon { name, color, .. }
+                            if name == SIDEBAR_ICON_FOLDER_CLOSE =>
+                        {
+                            Some(*color)
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("the active folder is drawn: {commands:?}"));
+                assert_eq!(
+                    folder, expected,
+                    "{}: the folder icon is the live accent",
+                    app.theme.name
+                );
+                let label = commands
+                    .iter()
+                    .find_map(|command| match command {
+                        RenderCommand::DrawText { text, color, .. } if text == "goble" => {
+                            Some(*color)
+                        }
+                        _ => None,
+                    })
+                    .expect("the group label is drawn");
+                assert_eq!(
+                    label, expected,
+                    "{}: the active label is the live accent",
+                    app.theme.name
+                );
+                assert!(
+                    label.contrast_ratio(&app.theme.color(ColorToken::Surface))
+                        >= crate::elements::accent::MIN_ACCENT_CONTRAST,
+                    "{}: the folder accent is readable on the sidebar",
+                    app.theme.name
+                );
+                assert_ne!(
+                    folder,
+                    app.theme.color(ColorToken::Focus),
+                    "{}: the folder does not use the fixed Focus blue",
+                    app.theme.name
+                );
+            }
+        }
+    }
+
     /// A resting session row draws the 10pt relative time and no action button;
     /// hovering swaps the time for the 24pt ellipsis button and paints the Hover
     /// band; the selected row paints the Selected band.
@@ -5595,9 +5678,7 @@ mod sidebar_workspaces_tests {
         let time = "4min";
         let mut rest: Box<dyn Element> = SidebarSessionRow::new("c1", "Work", time).finish();
         let resting = render_element(&mut rest, vec2f(284.0, 32.0), &app);
-        assert!(texts(&resting)
-            .iter()
-            .any(|(text, _)| text == time));
+        assert!(texts(&resting).iter().any(|(text, _)| text == time));
 
         let mut running: Box<dyn Element> = SidebarSessionRow::new("c1", "Work", time)
             .with_status(ConversationStatus::Running)
@@ -5729,7 +5810,9 @@ mod sidebar_workspaces_tests {
             drawn
                 .iter()
                 .find_map(|command| match command {
-                    RenderCommand::DrawText { origin, text, .. } if text == "Work" => Some(origin.x),
+                    RenderCommand::DrawText { origin, text, .. } if text == "Work" => {
+                        Some(origin.x)
+                    }
                     _ => None,
                 })
                 .expect("the row draws its title")

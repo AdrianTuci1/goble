@@ -43,48 +43,68 @@ fn a_coloured_run_is_painted_in_its_colour() {
     );
 }
 
-/// Inline code is a chip: mono glyphs in the accent ink on an accent tint
-/// pulled heavily toward the content background, so a path reads as a chip
-/// instead of as a plain link.
+/// Inline code is a chip: mono glyphs in the live accent's readable ink on an
+/// accent tint pulled heavily toward the content background, so a path reads
+/// as a chip instead of as a plain link. Default and custom accents both work.
 #[test]
 fn inline_code_is_a_raised_chip() {
-    use crate::theme::FontFamily;
+    use crate::theme::{FontFamily, Theme};
 
-    let app = AppContext::default();
-    let message = ChatMessage::from_markdown(
-        ChatRole::Assistant,
-        "Directories: `crates/`, `app/`, `docs/`",
-    );
-    let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, message.fragments);
-    let commands = paint_bubble(&mut bubble, &app);
+    for base in [Theme::dark(), Theme::light()] {
+        for accent in [None, Some(ColorU::hex(0x8b5cf6))] {
+            let mut theme = base.clone();
+            theme.custom_accent = accent;
+            let app = AppContext {
+                theme,
+                ..AppContext::default()
+            };
+            let message = ChatMessage::from_markdown(
+                ChatRole::Assistant,
+                "Directories: `crates/`, `app/`, `docs/`",
+            );
+            let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, message.fragments);
+            let commands = paint_bubble(&mut bubble, &app);
 
-    for word in ["crates/", "app/", "docs/"] {
-        let run = text_runs(&commands)
-            .into_iter()
-            .find(|(text, ..)| text == word)
-            .unwrap_or_else(|| panic!("{word:?} is drawn, got {commands:?}"));
-        assert_eq!(
-            run.1,
-            app.theme.color(ColorToken::Accent),
-            "{word:?} takes the accent ink"
-        );
-        assert_eq!(run.2, FontFamily::Mono, "{word:?} stays code-shaped");
-        assert_eq!(run.3, 14.0, "{word:?} sits at the message's size");
+            let chip =
+                crate::elements::code_chip_background(&app, app.theme.color(ColorToken::ContentBg));
+            let ink = crate::elements::inline_text::code_chip_ink(
+                &app,
+                app.theme.color(ColorToken::ContentBg),
+            );
+            assert!(
+                ink.contrast_ratio(&chip) >= crate::elements::accent::MIN_ACCENT_CONTRAST,
+                "{}: the chip ink is readable on its fill",
+                app.theme.name
+            );
+            for word in ["crates/", "app/", "docs/"] {
+                let run = text_runs(&commands)
+                    .into_iter()
+                    .find(|(text, ..)| text == word)
+                    .unwrap_or_else(|| panic!("{word:?} is drawn, got {commands:?}"));
+                assert_eq!(
+                    run.1, ink,
+                    "{}: {word:?} takes the readable live-accent ink",
+                    app.theme.name
+                );
+                assert_eq!(run.2, FontFamily::Mono, "{word:?} stays code-shaped");
+                assert_eq!(run.3, 14.0, "{word:?} sits at the message's size");
+            }
+            assert_ne!(
+                chip,
+                app.theme.color(ColorToken::Hover),
+                "the chip is an accent tint, not the grey hover band"
+            );
+            assert!(
+                commands.iter().any(|command| matches!(
+                    command,
+                    RenderCommand::FillRect { color, corner_radius, .. }
+                        if *color == chip && *corner_radius > 0.0
+                )),
+                "{}: inline code draws an accent-tinted chip, got {commands:?}",
+                app.theme.name
+            );
+        }
     }
-    let chip = crate::elements::code_chip_background(&app, app.theme.color(ColorToken::ContentBg));
-    assert_ne!(
-        chip,
-        app.theme.color(ColorToken::Hover),
-        "the chip is an accent tint, not the grey hover band"
-    );
-    assert!(
-        commands.iter().any(|command| matches!(
-            command,
-            RenderCommand::FillRect { color, corner_radius, .. }
-                if *color == chip && *corner_radius > 0.0
-        )),
-        "inline code draws an accent-tinted chip, got {commands:?}"
-    );
 }
 
 #[test]

@@ -69,8 +69,14 @@ pub(super) fn to_text_span(
     if is_code {
         // The tint belongs to the surface the bubble is drawn on: the user's
         // raised bubble or the assistant's content background. The resolver
-        // supplies the assistant default; the caller hands in the real one.
-        resolved = resolved.with_background(code_chip_background_color);
+        // supplies the assistant default; the caller hands in the real one,
+        // and the ink is made readable against that actual fill.
+        resolved = resolved
+            .with_background(code_chip_background_color)
+            .with_color(crate::elements::accent::readable_accent(
+                app,
+                code_chip_background_color,
+            ));
     }
     // A run that named its own colour keeps it in every style: the marker is
     // the source's statement, so it overrides the theme's text, accent or code
@@ -966,33 +972,53 @@ fn natural_action(action: &ToolAction, running: bool) -> String {
                 present(past, words.1)
             }
         }
-        ToolKind::Read | ToolKind::Skill => {
-            if running { "Reading files" } else { "Read files" }.to_string()
+        ToolKind::Read | ToolKind::Skill => if running {
+            "Reading files"
+        } else {
+            "Read files"
         }
-        ToolKind::Create | ToolKind::Edit | ToolKind::Delete => {
-            if running { "Editing files" } else { "Edited files" }.to_string()
+        .to_string(),
+        ToolKind::Create | ToolKind::Edit | ToolKind::Delete => if running {
+            "Editing files"
+        } else {
+            "Edited files"
         }
-        ToolKind::Search
-        | ToolKind::WebSearch
-        | ToolKind::MemorySearch
-        | ToolKind::SearchTools => {
-            if running { "Searching files" } else { "Searched files" }.to_string()
+        .to_string(),
+        ToolKind::Search | ToolKind::WebSearch | ToolKind::MemorySearch | ToolKind::SearchTools => {
+            if running {
+                "Searching files"
+            } else {
+                "Searched files"
+            }
+            .to_string()
         }
-        ToolKind::WebFetch => {
-            if running { "Fetching pages" } else { "Fetched pages" }.to_string()
+        ToolKind::WebFetch => if running {
+            "Fetching pages"
+        } else {
+            "Fetched pages"
         }
-        ToolKind::List => {
-            if running { "Listing files" } else { "Listed files" }.to_string()
+        .to_string(),
+        ToolKind::List => if running {
+            "Listing files"
+        } else {
+            "Listed files"
         }
+        .to_string(),
         ToolKind::UseTool => "Using tools".to_string(),
-        ToolKind::Ask => {
-            if running { "Asking a question" } else { "Asked a question" }.to_string()
+        ToolKind::Ask => if running {
+            "Asking a question"
+        } else {
+            "Asked a question"
         }
+        .to_string(),
         ToolKind::SubAgent => "Coordinating agents".to_string(),
         ToolKind::Other if action.verb == "Plan" => "Planning".to_string(),
-        ToolKind::Other => {
-            if running { "Using a tool" } else { "Used a tool" }.to_string()
+        ToolKind::Other => if running {
+            "Using a tool"
+        } else {
+            "Used a tool"
         }
+        .to_string(),
     }
 }
 
@@ -1015,26 +1041,23 @@ fn work_run_label(
         })
         .unwrap_or_default();
     let duration = if running {
-        started_at
-            .and_then(parse_timestamp)
-            .map(|started| {
-                let elapsed = Utc::now().signed_duration_since(started);
-                format_work_duration(elapsed.num_seconds())
-            })
+        started_at.and_then(parse_timestamp).map(|started| {
+            let elapsed = Utc::now().signed_duration_since(started);
+            format_work_duration(elapsed.num_seconds())
+        })
     } else {
-        started_at
-            .and_then(parse_timestamp)
-            .map(|started| {
-                let finished = finished_at.and_then(parse_timestamp).unwrap_or(started);
-                format_work_duration(
-                    finished
-                        .signed_duration_since(started)
-                        .num_seconds()
-                        .max(0),
-                )
-            })
+        started_at.and_then(parse_timestamp).map(|started| {
+            let finished = finished_at.and_then(parse_timestamp).unwrap_or(started);
+            format_work_duration(finished.signed_duration_since(started).num_seconds().max(0))
+        })
     };
-    let duration = duration.unwrap_or_else(|| if running { "Working…".to_string() } else { String::new() });
+    let duration = duration.unwrap_or_else(|| {
+        if running {
+            "Working…".to_string()
+        } else {
+            String::new()
+        }
+    });
     match (action.is_empty(), duration.is_empty()) {
         (false, false) => format!("{action} {duration}"),
         (false, true) => action,

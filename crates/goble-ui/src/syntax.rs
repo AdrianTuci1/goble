@@ -15,12 +15,11 @@
 //! `syntect_to_ratatui_fg` keeps the colour and the modifiers and nothing else.
 
 use std::io::Cursor;
-use std::str::FromStr;
 use std::sync::OnceLock;
 
 use syntect::easy::HighlightLines;
 use syntect::highlighting::{FontStyle, Theme, ThemeItem, ThemeSet};
-use syntect::parsing::{Scope, ScopeStack, SyntaxSet};
+use syntect::parsing::{Scope, SyntaxSet};
 use syntect::util::LinesWithEndings;
 
 use crate::color::ColorU;

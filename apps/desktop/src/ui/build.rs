@@ -6209,7 +6209,8 @@ mod tests {
     #[test]
     fn side_panel_topbars_share_one_symmetric_lateral_inset() {
         assert_eq!(
-            chrome::SIDE_TAB_TOPBAR_PADDING, chrome::SIDE_SECTION_PADDING,
+            chrome::SIDE_TAB_TOPBAR_PADDING,
+            chrome::SIDE_SECTION_PADDING,
             "the general and content topbars must resolve the same inset"
         );
         for theme in [
@@ -6272,13 +6273,8 @@ mod tests {
                 .iter()
                 .find_map(|command| match command {
                     RenderCommand::DrawIcon {
-                        name,
-                        origin,
-                        size,
-                        ..
-                    } if name == "menu-01" && content_band(origin.y) => {
-                        Some((*origin, *size))
-                    }
+                        name, origin, size, ..
+                    } if name == "menu-01" && content_band(origin.y) => Some((*origin, *size)),
                     _ => None,
                 })
                 .expect("the Terminal content topbar keeps its rail toggle");
@@ -6286,10 +6282,7 @@ mod tests {
                 .iter()
                 .find_map(|command| match command {
                     RenderCommand::DrawIcon {
-                        name,
-                        origin,
-                        size,
-                        ..
+                        name, origin, size, ..
                     } if (name == "panel-right-filled" || name == "panel-right-outline")
                         && origin.y < chrome::CHROME_HEIGHT =>
                     {
@@ -6341,7 +6334,8 @@ mod tests {
             // edge is the glyph origin plus 20; a 30 pt general control's is
             // plus 22.
             let content_right = panel_right - (menu.x + (26.0 + menu_size) / 2.0);
-            let general_right = size.x - (close.x + (chrome::CONTROL_BUTTON_SIZE + close_size) / 2.0);
+            let general_right =
+                size.x - (close.x + (chrome::CONTROL_BUTTON_SIZE + close_size) / 2.0);
             let expected = chrome::SIDE_TAB_TOPBAR_PADDING;
             assert!(
                 (left - expected).abs() < 0.51,
@@ -6381,8 +6375,7 @@ mod tests {
         let app = AppContext::default();
         let window_size = vec2f(1200.0, 900.0);
         let content_band = |y: f32| {
-            y > chrome::CHROME_HEIGHT
-                && y < chrome::CHROME_HEIGHT + chrome::SIDE_TAB_TOPBAR_HEIGHT
+            y > chrome::CHROME_HEIGHT && y < chrome::CHROME_HEIGHT + chrome::SIDE_TAB_TOPBAR_HEIGHT
         };
         let icon = |commands: &[RenderCommand], name: &str, content: bool| {
             commands.iter().find_map(|command| match command {
@@ -6416,10 +6409,10 @@ mod tests {
         }
         chrome::preview_reset_side_tab_scroll();
         let commands = render_element(&mut root, window_size, &app);
-        let review_list = icon(&commands, "list", true)
-            .expect("the Review content topbar draws the list toggle");
-        let review_search = icon(&commands, "search", true)
-            .expect("the Review content topbar keeps its magnifier");
+        let review_list =
+            icon(&commands, "list", true).expect("the Review content topbar draws the list toggle");
+        let review_search =
+            icon(&commands, "search", true).expect("the Review content topbar keeps its magnifier");
         assert_eq!(review_list.1, 14.0, "the list glyph is a 14 pt control");
         assert_eq!(
             review_list.2, review_search.2,
@@ -6451,10 +6444,10 @@ mod tests {
         }
         chrome::preview_reset_side_tab_scroll();
         let commands = render_element(&mut root, window_size, &app);
-        let file_list = icon(&commands, "list", true)
-            .expect("the File content topbar draws the list toggle");
-        let file_search = icon(&commands, "search", true)
-            .expect("the File content topbar keeps its magnifier");
+        let file_list =
+            icon(&commands, "list", true).expect("the File content topbar draws the list toggle");
+        let file_search =
+            icon(&commands, "search", true).expect("the File content topbar keeps its magnifier");
         assert_eq!(file_list.1, 14.0, "the File list glyph is 14 pt");
         assert_eq!(
             file_list.2, file_search.2,
@@ -7375,12 +7368,12 @@ mod tests {
         }
     }
 
-    /// EW: the sidebar Customizations row uses the DSH More glyph (three
-    /// horizontal dots), and its click opens the app's own intentionally empty
-    /// page — not Settings. The general topbar band stays with no title and no
-    /// trailing controls, exactly as it does while Automations owns the page.
+    /// EW/GQ: the sidebar Customizations row leads with its apps glyph, and
+    /// its click opens the Plugins surface inside the page — not Settings. The
+    /// general topbar band stays with no title and no trailing controls,
+    /// exactly as it does while Automations owns the page.
     #[test]
-    fn customizations_row_uses_the_more_glyph_and_opens_the_empty_page() {
+    fn customizations_row_uses_the_more_glyph_and_opens_the_plugins_page() {
         let app = AppContext::default();
         let (mut root, state, _dir) = app_root();
         let size = vec2f(1200.0, 900.0);
@@ -7401,11 +7394,11 @@ mod tests {
             commands.iter().any(|command| matches!(
                 command,
                 RenderCommand::DrawIcon { name, origin, .. }
-                    if name == "dots-horizontal"
+                    if name == "apps-add"
                         && origin.x < 260.0
                         && (origin.y - label.y).abs() < 24.0
             )),
-            "the Customizations row leads with the three-dot More glyph"
+            "the Customizations row leads with its apps glyph"
         );
 
         click(&mut root, &app, label + vec2f(8.0, 6.0));
@@ -7425,20 +7418,58 @@ mod tests {
         }
 
         // The first frame after the click settles the page; the next is the
-        // steady one the empty state is measured in.
+        // steady one the Plugins surface is measured in.
         let _ = render_element(&mut root, size, &app);
         let commands = render_element(&mut root, size, &app);
         let texts = drawn_texts(&commands);
+        for plugin in [
+            "Subagent",
+            "Web Search and fetch",
+            "Agent Loop",
+            "Shell",
+            "Remote Execution",
+        ] {
+            assert!(
+                texts.iter().any(|text| text == plugin),
+                "the Plugins surface draws {plugin:?}: {texts:?}"
+            );
+        }
+        for section in ["Plugins", "Skills & Rules", "Custom Agents", "MCP Servers"] {
+            assert!(
+                texts.iter().any(|text| text == section),
+                "the page draws the {section:?} section: {texts:?}"
+            );
+        }
+        for expected in ["+ Create", "Built In", "/commit", "12 tools enabled"] {
+            assert!(
+                texts.iter().any(|text| text == expected),
+                "the page draws {expected:?}: {texts:?}"
+            );
+        }
         assert!(
-            texts.iter().any(|text| text == "No customizations yet"),
-            "the empty state title: {texts:?}"
+            texts.iter().any(|text| text == "5"),
+            "the Plugins count badge is drawn: {texts:?}"
         );
-        assert!(
-            texts
-                .iter()
-                .any(|text| text == crate::ui::customizations::CUSTOMIZATIONS_HINT),
-            "the muted one-line hint: {texts:?}"
-        );
+        for icon in ["agentmode", "globe", "refresh", "terminal-square", "cloud"] {
+            assert!(
+                commands.iter().any(|command| matches!(
+                    command,
+                    RenderCommand::DrawIcon { name, .. } if *name == icon
+                )),
+                "every plugin card has its DSH icon {icon:?}"
+            );
+        }
+        for forbidden in [
+            "Gemini API",
+            "Google Antigravity SDK",
+            "Swarm",
+            "No customizations yet",
+        ] {
+            assert!(
+                !texts.iter().any(|text| text == forbidden),
+                "the reference's extra entry {forbidden:?} is not drawn: {texts:?}"
+            );
+        }
         assert!(
             !texts.iter().any(|text| text == "Automation tasks"),
             "the Automations page is not drawn underneath"
@@ -7478,6 +7509,347 @@ mod tests {
                         && rect.max_x() > sidebar_width + 100.0
             )),
             "the general topbar's Surface band still spans the content area"
+        );
+    }
+
+    /// GQ: open the Customizations page and return the steady frame.
+    fn open_customizations_page(
+        app: &AppContext,
+        size: Vector2F,
+    ) -> (
+        Box<dyn Element>,
+        Rc<RefCell<crate::state::UiState>>,
+        tempfile::TempDir,
+    ) {
+        let (mut root, state, dir) = app_root();
+        let _ = render_element(&mut root, size, app);
+        let commands = render_element(&mut root, size, app);
+        let label = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. }
+                    if text == "Customizations" && origin.x < 260.0 =>
+                {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the Customizations row");
+        click(&mut root, app, label + vec2f(8.0, 6.0));
+        let _ = render_element(&mut root, size, app);
+        let _ = render_element(&mut root, size, app);
+        (root, state, dir)
+    }
+
+    /// GQ: plugin cards and grouped rows paint the sidebar conversation row's
+    /// exact Hover/Selected bands, and the muted description brightens with the
+    /// row's ink. The card's kebab sits beside the name, not over it.
+    #[test]
+    fn plugin_cards_follow_the_sidebar_hover_and_selected_treatment() {
+        let app = AppContext::default();
+        let size = vec2f(1200.0, 1000.0);
+        let (mut root, state, _dir) = open_customizations_page(&app, size);
+        let commands = render_element(&mut root, size, &app);
+        let origin = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == "Subagent" => Some(*origin),
+                _ => None,
+            })
+            .expect("the Subagent card");
+        let card_point = origin + vec2f(8.0, 8.0);
+
+        // Hover: the first paint records the row under the pointer; the next
+        // builds the description with the bright ink (the sidebar's one-frame
+        // hover lag).
+        let _ = render_at(&mut root, &app, size, card_point);
+        let hovered = render_at(&mut root, &app, size, card_point);
+        let hover = app.theme.color(ColorToken::Hover);
+        assert!(
+            hovered.iter().any(|command| matches!(
+                command,
+                RenderCommand::FillRect { rect, color, .. }
+                    if *color == hover
+                        && rect.min_x() <= card_point.x
+                        && rect.max_x() >= card_point.x
+                        && rect.min_y() <= card_point.y
+                        && rect.max_y() >= card_point.y
+            )),
+            "the plugin card paints the sidebar's Hover band: {hovered:?}"
+        );
+        let description = hovered
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, color, .. }
+                    if text.starts_with("Delegate focused work") =>
+                {
+                    Some(*color)
+                }
+                _ => None,
+            })
+            .expect("the card description");
+        assert_eq!(
+            description,
+            app.theme.color(ColorToken::Text),
+            "the muted description brightens under the pointer like a sidebar row"
+        );
+
+        // Selected: a click selects the card and the selected fill replaces the
+        // hover band, exactly the sidebar conversation row's two states.
+        click(&mut root, &app, card_point);
+        let page = state.borrow().plugins_page.clone();
+        assert_eq!(
+            page.borrow().selected.borrow().as_deref(),
+            Some("plugin:subagent"),
+            "the card click selects it"
+        );
+        let selected = render_element(&mut root, size, &app);
+        let selected_fill = app.theme.color(ColorToken::Selected);
+        assert!(
+            selected.iter().any(|command| matches!(
+                command,
+                RenderCommand::FillRect { rect, color, .. }
+                    if *color == selected_fill
+                        && rect.min_x() <= card_point.x
+                        && rect.max_x() >= card_point.x
+                        && rect.min_y() <= card_point.y
+                        && rect.max_y() >= card_point.y
+            )),
+            "the selected card paints the sidebar's Selected fill: {selected:?}"
+        );
+    }
+
+    /// GQ: the card kebab menu duplicates and removes real entries, and the
+    /// Plugins `+ Create` adds a card and updates the count.
+    #[test]
+    fn plugin_kebab_and_create_menus_change_the_live_page() {
+        let app = AppContext::default();
+        let size = vec2f(1200.0, 1000.0);
+        let (mut root, state, _dir) = open_customizations_page(&app, size);
+        let commands = render_element(&mut root, size, &app);
+        let subagent = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == "Subagent" => Some(*origin),
+                _ => None,
+            })
+            .expect("the Subagent card");
+        let dots = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawIcon { name, origin, .. }
+                    if *name == "dots-horizontal"
+                        && origin.x > subagent.x + 80.0
+                        && (origin.y - subagent.y).abs() < 30.0 =>
+                {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the Subagent card's kebab");
+        click(&mut root, &app, dots + vec2f(8.0, 8.0));
+        let opened = render_element(&mut root, size, &app);
+        let texts = drawn_texts(&opened);
+        for expected in ["Duplicate", "Remove"] {
+            assert!(
+                texts.iter().any(|text| text == expected),
+                "the kebab menu draws {expected:?}: {texts:?}"
+            );
+        }
+        let duplicate = opened
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == "Duplicate" => {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the Duplicate row");
+        click(&mut root, &app, duplicate + vec2f(8.0, 4.0));
+        let _ = render_element(&mut root, size, &app);
+        assert_eq!(
+            state.borrow().plugins_page.borrow().cards.len(),
+            6,
+            "Duplicate adds one editable card"
+        );
+        let copied = render_element(&mut root, size, &app);
+        assert!(
+            drawn_texts(&copied)
+                .iter()
+                .any(|text| text == "Subagent copy"),
+            "the duplicated card is drawn"
+        );
+
+        // The copy's own kebab can remove it again: only custom entries are
+        // removable, so the five built-ins stay.
+        let copy = copied
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == "Subagent copy" => {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the copied card");
+        let copy_dots = copied
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawIcon { name, origin, .. }
+                    if *name == "dots-horizontal"
+                        && origin.x > copy.x + 80.0
+                        && (origin.y - copy.y).abs() < 30.0 =>
+                {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the copied card's kebab");
+        click(&mut root, &app, copy_dots + vec2f(8.0, 8.0));
+        let copy_menu = render_element(&mut root, size, &app);
+        let remove = copy_menu
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == "Remove" => Some(*origin),
+                _ => None,
+            })
+            .expect("the copy's Remove row");
+        click(&mut root, &app, remove + vec2f(8.0, 4.0));
+        let _ = render_element(&mut root, size, &app);
+        assert_eq!(
+            state.borrow().plugins_page.borrow().cards.len(),
+            5,
+            "Remove drops the custom copy and leaves the five built-ins"
+        );
+
+        // + Create -> New plugin appends a custom card and the count follows.
+        let created = render_element(&mut root, size, &app);
+        let create = created
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == "+ Create" => Some(*origin),
+                _ => None,
+            })
+            .min_by(|a, b| a.y.total_cmp(&b.y))
+            .expect("the Plugins section's + Create");
+        click(&mut root, &app, create + vec2f(8.0, 4.0));
+        let create_menu = render_element(&mut root, size, &app);
+        let new_plugin = create_menu
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == "New plugin" => {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the New plugin row");
+        click(&mut root, &app, new_plugin + vec2f(8.0, 4.0));
+        let after = render_element(&mut root, size, &app);
+        let page = state.borrow().plugins_page.clone();
+        let model = page.borrow();
+        assert_eq!(model.cards.len(), 6, "+ Create adds a plugin card");
+        assert!(
+            model
+                .cards
+                .iter()
+                .any(|card| card.name.starts_with("Untitled plugin")),
+            "the created card has a real entry"
+        );
+        assert!(
+            drawn_texts(&after).iter().any(|text| text == "6"),
+            "the Plugins count badge follows the live cards"
+        );
+    }
+
+    /// GQ: the chevrons collapse and reopen their groups, and a group with no
+    /// rows shows its own empty state.
+    #[test]
+    fn plugin_group_sections_collapse_and_show_empty_states() {
+        let app = AppContext::default();
+        let size = vec2f(1200.0, 1100.0);
+        let (mut root, state, _dir) = open_customizations_page(&app, size);
+        let commands = render_element(&mut root, size, &app);
+        let skills = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == "Skills & Rules" => {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the Skills & Rules header");
+        assert!(
+            drawn_texts(&commands).iter().any(|text| text == "/commit"),
+            "the Skills & Rules group starts expanded"
+        );
+        click(&mut root, &app, skills + vec2f(6.0, 6.0));
+        let collapsed = render_element(&mut root, size, &app);
+        assert!(
+            !drawn_texts(&collapsed).iter().any(|text| text == "/commit"),
+            "the chevron collapses the group"
+        );
+        assert!(state.borrow().plugins_page.borrow().is_collapsed("skills"));
+        click(&mut root, &app, skills + vec2f(6.0, 6.0));
+        let reopened = render_element(&mut root, size, &app);
+        assert!(
+            drawn_texts(&reopened).iter().any(|text| text == "/commit"),
+            "the chevron reopens the group"
+        );
+
+        {
+            let page = state.borrow().plugins_page.clone();
+            let mut model = page.borrow_mut();
+            model.skills.clear();
+            model.agents.clear();
+            model.mcps.clear();
+            model.cards.clear();
+        }
+        let empty = render_element(&mut root, size, &app);
+        let texts = drawn_texts(&empty);
+        for expected in [
+            "No plugins yet. Use + Create to add one.",
+            "No skills or rules yet.",
+            "No custom agents yet.",
+            "No MCP servers yet.",
+        ] {
+            assert!(
+                texts.iter().any(|text| text == expected),
+                "the empty state draws {expected:?}: {texts:?}"
+            );
+        }
+    }
+
+    /// GQ: the two-column grid stacks into one column before the cards squeeze
+    /// their descriptions.
+    #[test]
+    fn plugin_grid_stacks_at_narrow_width() {
+        let app = AppContext::default();
+        let size = vec2f(1200.0, 1000.0);
+        let (mut root, _state, _dir) = open_customizations_page(&app, size);
+        let _ = render_element(&mut root, vec2f(1400.0, 1000.0), &app);
+        let wide = render_element(&mut root, vec2f(1400.0, 1000.0), &app);
+        let origin = |commands: &[RenderCommand], name: &str| {
+            commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. } if text == name => Some(*origin),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("the {name:?} card"))
+        };
+        let subagent = origin(&wide, "Subagent");
+        let web = origin(&wide, "Web Search and fetch");
+        assert!(
+            (subagent.y - web.y).abs() < 0.5 && (subagent.x - web.x).abs() > 100.0,
+            "wide is two columns: {subagent:?} {web:?}"
+        );
+
+        let _ = render_element(&mut root, vec2f(820.0, 900.0), &app);
+        let narrow = render_element(&mut root, vec2f(820.0, 900.0), &app);
+        let subagent = origin(&narrow, "Subagent");
+        let web = origin(&narrow, "Web Search and fetch");
+        assert!(
+            (subagent.x - web.x).abs() < 0.5 && (subagent.y - web.y).abs() > 40.0,
+            "narrow stacks the cards in one column: {subagent:?} {web:?}"
         );
     }
 

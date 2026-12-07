@@ -625,6 +625,9 @@ impl UiState {
             automations_highlight: 0,
             customizations_open: false,
             customizations_restore_sidebar: None,
+            plugins_page: Rc::new(RefCell::new(
+                crate::ui::customizations::PluginsPageState::default(),
+            )),
             project_menu_open: Rc::new(RefCell::new(false)),
             changed_files_open: Rc::new(RefCell::new(false)),
             settings_overlay_open: false,

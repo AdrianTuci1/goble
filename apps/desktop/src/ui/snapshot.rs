@@ -619,6 +619,8 @@ pub struct UiSnapshot {
     /// Whether the Customizations page owns the content area. It is its own
     /// full page, exclusive with Automations and Settings.
     pub customizations_open: bool,
+    /// The Customizations -> Plugins page's own app-owned state.
+    pub plugins_page: Rc<RefCell<crate::ui::customizations::PluginsPageState>>,
     pub project_menu_open: Rc<RefCell<bool>>,
     /// The chat changed-files card's fold.
     pub changed_files_open: Rc<RefCell<bool>>,

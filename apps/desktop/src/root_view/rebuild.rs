@@ -997,6 +997,7 @@ impl RootView {
                 automations_new_menu_open: s.automations_new_menu_open.clone(),
                 automations_highlight: s.automations_highlight,
                 customizations_open: s.customizations_open,
+                plugins_page: s.plugins_page.clone(),
                 project_menu_open: s.project_menu_open.clone(),
                 changed_files_open: s.changed_files_open.clone(),
                 settings_overlay_open: s.settings_overlay_open,

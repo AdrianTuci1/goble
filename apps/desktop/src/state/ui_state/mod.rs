@@ -979,6 +979,10 @@ pub struct UiState {
     /// The side-panel open state to restore when Customizations closes, the
     /// same bookkeeping the Automations page keeps.
     pub customizations_restore_sidebar: Option<bool>,
+    /// The Customizations -> Plugins surface's app-owned state: cards, grouped
+    /// rows, collapse/hover/selection, menu flags and scroll. Shared with the
+    /// per-frame builder so interactions survive the rebuild.
+    pub plugins_page: Rc<RefCell<crate::ui::customizations::PluginsPageState>>,
     /// Whether the composer's project pill menu is up.
     pub project_menu_open: Rc<RefCell<bool>>,
     /// The chat transcript's changed-files card fold, shared across rebuilds.

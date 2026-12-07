@@ -39,6 +39,7 @@ mod filter_chord;
 mod hover_chip;
 mod nested_child;
 mod return_to_shell;
+mod shimmer;
 mod sub_agent_events;
 mod topbar;
 #[cfg(any(target_os = "macos", target_os = "linux"))]

@@ -376,6 +376,13 @@ fn seed(state: &mut UiState, acme: &str, orbit: &str, atlas: &str, totals: &str)
     let runtime = state.pane_runtime.entry(pane).or_default();
     runtime.messages = messages;
     runtime.busy = true;
+    // 1460: freeze the sweep mid-sweep in the still frame. The clock drives
+    // the phase in the live app; a fixture has to seed the observation so the
+    // captured hero shows the highlight on the header's letters, not phase 0
+    // (whose windows sit left of the text and look like no shimmer at all).
+    let started_at = std::time::Instant::now() - std::time::Duration::from_millis(180);
+    runtime.work_started_at = Some(started_at);
+    runtime.turn_started_at = Some(started_at);
     runtime.in_flight_tools.insert(
         "call-test-checkout".to_string(),
         ToolCall {
@@ -468,7 +475,39 @@ fn render(
     let _ = paint_frame(&app, &mut root, size, None);
     let commands = paint_frame(&app, &mut root, size, None);
     raster::rasterize_to_png(assets, &app, &commands, size, SCALE, None, out)?;
+    save_running_command_closeup(&commands, out, theme_name)?;
     println!("hero · {theme_name} · {}", out.display());
+    Ok(())
+}
+
+/// 1462: crop the hero's live compact-chain header out of the finished 2×
+/// frame, so the glyph sweep can be inspected at 100% without hunting for it
+/// in the full-window shot. The crop is located from the header's own draw
+/// command, not a guessed pixel box.
+fn save_running_command_closeup(
+    commands: &[RenderCommand],
+    hero: &Path,
+    theme_name: &str,
+) -> anyhow::Result<()> {
+    let Some(origin) = commands.iter().find_map(|command| match command {
+        RenderCommand::DrawText { origin, text, .. } if text.starts_with("Running tests") => {
+            Some(*origin)
+        }
+        _ => None,
+    }) else {
+        return Ok(());
+    };
+    let image = image::open(hero)?.to_rgba8();
+    let x0 = ((origin.x - 10.0) * SCALE).max(0.0) as u32;
+    let y0 = ((origin.y - 8.0) * SCALE).max(0.0) as u32;
+    let x1 = (((origin.x + 250.0) * SCALE) as u32).min(image.width());
+    let y1 = (((origin.y + 34.0) * SCALE) as u32).min(image.height());
+    if x1 <= x0 || y1 <= y0 {
+        return Ok(());
+    }
+    let closeup = image::imageops::crop_imm(&image, x0, y0, x1 - x0, y1 - y0).to_image();
+    let out = hero.with_file_name(format!("hero-running-shimmer-{theme_name}.png"));
+    closeup.save(&out)?;
     Ok(())
 }
 

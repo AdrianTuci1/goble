@@ -57,7 +57,7 @@ anyhow = "1.0"
 # The file find bar searches one file's text with literal/regex toggles.
 regex = { workspace = true }
 async-trait = { workspace = true }
-pollster = "0.4"
+pollster = "1.0"
 log = "0.4"
 env_logger = "0.11"
 # Image files open in the file viewer fitted to the tab; the decoder is the

@@ -17,6 +17,8 @@
 
 #[path = "../../../crates/goble-ui/examples/composer_preview/raster.rs"]
 mod raster;
+#[path = "component_catalog/chat.rs"]
+mod chat;
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -1357,6 +1359,9 @@ fn main() -> anyhow::Result<()> {
         .canonicalize()?;
     let assets = raster::PreviewAssets::load(&assets_dir)?;
     let only: Option<String> = std::env::args().nth(1);
+    if only.as_deref() == Some("chat") {
+        return chat::generate(&assets);
+    }
     for (theme_name, theme) in [("dark", Theme::dark()), ("light", Theme::light())] {
         let app = AppContext {
             theme,

@@ -932,18 +932,48 @@ fn work_run_label(
     running: bool,
     calls: &[ToolCall],
 ) -> String {
-    if !running {
-        return work_parent_label(started_at, finished_at, false);
-    }
-    let started = started_at.and_then(parse_timestamp);
-    let Some(started) = started else {
-        return "Working…".to_string();
+    let action = calls
+        .iter()
+        .rev()
+        .find(|call| !running || member_running(call))
+        .or_else(|| calls.last())
+        .map(|call| {
+            let action = tool_action(call, running && member_running(call));
+            if action.kind == ToolKind::Execute {
+                action.subject
+            } else if action.subject.is_empty() {
+                action.verb
+            } else {
+                format!("{} {}", action.verb, action.subject)
+            }
+        })
+        .unwrap_or_default();
+    let duration = if running {
+        started_at
+            .and_then(parse_timestamp)
+            .map(|started| {
+                let elapsed = Utc::now().signed_duration_since(started);
+                format_work_duration(elapsed.num_seconds())
+            })
+    } else {
+        started_at
+            .and_then(parse_timestamp)
+            .map(|started| {
+                let finished = finished_at.and_then(parse_timestamp).unwrap_or(started);
+                format_work_duration(
+                    finished
+                        .signed_duration_since(started)
+                        .num_seconds()
+                        .max(0),
+                )
+            })
     };
-    let elapsed = Utc::now().signed_duration_since(started);
-    let duration = format_work_duration(elapsed.num_seconds());
-    match current_action(calls) {
-        Some(action) => format!("{} · Working for {duration}", action.action()),
-        None => format!("Working for {duration}"),
+    let duration = duration.unwrap_or_else(|| if running { "Working…".to_string() } else { String::new() });
+    match (action.is_empty(), duration.is_empty()) {
+        (false, false) => format!("{action} {duration}"),
+        (false, true) => action,
+        (true, false) => duration,
+        (true, true) => "Worked".to_string(),
     }
 }
 

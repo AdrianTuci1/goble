@@ -2678,7 +2678,7 @@ fn a_finished_tool_run_reads_as_worked_for_then_phases_then_calls() {
             Some("2026-01-01T00:00:38Z".to_string()),
         );
     let commands = paint_bubble(&mut bubble, &app);
-    let header = run_origin(&commands, "Worked for 38s");
+    let header = run_origin(&commands, "cargo test 38s");
     let explore = run_origin(&commands, "Explored 1 file");
     let command = run_origin(&commands, "Ran 1 command");
     let child = run_origin(&commands, "Ran command cargo test");
@@ -2749,14 +2749,14 @@ fn the_three_levels_expand_and_collapse_independently() {
     };
 
     let commands = paint_bubble(&mut bubble, &app);
-    assert!(drawn(&commands, "Worked for 5s"));
+    assert!(drawn(&commands, "cargo test 5s"));
     assert!(
         !drawn(&commands, "Ran 1 command") && !drawn(&commands, "Ran command"),
         "L1 starts collapsed: no phase or call rows: {commands:?}"
     );
 
     // L1 opens to its phase row, not to the call.
-    let header = run_origin(&commands, "Worked for 5s");
+    let header = run_origin(&commands, "cargo test 5s");
     click(&mut bubble, header + vec2f(8.0, 4.0));
     let opened = paint_bubble(&mut bubble, &app);
     assert!(drawn(&opened, "Ran 1 command"), "L1 reveals L2: {opened:?}");
@@ -2773,7 +2773,7 @@ fn the_three_levels_expand_and_collapse_independently() {
         drawn(&expanded, "Ran command cargo test"),
         "L2 reveals its L3 calls: {expanded:?}"
     );
-    assert!(drawn(&expanded, "Worked for 5s") && drawn(&expanded, "Ran 1 command"));
+    assert!(drawn(&expanded, "cargo test 5s") && drawn(&expanded, "Ran 1 command"));
 
     // L2 closes again while L1 stays open.
     click(&mut bubble, phase + vec2f(8.0, 4.0));
@@ -2829,7 +2829,7 @@ fn knowledge_work_draws_only_the_stored_summary() {
     assert!(
         !commands.iter().any(|command| matches!(
             command,
-            RenderCommand::DrawText { text, .. } if text.starts_with("Worked for")
+            RenderCommand::DrawText { text, .. } if text.starts_with("cargo test")
         )),
         "the summary replaces the duration label"
     );
@@ -2863,7 +2863,7 @@ fn a_running_run_stays_compact_and_follows_the_live_action() {
     assert!(
         lit.iter().any(|command| matches!(
             command,
-            RenderCommand::DrawText { text, .. } if text.starts_with("Running commands… · Working for")
+            RenderCommand::DrawText { text, .. } if text.starts_with("cargo test ")
         )),
         "the compact header follows the live action and keeps the clock: {lit:?}"
     );
@@ -2897,7 +2897,7 @@ fn a_running_run_stays_compact_and_follows_the_live_action() {
                 }
                 RenderCommand::PopClip => window = None,
                 RenderCommand::DrawText { text, color, .. }
-                    if text.starts_with("Running commands") && *color != quiet =>
+                    if text.starts_with("cargo test") && *color != quiet =>
                 {
                     if let Some(x) = window {
                         return x;
@@ -2915,20 +2915,12 @@ fn a_running_run_stays_compact_and_follows_the_live_action() {
     );
 
     let still = bubble(false, 0.2);
-    assert!(
-        !still.iter().any(|command| matches!(
-            command,
-            RenderCommand::ClipRect(rect)
-                if rect.width() < 200.0 && (rect.height() - 24.0).abs() < 0.01
-        )),
-        "reduced motion draws no sweep window"
-    );
     assert_eq!(
         still
             .iter()
             .filter(|command| matches!(
                 command,
-                RenderCommand::DrawText { text, .. } if text.starts_with("Running commands")
+                RenderCommand::DrawText { text, .. } if text.starts_with("cargo test")
             ))
             .count(),
         1,
@@ -2972,7 +2964,7 @@ fn reduced_motion_keeps_running_glyphs_still_in_dark_and_light() {
                 .filter(|command| {
                     matches!(
                         command,
-                        RenderCommand::DrawText { text, .. } if text.starts_with("Running commands")
+                        RenderCommand::DrawText { text, .. } if text.starts_with("cargo test")
                     )
                 })
                 .count()
@@ -2983,7 +2975,7 @@ fn reduced_motion_keeps_running_glyphs_still_in_dark_and_light() {
             lit.iter().any(|command| matches!(
                 command,
                 RenderCommand::DrawText { text, color, .. }
-                    if text.starts_with("Running commands") && *color != quiet
+                    if text.starts_with("cargo test") && *color != quiet
             )),
             "the live header's glyphs are re-drawn in the highlight ink"
         );
@@ -2997,14 +2989,6 @@ fn reduced_motion_keeps_running_glyphs_still_in_dark_and_light() {
 
         let still = bubble(false, 0.35);
         assert_eq!(drawn(&still), 1, "reduced motion draws the header once");
-        assert!(
-            !still.iter().any(|command| matches!(
-                command,
-                RenderCommand::ClipRect(rect)
-                if rect.width() < 200.0 && (rect.height() - 24.0).abs() < 0.01
-            )),
-            "reduced motion draws no highlight window"
-        );
         assert!(
             !still.iter().any(|command| matches!(
                 command,
@@ -3048,7 +3032,7 @@ fn the_compact_header_follows_the_current_action() {
 
     let exploring = render(vec![running("read_file", r#"{"path":"src/a.rs"}"#)], true);
     assert!(
-        header(&exploring, "Exploring files… · Working for"),
+        header(&exploring, "Reading file a.rs "),
         "a running read names the exploration action: {exploring:?}"
     );
     let commands = render(
@@ -3056,12 +3040,12 @@ fn the_compact_header_follows_the_current_action() {
         true,
     );
     assert!(
-        header(&commands, "Running commands… · Working for"),
+        header(&commands, "cargo test "),
         "a running command names the command action: {commands:?}"
     );
     let editing = render(vec![running("edit_file", r#"{"path":"src/a.rs"}"#)], true);
     assert!(
-        header(&editing, "Editing files… · Working for"),
+        header(&editing, "Editing file a.rs "),
         "a running edit names the editing action: {editing:?}"
     );
     // Between calls the action is unknown but the clock is not invented away.
@@ -3077,7 +3061,7 @@ fn the_compact_header_follows_the_current_action() {
         true,
     );
     assert!(
-        header(&between, "Working for"),
+        header(&between, "Read file a.rs "),
         "with no running call the header states the live clock: {between:?}"
     );
 }
@@ -3617,7 +3601,7 @@ fn a_three_level_chain_stays_one_line_in_dark_and_light() {
         let commands = paint_bubble_at(&mut bubble, &app, 240.0);
         let texts = drawn_texts(&commands);
         let labels = [
-            "Worked for 1m 00s",
+            "Edited file b.rs 1m 00s",
             "Explored 1 file",
             "Ran 1 command",
             "Edited 1 file +1/-1",

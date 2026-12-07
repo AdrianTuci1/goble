@@ -36,7 +36,7 @@ use goble_ui::ConversationEntry;
 const PAGE_W: f32 = 1400.0;
 const PAGE_H: f32 = 1050.0;
 const NARROW_W: f32 = 840.0;
-const NARROW_H: f32 = 1000.0;
+const NARROW_H: f32 = 1200.0;
 
 fn seed(state: &mut UiState, workspace: &Path) {
     state.show_workspace_choice = false;
@@ -102,23 +102,6 @@ fn text_at(commands: &[RenderCommand], needle: &str) -> Option<Vector2F> {
         RenderCommand::DrawText { text, origin, .. } if text == needle => Some(*origin),
         _ => None,
     })
-}
-
-fn render_page(
-    assets: &raster::PreviewAssets,
-    app: &AppContext,
-    root: &mut Box<dyn Element>,
-    size: Vector2F,
-    name: &str,
-    out: &Path,
-) -> anyhow::Result<()> {
-    let path = out.join(format!("plugins-{name}-{}.png", theme_label(app)));
-    // The first pass settles the window size the snapshot reads next frame.
-    raster::render_element_to_png(assets, app, root, size.x, size.y, 2.0, None, &path)?;
-    // The final pass is the steady frame at that size.
-    raster::render_element_to_png(assets, app, root, size.x, size.y, 2.0, None, &path)?;
-    println!("wrote {}", path.display());
-    Ok(())
 }
 
 fn theme_label(app: &AppContext) -> &'static str {
@@ -255,7 +238,8 @@ fn main() -> anyhow::Result<()> {
             ThreadStore::new(store_dir.path())?,
         ));
         let view = RootView::new(&app, &desktop, None);
-        seed(&mut view.state_rc().borrow_mut(), workspace.path());
+        let state = view.state_rc();
+        seed(&mut state.borrow_mut(), workspace.path());
         let mut root: Box<dyn Element> = Box::new(view);
 
         // Settle the page at the wide size, then take the clean full-page shot.
@@ -283,6 +267,23 @@ fn main() -> anyhow::Result<()> {
             "hover",
             &out,
         )?;
+
+        // Row hover with the first card selected: the row band and the
+        // selected card fill are both visible in one frame, using the same
+        // tokens the sidebar conversation rows use.
+        *state.borrow().plugins_page.borrow().selected.borrow_mut() =
+            Some("plugin:subagent".to_string());
+        let commit = text_at(&commands, "/commit").expect("the /commit row");
+        page_shot(
+            &assets,
+            &app,
+            &mut root,
+            vec2f(PAGE_W, PAGE_H),
+            Some(commit + vec2f(24.0, 8.0)),
+            "row-hover",
+            &out,
+        )?;
+        *state.borrow().plugins_page.borrow().selected.borrow_mut() = None;
 
         // Narrow: the grid stacks to one column.
         let _ = frame(&mut root, &app, vec2f(NARROW_W, NARROW_H));

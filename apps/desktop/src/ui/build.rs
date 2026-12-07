@@ -7594,6 +7594,47 @@ mod tests {
             "the muted description brightens under the pointer like a sidebar row"
         );
 
+        // A grouped row answers the pointer with the same rule and the same
+        // muted-to-primary ink change.
+        let row_origin = hovered
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == "/commit" => Some(*origin),
+                _ => None,
+            })
+            .expect("the /commit row");
+        let row_point = row_origin + vec2f(12.0, 8.0);
+        let _ = render_at(&mut root, &app, size, row_point);
+        let row_hover = render_at(&mut root, &app, size, row_point);
+        assert!(
+            row_hover.iter().any(|command| matches!(
+                command,
+                RenderCommand::FillRect { rect, color, .. }
+                    if *color == hover
+                        && rect.min_x() <= row_point.x
+                        && rect.max_x() >= row_point.x
+                        && rect.min_y() <= row_point.y
+                        && rect.max_y() >= row_point.y
+            )),
+            "the grouped row paints the same sidebar Hover band: {row_hover:?}"
+        );
+        let row_description = row_hover
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, color, .. }
+                    if text.starts_with("Create a clean commit") =>
+                {
+                    Some(*color)
+                }
+                _ => None,
+            })
+            .expect("the /commit description");
+        assert_eq!(
+            row_description,
+            app.theme.color(ColorToken::Text),
+            "the row's meta line brightens under the pointer too"
+        );
+
         // Selected: a click selects the card and the selected fill replaces the
         // hover band, exactly the sidebar conversation row's two states.
         click(&mut root, &app, card_point);

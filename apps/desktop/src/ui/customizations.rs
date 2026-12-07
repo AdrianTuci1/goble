@@ -30,7 +30,7 @@ use goble_ui::elements::{
     ScrollState, Scrollable, SizeConstraint, Spacer, Text, TopbarButton,
 };
 use goble_ui::event::DispatchedEvent;
-use goble_ui::geometry::{rectf, vec2f, RectF, Vector2F};
+use goble_ui::geometry::{rectf, vec2f, Vector2F};
 use goble_ui::platform::text_atlas::FontWeight;
 use goble_ui::theme::{ColorToken, FontFamily};
 
@@ -65,7 +65,7 @@ pub const PLUGINS_ICON_TILE: f32 = 34.0;
 pub const PLUGINS_META_SIZE: f32 = 12.0;
 pub const PLUGINS_META_LINE: f32 = 1.5;
 /// The width below which the grid drops to one column.
-pub const PLUGINS_TWO_COLUMN_MIN: f32 = 640.0;
+pub const PLUGINS_TWO_COLUMN_MIN: f32 = 800.0;
 
 /// The muted subtitle under the page title.
 pub const PLUGINS_SUBTITLE: &str =
@@ -403,8 +403,13 @@ pub fn build_customizations_page(
     // The available content width follows the window and the sidebar exactly
     // like the Automations page; the grid collapses to one column before the
     // cards would have to squeeze their descriptions.
+    let sidebar_width = if state.responsive.sidebar_shown(state.sidebar_visible) {
+        state.sidebar_width * state.sidebar_fraction
+    } else {
+        0.0
+    };
     let available =
-        (state.window_size.x - state.sidebar_width - 2.0 * PLUGINS_PAGE_PADDING - WORKSPACE_MARGIN)
+        (state.window_size.x - sidebar_width - 2.0 * PLUGINS_PAGE_PADDING - WORKSPACE_MARGIN)
             .max(0.0);
     let content_width = available.clamp(PLUGINS_PAGE_MIN_WIDTH, PLUGINS_PAGE_MAX_WIDTH);
     let two_columns = content_width >= PLUGINS_TWO_COLUMN_MIN;
@@ -809,7 +814,7 @@ fn plugin_card(
 
     let text = Flex::column()
         .with_main_axis_size(MainAxisSize::Min)
-        .with_cross_axis_alignment(CrossAxisAlignment::Start)
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
         .with_spacing(3.0)
         .with_child(name_row.finish())
         .with_child(description)

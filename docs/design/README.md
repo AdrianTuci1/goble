@@ -187,6 +187,8 @@ workspace (`home-workspace-{files,breadcrumbs,terminal,project}-{dark,light}`,
 the Files tree root `~`, breadcrumbs rooted at `~`, the terminal cwd `~` and a
 chosen project overriding them), shell (wide/narrow, dark
 and light), an expanded stored workspace with no sessions (`sidebar-empty-workspace-*`),
+a remote conversation row carrying the cloud beside its title and before its
+elapsed time while a local row carries neither (`sidebar-remote-cloud-*`),
 topbar with More open (plain, Split flyout, Copy flyout) and
 Overview open, the empty side panel's Start surface with its `+`, the Terminal
 tab, the Side Question conversation, multiple tabs with `+` beside them and a

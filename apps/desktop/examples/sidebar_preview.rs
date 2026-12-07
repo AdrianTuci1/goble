@@ -56,6 +56,7 @@ enum Scene {
     ViewOptions,
     Drag,
     Archived,
+    RemoteCloud,
 }
 
 /// The DSH session menu the app builds for a listed conversation: Pin session,
@@ -144,10 +145,26 @@ fn session(
     selected: bool,
     hovered: bool,
 ) -> Box<dyn Element> {
+    session_routed(id, title, time, status, selected, hovered, false)
+}
+
+/// The same row with its workspace routing made explicit. A remote row is the
+/// real `with_remote(true)` state the app passes from the conversation's
+/// stored `workspace_routing`, so the preview exercises the shipped widget.
+fn session_routed(
+    id: &str,
+    title: &str,
+    time: &str,
+    status: ConversationStatus,
+    selected: bool,
+    hovered: bool,
+    remote: bool,
+) -> Box<dyn Element> {
     SidebarSessionRow::new(id, title, time)
         .with_status(status)
         .with_selected(selected)
         .with_hovered(hovered)
+        .with_remote(remote)
         .with_harness("claude")
         .with_directory("/Users/adrian.tucicovencogmail.com/Projects/goble")
         .with_viewport_height(SIDEBAR_H)
@@ -619,6 +636,42 @@ fn scene(app: &AppContext, scene: Scene) -> Box<dyn Element> {
                     .finish(),
             ]));
         }
+        Scene::RemoteCloud => {
+            // A remote conversation draws the cloud in both places: beside the
+            // title and before the elapsed time. The local row below it draws
+            // neither, and the third row shows a long remote title clipped
+            // before its cloud.
+            rows.push(block(vec![
+                group("goble", true, true),
+                session_routed(
+                    "s1",
+                    "Redesign panouri și composer-ul",
+                    "4min",
+                    ConversationStatus::Default,
+                    false,
+                    false,
+                    true,
+                ),
+                session_routed(
+                    "s2",
+                    "Automate Instagram posting",
+                    "17h",
+                    ConversationStatus::Default,
+                    false,
+                    false,
+                    false,
+                ),
+                session_routed(
+                    "s3",
+                    "Open-source project for a self-hosted virtual private server with a very long name",
+                    "22h",
+                    ConversationStatus::Default,
+                    false,
+                    false,
+                    true,
+                ),
+            ]));
+        }
         Scene::Drag => {
             let drag = Rc::new(RefCell::new(SidebarDrag {
                 press: None,
@@ -862,6 +915,7 @@ fn main() -> anyhow::Result<()> {
             SIDEBAR_H,
         ),
         ("archived", Scene::Archived, 560.0, SIDEBAR_H),
+        ("remote-cloud", Scene::RemoteCloud, SIDEBAR_W, SIDEBAR_H),
         ("view-options", Scene::ViewOptions, 680.0, 840.0),
         ("drag", Scene::Drag, SIDEBAR_W, SIDEBAR_H),
     ];

@@ -79,7 +79,7 @@ pub const MINI_COMPOSER_MAX_PILL_WIDTH: f32 = 420.0;
 /// smaller sibling.
 pub const MINI_COMPOSER_CARD_RADIUS: f32 = 22.0;
 /// The air between the mini editor and the context strip under it.
-pub const MINI_COMPOSER_CHIP_GAP: f32 = 6.0;
+pub const MINI_COMPOSER_CHIP_GAP: f32 = 4.0;
 /// How far the mini editor's text sits from the pill's sides and its one line
 /// above and below. Kept small so the rest state is one compact pill.
 pub const MINI_COMPOSER_PAD_X: f32 = 14.0;
@@ -1550,10 +1550,16 @@ impl ChatComposer {
         Some(attachment_row.finish())
     }
 
-    /// The three quiet context chips, built from the host's labels and trays.
-    /// Both the normal context row and the extended mini's strip use this one
-    /// list, so the two surfaces can never show different context.
-    fn context_chips(&self, app: &AppContext, compact: bool) -> Vec<Box<dyn Element>> {
+    /// The quiet project/branch chips (and, for the normal row, the
+    /// environment chip), built from the host's labels and trays. Both the
+    /// normal context row and the extended mini's strip use this one list, so
+    /// the two surfaces can never show different context.
+    fn context_chips(
+        &self,
+        app: &AppContext,
+        include_harness: bool,
+        compact: bool,
+    ) -> Vec<Box<dyn Element>> {
         // The row is the card's inner width less the row's own 12pt inset on
         // each side. A single label may use all of it; three chips that no
         // longer fit wrap onto another line, and a name too long even for a
@@ -1567,11 +1573,10 @@ impl ChatComposer {
             .filter(|width| width.is_finite());
         let label_cap = available.map(|width| {
             let cap = (width - 52.0).max(36.0);
-            // The extended mini has to hold the three context chips and the
-            // tool controls on a 420pt strip; a tighter label cap keeps it to
-            // two compact runs instead of three full ones.
+            // The extended mini has to hold its context chips on one 420pt
+            // strip; a tighter label cap keeps them to one compact run.
             if compact {
-                cap.min(84.0)
+                cap.min(110.0)
             } else {
                 cap
             }
@@ -1584,33 +1589,35 @@ impl ChatComposer {
             submenu_width: Some(SSH_MENU_WIDTH),
             ..PopupMenuStyle::popover()
         };
-        if let Some(label) = self
-            .harness_label
-            .clone()
-            .filter(|label| !label.trim().is_empty())
-        {
-            let mut chip = ContextPill::new(self.harness_icon, label)
-                .with_tooltip("Where this turn runs")
-                .with_max_label_width(label_cap.unwrap_or(CONTEXT_ENVIRONMENT_LABEL_MAX));
-            if let Some(cb) = self.on_select_harness_item.clone() {
-                chip = chip
-                    .with_menu(
-                        self.harness_menu_items.clone(),
-                        self.harness_menu_open.clone(),
-                        move |idx| (cb.borrow_mut())(idx),
-                    )
-                    .with_tray_side(PillTraySide::Above)
-                    .with_menu_style(menu_style)
-                    .with_menu_max_width(ENVIRONMENT_MENU_WIDTH);
-                if let (Some(index), Some(highlight), Some(keyboard)) = (
-                    self.harness_submenu_index.clone(),
-                    self.harness_submenu_highlight.clone(),
-                    self.harness_submenu_keyboard.clone(),
-                ) {
-                    chip = chip.with_submenu_state(index, highlight, keyboard);
+        if include_harness {
+            if let Some(label) = self
+                .harness_label
+                .clone()
+                .filter(|label| !label.trim().is_empty())
+            {
+                let mut chip = ContextPill::new(self.harness_icon, label)
+                    .with_tooltip("Where this turn runs")
+                    .with_max_label_width(label_cap.unwrap_or(CONTEXT_ENVIRONMENT_LABEL_MAX));
+                if let Some(cb) = self.on_select_harness_item.clone() {
+                    chip = chip
+                        .with_menu(
+                            self.harness_menu_items.clone(),
+                            self.harness_menu_open.clone(),
+                            move |idx| (cb.borrow_mut())(idx),
+                        )
+                        .with_tray_side(PillTraySide::Above)
+                        .with_menu_style(menu_style)
+                        .with_menu_max_width(ENVIRONMENT_MENU_WIDTH);
+                    if let (Some(index), Some(highlight), Some(keyboard)) = (
+                        self.harness_submenu_index.clone(),
+                        self.harness_submenu_highlight.clone(),
+                        self.harness_submenu_keyboard.clone(),
+                    ) {
+                        chip = chip.with_submenu_state(index, highlight, keyboard);
+                    }
                 }
+                chips.push(chip.finish(app));
             }
-            chips.push(chip.finish(app));
         }
         // The project chip is always one of the three: when no project is
         // bound it says "No Project" rather than inviting a folder choice.
@@ -1671,7 +1678,7 @@ impl ChatComposer {
         if !self.context_row {
             return None;
         }
-        self.context_row_from_chips(self.context_chips(app, false))
+        self.context_row_from_chips(self.context_chips(app, true, false))
     }
 
     /// Wrap a set of context/tool chips in the row the composer already uses:
@@ -1717,20 +1724,13 @@ impl ChatComposer {
         )
     }
 
-    /// The extended mini's compact strip: the host's context chips first, then
-    /// the same tool controls the normal footer carries (attach, model,
-    /// approval) reduced to one wrapping row. It is deliberately **not** the
-    /// normal footer: it sits under the mini editor, uses the chips' own 24pt
-    /// geometry and adds no editor or 32pt footer height, so the extended mini
-    /// still reads as a small strip rather than the full composer.
-    fn mini_chips_row(&self, app: &AppContext) -> Option<Box<dyn Element>> {
-        let mut chips = if self.mini_context {
-            self.context_chips(app, true)
-        } else {
-            Vec::new()
-        };
-        chips.extend(self.action_children(app));
-        self.context_row_from_chips(chips)
+    /// The extended mini's compact tool strip: the same attach/model/approval
+    /// controls the normal footer carries, on one 24pt row. It is deliberately
+    /// **not** the normal footer: it sits under the mini editor and never adds
+    /// the editor or the 32pt footer height, so the extended mini still reads
+    /// as a small strip rather than the full composer.
+    fn mini_tools_row(&self, app: &AppContext) -> Option<Box<dyn Element>> {
+        self.context_row_from_chips(self.action_children(app))
     }
 
     /// The model control: the model the draft runs on, which opens the
@@ -2588,8 +2588,15 @@ impl ChatComposer {
                     .with_spacing(MINI_COMPOSER_CHIP_GAP)
                     .with_child(attachments);
             }
-            if let Some(chips) = self.mini_chips_row(app) {
-                body = body.with_spacing(MINI_COMPOSER_CHIP_GAP).with_child(chips);
+            if self.mini_context {
+                if let Some(chips) =
+                    self.context_row_from_chips(self.context_chips(app, false, true))
+                {
+                    body = body.with_spacing(MINI_COMPOSER_CHIP_GAP).with_child(chips);
+                }
+            }
+            if let Some(tools) = self.mini_tools_row(app) {
+                body = body.with_spacing(MINI_COMPOSER_CHIP_GAP).with_child(tools);
             }
         }
         let card = Container::new(body.finish())

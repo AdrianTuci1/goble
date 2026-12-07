@@ -7011,3 +7011,252 @@ fn a_sent_prompt_shows_working_until_the_first_tool_or_answer() {
         "the answer itself is drawn: {answered:?}"
     );
 }
+
+/// The main pane under a full-width side panel rests its composer as the
+/// floating mini: one compact capsule with the Ask anything placeholder, no
+/// mic, no normal footer, and a bottom gutter under it. The pane's transcript
+/// above is untouched.
+#[test]
+fn a_full_width_side_panel_rests_the_main_composer_as_a_floating_mini() {
+    use crate::elements::chat_composer::{
+        AGENT_COMPOSER_PLACEHOLDER, MINI_COMPOSER_CARD_RADIUS,
+    };
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+
+    let app = AppContext::default();
+    let width = 380.0;
+    let height = 520.0;
+    let mut view = ChatView::new()
+        .with_mini_composer(true)
+        .with_composer_harness_label("This Computer")
+        .with_composer_harness_icon("environment-computer")
+        .with_composer_dir_label("goble")
+        .with_composer_branch_label("feature/desktop-redesign")
+        .with_composer_model_label("Claude Sonnet 4.5")
+        .with_composer_on_attach(|| {})
+        .with_composer_on_select_model(|| {})
+        .with_on_send(|_| {})
+        .finish();
+    let commands = render_element(&mut view, vec2f(width, height), &app);
+
+    let pill = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::FillRect {
+                rect,
+                color,
+                corner_radius,
+            } if *color == app.theme.color(ColorToken::Surface)
+                && (*corner_radius - MINI_COMPOSER_CARD_RADIUS).abs() < 0.01 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .expect("the mini capsule is painted");
+    assert!(
+        pill.height() < 60.0,
+        "the resting mini is one compact pill, not the normal composer: {pill:?}"
+    );
+    assert!(
+        pill.max_y() < height - 0.5,
+        "the mini floats above the bottom edge: {pill:?}"
+    );
+    assert!(
+        (pill.min_x() - (width - pill.max_x())).abs() < 0.5,
+        "the mini is centred in the pane: {pill:?}"
+    );
+
+    let texts: Vec<&str> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts.iter().any(|text| *text == AGENT_COMPOSER_PLACEHOLDER),
+        "the mini keeps the Ask anything placeholder: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|text| *text == "Claude Sonnet 4.5"),
+        "the resting pill hides the normal footer's model chip: {texts:?}"
+    );
+    assert!(
+        !commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawIcon { name, .. } if name == "mic"
+        )),
+        "the mini has no microphone: {commands:?}"
+    );
+}
+
+/// A message sent while the mini is not focused leaves the small extended
+/// composer: the compact capsule grows a strip with the context/tool chips,
+/// stays shorter than the focused normal card, and still draws no mic.
+#[test]
+fn a_sent_turn_extends_the_mini_with_context_and_tools() {
+    use crate::elements::chat_composer::MINI_COMPOSER_CARD_RADIUS;
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+
+    let app = AppContext::default();
+    let width = 380.0;
+    let height = 620.0;
+    let messages = vec![
+        ChatMessage::new(
+            ChatRole::User,
+            vec![ChatFragment::text("Keep the receipt totals exact.")],
+        ),
+        ChatMessage::new(
+            ChatRole::Assistant,
+            vec![ChatFragment::text("Fixed the cent rounding in checkout totals.")],
+        ),
+    ];
+    let base = || {
+        ChatView::new()
+            .with_mini_composer(true)
+            .with_context_row(true)
+            .with_messages(messages.clone())
+            .with_composer_harness_label("This Computer")
+            .with_composer_harness_icon("environment-computer")
+            .with_composer_dir_label("goble")
+            .with_composer_branch_label("feature/desktop-redesign")
+            .with_composer_model_label("Claude Sonnet 4.5")
+            .with_composer_on_attach(|| {})
+            .with_composer_on_select_model(|| {})
+            .with_on_send(|_| {})
+    };
+    let mut view = base().finish();
+    let commands = render_element(&mut view, vec2f(width, height), &app);
+    let extended = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::FillRect {
+                rect,
+                corner_radius,
+                ..
+            } if (*corner_radius - MINI_COMPOSER_CARD_RADIUS).abs() < 0.01 => Some(*rect),
+            _ => None,
+        })
+        .expect("the extended mini capsule is painted");
+    assert!(
+        extended.height() > 50.0,
+        "the extended strip is taller than the rest pill: {extended:?}"
+    );
+    assert!(
+        extended.max_y() < height - 0.5,
+        "the extended mini still floats: {extended:?}"
+    );
+    let texts: Vec<&str> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    for chip in ["goble", "feature/des", "Claude Sonnet 4.5"] {
+        assert!(
+            texts.iter().any(|text| text.starts_with(chip)),
+            "the extended mini shows the {chip:?} chip: {texts:?}"
+        );
+    }
+    assert!(
+        !commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawIcon { name, .. } if name == "mic"
+        )),
+        "the extended mini has no microphone: {commands:?}"
+    );
+
+    // Focus still expands the normal card, which is taller than the extended
+    // mini and uses the normal radius.
+    let mut focused = base().with_composer_focused(true).finish();
+    let focused_commands = render_element(&mut focused, vec2f(width, height), &app);
+    assert!(
+        focused_commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::FillRect { corner_radius, .. }
+                if (*corner_radius - crate::elements::COMPOSER_CARD_RADIUS).abs() < 0.01
+        )),
+        "focus expands the normal card"
+    );
+    let normal = focused_commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::FillRect {
+                rect,
+                corner_radius,
+                ..
+            } if (*corner_radius - crate::elements::COMPOSER_CARD_RADIUS).abs() < 0.01 => {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .expect("the focused normal card is painted");
+    assert!(
+        normal.height() > extended.height(),
+        "the normal card is taller than the extended mini: {normal:?} vs {extended:?}"
+    );
+}
+
+/// The mini state is width-aware: the same pane renders the normal card at a
+/// wide width and the mini at a narrow one, so opening/dragging the side panel
+/// to full width is the transition, not a standalone narrow window. Both
+/// themes paint the same states.
+#[test]
+fn the_mini_applies_only_while_the_main_pane_is_narrow() {
+    use crate::elements::chat_composer::MINI_COMPOSER_CARD_RADIUS;
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+    use crate::theme::Theme;
+
+    for theme in [Theme::dark(), Theme::light()] {
+        let app = AppContext {
+            theme,
+            ..AppContext::default()
+        };
+        let messages = vec![ChatMessage::new(
+            ChatRole::User,
+            vec![ChatFragment::text("Narrow the main pane.")],
+        )];
+        let scene = || {
+            ChatView::new()
+                .with_mini_composer(true)
+                .with_messages(messages.clone())
+                .with_composer_model_label("Claude Sonnet 4.5")
+                .with_on_send(|_| {})
+        };
+
+        let mut narrow = scene().finish();
+        let narrow_commands = render_element(&mut narrow, vec2f(380.0, 620.0), &app);
+        assert!(
+            narrow_commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::FillRect { corner_radius, .. }
+                    if (*corner_radius - MINI_COMPOSER_CARD_RADIUS).abs() < 0.01
+            )),
+            "the narrow main pane rests as the mini"
+        );
+
+        let mut wide = scene().finish();
+        let wide_commands = render_element(&mut wide, vec2f(900.0, 620.0), &app);
+        assert!(
+            wide_commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::FillRect { corner_radius, .. }
+                    if (*corner_radius - crate::elements::COMPOSER_CARD_RADIUS).abs() < 0.01
+            )),
+            "a wide main pane keeps the normal composer"
+        );
+        assert!(
+            !wide_commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::FillRect { corner_radius, .. }
+                    if (*corner_radius - MINI_COMPOSER_CARD_RADIUS).abs() < 0.01
+            )),
+            "the wide pane never paints the mini capsule"
+        );
+    }
+}

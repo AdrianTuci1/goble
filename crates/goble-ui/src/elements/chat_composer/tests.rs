@@ -4101,7 +4101,7 @@ fn the_extended_mini_shows_context_and_tool_chips_after_a_send() {
     };
     let (size, commands) = paint_composer_in(&app, &mut mini(), vec2f(380.0, 500.0));
     let texts = drawn_texts(&commands);
-    for chip in ["This Comp", "goble", "feature/des", "Claude Sonnet 4.5"] {
+    for chip in ["goble", "feature/des", "Claude Sonnet 4.5"] {
         assert!(
             texts.iter().any(|text| text.starts_with(chip)),
             "the extended mini shows the {chip:?} chip: {texts:?}"

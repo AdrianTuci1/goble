@@ -5687,7 +5687,9 @@ mod sidebar_workspaces_tests {
             let dot = drawn
                 .iter()
                 .filter_map(|command| match command {
-                    RenderCommand::FillRect { rect, color, .. } if *color == expected => Some(*rect),
+                    RenderCommand::FillRect { rect, color, .. } if *color == expected => {
+                        Some(*rect)
+                    }
                     _ => None,
                 })
                 .find(|rect| (rect.width() - SIDEBAR_STATUS_DOT * 0.6).abs() < 0.01)

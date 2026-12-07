@@ -187,8 +187,11 @@ workspace (`home-workspace-{files,breadcrumbs,terminal,project}-{dark,light}`,
 the Files tree root `~`, breadcrumbs rooted at `~`, the terminal cwd `~` and a
 chosen project overriding them), shell (wide/narrow, dark
 and light), an expanded stored workspace with no sessions (`sidebar-empty-workspace-*`),
-a remote conversation row carrying the cloud beside its title and before its
-elapsed time while a local row carries neither (`sidebar-remote-cloud-*`),
+one remote conversation row carrying exactly one cloud immediately after its
+title (the timer stays right-aligned without one) while a local row carries
+none, over the restored normal project/folder name colour
+(`sidebar-remote-cloud-*`, `sidebar-local-cloud-none-*`; rendered from the real
+`RootView`/sidebar, not a synthetic scene),
 topbar with More open (plain, Split flyout, Copy flyout) and
 Overview open, the empty side panel's Start surface with its `+`, the Terminal
 tab, the Side Question conversation, multiple tabs with `+` beside them and a

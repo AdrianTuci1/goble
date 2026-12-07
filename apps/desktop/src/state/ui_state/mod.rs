@@ -805,6 +805,15 @@ pub struct UiState {
     /// only the list under it scrolls, so a fold must not reset when the list
     /// moves.
     pub overview_expanded_sections: HashSet<String>,
+    /// 1424: the Overview section whose full list/page is open, by key
+    /// (`side-questions`, `background-tasks`, `artifacts`). `None` is the
+    /// launcher; `Some` is the section's own scrollable page with a Back
+    /// control. App-owned so the page survives the per-frame rebuild.
+    pub overview_section_page: Option<String>,
+    /// 1424: the row holding the Overview's keyboard focus: a "See all"
+    /// control (`overview:see-all:<key>`) or the page's Back control
+    /// (`overview:section-back`). Tab moves it, Enter/Space activates it.
+    pub overview_focus_key: Rc<RefCell<Option<String>>>,
     /// 908: Overview sections the user unchecked in Customize Sections.
     /// Only these names are hidden; the default is every section visible.
     pub overview_hidden_sections: HashSet<String>,
@@ -1340,6 +1349,46 @@ impl UiState {
         if !self.overview_hidden_sections.remove(title) {
             self.overview_hidden_sections.insert(title.to_string());
         }
+    }
+
+    /// 1424: the sections whose "See all" is currently offered, in the order
+    /// the Overview draws them. The keyboard's Tab cycle walks exactly these
+    /// keys, so a hidden or non-overflowing section is never a dead stop.
+    pub fn overview_see_all_keys(&self) -> Vec<String> {
+        let mut keys = Vec::new();
+        if self.overview_section_enabled("Side Questions") && self.side_questions().len() > 4 {
+            keys.push("side-questions".to_string());
+        }
+        let tasks = self
+            .pane_live_work(self.active_pane_id)
+            .iter()
+            .filter(|item| item.kind == crate::state::PaneWorkKind::Task)
+            .count();
+        if self.overview_section_enabled("Background Tasks") && tasks > 4 {
+            keys.push("background-tasks".to_string());
+        }
+        if self.overview_section_enabled("Artifacts") && self.artifacts().len() > 4 {
+            keys.push("artifacts".to_string());
+        }
+        keys
+    }
+
+    /// 1424: open one section's full list/page. The page lives in the side
+    /// panel's Overview tab, so opening it from the tasks rail also brings that
+    /// tab forward; the scroll offset starts at the top of the full list.
+    pub fn open_overview_section_page(&mut self, key: impl Into<String>) {
+        self.overview_section_page = Some(key.into());
+        self.overview_scroll.borrow_mut().reset();
+        *self.overview_focus_key.borrow_mut() = None;
+        self.add_side_tab(SideTabKind::Overview);
+        self.right_sidebar_open = true;
+    }
+
+    /// 1424: leave a section's full list and return to the launcher.
+    pub fn close_overview_section_page(&mut self) {
+        self.overview_section_page = None;
+        self.overview_scroll.borrow_mut().reset();
+        *self.overview_focus_key.borrow_mut() = None;
     }
 }
 

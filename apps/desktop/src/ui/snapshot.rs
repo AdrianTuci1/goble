@@ -702,6 +702,11 @@ pub struct UiSnapshot {
     /// 640: the Overview sections expanded with "See all", by key, and the
     /// scroll offset of the section list under the pinned search header.
     pub overview_expanded_sections: Vec<String>,
+    /// 1424: the Overview section whose full list/page is open, by key.
+    pub overview_section_page: Option<String>,
+    /// 1424: the Overview row holding keyboard focus (a See all control or the
+    /// page's Back control), shared with the root's Tab/Enter handling.
+    pub overview_focus_key: Rc<RefCell<Option<String>>>,
     pub overview_hidden_sections: Vec<String>,
     pub overview_scroll: Rc<RefCell<ScrollState>>,
     /// Whether the topbar workspace frame is in inline-rename mode.

@@ -277,21 +277,13 @@ impl UiState {
             return;
         };
         let path = plan.artifact_path();
-        let message_id = self
-            .pane_runtime
-            .get(&pane_id)
-            .and_then(|runtime| {
-                runtime
-                    .messages
-                    .iter()
-                    .find(|message| {
-                        message
-                            .tool_calls
-                            .iter()
-                            .any(|call| call.id == call_id)
-                    })
-                    .and_then(|message| message.id.clone())
-            });
+        let message_id = self.pane_runtime.get(&pane_id).and_then(|runtime| {
+            runtime
+                .messages
+                .iter()
+                .find(|message| message.tool_calls.iter().any(|call| call.id == call_id))
+                .and_then(|message| message.id.clone())
+        });
         let now = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
         let title = plan.title.clone();
         let preview = plan.progress();
@@ -301,9 +293,7 @@ impl UiState {
             .or_default();
         // Only the standing plan is listed: a plan call that updates the list
         // supersedes the previous artifact rather than stacking beside it.
-        records.retain(|record| {
-            record.source != ArtifactSource::Plan || record.path == path
-        });
+        records.retain(|record| record.source != ArtifactSource::Plan || record.path == path);
         match records.iter_mut().find(|record| record.path == path) {
             Some(existing) => {
                 existing.plan = Some(plan);
@@ -348,10 +338,7 @@ impl UiState {
             .iter()
             .find(|artifact| artifact.path == path)
             .and_then(|artifact| artifact.message_id.clone());
-        self.overview_expanded_sections
-            .insert("artifacts".to_string());
-        self.add_side_tab(super::SideTabKind::Overview);
-        self.right_sidebar_open = true;
+        self.open_overview_section_page("artifacts");
         if let Some(message_id) = message_id {
             self.reveal_request = Some(super::PaneMessageReveal {
                 pane_id: self.active_pane_id,
@@ -636,10 +623,7 @@ fn read_artifact(
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_else(|| path_string.clone())
         });
-    let preview = document
-        .as_deref()
-        .map(opening_text)
-        .unwrap_or_default();
+    let preview = document.as_deref().map(opening_text).unwrap_or_default();
     Some(Artifact {
         path: path_string,
         display_path,
@@ -754,10 +738,7 @@ fn strip_inline_markdown(text: &str) -> String {
                 if let Some(close) = chars[index + 1..].iter().position(|c| *c == '>') {
                     let tag: String = chars[index + 1..index + 1 + close].iter().collect();
                     if tag.starts_with('/')
-                        || tag
-                            .chars()
-                            .next()
-                            .is_some_and(|c| c.is_ascii_alphabetic())
+                        || tag.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
                     {
                         index += close + 2;
                         continue;
@@ -1040,13 +1021,7 @@ mod tests {
                 None,
                 "2026-01-01T00:00:04Z",
             ),
-            (
-                "a3",
-                "assistant",
-                "answered",
-                None,
-                "2026-01-01T00:00:05Z",
-            ),
+            ("a3", "assistant", "answered", None, "2026-01-01T00:00:05Z"),
         ] {
             store
                 .insert_chat_message(id, &chat, role, content, calls.as_deref(), at)
@@ -1198,7 +1173,11 @@ mod plan_artifact_tests {
             .iter()
             .filter(|record| record.source == ArtifactSource::Plan)
             .collect();
-        assert_eq!(plans.len(), 1, "a newer plan replaces the old one: {records:?}");
+        assert_eq!(
+            plans.len(),
+            1,
+            "a newer plan replaces the old one: {records:?}"
+        );
         assert_eq!(plans[0].path, "plan:plan-2");
         assert_eq!(plans[0].preview, "2/2 · Done");
         assert_eq!(plans[0].plan.as_ref().expect("plan").done_count(), 2);
@@ -1209,9 +1188,10 @@ mod plan_artifact_tests {
             state.right_sidebar_open,
             "the side panel is open on the plan"
         );
-        assert!(
-            state.overview_expanded_sections.contains("artifacts"),
-            "the Artifacts section is expanded"
+        assert_eq!(
+            state.overview_section_page.as_deref(),
+            Some("artifacts"),
+            "the Artifacts full page is open"
         );
         assert_eq!(
             state.active_side_tab_kind(),

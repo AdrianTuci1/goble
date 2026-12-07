@@ -381,6 +381,10 @@ pub struct UiActions {
     /// 640: expand or fold one Overview section ("See all"/"See less"), by its
     /// key. The state is app-owned so the choice survives the frame rebuild.
     pub on_toggle_overview_see_all: Rc<RefCell<dyn FnMut(String)>>,
+    /// 1424: open one Overview section's full list/page ("See all"), or return
+    /// to the launcher from it ("Back").
+    pub on_open_overview_section_page: Rc<RefCell<dyn FnMut(String)>>,
+    pub on_close_overview_section_page: Rc<RefCell<dyn FnMut()>>,
     pub on_toggle_overview_section: Rc<RefCell<dyn FnMut(String)>>,
     /// Star or unstar a conversation, from its card's menu.
     pub on_toggle_star: Rc<RefCell<dyn FnMut(String)>>,

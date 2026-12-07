@@ -72,10 +72,9 @@ fn new_worktree_action(
         match crate::ui::pickers::create_worktree(&cwd) {
             Ok((path, _branch)) => {
                 state.set_pane_path(pane_id, path.clone());
-                if let (Some(chat), Some(desktop)) = (
-                    state.pane_conversation_id(pane_id),
-                    desktop.as_deref(),
-                ) {
+                if let (Some(chat), Some(desktop)) =
+                    (state.pane_conversation_id(pane_id), desktop.as_deref())
+                {
                     if let Err(error) = desktop.set_chat_working_dir(&chat, &path) {
                         log::warn!("set_chat_working_dir failed: {error}");
                     }
@@ -284,10 +283,8 @@ impl RootView {
                             .unwrap_or_default();
                         ctx.harness_menu_open = controls.harness_menu_open.clone();
                         ctx.harness_submenu_index = controls.harness_submenu_index.clone();
-                        ctx.harness_submenu_highlight =
-                            controls.harness_submenu_highlight.clone();
-                        ctx.harness_submenu_keyboard =
-                            controls.harness_submenu_keyboard.clone();
+                        ctx.harness_submenu_highlight = controls.harness_submenu_highlight.clone();
+                        ctx.harness_submenu_keyboard = controls.harness_submenu_keyboard.clone();
                         ctx.ssh_menu_query = controls.ssh_menu_query.clone();
                         ctx.ssh_menu_caret = controls.ssh_menu_caret.clone();
 
@@ -326,11 +323,8 @@ impl RootView {
                         // The reference's environment menu is the three
                         // places this machine can run work: here, a cloud
                         // worker, or an SSH host with its own search flyout.
-                        ctx.harness_ids = vec![
-                            "local".to_string(),
-                            "remote".to_string(),
-                            String::new(),
-                        ];
+                        ctx.harness_ids =
+                            vec!["local".to_string(), "remote".to_string(), String::new()];
                         let query = controls.ssh_menu_query.borrow().trim().to_lowercase();
                         let recent: Vec<String> = s
                             .ssh_recent_hosts
@@ -344,8 +338,7 @@ impl RootView {
                             .ssh_config_hosts
                             .iter()
                             .filter(|host| {
-                                (query.is_empty()
-                                    || host.alias.to_lowercase().contains(&query))
+                                (query.is_empty() || host.alias.to_lowercase().contains(&query))
                                     && !recent.iter().any(|alias| alias == &host.alias)
                             })
                             .cloned()
@@ -458,27 +451,23 @@ impl RootView {
                             {
                                 continue;
                             }
-                            project_paths.push((
-                                workspace.path.clone(),
-                                workspace.display_title(),
-                            ));
+                            project_paths.push((workspace.path.clone(), workspace.display_title()));
                         }
                         if !cwd.trim().is_empty()
                             && !project_paths.iter().any(|(path, _)| path == &cwd)
                         {
                             project_paths.insert(0, (cwd.clone(), ctx.dir_label.clone()));
                         }
-                        ctx.dir_ids = project_paths
-                            .iter()
-                            .map(|(path, _)| path.clone())
-                            .collect();
-                        ctx.dir_ids.push(crate::ui::COMPOSER_NEW_PROJECT.to_string());
-                        ctx.dir_ids.push(crate::ui::COMPOSER_CLEAR_PROJECT.to_string());
+                        ctx.dir_ids = project_paths.iter().map(|(path, _)| path.clone()).collect();
+                        ctx.dir_ids
+                            .push(crate::ui::COMPOSER_NEW_PROJECT.to_string());
+                        ctx.dir_ids
+                            .push(crate::ui::COMPOSER_CLEAR_PROJECT.to_string());
                         ctx.dir_items = project_paths
                             .iter()
                             .map(|(path, label)| {
-                                let mut item = PopupMenuItem::new(label.clone())
-                                    .with_icon("folder");
+                                let mut item =
+                                    PopupMenuItem::new(label.clone()).with_icon("folder");
                                 if path == &cwd {
                                     item = item.selected();
                                 }
@@ -491,14 +480,17 @@ impl RootView {
                         // binds a directory from the OS panel. Each is a
                         // sentinel id the picker handler recognises before it
                         // treats the value as a path.
-                        ctx.dir_ids.push(crate::ui::pickers::NEW_PROJECT_ROW.to_string());
+                        ctx.dir_ids
+                            .push(crate::ui::pickers::NEW_PROJECT_ROW.to_string());
                         ctx.dir_items.push(
                             PopupMenuItem::new("New Project")
                                 .with_icon("project-add")
                                 .with_separator_before(),
                         );
-                        ctx.dir_ids.push(crate::ui::pickers::NO_PROJECT_ROW.to_string());
-                        ctx.dir_items.push(PopupMenuItem::new("No Project").with_icon("file"));
+                        ctx.dir_ids
+                            .push(crate::ui::pickers::NO_PROJECT_ROW.to_string());
+                        ctx.dir_items
+                            .push(PopupMenuItem::new("No Project").with_icon("file"));
                         // The native chooser is the last row: the same
                         // bind-project gesture the old composer pill used, so
                         // the chosen directory is persisted on the conversation
@@ -559,8 +551,7 @@ impl RootView {
                             .with_icon("folder")
                             .as_header()];
                         for row in branch_rows {
-                            let mut item =
-                                PopupMenuItem::new(row.name.clone()).with_icon("branch");
+                            let mut item = PopupMenuItem::new(row.name.clone()).with_icon("branch");
                             if row.current {
                                 item = item.selected();
                             }
@@ -1059,6 +1050,8 @@ impl RootView {
                     keys.sort();
                     keys
                 },
+                overview_section_page: s.overview_section_page.clone(),
+                overview_focus_key: s.overview_focus_key.clone(),
                 overview_scroll: s.overview_scroll.clone(),
                 space_rename_editing: s.space_rename_editing,
                 command_held: s.command_held,

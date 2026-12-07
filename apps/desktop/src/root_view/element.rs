@@ -355,6 +355,113 @@ impl Element for RootView {
                 }
             }
         }
+        // 1424: the side-panel Overview's keyboard path. "See all" is a
+        // mouse-only row element, so the root owns its Tab focus cycle and
+        // Enter/Space activation, and the full section page's Back control.
+        // The keys are only taken when no text field or composer has focus.
+        if let DispatchedEvent::KeyDown { key, modifiers } = event {
+            if !modifiers.ctrl && !modifiers.command && !modifiers.alt {
+                let mut state = self.state.borrow_mut();
+                let overview_active = state.right_sidebar_open
+                    && state.active_side_tab_kind() == crate::state::SideTabKind::Overview;
+                if overview_active {
+                    let page_open = state.overview_section_page.clone();
+                    if let Some(page) = page_open {
+                        let handled = match key.as_str() {
+                            "Escape" | "Backspace" | "ArrowLeft" => {
+                                state.close_overview_section_page();
+                                true
+                            }
+                            "Tab" => {
+                                *state.overview_focus_key.borrow_mut() = Some(
+                                    crate::ui::chrome::OVERVIEW_SECTION_BACK_FOCUS.to_string(),
+                                );
+                                true
+                            }
+                            "Enter" | " " | "Space" => {
+                                let focused = state.overview_focus_key.borrow().clone()
+                                    == Some(
+                                        crate::ui::chrome::OVERVIEW_SECTION_BACK_FOCUS.to_string(),
+                                    );
+                                if focused {
+                                    state.close_overview_section_page();
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            _ => {
+                                let _ = page;
+                                false
+                            }
+                        };
+                        if handled {
+                            drop(state);
+                            self.redraw_requested = true;
+                            return true;
+                        }
+                    } else {
+                        let typing = state.global_search_focused
+                            || state.composer_focused
+                            || state.side_composer_focused
+                            || state.space_rename_focused;
+                        if !typing {
+                            let keys = state.overview_see_all_keys();
+                            if key == "Tab" && !keys.is_empty() {
+                                let focus = state.overview_focus_key.borrow().clone();
+                                let current = focus.as_deref().and_then(|focus| {
+                                    focus
+                                        .strip_prefix(
+                                            crate::ui::chrome::OVERVIEW_SEE_ALL_FOCUS_PREFIX,
+                                        )
+                                        .and_then(|section| {
+                                            keys.iter().position(|key| key == section)
+                                        })
+                                });
+                                let next = match current {
+                                    Some(index) if modifiers.shift => {
+                                        (index + keys.len() - 1) % keys.len()
+                                    }
+                                    Some(index) => (index + 1) % keys.len(),
+                                    None if modifiers.shift => keys.len() - 1,
+                                    None => 0,
+                                };
+                                *state.overview_focus_key.borrow_mut() = Some(
+                                    crate::ui::chrome::overview_see_all_focus_key(&keys[next]),
+                                );
+                                drop(state);
+                                self.redraw_requested = true;
+                                return true;
+                            }
+                            if matches!(key.as_str(), "Enter" | " " | "Space") {
+                                let focus = state.overview_focus_key.borrow().clone();
+                                let section = focus.as_deref().and_then(|focus| {
+                                    focus
+                                        .strip_prefix(
+                                            crate::ui::chrome::OVERVIEW_SEE_ALL_FOCUS_PREFIX,
+                                        )
+                                        .map(str::to_string)
+                                });
+                                if let Some(section) = section {
+                                    if keys.iter().any(|key| key == &section) {
+                                        state.open_overview_section_page(section);
+                                        drop(state);
+                                        self.redraw_requested = true;
+                                        return true;
+                                    }
+                                }
+                            }
+                            if key == "Escape" && state.overview_focus_key.borrow().is_some() {
+                                *state.overview_focus_key.borrow_mut() = None;
+                                drop(state);
+                                self.redraw_requested = true;
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
         // Global shortcuts (warp-new style pane splitting + pane focus
         // navigation + the command palette). These are handled before the tree
         // so a focused composer cannot swallow the keys.

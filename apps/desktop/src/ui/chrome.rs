@@ -9,13 +9,19 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use goble_ui::color::ColorU;
+use goble_ui::elements::conversation_list_item::{
+    SIDEBAR_LABEL_GAP, SIDEBAR_LEADING_SLOT_H, SIDEBAR_PAINT_INSET, SIDEBAR_ROW_GAP,
+    SIDEBAR_ROW_HEIGHT, SIDEBAR_ROW_PADDING_END, SIDEBAR_ROW_PADDING_START, SIDEBAR_ROW_RADIUS,
+    SIDEBAR_TIME_SIZE, SIDEBAR_TITLE_LINE, SIDEBAR_TITLE_SIZE, SIDEBAR_TRAILING_GAP,
+};
 use goble_ui::elements::interactive::contains;
 use goble_ui::elements::{
-    popover, AppContext, Axis, Border, Clipped, ConstrainedBox, Container, CrossAxisAlignment, Divider,
-    EdgeInsets, Element, Empty, EventContext, Expanded, Fill, Flex, HoverRow, Icon, KeyHandler,
-    LayoutContext, MainAxisAlignment, MainAxisSize, MenuId, MenuPointer, PaintContext, Point, PopupMenu,
-    PopupMenuItem, PopupMenuPosition, ScrollState, Scrollable, SearchInput, SizeConstraint, Spacer,
-    Stack, Text, TextInput, Tooltip, TooltipPosition, TopbarButton,
+    popover, AppContext, Axis, Border, Clipped, ConstrainedBox, Container, CrossAxisAlignment,
+    Divider, EdgeInsets, Element, Empty, EventContext, Expanded, Fill, Flex, HoverRow, Icon,
+    KeyHandler, LayoutContext, MainAxisAlignment, MainAxisSize, MenuId, MenuPointer, Padding,
+    PaintContext, Point, PopupMenu, PopupMenuItem, PopupMenuPosition, ScrollState, Scrollable,
+    SearchInput, SizeConstraint, Spacer, Stack, Text, TextInput, Tooltip, TooltipPosition,
+    TopbarButton,
 };
 use goble_ui::event::{DispatchedEvent, BUTTON_PRIMARY};
 use goble_ui::geometry::{rectf, vec2f, PointF, RectF, Size2F, Vector2F};
@@ -101,6 +107,17 @@ const OVERVIEW_WORKFLOWS_KEY: &str = "chrome.overview.workflows";
 const OVERVIEW_SIDE_QUESTIONS_SEE_ALL: &str = "side-questions";
 const OVERVIEW_TASKS_SEE_ALL: &str = "background-tasks";
 const OVERVIEW_ARTIFACTS_SEE_ALL: &str = "artifacts";
+
+/// 1424: the two keyboard-focus ids the Overview's Tab cycle uses. The root
+/// view owns the Tab/Enter handling because the rows are mouse elements; the
+/// builder reads the same ids to paint the focus ring.
+pub(crate) const OVERVIEW_SEE_ALL_FOCUS_PREFIX: &str = "overview:see-all:";
+pub(crate) const OVERVIEW_SECTION_BACK_FOCUS: &str = "overview:section-back";
+
+/// 1424: the focus id of a section's "See all" control.
+pub(crate) fn overview_see_all_focus_key(section: &str) -> String {
+    format!("{OVERVIEW_SEE_ALL_FOCUS_PREFIX}{section}")
+}
 
 /// The Overview launcher's header and list geometry, kept in one place so the
 /// design sheet quotes the same values the builder uses.
@@ -301,9 +318,9 @@ pub fn build_chrome_row(
             } else {
                 "panel-left-outline"
             })
-                .with_size(CONTROL_ICON_SIZE)
-                .with_theme_color(ColorToken::Text, app)
-                .finish(),
+            .with_size(CONTROL_ICON_SIZE)
+            .with_theme_color(ColorToken::Text, app)
+            .finish(),
         )
         .with_size(CONTROL_BUTTON_SIZE)
         .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
@@ -323,7 +340,11 @@ pub fn build_chrome_row(
     let back_glyph = Icon::new("arrow-left")
         .with_size(ARROW_ICON_SIZE)
         .with_theme_color(
-            if state.can_nav_back { ColorToken::Text } else { ColorToken::Muted },
+            if state.can_nav_back {
+                ColorToken::Text
+            } else {
+                ColorToken::Muted
+            },
             app,
         )
         .finish();
@@ -344,7 +365,11 @@ pub fn build_chrome_row(
     let forward_glyph = Icon::new("arrow-right")
         .with_size(ARROW_ICON_SIZE)
         .with_theme_color(
-            if state.can_nav_forward { ColorToken::Text } else { ColorToken::Muted },
+            if state.can_nav_forward {
+                ColorToken::Text
+            } else {
+                ColorToken::Muted
+            },
             app,
         )
         .finish();
@@ -482,13 +507,7 @@ pub fn build_chrome_row(
         let natural_width = if shown.is_empty() {
             20.0
         } else {
-            advance_width(
-                &shown,
-                14.5,
-                FontWeight::Regular,
-                FontFamily::System,
-                false,
-            ) + 20.0
+            advance_width(&shown, 14.5, FontWeight::Regular, FontFamily::System, false) + 20.0
         };
         let editor_width = natural_width.min(box_max);
         let editor = ConstrainedBox::new(editor)
@@ -743,14 +762,14 @@ pub fn build_chrome_row(
                 .with_theme_color(ColorToken::Text, app)
                 .finish(),
         )
-            .with_size(CONTROL_BUTTON_SIZE)
-            .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
-            .with_active(overview_active)
-            .with_on_click(move || {
-                let mut open = toggle_overview.borrow_mut();
-                *open = !*open;
-            })
-            .finish(),
+        .with_size(CONTROL_BUTTON_SIZE)
+        .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
+        .with_active(overview_active)
+        .with_on_click(move || {
+            let mut open = toggle_overview.borrow_mut();
+            *open = !*open;
+        })
+        .finish(),
         "Overview",
     )
     .with_position(TooltipPosition::Below)
@@ -902,13 +921,9 @@ pub fn build_chrome_row(
             .finish();
         let row = Container::new(row)
             .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
-            .with_border(
-                Border::bottom(1.0).with_border_color(app.theme.color(ColorToken::Border)),
-            )
+            .with_border(Border::bottom(1.0).with_border_color(app.theme.color(ColorToken::Border)))
             .finish();
-        return ConstrainedBox::new(row)
-            .with_height(CHROME_HEIGHT)
-            .finish();
+        return ConstrainedBox::new(row).with_height(CHROME_HEIGHT).finish();
     }
     if panel_open {
         let maximized = panel_maximized;
@@ -1300,7 +1315,12 @@ impl Element for TopbarSplitSeparator {
             let height = (CHROME_CONTENT_HEIGHT - inset * 2.0).max(1.0);
             let top = origin.y + (CHROME_HEIGHT - height) / 2.0;
             renderer.fill_rounded_rect(
-                rectf(origin.x + (size.x - SEPARATOR_WIDTH) / 2.0, top, SEPARATOR_WIDTH, height),
+                rectf(
+                    origin.x + (size.x - SEPARATOR_WIDTH) / 2.0,
+                    top,
+                    SEPARATOR_WIDTH,
+                    height,
+                ),
                 self.app_rule,
                 0.0,
             );
@@ -1345,14 +1365,15 @@ impl Element for TopbarSplitSeparator {
                 // The tree is rebuilt every frame, so the drag is derived from
                 // the global pointer state and the live boundary, not from a
                 // field that a repaint would reset.
-                let ratio = (self.ratio + (origin.x() - position.x) / self.span)
-                    .clamp(0.25, 0.75);
+                let ratio = (self.ratio + (origin.x() - position.x) / self.span).clamp(0.25, 0.75);
                 self.ratio = ratio;
                 self.dragging = true;
                 (self.on_move.borrow_mut())(ratio);
                 return true;
             }
-            DispatchedEvent::MouseUp { button, .. } if *button == BUTTON_PRIMARY && self.dragging => {
+            DispatchedEvent::MouseUp { button, .. }
+                if *button == BUTTON_PRIMARY && self.dragging =>
+            {
                 self.dragging = false;
                 (self.on_end.borrow_mut())();
                 return true;
@@ -1724,8 +1745,12 @@ impl Element for TabStripScroller {
                 .map(|position| self.pointer_inside(position))
                 .unwrap_or(false),
         };
-        if pointer_inside || !matches!(event, DispatchedEvent::Scroll { .. })
-            && !matches!(event, DispatchedEvent::MouseDown { .. } | DispatchedEvent::MouseUp { .. })
+        if pointer_inside
+            || !matches!(event, DispatchedEvent::Scroll { .. })
+                && !matches!(
+                    event,
+                    DispatchedEvent::MouseDown { .. } | DispatchedEvent::MouseUp { .. }
+                )
         {
             if self.scrollable.dispatch_event(event, ctx, app) {
                 return true;
@@ -1851,18 +1876,12 @@ impl OverviewPopover {
         let anchor = *self.anchor.borrow();
         let Some(window) = self.window else {
             return match anchor {
-                Some(anchor) => vec2f(
-                    anchor.max_x() - size.x,
-                    anchor.max_y() + popover::GAP,
-                ),
+                Some(anchor) => vec2f(anchor.max_x() - size.x, anchor.max_y() + popover::GAP),
                 None => vec2f(0.0, CHROME_HEIGHT + popover::GAP),
             };
         };
         let (x, y) = match anchor {
-            Some(anchor) => (
-                anchor.max_x() - size.x,
-                anchor.max_y() + popover::GAP,
-            ),
+            Some(anchor) => (anchor.max_x() - size.x, anchor.max_y() + popover::GAP),
             None => (
                 window.x - size.x - popover::EDGE_MARGIN,
                 CHROME_HEIGHT + popover::GAP,
@@ -2345,20 +2364,20 @@ struct OverviewSeeAll {
     ink: Box<dyn Element>,
     padding: EdgeInsets,
     on_click: Rc<RefCell<dyn FnMut()>>,
+    focused: bool,
     pressed: bool,
     size: Option<Vector2F>,
     origin: Option<Point>,
 }
 
 impl OverviewSeeAll {
-    fn new(app: &AppContext, expanded: bool, on_click: impl FnMut() + 'static) -> Self {
-        let label = if expanded { "See less" } else { "See all" };
-        let muted = Text::new(label)
+    fn new(app: &AppContext, on_click: impl FnMut() + 'static) -> Self {
+        let muted = Text::new("See all")
             .with_font_size(popover::EMPTY_SIZE)
             .with_theme_color(ColorToken::Muted, app)
             .with_max_lines(1)
             .finish();
-        let ink = Text::new(label)
+        let ink = Text::new("See all")
             .with_font_size(popover::EMPTY_SIZE)
             .with_theme_color(ColorToken::Text, app)
             .with_max_lines(1)
@@ -2370,10 +2389,16 @@ impl OverviewSeeAll {
             // space to its right and below keeps a comfortable target.
             padding: EdgeInsets::new(0.0, 4.0, popover::ROW_PADDING_X, 4.0),
             on_click: Rc::new(RefCell::new(on_click)),
+            focused: false,
             pressed: false,
             size: None,
             origin: None,
         }
+    }
+
+    fn with_focused(mut self, focused: bool) -> Self {
+        self.focused = focused;
+        self
     }
 
     fn finish(self) -> Box<dyn Element> {
@@ -2410,10 +2435,25 @@ impl Element for OverviewSeeAll {
         let bounds = self.bounds();
         let hovered = bounds.is_some_and(|bounds| ctx.hovered(bounds));
         let at = vec2f(origin.x + self.padding.left, origin.y + self.padding.top);
-        if hovered {
+        if hovered || self.focused {
             self.ink.paint(at, ctx, app);
         } else {
             self.muted.paint(at, ctx, app);
+        }
+        if self.focused {
+            if let (Some(renderer), Some(bounds)) = (ctx.renderer.as_mut(), bounds) {
+                renderer.stroke_rect(
+                    rectf(
+                        bounds.min_x() + 1.0,
+                        bounds.min_y() + 1.0,
+                        bounds.width() - 2.0,
+                        bounds.height() - 2.0,
+                    ),
+                    app.theme.color(ColorToken::Focus),
+                    2.0,
+                    SIDEBAR_ROW_RADIUS,
+                );
+            }
         }
     }
 
@@ -2453,6 +2493,14 @@ impl Element for OverviewSeeAll {
                 } else {
                     false
                 }
+            }
+            // 1424: the root's Tab cycle focuses this control; Enter/Space is
+            // its keyboard activation, matching the click.
+            DispatchedEvent::KeyDown { key, .. }
+                if self.focused && matches!(key.as_str(), "Enter" | " " | "Space") =>
+            {
+                (self.on_click.borrow_mut())();
+                true
             }
             _ => false,
         }
@@ -2814,44 +2862,43 @@ pub fn build_side_panel(
     };
     // AF: every tab except Review (which already owns its row) gets its own
     // 1 pt-separated topbar inside the panel content.
-    let content: Box<dyn Element> =
-        if kind == SideTabKind::Review
-            || kind == SideTabKind::Browser
-            || kind == SideTabKind::Overview
-            || start_surface
-        {
-            content
-        } else {
-            let topbar = side_tab_topbar(app, state, actions, kind);
-            // The Agent tab shares the main chat's own pane frame: the outer
-            // area gauge plus the pane card's gutter, and nothing more. The
-            // old `+ 8` was an Agent-only inner inset, which pushed its
-            // composer up and in from the lane the main composer uses: the
-            // two inputs no longer met on the same bottom or side edges.
-            let inner_pad = match kind {
-                SideTabKind::Terminal => EdgeInsets::new(0.0, 0.0, 0.0, 0.0),
-                // The Agent tab is the main chat surface in the panel: the
-                // pane content is flush to the panel edges, exactly like a
-                // main pane, so its composer shares the main composer's
-                // baseline. No second inner frame.
-                SideTabKind::Agent => EdgeInsets::new(0.0, 0.0, 0.0, 0.0),
-                // The file tab owns its own 6 px markdown inset and a flush
-                // tree column; the tab wrapper must not add a second frame.
-                SideTabKind::FileTab => EdgeInsets::new(0.0, 0.0, 0.0, 0.0),
-                _ => EdgeInsets::uniform(
-                    crate::ui::panes::PANE_AREA_INSET + crate::ui::panes::PANE_INSET + 8.0,
-                ),
-            };
-            let mut column = Flex::column()
-                .with_main_axis_size(MainAxisSize::Max)
-                .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-                .with_child(topbar)
-                .with_child(Divider::horizontal().finish());
-            column = column.with_child(
-                Expanded::new(Container::new(content).with_padding(inner_pad).finish()).finish(),
-            );
-            column.finish()
+    let content: Box<dyn Element> = if kind == SideTabKind::Review
+        || kind == SideTabKind::Browser
+        || kind == SideTabKind::Overview
+        || start_surface
+    {
+        content
+    } else {
+        let topbar = side_tab_topbar(app, state, actions, kind);
+        // The Agent tab shares the main chat's own pane frame: the outer
+        // area gauge plus the pane card's gutter, and nothing more. The
+        // old `+ 8` was an Agent-only inner inset, which pushed its
+        // composer up and in from the lane the main composer uses: the
+        // two inputs no longer met on the same bottom or side edges.
+        let inner_pad = match kind {
+            SideTabKind::Terminal => EdgeInsets::new(0.0, 0.0, 0.0, 0.0),
+            // The Agent tab is the main chat surface in the panel: the
+            // pane content is flush to the panel edges, exactly like a
+            // main pane, so its composer shares the main composer's
+            // baseline. No second inner frame.
+            SideTabKind::Agent => EdgeInsets::new(0.0, 0.0, 0.0, 0.0),
+            // The file tab owns its own 6 px markdown inset and a flush
+            // tree column; the tab wrapper must not add a second frame.
+            SideTabKind::FileTab => EdgeInsets::new(0.0, 0.0, 0.0, 0.0),
+            _ => EdgeInsets::uniform(
+                crate::ui::panes::PANE_AREA_INSET + crate::ui::panes::PANE_INSET + 8.0,
+            ),
         };
+        let mut column = Flex::column()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_child(topbar)
+            .with_child(Divider::horizontal().finish());
+        column = column.with_child(
+            Expanded::new(Container::new(content).with_padding(inner_pad).finish()).finish(),
+        );
+        column.finish()
+    };
     // A horizontal swipe on the content steps the strip; vertical travel goes
     // to the mounted surface unchanged.
     // Tab switching is a mouse gesture: the content no longer eats horizontal
@@ -2891,6 +2938,11 @@ fn build_overview_content(
     state: &UiSnapshot,
     actions: &UiActions,
 ) -> Box<dyn Element> {
+    // 1424: "See all" opens the section's own full page; Back returns to the
+    // launcher with its folded last-four lists intact.
+    if let Some(key) = state.overview_section_page.as_deref() {
+        return build_overview_section_page(app, state, actions, key);
+    }
     let pane = state.pane_chat.get(&state.active_pane_id);
     let on_search_change = actions.on_global_search_change.clone();
     let on_search_focus = actions.on_global_search_focus_change.clone();
@@ -2938,22 +2990,19 @@ fn build_overview_content(
         })
         .collect();
     let on_toggle_section = actions.on_toggle_overview_section.clone();
-    let customize = PopupMenu::new(
-        button_small(app, "sliders", "Customize Sections"),
-        items,
-    )
-    .with_title("Customize Sections")
-    .with_keep_open()
-    .with_open(side_panel_menu_open())
-    .with_menu_id("chrome.overview-sections")
-    .with_position(PopupMenuPosition::BelowEnd)
-    .with_max_height(popover::max_height(state.window_size.y))
-    .with_on_select(move |index| {
-        if let Some(title) = SECTION_TITLES.get(index) {
-            (on_toggle_section.borrow_mut())((*title).to_string());
-        }
-    })
-    .finish();
+    let customize = PopupMenu::new(button_small(app, "sliders", "Customize Sections"), items)
+        .with_title("Customize Sections")
+        .with_keep_open()
+        .with_open(side_panel_menu_open())
+        .with_menu_id("chrome.overview-sections")
+        .with_position(PopupMenuPosition::BelowEnd)
+        .with_max_height(popover::max_height(state.window_size.y))
+        .with_on_select(move |index| {
+            if let Some(title) = SECTION_TITLES.get(index) {
+                (on_toggle_section.borrow_mut())((*title).to_string());
+            }
+        })
+        .finish();
     let search_row = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
@@ -3015,8 +3064,7 @@ fn build_overview_content(
                     .collect();
                 if !questions.is_empty() {
                     found = true;
-                    results = results
-                        .with_child(section_header(app, side_title, questions.len()));
+                    results = results.with_child(section_header(app, side_title, questions.len()));
                     let on_side = actions.on_side_tab.clone();
                     for question in questions {
                         let title = question.title.clone();
@@ -3110,9 +3158,7 @@ fn build_overview_content(
                                 .with_child(
                                     Expanded::new(
                                         Flex::column()
-                                            .with_cross_axis_alignment(
-                                                CrossAxisAlignment::Stretch,
-                                            )
+                                            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
                                             .with_child(
                                                 Text::new(label)
                                                     .with_font_size(12.0)
@@ -3210,120 +3256,71 @@ fn build_overview_content(
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
         .with_spacing(4.0);
 
-    // 639/640: the side-panel Agent conversation's real questions, newest
-    // last. The newest one is the question the side tab has open, marked
-    // "Open"; the section shows its last four rows until "See all" expands it.
+    // 639/640/1423: the side-panel Agent conversation's real questions. The
+    // section draws the sidebar conversation card's anatomy (same row height,
+    // radius, padding and type), keeps the last four, and its "See all" opens
+    // the section's full, scrollable page.
     if state.overview_section_enabled("Side Questions") && !state.side_questions.is_empty() {
-        let expanded = state
-            .overview_expanded_sections
-            .iter()
-            .any(|key| key == OVERVIEW_SIDE_QUESTIONS_SEE_ALL);
         let total = state.side_questions.len();
-        let first = if expanded || total <= 4 { 0 } else { total - 4 };
-        sections = sections.with_child(
-            Container::new(section_header(app, "Side Questions", total))
-                .with_padding(EdgeInsets::new(0.0, 12.0, 0.0, 0.0))
-                .finish(),
-        );
+        let first = if total <= 4 { 0 } else { total - 4 };
+        let mut rows: Vec<Box<dyn Element>> = Vec::new();
         for question in &state.side_questions[first..] {
             let on_side_tab = on_side_tab.clone();
-            let mut line = Flex::row()
-                .with_main_axis_size(MainAxisSize::Max)
-                .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                .with_spacing(10.0)
-                .with_child(
-                    Icon::new("side-question")
-                        .with_size(15.0)
-                        .with_theme_color(ColorToken::Muted, app)
-                        .finish(),
-                )
-                .with_child(
-                    Expanded::new(
-                        Text::new(question.title.clone())
-                            .with_font_size(13.0)
-                            .with_theme_color(ColorToken::Text, app)
-                            .with_max_lines(1)
-                            .finish(),
-                    )
-                    .finish(),
-                );
-            if question.active {
-                line = line.with_child(
-                    Text::new("Open")
-                        .with_font_size(12.5)
-                        .with_theme_color(ColorToken::Muted, app)
-                        .with_max_lines(1)
-                        .finish(),
-                );
-            }
-            sections = sections.with_child(
-                HoverRow::new(line.finish())
-                    .with_padding(EdgeInsets::new(6.0, 4.0, 6.0, 4.0))
-                    .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
-                    .with_on_click(move || {
-                        (on_side_tab.borrow_mut())(SideTabAction::Add(SideTabKind::Agent))
-                    })
-                    .finish(),
-            );
+            let meta = question.active.then(|| "Open".to_string());
+            rows.push(overview_icon_card(
+                app,
+                "side-question",
+                question.title.clone(),
+                meta,
+                question.active,
+                move || (on_side_tab.borrow_mut())(SideTabAction::Add(SideTabKind::Agent)),
+            ));
         }
         if total > 4 {
-            let on_toggle_see_all = actions.on_toggle_overview_see_all.clone();
-            let key = OVERVIEW_SIDE_QUESTIONS_SEE_ALL.to_string();
-            sections = sections.with_child(
-                OverviewSeeAll::new(app, expanded, move || {
-                    (on_toggle_see_all.borrow_mut())(key.clone())
-                })
-                .finish(),
-            );
+            rows.push(overview_section_see_all(
+                app,
+                state,
+                OVERVIEW_SIDE_QUESTIONS_SEE_ALL,
+                actions.on_open_overview_section_page.clone(),
+            ));
         }
+        sections = sections.with_child(overview_section_block(
+            Container::new(section_header(app, "Side Questions", total))
+                .with_padding(EdgeInsets::new(12.0, 12.0, 0.0, 0.0))
+                .finish(),
+            rows,
+        ));
     }
 
     let subagents: Vec<_> = pane
         .map(|pane| pane.sub_agents.values().cloned().collect())
         .unwrap_or_default();
     if !subagents.is_empty() {
-        sections = sections.with_child(
-            Container::new(section_header(app, "Subagents", subagents.len()))
-                .with_padding(EdgeInsets::new(0.0, 12.0, 0.0, 0.0))
-                .finish(),
-        );
+        let mut rows: Vec<Box<dyn Element>> = Vec::new();
         for row in &subagents {
             let open = actions.on_open_sub_agent.clone();
             let active = state.active_pane_id;
             let child = row.child_id.clone();
             let (mark, token) = row.status_affordance();
-            let line = Flex::row()
-                .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                .with_spacing(8.0)
-                .with_child(
-                    Text::new(mark)
-                        .with_font_size(11.0)
-                        .with_theme_color(token, app)
-                        .finish(),
-                )
-                .with_child(
-                    Text::new(if row.description.trim().is_empty() {
-                        row.subagent_type.clone()
-                    } else {
-                        row.description.clone()
-                    })
-                    .with_font_size(12.0)
-                    .with_theme_color(ColorToken::Text, app)
-                    .finish(),
-                )
-                .finish();
-            sections = sections.with_child(
-                HoverRow::new(line)
-                    .with_padding(EdgeInsets::new(4.0, 4.0, 4.0, 4.0))
-                    .with_corner_radius(6.0)
-                    .with_on_click(move || (open.borrow_mut())(active, child.clone()))
-                    .finish(),
-            );
+            let title = if row.description.trim().is_empty() {
+                row.subagent_type.clone()
+            } else {
+                row.description.clone()
+            };
+            rows.push(overview_mark_card(app, mark, token, title, move || {
+                (open.borrow_mut())(active, child.clone())
+            }));
         }
+        sections = sections.with_child(overview_section_block(
+            Container::new(section_header(app, "Subagents", subagents.len()))
+                .with_padding(EdgeInsets::new(12.0, 12.0, 0.0, 0.0))
+                .finish(),
+            rows,
+        ));
     }
 
-    // 639: the active pane's actual running tasks. The list is live work, not
-    // a placeholder; only the last four rows are drawn until "See all".
+    // 639/1423: the active pane's actual running tasks, on the same card
+    // anatomy and with a "See all" that opens every task in the section page.
     let tasks: Vec<_> = state
         .pane_live_work
         .get(&active)
@@ -3335,80 +3332,82 @@ fn build_overview_content(
         })
         .unwrap_or_default();
     if state.overview_section_enabled("Background Tasks") && !tasks.is_empty() {
-        let expanded = state
-            .overview_expanded_sections
-            .iter()
-            .any(|key| key == OVERVIEW_TASKS_SEE_ALL);
         let total = tasks.len();
-        let first = if expanded || total <= 4 { 0 } else { total - 4 };
-        sections = sections.with_child(
-            Container::new(section_header(app, "Background Tasks", total))
-                .with_padding(EdgeInsets::new(0.0, 12.0, 0.0, 0.0))
-                .finish(),
-        );
+        let first = if total <= 4 { 0 } else { total - 4 };
+        let mut rows: Vec<Box<dyn Element>> = Vec::new();
         for task in &tasks[first..] {
             let text = task.description.to_ascii_lowercase();
             // 615: the running task uses the terminal-2 glyph with a blinking
             // cursor bar; a failed command uses circle-x; an elapsed/timed task
             // shows the timer glyph.
-            let (icon, trailing) = if text.contains("fail") || text.contains("error") {
-                ("circle-x", None)
+            let icon = if text.contains("fail") || text.contains("error") {
+                "circle-x"
             } else if text.contains("elapsed") || text.contains("timed") {
-                ("timer", Some("timer"))
+                "timer"
             } else {
-                ("terminal-2", None)
+                "terminal-2"
             };
             let on_side_tab = on_side_tab.clone();
-            sections = sections.with_child(
-                HoverRow::new(panel_row(app, icon, &task.description, false, trailing))
-                    .with_padding(EdgeInsets::new(6.0, 4.0, 6.0, 4.0))
-                    .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
-                    .with_on_click(move || {
-                        (on_side_tab.borrow_mut())(SideTabAction::Add(SideTabKind::TaskOutput))
-                    })
-                    .finish(),
-            );
+            rows.push(overview_icon_card(
+                app,
+                icon,
+                task.description.clone(),
+                None,
+                false,
+                move || (on_side_tab.borrow_mut())(SideTabAction::Add(SideTabKind::TaskOutput)),
+            ));
         }
         if total > 4 {
-            let on_toggle_see_all = actions.on_toggle_overview_see_all.clone();
-            let key = OVERVIEW_TASKS_SEE_ALL.to_string();
-            sections = sections.with_child(
-                OverviewSeeAll::new(app, expanded, move || {
-                    (on_toggle_see_all.borrow_mut())(key.clone())
-                })
-                .finish(),
-            );
+            rows.push(overview_section_see_all(
+                app,
+                state,
+                OVERVIEW_TASKS_SEE_ALL,
+                actions.on_open_overview_section_page.clone(),
+            ));
         }
+        sections = sections.with_child(overview_section_block(
+            Container::new(section_header(app, "Background Tasks", total))
+                .with_padding(EdgeInsets::new(12.0, 12.0, 0.0, 0.0))
+                .finish(),
+            rows,
+        ));
     }
 
     // The conversation's real Markdown documents. A zero-item section is
     // hidden entirely (909), and Customize Sections can switch it off.
     let total = state.artifacts.len();
-    let expanded = state
-        .overview_expanded_sections
-        .iter()
-        .any(|key| key == OVERVIEW_ARTIFACTS_SEE_ALL);
     if state.overview_section_enabled("Artifacts") && total > 0 {
-        sections = sections.with_child(
-            Container::new(section_header(app, "Artifacts", total))
-                .with_padding(EdgeInsets::new(0.0, 12.0, 0.0, 0.0))
-                .finish(),
-        );
-        let shown = if expanded || total <= 4 { total } else { 4 };
-        for artifact in state.artifacts.iter().take(shown) {
+        let mut rows: Vec<Box<dyn Element>> = Vec::new();
+        for artifact in state.artifacts.iter().take(4.min(total)) {
             let on_open = actions.on_open_artifact.clone();
-            sections = sections.with_child(artifact_row(app, artifact, on_open));
+            let path = artifact.path.clone();
+            let meta = artifact
+                .plan
+                .as_ref()
+                .map(|plan| format!("{}/{}", plan.done_count(), plan.total()));
+            rows.push(overview_icon_card(
+                app,
+                "file",
+                artifact.title.clone(),
+                meta,
+                false,
+                move || (on_open.borrow_mut())(path.clone()),
+            ));
         }
         if total > 4 {
-            let on_toggle_see_all = actions.on_toggle_overview_see_all.clone();
-            let key = OVERVIEW_ARTIFACTS_SEE_ALL.to_string();
-            sections = sections.with_child(
-                OverviewSeeAll::new(app, expanded, move || {
-                    (on_toggle_see_all.borrow_mut())(key.clone())
-                })
-                .finish(),
-            );
+            rows.push(overview_section_see_all(
+                app,
+                state,
+                OVERVIEW_ARTIFACTS_SEE_ALL,
+                actions.on_open_overview_section_page.clone(),
+            ));
         }
+        sections = sections.with_child(overview_section_block(
+            Container::new(section_header(app, "Artifacts", total))
+                .with_padding(EdgeInsets::new(12.0, 12.0, 0.0, 0.0))
+                .finish(),
+            rows,
+        ));
     }
 
     // 641: the search field and kebab are the pinned header; everything below
@@ -3470,6 +3469,178 @@ fn build_overview_content(
         .with_child(header)
         .with_child(Expanded::new(list).finish())
         .finish()
+}
+
+/// 1424: one section's full list/page. The header (Back + title + count) is
+/// pinned; every item scrolls under it, on the same conversation-card anatomy
+/// the launcher's folded rows use. An empty section still states so honestly.
+fn build_overview_section_page(
+    app: &AppContext,
+    state: &UiSnapshot,
+    actions: &UiActions,
+    key: &str,
+) -> Box<dyn Element> {
+    let mut rows: Vec<Box<dyn Element>> = Vec::new();
+    let mut empty = None;
+    let (title, count) = match key {
+        OVERVIEW_SIDE_QUESTIONS_SEE_ALL => {
+            let on_side = actions.on_side_tab.clone();
+            for question in &state.side_questions {
+                let on_side = on_side.clone();
+                rows.push(overview_icon_card(
+                    app,
+                    "side-question",
+                    question.title.clone(),
+                    question.active.then(|| "Open".to_string()),
+                    question.active,
+                    move || (on_side.borrow_mut())(SideTabAction::Add(SideTabKind::Agent)),
+                ));
+            }
+            if rows.is_empty() {
+                empty = Some("No side questions");
+            }
+            ("Side Questions", state.side_questions.len())
+        }
+        OVERVIEW_TASKS_SEE_ALL => {
+            let tasks: Vec<_> = state
+                .pane_live_work
+                .get(&state.active_pane_id)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter(|item| item.kind == crate::state::PaneWorkKind::Task)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let on_side = actions.on_side_tab.clone();
+            for task in &tasks {
+                let text = task.description.to_ascii_lowercase();
+                let icon = if text.contains("fail") || text.contains("error") {
+                    "circle-x"
+                } else if text.contains("elapsed") || text.contains("timed") {
+                    "timer"
+                } else {
+                    "terminal-2"
+                };
+                let on_side = on_side.clone();
+                rows.push(overview_icon_card(
+                    app,
+                    icon,
+                    task.description.clone(),
+                    None,
+                    false,
+                    move || (on_side.borrow_mut())(SideTabAction::Add(SideTabKind::TaskOutput)),
+                ));
+            }
+            if rows.is_empty() {
+                empty = Some("No background tasks");
+            }
+            ("Background Tasks", tasks.len())
+        }
+        OVERVIEW_ARTIFACTS_SEE_ALL => {
+            let on_open = actions.on_open_artifact.clone();
+            for artifact in &state.artifacts {
+                let on_open = on_open.clone();
+                let path = artifact.path.clone();
+                let meta = artifact
+                    .plan
+                    .as_ref()
+                    .map(|plan| format!("{}/{}", plan.done_count(), plan.total()));
+                rows.push(overview_icon_card(
+                    app,
+                    "file",
+                    artifact.title.clone(),
+                    meta,
+                    false,
+                    move || (on_open.borrow_mut())(path.clone()),
+                ));
+            }
+            if rows.is_empty() {
+                empty = Some("No artifacts");
+            }
+            ("Artifacts", state.artifacts.len())
+        }
+        _ => {
+            empty = Some("Nothing here yet");
+            ("Section", 0)
+        }
+    };
+
+    let on_close = actions.on_close_overview_section_page.clone();
+    let back_focus =
+        state.overview_focus_key.borrow().as_deref() == Some(OVERVIEW_SECTION_BACK_FOCUS);
+    let back = HoverRow::new(
+        Flex::row()
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(SIDEBAR_LABEL_GAP)
+            .with_child(
+                Icon::new("arrow-left")
+                    .with_size(14.0)
+                    .with_theme_color(ColorToken::Text, app)
+                    .finish(),
+            )
+            .with_child(
+                Text::new("Back")
+                    .with_font_size(13.0)
+                    .with_theme_color(ColorToken::Text, app)
+                    .finish(),
+            )
+            .finish(),
+    )
+    .with_padding(EdgeInsets::new(8.0, 4.0, 10.0, 4.0))
+    .with_corner_radius(SIDEBAR_ROW_RADIUS)
+    .with_selected(back_focus)
+    .with_on_click(move || (on_close.borrow_mut())())
+    .finish();
+    let header = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(SIDEBAR_TRAILING_GAP)
+        .with_child(back)
+        .with_child(
+            Text::new(title)
+                .with_font_size(SIDEBAR_TITLE_SIZE)
+                .with_line_height(SIDEBAR_TITLE_LINE / SIDEBAR_TITLE_SIZE)
+                .with_weight(FontWeight::Medium)
+                .with_theme_color(ColorToken::Text, app)
+                .with_max_lines(1)
+                .finish(),
+        )
+        .with_child(overview_card_meta(app, count.to_string()))
+        .with_child(Spacer::new().finish())
+        .finish();
+    let mut list = Flex::column()
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .with_spacing(SIDEBAR_ROW_GAP);
+    for row in rows {
+        list = list.with_child(row);
+    }
+    if let Some(empty) = empty {
+        list = list.with_child(
+            Container::new(muted_line(app, empty))
+                .with_padding(EdgeInsets::new(12.0, 8.0, 12.0, 8.0))
+                .finish(),
+        );
+    }
+    let list = Scrollable::new(list.finish(), Axis::Vertical)
+        .with_state(state.overview_scroll.clone())
+        .finish();
+    Container::new(
+        Flex::column()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_spacing(10.0)
+            .with_child(header)
+            .with_child(Expanded::new(list).finish())
+            .finish(),
+    )
+    .with_padding(EdgeInsets::new(
+        OVERVIEW_HEADER_PADDING,
+        OVERVIEW_HEADER_PADDING,
+        OVERVIEW_HEADER_PADDING,
+        OVERVIEW_LIST_BOTTOM,
+    ))
+    .finish()
 }
 
 /// Frame one side-tab topbar row at the shared height and centre it on the
@@ -3694,9 +3865,8 @@ fn side_tab_topbar(
             // 1318: the topbar title is the clickable path breadcrumb row, not
             // one truncated string.
             if !path.is_empty() {
-                let breadcrumbs = super::file_breadcrumbs::build_file_breadcrumbs(
-                    app, state, actions, &path,
-                );
+                let breadcrumbs =
+                    super::file_breadcrumbs::build_file_breadcrumbs(app, state, actions, &path);
                 // 1359: the open file's topbar is one of its surfaces: a
                 // secondary press on the path offers Copy file path and the
                 // platform reveal.
@@ -3745,10 +3915,14 @@ fn side_tab_topbar(
                 let on_markdown = actions.on_toggle_markdown_preview.clone();
                 Tooltip::new(
                     TopbarButton::new(
-                        Icon::new(if state.side_file_formatted { "eye" } else { "code" })
-                            .with_size(14.0)
-                            .with_theme_color(ColorToken::Text, app)
-                            .finish(),
+                        Icon::new(if state.side_file_formatted {
+                            "eye"
+                        } else {
+                            "code"
+                        })
+                        .with_size(14.0)
+                        .with_theme_color(ColorToken::Text, app)
+                        .finish(),
                     )
                     .with_size(24.0)
                     .with_corner_radius(6.0)
@@ -4126,95 +4300,98 @@ fn side_tasks_rail(app: &AppContext, state: &UiSnapshot, actions: &UiActions) ->
         .get(&state.active_pane_id)
         .cloned()
         .unwrap_or_default();
-    // 359: no tasks means no Background Tasks heading at all.
-    if !tasks.is_empty() {
-        column = column.with_child(
-            Container::new(muted_line(app, "Background Tasks"))
-                .with_padding(EdgeInsets::new(12.0, 0.0, 0.0, 0.0))
-                .finish(),
-        );
-    }
-    for task in &tasks {
-        let icon = if task.description.contains("failed") {
-            "x-circle"
-        } else if task.description.contains("finished") || task.description.contains("done") {
-            "check"
+    let artifact_total = state.artifacts.len();
+    if !tasks.is_empty() || artifact_total > 0 {
+        let mut body = Flex::column()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_spacing(SIDEBAR_ROW_GAP);
+        // 359/1423: no tasks means no heading at all; when there are tasks the
+        // rows are the same conversation-card anatomy the Overview uses.
+        if !tasks.is_empty() {
+            body = body.with_child(
+                Container::new(muted_line(app, "Background Tasks"))
+                    .with_padding(EdgeInsets::new(12.0, 8.0, 0.0, 2.0))
+                    .finish(),
+            );
+            let on_side = actions.on_side_tab.clone();
+            for task in &tasks {
+                let icon = if task.description.contains("failed") {
+                    "circle-x"
+                } else if task.description.contains("finished") || task.description.contains("done")
+                {
+                    "check"
+                } else {
+                    "terminal-2"
+                };
+                let on_side = on_side.clone();
+                body = body.with_child(overview_icon_card(
+                    app,
+                    icon,
+                    task.description.clone(),
+                    None,
+                    false,
+                    move || (on_side.borrow_mut())(SideTabAction::Add(SideTabKind::TaskOutput)),
+                ));
+            }
         } else {
-            "terminal-input"
-        };
-        column = column.with_child(
-            HoverRow::new(
-                Flex::row()
-                    .with_main_axis_size(MainAxisSize::Max)
-                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                    .with_spacing(7.0)
-                    .with_child(
-                        Icon::new(icon)
-                            .with_size(12.0)
-                            .with_theme_color(ColorToken::Muted, app)
-                            .finish(),
-                    )
-                    .with_child(
-                        Expanded::new(
-                            Text::new(task.description.clone())
-                                .with_font_size(11.5)
-                                .with_theme_color(ColorToken::Text, app)
-                                .with_max_lines(1)
-                                .finish(),
-                        )
-                        .finish(),
-                    )
+            body = body.with_child(
+                Container::new(muted_line(app, "No background tasks"))
+                    .with_padding(EdgeInsets::new(12.0, 4.0, 8.0, 4.0))
                     .finish(),
-            )
-            .with_padding(EdgeInsets::new(5.0, 8.0, 5.0, 8.0))
-            .finish(),
-        );
-    }
-    if tasks.is_empty() {
-        column = column.with_child(
-            Container::new(muted_line(app, "No background tasks"))
-                .with_padding(EdgeInsets::new(4.0, 8.0, 4.0, 8.0))
-                .finish(),
-        );
-    }
-    // The conversation's real Markdown documents, the rail's third section.
-    // The same count and last-four rule the Overview applies.
-    let artifacts = &state.artifacts;
-    let total = artifacts.len();
-    // The rail only shows Artifacts when there is at least one: no empty
-    // heading/placeholder in the side panel (the Overview keeps its hint).
-    if total > 0 {
-    column = column.with_child(
-        Container::new(section_header(app, "Artifacts", total))
-            .with_padding(EdgeInsets::new(12.0, 8.0, 4.0, 8.0))
-            .finish(),
-    );
-        let expanded = state
-            .overview_expanded_sections
-            .iter()
-            .any(|key| key == OVERVIEW_ARTIFACTS_SEE_ALL);
-        let shown = if expanded || total <= 4 { total } else { 4 };
-        for artifact in artifacts.iter().take(shown) {
-            column = column.with_child(artifact_row(
-                app,
-                artifact,
-                actions.on_open_artifact.clone(),
-            ));
-        }
-        if total > 4 {
-            let on_toggle_see_all = actions.on_toggle_overview_see_all.clone();
-            let key = OVERVIEW_ARTIFACTS_SEE_ALL.to_string();
-            column = column.with_child(
-                Container::new(
-                    OverviewSeeAll::new(app, expanded, move || {
-                        (on_toggle_see_all.borrow_mut())(key.clone())
-                    })
-                    .finish(),
-                )
-                .with_padding(EdgeInsets::new(0.0, 8.0, 0.0, 8.0))
-                .finish(),
             );
         }
+        // The conversation's real Markdown documents, the rail's third section.
+        // The same count and last-four rule the Overview applies; the rail only
+        // shows it when there is at least one document.
+        if artifact_total > 0 {
+            body = body.with_child(
+                Container::new(section_header(app, "Artifacts", artifact_total))
+                    .with_padding(EdgeInsets::new(12.0, 8.0, 4.0, 2.0))
+                    .finish(),
+            );
+            let on_open = actions.on_open_artifact.clone();
+            for artifact in state.artifacts.iter().take(4.min(artifact_total)) {
+                let on_open = on_open.clone();
+                let path = artifact.path.clone();
+                let meta = artifact
+                    .plan
+                    .as_ref()
+                    .map(|plan| format!("{}/{}", plan.done_count(), plan.total()));
+                body = body.with_child(overview_icon_card(
+                    app,
+                    if artifact.plan.is_some() {
+                        "flat-list"
+                    } else {
+                        "file"
+                    },
+                    artifact.title.clone(),
+                    meta,
+                    false,
+                    move || (on_open.borrow_mut())(path.clone()),
+                ));
+            }
+            if artifact_total > 4 {
+                let on_open_page = actions.on_open_overview_section_page.clone();
+                let key = OVERVIEW_ARTIFACTS_SEE_ALL.to_string();
+                body = body.with_child(
+                    Padding::new(
+                        OverviewSeeAll::new(app, move || (on_open_page.borrow_mut())(key.clone()))
+                            .with_focused(
+                                state.overview_focus_key.borrow().as_deref()
+                                    == Some(
+                                        overview_see_all_focus_key(OVERVIEW_ARTIFACTS_SEE_ALL)
+                                            .as_str(),
+                                    ),
+                            )
+                            .finish(),
+                        EdgeInsets::new(12.0, 0.0, 0.0, 0.0),
+                    )
+                    .finish(),
+                );
+            }
+        }
+        column = column.with_child(body.finish());
     }
     let scroll = Scrollable::new(column.finish(), Axis::Vertical).finish();
     let rail = Flex::column()
@@ -4280,53 +4457,139 @@ fn panel_row(
     row.finish()
 }
 
-/// One artifact row: the same anatomy as a Side Question row — a muted file
-/// mark and the document's title, no path and no timestamp. The whole row is
-/// the open target and follows the same hover rules.
-fn artifact_row(
-    app: &AppContext,
-    artifact: &crate::state::Artifact,
-    on_open: Rc<RefCell<dyn FnMut(String)>>,
+/// 1423: one card row inside an Overview section, on exactly the anatomy of a
+/// sidebar conversation card: a 32 pt row, the card inset 3 pt from the row box
+/// with a 12 pt radius, 9/8 pt inner padding, the 20 pt title line and the
+/// sidebar's own Hover/Selected tokens. It has no geometry of its own.
+pub(crate) fn overview_card_row(
+    content: Box<dyn Element>,
+    selected: bool,
+    on_click: impl FnMut() + 'static,
 ) -> Box<dyn Element> {
-    let path = artifact.path.clone();
-    let is_plan = artifact.plan.is_some();
-    let mut line = Flex::row()
+    let vertical = (SIDEBAR_ROW_HEIGHT - SIDEBAR_LEADING_SLOT_H) / 2.0;
+    Padding::new(
+        HoverRow::new(content)
+            .with_padding(EdgeInsets::new(
+                SIDEBAR_ROW_PADDING_START,
+                vertical,
+                SIDEBAR_ROW_PADDING_END,
+                vertical,
+            ))
+            .with_corner_radius(SIDEBAR_ROW_RADIUS)
+            .with_fill_width()
+            .with_selected(selected)
+            .with_on_click(on_click)
+            .finish(),
+        EdgeInsets::new(SIDEBAR_PAINT_INSET, 0.0, SIDEBAR_PAINT_INSET, 0.0),
+    )
+    .finish()
+}
+
+/// 1423: the text hierarchy every section card shares with a conversation
+/// card: a 14 pt/20 pt title and an optional 10 pt/16 pt trailing meta.
+fn overview_card_title(app: &AppContext, text: String) -> Box<dyn Element> {
+    Expanded::new(
+        Text::new(text)
+            .with_font_size(SIDEBAR_TITLE_SIZE)
+            .with_line_height(SIDEBAR_TITLE_LINE / SIDEBAR_TITLE_SIZE)
+            .with_theme_color(ColorToken::Text, app)
+            .with_max_lines(1)
+            .finish(),
+    )
+    .finish()
+}
+
+fn overview_card_meta(app: &AppContext, text: String) -> Box<dyn Element> {
+    Text::new(text)
+        .with_font_size(SIDEBAR_TIME_SIZE)
+        .with_line_height(16.0 / SIDEBAR_TIME_SIZE)
+        .with_theme_color(ColorToken::Muted, app)
+        .with_max_lines(1)
+        .finish()
+}
+
+/// 1423: the three section-card anatomies, all routed through
+/// [`overview_card_row`] so the eyebrow/icon/title/meta columns line up with
+/// the sidebar's leading slot and label grid.
+fn overview_icon_card(
+    app: &AppContext,
+    icon: &'static str,
+    title: String,
+    meta: Option<String>,
+    selected: bool,
+    on_click: impl FnMut() + 'static,
+) -> Box<dyn Element> {
+    let mut row = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_spacing(10.0)
+        .with_spacing(SIDEBAR_LABEL_GAP)
         .with_child(
-            Icon::new(if is_plan { "flat-list" } else { "file" })
-                .with_size(15.0)
+            Icon::new(icon)
+                .with_size(16.0)
                 .with_theme_color(ColorToken::Muted, app)
                 .finish(),
         )
-        .with_child(
-            Expanded::new(
-                Text::new(artifact.title.clone())
-                    .with_font_size(13.0)
-                    .with_theme_color(ColorToken::Text, app)
-                    .with_max_lines(1)
-                    .finish(),
-            )
-            .finish(),
-        );
-    // A plan row states its progress, not a file path: the steps live in the
-    // artifact record and the chat card, and the row's click focuses that card.
-    if let Some(plan) = &artifact.plan {
-        line = line.with_child(
-            Text::new(format!("{}/{}", plan.done_count(), plan.total()))
-                .with_font_size(11.0)
-                .with_theme_color(ColorToken::Muted, app)
-                .with_max_lines(1)
-                .finish(),
-        );
+        .with_child(overview_card_title(app, title));
+    if let Some(meta) = meta {
+        row = row.with_child(overview_card_meta(app, meta));
     }
-    let line = line.finish();
-    HoverRow::new(line)
-        .with_padding(EdgeInsets::new(6.0, 4.0, 6.0, 4.0))
-        .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
-        .with_on_click(move || (on_open.borrow_mut())(path.clone()))
-        .finish()
+    overview_card_row(row.finish(), selected, on_click)
+}
+
+fn overview_mark_card(
+    app: &AppContext,
+    mark: &str,
+    token: ColorToken,
+    title: String,
+    on_click: impl FnMut() + 'static,
+) -> Box<dyn Element> {
+    let row = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(SIDEBAR_LABEL_GAP)
+        .with_child(
+            Text::new(mark)
+                .with_font_size(11.0)
+                .with_theme_color(token, app)
+                .finish(),
+        )
+        .with_child(overview_card_title(app, title))
+        .finish();
+    overview_card_row(row, false, on_click)
+}
+
+/// 1423: a section block, with the sidebar's row gap between cards and the
+/// group gap above/below the whole block.
+fn overview_section_block(
+    header: Box<dyn Element>,
+    rows: Vec<Box<dyn Element>>,
+) -> Box<dyn Element> {
+    let mut block = Flex::column()
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .with_spacing(SIDEBAR_ROW_GAP)
+        .with_child(header);
+    for row in rows {
+        block = block.with_child(row);
+    }
+    block.finish()
+}
+
+fn overview_section_see_all(
+    app: &AppContext,
+    state: &UiSnapshot,
+    section: &str,
+    on_open: Rc<RefCell<dyn FnMut(String)>>,
+) -> Box<dyn Element> {
+    let key = section.to_string();
+    let focus_key = overview_see_all_focus_key(section);
+    let focused = state.overview_focus_key.borrow().as_deref() == Some(focus_key.as_str());
+    Padding::new(
+        OverviewSeeAll::new(app, move || (on_open.borrow_mut())(key.clone()))
+            .with_focused(focused)
+            .finish(),
+        EdgeInsets::new(12.0, 0.0, 0.0, 0.0),
+    )
+    .finish()
 }
 
 fn section_header(app: &AppContext, label: &str, count: usize) -> Box<dyn Element> {

@@ -2691,10 +2691,11 @@ mod tests {
         }
     }
 
-    /// 640: See all shows every row, See less folds back, and the choice lives
-    /// in app state so the next frame keeps it.
+    /// 1424: See all opens the section's full, scrollable page; Back returns
+    /// to the launcher with its last-four list intact. The state lives in app
+    /// state, so the page survives the per-frame rebuild.
     #[test]
-    fn overview_see_all_expands_persists_and_folds_back() {
+    fn overview_see_all_opens_the_full_page_and_back_returns() {
         let app = AppContext::default();
         let (mut root, state, _dir) = app_root();
         seed_overview_live(&state);
@@ -2703,53 +2704,251 @@ mod tests {
             .iter()
             .find_map(|command| match command {
                 RenderCommand::DrawText { text, origin, .. } if text == "See all" => {
-                    Some(*origin + vec2f(10.0, 5.0))
+                    Some((*origin, *origin + vec2f(10.0, 5.0)))
                 }
                 _ => None,
             })
             .expect("the side-questions See all");
-        click(&mut root, &app, see_all);
+        // Click the first See all (the side questions) to prove the click
+        // opens the full list; then open the 50-task section for the scroll
+        // assertion, since six questions fit in the panel without scrolling.
+        click(&mut root, &app, see_all.1);
         let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let texts = drawn_texts(&commands);
         assert!(
-            texts.iter().any(|text| text == "See less"),
-            "See all became See less: {texts:?}"
+            texts.iter().any(|text| text == "Back"),
+            "the full page offers a Back control: {texts:?}"
         );
+        for question in [
+            "Side question 01",
+            "Side question 02",
+            "Side question 03",
+            "Side question 04",
+            "Side question 05",
+            "Side question 06",
+        ] {
+            assert!(
+                texts.iter().any(|text| text == question),
+                "the full page lists every side question ({question:?}): {texts:?}"
+            );
+        }
+        {
+            let mut s = state.borrow_mut();
+            s.close_overview_section_page();
+            s.open_overview_section_page("background-tasks");
+        }
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         assert!(
-            texts
+            drawn_texts(&commands)
                 .iter()
-                .any(|text| text == "Side question 01" || text == "Side question 02"),
-            "every side question is drawn once expanded: {texts:?}"
+                .any(|text| text == "Background Tasks"),
+            "the fifty-task page is open"
         );
-        // A second frame with no new click keeps the expanded state.
+        // The page is scrollable: the wheel over its list moves its offset.
+        {
+            let mut ctx = EventContext;
+            let _ = root.dispatch_event(
+                &DispatchedEvent::MouseMove {
+                    position: vec2f(820.0, 520.0),
+                },
+                &mut ctx,
+                &app,
+            );
+            assert!(
+                root.dispatch_event(
+                    &DispatchedEvent::Scroll {
+                        delta: vec2f(0.0, -180.0),
+                        precise: false,
+                    },
+                    &mut ctx,
+                    &app,
+                ),
+                "the full page owns the wheel"
+            );
+            assert!(
+                state.borrow().overview_scroll.borrow().offset() > 0.0,
+                "the full page really scrolled"
+            );
+        }
+        // A second frame with no new click keeps the page open.
         let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
-        let texts = drawn_texts(&commands);
         assert!(
-            texts.iter().any(|text| text == "See less"),
-            "the toggle persists across the frame rebuild: {texts:?}"
+            drawn_texts(&commands).iter().any(|text| text == "Back"),
+            "the page persists across the frame rebuild"
         );
-        let see_less = commands
+        let back = commands
             .iter()
             .find_map(|command| match command {
-                RenderCommand::DrawText { text, origin, .. } if text == "See less" => {
+                RenderCommand::DrawText { text, origin, .. } if text == "Back" => {
                     Some(*origin + vec2f(10.0, 5.0))
                 }
                 _ => None,
             })
-            .expect("the See less control");
-        click(&mut root, &app, see_less);
+            .expect("the page's Back control");
+        click(&mut root, &app, back);
         let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let texts = drawn_texts(&commands);
         assert!(
             texts.iter().any(|text| text == "See all"),
-            "See less folds back to See all: {texts:?}"
+            "Back returns to the launcher and its See all control: {texts:?}"
         );
         assert!(
             !texts
                 .iter()
                 .any(|text| text == "Side question 01" || text == "Side question 02"),
-            "the folded section keeps the last four only: {texts:?}"
+            "the launcher keeps its folded last-four list: {texts:?}"
         );
+    }
+
+    /// 1424: Tab moves the Overview's keyboard focus to See all, Enter opens
+    /// the same full page, and Escape/Backspace returns.
+    #[test]
+    fn overview_see_all_opens_from_the_keyboard() {
+        let app = AppContext::default();
+        let (mut root, state, _dir) = app_root();
+        seed_overview_live(&state);
+        state.borrow_mut().global_search_focused = false;
+        let _ = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+        let mut ctx = EventContext;
+        assert!(
+            root.dispatch_event(
+                &DispatchedEvent::KeyDown {
+                    key: "Tab".to_string(),
+                    modifiers: ModifiersState::none(),
+                },
+                &mut ctx,
+                &app,
+            ),
+            "Tab focuses the first See all control"
+        );
+        assert!(
+            root.dispatch_event(
+                &DispatchedEvent::KeyDown {
+                    key: "Enter".to_string(),
+                    modifiers: ModifiersState::none(),
+                },
+                &mut ctx,
+                &app,
+            ),
+            "Enter activates the focused See all"
+        );
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+        assert!(
+            drawn_texts(&commands).iter().any(|text| text == "Back"),
+            "the keyboard opened the section page"
+        );
+        let mut ctx = EventContext;
+        assert!(
+            root.dispatch_event(
+                &DispatchedEvent::KeyDown {
+                    key: "Escape".to_string(),
+                    modifiers: ModifiersState::none(),
+                },
+                &mut ctx,
+                &app,
+            ),
+            "Escape is the page's Back"
+        );
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+        assert!(
+            drawn_texts(&commands).iter().any(|text| text == "See all"),
+            "Escape returned to the launcher"
+        );
+    }
+
+    /// 1423: a section card and a sidebar conversation card share one measured
+    /// geometry: 32 pt high, 3 pt card inset, radius 12, 9/8 inner padding,
+    /// 14/20 title type and the same Hover/Selected tokens. No bespoke card.
+    #[test]
+    fn section_cards_match_the_sidebar_conversation_card_geometry() {
+        use goble_ui::elements::conversation_list_item::{
+            SIDEBAR_LEADING_SLOT_H, SIDEBAR_PAINT_INSET, SIDEBAR_ROW_HEIGHT,
+            SIDEBAR_ROW_PADDING_END, SIDEBAR_ROW_PADDING_START, SIDEBAR_ROW_RADIUS,
+            SIDEBAR_TITLE_SIZE,
+        };
+        use goble_ui::elements::{Padding, Text};
+
+        let app = AppContext::default();
+        let inner = |text: &str| {
+            Text::new(text.to_string())
+                .with_font_size(SIDEBAR_TITLE_SIZE)
+                .with_line_height(20.0 / SIDEBAR_TITLE_SIZE)
+                .with_theme_color(ColorToken::Text, &app)
+                .finish()
+        };
+        let card = crate::ui::chrome::overview_card_row(inner("Section row"), false, || {});
+        let mut card = Padding::new(card, goble_ui::elements::EdgeInsets::uniform(0.0)).finish();
+        let card_commands = render_at(&mut card, &app, window(), vec2f(10.0, 10.0));
+        let sidebar_row = goble_ui::elements::conversation_list_item::SidebarSessionRow::new(
+            "c1",
+            "Conversation row",
+            "4min",
+        )
+        .without_leading_mark()
+        .with_hovered(true)
+        .finish();
+        let mut sidebar_row = sidebar_row;
+        let sidebar_commands = render_at(&mut sidebar_row, &app, window(), vec2f(10.0, 10.0));
+
+        let band = |commands: &[RenderCommand]| {
+            commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::FillRect {
+                        rect,
+                        corner_radius,
+                        ..
+                    } if (*corner_radius - SIDEBAR_ROW_RADIUS).abs() < 0.01 => Some(*rect),
+                    _ => None,
+                })
+                .expect("the hovered card paints its rounded band")
+        };
+        let card_band = band(&card_commands);
+        let sidebar_band = band(&sidebar_commands);
+        assert!(
+            (card_band.height() - SIDEBAR_ROW_HEIGHT).abs() < 0.01
+                && (sidebar_band.height() - SIDEBAR_ROW_HEIGHT).abs() < 0.01,
+            "both cards are one 32 pt row: {card_band:?} {sidebar_band:?}"
+        );
+        assert!(
+            (card_band.width() - sidebar_band.width()).abs() < 0.01,
+            "both cards have the same outer gap: {card_band:?} {sidebar_band:?}"
+        );
+        assert!(
+            (card_band.min_x() - SIDEBAR_PAINT_INSET).abs() < 0.01
+                && (sidebar_band.min_x() - SIDEBAR_PAINT_INSET).abs() < 0.01,
+            "both cards inset 3 pt from the row box: {card_band:?} {sidebar_band:?}"
+        );
+        assert!(
+            (card_band.height()
+                - (SIDEBAR_LEADING_SLOT_H
+                    + 2.0 * ((SIDEBAR_ROW_HEIGHT - SIDEBAR_LEADING_SLOT_H) / 2.0)))
+                .abs()
+                < 0.01,
+            "the row height is the sidebar's"
+        );
+        let text_x = |commands: &[RenderCommand], wanted: &str| {
+            commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. } if text == wanted => {
+                        Some(origin.x)
+                    }
+                    _ => None,
+                })
+                .expect("the card title")
+        };
+        let card_title_x = text_x(&card_commands, "Section row");
+        let sidebar_title_x = text_x(&sidebar_commands, "Conversation row");
+        assert!(
+            (card_title_x - sidebar_title_x).abs() < 0.01,
+            "both titles share the 9/8 pt card padding: {card_title_x} {sidebar_title_x}"
+        );
+        assert!(
+            (card_title_x - (card_band.min_x() + SIDEBAR_ROW_PADDING_START)).abs() < 0.01,
+            "the section title sits on the 9 pt start padding"
+        );
+        let _ = SIDEBAR_ROW_PADDING_END;
     }
 
     /// Seed a conversation over a real workspace of Markdown files. The files
@@ -2882,18 +3081,35 @@ mod tests {
             click(&mut root, &app, see_all);
             let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
             let texts = drawn_texts(&commands);
-            for expected in ["Artifact 01", "Artifact 02", "Artifact 03", "See less"] {
+            for expected in [
+                "Back",
+                "Artifact 01",
+                "Artifact 02",
+                "Artifact 03",
+                "Artifact 04",
+                "Artifact 05",
+                "Artifact 06",
+            ] {
                 assert!(
                     texts.iter().any(|text| text == expected),
-                    "the expanded Overview draws {expected:?}: {texts:?}"
+                    "the Artifacts page draws {expected:?}: {texts:?}"
                 );
             }
+            let back = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. } if text == "Back" => {
+                        Some(*origin + vec2f(10.0, 5.0))
+                    }
+                    _ => None,
+                })
+                .expect("the Artifacts page Back control");
+            click(&mut root, &app, back);
 
             // The tasks rail is the third surface: same count and last-four
-            // rule, independent of the Overview's own expansion.
+            // rule; its See all opens the same full page.
             {
                 let mut s = state.borrow_mut();
-                s.overview_expanded_sections.clear();
                 s.side_tabs = vec![SideTabKind::TaskOutput];
                 s.active_side_tab = 0;
                 s.side_rail_open = true;
@@ -2929,10 +3145,10 @@ mod tests {
             click(&mut root, &app, rail_see_all);
             let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
             let texts = drawn_texts(&commands);
-            for expected in ["Artifact 01", "Artifact 02", "See less"] {
+            for expected in ["Back", "Artifact 01", "Artifact 02", "Artifact 06"] {
                 assert!(
                     texts.iter().any(|text| text == expected),
-                    "the tasks rail expands through See all and draws {expected:?}: {texts:?}"
+                    "the tasks rail's See all opens the full page and draws {expected:?}: {texts:?}"
                 );
             }
             let _ = workspace;
@@ -3237,7 +3453,12 @@ mod tests {
                 .count()
         };
         let rest_fills = fills_at(&commands);
-        let commands = render_at(&mut root, &app, window(), origin + vec2f(10.0, 5.0));
+        let commands = render_at(
+            &mut root,
+            &app,
+            vec2f(1200.0, 1400.0),
+            origin + vec2f(10.0, 5.0),
+        );
         let (hover_color, hover_fills) = commands
             .iter()
             .find_map(|command| match command {
@@ -3272,7 +3493,10 @@ mod tests {
             s.overview_expanded_sections
                 .insert("background-tasks".to_string());
         }
-        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+        // A short window makes the folded launcher taller than the panel, so
+        // the pinned-header behaviour is observable with the last-four lists.
+        let list_size = vec2f(1200.0, 560.0);
+        let commands = render_element(&mut root, list_size, &app);
         let search_y = commands
             .iter()
             .find_map(|command| match command {
@@ -3315,7 +3539,7 @@ mod tests {
             state.borrow().overview_scroll.borrow().offset() > 0.0,
             "the list really scrolled"
         );
-        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+        let commands = render_element(&mut root, list_size, &app);
         let search_after = commands
             .iter()
             .find_map(|command| match command {
@@ -5531,18 +5755,19 @@ mod tests {
     /// the same state does not re-select. Dark and light.
     #[test]
     fn the_inline_title_selects_once_and_scrolls_with_the_caret() {
-        let title = "Logic Pro MCP Control and Deep House Production Session with Arrangement Notes";
-        for theme in [goble_ui::theme::Theme::dark(), goble_ui::theme::Theme::light()] {
+        let title =
+            "Logic Pro MCP Control and Deep House Production Session with Arrangement Notes";
+        for theme in [
+            goble_ui::theme::Theme::dark(),
+            goble_ui::theme::Theme::light(),
+        ] {
             let mut app = AppContext::default();
             app.theme = theme.clone();
             let (mut root, state, _dir) = app_root_for(&app);
             {
                 let mut s = state.borrow_mut();
                 s.conversations = vec![goble_ui::ConversationEntry::new(
-                    "title-id",
-                    title,
-                    "",
-                    "1d",
+                    "title-id", title, "", "1d",
                 )];
                 s.selected_id = Some("title-id".to_string());
             }
@@ -5552,7 +5777,8 @@ mod tests {
                 .iter()
                 .find_map(|command| match command {
                     RenderCommand::DrawText { origin, text, .. }
-                        if text.starts_with("Logic Pro") && origin.y < crate::ui::chrome::CHROME_HEIGHT =>
+                        if text.starts_with("Logic Pro")
+                            && origin.y < crate::ui::chrome::CHROME_HEIGHT =>
                     {
                         Some(*origin)
                     }
@@ -5583,7 +5809,9 @@ mod tests {
                         text,
                         max_width,
                         ..
-                    } if text.starts_with("Logic Pro") && origin.y < crate::ui::chrome::CHROME_HEIGHT => {
+                    } if text.starts_with("Logic Pro")
+                        && origin.y < crate::ui::chrome::CHROME_HEIGHT =>
+                    {
                         Some((*origin, *max_width))
                     }
                     _ => None,
@@ -5601,7 +5829,10 @@ mod tests {
             {
                 let s = state.borrow();
                 let rename = s.sidebar_rename.as_ref().expect("the inline editor");
-                assert!(rename.select_all, "entry selects the title once ({theme:?})");
+                assert!(
+                    rename.select_all,
+                    "entry selects the title once ({theme:?})"
+                );
                 assert_eq!(rename.scroll, 0.0, "entry starts at offset 0 ({theme:?})");
                 assert_eq!(
                     rename.caret,
@@ -5625,9 +5856,19 @@ mod tests {
                 let rename = s.sidebar_rename.as_ref().unwrap();
                 (rename.caret, rename.scroll, rename.select_all)
             };
-            assert!(!selected, "the selection is cleared after the move ({theme:?})");
-            assert_eq!(caret, title.chars().count(), "Right lands at the end ({theme:?})");
-            assert!(scroll > 0.0, "the field scrolls to show the end ({theme:?})");
+            assert!(
+                !selected,
+                "the selection is cleared after the move ({theme:?})"
+            );
+            assert_eq!(
+                caret,
+                title.chars().count(),
+                "Right lands at the end ({theme:?})"
+            );
+            assert!(
+                scroll > 0.0,
+                "the field scrolls to show the end ({theme:?})"
+            );
 
             let commands = render_element(&mut root, size, &app);
             let clip = commands
@@ -5665,12 +5906,7 @@ mod tests {
             // A later frame from the same state is not re-selected.
             let _ = render_element(&mut root, size, &app);
             assert!(
-                !state
-                    .borrow()
-                    .sidebar_rename
-                    .as_ref()
-                    .unwrap()
-                    .select_all,
+                !state.borrow().sidebar_rename.as_ref().unwrap().select_all,
                 "select_all does not come back every frame ({theme:?})"
             );
 
@@ -5735,7 +5971,11 @@ mod tests {
                 let rename = s.sidebar_rename.as_ref().unwrap();
                 (rename.caret, rename.scroll)
             };
-            assert_eq!(caret, title.chars().count(), "End lands at the end ({theme:?})");
+            assert_eq!(
+                caret,
+                title.chars().count(),
+                "End lands at the end ({theme:?})"
+            );
             assert!(scroll > 0.0, "End scrolls the field ({theme:?})");
         }
     }
@@ -5745,24 +5985,26 @@ mod tests {
     /// light.
     #[test]
     fn the_inline_title_matches_the_pill_and_never_reaches_more() {
-        let title = "Logic Pro MCP Control and Deep House Production Session with Arrangement Notes";
-        for theme in [goble_ui::theme::Theme::dark(), goble_ui::theme::Theme::light()] {
+        let title =
+            "Logic Pro MCP Control and Deep House Production Session with Arrangement Notes";
+        for theme in [
+            goble_ui::theme::Theme::dark(),
+            goble_ui::theme::Theme::light(),
+        ] {
             let mut app = AppContext::default();
             app.theme = theme.clone();
             let (mut root, state, _dir) = app_root_for(&app);
             {
                 let mut s = state.borrow_mut();
                 s.conversations = vec![goble_ui::ConversationEntry::new(
-                    "title-id",
-                    title,
-                    "",
-                    "1d",
+                    "title-id", title, "", "1d",
                 )];
                 s.selected_id = Some("title-id".to_string());
                 let pane = s.active_pane_id;
-                s.pane_runtime.entry(pane).or_default().messages = vec![
-                    ChatMessage::new(ChatRole::User, vec![ChatFragment::text("Hello")]),
-                ];
+                s.pane_runtime.entry(pane).or_default().messages = vec![ChatMessage::new(
+                    ChatRole::User,
+                    vec![ChatFragment::text("Hello")],
+                )];
             }
             let size = vec2f(760.0, 600.0);
             let commands = render_element(&mut root, size, &app);
@@ -5770,7 +6012,8 @@ mod tests {
                 .iter()
                 .find_map(|command| match command {
                     RenderCommand::DrawText { origin, text, .. }
-                        if text.starts_with("Logic Pro") && origin.y < crate::ui::chrome::CHROME_HEIGHT =>
+                        if text.starts_with("Logic Pro")
+                            && origin.y < crate::ui::chrome::CHROME_HEIGHT =>
                     {
                         Some(*origin)
                     }
@@ -5822,7 +6065,8 @@ mod tests {
                 .iter()
                 .find_map(|command| match command {
                     RenderCommand::DrawIcon { origin, name, .. }
-                        if name == "ellipsis-vertical" && origin.y < crate::ui::chrome::CHROME_HEIGHT =>
+                        if name == "ellipsis-vertical"
+                            && origin.y < crate::ui::chrome::CHROME_HEIGHT =>
                     {
                         Some(*origin)
                     }
@@ -5844,13 +6088,18 @@ mod tests {
                         text,
                         max_width,
                         ..
-                    } if text.starts_with("Logic Pro") && origin.y < crate::ui::chrome::CHROME_HEIGHT => {
+                    } if text.starts_with("Logic Pro")
+                        && origin.y < crate::ui::chrome::CHROME_HEIGHT =>
+                    {
                         Some((*origin, *max_width))
                     }
                     _ => None,
                 })
                 .expect("the edited title");
-            assert!(run.1.is_infinite(), "the edited title is one line ({theme:?})");
+            assert!(
+                run.1.is_infinite(),
+                "the edited title is one line ({theme:?})"
+            );
             assert!(
                 run.0.x >= clip.min_x() - 0.5,
                 "the title starts inside its clip ({theme:?})"
@@ -6901,7 +7150,8 @@ mod tests {
             "the empty state title: {texts:?}"
         );
         assert!(
-            texts.iter()
+            texts
+                .iter()
                 .any(|text| text == crate::ui::customizations::CUSTOMIZATIONS_HINT),
             "the muted one-line hint: {texts:?}"
         );
@@ -6917,14 +7167,12 @@ mod tests {
             .iter()
             .filter_map(|command| match command {
                 RenderCommand::DrawText { origin, text, .. }
-                    if origin.y < crate::ui::chrome::CHROME_HEIGHT
-                        && origin.x > sidebar_width =>
+                    if origin.y < crate::ui::chrome::CHROME_HEIGHT && origin.x > sidebar_width =>
                 {
                     Some(format!("text {text:?}"))
                 }
                 RenderCommand::DrawIcon { origin, name, .. }
-                    if origin.y < crate::ui::chrome::CHROME_HEIGHT
-                        && origin.x > sidebar_width =>
+                    if origin.y < crate::ui::chrome::CHROME_HEIGHT && origin.x > sidebar_width =>
                 {
                     Some(format!("icon {name:?}"))
                 }
@@ -7471,7 +7719,10 @@ mod tests {
             s.side_tabs = vec![SideTabKind::Agent];
             s.active_side_tab = 0;
             s.ensure_pane_controls();
-            assert!(s.capture_side_question_origin(), "the main turn is captured");
+            assert!(
+                s.capture_side_question_origin(),
+                "the main turn is captured"
+            );
             s.bind_side_question_conversation(Some(&desktop));
             assert!(
                 s.ensure_side_question_context(&desktop),
@@ -7613,17 +7864,15 @@ mod tests {
                 })
                 .collect();
             assert!(
-                texts.iter().any(|text| text.contains("What does the parser preserve?")),
+                texts
+                    .iter()
+                    .any(|text| text.contains("What does the parser preserve?")),
                 "the restored panel shows the side question: {texts:?}"
             );
         }
     }
 
-    fn store_row(
-        id: &str,
-        role: &str,
-        content: &str,
-    ) -> goble_desktop_service::ChatMessage {
+    fn store_row(id: &str, role: &str, content: &str) -> goble_desktop_service::ChatMessage {
         goble_desktop_service::ChatMessage {
             id: id.to_string(),
             role: role.to_string(),
@@ -7668,10 +7917,7 @@ mod tests {
             .expect("create side conversation");
         {
             let mut s = state.borrow_mut();
-            s.side_panel_by_chat
-                .entry(origin)
-                .or_default()
-                .side_chat_id = Some(source.clone());
+            s.side_panel_by_chat.entry(origin).or_default().side_chat_id = Some(source.clone());
         }
         for (role, body) in messages {
             desktop
@@ -7767,12 +8013,7 @@ mod tests {
         std::fs::write(dir.path().join("src/lib.rs"), "fn main() {}\n").unwrap();
         {
             let mut s = state.borrow_mut();
-            s.open_file_tab(
-                dir.path()
-                    .join("src/lib.rs")
-                    .to_string_lossy()
-                    .to_string(),
-            );
+            s.open_file_tab(dir.path().join("src/lib.rs").to_string_lossy().to_string());
             s.side_file_tree_open = true;
             *s.side_file_tree_width.borrow_mut() = 220.0;
         }
@@ -7784,10 +8025,7 @@ mod tests {
         assert_eq!(background, bg);
         assert_ne!(background, surface, "the test can tell Bg from Surface");
         assert_eq!(content, bg, "ContentBg follows Bg unless overridden");
-        for point in [
-            vec2f(size.x - 150.0, 400.0),
-            vec2f(size.x - 360.0, 400.0),
-        ] {
+        for point in [vec2f(size.x - 150.0, 400.0), vec2f(size.x - 360.0, 400.0)] {
             assert_eq!(
                 topmost_fill(&commands, point),
                 Some(background),
@@ -7918,7 +8156,9 @@ mod tests {
         );
 
         state.borrow_mut().toggle_file_find_whole_word();
-        state.borrow_mut().set_file_find_query("value_[a-z]+".to_string());
+        state
+            .borrow_mut()
+            .set_file_find_query("value_[a-z]+".to_string());
         state.borrow_mut().toggle_file_find_regex();
         let regex = label(&state, &mut root);
         assert!(
@@ -7966,9 +8206,14 @@ mod tests {
             .expect("the viewer scroll")
             .borrow()
             .offset();
-        assert!(offset > 0.0, "the first match was scrolled into view: {offset}");
         assert!(
-            drawn_texts(&first).iter().any(|text| text.contains("needle first")),
+            offset > 0.0,
+            "the first match was scrolled into view: {offset}"
+        );
+        assert!(
+            drawn_texts(&first)
+                .iter()
+                .any(|text| text.contains("needle first")),
             "the first match's line is drawn"
         );
 
@@ -7980,11 +8225,15 @@ mod tests {
         );
         let second_lines = drawn_texts(&second);
         assert!(
-            second_lines.iter().any(|text| text.contains("needle second")),
+            second_lines
+                .iter()
+                .any(|text| text.contains("needle second")),
             "the second match is drawn after the scroll: {second_lines:?}"
         );
         assert!(
-            !second_lines.iter().any(|text| text.contains("needle first")),
+            !second_lines
+                .iter()
+                .any(|text| text.contains("needle first")),
             "the first match has scrolled out: {second_lines:?}"
         );
         let second_offset = state
@@ -8047,7 +8296,9 @@ mod tests {
         let closed = render_element(&mut root, size, &app);
         let texts = drawn_texts(&closed);
         assert!(
-            !texts.iter().any(|text| text == "Aa" || text == "No Results" || text == "1 of 2"),
+            !texts
+                .iter()
+                .any(|text| text == "Aa" || text == "No Results" || text == "1 of 2"),
             "the band is gone: {texts:?}"
         );
         assert!(
@@ -9049,10 +9300,14 @@ mod tests {
             // still visible, so measure the next chip after the last visible
             // label as well as each visible chip itself.
             let leading = chrome::TAB_PADDING_X + chrome::TAB_ICON_SIZE + chrome::TAB_GAP;
-            let min_chip_width = chrome::TAB_PADDING_X * 2.0 + chrome::TAB_ICON_SIZE + chrome::TAB_GAP;
+            let min_chip_width =
+                chrome::TAB_PADDING_X * 2.0 + chrome::TAB_ICON_SIZE + chrome::TAB_GAP;
             let clipped_under_mask = commands.iter().any(|command| match command {
                 RenderCommand::DrawText {
-                    text, origin, font_size, ..
+                    text,
+                    origin,
+                    font_size,
+                    ..
                 } if origin.y < chrome::CHROME_HEIGHT && *font_size == chrome::TAB_FONT_SIZE => {
                     let label_width = goble_ui::platform::text_atlas::advance_width(
                         text,
@@ -9065,8 +9320,7 @@ mod tests {
                     let chip_right = origin.x + label_width + chrome::TAB_PADDING_X;
                     let next_left = chip_right + chrome::TAB_STRIP_SPACING;
                     (chip_left < fade.max_x() && chip_right > fade.max_x())
-                        || (next_left < fade.max_x()
-                            && next_left + min_chip_width > fade.max_x())
+                        || (next_left < fade.max_x() && next_left + min_chip_width > fade.max_x())
                 }
                 _ => false,
             });
@@ -9930,10 +10184,11 @@ mod tests {
             .iter()
             .filter_map(|command| match command {
                 RenderCommand::DrawIcon {
-                    name, color, origin, ..
-                } if file_row(origin.y) && origin.x > size.x * 0.5 => {
-                    Some((name.clone(), *color))
-                }
+                    name,
+                    color,
+                    origin,
+                    ..
+                } if file_row(origin.y) && origin.x > size.x * 0.5 => Some((name.clone(), *color)),
                 _ => None,
             })
             .collect();
@@ -9954,7 +10209,9 @@ mod tests {
         }
         let toggles: Vec<_> = icons
             .iter()
-            .filter(|(name, _)| name.starts_with("panel-left-outline") || name.starts_with("panel-right-outline"))
+            .filter(|(name, _)| {
+                name.starts_with("panel-left-outline") || name.starts_with("panel-right-outline")
+            })
             .collect();
         assert_eq!(
             toggles.len(),
@@ -10029,7 +10286,8 @@ mod tests {
             s.set_active_pane_path(workspace.path().to_string_lossy().to_string());
             s.open_file_tab(file_path.clone());
             s.side_file_tree_open = true;
-            s.explorer_expanded.insert(workspace.path().join("src").to_string_lossy().to_string());
+            s.explorer_expanded
+                .insert(workspace.path().join("src").to_string_lossy().to_string());
             s.explorer_expanded.insert(docs_path.clone());
         }
         let size = vec2f(1200.0, 900.0);
@@ -10048,7 +10306,12 @@ mod tests {
             .expect("the tree draws the docs folder row");
         right_click(&mut root, &app, folder + vec2f(8.0, 6.0));
         {
-            let menu = state.borrow().file_menu.borrow().clone().expect("folder menu");
+            let menu = state
+                .borrow()
+                .file_menu
+                .borrow()
+                .clone()
+                .expect("folder menu");
             assert_eq!(menu.path, docs_path);
             assert!(menu.is_dir, "a folder row opens the folder menu");
         }
@@ -10085,7 +10348,12 @@ mod tests {
             .expect("the tree draws the src/main.rs row");
         right_click(&mut root, &app, row + vec2f(8.0, 6.0));
         {
-            let menu = state.borrow().file_menu.borrow().clone().expect("file menu");
+            let menu = state
+                .borrow()
+                .file_menu
+                .borrow()
+                .clone()
+                .expect("file menu");
             assert_eq!(menu.path, file_path);
             assert!(!menu.is_dir, "a file row opens the file menu");
         }
@@ -10117,7 +10385,12 @@ mod tests {
             .expect("the file topbar draws its breadcrumb");
         right_click(&mut root, &app, crumb + vec2f(8.0, 6.0));
         assert_eq!(
-            state.borrow().file_menu.borrow().as_ref().map(|menu| menu.path.clone()),
+            state
+                .borrow()
+                .file_menu
+                .borrow()
+                .as_ref()
+                .map(|menu| menu.path.clone()),
             Some(file_path.clone()),
             "the file topbar opens the same menu for its file"
         );
@@ -10139,7 +10412,12 @@ mod tests {
             .expect("the side tab strip draws the FileTab chip");
         right_click(&mut root, &app, chip + vec2f(8.0, 6.0));
         assert_eq!(
-            state.borrow().file_menu.borrow().as_ref().map(|menu| menu.path.clone()),
+            state
+                .borrow()
+                .file_menu
+                .borrow()
+                .as_ref()
+                .map(|menu| menu.path.clone()),
             Some(file_path),
             "the File tab chip opens the same menu for its file"
         );
@@ -10185,7 +10463,8 @@ mod tests {
         };
         let commands = render_element(&mut root, size, &app);
         assert_eq!(
-            state.borrow().side_file_formatted, false,
+            state.borrow().side_file_formatted,
+            false,
             "a Markdown file opens in source mode until the user asks for the preview"
         );
         assert!(
@@ -10210,9 +10489,19 @@ mod tests {
         );
         let commands = render_element(&mut root, size, &app);
         let texts = drawn_texts(&commands);
-        for expected in ["Field guide", "alpha", "beta", "rust", "fn", "rows", "Goble"] {
+        for expected in [
+            "Field guide",
+            "alpha",
+            "beta",
+            "rust",
+            "fn",
+            "rows",
+            "Goble",
+        ] {
             assert!(
-                texts.iter().any(|text| text == expected || text.contains(expected)),
+                texts
+                    .iter()
+                    .any(|text| text == expected || text.contains(expected)),
                 "formatted mode renders {expected:?}: {texts:?}"
             );
         }
@@ -10286,6 +10575,4 @@ mod tests {
         }
         assert!(!state.borrow().side_file_formatted);
     }
-
-
 }

@@ -175,6 +175,9 @@ is **25 pt** (the sheet prints the measured 25).
 | Action row | padding **6 × 4**, radius **15**, icon **15**, icon→label gap **10**, label **13** |
 | Section header / count badge | label **11**, count **10**, badge radius **9**, badge padding **2 × 6** |
 | Empty/See-all line | `popover::EMPTY_SIZE` (11), list rows use the same 6 × 4 hit band |
+| Section card (1423) | **32** high, card inset **3**, radius **12**, padding start/end **9/8**, row gap **2** — the sidebar conversation card's `SIDEBAR_*` constants, not local values |
+| Section card title / meta | **14 / 20** title, **10 / 16** trailing meta, matching the sidebar conversation row's hierarchy |
+| Section full page (1424) | Back control at the header; every row in one vertical scroller; empty state "No …", Back is keyboard Escape/Backspace/Left |
 
 The trailing control in the search row is the real **Customize Sections**
 checklist (sliders icon). The current builder deliberately replaced the old

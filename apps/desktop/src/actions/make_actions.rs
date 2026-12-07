@@ -270,6 +270,8 @@ pub fn make_actions(
     let on_select_sidebar_view = Rc::clone(&state);
     let on_toggle_section = Rc::clone(&state);
     let on_toggle_overview_see_all = Rc::clone(&state);
+    let on_open_overview_section_page = Rc::clone(&state);
+    let on_close_overview_section_page = Rc::clone(&state);
     let on_toggle_overview_section = Rc::clone(&state);
     let on_toggle_star = Rc::clone(&state);
     let desktop_toggle_star = desktop.clone();
@@ -2858,6 +2860,16 @@ pub fn make_actions(
             if !state.overview_expanded_sections.remove(&key) {
                 state.overview_expanded_sections.insert(key);
             }
+        })),
+        on_open_overview_section_page: Rc::new(RefCell::new(move |key: String| {
+            on_open_overview_section_page
+                .borrow_mut()
+                .open_overview_section_page(key);
+        })),
+        on_close_overview_section_page: Rc::new(RefCell::new(move || {
+            on_close_overview_section_page
+                .borrow_mut()
+                .close_overview_section_page();
         })),
         on_toggle_star: Rc::new(RefCell::new(move |id: String| {
             let mut state = on_toggle_star.borrow_mut();

@@ -31,6 +31,13 @@ pub enum ChatAction {
     /// Copy text a block carries its own control for. The payload is the exact
     /// text the control stands for — a table's rows as CSV, say.
     CopyText(String),
+    /// Put a transcript code block into the composer, as the fence's own `@`
+    /// control does. The language and body travel verbatim so the composer
+    /// receives the same block the transcript drew.
+    InsertCodeBlock {
+        language: Option<String>,
+        code: String,
+    },
     /// Open a workspace file named by an inline code mention. The payload is
     /// the path the mention drew, with any line suffix removed.
     OpenFile(String),

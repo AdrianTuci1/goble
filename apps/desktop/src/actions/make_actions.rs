@@ -355,6 +355,7 @@ pub fn make_actions(
     let on_slash_close = Rc::clone(&state);
     let on_slash_dismiss = Rc::clone(&state);
     let on_composer_insert = Rc::clone(&state);
+    let on_composer_insert_block = Rc::clone(&state);
     let on_composer_focus_change = Rc::clone(&state);
     let on_send_message = Rc::clone(&state);
     let on_load_older_state = Rc::clone(&state);
@@ -1293,6 +1294,13 @@ pub fn make_actions(
                 .borrow_mut()
                 .insert_active_pane_trigger_text(text);
         })),
+        on_composer_insert_block: Rc::new(RefCell::new(
+            move |language: Option<String>, code: String| {
+                on_composer_insert_block
+                    .borrow_mut()
+                    .insert_active_pane_code_block(language, code);
+            },
+        )),
         on_composer_focus_change: Rc::new(RefCell::new(move |focused: bool| {
             on_composer_focus_change.borrow_mut().composer_focused = focused;
         })),

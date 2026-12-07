@@ -929,6 +929,41 @@ impl UiState {
         *controls.slash_dismissed.borrow_mut() = true;
     }
 
+    /// Put a transcript code block into the active pane's composer as a fenced
+    /// block, keeping what the user already typed. The fence is appended after
+    /// a blank line (when the draft is not empty) and the caret lands at its
+    /// end, exactly where the inserted block leaves off.
+    pub fn insert_active_pane_code_block(&mut self, language: Option<String>, code: String) {
+        let language = language
+            .as_deref()
+            .map(str::trim)
+            .filter(|language| !language.is_empty());
+        let block = match language {
+            Some(language) => format!("```{language}\n{code}\n```"),
+            None => format!("```\n{code}\n```"),
+        };
+        let pane_id = self.active_pane_id;
+        let mut draft = self
+            .pane_sessions
+            .get(&pane_id)
+            .map(|session| session.draft.clone())
+            .unwrap_or_default();
+        if !draft.is_empty() {
+            if !draft.ends_with('\n') {
+                draft.push('\n');
+            }
+            if !draft.ends_with("\n\n") {
+                draft.push('\n');
+            }
+        }
+        draft.push_str(&block);
+        self.set_active_pane_draft(draft.clone());
+        let controls = self.pane_controls_mut(pane_id);
+        *controls.caret.borrow_mut() = draft.chars().count();
+        *controls.slash_index.borrow_mut() = 0;
+        *controls.slash_dismissed.borrow_mut() = true;
+    }
+
     /// Set the active pane's working directory label and the global active view.
     ///
     /// A deliberate write of the pane's directory: it retires what the pane's
@@ -1410,6 +1445,35 @@ mod tests {
             goble_core::store::Store::open_in_memory().expect("in-memory store"),
             goble_desktop_service::ThreadStore::new(dir).expect("thread store"),
         )
+    }
+
+    /// A code block's `@` control appends the fence to the composer, keeping
+    /// what the user already typed and leaving the caret after the block.
+    #[test]
+    fn a_code_block_inserts_into_the_composer_draft() {
+        let mut state = UiState::mock();
+        state.set_active_pane_draft("explain this".to_string());
+
+        state.insert_active_pane_code_block(
+            Some("rust".to_string()),
+            "pub fn build_panes() {}".to_string(),
+        );
+
+        let expected = "explain this\n\n```rust\npub fn build_panes() {}\n```";
+        assert_eq!(state.composer_draft, expected);
+        assert_eq!(
+            state
+                .pane_sessions
+                .get(&1)
+                .map(|session| session.draft.as_str()),
+            Some(expected)
+        );
+        let controls = state.pane_controls(1);
+        assert_eq!(
+            *controls.caret.borrow(),
+            expected.chars().count(),
+            "the caret lands after the inserted block"
+        );
     }
 
     /// The conversation a CLI harness opens is named for the conversation the

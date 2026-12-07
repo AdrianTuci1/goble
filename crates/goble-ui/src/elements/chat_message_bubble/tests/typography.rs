@@ -226,10 +226,10 @@ fn every_chat_surface_draws_dsh_type() {
         commands.iter().any(|command| matches!(
             command,
             RenderCommand::StrokeRect { width, corner_radius, .. }
-                if (*width - chat_typography::HAIRLINE).abs() < 1e-5
+                if (*width - 1.0).abs() < 1e-5
                     && (*corner_radius - card_radius).abs() < 0.01
         )),
-        "the fence draws DSH's hairline card at radius {card_radius}"
+        "the fence draws its 1 px framed card at radius {card_radius}"
     );
 }
 

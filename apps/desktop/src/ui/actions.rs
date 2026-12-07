@@ -219,6 +219,10 @@ pub struct UiActions {
     /// token in the active pane's draft, so what the harness reads is the token
     /// the user picked.
     pub on_composer_insert: Rc<RefCell<dyn FnMut(String)>>,
+    /// Put a transcript code block into the active pane's composer, as the
+    /// block header's `@` control does. The fence is appended at the end of the
+    /// draft, so an in-progress prompt is kept.
+    pub on_composer_insert_block: Rc<RefCell<dyn FnMut(Option<String>, String)>>,
     pub on_attach: Rc<RefCell<dyn FnMut()>>,
     pub on_voice: Rc<RefCell<dyn FnMut()>>,
     pub on_select_model: Rc<RefCell<dyn FnMut()>>,

@@ -179,6 +179,7 @@ pub(crate) fn build_sub_agent_child_view(
         .with_on_action(chat_action_relay(
             actions.on_open_url.clone(),
             actions.on_copy_terminal.clone(),
+            actions.on_composer_insert_block.clone(),
             actions.on_explorer_file_click.clone(),
             Some(on_open_child),
             Some(on_stop_child),

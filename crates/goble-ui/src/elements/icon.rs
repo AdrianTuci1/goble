@@ -134,6 +134,7 @@ pub(crate) fn icon_atlas_name(name: IconName) -> IconName {
         "sparkle" | "ai" | "stars" => "sparkle",
         "ai-assistant" | "agent-logo" => "ai-assistant",
         "copy" | "copy-transcript" => "copy",
+        "at" | "at-sign" | "mention" | "insert-code" => "at-sign",
         "refresh" | "restart" | "rerun" => "refresh",
         "terminal" => "terminal",
         "terminal-input" => "terminal-input",

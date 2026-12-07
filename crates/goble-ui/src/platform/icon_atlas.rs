@@ -130,6 +130,10 @@ const ICON_FILES: &[(&str, &[u8])] = &[
     icon_bytes!("sparkle", "sparkle.svg"),
     icon_bytes!("ai-assistant", "ai-assistant.svg"),
     icon_bytes!("copy", "copy.svg"),
+    // The fenced code card's mention/insert control: the `@` mark, so the
+    // action reads as putting the block into the composer rather than as a
+    // second copy button.
+    icon_bytes!("at-sign", "at-sign.svg"),
     // The review card's revert control: warp-new's curved undo arrow.
     icon_bytes!("undo", "undo.svg"),
     icon_bytes!("refresh", "refresh.svg"),

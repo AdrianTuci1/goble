@@ -603,6 +603,7 @@ pub fn build_agent_chat(
         .with_on_action(chat_action_relay(
             on_open_url,
             actions.on_copy_terminal.clone(),
+            actions.on_composer_insert_block.clone(),
             {
                 let open = actions.on_open_file_side.clone();
                 let cwd = session.composer_path.clone();
@@ -1280,6 +1281,7 @@ mod link_action_tests {
                 .with_on_action(chat_action_relay(
                     on_open_url,
                     Rc::new(RefCell::new(|_: String| {})),
+                    Rc::new(RefCell::new(|_: Option<String>, _: String| {})),
                     Rc::new(RefCell::new(|_: String| {})),
                     None,
                     None,

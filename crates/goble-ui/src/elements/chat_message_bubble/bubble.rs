@@ -17,7 +17,7 @@ use crate::elements::conversation_list_item::truncate_with_ellipsis;
 use crate::elements::table_grid::{TableCell, TableGrid};
 use crate::elements::terminal_block::TerminalBlockPlumbing;
 use crate::elements::{
-    Axis, Border, Chip, Code, ConstrainedBox, Container, CrossAxisAlignment, Divider, EdgeInsets,
+    Axis, Border, Chip, ConstrainedBox, Container, CrossAxisAlignment, Divider, EdgeInsets,
     Element, Empty, Expanded, Fill, Flex, HoverRow, Icon, InlineText, LayoutContext,
     MainAxisAlignment, MainAxisSize, Padding, PaintContext, Point, ScrollState, Scrollable,
     SizeConstraint, TerminalFilter, Text, TextSpan, TopbarButton,
@@ -370,13 +370,6 @@ impl ChatMessageBubble {
     }
 
     fn recorded_text(&self, element: Text) -> Text {
-        match &self.text_selection {
-            Some(selection) => element.with_text_selection(Rc::clone(selection)),
-            None => element,
-        }
-    }
-
-    fn recorded_code(&self, element: Code) -> Code {
         match &self.text_selection {
             Some(selection) => element.with_text_selection(Rc::clone(selection)),
             None => element,
@@ -841,42 +834,13 @@ impl ChatMessageBubble {
                 )
                 .finish()
             }
-            ChatBlock::CodeBlock { lang, code } => {
-                // Mono, pre-formatted, not word-wrapped; the fence's language
-                // label rides along with the body, and the body is coloured by
-                // that language when it resolves (otherwise it stays plain).
-                let mut code_element = Code::new(code.clone())
-                    // DSH's fenced body: 11 / 19 in the code stack, with an
-                    // 11 px language banner.
-                    .with_font_size(chat_typography::CODE_SIZE)
-                    .with_language_font_size(chat_typography::CODE_LANGUAGE_SIZE)
-                    .with_language_line_height(chat_typography::CODE_LANGUAGE_LH)
-                    .with_line_height(chat_typography::CODE_LH)
-                    .with_theme_color(ColorToken::Text, app)
-                    // The transcript has one width and no horizontal scroll, so
-                    // a fence wraps at the pane's edge instead of running off
-                    // it where nobody can read the rest of the line.
-                    .with_wrap(true);
-                if let Some(lang) = lang {
-                    code_element = code_element
-                        .with_language(lang.clone())
-                        .with_language_theme_color(ColorToken::Muted, app)
-                        .with_highlight(lang);
-                }
-                // DSH's code card: radius 16, a 0.5px hairline and the quiet
-                // code-block surface, inset by the block gap.
-                Container::new(
-                    Flex::column()
-                        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-                        .with_child(self.recorded_code(code_element).finish())
-                        .finish(),
-                )
-                .with_background(chat_typography::card_surface(app))
-                .with_border(chat_typography::card_border(app))
-                .with_corner_radius(chat_typography::card_radius(app))
-                .with_padding(EdgeInsets::uniform(app.theme.spacing_px(SpacingToken::Lg)))
-                .finish()
-            }
+            ChatBlock::CodeBlock { lang, code } => super::code_card::build_code_card(
+                app,
+                lang.as_deref(),
+                code,
+                &self.on_action,
+                self.text_selection.as_ref(),
+            ),
             ChatBlock::Ansi { text } => {
                 // Coloured output is prose. The escapes pick the glyph colours
                 // and the transcript's own surface stays behind them, so the

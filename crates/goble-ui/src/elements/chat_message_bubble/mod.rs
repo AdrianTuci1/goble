@@ -7,6 +7,7 @@
 //! path (`elements::chat_message_bubble::ChatMessageBubble`) unchanged.
 
 mod bubble;
+mod code_card;
 mod image;
 pub(crate) mod plan_card;
 mod quote_rail;

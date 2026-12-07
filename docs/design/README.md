@@ -247,10 +247,13 @@ answers separated by 1 px rules; the terminal command card keeps the command in
 its header and its monospace output in a scrollable body; the work thread is
 the "Worked for X › n/m steps" row opening onto the done/active/pending
 checklist. `chat-*-compare-*` places the supplied target and the Goble render
-side by side at the same scale with the score. Markdown tables
-(`chat-table-fit-*`, `chat-table-wide-*`, `chat-table-narrow-*`) fill the lane
-when their content fits and otherwise get one horizontal viewport with a
-visible track/thumb and edge fades; the transcript itself never scrolls
+side by side at the same scale with the score. Markdown and CSV tables
+(`chat-table-fit-*`, `chat-table-wide-*`, `chat-table-narrow-*`,
+`markdown-table-preview-*`) are one standard-radius card: the border, raised
+header fill, body and horizontal scroll viewport are clipped to the same
+rounded corners, and the corners hold while the columns scroll. A table that
+fits fills the lane; a wider one gets one horizontal viewport with a visible
+track/thumb and edge fades, while the transcript itself never scrolls
 sideways.
 
 Inline code and file/command tags (`chat-inline-chips-*`) are chips on the

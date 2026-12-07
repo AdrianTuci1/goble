@@ -104,7 +104,8 @@ impl DiffSpec {
     pub const DIFF_LINE_HEIGHT: f32 = 22.0;
     /// The line-height factor the text measurer takes (22 / 12).
     pub const DIFF_LINE_HEIGHT_FACTOR: f32 = Self::DIFF_LINE_HEIGHT / Self::DIFF_FONT_SIZE;
-    /// DSH's `grid-template-columns: 3.5em 3.5em 1.2em minmax(0, 1fr)`.
+    /// The comparison's single line-number gutter: 3.5 em. DSH tiles an old
+    /// and a new 3.5 em gutter; the review surface deliberately keeps one.
     pub const DIFF_GUTTER_EM: f32 = 3.5;
     pub const DIFF_SIGN_EM: f32 = 1.2;
     /// The change marker: a 3 px inset rail at the left of the gutter.

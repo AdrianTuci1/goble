@@ -421,8 +421,63 @@ fn text_runs(commands: &[RenderCommand]) -> Vec<(String, ColorU, f32)> {
         .collect()
 }
 
+/// Every line-number run a comparison draws, as `(digits, left, right)`. The
+/// right edge is what must line up: one narrow number and one wide number are
+/// both right-aligned inside the same gutter column.
+fn number_runs(commands: &[RenderCommand]) -> Vec<(String, f32, f32)> {
+    use crate::platform::text_atlas::{measure_text_family, FontWeight};
+    use crate::theme::FontFamily;
+
+    commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. }
+                if !text.is_empty()
+                    && text.chars().all(|ch| ch.is_ascii_digit())
+                    // Only the gutter is left of the sign column; a code
+                    // literal in the body is not a line number.
+                    && origin.x < DiffSpec::gutter_width(DiffSpec::DIFF_FONT_SIZE) =>
+            {
+                let width = measure_text_family(
+                    text,
+                    DiffSpec::DIFF_FONT_SIZE,
+                    DiffSpec::DIFF_LINE_HEIGHT_FACTOR,
+                    f32::INFINITY,
+                    FontWeight::Regular,
+                    FontFamily::Mono,
+                    false,
+                )
+                .x;
+                Some((text.clone(), origin.x, origin.x + width))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Assert the runs form exactly one right-aligned gutter column.
+fn assert_one_number_column(runs: &[(String, f32, f32)], label: &str) {
+    let expected_right =
+        DiffSpec::gutter_width(DiffSpec::DIFF_FONT_SIZE) - DiffSpec::DIFF_NUMBER_PAD_RIGHT;
+    for (text, _, right) in runs {
+        assert!(
+            (right - expected_right).abs() < 0.01,
+            "{label}: number {text:?} ends at {right}, not the single gutter's \
+             right edge {expected_right}: {runs:?}"
+        );
+    }
+    let mut rights: Vec<f32> = runs.iter().map(|(_, _, right)| *right).collect();
+    rights.sort_by(|a, b| a.total_cmp(b));
+    rights.dedup_by(|a, b| (*a - *b).abs() < 0.01);
+    assert_eq!(
+        rights.len(),
+        1,
+        "{label}: every number shares one column edge: {runs:?}"
+    );
+}
+
 #[test]
-fn file_diff_view_draws_the_unified_gutters_markers_and_bands() {
+fn file_diff_view_draws_the_single_unified_gutter_markers_and_bands() {
     let app = AppContext::default();
     let hunks = parse_unified_diff(&sample_text());
     let mut element: Box<dyn Element> = FileDiffView::new(hunks)
@@ -480,7 +535,14 @@ fn file_diff_view_draws_the_unified_gutters_markers_and_bands() {
         .any(|(text, _, _)| text == "@@ -1,3 +1,4 @@ fn main() {"));
     assert!(texts.iter().any(|(text, _, _)| text == "+"));
     assert!(texts.iter().any(|(text, _, _)| text == "-"));
-    assert!(texts.iter().any(|(text, _, _)| text == "1"));
+
+    // One column, numbered from the new file: context 1, removed 2 (its old
+    // number in the same slot), adds 2 and 3, context 4; then hunk two 11, 11,
+    // 12. There is no second gutter and no repeated pair of columns.
+    let numbers = number_runs(&commands);
+    let drawn: Vec<&str> = numbers.iter().map(|(text, _, _)| text.as_str()).collect();
+    assert_eq!(drawn, ["1", "2", "2", "3", "4", "11", "11", "12"]);
+    assert_one_number_column(&numbers, "mixed hunk");
 }
 
 #[test]
@@ -771,6 +833,49 @@ fn empty_fill(commands: &[RenderCommand], app: &AppContext) -> usize {
             |command| matches!(command, RenderCommand::FillRect { color, .. } if *color == empty),
         )
         .count()
+}
+
+#[test]
+fn one_sided_unified_diffs_keep_the_same_single_gutter() {
+    // A removed-only file still numbers its lines from the old side, in the
+    // one column; an added-only file numbers from the new side. Either way the
+    // column edge is the same.
+    for (label, hunks, expected) in [
+        ("add-only", add_only_hunk(), vec!["1", "2"]),
+        ("del-only", del_only_hunk(), vec!["1", "2"]),
+    ] {
+        let mut element: Box<dyn Element> = FileDiffView::new(hunks)
+            .with_layout(DiffLayout::Unified)
+            .with_language("src/panes.rs")
+            .finish();
+        let commands = commands_for(&mut element, 500.0);
+        let numbers = number_runs(&commands);
+        let drawn: Vec<&str> = numbers.iter().map(|(text, _, _)| text.as_str()).collect();
+        assert_eq!(drawn, expected, "{label}: one number per body line");
+        assert_one_number_column(&numbers, label);
+    }
+}
+
+#[test]
+fn unified_gutter_does_not_shift_when_the_comparison_changes_width() {
+    let hunks = parse_unified_diff(&sample_text());
+    let mut narrow: Box<dyn Element> = FileDiffView::new(hunks.clone())
+        .with_layout(DiffLayout::Unified)
+        .finish();
+    let mut wide: Box<dyn Element> = FileDiffView::new(hunks)
+        .with_layout(DiffLayout::Unified)
+        .finish();
+    let narrow_numbers = number_runs(&commands_for(&mut narrow, 360.0));
+    let wide_numbers = number_runs(&commands_for(&mut wide, 1000.0));
+    assert_one_number_column(&narrow_numbers, "narrow");
+    assert_one_number_column(&wide_numbers, "wide");
+    let right = |runs: &[(String, f32, f32)]| runs[0].2;
+    assert!(
+        (right(&narrow_numbers) - right(&wide_numbers)).abs() < 0.01,
+        "the gutter keeps its right edge when the card expands: {} vs {}",
+        right(&narrow_numbers),
+        right(&wide_numbers)
+    );
 }
 
 #[test]

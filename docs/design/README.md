@@ -292,14 +292,16 @@ tree beside it and closes the spotlight; an empty workspace says so. The
 review surface follows `review_target.webp`:
 full-width file cards with a 1 px rounded Border, the real per-extension file
 icon, bold name, left-truncated path, counts and a trailing chevron; the
-expanded file shows its inline diff inside the card with line numbers,
-full-width add/del bands and syntax colours; a fixed 260 pt Files Changed rail
-sits on the right. The review topbar ends in the More kebab and the round panel
-menu, and a 1 px rule separates panel 1 from panel 2; tabs and title centre on
-the 44 pt bar. `review-compare-*` is the same-scale side-by-side. The side
-panel launcher follows `side_panel_launcher_target.webp`: capsule search with
-a blue focus ring, hover-card rows (Review/Open File/Terminal/Browser/Side
-Question/Plugins), a Background Tasks count pill with four rows and See all;
+expanded file shows its inline diff inside the card with one right-aligned
+line-number gutter (new-file numbering, removed lines keeping their old number
+in the same column), full-width add/del bands and syntax colours; a fixed
+260 pt Files Changed rail sits on the right. The review topbar ends in the More
+kebab and the round panel menu, and a 1 px rule separates panel 1 from panel 2;
+tabs and title centre on the 44 pt bar. `review-compare-*` is the same-scale
+side-by-side. The side panel launcher follows
+`side_panel_launcher_target.webp`: capsule search with a blue focus ring,
+hover-card rows (Review/Open File/Terminal/Browser/Side Question/Plugins), a
+Background Tasks count pill with four rows and See all;
 `launcher-compare-*` is the same-scale comparison. The tab-strip
 evidence shows multiple chips, a hovered chip with its fade-masked close X and
 the pinned `+` menu (`side-tabs-hover-*`, `side-tabs-add-*`). The close X

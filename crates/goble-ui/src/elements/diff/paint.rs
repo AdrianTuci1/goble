@@ -23,10 +23,9 @@ const LINE_HEIGHT: f32 = 22.0 / FONT_SIZE;
 /// Width of the vertical rail drawn down the left of a changed row.
 const RAIL_WIDTH: f32 = 3.0;
 
-/// DSH's line-number gutter is 3.5em wide; there is no gap between the two
-/// gutters and the sign column, they tile.
+/// The comparison's single line-number gutter is 3.5em wide. It sits between
+/// the change rail and the sign column.
 const GUTTER_W: f32 = 3.5 * FONT_SIZE;
-const GUTTER_GAP: f32 = 0.0;
 
 /// The sign column is 1.2em of the row, immediately after the gutters.
 const MARKER_W: f32 = 1.2 * FONT_SIZE;
@@ -36,8 +35,7 @@ const PAD_RIGHT: f32 = 16.0;
 
 #[derive(Clone, Copy, Debug, Default)]
 struct Metrics {
-    old_number_x: f32,
-    new_number_x: f32,
+    number_x: f32,
     number_w: f32,
     marker_x: f32,
     text_x: f32,
@@ -666,13 +664,13 @@ impl Element for Diff {
         };
         let mut x = RAIL_WIDTH;
         if self.show_line_numbers {
-            // DSH's two tiled 3.5em gutters: the old file's number then the new
-            // file's, each right-aligned, then the 1.2em sign column.
+            // One 3.5em gutter, right-aligned, then the 1.2em sign column.
+            // Context and added lines take their new-file number; a removed
+            // line keeps its old-file number in the same column.
             let number_w = GUTTER_W.max(line_width(&"0".repeat(max_digits as usize)));
-            metrics.old_number_x = x;
-            metrics.new_number_x = x + number_w + GUTTER_GAP;
+            metrics.number_x = x;
             metrics.number_w = number_w;
-            x += number_w * 2.0 + GUTTER_GAP * 2.0;
+            x += number_w;
         }
         metrics.marker_x = x;
         x += MARKER_W + MARKER_GAP;
@@ -750,7 +748,7 @@ impl Element for Diff {
                     if line.kind != DiffLineKind::Context {
                         let gutter = Self::change_bg(line.kind, app)
                             .mix(&app.theme.color(ColorToken::Text), 0.10);
-                        let gutter_w = metrics.number_w * 2.0 + GUTTER_GAP * 2.0;
+                        let gutter_w = metrics.number_w;
                         renderer.fill_rect(
                             rectf(origin.x + RAIL_WIDTH, y, gutter_w, metrics.row_h),
                             gutter,
@@ -759,29 +757,20 @@ impl Element for Diff {
                             .fill_rect(rectf(origin.x + RAIL_WIDTH, y, 3.0, metrics.row_h), color);
                     }
                     if self.show_line_numbers {
-                        if let Some(number) = line.old_line {
+                        let number = match line.kind {
+                            DiffLineKind::Context | DiffLineKind::Added => line.new_line,
+                            DiffLineKind::Removed => line.old_line,
+                        };
+                        if let Some(number) = number {
                             draw_number(
                                 renderer,
-                                origin.x + metrics.old_number_x + metrics.number_w,
+                                origin.x + metrics.number_x + metrics.number_w,
                                 y,
                                 number,
-                                if line.kind == DiffLineKind::Removed {
-                                    color
-                                } else {
+                                if line.kind == DiffLineKind::Context {
                                     muted
-                                },
-                            );
-                        }
-                        if let Some(number) = line.new_line {
-                            draw_number(
-                                renderer,
-                                origin.x + metrics.new_number_x + metrics.number_w,
-                                y,
-                                number,
-                                if line.kind == DiffLineKind::Added {
-                                    color
                                 } else {
-                                    muted
+                                    color
                                 },
                             );
                         }

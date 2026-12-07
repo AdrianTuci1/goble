@@ -1014,13 +1014,13 @@ fn a_file_card_paints_the_added_and_removed_bands_by_default() {
     assert!(marker(success), "the added line keeps its success marker");
     assert!(marker(error), "the removed line keeps its error marker");
     let toolbar = toolbar_y(&commands);
-    let gutters: Vec<Vector2F> = commands
+    let gutters: Vec<(String, Vector2F)> = commands
         .iter()
         .filter_map(|command| match command {
             RenderCommand::DrawText { origin, text, .. }
                 if origin.y > toolbar + 14.0 && (text == "1" || text == "2") =>
             {
-                Some(*origin)
+                Some((text.clone(), *origin))
             }
             _ => None,
         })
@@ -1028,20 +1028,36 @@ fn a_file_card_paints_the_added_and_removed_bands_by_default() {
     assert_eq!(
         gutters.len(),
         3,
-        "the card numbers its old and new lines in the left gutters: {gutters:?}"
+        "the card numbers its body lines in the left gutter: {gutters:?}"
     );
     assert!(
-        gutters.iter().all(|origin| origin.x > 300.0),
+        gutters.iter().all(|(_, origin)| origin.x > 300.0),
         "the numbers sit in the card, right of the sidebar, not at the window's left edge: {gutters:?}"
     );
-    // DSH's two tiled 3.5em gutters: old number then new number.
-    let mut xs: Vec<f32> = gutters.iter().map(|origin| origin.x).collect();
-    xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    xs.dedup_by(|a, b| (*a - *b).abs() < 0.5);
+    // One gutter, right-aligned: the removed old number and the added new
+    // numbers all end at the same column edge.
+    let mut rights: Vec<f32> = gutters
+        .iter()
+        .map(|(text, origin)| {
+            let width = goble_ui::platform::text_atlas::measure_text_family(
+                text,
+                12.0,
+                22.0 / 12.0,
+                f32::INFINITY,
+                goble_ui::platform::text_atlas::FontWeight::Regular,
+                goble_ui::theme::FontFamily::Mono,
+                false,
+            )
+            .x;
+            origin.x + width
+        })
+        .collect();
+    rights.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    rights.dedup_by(|a, b| (*a - *b).abs() < 0.5);
     assert_eq!(
-        xs.len(),
-        2,
-        "old and new line numbers use two gutter columns: {gutters:?}"
+        rights.len(),
+        1,
+        "a single right-aligned line-number column: {gutters:?}"
     );
 }
 

@@ -186,11 +186,13 @@
      out of the page. */
   width: calc(100% + 10rem);
   margin-top: 2.5rem;
-  padding: 4.5rem 0 0;
+  /* Equal top/bottom breathing room so the screenshot sits centred on the
+     frame's vertical axis, not pinned to its bottom edge. */
+  padding: 3.5rem 0;
   position: relative;
   overflow: hidden;
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: center;
   border: 1px solid var(--border-color);
   background:

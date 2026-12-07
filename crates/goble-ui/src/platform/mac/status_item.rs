@@ -12,7 +12,7 @@ use objc2::runtime::AnyObject;
 use objc2::{define_class, sel, MainThreadMarker};
 use objc2_app_kit::{
     NSApplication, NSImage, NSMenu, NSMenuItem, NSStatusBar, NSStatusItem,
-    NSVariableStatusItemLength,
+    NSSquareStatusItemLength,
 };
 use objc2_foundation::{NSData, NSObject, NSSize, NSString};
 
@@ -65,7 +65,7 @@ pub fn install() {
     let data = NSData::with_bytes(STATUS_ICON_PNG);
     let image = NSImage::initWithData(mtm.alloc::<NSImage>(), &data);
     let bar = NSStatusBar::systemStatusBar();
-    let item = bar.statusItemWithLength(NSVariableStatusItemLength);
+    let item = bar.statusItemWithLength(NSSquareStatusItemLength);
     if let (Some(button), Some(image)) = (item.button(mtm), image.as_deref()) {
         // 18 pt is the menu-bar glyph size; the PNG is 72 px so Retina has
         // real pixels. Template mode makes AppKit tint it (no colour, no

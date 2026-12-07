@@ -591,7 +591,7 @@ fn command_output_rows(
             if text.trim().is_empty() {
                 return vec![tool_body_row("no output", ColorToken::Muted, app)];
             }
-            return expanded_text_rows(&text, app);
+            return command_stream_rows(&text, app);
         }
     }
     let rows = command_body(arguments, call, mode, app);
@@ -600,6 +600,34 @@ fn command_output_rows(
     } else {
         rows
     }
+}
+
+/// A plain captured stream as one row per line, so a structured result's
+/// stdout and stderr keep their line breaks. The line and byte caps mirror
+/// [`expanded_text_rows`], but the rows stay separate so `\n` is a real break
+/// rather than whitespace inside one flow.
+fn command_stream_rows(text: &str, app: &crate::elements::AppContext) -> Vec<Box<dyn Element>> {
+    let mut rows: Vec<Box<dyn Element>> = Vec::new();
+    let mut drawn_bytes = 0usize;
+    let mut drawn_lines = 0usize;
+    for line in text.lines() {
+        let cut = elide_line(line);
+        if drawn_lines == EXPANDED_LINE_CAP
+            || (drawn_lines > 0 && drawn_bytes + 1 + cut.len() > MAX_BODY_BYTES)
+        {
+            let rest = text.len().saturating_sub(drawn_bytes);
+            rows.push(tool_body_row(
+                format!("… {rest} more bytes"),
+                ColorToken::Muted,
+                app,
+            ));
+            break;
+        }
+        drawn_bytes += line.len() + 1;
+        drawn_lines += 1;
+        rows.push(tool_body_row(cut.into_owned(), ColorToken::Muted, app));
+    }
+    rows
 }
 
 /// A command header's trailing controls: copy always, stop while it runs.

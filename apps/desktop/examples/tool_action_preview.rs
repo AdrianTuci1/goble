@@ -147,7 +147,7 @@ fn mapping_calls(root: &Path) -> Vec<ToolCall> {
 /// no `Command`/`Output`/`Stderr` captions.
 fn detail_calls() -> Vec<ToolCall> {
     let result = serde_json::json!({
-        "stdout": (1..=18)
+        "stdout": (1..=5)
             .map(|i| format!("test pane::row_{i:02} ... ok"))
             .collect::<Vec<_>>()
             .join("\n"),

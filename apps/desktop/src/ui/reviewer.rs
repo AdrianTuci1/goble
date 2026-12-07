@@ -23,9 +23,9 @@ use goble_ui::color::ColorU;
 use goble_ui::elements::diff::{DiffLineKind, Hunk};
 use goble_ui::elements::{
     file_icon_name, AppContext, Axis, Border, Button, ButtonVariant, ConstrainedBox, Container,
-    CrossAxisAlignment, EdgeInsets, Element, Empty, Expanded, Flex, HoverRow, Icon,
-    LayoutContext, MainAxisSize, PaintContext, Point, PopupMenu, PopupMenuItem, PopupMenuPosition,
-    ScrollState, Scrollable, SizeConstraint, Text, TextSpan, Tooltip, TooltipPosition,
+    CrossAxisAlignment, EdgeInsets, Element, Empty, Expanded, Flex, HoverRow, Icon, LayoutContext,
+    MainAxisSize, PaintContext, Point, PopupMenu, PopupMenuItem, PopupMenuPosition, ScrollState,
+    Scrollable, SizeConstraint, Text, TextSpan, Tooltip, TooltipPosition,
 };
 use goble_ui::geometry::{rectf, vec2f, Vector2F};
 use goble_ui::platform::text_atlas::{wrapped_lines, FontWeight};
@@ -1368,11 +1368,11 @@ mod ui_tests {
         );
     }
 
-    /// 1384: the Review files rail answers the pointer by brightening the
-    /// row's name/icon ink; it paints no grey hover band. The selected row
-    /// keeps its `Selected` background.
+    /// 1471: the Review files rail has no persistent selected fill. The only
+    /// band is the pointer's hover band on the row (the file's header line),
+    /// and the row's ink brightens with it.
     #[test]
-    fn the_review_rail_hover_is_text_only_and_keeps_the_selected_fill() {
+    fn the_review_rail_has_only_a_hover_band() {
         if !git_available() {
             return;
         }
@@ -1385,6 +1385,7 @@ mod ui_tests {
             .borrow_mut()
             .select_diff_file(7, Some("new.txt".to_string()));
 
+        let _ = frame(&mut root, &app);
         let rest = frame(&mut root, &app);
         let row = rest
             .iter()
@@ -1404,11 +1405,26 @@ mod ui_tests {
             app.theme.color(ColorToken::Muted),
             "the resting row is muted"
         );
+        let over_row = |rect: goble_ui::geometry::RectF| {
+            rect.min_x() <= row.0.x
+                && rect.max_x() >= row.0.x
+                && rect.min_y() <= row.0.y
+                && rect.max_y() >= row.0.y
+        };
+        assert!(
+            !rest.iter().any(|command| matches!(
+                command,
+                RenderCommand::FillRect { rect, color, .. }
+                    if *color == app.theme.color(ColorToken::Selected) && over_row(*rect)
+            )),
+            "the selected rail row paints no persistent band"
+        );
 
-        // The rail reads the shared hover cell while it builds the next frame;
-        // seed it the way `HoverRow::with_hover_key` does at paint time.
-        *state.borrow().review_hover.borrow_mut() = Some("new.txt".to_string());
-        let hovered = frame(&mut root, &app);
+        // Park the pointer on the row and paint twice: the first frame records
+        // the hover for the next build, the second shows the band and ink.
+        let pointer = row.0 + vec2f(4.0, 4.0);
+        let _ = frame_at(&mut root, &app, Some(pointer));
+        let hovered = frame_at(&mut root, &app, Some(pointer));
         let color = hovered
             .iter()
             .filter_map(|command| match command {
@@ -1428,27 +1444,13 @@ mod ui_tests {
             app.theme.color(ColorToken::Text),
             "the pointer brightens the row's ink"
         );
-        let over_row = |rect: goble_ui::geometry::RectF| {
-            rect.min_x() <= row.0.x
-                && rect.max_x() >= row.0.x
-                && rect.min_y() <= row.0.y
-                && rect.max_y() >= row.0.y
-        };
         assert!(
-            !hovered.iter().any(|command| matches!(
+            hovered.iter().any(|command| matches!(
                 command,
                 RenderCommand::FillRect { rect, color, .. }
                     if *color == app.theme.color(ColorToken::Hover) && over_row(*rect)
             )),
-            "the rail row paints no grey hover band"
-        );
-        assert!(
-            hovered.iter().any(|command| matches!(
-                command,
-                RenderCommand::FillRect { color, .. }
-                    if *color == app.theme.color(ColorToken::Selected)
-            )),
-            "the selected row keeps its background"
+            "the row paints the pointer's hover band"
         );
     }
 
@@ -1461,8 +1463,10 @@ mod ui_tests {
         assert_eq!(super::file_type_icon("queue.cpp"), "file-cpp");
         assert_eq!(super::file_type_icon("README.md"), "file-markdown");
         assert_eq!(super::file_type_icon("package.json"), "file-json");
-        assert_eq!(super::file_type_icon("config.yaml"), "file-json");
-        assert_eq!(super::file_type_icon("run.sh"), "terminal");
+        assert_eq!(super::file_type_icon("config.yaml"), "file-yaml");
+        assert_eq!(super::file_type_icon("Cargo.toml"), "file-toml");
+        assert_eq!(super::file_type_icon("logo.svg"), "file-svg");
+        assert_eq!(super::file_type_icon("run.sh"), "file-shell");
         assert_eq!(super::file_type_icon("main.py"), "file-python");
         assert_eq!(super::file_type_icon("LICENSE"), "file");
     }
@@ -1566,7 +1570,6 @@ pub(crate) fn files_changed_rail(
     actions: &UiActions,
     pane_id: u64,
     detail: &DiffDetail,
-    selected: Option<&str>,
     width: f32,
     scroll: Rc<RefCell<ScrollState>>,
     hover: Rc<RefCell<Option<String>>>,
@@ -1583,17 +1586,10 @@ pub(crate) fn files_changed_rail(
             pane_id,
             "Staged changes",
             &staged,
-            selected,
             hover.clone(),
         ))
         .with_child(rail_section(
-            app,
-            actions,
-            pane_id,
-            "Changes",
-            &unstaged,
-            selected,
-            hover,
+            app, actions, pane_id, "Changes", &unstaged, hover,
         ));
     // FO: no horizontal rules here. The section title's spacing marks the
     // blocks, the way the other sidebars separate their groups.
@@ -1619,7 +1615,6 @@ fn rail_section(
     pane_id: u64,
     title: &str,
     files: &[&DiffFileDetail],
-    selected: Option<&str>,
     hover: Rc<RefCell<Option<String>>>,
 ) -> Box<dyn Element> {
     let mut section = Flex::column()
@@ -1652,14 +1647,7 @@ fn rail_section(
         );
     } else {
         for file in files {
-            section = section.with_child(rail_row(
-                app,
-                actions,
-                pane_id,
-                file,
-                selected,
-                hover.clone(),
-            ));
+            section = section.with_child(rail_row(app, actions, pane_id, file, hover.clone()));
         }
     }
     section.finish()
@@ -1670,15 +1658,15 @@ fn rail_row(
     actions: &UiActions,
     pane_id: u64,
     file: &DiffFileDetail,
-    selected: Option<&str>,
     hover: Rc<RefCell<Option<String>>>,
 ) -> Box<dyn Element> {
     let path = file.path.clone();
     let open_absolute = file.absolute_path.clone();
     let on_diff = actions.on_diff_panel.clone();
     // 1384: the pointer brightens this row's name and icon from muted to the
-    // primary ink; the row paints no band of its own. The selected row keeps
-    // its background, so selection is the only filled state.
+    // primary ink and paints the same hover band a file card header uses.
+    // There is no persistent selected fill: the rail is a list, not a card,
+    // and only the pointer marks a row.
     let hovered = hover.borrow().as_deref() == Some(file.path.as_str());
     let row_color = if hovered {
         ColorToken::Text
@@ -1718,15 +1706,13 @@ fn rail_row(
             .finish(),
         )
         .finish();
-    // 471: flat full-bleed rows; no background at rest, only the hover/
-    // selected surface. No rule between rows either.
+    // 471: flat full-bleed rows; no background at rest or on selection. The
+    // only fill is the pointer's hover band. No rule between rows either.
     HoverRow::new(
         Container::new(row)
             .with_padding(EdgeInsets::new(FILE_ROW_INSET, 9.0, FILE_ROW_INSET, 9.0))
             .finish(),
     )
-    .with_selected(selected == Some(file.path.as_str()))
-    .without_hover_band()
     .with_hover_key(hover, file.path.clone())
     .with_on_click(move || {
         (on_diff.borrow_mut())(pane_id, DiffPanelAction::Select(Some(path.clone())));
@@ -1786,8 +1772,7 @@ impl Element for FileTypeIcon {
     }
     fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, _app: &AppContext) {
         self.origin = Some(Point::from_vec2f(origin, Default::default()));
-        if let Some((width, height, data)) =
-            goble_ui::platform::icon_atlas::colored_icon(self.name)
+        if let Some((width, height, data)) = goble_ui::platform::icon_atlas::colored_icon(self.name)
         {
             if let Some(renderer) = ctx.renderer.as_mut() {
                 renderer.draw_image(
@@ -1810,33 +1795,12 @@ impl Element for FileTypeIcon {
 }
 
 pub(crate) fn file_type_icon(path: &str) -> &'static str {
-    let name = short_name(path);
-    let lower = name.to_ascii_lowercase();
-    if lower == "makefile" {
-        return "file";
-    }
-    let ext = lower.rsplit_once('.').map(|(_, ext)| ext).unwrap_or("");
-    match ext {
-        "rs" => "file-rust",
-        "c" | "h" => "file-c",
-        "cc" | "cpp" | "cxx" | "hpp" | "hh" | "mm" => "file-cpp",
-        "py" | "pyi" => "file-python",
-        "js" | "jsx" | "mjs" | "cjs" => "file-javascript",
-        "ts" | "tsx" => "file-typescript",
-        "json" | "jsonc" | "yaml" | "yml" | "toml" => "file-json",
-        "md" | "mdx" => "file-markdown",
-        "go" => "file-go",
-        "sql" => "file-sql",
-        "zig" => "file-zig",
-        "wasm" => "file-wasm",
-        "kt" | "kts" => "file-kotlin",
-        "php" => "file-php",
-        "pl" | "pm" => "file-perl",
-        "tf" | "tfvars" => "file-terraform",
-        "mmd" => "file-mermaid",
-        "sh" | "bash" | "zsh" | "fish" => "terminal",
-        _ => "file",
-    }
+    // One mapping for every surface that names a file: the Review card header,
+    // the Files Changed rail, the explorer, the spotlight and the chat card.
+    // The shared mapping carries the per-extension assets (Rust, Python,
+    // TypeScript/JavaScript, JSON, Markdown, SVG, TOML, shell, ...), so a file
+    // can never be a generic document in one list and typed in another.
+    goble_ui::elements::file_icon_name(path)
 }
 
 /// The reference's file-type letter badge: h/c source, md, shell, JSON, YAML,
@@ -1903,21 +1867,33 @@ mod single_gutter_tests {
             kind: DiffLineKind::Context,
             text: "x".into(),
         };
-        assert_eq!(visible_line_number(context.old_no, context.new_no, context.kind, true), Some(7));
-        assert_eq!(visible_line_number(context.old_no, context.new_no, context.kind, false), Some(9));
+        assert_eq!(
+            visible_line_number(context.old_no, context.new_no, context.kind, true),
+            Some(7)
+        );
+        assert_eq!(
+            visible_line_number(context.old_no, context.new_no, context.kind, false),
+            Some(9)
+        );
         let added = LogicalCell {
             old_no: None,
             new_no: Some(10),
             kind: DiffLineKind::Added,
             text: "x".into(),
         };
-        assert_eq!(visible_line_number(added.old_no, added.new_no, added.kind, true), Some(10));
+        assert_eq!(
+            visible_line_number(added.old_no, added.new_no, added.kind, true),
+            Some(10)
+        );
         let removed = LogicalCell {
             old_no: Some(8),
             new_no: None,
             kind: DiffLineKind::Removed,
             text: "x".into(),
         };
-        assert_eq!(visible_line_number(removed.old_no, removed.new_no, removed.kind, true), Some(8));
+        assert_eq!(
+            visible_line_number(removed.old_no, removed.new_no, removed.kind, true),
+            Some(8)
+        );
     }
 }

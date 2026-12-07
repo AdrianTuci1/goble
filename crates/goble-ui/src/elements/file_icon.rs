@@ -15,14 +15,16 @@ pub fn file_icon_name(name: &str) -> IconName {
         .unwrap_or_default();
     match extension.as_str() {
         "rs" => "file-rust",
-        "json" => "file-json",
-        "ts" | "tsx" => "file-typescript",
-        "js" | "jsx" => "file-javascript",
-        "py" => "file-python",
-        "cpp" | "hpp" => "file-cpp",
+        "json" | "jsonc" => "file-json",
+        "toml" => "file-toml",
+        "yaml" | "yml" => "file-yaml",
+        "ts" | "tsx" | "mts" | "cts" => "file-typescript",
+        "js" | "jsx" | "mjs" | "cjs" => "file-javascript",
+        "py" | "pyi" => "file-python",
+        "cpp" | "cxx" | "hpp" | "hh" | "hxx" | "cc" | "mm" => "file-cpp",
         "c" | "h" => "file-c",
         "go" => "file-go",
-        "md" => "file-markdown",
+        "md" | "mdx" => "file-markdown",
         "kt" | "kts" => "file-kotlin",
         "php" => "file-php",
         "pl" | "pm" => "file-perl",
@@ -34,6 +36,13 @@ pub fn file_icon_name(name: &str) -> IconName {
         "ng" | "ngml" => "file-angular",
         "tf" | "hcl" | "tfvars" => "file-terraform",
         "mmd" | "mermaid" => "file-mermaid",
+        "svg" => "file-svg",
+        "sh" | "bash" | "zsh" | "fish" => "file-shell",
+        "html" | "htm" => "file-html",
+        "css" | "scss" | "sass" | "less" => "file-css",
+        "java" => "file-java",
+        "rb" => "file-ruby",
+        "swift" => "file-swift",
         _ => "file",
     }
 }
@@ -122,6 +131,12 @@ mod tests {
         assert_eq!(file_icon_name("view/View.TSX"), "file-typescript");
         assert_eq!(file_icon_name("mod.py"), "file-python");
         assert_eq!(file_icon_name("schema.sql"), "file-sql");
+        assert_eq!(file_icon_name("assets/logo.svg"), "file-svg");
+        assert_eq!(file_icon_name("Cargo.toml"), "file-toml");
+        assert_eq!(file_icon_name("deploy.yaml"), "file-yaml");
+        assert_eq!(file_icon_name("scripts/release.sh"), "file-shell");
+        assert_eq!(file_icon_name("index.html"), "file-html");
+        assert_eq!(file_icon_name("theme.css"), "file-css");
     }
 
     #[test]
@@ -162,6 +177,15 @@ mod tests {
             "a.ng",
             "a.tf",
             "a.mmd",
+            "a.svg",
+            "a.toml",
+            "a.yaml",
+            "a.sh",
+            "a.html",
+            "a.css",
+            "a.java",
+            "a.rb",
+            "a.swift",
             "a.unknown",
         ] {
             let icon = file_icon_name(name);

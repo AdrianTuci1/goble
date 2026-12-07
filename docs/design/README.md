@@ -290,16 +290,21 @@ whole list, and a query field that filters them. `file-spotlight-expanded-*`
 is the expanded list. Choosing a row opens that file in a file tab with the
 tree beside it and closes the spotlight; an empty workspace says so. The
 review surface follows `review_target.webp`:
-full-width file cards with a 1 px rounded Border, the real per-extension file
-icon, bold name, left-truncated path, counts and a trailing chevron; the
-expanded file shows its inline diff inside the card with one right-aligned
-line-number gutter (new-file numbering, removed lines keeping their old number
-in the same column), full-width add/del bands and syntax colours; a fixed
-260 pt Files Changed rail sits on the right. The review topbar ends in the More
-kebab and the round panel menu, and a 1 px rule separates panel 1 from panel 2;
-tabs and title centre on the 44 pt bar. `review-compare-*` is the same-scale
+flush, square, full-width file rows with no card fill, border, radius, gutter
+or outer inset. Each header carries the real per-extension file icon (Rust,
+Python, TypeScript/JavaScript, JSON, Markdown, SVG, TOML, shell, ...), bold
+name, left-truncated path, counts and a trailing chevron. Selection paints no
+persistent band; only the pointer's hover band marks the filename row. The
+expanded file shows its inline diff directly under that row, flush to the list
+edges, with one right-aligned line-number gutter (new-file numbering, removed
+lines keeping their old number in the same column), full-width add/del bands
+and syntax colours; a fixed 260 pt Files Changed rail sits on the right with
+the same flat rows and typed icons. The review topbar ends in the More kebab
+and the round panel menu, and a 1 px rule separates panel 1 from panel 2; tabs
+and title centre on the 44 pt bar. `review-compare-*` is the same-scale
 side-by-side; `filediff-card-collapsed-*` and `filediff-card-expanded-*` show
-the one gutter surviving the card's collapse and expand. The side panel
+the flush list and the one gutter surviving the file row's collapse and expand.
+The side panel
 launcher follows
 `side_panel_launcher_target.webp`: capsule search with a blue focus ring,
 hover-card rows (Review/Open File/Terminal/Browser/Side Question/Plugins), a

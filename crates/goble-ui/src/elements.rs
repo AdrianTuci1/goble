@@ -36,11 +36,15 @@ pub use diff::{
     ReviewTabFile, ReviewTabHeader, ReviewTabState, SplitDiffRow, SplitRow,
 };
 pub mod markdown;
+pub mod media_preview;
 pub use accent::{
     chip_fill, highlight_band, highlight_ink, readable_accent, CHIP_BG_MIX, HIGHLIGHT_BG_MIX,
     MIN_ACCENT_CONTRAST,
 };
-pub use chat_message_bubble::{ChatMessageBubble, FileImageView};
+pub use chat_message_bubble::{
+    decode_image_path, image_extension_supported, image_format_label, ChatMessageBubble,
+    DecodedImage, FileImageView, ImageDecodeError, ImageFitMode, ImagePreview, ImagePreviewState,
+};
 pub use checkbox::Checkbox;
 pub use chip::Chip;
 pub use clipped::Clipped;
@@ -84,6 +88,9 @@ pub use key_handler::KeyHandler;
 pub use label::{Label, LabelSize};
 pub use markdown::parse_markdown;
 pub use memo::MemoizedElement;
+pub use media_preview::{
+    format_media_time, VideoCanvas, VideoPlaybackState, VideoSeekBar, VideoStatus,
+};
 pub use modal::Modal;
 pub use model_tray::{
     level_label, ComposerModelTray, ModelTrayHarness, ModelTrayModel, ModelTrayPane,

@@ -1,0 +1,506 @@
+//! Native photo/video preview tabs: their records, their decode workers and the
+//! actions the tab strip, topbar, canvas and transport controls send.
+//!
+//! A preview is a side-panel tab like the File tab: it has a typed icon, a
+//! breadcrumb/path row, a close control and the same context menu. The tab
+//! record owns the image/video view state and one background decode session;
+//! [`UiState::poll_previews`] drains the sessions once per frame, so neither a
+//! large photo nor a video frame ever blocks the UI thread. Closing the tab
+//! drops the session, which stops and frees the decoder.
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::rc::Rc;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::Arc;
+
+use goble_ui::elements::{
+    DecodedImage, ImageDecodeError, ImagePreviewState, VideoPlaybackState, VideoStatus,
+};
+
+use crate::preview::video::{self, VideoCommand, VideoError, VideoEvent, VideoSession};
+
+use super::*;
+
+/// The media type a preview tab shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum PreviewKind {
+    Image,
+    Video,
+}
+
+impl PreviewKind {
+    /// The preview a path opens by its extension, or `None` for an ordinary
+    /// file. This is the one place the Files tree / file rows decide that a
+    /// click is a preview rather than a text tab.
+    pub fn from_path(path: &str) -> Option<Self> {
+        let extension = std::path::Path::new(path)
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .map(|extension| extension.to_ascii_lowercase())?;
+        match extension.as_str() {
+            "png" | "jpg" | "jpeg" | "jfif" | "webp" | "gif" | "svg" | "bmp" | "ico" | "avif" => {
+                Some(Self::Image)
+            }
+            "avi" | "mjpg" | "mjpeg" | "mp4" | "m4v" | "mov" | "webm" | "mkv" | "ogv" => {
+                Some(Self::Video)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Image => "Image",
+            Self::Video => "Video",
+        }
+    }
+
+    pub fn icon(self) -> &'static str {
+        match self {
+            Self::Image => "image",
+            Self::Video => "video",
+        }
+    }
+
+    pub fn side_tab(self, id: u32) -> SideTabKind {
+        match self {
+            Self::Image => SideTabKind::ImagePreview(id),
+            Self::Video => SideTabKind::VideoPreview(id),
+        }
+    }
+}
+
+/// One persisted preview tab: enough to reopen the same path on the same chip
+/// id after a restart. The decoded pixels and the decoder are rebuilt.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PreviewTabRecord {
+    pub id: u32,
+    pub path: String,
+    pub kind: PreviewKind,
+}
+
+/// The still image's decoded result and file metadata. The tab keeps this
+/// beside the view state so a frame that changes nothing decodes nothing.
+#[derive(Clone, Debug, Default)]
+pub struct PreviewData {
+    pub image: Option<Arc<DecodedImage>>,
+    pub image_error: Option<ImageDecodeError>,
+    pub bytes: u64,
+    pub format: &'static str,
+}
+
+/// A preview tab's live record. It is not `Clone`: it owns the decode channel
+/// and the video session, both of which must exist exactly once.
+pub struct PreviewTabEntry {
+    pub id: u32,
+    pub path: String,
+    pub kind: PreviewKind,
+    pub image_state: Rc<RefCell<ImagePreviewState>>,
+    pub video_state: Rc<RefCell<VideoPlaybackState>>,
+    pub data: Rc<RefCell<PreviewData>>,
+    image_receiver: Option<Receiver<Result<DecodedImage, ImageDecodeError>>>,
+    video_session: Option<VideoSession>,
+    /// Frames decoded ahead of the playhead by the playback thread. The topbar
+    /// and tests can inspect it; the canvas draws the newest.
+    pub recent_frames: VecDeque<usize>,
+}
+
+/// The parts of a preview tab the frame snapshot needs. Cloning this shares the
+/// view state with the tab (the element tree is rebuilt every frame).
+#[derive(Clone, Debug)]
+pub struct PreviewTabSnapshot {
+    pub id: u32,
+    pub path: String,
+    pub kind: PreviewKind,
+    pub image_state: Rc<RefCell<ImagePreviewState>>,
+    pub video_state: Rc<RefCell<VideoPlaybackState>>,
+    pub data: Rc<RefCell<PreviewData>>,
+}
+
+impl PreviewTabEntry {
+    /// Open a tab record and start its background reader.
+    pub fn open(id: u32, path: String, kind: PreviewKind) -> Self {
+        let data = Rc::new(RefCell::new(PreviewData {
+            format: goble_ui::elements::image_format_label(&path),
+            ..PreviewData::default()
+        }));
+        if let Ok(metadata) = std::fs::metadata(&path) {
+            data.borrow_mut().bytes = metadata.len();
+        }
+        let mut entry = Self {
+            id,
+            path,
+            kind,
+            image_state: Rc::new(RefCell::new(ImagePreviewState::default())),
+            video_state: Rc::new(RefCell::new(VideoPlaybackState::default())),
+            data,
+            image_receiver: None,
+            video_session: None,
+            recent_frames: VecDeque::new(),
+        };
+        entry.start_reader();
+        entry
+    }
+
+    fn start_reader(&mut self) {
+        match self.kind {
+            PreviewKind::Image => {
+                let path = self.path.clone();
+                let (sender, receiver) = mpsc::channel();
+                let _ = std::thread::Builder::new()
+                    .name("goble-image-preview".to_string())
+                    .spawn(move || {
+                        let _ = sender.send(goble_ui::elements::decode_image_path(&path));
+                    });
+                self.image_receiver = Some(receiver);
+            }
+            PreviewKind::Video => {
+                self.video_session = Some(video::spawn(self.path.clone()));
+            }
+        }
+    }
+
+    /// Poll the decode session. Returns whether anything changed, so the host
+    /// can repaint.
+    pub fn poll(&mut self) -> bool {
+        let mut changed = false;
+        if let Some(receiver) = &self.image_receiver {
+            match receiver.try_recv() {
+                Ok(Ok(decoded)) => {
+                    let mut data = self.data.borrow_mut();
+                    data.bytes = std::fs::metadata(&self.path)
+                        .map(|metadata| metadata.len())
+                        .unwrap_or(data.bytes);
+                    data.image = Some(Arc::new(decoded));
+                    data.image_error = None;
+                    changed = true;
+                    self.image_receiver = None;
+                }
+                Ok(Err(error)) => {
+                    self.data.borrow_mut().image_error = Some(error);
+                    changed = true;
+                    self.image_receiver = None;
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => {
+                    self.data.borrow_mut().image_error = Some(ImageDecodeError::DecodeFailed);
+                    changed = true;
+                    self.image_receiver = None;
+                }
+            }
+        }
+        if let Some(session) = &self.video_session {
+            loop {
+                match session.events.try_recv() {
+                    Ok(VideoEvent::Opened { info, poster }) => {
+                        let mut state = self.video_state.borrow_mut();
+                        state.status = VideoStatus::Ready;
+                        state.width = info.width;
+                        state.height = info.height;
+                        state.duration = info.duration;
+                        state.frame_count = info.frame_count;
+                        state.frame = Some(poster);
+                        state.position = 0.0;
+                        state.frame_index = 0;
+                        self.data.borrow_mut().bytes = std::fs::metadata(&self.path)
+                            .map(|metadata| metadata.len())
+                            .unwrap_or_default();
+                        changed = true;
+                    }
+                    Ok(VideoEvent::Frame {
+                        index,
+                        position,
+                        image,
+                        ..
+                    }) => {
+                        let mut state = self.video_state.borrow_mut();
+                        state.frame = Some(image);
+                        state.frame_index = index;
+                        state.position = position;
+                        if let Some(front) = self.recent_frames.front() {
+                            if *front == index {
+                                self.recent_frames.pop_front();
+                            }
+                        }
+                        if self.recent_frames.len() > 4 {
+                            self.recent_frames.pop_front();
+                        }
+                        self.recent_frames.push_back(index);
+                        changed = true;
+                    }
+                    Ok(VideoEvent::Ended) => {
+                        self.video_state.borrow_mut().playing = false;
+                        changed = true;
+                    }
+                    Ok(VideoEvent::Failed(error)) => {
+                        let status = match error {
+                            VideoError::Missing => VideoStatus::Missing,
+                            VideoError::Unsupported(reason) => VideoStatus::Unsupported(reason),
+                            other => VideoStatus::Error(other.to_string()),
+                        };
+                        self.video_state.borrow_mut().status = status;
+                        changed = true;
+                    }
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        if self.video_state.borrow().status == VideoStatus::Loading {
+                            self.video_state.borrow_mut().status = VideoStatus::Error(
+                                "the video decoder stopped before opening the file".to_string(),
+                            );
+                            changed = true;
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        changed
+    }
+
+    pub fn is_pending(&self) -> bool {
+        self.image_receiver.is_some()
+            || (self.kind == PreviewKind::Video
+                && self.video_state.borrow().status == VideoStatus::Loading)
+    }
+
+    pub fn is_playing(&self) -> bool {
+        self.kind == PreviewKind::Video && self.video_state.borrow().playing
+    }
+
+    pub fn snapshot(&self) -> PreviewTabSnapshot {
+        PreviewTabSnapshot {
+            id: self.id,
+            path: self.path.clone(),
+            kind: self.kind,
+            image_state: Rc::clone(&self.image_state),
+            video_state: Rc::clone(&self.video_state),
+            data: Rc::clone(&self.data),
+        }
+    }
+
+    fn send_video(&self, command: VideoCommand) {
+        if let Some(session) = &self.video_session {
+            session.send(command);
+        }
+    }
+
+    /// Dispatch one transport action to the decoder and the shared state.
+    pub fn apply(&mut self, action: MediaPreviewAction) {
+        match action {
+            MediaPreviewAction::TogglePlay(id) if id == self.id => {
+                let playing = {
+                    let mut state = self.video_state.borrow_mut();
+                    if state.status != VideoStatus::Ready {
+                        return;
+                    }
+                    state.playing = !state.playing;
+                    state.playing
+                };
+                self.send_video(if playing {
+                    VideoCommand::Play
+                } else {
+                    VideoCommand::Pause
+                });
+            }
+            MediaPreviewAction::Seek(id, position) if id == self.id => {
+                let duration = self.video_state.borrow().duration;
+                let target = position.clamp(0.0, duration.max(0.0));
+                self.video_state.borrow_mut().position = target;
+                self.send_video(VideoCommand::Seek(target));
+            }
+            MediaPreviewAction::SeekBy(id, delta) if id == self.id => {
+                let (position, duration) = {
+                    let state = self.video_state.borrow();
+                    (state.position, state.duration)
+                };
+                let target = (position + delta).clamp(0.0, duration.max(0.0));
+                self.video_state.borrow_mut().position = target;
+                self.send_video(VideoCommand::Seek(target));
+            }
+            MediaPreviewAction::ToggleMute(id) if id == self.id => {
+                let mut state = self.video_state.borrow_mut();
+                state.muted = !state.muted;
+            }
+            MediaPreviewAction::SetVolume(id, volume) if id == self.id => {
+                let mut state = self.video_state.borrow_mut();
+                state.volume = volume.clamp(0.0, 1.0);
+                if state.volume > 0.0 {
+                    state.muted = false;
+                }
+            }
+            MediaPreviewAction::AdjustVolume(id, delta) if id == self.id => {
+                let mut state = self.video_state.borrow_mut();
+                state.volume = (state.volume + delta).clamp(0.0, 1.0);
+                if state.volume > 0.0 {
+                    state.muted = false;
+                }
+            }
+            MediaPreviewAction::ToggleLoop(id) if id == self.id => {
+                let looping = {
+                    let mut state = self.video_state.borrow_mut();
+                    state.looping = !state.looping;
+                    state.looping
+                };
+                self.send_video(VideoCommand::SetLoop(looping));
+            }
+            MediaPreviewAction::Fit(id) if id == self.id => {
+                self.image_state.borrow_mut().fit();
+            }
+            MediaPreviewAction::OneToOne(id) if id == self.id => {
+                self.image_state.borrow_mut().one_to_one();
+            }
+            MediaPreviewAction::ZoomBy(id, factor) if id == self.id => {
+                self.image_state.borrow_mut().zoom_by(factor);
+            }
+            MediaPreviewAction::ToggleVideoFullscreen(id) if id == self.id => {
+                let mut state = self.video_state.borrow_mut();
+                state.fullscreen = !state.fullscreen;
+            }
+            _ => {}
+        }
+    }
+}
+
+/// One action from a preview tab's controls or keyboard. The tab id keeps the
+/// action local to the tab it was pressed on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MediaPreviewAction {
+    TogglePlay(u32),
+    Seek(u32, f64),
+    SeekBy(u32, f64),
+    ToggleMute(u32),
+    SetVolume(u32, f32),
+    AdjustVolume(u32, f32),
+    ToggleLoop(u32),
+    Fit(u32),
+    OneToOne(u32),
+    ZoomBy(u32, f32),
+    ToggleVideoFullscreen(u32),
+    /// Expand the side panel to its maximized width (the preview's "expand").
+    ToggleExpand,
+    /// Toggle the OS window's fullscreen state (the preview's "fullscreen").
+    ToggleFullscreen,
+    Close(u32),
+}
+
+impl UiState {
+    /// Open `path` in a preview tab, reactivating the tab if the same path is
+    /// already open. Returns `false` for a path that is not media, so callers
+    /// keep the ordinary file-tab behaviour.
+    pub fn open_media_preview(&mut self, path: String) -> bool {
+        let Some(kind) = PreviewKind::from_path(&path) else {
+            return false;
+        };
+        self.last_opened_file = Some(path.clone());
+        self.file_spotlight_open = false;
+        if let Some(entry) = self.preview_tabs.iter().find(|entry| entry.path == path) {
+            let tab = kind.side_tab(entry.id);
+            if let Some(index) = self.side_tabs.iter().position(|tab_kind| *tab_kind == tab) {
+                self.active_side_tab = index;
+            } else {
+                self.side_tabs.push(tab);
+                self.active_side_tab = self.side_tabs.len() - 1;
+            }
+            self.right_sidebar_open = true;
+            return true;
+        }
+        let id = self.preview_next_id.max(1);
+        self.preview_next_id = id.wrapping_add(1).max(1);
+        self.preview_tabs
+            .push(PreviewTabEntry::open(id, path, kind));
+        self.add_side_tab(kind.side_tab(id));
+        self.right_sidebar_open = true;
+        true
+    }
+
+    pub fn preview_tab(&self, id: u32) -> Option<&PreviewTabEntry> {
+        self.preview_tabs.iter().find(|entry| entry.id == id)
+    }
+
+    pub fn preview_tab_mut(&mut self, id: u32) -> Option<&mut PreviewTabEntry> {
+        self.preview_tabs.iter_mut().find(|entry| entry.id == id)
+    }
+
+    pub fn active_preview_tab(&self) -> Option<&PreviewTabEntry> {
+        let id = self.active_side_tab_kind().preview_id()?;
+        self.preview_tab(id)
+    }
+
+    pub fn active_preview_tab_mut(&mut self) -> Option<&mut PreviewTabEntry> {
+        let id = self.active_side_tab_kind().preview_id()?;
+        self.preview_tab_mut(id)
+    }
+
+    /// The preview snapshot whose id the active tab names, or `None` when the
+    /// panel is showing another surface.
+    pub fn active_preview_snapshot(&self) -> Option<PreviewTabSnapshot> {
+        self.active_preview_tab().map(PreviewTabEntry::snapshot)
+    }
+
+    /// Drain every preview reader. Called once per frame from the root view.
+    pub fn poll_previews(&mut self) -> bool {
+        let mut changed = false;
+        for entry in &mut self.preview_tabs {
+            changed |= entry.poll();
+        }
+        changed
+    }
+
+    /// Whether a frame is needed to finish a decode or advance playback.
+    pub fn previews_pending(&self) -> bool {
+        self.preview_tabs
+            .iter()
+            .any(|entry| entry.is_pending() || entry.is_playing())
+    }
+
+    /// Apply a transport action to the preview it names.
+    pub fn apply_media_preview_action(&mut self, action: MediaPreviewAction) {
+        match action {
+            MediaPreviewAction::Close(id) => {
+                if let Some(index) = self
+                    .side_tabs
+                    .iter()
+                    .position(|tab| tab.preview_id() == Some(id))
+                {
+                    self.close_side_tab(index);
+                }
+            }
+            MediaPreviewAction::ToggleExpand => {
+                self.side_panel_maximized = !self.side_panel_maximized;
+            }
+            MediaPreviewAction::ToggleFullscreen => {}
+            other => {
+                let id = match other {
+                    MediaPreviewAction::TogglePlay(id)
+                    | MediaPreviewAction::Seek(id, _)
+                    | MediaPreviewAction::SeekBy(id, _)
+                    | MediaPreviewAction::ToggleMute(id)
+                    | MediaPreviewAction::SetVolume(id, _)
+                    | MediaPreviewAction::AdjustVolume(id, _)
+                    | MediaPreviewAction::ToggleLoop(id)
+                    | MediaPreviewAction::Fit(id)
+                    | MediaPreviewAction::OneToOne(id)
+                    | MediaPreviewAction::ZoomBy(id, _)
+                    | MediaPreviewAction::ToggleVideoFullscreen(id) => id,
+                    _ => return,
+                };
+                if let Some(entry) = self.preview_tab_mut(id) {
+                    entry.apply(other);
+                }
+            }
+        }
+    }
+
+    /// Drop preview records whose tabs are no longer in the strip, and stop
+    /// their decoders. Called after a tab close and after a restore.
+    pub fn prune_preview_tabs(&mut self) {
+        let open_ids: Vec<u32> = self
+            .side_tabs
+            .iter()
+            .filter_map(|tab| tab.preview_id())
+            .collect();
+        self.preview_tabs
+            .retain(|entry| open_ids.contains(&entry.id));
+    }
+}

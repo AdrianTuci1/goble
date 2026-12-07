@@ -47,6 +47,7 @@ impl UiState {
             .iter()
             .position(|kind| *kind == active_kind)
             .unwrap_or(0);
+        self.prune_preview_tabs();
     }
 
     /// The tab the side panel is showing. Overview is the fallback, so the
@@ -63,6 +64,12 @@ impl UiState {
     /// workspace tree beside it. A file opened from inside the hover file tab
     /// stays in that tab instead of adding a second Files tab.
     pub fn open_file_side(&mut self, path: String) {
+        // A photo or video is its own native preview tab, not a text read. The
+        // Files tree and every file row route through here, so this one check
+        // covers them all.
+        if self.open_media_preview(path.clone()) {
+            return;
+        }
         let keep_file_tab = self.active_side_tab_kind() == super::SideTabKind::FileTab;
         // 938: a different file opens at its first line; the same one keeps its
         // place. The side panel shows every file in this one viewport, so a
@@ -258,6 +265,7 @@ impl UiState {
     pub fn open_side_panel(&mut self) {
         if self.side_tabs.is_empty() {
             self.active_side_tab = 0;
+            self.prune_preview_tabs();
             return;
         }
         self.active_side_tab = self.active_side_tab.min(self.side_tabs.len() - 1);
@@ -344,6 +352,7 @@ impl UiState {
         self.side_tabs.remove(index);
         if self.side_tabs.is_empty() {
             self.active_side_tab = 0;
+            self.prune_preview_tabs();
             return;
         }
         if index < self.active_side_tab {
@@ -351,6 +360,7 @@ impl UiState {
         } else if index == self.active_side_tab {
             self.active_side_tab = index.min(self.side_tabs.len() - 1);
         }
+        self.prune_preview_tabs();
     }
 
     /// Move the selection by `step` tabs, wrapping at both ends. A horizontal
@@ -654,6 +664,8 @@ impl UiState {
             markdown_preview_modes: HashMap::new(),
             conversation_artifacts: HashMap::new(),
             side_file_tab: None,
+            preview_tabs: Vec::new(),
+            preview_next_id: 1,
             last_opened_file: None,
             side_files_show_explorer: false,
             side_file_tree_open: true,

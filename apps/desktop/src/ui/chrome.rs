@@ -2749,7 +2749,14 @@ pub fn build_side_panel(
     // the app's own `Bg` material, not the side panel's `ContentBg` and not
     // the tree's old `Surface`. The viewer and the tree are one continuous
     // page, so they use the same background.
-    let file_surface = !start_surface && matches!(kind, SideTabKind::FileTab | SideTabKind::Files);
+    let file_surface = !start_surface
+        && matches!(
+            kind,
+            SideTabKind::FileTab
+                | SideTabKind::Files
+                | SideTabKind::ImagePreview(_)
+                | SideTabKind::VideoPreview(_)
+        );
     let panel_bg = if file_surface {
         ColorToken::Bg
     } else {
@@ -2771,6 +2778,28 @@ pub fn build_side_panel(
                 .finish(),
                 None => side_tabs::no_file_message(app),
             },
+            SideTabKind::ImagePreview(id) => {
+                crate::ui::preview::build_preview_surface(
+                    app,
+                    state,
+                    actions,
+                    crate::state::PreviewKind::Image,
+                    id,
+                )
+                .map(|surface| Expanded::new(surface).finish())
+                .unwrap_or_else(|| side_tabs::no_file_message(app))
+            }
+            SideTabKind::VideoPreview(id) => {
+                crate::ui::preview::build_preview_surface(
+                    app,
+                    state,
+                    actions,
+                    crate::state::PreviewKind::Video,
+                    id,
+                )
+                .map(|surface| Expanded::new(surface).finish())
+                .unwrap_or_else(|| side_tabs::no_file_message(app))
+            }
             SideTabKind::Overview | SideTabKind::NewTab => {
                 build_overview_content(app, state, actions)
             }
@@ -2895,7 +2924,9 @@ pub fn build_side_panel(
             SideTabKind::Agent => EdgeInsets::new(0.0, 0.0, 0.0, 0.0),
             // The file tab owns its own 6 px markdown inset and a flush
             // tree column; the tab wrapper must not add a second frame.
-            SideTabKind::FileTab => EdgeInsets::new(0.0, 0.0, 0.0, 0.0),
+            SideTabKind::FileTab
+            | SideTabKind::ImagePreview(_)
+            | SideTabKind::VideoPreview(_) => EdgeInsets::new(0.0, 0.0, 0.0, 0.0),
             _ => EdgeInsets::uniform(
                 crate::ui::panes::PANE_AREA_INSET + crate::ui::panes::PANE_INSET + 8.0,
             ),
@@ -3862,6 +3893,35 @@ fn side_tab_topbar(
                         .finish(),
                 ),
             )
+        }
+        SideTabKind::ImagePreview(_) | SideTabKind::VideoPreview(_) => {
+            let id = kind.preview_id().unwrap_or_default();
+            let tab = state.preview_tabs.iter().find(|tab| tab.id == id);
+            let path = tab.map(|tab| tab.path.clone()).unwrap_or_default();
+            let label = if path.is_empty() {
+                kind.title().to_string()
+            } else {
+                crate::state::display_path(&path)
+            };
+            title = tab.and_then(|tab| {
+                (!path.is_empty()).then(|| {
+                    let breadcrumbs = super::file_breadcrumbs::build_file_breadcrumbs(
+                        app, state, actions, &path,
+                    );
+                    let on_menu = actions.on_file_menu.clone();
+                    let menu_path = path.clone();
+                    super::file_menu::context_click(
+                        breadcrumbs,
+                        Rc::new(RefCell::new(move |at| {
+                            (on_menu.borrow_mut())(menu_path.clone(), menu_path.clone(), at);
+                        })),
+                    )
+                })
+            });
+            let controls = tab.map(|tab| {
+                super::preview::build_preview_controls(app, actions, tab)
+            });
+            (label, controls)
         }
         SideTabKind::Overview => ("Overview".to_string(), None),
         SideTabKind::NewTab => ("New tab".to_string(), None),

@@ -18,6 +18,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
@@ -180,17 +181,53 @@ fn hex(byte: u8) -> Option<u8> {
 }
 
 /// The decoded RGBA8 pixels and the metadata the renderer's texture cache needs.
-#[derive(Clone)]
-pub(super) struct DecodedImage {
-    pub(super) width: u32,
-    pub(super) height: u32,
-    pub(super) data: Arc<[u8]>,
-    /// Stable per (path, mtime, size): the renderer re-uploads only when this
-    /// changes.
-    pub(super) frame_seq: u64,
-    /// The texture cache's key, distinct for each file.
-    pub(super) source: String,
+#[derive(Clone, Debug)]
+pub struct DecodedImage {
+    pub width: u32,
+    pub height: u32,
+    pub data: Arc<[u8]>,
+    /// Stable per (path, mtime, size) for a still, or per decoded video frame.
+    /// The renderer re-uploads only when this changes.
+    pub frame_seq: u64,
+    /// The texture cache's key, distinct for each file or frame.
+    pub source: String,
+    /// Whether any pixel is not fully opaque. The preview then paints the
+    /// checkerboard behind the picture rather than a flat neutral fill.
+    pub has_alpha: bool,
 }
+
+/// Why an image path the viewer recognises could not be shown.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ImageDecodeError {
+    /// The path names nothing on disk.
+    Missing,
+    /// The path exists but cannot be read as a file.
+    Unreadable,
+    /// The format is recognised but this build has no decoder for it.
+    Unsupported(String),
+    /// The decoder ran out of memory or the picture is too large to show.
+    TooLarge,
+    /// The bytes are not the image the header claimed.
+    DecodeFailed,
+}
+
+impl std::fmt::Display for ImageDecodeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Missing => f.write_str("The file is missing."),
+            Self::Unreadable => f.write_str("The file cannot be read."),
+            Self::Unsupported(w) => write!(f, "{w}"),
+            Self::TooLarge => f.write_str("The image is too large to preview."),
+            Self::DecodeFailed => f.write_str("The image could not be decoded."),
+        }
+    }
+}
+
+impl std::error::Error for ImageDecodeError {}
+
+/// The largest image the preview decodes: 64 megapixels. A larger file is
+/// refused rather than allowed to allocate a texture the window cannot draw.
+const MAX_IMAGE_PIXELS: u64 = 64 * 1024 * 1024;
 
 /// `(path, mtime nanoseconds, file length)`: the identity of one decode.
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -203,6 +240,207 @@ struct CacheKey {
 thread_local! {
     static IMAGE_CACHE: RefCell<HashMap<CacheKey, Arc<DecodedImage>>> =
         RefCell::new(HashMap::new());
+}
+
+/// The formats the native image preview decodes in-process. SVG is decoded by
+/// the bundled `resvg` (the icon pipeline uses the same renderer); AVIF is
+/// recognised but needs the native `avif-native` codec, which this build does
+/// not link, so its tab says the decoder is unavailable instead of failing as
+/// a corrupt picture.
+pub fn image_extension_supported(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            matches!(
+                extension.to_ascii_lowercase().as_str(),
+                "png" | "jpg" | "jpeg" | "jfif" | "webp" | "gif" | "svg" | "bmp" | "ico" | "avif"
+            )
+        })
+}
+
+/// The human name of a decodable image format, for the preview's metadata row.
+pub fn image_format_label(path: &str) -> &'static str {
+    match Path::new(path)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(|extension| extension.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("png") => "PNG",
+        Some("jpg" | "jpeg" | "jfif") => "JPEG",
+        Some("webp") => "WebP",
+        Some("gif") => "GIF",
+        Some("svg") => "SVG",
+        Some("bmp") => "BMP",
+        Some("ico") => "ICO",
+        Some("avif") => "AVIF",
+        _ => "Image",
+    }
+}
+
+/// Decode a local image file without taking the transcript's cache lock. The
+/// preview's background reader calls this off the UI thread; the result carries
+/// its own pixels, so the worker can hand it to the frame and exit.
+pub fn decode_image_path(path: &str) -> Result<DecodedImage, ImageDecodeError> {
+    let path = Path::new(path);
+    let metadata = std::fs::metadata(path).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            ImageDecodeError::Missing
+        } else {
+            ImageDecodeError::Unreadable
+        }
+    })?;
+    if !metadata.is_file() {
+        return Err(ImageDecodeError::Missing);
+    }
+    let modified = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| duration.as_nanos() as u64)
+        .unwrap_or(0);
+    decode_file(path, &metadata, modified)
+}
+
+fn decode_file(
+    path: &Path,
+    metadata: &std::fs::Metadata,
+    modified: u64,
+) -> Result<DecodedImage, ImageDecodeError> {
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(|extension| extension.to_ascii_lowercase())
+        .unwrap_or_default();
+    if extension == "svg" {
+        return decode_svg(path, metadata.len(), modified);
+    }
+    if extension == "avif" {
+        return Err(ImageDecodeError::Unsupported(
+            "AVIF decoding needs the native avif-native codec, which is not available in this build."
+                .to_string(),
+        ));
+    }
+    let reader = image::ImageReader::open(path)
+        .map_err(|_| ImageDecodeError::Unreadable)?
+        .with_guessed_format()
+        .map_err(|_| ImageDecodeError::DecodeFailed)?;
+    match reader.format() {
+        Some(
+            image::ImageFormat::Png
+            | image::ImageFormat::Jpeg
+            | image::ImageFormat::Gif
+            | image::ImageFormat::WebP
+            | image::ImageFormat::Bmp
+            | image::ImageFormat::Ico
+            | image::ImageFormat::Tiff,
+        ) => {}
+        Some(image::ImageFormat::Avif) => {
+            return Err(ImageDecodeError::Unsupported(
+                "AVIF decoding needs the native avif-native codec, which is not available in this build."
+                    .to_string(),
+            ));
+        }
+        Some(other) => {
+            return Err(ImageDecodeError::Unsupported(format!(
+                "The {} image format is not supported by the native preview.",
+                other.extensions_str().first().copied().unwrap_or("image")
+            )));
+        }
+        None => {
+            return Err(ImageDecodeError::Unsupported(
+                "The image format is not recognised.".to_string(),
+            ));
+        }
+    }
+    let decoded = reader.decode().map_err(|_| ImageDecodeError::DecodeFailed)?;
+    let (width, height) = (decoded.width(), decoded.height());
+    if width == 0 || height == 0 {
+        return Err(ImageDecodeError::DecodeFailed);
+    }
+    if u64::from(width) * u64::from(height) > MAX_IMAGE_PIXELS {
+        return Err(ImageDecodeError::TooLarge);
+    }
+    let rgba = decoded.to_rgba8();
+    let has_alpha = rgba.pixels().any(|pixel| pixel.0[3] != 255);
+    let frame_seq = modified
+        .wrapping_mul(31)
+        .wrapping_add(metadata.len().rotate_left(17))
+        .max(1);
+    Ok(DecodedImage {
+        width,
+        height,
+        data: Arc::from(rgba.into_raw()),
+        frame_seq,
+        source: path.to_string_lossy().into_owned(),
+        has_alpha,
+    })
+}
+
+/// Rasterise an SVG with `resvg` at its authored size, capped so a document
+/// with a huge viewBox cannot allocate an unusable texture.
+fn decode_svg(
+    path: &Path,
+    length: u64,
+    modified: u64,
+) -> Result<DecodedImage, ImageDecodeError> {
+    let data = std::fs::read(path).map_err(|_| ImageDecodeError::Unreadable)?;
+    let options = resvg::usvg::Options::default();
+    let tree = resvg::usvg::Tree::from_data(&data, &options)
+        .map_err(|_| ImageDecodeError::DecodeFailed)?;
+    let authored = tree.size();
+    if authored.width() <= 0.0 || authored.height() <= 0.0 {
+        return Err(ImageDecodeError::DecodeFailed);
+    }
+    let longest = authored.width().max(authored.height());
+    let scale = if longest > 4096.0 {
+        4096.0 / longest
+    } else {
+        1.0
+    };
+    let width = (authored.width() * scale).ceil().max(1.0) as u32;
+    let height = (authored.height() * scale).ceil().max(1.0) as u32;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(width, height)
+        .ok_or(ImageDecodeError::TooLarge)?;
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::from_scale(scale, scale),
+        &mut pixmap.as_mut(),
+    );
+    // tiny-skia stores premultiplied RGBA; the renderer samples straight alpha.
+    let mut raw = Vec::with_capacity(pixmap.data().len());
+    let mut has_alpha = false;
+    for pixel in pixmap.data().chunks_exact(4) {
+        let alpha = pixel[3];
+        has_alpha |= alpha != 255;
+        if alpha == 0 || alpha == 255 {
+            raw.extend_from_slice(pixel);
+        } else {
+            let unpremultiply = |channel: u8| {
+                ((u16::from(channel) * 255 + u16::from(alpha) / 2) / u16::from(alpha)).min(255)
+                    as u8
+            };
+            raw.extend_from_slice(&[
+                unpremultiply(pixel[0]),
+                unpremultiply(pixel[1]),
+                unpremultiply(pixel[2]),
+                alpha,
+            ]);
+        }
+    }
+    let frame_seq = modified
+        .wrapping_mul(31)
+        .wrapping_add(length.rotate_left(17))
+        .max(1);
+    Ok(DecodedImage {
+        width,
+        height,
+        data: Arc::from(raw),
+        frame_seq,
+        source: path.to_string_lossy().into_owned(),
+        has_alpha,
+    })
 }
 
 /// Decode a local image, or return the cached pixels when the file has not
@@ -227,34 +465,7 @@ pub(super) fn decoded_image(target: &ImageTarget) -> Option<Arc<DecodedImage>> {
     if let Some(cached) = IMAGE_CACHE.with(|cache| cache.borrow().get(&key).cloned()) {
         return Some(cached);
     }
-
-    let reader = image::ImageReader::open(path)
-        .ok()?
-        .with_guessed_format()
-        .ok()?;
-    if !matches!(
-        reader.format(),
-        Some(image::ImageFormat::Png | image::ImageFormat::Jpeg | image::ImageFormat::Gif)
-    ) {
-        return None;
-    }
-    let decoded = reader.decode().ok()?;
-    let (width, height) = (decoded.width(), decoded.height());
-    if width == 0 || height == 0 {
-        return None;
-    }
-    let rgba = decoded.to_rgba8();
-    let frame_seq = modified
-        .wrapping_mul(31)
-        .wrapping_add(metadata.len().rotate_left(17))
-        .max(1);
-    let image = Arc::new(DecodedImage {
-        width,
-        height,
-        data: Arc::from(rgba.into_raw()),
-        frame_seq,
-        source: path.to_string_lossy().into_owned(),
-    });
+    let image = Arc::new(decode_file(path, &metadata, modified).ok()?);
     IMAGE_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
         if cache.len() >= IMAGE_CACHE_LIMIT {
@@ -509,6 +720,329 @@ impl Element for FileImageView {
         _app: &AppContext,
     ) -> bool {
         false
+    }
+}
+
+/// How the native image preview sizes the picture in its panel.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ImageFitMode {
+    /// Contain the picture in the panel, preserving its aspect ratio.
+    #[default]
+    Fit,
+    /// Native pixels: one image pixel per logical point.
+    OneToOne,
+    /// A free zoom factor set by the wheel or the zoom controls.
+    Custom,
+}
+
+/// The image preview's app-owned interaction state: the fit/zoom mode, the
+/// zoom factor and the pan the pointer has dragged. The element tree is rebuilt
+/// every frame, so the tab keeps this and hands the element a shared handle.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImagePreviewState {
+    pub mode: ImageFitMode,
+    /// The native-pixel scale while [`ImageFitMode::Custom`] is active.
+    pub zoom: f32,
+    /// The picture's centre offset from the viewport's centre, in points.
+    pub pan: Vector2F,
+    /// Whether the primary button is down on the picture.
+    pub dragging: bool,
+    /// The last pointer position seen, used to hit-test the wheel.
+    pub pointer: Option<Vector2F>,
+    /// The scale the last layout used. The zoom controls and the wheel start
+    /// from it, so a press zooms from what is actually on screen.
+    pub last_scale: f32,
+}
+
+impl Default for ImagePreviewState {
+    fn default() -> Self {
+        Self {
+            mode: ImageFitMode::Fit,
+            zoom: 1.0,
+            pan: Vector2F::zero(),
+            dragging: false,
+            pointer: None,
+            last_scale: 1.0,
+        }
+    }
+}
+
+impl ImagePreviewState {
+    /// Fit the whole picture in the panel.
+    pub fn fit(&mut self) {
+        self.mode = ImageFitMode::Fit;
+        self.pan = Vector2F::zero();
+    }
+
+    /// Draw the picture at its native pixel size.
+    pub fn one_to_one(&mut self) {
+        self.mode = ImageFitMode::OneToOne;
+        self.pan = Vector2F::zero();
+    }
+
+    /// Multiply the current on-screen scale by `factor`, switching to free
+    /// zoom. The element clamps it to a useful range when it lays the image out.
+    pub fn zoom_by(&mut self, factor: f32) {
+        let base = if self.mode == ImageFitMode::Custom {
+            self.zoom
+        } else {
+            self.last_scale
+        };
+        self.mode = ImageFitMode::Custom;
+        self.zoom = (base * factor).clamp(0.02, 16.0);
+    }
+
+    pub fn is_fit(&self) -> bool {
+        self.mode == ImageFitMode::Fit
+    }
+
+    pub fn is_one_to_one(&self) -> bool {
+        self.mode == ImageFitMode::OneToOne
+    }
+}
+
+/// The native photo preview: one decoded image filling the panel it is given,
+/// with a checkerboard behind transparent pixels, fit / 1:1 / free zoom and
+/// pointer panning. It is not a transcript image: there is no prose maximum,
+/// no caption and no rounded card, because the tab's path row is the frame.
+pub struct ImagePreview {
+    decoded: Arc<DecodedImage>,
+    state: Rc<RefCell<ImagePreviewState>>,
+    backdrop: ColorU,
+    checker_light: ColorU,
+    checker_dark: ColorU,
+    size: Option<Vector2F>,
+    origin: Option<Point>,
+    image_rect: RectF,
+    viewport: Vector2F,
+}
+
+impl ImagePreview {
+    pub fn new(
+        decoded: Arc<DecodedImage>,
+        state: Rc<RefCell<ImagePreviewState>>,
+        app: &AppContext,
+    ) -> Self {
+        let dark = app.theme.color(ColorToken::Bg).relative_luminance() < 0.5;
+        let (checker_light, checker_dark) = if dark {
+            (ColorU::new(58, 58, 62, 255), ColorU::new(43, 43, 47, 255))
+        } else {
+            (ColorU::new(246, 246, 247, 255), ColorU::new(224, 224, 227, 255))
+        };
+        Self {
+            decoded,
+            state,
+            backdrop: app.theme.color(ColorToken::Bg),
+            checker_light,
+            checker_dark,
+            size: None,
+            origin: None,
+            image_rect: rectf(0.0, 0.0, 0.0, 0.0),
+            viewport: Vector2F::zero(),
+        }
+    }
+
+    fn scale_for(&self, viewport: Vector2F, state: &ImagePreviewState) -> f32 {
+        if viewport.x <= 0.0 || viewport.y <= 0.0 {
+            return 1.0;
+        }
+        let width = self.decoded.width.max(1) as f32;
+        let height = self.decoded.height.max(1) as f32;
+        match state.mode {
+            ImageFitMode::Fit => (viewport.x / width).min(viewport.y / height),
+            ImageFitMode::OneToOne => 1.0,
+            ImageFitMode::Custom => state.zoom,
+        }
+        .clamp(0.02, 16.0)
+    }
+
+    fn image_rect(&self) -> RectF {
+        self.image_rect
+    }
+}
+
+impl Element for ImagePreview {
+    fn layout(
+        &mut self,
+        constraint: SizeConstraint,
+        _ctx: &mut LayoutContext,
+        _app: &AppContext,
+    ) -> Vector2F {
+        let viewport = vec2f(
+            if constraint.max.x.is_finite() {
+                constraint.max.x.max(0.0)
+            } else {
+                0.0
+            },
+            if constraint.max.y.is_finite() {
+                constraint.max.y.max(0.0)
+            } else {
+                0.0
+            },
+        );
+        self.viewport = viewport;
+        self.size = Some(viewport);
+        let mut state = self.state.borrow_mut();
+        let scale = self.scale_for(viewport, &state);
+        state.last_scale = scale;
+        let image_size = vec2f(
+            (self.decoded.width as f32 * scale).max(1.0),
+            (self.decoded.height as f32 * scale).max(1.0),
+        );
+        // A picture smaller than the panel stays centred; a larger one may be
+        // panned exactly to its edges, never so far that it disappears.
+        let max_pan = vec2f(
+            ((image_size.x - viewport.x) * 0.5).max(0.0),
+            ((image_size.y - viewport.y) * 0.5).max(0.0),
+        );
+        state.pan.x = state.pan.x.clamp(-max_pan.x, max_pan.x);
+        state.pan.y = state.pan.y.clamp(-max_pan.y, max_pan.y);
+        let origin = viewport * 0.5 + state.pan - image_size * 0.5;
+        self.image_rect = rectf(origin.x, origin.y, image_size.x, image_size.y);
+        viewport
+    }
+
+    fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, app: &AppContext) {
+        self.origin = Some(Point::from_vec2f(origin, Default::default()));
+        let Some(size) = self.size else {
+            return;
+        };
+        let Some(renderer) = ctx.renderer.as_mut() else {
+            return;
+        };
+        renderer.fill_rect(rectf(origin.x, origin.y, size.x, size.y), self.backdrop);
+        let image = self.image_rect();
+        if self.decoded.has_alpha {
+            paint_checkerboard(
+                renderer,
+                rectf(origin.x, origin.y, size.x, size.y),
+                self.checker_light,
+                self.checker_dark,
+            );
+        }
+        if image.width() <= 0.0 || image.height() <= 0.0 {
+            return;
+        }
+        renderer.draw_image(
+            rectf(
+                origin.x + image.min_x(),
+                origin.y + image.min_y(),
+                image.width(),
+                image.height(),
+            ),
+            self.decoded.source.clone(),
+            self.decoded.width,
+            self.decoded.height,
+            self.decoded.frame_seq,
+            Arc::clone(&self.decoded.data),
+        );
+        let _ = app;
+    }
+
+    fn size(&self) -> Option<Vector2F> {
+        self.size
+    }
+
+    fn origin(&self) -> Option<Point> {
+        self.origin
+    }
+
+    fn dispatch_event(
+        &mut self,
+        event: &DispatchedEvent,
+        _ctx: &mut EventContext,
+        app: &AppContext,
+    ) -> bool {
+        let Some(size) = self.size else {
+            return false;
+        };
+        let Some(origin) = self.origin else {
+            return false;
+        };
+        let bounds = rectf(origin.x(), origin.y(), size.x, size.y);
+        match event {
+            DispatchedEvent::MouseMove { position } => {
+                let mut state = self.state.borrow_mut();
+                let previous = state.pointer.replace(*position);
+                if state.dragging {
+                    if let Some(previous) = previous {
+                        let delta = *position - previous;
+                        state.pan = state.pan + delta;
+                    }
+                    // Clamp through the same geometry the layout uses, so the
+                    // drag cannot leave the picture entirely off the panel.
+                    let scale = self.scale_for(size, &state);
+                    let image = vec2f(
+                        self.decoded.width as f32 * scale,
+                        self.decoded.height as f32 * scale,
+                    );
+                    let max_pan = vec2f(
+                        ((image.x - size.x) * 0.5).max(0.0),
+                        ((image.y - size.y) * 0.5).max(0.0),
+                    );
+                    state.pan.x = state.pan.x.clamp(-max_pan.x, max_pan.x);
+                    state.pan.y = state.pan.y.clamp(-max_pan.y, max_pan.y);
+                    app.note_scroll_move();
+                    return true;
+                }
+                false
+            }
+            DispatchedEvent::MouseDown { position, button } if *button == 0 => {
+                if crate::elements::interactive::contains(bounds, *position) {
+                    let mut state = self.state.borrow_mut();
+                    state.dragging = true;
+                    state.pointer = Some(*position);
+                    true
+                } else {
+                    false
+                }
+            }
+            DispatchedEvent::MouseUp { button, .. } if *button == 0 => {
+                let was_dragging = self.state.borrow().dragging;
+                self.state.borrow_mut().dragging = false;
+                was_dragging
+            }
+            DispatchedEvent::Scroll { delta, .. } => {
+                let Some(pointer) = self.state.borrow().pointer else {
+                    return false;
+                };
+                if !crate::elements::interactive::contains(bounds, pointer) {
+                    return false;
+                }
+                let factor = (-delta.y * 0.0025).exp();
+                self.state.borrow_mut().zoom_by(factor);
+                app.note_scroll_move();
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Paint the neutral checkerboard behind a transparent image. Its square size
+/// is fixed in points, so the pattern stays put while the picture zooms.
+fn paint_checkerboard(renderer: &mut Renderer, rect: RectF, light: ColorU, dark: ColorU) {
+    const SQUARE: f32 = 10.0;
+    renderer.fill_rect(rect, light);
+    let columns = (rect.width() / SQUARE).ceil() as i32;
+    let rows = (rect.height() / SQUARE).ceil() as i32;
+    for row in 0..rows {
+        for column in 0..columns {
+            if (row + column) % 2 == 0 {
+                continue;
+            }
+            let x = rect.min_x() + column as f32 * SQUARE;
+            let y = rect.min_y() + row as f32 * SQUARE;
+            renderer.fill_rect(
+                rectf(
+                    x,
+                    y,
+                    SQUARE.min(rect.max_x() - x),
+                    SQUARE.min(rect.max_y() - y),
+                ),
+                dark,
+            );
+        }
     }
 }
 

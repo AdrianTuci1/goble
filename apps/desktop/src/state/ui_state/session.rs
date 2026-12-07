@@ -544,6 +544,15 @@ impl UiState {
             file_tree_open: self.side_file_tree_open,
             file_tree_width: *self.side_file_tree_width.borrow(),
             file_tab: self.side_file_tab.clone(),
+            preview_tabs: self
+                .preview_tabs
+                .iter()
+                .map(|entry| super::PreviewTabRecord {
+                    id: entry.id,
+                    path: entry.path.clone(),
+                    kind: entry.kind,
+                })
+                .collect(),
             // The Side Question belongs to the conversation whose panel this
             // is: its conversation id, unsent draft and origin turn are saved
             // beside the tabs so they come back with this conversation only.
@@ -644,6 +653,33 @@ impl UiState {
             .iter()
             .position(|kind| *kind == selected_kind)
             .unwrap_or(0);
+        // Rebuild the native preview records before the strip is drawn. A
+        // preview id with no record (a panel saved by a build without the
+        // preview store) is dropped rather than left as an empty chip.
+        let saved_previews = state.preview_tabs;
+        self.side_tabs.retain(|kind| match kind.preview_id() {
+            Some(id) => saved_previews.iter().any(|record| record.id == id),
+            None => true,
+        });
+        self.preview_next_id = saved_previews
+            .iter()
+            .map(|record| record.id)
+            .max()
+            .unwrap_or(0)
+            .wrapping_add(1)
+            .max(1);
+        self.preview_tabs = saved_previews
+            .into_iter()
+            .filter(|record| {
+                self.side_tabs
+                    .iter()
+                    .any(|tab| tab.preview_id() == Some(record.id))
+            })
+            .map(|record| super::PreviewTabEntry::open(record.id, record.path, record.kind))
+            .collect();
+        self.active_side_tab = self
+            .active_side_tab
+            .min(self.side_tabs.len().saturating_sub(1));
         self.right_sidebar_open = state.open;
         // A transition left over from the previous conversation must not keep
         // the panel visible: this conversation's open flag is the truth now.

@@ -1587,6 +1587,20 @@ fn the_transcript_footer_shows_fork_and_the_reported_token_usage() {
             .unwrap_or_else(|| panic!("{needle:?} is drawn: {:?}", texts(commands)))
     }
 
+    fn icon_origin(commands: &[RenderCommand], name: &str) -> Vector2F {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawIcon {
+                    name: drawn,
+                    origin,
+                    ..
+                } if drawn == name => Some(*origin),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the {name:?} icon is drawn: {:?}", icons(commands)))
+    }
+
     /// The fills that could be a row's band: the frame's own background and the
     /// 1px rules are not candidates for a control's hover band.
     fn bands(commands: &[RenderCommand]) -> Vec<RectF> {
@@ -1628,14 +1642,15 @@ fn the_transcript_footer_shows_fork_and_the_reported_token_usage() {
         .with_on_fork(move || *forked_clone.borrow_mut() += 1)
         .finish();
 
-    // At rest: the branch row and the usage pill, both icon + name/value only,
-    // with the finish time trailing the same row.
+    // 1408: at rest the branch row is its glyph only and the usage pill is its
+    // value only, with the finish time trailing the same row. Neither the git
+    // branch name nor the old Fork label reaches the chrome.
     let rest = paint_with(&mut view, None, &app);
     let drawn = texts(&rest);
     let drawn_icons = icons(&rest);
     assert!(
-        drawn.iter().any(|t| t == "feat/desktop-redesign"),
-        "the branch row names the branch: {drawn:?}"
+        !drawn.iter().any(|t| t == "feat/desktop-redesign"),
+        "the branch row draws no GitHub branch name: {drawn:?}"
     );
     assert!(
         !drawn.iter().any(|t| t == "Fork" || t == "Branch"),
@@ -1681,16 +1696,12 @@ fn the_transcript_footer_shows_fork_and_the_reported_token_usage() {
         "the git-graph glyph is not the fork mark: {drawn_icons:?}"
     );
 
-    let fork_origin = text_origin(&rest, "feat/desktop-redesign");
+    let fork_origin = icon_origin(&rest, "branch");
     let usage_origin = text_origin(&rest, "490 tok");
     let clock_origin = text_origin(&rest, &clock);
     assert_eq!(
-        fork_origin.y, usage_origin.y,
-        "the branch and usage rows are one closing row"
-    );
-    assert_eq!(
         clock_origin.y, usage_origin.y,
-        "the finish time shares their baseline"
+        "the finish time shares the usage baseline"
     );
     assert!(
         clock_origin.x > usage_origin.x,
@@ -1799,7 +1810,10 @@ fn the_transcript_footer_shows_fork_and_the_reported_token_usage() {
         .finish();
     let rest = paint_with(&mut bare, None, &app);
     let drawn = texts(&rest);
-    assert!(drawn.iter().any(|t| t == "main"), "{drawn:?}");
+    assert!(
+        !drawn.iter().any(|t| t == "main"),
+        "the branch row draws no branch name: {drawn:?}"
+    );
     assert!(
         drawn.iter().any(|t| t == "no usage yet"),
         "the usage slot states that nothing was reported: {drawn:?}"
@@ -1863,8 +1877,15 @@ fn the_footer_is_icon_only_with_a_35_4k_usage_and_a_finish_time() {
     };
 
     assert!(
-        texts.iter().any(|text| text == "feat/desktop-redesign"),
-        "the branch row names the branch: {texts:?}"
+        !texts.iter().any(|text| text == "feat/desktop-redesign"),
+        "the branch row draws no branch name: {texts:?}"
+    );
+    assert!(
+        commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawIcon { name, .. } if name == "branch"
+        )),
+        "the branch row is its glyph: {texts:?}"
     );
     assert!(
         texts.iter().any(|text| text == "35.4K tok"),
@@ -1882,10 +1903,8 @@ fn the_footer_is_icon_only_with_a_35_4k_usage_and_a_finish_time() {
         "the footer shows the finish time {clock:?}: {texts:?}"
     );
 
-    let branch = origin("feat/desktop-redesign");
     let usage = origin("35.4K tok");
     let finish = origin(&clock);
-    assert_eq!(branch.y, usage.y, "the branch and usage share a baseline");
     assert_eq!(finish.y, usage.y, "the finish time shares the baseline");
     assert!(
         finish.x > usage.x,
@@ -2151,11 +2170,27 @@ fn the_footer_and_open_popover_fit_a_narrow_window() {
             })
             .unwrap_or_else(|| panic!("{needle:?} is drawn"))
     };
+    let icon_origin = |commands: &[RenderCommand], name: &str| -> Vector2F {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawIcon {
+                    name: drawn,
+                    origin,
+                    ..
+                } if drawn == name => Some(*origin),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the {name:?} icon is drawn"))
+    };
     let clock = super::transcript::local_clock("2026-01-01T14:32:00Z").expect("the clock parses");
-    let branch = text_origin(&main, "feat/desktop-redesign");
+    let branch = icon_origin(&main, "branch");
     let usage = text_origin(&main, "35.4K tok");
     let finish = text_origin(&main, &clock);
-    assert_eq!(branch.y, usage.y, "the narrow footer stays on one baseline");
+    assert!(
+        branch.x >= 0.0 && branch.x + 14.0 <= window.x,
+        "the icon-only branch row stays inside the narrow window: {branch:?}"
+    );
     assert_eq!(finish.y, usage.y, "the finish time stays on the baseline");
     assert!(finish.x > usage.x, "the finish time still trails the row");
     assert!(
@@ -2690,8 +2725,24 @@ fn the_footer_waits_until_the_turn_finishes() {
         .finish();
     let labels = drawn(&mut done);
     assert!(
-        labels.iter().any(|text| text == "main") && labels.iter().any(|text| text == "490 tok"),
-        "once the turn is over the row is back: {labels:?}"
+        labels.iter().any(|text| text == "490 tok"),
+        "once the turn is over the usage row is back: {labels:?}"
+    );
+    assert!(
+        !labels.iter().any(|text| text == "main"),
+        "the branch row keeps its icon but no branch name: {labels:?}"
+    );
+    let branch_icon = render_element(&mut done, vec2f(600.0, 480.0), &app)
+        .iter()
+        .any(|command| {
+            matches!(
+                command,
+                RenderCommand::DrawIcon { name, .. } if name == "branch"
+            )
+        });
+    assert!(
+        branch_icon,
+        "once the turn is over the icon-only branch row is back"
     );
     assert!(
         !labels
@@ -3697,6 +3748,20 @@ mod the_footers_place {
             .unwrap_or_else(|| panic!("{needle:?} is drawn"))
     }
 
+    fn icon_origin(commands: &[RenderCommand], name: &str) -> Vector2F {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawIcon {
+                    name: drawn,
+                    origin,
+                    ..
+                } if drawn == name => Some(*origin),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the {name:?} icon is drawn"))
+    }
+
     fn texts(commands: &[RenderCommand]) -> Vec<String> {
         commands
             .iter()
@@ -3772,9 +3837,12 @@ mod the_footers_place {
         let mut view = pane("Salut", scroll);
 
         let rest = frame(&mut view, size, &app, None);
-        let fork = text_origin(&rest, "main");
+        let fork = icon_origin(&rest, "branch");
         let usage = text_origin(&rest, "490 tok");
-        assert_eq!(fork.y, usage.y, "the two affordances are one closing row");
+        assert!(
+            (fork.y - usage.y).abs() <= 8.0,
+            "the two affordances are one closing row: {fork:?} against {usage:?}"
+        );
         assert!(
             usage.x > fork.x,
             "the usage disclosure follows the fork on that row: {usage:?} against {fork:?}"
@@ -3819,7 +3887,7 @@ mod the_footers_place {
             let scroll = Rc::new(RefCell::new(ScrollState::following()));
             let mut view = pane("Salut", scroll.clone());
             let rest = frame(&mut view, size, &app, None);
-            let fork = text_origin(&rest, "main");
+            let fork = icon_origin(&rest, "branch");
             let row = last_row(&rest, &app, fork.y);
             let probe = fork + vec2f(1.0, 1.0);
             let hovered = frame(&mut view, size, &app, Some(probe));
@@ -3859,7 +3927,7 @@ mod the_footers_place {
 
         let pinned = frame(&mut view, size, &app, None);
         let viewport = viewport(&pinned);
-        let pinned_fork = text_origin(&pinned, "main");
+        let pinned_fork = icon_origin(&pinned, "branch");
         assert!(
             scroll.borrow().max_offset() > 0.0,
             "40 messages are taller than the pane"
@@ -3876,7 +3944,7 @@ mod the_footers_place {
         let scrolled = frame(&mut view, size, &app, None);
         assert_close(
             "the footer moves with the transcript's scroll offset",
-            text_origin(&scrolled, "main").y - pinned_fork.y,
+            icon_origin(&scrolled, "branch").y - pinned_fork.y,
             8.0,
         );
 
@@ -3889,7 +3957,11 @@ mod the_footers_place {
             "the transcript is at its start"
         );
         assert!(
-            !texts(&top).iter().any(|text| text == "main"),
+            top.iter().all(|command| !matches!(
+                command,
+                RenderCommand::DrawIcon { name, origin, .. }
+                    if name == "branch" && origin.y <= viewport.max_y()
+            )),
             "at the start of the history the footer is out of the viewport, not stranded over \
              the composer"
         );
@@ -3907,7 +3979,7 @@ mod the_footers_place {
 
         let mut first = pane("Salut", scroll.clone());
         let rest = frame(&mut first, size, &app, None);
-        let fork = text_origin(&rest, "main");
+        let fork = icon_origin(&rest, "branch");
         let row = last_row(&rest, &app, fork.y);
         let probe = fork + vec2f(1.0, 1.0);
         let hovered = frame(&mut first, size, &app, Some(probe));
@@ -3918,7 +3990,7 @@ mod the_footers_place {
         for (frame_index, chunk) in [120_usize, 260, 400].into_iter().enumerate() {
             let mut streaming = pane(&"x".repeat(chunk), scroll.clone());
             let grown = frame(&mut streaming, size, &app, None);
-            let grown_fork = text_origin(&grown, "main");
+            let grown_fork = icon_origin(&grown, "branch");
             let grown_row = last_row(&grown, &app, grown_fork.y);
             assert!(
                 grown_row.height() > row.height(),
@@ -6104,7 +6176,13 @@ fn the_side_transcript_footer_inserts_into_the_main_conversation() {
             _ => None,
         })
         .collect();
-    assert!(texts.iter().any(|text| *text == "main"), "{texts:?}");
+    assert!(
+        commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawIcon { name, .. } if name == "branch"
+        )),
+        "the branch row keeps its icon, not its name: {texts:?}"
+    );
     assert!(
         texts
             .iter()
@@ -6392,12 +6470,11 @@ fn a_reply_never_brings_the_context_row_back() {
     }
 }
 
-/// 1164/1165: while a turn runs its tool run parent stays expanded and live —
-/// each new call is drawn under it and the Working tail is last. Compression
-/// applies on completion only: the same calls then collapse to one
-/// "Worked for …" row.
+/// 1409: while a turn runs its tool run is a single compact row whose header
+/// follows the newest live action, with no unrolled tool rows. Completion keeps
+/// the same one-row parent and switches the words to `Worked for …`.
 #[test]
-fn a_running_turn_keeps_new_tool_rows_live_and_compresses_on_completion() {
+fn a_running_turn_stays_compact_and_compresses_on_completion() {
     use crate::elements::chat_content::ToolCall;
     use crate::elements::{TurnActivity, TurnStatus};
     use crate::render::RenderCommand;
@@ -6456,24 +6533,22 @@ fn a_running_turn_keeps_new_tool_rows_live_and_compresses_on_completion() {
     assert!(
         live_texts
             .iter()
-            .any(|text| text.starts_with("Working for")),
-        "the live parent states its age: {live_texts:?}"
+            .any(|text| text.starts_with("Running commands… · Working for")),
+        "the compact header follows the newest live action: {live_texts:?}"
     );
     assert!(
-        live_texts.iter().any(|text| text == "a.rs"),
-        "the earlier call is visible while the turn runs: {live_texts:?}"
-    );
-    assert!(
-        live_texts.iter().any(|text| text == "Working"),
-        "the Working tail closes the live chain: {live_texts:?}"
+        !live_texts
+            .iter()
+            .any(|text| text == "a.rs" || text == "Working"),
+        "a live run is collapsed: no child row and no Working tail: {live_texts:?}"
     );
     assert!(
         !live_texts.iter().any(|text| text.starts_with("Worked for")),
-        "a running turn is never compressed: {live_texts:?}"
+        "a running turn states Working: {live_texts:?}"
     );
 
     // The last call finished but the turn is still writing its answer: the
-    // chain must stay live until the turn completes (1164).
+    // compact parent is still live, with the clock and no invented action.
     let between_calls = ChatMessage::new(ChatRole::Assistant, Vec::new())
         .with_tool_calls(vec![call(
             "c1",
@@ -6493,11 +6568,11 @@ fn a_running_turn_keeps_new_tool_rows_live_and_compresses_on_completion() {
         "the run stays live between calls: {between_texts:?}"
     );
     assert!(
-        between_texts.iter().any(|text| text == "a.rs"),
-        "the finished call stays visible until the turn ends: {between_texts:?}"
+        !between_texts.iter().any(|text| text == "a.rs"),
+        "the compact parent keeps its child rows folded: {between_texts:?}"
     );
 
-    // Completion: the same completed turn collapses to the single parent row.
+    // Completion: the same completed turn keeps the one-row parent.
     let completed = ChatMessage::new(ChatRole::Assistant, Vec::new())
         .with_tool_calls(vec![
             call(
@@ -6529,7 +6604,7 @@ fn a_running_turn_keeps_new_tool_rows_live_and_compresses_on_completion() {
         !completed_texts
             .iter()
             .any(|text| text == "a.rs" || text == "Working"),
-        "completion hides the children and the tail: {completed_texts:?}"
+        "completion keeps the children and the tail hidden: {completed_texts:?}"
     );
 }
 
@@ -6647,6 +6722,125 @@ fn the_plan_card_shows_its_steps_updates_live_and_survives_completion() {
     );
 }
 
+/// 1411: a real turn shows the plan card while it is planning/executing — not
+/// only after completion and not only in a fixture. The card sits above the
+/// compact work header during the run, then settles with the completed turn.
+#[test]
+fn a_real_running_turn_shows_the_plan_above_the_compact_chain() {
+    use crate::elements::chat_content::ToolCall;
+    use crate::elements::{TurnActivity, TurnStatus};
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+    use goble_core::harness::ToolCallStatus;
+
+    let app = AppContext::default();
+    let plan = ToolCall {
+        id: "plan-live".to_string(),
+        name: "update_plan".to_string(),
+        arguments: r#"{"explanation":"Ship the plan card","plan":[
+            {"step":"Parse the call","status":"completed"},
+            {"step":"Render the card","status":"in_progress"},
+            {"step":"Add tests","status":"pending"}
+        ]}"#
+        .to_string(),
+        status: ToolCallStatus::Running,
+        result: None,
+        diff: None,
+    };
+    let read = ToolCall {
+        id: "read-live".to_string(),
+        name: "read_file".to_string(),
+        arguments: r#"{"path":"src/plan.rs"}"#.to_string(),
+        status: ToolCallStatus::Running,
+        result: None,
+        diff: None,
+    };
+    let started = chrono::Utc::now().to_rfc3339();
+    let message = ChatMessage::new(ChatRole::Assistant, Vec::new())
+        .with_tool_calls(vec![plan, read])
+        .with_work_run("Explored 1 file.", Some(started.clone()), None);
+    let commands = |message: ChatMessage, status: TurnStatus| {
+        let mut view = ChatView::new()
+            .without_composer()
+            .with_messages(vec![message])
+            .with_turn_status(status)
+            .finish();
+        render_element(&mut view, vec2f(720.0, 700.0), &app)
+    };
+    let text_origin = |commands: &[RenderCommand], needle: &str| {
+        commands.iter().find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. } if text == needle => Some(*origin),
+            _ => None,
+        })
+    };
+
+    let running = commands(
+        message.clone(),
+        TurnStatus::busy(TurnActivity::Responding, None, 1),
+    );
+    let texts: Vec<&str> = running
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts.iter().any(|text| *text == "Ship the plan card"),
+        "the live planning turn draws the real plan card: {texts:?}"
+    );
+    let plan_y = text_origin(&running, "Ship the plan card")
+        .expect("the card title")
+        .y;
+    let header_y = running
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. }
+                if text.starts_with("Exploring files… · Working for") =>
+            {
+                Some(origin.y)
+            }
+            _ => None,
+        })
+        .expect("the compact work header follows the live action");
+    assert!(
+        plan_y < header_y,
+        "the plan card sits above the compact chain while the turn runs: {plan_y} against {header_y}"
+    );
+    assert!(
+        !texts.iter().any(|text| *text == "src/plan.rs"),
+        "the live chain stays collapsed under the plan: {texts:?}"
+    );
+
+    let mut settled = message;
+    for call in &mut settled.tool_calls {
+        if call.name == "read_file" {
+            call.status = ToolCallStatus::Finished;
+        }
+    }
+    settled.work_finished_at = Some(chrono::Utc::now().to_rfc3339());
+    let completed = commands(settled, TurnStatus::Idle);
+    let completed_texts: Vec<&str> = completed
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        completed_texts
+            .iter()
+            .any(|text| *text == "Ship the plan card"),
+        "the plan card settles with the completed turn: {completed_texts:?}"
+    );
+    assert!(
+        completed_texts
+            .iter()
+            .any(|text| text.starts_with("Worked for")),
+        "the settled run states Worked for: {completed_texts:?}"
+    );
+}
+
 /// 1225: a sent prompt is acknowledged at once even before any tool call. The
 /// live `Working…` row sits under the user's message with the real elapsed
 /// time; the first tool replaces it with the chain, and the first answer
@@ -6733,8 +6927,10 @@ fn a_sent_prompt_shows_working_until_the_first_tool_or_answer() {
         "the first tool replaces the placeholder: {chained:?}"
     );
     assert!(
-        chained.iter().any(|text| text.starts_with("Working for")),
-        "the tool joins the live chain: {chained:?}"
+        chained
+            .iter()
+            .any(|text| text.contains("Working for") && text.starts_with("Running commands…")),
+        "the tool joins the live compact header with its action: {chained:?}"
     );
 
     // The final answer starts streaming: the placeholder is gone and the

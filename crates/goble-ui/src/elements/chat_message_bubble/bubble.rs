@@ -593,6 +593,35 @@ impl ChatMessageBubble {
             previous = Some(flow);
         }
 
+        // A live turn keeps the plan card visible while it runs; once the turn
+        // completes the transcript's closing stack owns it, so it stays after
+        // the final answer and before the files-changed card.
+        if self.turn_running {
+            if let Some(plan) = self.plan.clone() {
+                let gap = match previous {
+                    Some(BlockFlow::Prose) => prose_gap,
+                    Some(BlockFlow::Process) => process_gap,
+                    None => 0.0,
+                };
+                if gap > 0.0 {
+                    column = column.with_child(Empty::new().with_size(vec2f(0.0, gap)).finish());
+                }
+                let on_open = self.on_open_plan.clone().unwrap_or_else(|| {
+                    Rc::new(RefCell::new(|_: String| {})) as Rc<RefCell<dyn FnMut(String)>>
+                });
+                let card = build_plan_card(app, &plan, on_open);
+                let card = if user && content_max.is_finite() {
+                    ConstrainedBox::new(card)
+                        .with_max_width(content_max)
+                        .finish()
+                } else {
+                    card
+                };
+                column = column.with_child(card);
+                previous = Some(BlockFlow::Process);
+            }
+        }
+
         if self
             .tool_calls
             .iter()
@@ -630,34 +659,6 @@ impl ChatMessageBubble {
                     .finish();
             }
             column = column.with_child(calls);
-        }
-
-        // A live turn keeps the plan card visible while it runs; once the turn
-        // completes the transcript's closing stack owns it, so it stays after
-        // the final answer and before the files-changed card.
-        if self.turn_running {
-            if let Some(plan) = self.plan.clone() {
-                let gap = match previous {
-                    Some(BlockFlow::Prose) => prose_gap,
-                    Some(BlockFlow::Process) => process_gap,
-                    None => 0.0,
-                };
-                if gap > 0.0 {
-                    column = column.with_child(Empty::new().with_size(vec2f(0.0, gap)).finish());
-                }
-                let on_open = self.on_open_plan.clone().unwrap_or_else(|| {
-                    Rc::new(RefCell::new(|_: String| {})) as Rc<RefCell<dyn FnMut(String)>>
-                });
-                let card = build_plan_card(app, &plan, on_open);
-                let card = if user && content_max.is_finite() {
-                    ConstrainedBox::new(card)
-                        .with_max_width(content_max)
-                        .finish()
-                } else {
-                    card
-                };
-                column = column.with_child(card);
-            }
         }
 
         // DSH's user message is a right-aligned bubble, not a pane-wide band:

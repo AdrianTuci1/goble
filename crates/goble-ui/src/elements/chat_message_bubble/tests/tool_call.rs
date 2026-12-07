@@ -2194,10 +2194,11 @@ fn a_hovered_tool_row_paints_a_rounded_card_hover() {
     );
 }
 
-/// The disclosure arrow is vertically centred on the row's text, for a call row,
-/// an opened cluster's row and the "Worked for …" row.
+/// 1412: every process-row disclosure arrow is nudged two pixels above the
+/// row's optical centre. The text, chip and baseline are untouched, so only the
+/// glyph's paint origin moves.
 #[test]
-fn disclosure_arrows_are_centred_on_their_row_text() {
+fn disclosure_arrows_are_nudged_two_pixels_up() {
     let app = AppContext::default();
     let icon_centre = |commands: &[RenderCommand], name: &str| {
         commands
@@ -2235,10 +2236,16 @@ fn disclosure_arrows_are_centred_on_their_row_text() {
         ToolCallStatus::Finished,
         Some("fn main() {}"),
     )]);
+    let nudge = 2.0;
     assert!(
-        (icon_centre(&call_commands, "chevron-right") - text_centre(&call_commands, "Read")).abs()
-            < 1.0,
-        "the call's arrow sits on its text's centre"
+        (text_centre(&call_commands, "Read")
+            - icon_centre(&call_commands, "chevron-right")
+            - nudge)
+            .abs()
+            < 0.75,
+        "the call's arrow is two pixels above its text's centre: icon {} text {}",
+        icon_centre(&call_commands, "chevron-right"),
+        text_centre(&call_commands, "Read")
     );
 
     let calls = vec![
@@ -2257,11 +2264,12 @@ fn disclosure_arrows_are_centred_on_their_row_text() {
     ];
     let (cluster_commands, _) = paint_tool_calls_with_run_open(calls, 0);
     assert!(
-        (icon_centre(&cluster_commands, "chevron-down")
-            - text_centre(&cluster_commands, "Read 2 files"))
-        .abs()
-            < 1.0,
-        "the cluster's arrow sits on its text's centre"
+        (text_centre(&cluster_commands, "Read 2 files")
+            - icon_centre(&cluster_commands, "chevron-down")
+            - nudge)
+            .abs()
+            < 0.75,
+        "the cluster's arrow is two pixels above its text's centre"
     );
 
     let thread = ChatFragment::work_thread(crate::elements::chat_content::WorkThread::new(
@@ -2275,6 +2283,84 @@ fn disclosure_arrows_are_centred_on_their_row_text() {
         (icon_centre(&worked, "chevron-right") - text_centre(&worked, "Worked for 10m")).abs()
             < 1.0,
         "the Worked row's arrow sits on its text's centre"
+    );
+}
+
+/// 1412: the arrow's direction is the segment's own state, not its hover or
+/// its membership. Closed/running/completed/error rows point right; only an
+/// expanded row points down. Error rows paint the error ink.
+#[test]
+fn the_chevron_direction_and_ink_follow_the_segment_state() {
+    let app = AppContext::default();
+    let chevrons = |commands: &[RenderCommand]| {
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawIcon {
+                    origin,
+                    name,
+                    color,
+                    ..
+                } if name.starts_with("chevron-") => Some((*origin, name.clone(), *color)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let icon_named = |commands: &[RenderCommand], name: &str| {
+        chevrons(commands)
+            .into_iter()
+            .find(|(_, drawn, _)| drawn == name)
+            .unwrap_or_else(|| panic!("the {name} arrow is drawn"))
+    };
+
+    // A completed call starts collapsed.
+    let (finished, _) = paint_tool_calls(vec![call(
+        "run_command",
+        r#"{"command":"cargo test"}"#,
+        ToolCallStatus::Finished,
+        Some("ok"),
+    )]);
+    assert_eq!(icon_named(&finished, "chevron-right").1, "chevron-right");
+    assert!(
+        !chevrons(&finished)
+            .iter()
+            .any(|(_, name, _)| name == "chevron-down"),
+        "a closed call never points down"
+    );
+
+    // A running call stays collapsed too, and points right.
+    let (running, _) = paint_tool_calls(vec![call(
+        "run_command",
+        r#"{"command":"cargo test"}"#,
+        ToolCallStatus::Running,
+        None,
+    )]);
+    assert_eq!(icon_named(&running, "chevron-right").1, "chevron-right");
+
+    // An opened call points down.
+    let (expanded, _) = paint_tool_calls_with_fold(
+        vec![call(
+            "run_command",
+            r#"{"command":"cargo test"}"#,
+            ToolCallStatus::Finished,
+            Some("ok"),
+        )],
+        Some(ToolDisplayMode::Expanded),
+    );
+    assert_eq!(icon_named(&expanded, "chevron-down").1, "chevron-down");
+
+    // A failed call points right in the error ink.
+    let (failed, _) = paint_tool_calls(vec![call(
+        "run_command",
+        r#"{"command":"cargo test"}"#,
+        ToolCallStatus::Error,
+        Some("boom"),
+    )]);
+    let error = icon_named(&failed, "chevron-right");
+    assert_eq!(
+        error.2,
+        app.theme.color(ColorToken::Error),
+        "an error segment's arrow uses the error ink"
     );
 }
 
@@ -2508,10 +2594,11 @@ fn a_command_body_keeps_the_wheel_out_of_the_transcript() {
     );
 }
 
-/// The run's single parent row: "Worked for {duration}", owning the child rows
-/// at the section's indent, with no Working tail once the run has finished.
+/// L1 `Worked for …` owns the L2 phase rows, and each L2 phase owns its L3
+/// calls at one more indent. A finished run follows the same hierarchy as a
+/// live one; it is not a flat child list under the parent.
 #[test]
-fn a_finished_tool_run_sits_under_one_worked_for_parent() {
+fn a_finished_tool_run_reads_as_worked_for_then_phases_then_calls() {
     let app = AppContext::default();
     let calls = vec![
         call(
@@ -2527,13 +2614,14 @@ fn a_finished_tool_run_sits_under_one_worked_for_parent() {
             Some("ok"),
         ),
     ];
-    let key = format!("work-run:{}", tool_fold_key(&calls[0], 0));
+    let work_key = format!("work-run:{}", tool_fold_key(&calls[0], 0));
+    let command_phase_key = format!("phase-group:{}", tool_fold_key(&calls[1], 1));
     let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, Vec::new())
         .with_tool_calls(calls)
-        .with_tool_fold(Rc::new(RefCell::new(HashMap::from([(
-            key,
-            ToolDisplayMode::Expanded,
-        )]))))
+        .with_tool_fold(Rc::new(RefCell::new(HashMap::from([
+            (work_key, ToolDisplayMode::Expanded),
+            (command_phase_key, ToolDisplayMode::Expanded),
+        ]))))
         .with_work_summary(Some("Explored 1 file and ran 1 command.".to_string()))
         .with_work_span(
             Some("2026-01-01T00:00:00Z".to_string()),
@@ -2541,10 +2629,21 @@ fn a_finished_tool_run_sits_under_one_worked_for_parent() {
         );
     let commands = paint_bubble(&mut bubble, &app);
     let header = run_origin(&commands, "Worked for 38s");
+    let explore = run_origin(&commands, "Explored 1 file");
+    let command = run_origin(&commands, "Ran 1 command");
     let child = run_origin(&commands, "Run cargo test");
+    let indent = crate::elements::chat_typography::BODY_INDENT;
     assert!(
-        (child.x - header.x - crate::elements::chat_typography::BODY_INDENT).abs() < 0.5,
-        "the child indents under the parent, got {child:?} against {header:?}"
+        (explore.x - header.x - indent).abs() < 0.5,
+        "L2 phases indent under the L1 header, got {explore:?} against {header:?}"
+    );
+    assert!(
+        (command.x - header.x - indent).abs() < 0.5,
+        "every L2 phase shares the same indent, got {command:?}"
+    );
+    assert!(
+        (child.x - header.x - indent * 2.0).abs() < 0.5,
+        "L3 calls indent under their phase, got {child:?} against {header:?}"
     );
     assert!(
         !commands.iter().any(|command| matches!(
@@ -2555,11 +2654,12 @@ fn a_finished_tool_run_sits_under_one_worked_for_parent() {
     );
 }
 
-/// A finished run collapses by default into its single parent row; one click
-/// opens every child, another closes them again. The final answer is drawn
-/// outside this bubble, so the parent owns only the intermediate activity.
+/// Each level is its own disclosure: opening L1 reveals the phase rows only,
+/// opening a phase reveals its calls, and closing either leaves the other
+/// level where it was. The final answer is drawn outside this bubble, so the
+/// run owns only the intermediate activity.
 #[test]
-fn a_finished_run_collapses_to_one_row_and_toggles_open() {
+fn the_three_levels_expand_and_collapse_independently() {
     use crate::event::DispatchedEvent;
     let app = AppContext::default();
     let calls = vec![call(
@@ -2574,57 +2674,71 @@ fn a_finished_run_collapses_to_one_row_and_toggles_open() {
             Some("2026-01-01T00:00:00Z".to_string()),
             Some("2026-01-01T00:00:05Z".to_string()),
         );
+    let click = |bubble: &mut ChatMessageBubble, position| {
+        let mut event_ctx = EventContext::default();
+        for event in [
+            DispatchedEvent::MouseDown {
+                position,
+                button: 0,
+            },
+            DispatchedEvent::MouseUp {
+                position,
+                button: 0,
+            },
+        ] {
+            bubble.dispatch_event(&event, &mut event_ctx, &app);
+        }
+    };
+    let drawn = |commands: &[RenderCommand], needle: &str| {
+        commands.iter().any(|command| {
+            matches!(
+                command,
+                RenderCommand::DrawText { text, .. } if text.starts_with(needle)
+            )
+        })
+    };
+
     let commands = paint_bubble(&mut bubble, &app);
-    assert!(run_origin(&commands, "Worked for 5s").x >= 0.0);
+    assert!(drawn(&commands, "Worked for 5s"));
     assert!(
-        !commands.iter().any(|command| matches!(
-            command,
-            RenderCommand::DrawText { text, .. } if text.starts_with("Run ")
-        )),
-        "a completed run is folded by default: {commands:?}"
+        !drawn(&commands, "Ran 1 command") && !drawn(&commands, "Run "),
+        "L1 starts collapsed: no phase or call rows: {commands:?}"
     );
+
+    // L1 opens to its phase row, not to the call.
     let header = run_origin(&commands, "Worked for 5s");
-    let mut event_ctx = EventContext::default();
-    for event in [
-        DispatchedEvent::MouseDown {
-            position: header + vec2f(8.0, 4.0),
-            button: 0,
-        },
-        DispatchedEvent::MouseUp {
-            position: header + vec2f(8.0, 4.0),
-            button: 0,
-        },
-    ] {
-        bubble.dispatch_event(&event, &mut event_ctx, &app);
-    }
+    click(&mut bubble, header + vec2f(8.0, 4.0));
     let opened = paint_bubble(&mut bubble, &app);
+    assert!(drawn(&opened, "Ran 1 command"), "L1 reveals L2: {opened:?}");
     assert!(
-        opened.iter().any(|command| matches!(
-            command,
-            RenderCommand::DrawText { text, .. } if text.starts_with("Run ")
-        )),
-        "clicking the parent opens its calls: {opened:?}"
+        !drawn(&opened, "Run cargo test"),
+        "L1 must not open L2's calls: {opened:?}"
     );
-    let header = run_origin(&opened, "Worked for 5s");
-    for event in [
-        DispatchedEvent::MouseDown {
-            position: header + vec2f(8.0, 4.0),
-            button: 0,
-        },
-        DispatchedEvent::MouseUp {
-            position: header + vec2f(8.0, 4.0),
-            button: 0,
-        },
-    ] {
-        bubble.dispatch_event(&event, &mut event_ctx, &app);
-    }
+
+    // L2 opens to its call, leaving L1 open.
+    let phase = run_origin(&opened, "Ran 1 command");
+    click(&mut bubble, phase + vec2f(8.0, 4.0));
+    let expanded = paint_bubble(&mut bubble, &app);
+    assert!(
+        drawn(&expanded, "Run cargo test"),
+        "L2 reveals its L3 calls: {expanded:?}"
+    );
+    assert!(drawn(&expanded, "Worked for 5s") && drawn(&expanded, "Ran 1 command"));
+
+    // L2 closes again while L1 stays open.
+    click(&mut bubble, phase + vec2f(8.0, 4.0));
+    let phase_closed = paint_bubble(&mut bubble, &app);
+    assert!(
+        drawn(&phase_closed, "Ran 1 command") && !drawn(&phase_closed, "Run cargo test"),
+        "closing L2 leaves L1 open: {phase_closed:?}"
+    );
+
+    // L1 closes the whole hierarchy.
+    click(&mut bubble, header + vec2f(8.0, 4.0));
     let closed = paint_bubble(&mut bubble, &app);
     assert!(
-        !closed.iter().any(|command| matches!(
-            command,
-            RenderCommand::DrawText { text, .. } if text.starts_with("Run ")
-        )),
-        "clicking again folds the run: {closed:?}"
+        !drawn(&closed, "Ran 1 command") && !drawn(&closed, "Run cargo test"),
+        "closing L1 hides every level below it: {closed:?}"
     );
 }
 
@@ -2671,10 +2785,12 @@ fn knowledge_work_draws_only_the_stored_summary() {
     );
 }
 
-/// A running run states "Working for …", draws the indented Working tail, and
-/// shimmers its text and the tail; reduced motion and completed runs do not.
+/// A running run is compact by default: one L1 row that follows the live
+/// action and carries the elapsed clock, with no Working tail and no child row.
+/// Its words shimmer while animations are on; reduced motion leaves one plain
+/// draw and no sweep window.
 #[test]
-fn a_running_run_draws_the_working_tail_and_shimmer() {
+fn a_running_run_stays_compact_and_follows_the_live_action() {
     let app = AppContext::default();
     let calls = vec![call(
         "run_command",
@@ -2682,17 +2798,13 @@ fn a_running_run_draws_the_working_tail_and_shimmer() {
         ToolCallStatus::Running,
         None,
     )];
-    let key = format!("work-run:{}", tool_fold_key(&calls[0], 0));
     let bubble = |animations: bool, phase: f32| {
         let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, Vec::new())
             .with_tool_calls(calls.clone())
-            .with_tool_fold(Rc::new(RefCell::new(HashMap::from([(
-                key.clone(),
-                ToolDisplayMode::Expanded,
-            )]))))
             .with_animations(animations)
             .with_spinner_phase(phase)
             .with_work_summary(Some("Ran 1 command.".to_string()))
+            .with_turn_running(true)
             .with_work_span(Some(chrono::Utc::now().to_rfc3339()), None);
         paint_bubble(&mut bubble, &app)
     };
@@ -2701,15 +2813,16 @@ fn a_running_run_draws_the_working_tail_and_shimmer() {
     assert!(
         lit.iter().any(|command| matches!(
             command,
-            RenderCommand::DrawText { text, .. } if text.starts_with("Working for")
+            RenderCommand::DrawText { text, .. } if text.starts_with("Running commands… · Working for")
         )),
-        "the parent states the live duration: {lit:?}"
+        "the compact header follows the live action and keeps the clock: {lit:?}"
     );
-    let parent_x = run_origin(&lit, "Working for").x;
-    let tail_x = run_origin(&lit, "Working").x;
     assert!(
-        (tail_x - parent_x - crate::elements::chat_typography::BODY_INDENT).abs() < 0.5,
-        "the Working tail indents like the children, got {tail_x} against {parent_x}"
+        !lit.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawText { text, .. } if text == "Working" || text.starts_with("Ran 1 command")
+        )),
+        "a live run draws no tail and no phase row while collapsed: {lit:?}"
     );
     // The sweep is a moving clip over the glyphs the row already drew: no
     // translucent rectangle, band or frame is ever painted over the text.
@@ -2728,7 +2841,7 @@ fn a_running_run_draws_the_working_tail_and_shimmer() {
                 RenderCommand::ClipRect(rect) => window = Some(rect.min_x()),
                 RenderCommand::PopClip => window = None,
                 RenderCommand::DrawText { text, color, .. }
-                    if text == "Working" && *color != quiet =>
+                    if text.starts_with("Running commands") && *color != quiet =>
                 {
                     if let Some(x) = window {
                         return x;
@@ -2737,7 +2850,7 @@ fn a_running_run_draws_the_working_tail_and_shimmer() {
                 _ => {}
             }
         }
-        panic!("the running tail's glyphs are highlighted");
+        panic!("the live header's glyphs are highlighted");
     };
     let later = bubble(true, 0.75);
     assert!(
@@ -2757,11 +2870,11 @@ fn a_running_run_draws_the_working_tail_and_shimmer() {
             .iter()
             .filter(|command| matches!(
                 command,
-                RenderCommand::DrawText { text, .. } if text == "Working"
+                RenderCommand::DrawText { text, .. } if text.starts_with("Running commands")
             ))
             .count(),
         1,
-        "reduced motion draws the tail once, with no highlight copy"
+        "reduced motion draws the header once, with no highlight copy"
     );
 }
 
@@ -2783,17 +2896,13 @@ fn reduced_motion_keeps_running_glyphs_still_in_dark_and_light() {
             ToolCallStatus::Running,
             None,
         )];
-        let key = format!("work-run:{}", tool_fold_key(&calls[0], 0));
         let bubble = |animations: bool, phase: f32| {
             let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, Vec::new())
                 .with_tool_calls(calls.clone())
-                .with_tool_fold(Rc::new(RefCell::new(HashMap::from([(
-                    key.clone(),
-                    ToolDisplayMode::Expanded,
-                )]))))
                 .with_animations(animations)
                 .with_spinner_phase(phase)
                 .with_work_summary(Some("Ran 1 command.".to_string()))
+                .with_turn_running(true)
                 .with_work_span(Some(chrono::Utc::now().to_rfc3339()), None);
             paint_bubble(&mut bubble, &app)
         };
@@ -2804,7 +2913,7 @@ fn reduced_motion_keeps_running_glyphs_still_in_dark_and_light() {
                 .filter(|command| {
                     matches!(
                         command,
-                        RenderCommand::DrawText { text, .. } if text == "Working"
+                        RenderCommand::DrawText { text, .. } if text.starts_with("Running commands")
                     )
                 })
                 .count()
@@ -2815,9 +2924,9 @@ fn reduced_motion_keeps_running_glyphs_still_in_dark_and_light() {
             lit.iter().any(|command| matches!(
                 command,
                 RenderCommand::DrawText { text, color, .. }
-                    if text == "Working" && *color != quiet
+                    if text.starts_with("Running commands") && *color != quiet
             )),
-            "the running tail's glyphs are re-drawn in the highlight ink"
+            "the live header's glyphs are re-drawn in the highlight ink"
         );
         assert!(
             !lit.iter().any(|command| matches!(
@@ -2828,7 +2937,7 @@ fn reduced_motion_keeps_running_glyphs_still_in_dark_and_light() {
         );
 
         let still = bubble(false, 0.35);
-        assert_eq!(drawn(&still), 1, "reduced motion draws the tail once");
+        assert_eq!(drawn(&still), 1, "reduced motion draws the header once");
         assert!(
             !still
                 .iter()
@@ -2843,4 +2952,151 @@ fn reduced_motion_keeps_running_glyphs_still_in_dark_and_light() {
             "reduced motion paints no translucent band either"
         );
     }
+}
+
+/// A live action switch changes the compact header on the next frame: read →
+/// "Exploring files…", command → "Running commands…", edit → "Editing files…",
+/// and the fallback clock when no call is running.
+#[test]
+fn the_compact_header_follows_the_current_action() {
+    let app = AppContext::default();
+    let started = chrono::Utc::now().to_rfc3339();
+    let render = |calls: Vec<ToolCall>, turn_running: bool| {
+        let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, Vec::new())
+            .with_tool_calls(calls)
+            .with_turn_running(turn_running)
+            .with_work_span(Some(started.clone()), None);
+        paint_bubble(&mut bubble, &app)
+    };
+    let running = |name: &str, arguments: &str| ToolCall {
+        id: format!("live-{name}"),
+        name: name.to_string(),
+        arguments: arguments.to_string(),
+        status: ToolCallStatus::Running,
+        result: None,
+        diff: None,
+    };
+    let header = |commands: &[RenderCommand], prefix: &str| {
+        commands.iter().any(|command| {
+            matches!(
+                command,
+                RenderCommand::DrawText { text, .. } if text.starts_with(prefix)
+            )
+        })
+    };
+
+    let exploring = render(vec![running("read_file", r#"{"path":"src/a.rs"}"#)], true);
+    assert!(
+        header(&exploring, "Exploring files… · Working for"),
+        "a running read names the exploration action: {exploring:?}"
+    );
+    let commands = render(
+        vec![running("run_command", r#"{"command":"cargo test"}"#)],
+        true,
+    );
+    assert!(
+        header(&commands, "Running commands… · Working for"),
+        "a running command names the command action: {commands:?}"
+    );
+    let editing = render(vec![running("edit_file", r#"{"path":"src/a.rs"}"#)], true);
+    assert!(
+        header(&editing, "Editing files… · Working for"),
+        "a running edit names the editing action: {editing:?}"
+    );
+    // Between calls the action is unknown but the clock is not invented away.
+    let between = render(
+        vec![ToolCall {
+            id: "finished-read".to_string(),
+            name: "read_file".to_string(),
+            arguments: r#"{"path":"src/a.rs"}"#.to_string(),
+            status: ToolCallStatus::Finished,
+            result: None,
+            diff: None,
+        }],
+        true,
+    );
+    assert!(
+        header(&between, "Working for"),
+        "with no running call the header states the live clock: {between:?}"
+    );
+}
+
+/// A phase that read and searched reads as one combined L2 line, while its L3
+/// calls only appear when the phase itself is opened.
+#[test]
+fn a_combined_phase_line_groups_reads_and_searches() {
+    let app = AppContext::default();
+    let calls = vec![
+        call(
+            "read_file",
+            r#"{"path":"src/a.rs"}"#,
+            ToolCallStatus::Finished,
+            Some("fn a() {}"),
+        ),
+        call(
+            "grep",
+            r#"{"pattern":"fn a"}"#,
+            ToolCallStatus::Finished,
+            Some("src/a.rs:1"),
+        ),
+    ];
+    let work_key = format!("work-run:{}", tool_fold_key(&calls[0], 0));
+    let phase_key = format!("phase-group:{}", tool_fold_key(&calls[0], 0));
+    let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, Vec::new())
+        .with_tool_calls(calls)
+        .with_tool_fold(Rc::new(RefCell::new(HashMap::from([(
+            work_key,
+            ToolDisplayMode::Expanded,
+        )]))))
+        .with_work_span(
+            Some("2026-01-01T00:00:00Z".to_string()),
+            Some("2026-01-01T00:00:09Z".to_string()),
+        );
+    let commands = paint_bubble(&mut bubble, &app);
+    let texts: Vec<&str> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts
+            .iter()
+            .any(|text| *text == "Explored 1 file, searched 1 pattern"),
+        "the phase combines its two explorations on one line: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|text| text.starts_with("Read ")),
+        "the calls stay behind the closed phase: {texts:?}"
+    );
+    let phase = run_origin(&commands, "Explored 1 file, searched 1 pattern");
+    let mut event_ctx = EventContext::default();
+    for event in [
+        crate::event::DispatchedEvent::MouseDown {
+            position: phase + vec2f(8.0, 4.0),
+            button: 0,
+        },
+        crate::event::DispatchedEvent::MouseUp {
+            position: phase + vec2f(8.0, 4.0),
+            button: 0,
+        },
+    ] {
+        bubble.dispatch_event(&event, &mut event_ctx, &app);
+    }
+    let opened = paint_bubble(&mut bubble, &app);
+    let opened_texts: Vec<&str> = opened
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        opened_texts.iter().any(|text| *text == "a.rs")
+            && opened_texts.iter().any(|text| text.starts_with("Search ")),
+        "opening the phase reveals its L3 calls: {opened_texts:?}"
+    );
+    // Keep the key binding compiled as the app-owned phase identity.
+    let _ = phase_key;
 }

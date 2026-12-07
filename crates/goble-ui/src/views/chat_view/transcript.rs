@@ -906,6 +906,12 @@ fn row_signature(message: &ChatMessage, fold: u64, live_turn: bool) -> u64 {
     }
     message.timestamp.hash(&mut hasher);
     live_turn.hash(&mut hasher);
+    // The live work row owns a clock: its header states `Working for 12s`.
+    // Re-minting the live row's signature once a second keeps that reading
+    // current between tool events without rebuilding any settled row.
+    if live_turn {
+        chrono::Utc::now().timestamp().hash(&mut hasher);
+    }
     fold.hash(&mut hasher);
     hasher.finish()
 }
@@ -1501,24 +1507,28 @@ impl ChatView {
             );
         }
 
-        if let (Some(cb), Some(label)) = (
-            self.on_fork.clone().filter(|_| has_branch),
-            branch_label.clone(),
-        ) {
-            // 1402: the branch row is icon + name only. The glyph is the branch
-            // mark; the press starts a new conversation from it, which the
-            // tooltip spells out so the row needs no word of its own.
+        if let Some(cb) = self.on_fork.clone().filter(|_| has_branch) {
+            // 1408: the branch row is the branch glyph only. The name is
+            // deliberately not drawn here: the footer is chrome for the
+            // conversation, and the pane's composer already names the branch
+            // the turn ran on. The tooltip still spells the action out.
             let branch = HoverRow::new(
                 Flex::row()
                     .with_spacing(4.0)
                     .with_cross_axis_alignment(CrossAxisAlignment::Center)
                     .with_child(
-                        Icon::new("branch")
-                            .with_size(chat_typography::PILL_ICON)
-                            .with_theme_color(ColorToken::Muted, app)
-                            .finish(),
+                        // The glyph alone is shorter than the usage pill's
+                        // text line; the 3 px vertical inset keeps the row on
+                        // DSH's 28 pt pill height without adding a label.
+                        Padding::new(
+                            Icon::new("branch")
+                                .with_size(chat_typography::PILL_ICON)
+                                .with_theme_color(ColorToken::Muted, app)
+                                .finish(),
+                            EdgeInsets::new(0.0, 3.0, 0.0, 3.0),
+                        )
+                        .finish(),
                     )
-                    .with_child(item_text(label))
                     .finish(),
             )
             .with_padding(item_padding)

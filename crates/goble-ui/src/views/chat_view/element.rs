@@ -1,10 +1,10 @@
-use goble_core::harness::ToolCallStatus;
 use crate::elements::{
     AppContext, Element, LayoutContext, PaintContext, Point, SelectionMove, SelectionPoint,
     SizeConstraint,
 };
 use crate::event::DispatchedEvent;
 use crate::geometry::Vector2F;
+use goble_core::harness::ToolCallStatus;
 
 use super::ChatView;
 
@@ -38,8 +38,8 @@ impl Element for ChatView {
                     if let Some(viewport) = scroll.painted_viewport() {
                         let margin = 24.0;
                         let max = scroll.max_offset();
-                        let target = (scroll.offset() + (top - viewport.min_y() - margin))
-                            .clamp(0.0, max);
+                        let target =
+                            (scroll.offset() + (top - viewport.min_y() - margin)).clamp(0.0, max);
                         let delta = target - scroll.offset();
                         if delta.abs() > 0.5 {
                             scroll.scroll_by(delta);
@@ -73,10 +73,17 @@ impl Element for ChatView {
             || (self.animations
                 && (self.shows_working_row()
                     || self.messages.iter().any(|message| {
-                        message
-                            .tool_calls
-                            .iter()
-                            .any(|call| matches!(call.status, ToolCallStatus::Pending | ToolCallStatus::Running))
+                        message.tool_calls.iter().any(|call| {
+                            matches!(
+                                call.status,
+                                ToolCallStatus::Pending | ToolCallStatus::Running
+                            ) && goble_core::harness::tool_kind_for(&call.name)
+                                != goble_core::harness::ToolKind::SubAgent
+                                && !self
+                                    .sub_agents
+                                    .get(&call.id)
+                                    .is_some_and(|row| !row.is_running())
+                        })
                     })))
             || self
                 .reveal
@@ -137,23 +144,20 @@ impl Element for ChatView {
                         }
                     }
                 }
-                let movement = if modifiers.shift
-                    && !modifiers.ctrl
-                    && !modifiers.command
-                    && !modifiers.alt
-                {
-                    match key.as_str() {
-                        "ArrowLeft" => Some(SelectionMove::Left),
-                        "ArrowRight" => Some(SelectionMove::Right),
-                        "ArrowUp" => Some(SelectionMove::Up),
-                        "ArrowDown" => Some(SelectionMove::Down),
-                        "Home" => Some(SelectionMove::Home),
-                        "End" => Some(SelectionMove::End),
-                        _ => None,
-                    }
-                } else {
-                    None
-                };
+                let movement =
+                    if modifiers.shift && !modifiers.ctrl && !modifiers.command && !modifiers.alt {
+                        match key.as_str() {
+                            "ArrowLeft" => Some(SelectionMove::Left),
+                            "ArrowRight" => Some(SelectionMove::Right),
+                            "ArrowUp" => Some(SelectionMove::Up),
+                            "ArrowDown" => Some(SelectionMove::Down),
+                            "Home" => Some(SelectionMove::Home),
+                            "End" => Some(SelectionMove::End),
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    };
                 if let Some(movement) = movement {
                     // A selection that is already live extends from its own
                     // frozen text. With no selection (or after a plain click)
@@ -171,9 +175,9 @@ impl Element for ChatView {
                                 SelectionMove::Left | SelectionMove::Up | SelectionMove::Home => {
                                     recording.end_point()
                                 }
-                                SelectionMove::Right
-                                | SelectionMove::Down
-                                | SelectionMove::End => SelectionPoint::new(0, 0),
+                                SelectionMove::Right | SelectionMove::Down | SelectionMove::End => {
+                                    SelectionPoint::new(0, 0)
+                                }
                             },
                         };
                         selection.borrow_mut().begin_keyboard(recording, point);

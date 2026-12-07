@@ -13,10 +13,11 @@ use crate::elements::chat_content::{
 use crate::elements::chat_typography;
 use crate::elements::{
     file_icon_name, resolve_inline_span, Chip, CrossAxisAlignment, EdgeInsets, Element, Empty,
-    Expanded, FileTypeIcon, Flex, HoverRow, Icon, InlineText, MainAxisSize, Padding, TextSpan,
-    Tooltip,
+    EventContext, Expanded, FileTypeIcon, Flex, HoverRow, Icon, InlineText, LayoutContext,
+    MainAxisSize, Padding, PaintContext, Point, SizeConstraint, TextSpan, Tooltip,
 };
-use crate::geometry::vec2f;
+use crate::event::DispatchedEvent;
+use crate::geometry::{vec2f, Vector2F};
 use crate::theme::{ColorToken, FontFamily, SpacingToken};
 use chrono::{DateTime, Utc};
 use goble_core::harness::{subagent_subject, tool_row, ToolCallStatus, ToolKind};
@@ -208,6 +209,132 @@ fn row_span(text: String, color: ColorU, app: &crate::elements::AppContext) -> T
         .with_family(chat_typography::chat_font(app))
 }
 
+/// 1412: the disclosure glyph sits this far above the row's optical centre.
+/// The nudge is painted only; the row's text and chip keep the layout they had.
+const CHEVRON_NUDGE_Y: f32 = 2.0;
+
+/// The state a disclosure chevron reports. Direction follows the segment
+/// (right closed, down open); the ink follows what the segment is doing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChevronState {
+    Running,
+    Expanded,
+    Collapsed,
+    Completed,
+    Error,
+}
+
+impl ChevronState {
+    fn of(open: bool, running: bool, failed: bool, complete: bool) -> Self {
+        if open {
+            Self::Expanded
+        } else if failed {
+            Self::Error
+        } else if running {
+            Self::Running
+        } else if complete {
+            Self::Completed
+        } else {
+            Self::Collapsed
+        }
+    }
+
+    fn direction(self) -> &'static str {
+        match self {
+            Self::Expanded => "chevron-down",
+            Self::Running | Self::Collapsed | Self::Completed | Self::Error => "chevron-right",
+        }
+    }
+
+    fn ink(self, app: &crate::elements::AppContext) -> ColorU {
+        match self {
+            Self::Expanded | Self::Running => chat_typography::chat_ink(app),
+            Self::Error => app.theme.color(ColorToken::Error),
+            Self::Collapsed | Self::Completed => app.theme.color(ColorToken::Muted),
+        }
+    }
+}
+
+/// A child painted at a fixed vertical offset. Layout, size and hit-testing are
+/// the child's own; only the glyph's paint origin moves, which is exactly what
+/// the chevron nudge needs: the row, the text and its baseline stay put.
+struct Nudged {
+    child: Box<dyn Element>,
+    dy: f32,
+    size: Option<Vector2F>,
+    origin: Option<Point>,
+}
+
+impl Nudged {
+    fn new(child: Box<dyn Element>, dy: f32) -> Self {
+        Self {
+            child,
+            dy,
+            size: None,
+            origin: None,
+        }
+    }
+}
+
+impl Element for Nudged {
+    fn layout(
+        &mut self,
+        constraint: SizeConstraint,
+        ctx: &mut LayoutContext,
+        app: &crate::elements::AppContext,
+    ) -> Vector2F {
+        let size = self.child.layout(constraint, ctx, app);
+        self.size = Some(size);
+        size
+    }
+
+    fn paint(
+        &mut self,
+        origin: Vector2F,
+        ctx: &mut PaintContext,
+        app: &crate::elements::AppContext,
+    ) {
+        self.origin = Some(Point::from_vec2f(origin, Default::default()));
+        self.child.paint(origin + vec2f(0.0, self.dy), ctx, app);
+    }
+
+    fn size(&self) -> Option<Vector2F> {
+        self.size
+    }
+
+    fn origin(&self) -> Option<Point> {
+        self.origin
+    }
+
+    fn dispatch_event(
+        &mut self,
+        event: &DispatchedEvent,
+        ctx: &mut EventContext,
+        app: &crate::elements::AppContext,
+    ) -> bool {
+        self.child.dispatch_event(event, ctx, app)
+    }
+}
+
+/// The one disclosure glyph every process row shares: direction from the fold,
+/// ink from the segment state, and the 2 px upward nudge. The caller owns the
+/// gap before it (`with_spacing`) and can place it in a `Container` for the
+/// row's own inset.
+fn disclosure_chevron(
+    open: bool,
+    running: bool,
+    failed: bool,
+    complete: bool,
+    app: &crate::elements::AppContext,
+) -> Box<dyn Element> {
+    let state = ChevronState::of(open, running, failed, complete);
+    let icon = Icon::new(state.direction())
+        .with_size(12.0)
+        .with_color(state.ink(app))
+        .finish();
+    Nudged::new(icon, -CHEVRON_NUDGE_Y).finish()
+}
+
 /// The buckets a chain's header summarises, using grok-build's vocabulary. A
 /// chain folds every tool family except a spawn and a question: a spawn draws
 /// the child it started — its description and status line — and a question is
@@ -338,20 +465,246 @@ fn member_failed(call: &ToolCall) -> bool {
     call.status == ToolCallStatus::Error
 }
 
-/// The run's parent-row clock. A finished run states the span it observed; a
-/// running one states the live age of its start. A span the store could not
-/// timestamp states only the verb.
-fn work_parent_label(
+/// The app-owned fold key a phase group stores its open state under. Mirroring
+/// the run's key prefix keeps a phase's state from colliding with the call
+/// that anchors it.
+const PHASE_GROUP_KEY_PREFIX: &str = "phase-group:";
+
+/// A phase of a tool run: the contiguous stretch of calls that do the same
+/// broad kind of work. L2 draws one disclosure row per phase and L3 draws the
+/// calls inside it, so a long run reads `Explored …` / `Ran commands` /
+/// `Edited files` before any individual tool row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PhaseKind {
+    Explore,
+    Command,
+    Edit,
+    Web,
+    Tool,
+    Agent,
+    Question,
+}
+
+impl PhaseKind {
+    /// Parse a call's phase from the same row every other tool decision reads.
+    fn of(call: &ToolCall) -> Self {
+        let arguments: serde_json::Value =
+            serde_json::from_str(&call.arguments).unwrap_or(serde_json::Value::Null);
+        match tool_row(&call.name, &arguments, call.result.as_deref()).kind {
+            ToolKind::Read
+            | ToolKind::Skill
+            | ToolKind::List
+            | ToolKind::Search
+            | ToolKind::MemorySearch
+            | ToolKind::SearchTools => Self::Explore,
+            ToolKind::Execute => Self::Command,
+            ToolKind::Create | ToolKind::Edit | ToolKind::Delete => Self::Edit,
+            ToolKind::WebFetch | ToolKind::WebSearch => Self::Web,
+            ToolKind::UseTool | ToolKind::Other => Self::Tool,
+            ToolKind::SubAgent => Self::Agent,
+            ToolKind::Ask => Self::Question,
+        }
+    }
+
+    /// The live header's phrase for the action this phase names. The language
+    /// is deliberately the modern harness' own: a reader sees what the agent is
+    /// doing, not the name of a tool.
+    fn action(self) -> &'static str {
+        match self {
+            Self::Explore => "Exploring files…",
+            Self::Command => "Running commands…",
+            Self::Edit => "Editing files…",
+            Self::Web => "Browsing the web…",
+            Self::Tool => "Calling tools…",
+            Self::Agent => "Coordinating subagents…",
+            Self::Question => "Waiting for your action…",
+        }
+    }
+}
+
+/// One contiguous phase of a run. `start..end` indexes the message's visible
+/// calls, so a call's own fold key still matches its position.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PhaseSpan {
+    kind: PhaseKind,
+    start: usize,
+    end: usize,
+}
+
+impl PhaseSpan {
+    fn calls<'a>(&self, calls: &'a [ToolCall]) -> &'a [ToolCall] {
+        &calls[self.start..self.end]
+    }
+}
+
+/// Split a run into contiguous phases. A phase ends when the broad kind of
+/// work changes; an agent or a question is its own phase, so the child card and
+/// the waiting prompt never hide behind a tool count.
+fn phase_spans(calls: &[ToolCall]) -> Vec<PhaseSpan> {
+    let mut spans: Vec<PhaseSpan> = Vec::new();
+    for (index, call) in calls.iter().enumerate() {
+        let kind = PhaseKind::of(call);
+        match spans.last_mut() {
+            Some(last) if last.kind == kind => last.end = index + 1,
+            _ => spans.push(PhaseSpan {
+                kind,
+                start: index,
+                end: index + 1,
+            }),
+        }
+    }
+    spans
+}
+
+/// The app-owned key of the phase anchored by its first call. The key is stable
+/// while that call is, so the phase's open state survives the per-frame rebuild.
+fn phase_key(calls: &[ToolCall], start: usize) -> String {
+    format!(
+        "{PHASE_GROUP_KEY_PREFIX}{}",
+        tool_fold_key(&calls[start], start)
+    )
+}
+
+fn phase_open(fold: &Rc<RefCell<HashMap<String, ToolDisplayMode>>>, key: &str) -> bool {
+    fold.borrow().get(key).copied() == Some(ToolDisplayMode::Expanded)
+}
+
+fn phase_running(calls: &[ToolCall]) -> bool {
+    calls.iter().any(member_running)
+}
+
+fn phase_failed(calls: &[ToolCall]) -> usize {
+    calls.iter().filter(|call| member_failed(call)).count()
+}
+
+/// The current action the live header follows: the phase of the newest call
+/// that is still running, or `None` between calls while the model composes the
+/// next one. Re-derived every frame, so a tool switch changes the header on the
+/// event that carries it.
+fn current_action(calls: &[ToolCall]) -> Option<PhaseKind> {
+    calls
+        .iter()
+        .rev()
+        .find(|call| member_running(call))
+        .map(PhaseKind::of)
+}
+
+/// The verb one phase bucket renders. The phase vocabulary is broader than a
+/// single tool row's: a read is `Explored`, an edit is `Edited`.
+fn phase_verb(kind: VerbGroupKind, running: bool) -> &'static str {
+    let (past, present) = match kind {
+        VerbGroupKind::File | VerbGroupKind::Skill => ("Explored", "Exploring"),
+        VerbGroupKind::Search
+        | VerbGroupKind::WebSearch
+        | VerbGroupKind::MemorySearch
+        | VerbGroupKind::IntegrationSearch => ("Searched", "Searching"),
+        VerbGroupKind::Dir => ("Listed", "Listing"),
+        VerbGroupKind::WebFetch => ("Fetched", "Fetching"),
+        VerbGroupKind::Command => ("Ran", "Running"),
+        VerbGroupKind::EditFile => ("Edited", "Editing"),
+        VerbGroupKind::McpCall => ("Called", "Calling"),
+    };
+    if running {
+        present
+    } else {
+        past
+    }
+}
+
+/// The L2 line: the phase's own calls summarised in one combined sentence,
+/// with edits carrying their ` +A/-D` diffstat and failures their red suffix.
+fn phase_label(calls: &[ToolCall], running: bool) -> String {
+    // Count each tool family in first-appearance order, exactly as the old
+    // chain header did, so a phase that read two files and searched one
+    // pattern reads `Explored 2 files, searched 1 pattern`.
+    let mut buckets: Vec<(VerbGroupKind, usize, usize, usize)> = Vec::new();
+    for call in calls {
+        let Some(kind) = verb_group_kind(call) else {
+            continue;
+        };
+        let (added, removed) = if kind.is_edit() {
+            call_diff_totals(call)
+        } else {
+            (0, 0)
+        };
+        match buckets.iter_mut().find(|(bucket, ..)| *bucket == kind) {
+            Some((_, count, bucket_added, bucket_removed)) => {
+                *count += 1;
+                *bucket_added += added;
+                *bucket_removed += removed;
+            }
+            None => buckets.push((kind, 1, added, removed)),
+        }
+    }
+    let mut parts: Vec<String> = Vec::new();
+    for (index, (kind, count, added, removed)) in buckets.into_iter().enumerate() {
+        let mut part = format!(
+            "{} {} {}",
+            phase_verb(kind, running),
+            count,
+            kind.noun(count)
+        );
+        if kind.is_edit() && added + removed > 0 {
+            part.push_str(&format!(" +{added}/-{removed}"));
+        }
+        if index > 0 {
+            // The first verb leads the line; the continuation reads as a
+            // sentence rather than a second heading.
+            if let Some(first) = part.get(0..1) {
+                let lowered = first.to_lowercase();
+                part.replace_range(0..1, &lowered);
+            }
+        }
+        parts.push(part);
+    }
+    let mut label = if parts.is_empty() {
+        "Used tools".to_string()
+    } else {
+        parts.join(", ")
+    };
+    let failed = phase_failed(calls);
+    if failed > 0 {
+        label.push_str(&format!(" · {failed} failed"));
+    }
+    label
+}
+
+/// The L1 row's words. A completed run states the observed span; a running one
+/// follows the newest live action and keeps the clock in the same line.
+fn work_run_label(
     started_at: Option<&str>,
     finished_at: Option<&str>,
     running: bool,
+    calls: &[ToolCall],
 ) -> String {
+    if !running {
+        return work_parent_label(started_at, finished_at, false);
+    }
+    let started = started_at.and_then(parse_timestamp);
+    let Some(started) = started else {
+        return "Working…".to_string();
+    };
+    let elapsed = Utc::now().signed_duration_since(started);
+    let duration = format_work_duration(elapsed.num_seconds());
+    match current_action(calls) {
+        Some(action) => format!("{} · Working for {duration}", action.action()),
+        None => format!("Working for {duration}"),
+    }
+}
+
+/// The run's parent-row clock. A finished run states the span it observed; a
+/// running one states the live age of its start. A span the store could not
+/// timestamp states only the verb.
+fn work_parent_label(started_at: Option<&str>, finished_at: Option<&str>, running: bool) -> String {
     let started = started_at.and_then(parse_timestamp);
     if running {
         return match started {
             Some(started) => {
                 let elapsed = Utc::now().signed_duration_since(started);
-                format!("Working for {}", format_work_duration(elapsed.num_seconds()))
+                format!(
+                    "Working for {}",
+                    format_work_duration(elapsed.num_seconds())
+                )
             }
             None => "Working…".to_string(),
         };
@@ -365,8 +718,7 @@ fn work_parent_label(
 }
 
 fn parse_timestamp(value: &str) -> Option<DateTime<Utc>> {
-    DateTime::parse_from_rfc3339(value
-        .trim())
+    DateTime::parse_from_rfc3339(value.trim())
         .ok()
         .map(|time| time.with_timezone(&Utc))
 }
@@ -586,14 +938,29 @@ pub(crate) fn tool_fold_targets(
             end: tool_calls.len(),
         }];
         if open {
-            for (index, call) in tool_calls.iter().enumerate() {
-                if file_tool_row(call).is_some() {
-                    continue;
-                }
-                targets.push(ToolFoldTarget::Call {
-                    key: tool_fold_key(call, index),
-                    index,
+            // The opened run draws its phase rows. Each phase is its own
+            // disclosure, and only an open phase exposes its calls to the
+            // arrow keys.
+            for phase in phase_spans(tool_calls) {
+                let key = phase_key(tool_calls, phase.start);
+                let phase_is_open = fold.get(&key).copied() == Some(ToolDisplayMode::Expanded);
+                targets.push(ToolFoldTarget::Group {
+                    key,
+                    start: phase.start,
+                    end: phase.end,
                 });
+                if phase_is_open {
+                    for index in phase.start..phase.end {
+                        let call = &tool_calls[index];
+                        if file_tool_row(call).is_some() {
+                            continue;
+                        }
+                        targets.push(ToolFoldTarget::Call {
+                            key: tool_fold_key(call, index),
+                            index,
+                        });
+                    }
+                }
             }
         }
         return targets;
@@ -666,21 +1033,21 @@ pub(crate) fn tool_fold_targets(
 fn verb_group_header(
     label: &str,
     failed: usize,
+    running: bool,
     key: &str,
     fold: &Rc<RefCell<HashMap<String, ToolDisplayMode>>>,
     hover: &Rc<RefCell<Option<String>>>,
-    member_hovered: bool,
     app: &crate::elements::AppContext,
 ) -> Box<dyn Element> {
     let open = verb_group_open(fold, key);
     let hovered = hover.borrow().as_deref() == Some(key);
-    // The header carries the arrow whenever the block reads as selected: open,
-    // under the pointer, or with one of its member rows under it — the states
-    // an open call or a run under the pointer reads in.
-    let active = open || hovered || member_hovered;
-    // The row stays in the quiet ink even under the pointer: the hover is a
-    // muted band, not a second emphasis tier.
-    let base = app.theme.color(ColorToken::Muted);
+    // Selected reads primary; at rest the row stays in the quiet ink. The
+    // pointer adds no band of its own, only the brighter ink.
+    let base = if open || hovered {
+        chat_typography::chat_ink(app)
+    } else {
+        app.theme.color(ColorToken::Muted)
+    };
     // DSH's disclosure row: plain words at 13 / 24 in the quiet ink (hover /
     // open reads primary). The group carries no glyph, only the chevron the
     // expanded body reveals through its rows.
@@ -699,17 +1066,15 @@ fn verb_group_header(
         .finish();
     // DSH's disclosure: the aggregated run is the one tool row with a small
     // trailing chevron (right closed, down open). A member call is plain text.
-    let chevron = Icon::new(if open {
-        "chevron-down"
-    } else {
-        "chevron-right"
-    })
-    .with_size(12.0)
-    .with_theme_color(ColorToken::Muted, app)
+    let chevron = crate::elements::Container::new(disclosure_chevron(
+        open,
+        running,
+        failed > 0,
+        !running,
+        app,
+    ))
+    .with_padding(crate::elements::EdgeInsets::uniform(0.0))
     .finish();
-    let chevron = crate::elements::Container::new(chevron)
-        .with_padding(crate::elements::EdgeInsets::new(0.0, 0.0, 0.0, 6.0))
-        .finish();
     let row = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
@@ -843,13 +1208,20 @@ fn single_call_column(
     )
 }
 
-/// One message's whole tool run, under the one parent row that owns it.
+/// One message's whole tool run, drawn as the modern harness' three levels.
 ///
-/// Software Engineering draws the parent as `Worked for 2m 14s` (or
-/// `Working for …` while the run is live) with a chevron; opening it draws every
-/// call as a child at the section's own indent. Knowledge Work draws the same
-/// parent as the stored natural-language summary, with no children. Both modes
-/// read the same stored record — switching layouts only changes this drawing.
+/// L1 is the one `Working for …` / `Worked for …` row that owns the whole run.
+/// It is collapsed by default, whether the turn is live or settled: the reader
+/// opens it to see the work. L2 draws one disclosure per contiguous phase of
+/// work (`Explored …`, `Ran commands`, `Edited files`), so a long sequence is
+/// read before its individual calls are. L3 draws the calls of a phase, each
+/// with its own body fold. Opening or closing any level touches only that level;
+/// the L1 words are recomputed from the newest live call, so the header follows
+/// the current action while the turn runs.
+///
+/// Knowledge Work keeps the same parent but draws the stored natural-language
+/// summary instead of the phases and calls. Both modes read the same record —
+/// switching layouts only changes this drawing.
 #[allow(clippy::too_many_arguments)]
 fn build_work_run_rows(
     tool_calls: &[ToolCall],
@@ -867,30 +1239,26 @@ fn build_work_run_rows(
     on_action: &Option<Rc<RefCell<dyn FnMut(ChatAction) + 'static>>>,
     app: &crate::elements::AppContext,
 ) -> Box<dyn Element> {
-    // A live turn keeps the run open even between individual calls (the model
-    // may be writing the next call): compression belongs to completion only.
+    // A live turn is running even between individual calls, because the model
+    // may be writing the next one. The work row's default stays folded in both
+    // states: compression is the reader's choice, not a completion effect.
     let running = turn_running || tool_calls.iter().any(member_running);
     let key = work_run_key(tool_calls);
-    // A live run is open by default so its steps are visible; the moment it
-    // completes it falls back to the single "Worked for …" parent unless the
-    // user explicitly opened it. An explicit click always wins over the default.
-    let stored = fold.borrow().get(&key).copied();
-    let open = !knowledge_work
-        && stored
-            .map(|mode| mode == ToolDisplayMode::Expanded)
-            .unwrap_or(running);
+    let open = !knowledge_work && work_run_open(fold, &key);
     let label = if knowledge_work {
         work_summary
             .map(str::to_string)
             .unwrap_or_else(|| work_parent_label(work_started_at, work_finished_at, running))
     } else {
-        work_parent_label(work_started_at, work_finished_at, running)
+        work_run_label(work_started_at, work_finished_at, running, tool_calls)
     };
+    let failed = tool_calls.iter().filter(|call| member_failed(call)).count();
     let header = work_run_header(
         &label,
         running,
         open,
         knowledge_work,
+        failed,
         &key,
         fold,
         hover,
@@ -906,27 +1274,127 @@ fn build_work_run_rows(
         .with_spacing(2.0)
         .with_child(header);
     if open {
-        for (index, call) in tool_calls.iter().enumerate() {
-            let (element, _) = single_call_column(
-                call,
-                index,
-                true,
+        for phase in phase_spans(tool_calls) {
+            let calls = phase.calls(tool_calls);
+            let phase_key = phase_key(tool_calls, phase.start);
+            let phase_is_open = phase_open(fold, &phase_key);
+            let phase_is_running = phase_running(calls);
+            let phase_has_failed = phase_failed(calls) > 0;
+            let phase_label = phase_label(calls, phase_is_running);
+            column = column.with_child(phase_group_header(
+                &phase_label,
+                phase_is_running,
+                phase_is_open,
+                phase_has_failed,
+                &phase_key,
                 fold,
                 hover,
-                sub_agents,
-                sub_agent_model,
                 spinner_phase,
                 animations,
-                on_action,
                 app,
-            );
-            column = column.with_child(element);
-        }
-        if running {
-            column = column.with_child(working_tail(spinner_phase, animations, app));
+            ));
+            if !phase_is_open {
+                continue;
+            }
+            for index in phase.start..phase.end {
+                let call = &tool_calls[index];
+                let (element, _) = single_call_column(
+                    call,
+                    index,
+                    false,
+                    fold,
+                    hover,
+                    sub_agents,
+                    sub_agent_model,
+                    spinner_phase,
+                    animations,
+                    on_action,
+                    app,
+                );
+                // L3 sits one more step in than its phase row. The wrapper is
+                // outside the call column so an opened body keeps the same
+                // indent as the row that names it.
+                column = column.with_child(
+                    Padding::new(
+                        element,
+                        EdgeInsets::new(chat_typography::BODY_INDENT * 2.0, 0.0, 0.0, 0.0),
+                    )
+                    .finish(),
+                );
+            }
         }
     }
     column.finish()
+}
+
+/// The L2 phase row: one disclosure per grouped phase, with its own fold state
+/// independent of the L1 run and of every call's body.
+#[allow(clippy::too_many_arguments)]
+fn phase_group_header(
+    label: &str,
+    running: bool,
+    open: bool,
+    failed: bool,
+    key: &str,
+    fold: &Rc<RefCell<HashMap<String, ToolDisplayMode>>>,
+    hover: &Rc<RefCell<Option<String>>>,
+    spinner_phase: f32,
+    animations: bool,
+    app: &crate::elements::AppContext,
+) -> Box<dyn Element> {
+    let ink = if open {
+        chat_typography::chat_ink(app)
+    } else {
+        app.theme.color(ColorToken::Muted)
+    };
+    let words = shimmer_if(
+        InlineText::new(vec![row_span(label.to_string(), ink, app)])
+            .with_font_size(TOOL_ROW_FONT_SIZE)
+            .with_line_height(TOOL_ROW_LINE_HEIGHT)
+            .with_fit_content(true)
+            .finish(),
+        running,
+        spinner_phase,
+        animations,
+    );
+    let chevron =
+        crate::elements::Container::new(disclosure_chevron(open, running, failed, !running, app))
+            .with_padding(crate::elements::EdgeInsets::uniform(0.0))
+            .finish();
+    let row = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(6.0)
+        .with_child(words)
+        .with_child(chevron)
+        .finish();
+    let toggle = fold.clone();
+    let toggle_key = key.to_string();
+    let close_key = key.to_string();
+    let header = HoverRow::new(row)
+        .with_corner_radius(6.0)
+        .with_hover_token(ColorToken::SurfaceRaised)
+        .with_hover_inset(tool_row_hover_inset())
+        .with_hover_key(hover.clone(), key.to_string())
+        .with_on_click(move || {
+            let mut folds = toggle.borrow_mut();
+            let open = folds.get(&toggle_key).copied() == Some(ToolDisplayMode::Expanded);
+            folds.insert(
+                toggle_key.clone(),
+                if open {
+                    ToolDisplayMode::Collapsed
+                } else {
+                    ToolDisplayMode::Expanded
+                },
+            );
+        })
+        .with_on_double_click(collapse_on_double_click(fold, close_key))
+        .finish();
+    Padding::new(
+        header,
+        EdgeInsets::new(chat_typography::BODY_INDENT, 0.0, 0.0, 0.0),
+    )
+    .finish()
 }
 
 /// The parent row's own words. The disclosure chevron exists only when there
@@ -937,6 +1405,7 @@ fn work_run_header(
     running: bool,
     open: bool,
     knowledge_work: bool,
+    failed: usize,
     key: &str,
     fold: &Rc<RefCell<HashMap<String, ToolDisplayMode>>>,
     hover: &Rc<RefCell<Option<String>>>,
@@ -966,13 +1435,14 @@ fn work_run_header(
         .with_child(words);
     if !knowledge_work {
         row = row.with_child(
-            Icon::new(if open {
-                "chevron-down"
-            } else {
-                "chevron-right"
-            })
-            .with_size(12.0)
-            .with_theme_color(ColorToken::Muted, app)
+            crate::elements::Container::new(disclosure_chevron(
+                open,
+                running,
+                failed > 0,
+                !running,
+                app,
+            ))
+            .with_padding(crate::elements::EdgeInsets::uniform(0.0))
             .finish(),
         );
     }
@@ -1000,30 +1470,6 @@ fn work_run_header(
             );
         })
         .finish()
-}
-
-/// The live tail at the end of an expanded chain, indented exactly like the
-/// run's child rows. It exists only while the run is running.
-fn working_tail(spinner_phase: f32, animations: bool, app: &crate::elements::AppContext) -> Box<dyn Element> {
-    let words = shimmer_if(
-        InlineText::new(vec![row_span(
-            "Working".to_string(),
-            chat_typography::chat_ink_quiet(app),
-            app,
-        )])
-        .with_font_size(TOOL_ROW_FONT_SIZE)
-        .with_line_height(TOOL_ROW_LINE_HEIGHT)
-        .with_fit_content(true)
-        .finish(),
-        true,
-        spinner_phase,
-        animations,
-    );
-    Padding::new(
-        words,
-        EdgeInsets::new(chat_typography::BODY_INDENT, 0.0, 0.0, 0.0),
-    )
-    .finish()
 }
 
 /// Tool invocations drawn as inline rows in the pager idiom: a status mark and
@@ -1067,7 +1513,12 @@ pub(super) fn build_tool_call_rows(
         .cloned()
         .collect();
     let tool_calls: &[ToolCall] = &visible;
-    if !tool_calls.is_empty() && (work_started_at.is_some() || work_summary.is_some()) {
+    // A live turn always uses the three-level run, even before the first
+    // persisted row stamps a span: the compact header is the live surface, and
+    // "Working…" is honest when the app has not observed the start yet.
+    if !tool_calls.is_empty()
+        && (work_started_at.is_some() || work_summary.is_some() || turn_running)
+    {
         return build_work_run_rows(
             tool_calls,
             fold,
@@ -1161,15 +1612,7 @@ pub(super) fn build_tool_call_rows(
 
         let group_key = verb_group_key(tool_calls, start);
         let open = verb_group_open(fold, &group_key);
-        let member_keys: Vec<String> = (start..end)
-            .map(|member| tool_fold_key(&tool_calls[member], member))
-            .collect();
-        let member_hovered = {
-            let hovered = hover.borrow();
-            let hovered = hovered.as_deref();
-            member_keys.iter().any(|key| hovered == Some(key.as_str()))
-        };
-        let (label, _running, failed) = verb_group_label(&tool_calls[start..end], start, fold);
+        let (label, running, failed) = verb_group_label(&tool_calls[start..end], start, fold);
         // The run's gesture is attached per segment rather than around the whole
         // run: a member the user opened is a block of its own, so a double click
         // inside it closes the member rather than the run. `segment` gathers the
@@ -1180,13 +1623,7 @@ pub(super) fn build_tool_call_rows(
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
             .with_spacing(2.0)
             .with_child(verb_group_header(
-                &label,
-                failed,
-                &group_key,
-                fold,
-                hover,
-                member_hovered,
-                app,
+                &label, failed, running, &group_key, fold, hover, app,
             ));
         // The header is what the first segment always holds, so it is never
         // empty; a segment started after an opened member is, until a folded
@@ -1389,14 +1826,7 @@ pub(super) fn tool_call_header(
 ) -> Box<dyn Element> {
     let running = member_running(call);
     if let Some(file) = file_row {
-        return file_tool_header(
-            file,
-            running,
-            spinner_phase,
-            animations,
-            on_action,
-            app,
-        );
+        return file_tool_header(file, running, spinner_phase, animations, on_action, app);
     }
     let arguments: serde_json::Value =
         serde_json::from_str(&call.arguments).unwrap_or(serde_json::Value::Null);
@@ -1487,19 +1917,19 @@ pub(super) fn tool_call_header(
         .with_font_size(TOOL_ROW_FONT_SIZE)
         .with_line_height(TOOL_ROW_LINE_HEIGHT)
         .finish();
-    // 311: the disclosure chevron sits immediately after the tool name, not at
-    // the row's trailing edge; the detail follows it and wraps in the rest.
-    let chevron = Icon::new(if active {
-        "chevron-down"
-    } else {
-        "chevron-right"
-    })
-    .with_size(12.0)
-    .with_color(text_ink)
+    // 311/1412: the disclosure chevron sits immediately after the tool name,
+    // not at the row's trailing edge; the detail follows it and wraps in the
+    // rest. Direction reports the row's own body fold, never hover or the
+    // surrounding chain: right means the body is closed, down means it is open.
+    let chevron = crate::elements::Container::new(disclosure_chevron(
+        mode != ToolDisplayMode::Collapsed,
+        running,
+        call.status == ToolCallStatus::Error,
+        !running,
+        app,
+    ))
+    .with_padding(crate::elements::EdgeInsets::uniform(0.0))
     .finish();
-    let chevron = crate::elements::Container::new(chevron)
-        .with_padding(crate::elements::EdgeInsets::new(0.0, 0.0, 0.0, 6.0))
-        .finish();
     let mut row = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)

@@ -123,6 +123,7 @@ fn frame(root: &mut RootView, app: &AppContext) -> Vec<RenderCommand> {
 fn frame_at(root: &mut RootView, app: &AppContext, pointer: Vector2F) -> Vec<RenderCommand> {
     let _ = root.layout(SizeConstraint::loose(window()), &mut LayoutContext, app);
     let mut paint_ctx = PaintContext::new(Renderer::new());
+    paint_ctx.cursor_inside = true;
     paint_ctx.cursor_position = pointer;
     root.paint(vec2f(0.0, 0.0), &mut paint_ctx, app);
     paint_ctx
@@ -738,11 +739,9 @@ fn clicking_a_review_file_opens_the_side_files_tab() {
     let toggle = commands
         .iter()
         .find_map(|command| match command {
-            RenderCommand::DrawIcon { name, origin, size, .. }
-                if name == "panel-left-outline"
-                    && origin.x > window().x / 2.0
-                    && origin.y < 64.0 =>
-            {
+            RenderCommand::DrawIcon {
+                name, origin, size, ..
+            } if name == "panel-left-outline" && origin.x > window().x / 2.0 && origin.y < 64.0 => {
                 Some(*origin + vec2f(*size / 2.0, *size / 2.0))
             }
             _ => None,
@@ -1318,6 +1317,72 @@ fn file_rows_are_flat_with_full_width_dividers() {
     assert_eq!(bordered_rows, 0, "the list has no per-row card casing");
 }
 
+/// 1471: a file header has no selected fill and no resting fill. The pointer
+/// paints a hover band on that header row only; the diff body below it stays
+/// flat when the pointer is over the code.
+#[test]
+fn file_headers_have_no_selected_fill_and_only_the_header_hovers() {
+    if !git_available() {
+        return;
+    }
+    let repo = repository();
+    std::fs::write(repo.path().join("tracked.txt"), "alpha\nbeta\n").unwrap();
+    std::fs::write(repo.path().join("new.txt"), "gamma\n").unwrap();
+    let cwd = repo.path().to_string_lossy().to_string();
+    let (mut root, state, _desktop, _dir, app) = review_root(&cwd);
+    state.borrow_mut().sidebar_visible = false;
+    state
+        .borrow_mut()
+        .select_diff_file(7, Some("new.txt".to_string()));
+
+    let rest = frame(&mut root, &app);
+    let header = text_origin(&rest, "new.txt");
+    let over_header = |rect: goble_ui::geometry::RectF| {
+        rect.min_x() <= header.x
+            && rect.max_x() >= header.x
+            && rect.min_y() <= header.y
+            && rect.max_y() >= header.y
+    };
+    assert!(
+        !rest.iter().any(|command| matches!(
+            command,
+            RenderCommand::FillRect { rect, color, .. }
+                if *color == app.theme.color(goble_ui::theme::ColorToken::Selected)
+                    && over_header(*rect)
+        )),
+        "the selected file header paints no persistent fill"
+    );
+
+    // Hovering the filename row paints the header band. Paint twice because the
+    // app's hover cell is read by the next frame's builder.
+    let _ = frame_at(&mut root, &app, header + vec2f(4.0, 4.0));
+    let hovered = frame_at(&mut root, &app, header + vec2f(4.0, 4.0));
+    assert!(
+        hovered.iter().any(|command| matches!(
+            command,
+            RenderCommand::FillRect { rect, color, .. }
+                if *color == app.theme.color(goble_ui::theme::ColorToken::Hover)
+                    && over_header(*rect)
+        )),
+        "the pointer paints a hover band on the file header"
+    );
+
+    // Moving into the comparison body leaves the header flat: the band belongs
+    // to the name row, not to the diff card or its code.
+    let body = text_origin(&hovered, "gamma");
+    let _ = frame_at(&mut root, &app, body + vec2f(4.0, 4.0));
+    let over_body = frame_at(&mut root, &app, body + vec2f(4.0, 4.0));
+    assert!(
+        !over_body.iter().any(|command| matches!(
+            command,
+            RenderCommand::FillRect { rect, color, .. }
+                if *color == app.theme.color(goble_ui::theme::ColorToken::Hover)
+                    && over_header(*rect)
+        )),
+        "the diff body does not keep the header hover band"
+    );
+}
+
 #[test]
 fn a_long_line_swipes_sideways_inside_its_file_box() {
     if !git_available() {
@@ -1633,7 +1698,11 @@ fn the_review_commit_matches_the_automations_new_control() {
     let commit_cmds = frame(&mut commit_root, &app);
     let accent = goble_ui::elements::live_accent(&app);
     let commit = split_segments(&commit_cmds, accent);
-    assert_eq!(commit.len(), 2, "Commit draws a primary and a chevron segment");
+    assert_eq!(
+        commit.len(),
+        2,
+        "Commit draws a primary and a chevron segment"
+    );
 
     let (mut new_root, _new_dir) = automations_root(&app);
     let new_cmds = frame(&mut new_root, &app);
@@ -2001,10 +2070,11 @@ fn the_commit_takes_the_live_accent_and_a_contrasting_ink() {
         .iter()
         .find_map(|command| match command {
             RenderCommand::DrawText {
-                text, color, origin, ..
-            } if text == "Commit"
-                && segments[0].contains(PointF::new(origin.x, origin.y)) =>
-            {
+                text,
+                color,
+                origin,
+                ..
+            } if text == "Commit" && segments[0].contains(PointF::new(origin.x, origin.y)) => {
                 Some(*color)
             }
             _ => None,
@@ -2018,19 +2088,13 @@ fn the_commit_takes_the_live_accent_and_a_contrasting_ink() {
 
     // A light custom accent flips the ink to black rather than keeping white.
     let light_accent = goble_ui::color::ColorU::hex(0xf5c542);
-    let theme = goble_ui::theme::Theme::dark().with_overrides(
-        None,
-        None,
-        Some(light_accent),
-        None,
-        None,
-    );
+    let theme =
+        goble_ui::theme::Theme::dark().with_overrides(None, None, Some(light_accent), None, None);
     let light_app = AppContext {
         theme,
         ..AppContext::default()
     };
-    let (mut light_root, _state, _desktop, _dir, light_app) =
-        review_root_with_app(&cwd, light_app);
+    let (mut light_root, _state, _desktop, _dir, light_app) = review_root_with_app(&cwd, light_app);
     let light_cmds = frame(&mut light_root, &light_app);
     let light_segments = split_segments(&light_cmds, light_accent);
     assert_eq!(
@@ -2042,7 +2106,10 @@ fn the_commit_takes_the_live_accent_and_a_contrasting_ink() {
         .iter()
         .find_map(|command| match command {
             RenderCommand::DrawText {
-                text, color, origin, ..
+                text,
+                color,
+                origin,
+                ..
             } if text == "Commit"
                 && light_segments[0].contains(PointF::new(origin.x, origin.y)) =>
             {
@@ -2082,10 +2149,14 @@ fn the_commit_hover_shifts_the_accent_like_the_update_pill() {
         "the primary's hover shifts its accent fill"
     );
     assert!(
-        hovered.iter().filter(|command| matches!(
-            command,
-            RenderCommand::FillRect { color, .. } if *color == accent
-        )).count() >= 1,
+        hovered
+            .iter()
+            .filter(|command| matches!(
+                command,
+                RenderCommand::FillRect { color, .. } if *color == accent
+            ))
+            .count()
+            >= 1,
         "the un-hovered chevron keeps the resting accent"
     );
 }
@@ -2136,10 +2207,7 @@ fn the_disabled_and_busy_commit_keep_their_shape_and_report_why() {
     }
     let busy = frame(&mut busy_root, &busy_app);
     let busy_accent = goble_ui::elements::live_accent(&busy_app);
-    let busy_dim = busy_accent.mix(
-        &busy_app.theme.color(goble_ui::theme::ColorToken::Bg),
-        0.55,
-    );
+    let busy_dim = busy_accent.mix(&busy_app.theme.color(goble_ui::theme::ColorToken::Bg), 0.55);
     let busy_segments = split_segments(&busy, busy_dim);
     assert!(
         busy_segments.len() <= 2,
@@ -2237,7 +2305,10 @@ fn the_review_sidebar_draws_both_empty_sections() {
     let commands = frame(&mut root, &app);
     let drawn = rail_texts(&commands);
     assert_eq!(
-        drawn.iter().filter(|text| *text == "Staged changes").count(),
+        drawn
+            .iter()
+            .filter(|text| *text == "Staged changes")
+            .count(),
         1,
         "the first section is titled once: {drawn:?}"
     );
@@ -2247,7 +2318,10 @@ fn the_review_sidebar_draws_both_empty_sections() {
         "the second section is titled once: {drawn:?}"
     );
     assert_eq!(
-        drawn.iter().filter(|text| *text == "No file changes").count(),
+        drawn
+            .iter()
+            .filter(|text| *text == "No file changes")
+            .count(),
         2,
         "both empty sections explain themselves: {drawn:?}"
     );
@@ -2327,7 +2401,11 @@ fn the_review_sidebar_handles_one_sided_changes() {
     let (mut staged_root, staged_state, _desktop, _dir, staged_app) = review_root(&staged_cwd);
     staged_state.borrow_mut().sidebar_visible = false;
     let staged = frame(&mut staged_root, &staged_app);
-    assert_eq!(times(&staged, "No file changes"), 1, "only Changes is empty");
+    assert_eq!(
+        times(&staged, "No file changes"),
+        1,
+        "only Changes is empty"
+    );
     let staged_title = rail_origin(&staged, "Staged changes").expect("staged title");
     let staged_row = rail_origin(&staged, "tracked.txt").expect("staged row");
     let changes_title = rail_origin(&staged, "Changes").expect("changes title");
@@ -2342,10 +2420,15 @@ fn the_review_sidebar_handles_one_sided_changes() {
     let unstaged_repo = repository();
     std::fs::write(unstaged_repo.path().join("tracked.txt"), "one\ntwo\n").unwrap();
     let unstaged_cwd = unstaged_repo.path().to_string_lossy().to_string();
-    let (mut unstaged_root, unstaged_state, _desktop, _dir, unstaged_app) = review_root(&unstaged_cwd);
+    let (mut unstaged_root, unstaged_state, _desktop, _dir, unstaged_app) =
+        review_root(&unstaged_cwd);
     unstaged_state.borrow_mut().sidebar_visible = false;
     let unstaged = frame(&mut unstaged_root, &unstaged_app);
-    assert_eq!(times(&unstaged, "No file changes"), 1, "only Staged is empty");
+    assert_eq!(
+        times(&unstaged, "No file changes"),
+        1,
+        "only Staged is empty"
+    );
     let staged_title = rail_origin(&unstaged, "Staged changes").expect("staged title");
     let empty = rail_origin(&unstaged, "No file changes").expect("empty state");
     let changes_title = rail_origin(&unstaged, "Changes").expect("changes title");
@@ -2376,12 +2459,15 @@ fn a_partially_staged_file_appears_in_both_sections() {
     let commands = frame(&mut root, &app);
     let rows = commands
         .iter()
-        .filter(|command| matches!(command, RenderCommand::DrawText { origin, text, .. }
+        .filter(|command| {
+            matches!(command, RenderCommand::DrawText { origin, text, .. }
             if text == "tracked.txt"
-                && rail_left(&commands).is_some_and(|left| in_rail(*origin, left))))
+                && rail_left(&commands).is_some_and(|left| in_rail(*origin, left)))
+        })
         .count();
     assert_eq!(
-        rows, 2,
+        rows,
+        2,
         "the index and working-tree diffs both list it: {:?}",
         rail_texts(&commands)
     );
@@ -2404,7 +2490,9 @@ fn the_review_sidebar_has_no_horizontal_rules() {
     state.borrow_mut().sidebar_visible = false;
 
     let commands = frame(&mut root, &app);
-    let top = rail_origin(&commands, "Staged changes").expect("staged title").y;
+    let top = rail_origin(&commands, "Staged changes")
+        .expect("staged title")
+        .y;
     let border = app.theme.color(goble_ui::theme::ColorToken::Border);
     let rules: Vec<_> = commands
         .iter()

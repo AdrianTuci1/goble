@@ -24,12 +24,11 @@ use std::rc::Rc;
 
 use goble_ui::color::ColorU;
 use goble_ui::elements::{
-    popover,
-    AppContext, Axis, Border, Button, ButtonVariant, ConstrainedBox, Container, CrossAxisAlignment,
-    Divider, EdgeInsets, Element, Empty, Expanded, Fill, Flex, HoverRow, Icon, IconButton,
-    KeyHandler, LayoutContext, MainAxisAlignment, MainAxisSize, PaintContext, Point, PopupMenu,
-    PopupMenuItem, PopupMenuPosition, Rect, ReviewTab, ReviewTabFile, Scrollable, SizeConstraint, Stack,
-    Text, TextArea, TextInput, Tooltip, TooltipPosition, TopbarButton,
+    popover, AppContext, Axis, Border, Button, ButtonVariant, ConstrainedBox, Container,
+    CrossAxisAlignment, Divider, EdgeInsets, Element, Empty, Expanded, Fill, Flex, HoverRow, Icon,
+    IconButton, KeyHandler, LayoutContext, MainAxisAlignment, MainAxisSize, PaintContext, Point,
+    PopupMenu, PopupMenuItem, PopupMenuPosition, Rect, ReviewTab, ReviewTabFile, Scrollable,
+    SizeConstraint, Stack, Text, TextArea, TextInput, Tooltip, TooltipPosition, TopbarButton,
 };
 use goble_ui::geometry::{rectf, vec2f, Vector2F};
 use goble_ui::platform::text_atlas::FontWeight;
@@ -232,8 +231,7 @@ pub(crate) fn build_diff_pane(
             .map(|bounds| bounds.width())
             .unwrap_or(1024.0);
         let rail_width = if sidebar {
-            (pane_width * REVIEW_RAIL_FRACTION)
-                .clamp(REVIEW_RAIL_MIN_WIDTH, REVIEW_RAIL_MAX_WIDTH)
+            (pane_width * REVIEW_RAIL_FRACTION).clamp(REVIEW_RAIL_MIN_WIDTH, REVIEW_RAIL_MAX_WIDTH)
         } else {
             0.0
         };
@@ -376,8 +374,7 @@ pub(crate) fn build_review_tab(
         let selected = controls.diff_selected.borrow().clone();
         let expanded = controls.diff_expanded.borrow().clone();
         let rail_width = if show_rail {
-            (panel_width * REVIEW_RAIL_FRACTION)
-                .clamp(REVIEW_RAIL_MIN_WIDTH, REVIEW_RAIL_MAX_WIDTH)
+            (panel_width * REVIEW_RAIL_FRACTION).clamp(REVIEW_RAIL_MIN_WIDTH, REVIEW_RAIL_MAX_WIDTH)
         } else {
             0.0
         };
@@ -1093,15 +1090,9 @@ pub(crate) fn build_commit_split_control(
         0.0,
     ))
     .finish();
-    let menu_trigger = SplitSegment::new(
-        arrow,
-        casing,
-        hover_fill,
-        COMMIT_RADIUS,
-        COMMIT_HEIGHT,
-    )
-    .with_corners(super::split_segment::SegmentCorners::Right)
-    .finish();
+    let menu_trigger = SplitSegment::new(arrow, casing, hover_fill, COMMIT_RADIUS, COMMIT_HEIGHT)
+        .with_corners(super::split_segment::SegmentCorners::Right)
+        .finish();
     let menu = PopupMenu::new(
         menu_trigger,
         vec![
@@ -1126,9 +1117,7 @@ pub(crate) fn build_commit_split_control(
     )
     .with_background(Fill::Solid(casing))
     .with_corner_radius(COMMIT_CASING_RADIUS)
-    .with_padding(EdgeInsets::uniform(
-        super::split_segment::SPLIT_CASING_PAD,
-    ))
+    .with_padding(EdgeInsets::uniform(super::split_segment::SPLIT_CASING_PAD))
     .finish();
 
     if compact || reason.is_some() {
@@ -1160,9 +1149,7 @@ fn commit_primary(app: &AppContext, actions: &UiActions, pane_id: u64) -> Box<dy
     Container::new(primary)
         .with_background(Fill::Solid(accent))
         .with_corner_radius(COMMIT_CASING_RADIUS)
-        .with_padding(EdgeInsets::uniform(
-            super::split_segment::SPLIT_CASING_PAD,
-        ))
+        .with_padding(EdgeInsets::uniform(super::split_segment::SPLIT_CASING_PAD))
         .finish()
 }
 
@@ -1209,13 +1196,7 @@ fn commit_split(
         (on_menu_diff.borrow_mut())(pane_id, action);
     }));
     build_commit_split_control(
-        app,
-        menu_open,
-        disabled,
-        reason,
-        compact,
-        on_primary,
-        on_menu,
+        app, menu_open, disabled, reason, compact, on_primary, on_menu,
     )
 }
 
@@ -1355,9 +1336,7 @@ fn body(
         // have their own "No file changes" state; only the comparison column
         // is empty.
         *visible.borrow_mut() = Vec::new();
-        row = row.with_child(
-            Expanded::new(empty_state(app, "No open changes")).finish(),
-        );
+        row = row.with_child(Expanded::new(empty_state(app, "No open changes")).finish());
     } else {
         row = row.with_child(
             Expanded::new(diff_list(
@@ -1365,7 +1344,6 @@ fn body(
                 actions,
                 pane_id,
                 detail,
-                selected,
                 expanded,
                 editing,
                 focus,
@@ -1389,7 +1367,6 @@ fn body(
                 actions,
                 pane_id,
                 detail,
-                selected_path.as_deref(),
                 rail_width,
                 list_scroll,
                 review_hover,
@@ -1465,7 +1442,6 @@ fn diff_list(
     actions: &UiActions,
     pane_id: u64,
     detail: &DiffDetail,
-    selected: Option<String>,
     expanded: BTreeMap<String, bool>,
     editing: BTreeMap<String, bool>,
     focus: Rc<RefCell<Option<String>>>,
@@ -1534,7 +1510,6 @@ fn diff_list(
             revert.borrow().as_deref() == Some(file.path.as_str()),
             view,
             content_width,
-            selected.as_deref() == Some(file.path.as_str()),
         ));
         top = bottom;
     }
@@ -1626,7 +1601,6 @@ fn file_block(
     confirming_revert: bool,
     view: &crate::state::DiffReviewState,
     content_width: f32,
-    selected: bool,
 ) -> Box<dyn Element> {
     let mut column = Flex::column()
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
@@ -1640,7 +1614,6 @@ fn file_block(
             editor,
             confirming_revert,
             content_width,
-            selected,
         ))
         // 225: every filename row is followed by a 1 px rule at the card width.
         .with_child(Divider::horizontal().finish());
@@ -1698,7 +1671,6 @@ fn file_header(
     editor: Option<&Rc<DiffEditor>>,
     confirming_revert: bool,
     content_width: f32,
-    selected: bool,
 ) -> Box<dyn Element> {
     let on_diff = actions.on_diff_panel.clone();
     let path = file.path.clone();
@@ -1757,13 +1729,17 @@ fn file_header(
     let header = HoverRow::new(
         ConstrainedBox::new(
             Container::new(row)
-                .with_padding(EdgeInsets::new(reviewer::FILE_ROW_INSET, 8.0, reviewer::FILE_ROW_INSET, 8.0))
+                .with_padding(EdgeInsets::new(
+                    reviewer::FILE_ROW_INSET,
+                    8.0,
+                    reviewer::FILE_ROW_INSET,
+                    8.0,
+                ))
                 .finish(),
         )
         .with_width(content_width)
         .finish(),
     )
-    .with_selected(selected)
     .with_on_click(move || {
         (on_diff.borrow_mut())(pane_id, DiffPanelAction::Select(Some(select_path.clone())));
         (on_diff.borrow_mut())(pane_id, DiffPanelAction::SetFileOpen(path.clone(), !open))

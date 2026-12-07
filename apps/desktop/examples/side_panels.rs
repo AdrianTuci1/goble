@@ -31,9 +31,9 @@ use goble_app::state::{
 use goble_app::terminal::TerminalSession;
 use goble_app::ui::chrome::{
     CHROME_HEIGHT, CHROME_TOP_PADDING, CONTROL_BUTTON_SIZE, CONTROL_ICON_SIZE, CONTROL_SPACING,
-    OVERVIEW_HEADER_BOTTOM, OVERVIEW_HEADER_PADDING, OVERVIEW_MAX_WIDTH, SIDE_SECTION_PADDING,
-    SIDE_TAB_TOPBAR_HEIGHT, TAB_FONT_SIZE, TAB_GAP, TAB_ICON_SIZE, TAB_PADDING_X, TAB_PADDING_Y,
-    TAB_STRIP_SPACING,
+    OVERVIEW_HEADER_BOTTOM, OVERVIEW_HEADER_PADDING, OVERVIEW_MAX_WIDTH, SIDE_SECTION_LEFT_OFFSET,
+    SIDE_SECTION_PADDING, SIDE_TAB_TOPBAR_HEIGHT, SIDE_TAB_TOPBAR_PADDING, TAB_FONT_SIZE, TAB_GAP,
+    TAB_ICON_SIZE, TAB_PADDING_X, TAB_PADDING_Y, TAB_STRIP_SPACING,
 };
 use goble_app::ui::diff_panel::{
     COMMIT_CASING_RADIUS, COMMIT_HEIGHT, COMMIT_RADIUS, DIFF_PAD_BOTTOM, DIFF_PAD_TOP,
@@ -831,6 +831,30 @@ fn paint_guides(
         "boundary 1 pt",
     );
 
+    // GP: the general topbar's own symmetric inset. The side section starts
+    // `SIDE_SECTION_LEFT_OFFSET` right of the boundary and ends at the window
+    // edge (`panel.max_x() + WORKSPACE_MARGIN`), so these two dashed lines are
+    // the real 10 pt margins the chips and window controls are laid out in.
+    let window_right = panel.max_x() + goble_app::ui::shell::WORKSPACE_MARGIN;
+    let general_left_x = panel.min_x() + SIDE_SECTION_LEFT_OFFSET + SIDE_SECTION_PADDING;
+    let general_right_x = window_right - SIDE_SECTION_PADDING;
+    dashed_v(&mut r, app, general_left_x, panel.min_y(), CHROME_HEIGHT);
+    dashed_v(&mut r, app, general_right_x, panel.min_y(), CHROME_HEIGHT);
+    micro_tag(
+        &mut r,
+        app,
+        general_left_x + 2.0,
+        panel.min_y() + 8.0,
+        "general pad 10",
+    );
+    micro_tag(
+        &mut r,
+        app,
+        general_right_x - 66.0,
+        panel.min_y() + 8.0,
+        "pad 10",
+    );
+
     // General topbar (44) and the tab row each content tab owns below it (36).
     dashed_h(
         &mut r,
@@ -863,6 +887,35 @@ fn paint_guides(
             y - 4.0,
             &format!("tab row {SIDE_TAB_TOPBAR_HEIGHT:.0}"),
         );
+        // GP: the Review/File/Terminal content topbars share the general
+        // bar's 10 pt inset on both sides; draw them through the row so the
+        // title and trailing controls visibly start/end on the guides.
+        if matches!(scene, Scene::Review | Scene::File | Scene::Terminal) {
+            let content_y = panel.min_y() + CHROME_HEIGHT;
+            let content_left_x = panel.min_x() + SIDE_TAB_TOPBAR_PADDING;
+            let content_right_x = panel.max_x() - SIDE_TAB_TOPBAR_PADDING;
+            dashed_v(
+                &mut r,
+                app,
+                content_left_x,
+                content_y,
+                SIDE_TAB_TOPBAR_HEIGHT,
+            );
+            dashed_v(
+                &mut r,
+                app,
+                content_right_x,
+                content_y,
+                SIDE_TAB_TOPBAR_HEIGHT,
+            );
+            micro_tag(
+                &mut r,
+                app,
+                content_left_x + 2.0,
+                content_y - 5.0,
+                "content pad 10 / 10",
+            );
+        }
     }
 
     // The selected chip is a real painted fill: its box gives the chip height
@@ -1097,7 +1150,9 @@ fn paint_guides(
                 app,
                 panel.max_x() + 12.0,
                 panel.min_y() + 52.0,
-                &format!("side pad {SIDE_SECTION_PADDING:.0} · strip gap {TAB_STRIP_SPACING:.0}"),
+                &format!(
+                    "side pad {SIDE_SECTION_PADDING:.0} / {SIDE_SECTION_PADDING:.0} · strip gap {TAB_STRIP_SPACING:.0}"
+                ),
             );
             micro_tag(
                 &mut r,

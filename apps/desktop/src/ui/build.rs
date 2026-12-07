@@ -6171,14 +6171,15 @@ mod tests {
                 _ => None,
             })
             .collect();
-        // 472: the Review row is only Search and the sidebar toggle.
-        for icon in ["search", "panel-left-outline"] {
+        // 472/GP: the Review row is only Search and the new lucide `list`
+        // sidebar toggle; the general bar above keeps its own panel control.
+        for icon in ["search", "list"] {
             assert!(
                 review_row.contains(&icon),
                 "the review's own row carries {icon:?}: {review_row:?}"
             );
         }
-        for icon in ["dots-vertical", "menu-01"] {
+        for icon in ["dots-vertical", "menu-01", "panel-left-outline"] {
             assert!(
                 !review_row.contains(&icon),
                 "the review's own row drops {icon:?}: {review_row:?}"
@@ -6198,6 +6199,255 @@ mod tests {
             })
             .count();
         assert!(separators >= 1, "a 1 px rule separates the rows");
+    }
+
+    /// GP: the general tab topbar and every content topbar share one lateral
+    /// inset, and each row is symmetric. The pixel test reads the real frame:
+    /// the Terminal title's left edge and the trailing control's right edge
+    /// sit exactly one inset from the panel edges, and the general bar's
+    /// trailing control does the same from the window edge.
+    #[test]
+    fn side_panel_topbars_share_one_symmetric_lateral_inset() {
+        assert_eq!(
+            chrome::SIDE_TAB_TOPBAR_PADDING, chrome::SIDE_SECTION_PADDING,
+            "the general and content topbars must resolve the same inset"
+        );
+        for theme in [
+            goble_ui::theme::Theme::dark(),
+            goble_ui::theme::Theme::light(),
+        ] {
+            let mut app = AppContext::default();
+            app.theme = theme.clone();
+            let (mut root, state, _dir) = app_root_for(&app);
+            {
+                let mut s = state.borrow_mut();
+                s.right_sidebar_open = true;
+                s.side_tabs = vec![SideTabKind::Terminal];
+                s.active_side_tab = 0;
+                let active = s.active_pane_id;
+                s.terminal.borrow_mut().sessions.insert(
+                    active,
+                    crate::terminal::TerminalSession::preview_screen("hi"),
+                );
+            }
+            let size = vec2f(1200.0, 900.0);
+            // The tab strip's offset is session state; a previous test on this
+            // worker thread may have left it scrolled, which would move the
+            // chip and make this pixel measure flaky.
+            chrome::preview_reset_side_tab_scroll();
+            let commands = render_element(&mut root, size, &app);
+            let border = app.theme.color(ColorToken::Border);
+            let boundary = commands
+                .iter()
+                .filter_map(|command| match command {
+                    RenderCommand::FillRect { rect, color, .. }
+                        if *color == border
+                            && rect.width() <= 1.2
+                            && rect.height() > size.y * 0.4
+                            && rect.min_x() > size.x * 0.5 =>
+                    {
+                        Some(rect.min_x())
+                    }
+                    _ => None,
+                })
+                .min_by(|a, b| a.total_cmp(b))
+                .expect("the side panel's shared boundary hairline");
+            let panel_right = size.x - crate::ui::shell::WORKSPACE_MARGIN;
+            let content_band = |y: f32| {
+                y > chrome::CHROME_HEIGHT
+                    && y < chrome::CHROME_HEIGHT + chrome::SIDE_TAB_TOPBAR_HEIGHT
+            };
+            let zsh = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. }
+                        if text == "zsh" && content_band(origin.y) =>
+                    {
+                        Some(*origin)
+                    }
+                    _ => None,
+                })
+                .expect("the Terminal content topbar names the shell");
+            let (menu, menu_size) = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawIcon {
+                        name,
+                        origin,
+                        size,
+                        ..
+                    } if name == "menu-01" && content_band(origin.y) => {
+                        Some((*origin, *size))
+                    }
+                    _ => None,
+                })
+                .expect("the Terminal content topbar keeps its rail toggle");
+            let (close, close_size) = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawIcon {
+                        name,
+                        origin,
+                        size,
+                        ..
+                    } if (name == "panel-right-filled" || name == "panel-right-outline")
+                        && origin.y < chrome::CHROME_HEIGHT =>
+                    {
+                        Some((*origin, *size))
+                    }
+                    _ => None,
+                })
+                .expect("the general side-panel topbar keeps its panel toggle");
+            let selected = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::FillRect { rect, color, .. }
+                        if *color == app.theme.color(ColorToken::Selected)
+                            && rect.min_y() < chrome::CHROME_HEIGHT
+                            && (18.0..=32.0).contains(&rect.height())
+                            && rect.min_x() > boundary =>
+                    {
+                        Some(*rect)
+                    }
+                    _ => None,
+                })
+                .expect("the general tab strip selects a chip");
+
+            let left = zsh.x - boundary;
+            let general_left =
+                selected.min_x() - (boundary + chrome::SIDE_SECTION_LEFT_OFFSET);
+            // A 26 pt content control centres its 14 pt glyph, so its right
+            // edge is the glyph origin plus 20; a 30 pt general control's is
+            // plus 22.
+            let content_right = panel_right - (menu.x + (26.0 + menu_size) / 2.0);
+            let general_right = size.x - (close.x + (chrome::CONTROL_BUTTON_SIZE + close_size) / 2.0);
+            let expected = chrome::SIDE_TAB_TOPBAR_PADDING;
+            assert!(
+                (left - expected).abs() < 0.51,
+                "the content topbar's left inset is {left}, not {expected} ({theme:?})"
+            );
+            assert!(
+                (content_right - expected).abs() < 0.51,
+                "the content topbar's right inset is {content_right}, not {expected} ({theme:?})"
+            );
+            assert!(
+                (general_right - chrome::SIDE_SECTION_PADDING).abs() < 0.51,
+                "the general topbar's right inset is {general_right}, not {} ({theme:?})",
+                chrome::SIDE_SECTION_PADDING
+            );
+            assert!(
+                (general_left - chrome::SIDE_SECTION_PADDING).abs() < 0.51,
+                "the general topbar's left inset is {general_left}, not {} ({theme:?})",
+                chrome::SIDE_SECTION_PADDING
+            );
+            assert!(
+                (general_left - general_right).abs() < 0.51,
+                "the general topbar's lateral margins differ: left {general_left}, right {general_right} ({theme:?})"
+            );
+            assert!(
+                (left - content_right).abs() < 0.51,
+                "the content topbar's lateral margins differ: left {left}, right {content_right} ({theme:?})"
+            );
+        }
+    }
+
+    /// GP: the Review and File/Code content topbars wear the new lucide `list`
+    /// sidebar toggle, at the same 14 pt glyph and ink as the controls beside
+    /// them. The general topbar keeps its panel toggle and never grows the
+    /// list glyph.
+    #[test]
+    fn the_review_and_file_topbars_use_the_list_toggle_only() {
+        let app = AppContext::default();
+        let window_size = vec2f(1200.0, 900.0);
+        let content_band = |y: f32| {
+            y > chrome::CHROME_HEIGHT
+                && y < chrome::CHROME_HEIGHT + chrome::SIDE_TAB_TOPBAR_HEIGHT
+        };
+        let icon = |commands: &[RenderCommand], name: &str, content: bool| {
+            commands.iter().find_map(|command| match command {
+                RenderCommand::DrawIcon {
+                    name: drawn,
+                    origin,
+                    size,
+                    color,
+                    ..
+                } if drawn == name
+                    && (if content {
+                        content_band(origin.y)
+                    } else {
+                        origin.y < chrome::CHROME_HEIGHT
+                    })
+                    && origin.x > window_size.x * 0.5 =>
+                {
+                    Some((*origin, *size, *color))
+                }
+                _ => None,
+            })
+        };
+
+        // Empty Review: the content row still owns its list toggle.
+        let (mut root, state, _dir) = app_root();
+        {
+            let mut s = state.borrow_mut();
+            s.right_sidebar_open = true;
+            s.side_tabs = vec![SideTabKind::Review];
+            s.active_side_tab = 0;
+        }
+        chrome::preview_reset_side_tab_scroll();
+        let commands = render_element(&mut root, window_size, &app);
+        let review_list = icon(&commands, "list", true)
+            .expect("the Review content topbar draws the list toggle");
+        let review_search = icon(&commands, "search", true)
+            .expect("the Review content topbar keeps its magnifier");
+        assert_eq!(review_list.1, 14.0, "the list glyph is a 14 pt control");
+        assert_eq!(
+            review_list.2, review_search.2,
+            "the list toggle shares the neighbouring control's ink"
+        );
+        assert!(
+            icon(&commands, "panel-right-filled", false).is_some()
+                || icon(&commands, "panel-right-outline", false).is_some(),
+            "the general topbar keeps its own panel toggle"
+        );
+        assert!(
+            icon(&commands, "list", false).is_none(),
+            "the general topbar never grows the content list glyph"
+        );
+        assert!(
+            icon(&commands, "layers-three-01", true).is_none(),
+            "the Review content row no longer borrows the layers glyph"
+        );
+
+        // The File/Code tab: a real file open in the side panel.
+        let (mut root, state, _dir, _desktop) = app_root_with_desktop();
+        let workspace = tempfile::tempdir().expect("workspace");
+        std::fs::write(workspace.path().join("main.rs"), "fn main() {}\n").unwrap();
+        let path = workspace.path().join("main.rs");
+        {
+            let mut s = state.borrow_mut();
+            s.set_active_pane_path(workspace.path().to_string_lossy().to_string());
+            s.open_file_tab(path.to_string_lossy().to_string());
+        }
+        chrome::preview_reset_side_tab_scroll();
+        let commands = render_element(&mut root, window_size, &app);
+        let file_list = icon(&commands, "list", true)
+            .expect("the File content topbar draws the list toggle");
+        let file_search = icon(&commands, "search", true)
+            .expect("the File content topbar keeps its magnifier");
+        assert_eq!(file_list.1, 14.0, "the File list glyph is 14 pt");
+        assert_eq!(
+            file_list.2, file_search.2,
+            "the File list toggle shares the neighbouring control's ink"
+        );
+        assert!(
+            icon(&commands, "panel-right-filled", false).is_some()
+                || icon(&commands, "panel-right-outline", false).is_some(),
+            "the general topbar's panel toggle is unchanged on the File tab"
+        );
+        assert!(
+            icon(&commands, "list", false).is_none(),
+            "the File tab keeps the list glyph out of the general topbar"
+        );
     }
 
     /// 289/290: the two topbar rules land on the body's sidebar and split

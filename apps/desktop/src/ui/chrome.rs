@@ -88,8 +88,18 @@ pub const SEPARATOR_WIDTH: f32 = 1.0;
 const MAIN_SECTION_LEFT_PADDING: f32 = CONTROL_SPACING;
 /// The main section's trailing padding, before the More control.
 const MAIN_SECTION_RIGHT_PADDING: f32 = 12.0;
-/// The side-panel section's inset on both sides.
-pub const SIDE_SECTION_PADDING: f32 = 12.0;
+/// The lateral inset shared by the general side-panel tab topbar and every
+/// tab's own content topbar. The owner's latest correction: the general bar
+/// came in from 12 pt and the content rows came out from their old 8/0 pt, so
+/// both now read the same left and right margin (and each row is symmetric).
+pub const SIDE_SECTION_PADDING: f32 = 10.0;
+/// The content topbar's own lateral inset, aliased to the general section's so
+/// the two rows can never drift apart again.
+pub const SIDE_TAB_TOPBAR_PADDING: f32 = SIDE_SECTION_PADDING;
+/// The general side-panel section's leading edge sits this far right of the
+/// shared boundary: the split's 9 pt topbar hit band overlaps the panel by 4.
+/// The preview guide uses it to measure the general bar's leading inset.
+pub const SIDE_SECTION_LEFT_OFFSET: f32 = TOPBAR_SPLIT_HIT - 4.0;
 
 // The Overview popover is the reference surface every other popover follows;
 // its dimensions come from the shared scale rather than local numbers.
@@ -1048,7 +1058,7 @@ pub fn build_chrome_row(
         let side_section_width = if maximized {
             content_width
         } else {
-            (window_width - boundary_x - (TOPBAR_SPLIT_HIT - 4.0)).max(0.0)
+            (window_width - boundary_x - SIDE_SECTION_LEFT_OFFSET).max(0.0)
         };
         // The first frame (and a headless test) can build before the window
         // measures itself: fall back to the flexible section until the width is
@@ -3987,20 +3997,19 @@ fn side_tab_topbar(
             // remaining control toggles the file sidebar (the tab's tree) and
             // keeps the normal secondary icon ink, like the rest of the row.
             let on_tree = actions.on_toggle_side_file_tree.clone();
-            let tree_icon = if state.side_file_tree_open {
-                "panel-right-filled"
-            } else {
-                "panel-right-outline"
-            };
+            // GP: one lucide `list` control toggles the file sidebar; its
+            // 24 pt box, 14 pt glyph and active fill match the other File
+            // topbar controls (find, markdown, diff, reload).
             let file_tree = Tooltip::new(
                 TopbarButton::new(
-                    Icon::new(tree_icon)
+                    Icon::new("list")
                         .with_size(14.0)
                         .with_theme_color(ColorToken::Text, app)
                         .finish(),
                 )
                 .with_size(24.0)
                 .with_corner_radius(6.0)
+                .with_active(state.side_file_tree_open)
                 .with_on_click(move || (on_tree.borrow_mut())())
                 .finish(),
                 if state.side_file_tree_open {
@@ -4042,7 +4051,12 @@ fn side_tab_topbar(
     }
     side_tab_topbar_frame(
         Container::new(row.finish())
-            .with_padding(EdgeInsets::new(10.0, 2.0, 8.0, 2.0))
+            .with_padding(EdgeInsets::new(
+                SIDE_TAB_TOPBAR_PADDING,
+                2.0,
+                SIDE_TAB_TOPBAR_PADDING,
+                2.0,
+            ))
             .finish(),
     )
 }
@@ -4057,13 +4071,14 @@ fn side_file_tree_toggle(
     let toggle = actions.on_toggle_side_file_tree.clone();
     Tooltip::new(
         TopbarButton::new(
-            Icon::new("panel-left-outline")
+            Icon::new("list")
                 .with_size(14.0)
                 .with_theme_color(ColorToken::Muted, app)
                 .finish(),
         )
         .with_size(24.0)
         .with_corner_radius(6.0)
+        .with_active(state.side_file_tree_open)
         .with_on_click(move || (toggle.borrow_mut())())
         .finish(),
         if state.side_file_tree_open {

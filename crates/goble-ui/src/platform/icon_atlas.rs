@@ -72,6 +72,11 @@ const ICON_FILES: &[(&str, &[u8])] = &[
     icon_bytes!("chevrons-up-down", "chevrons-up-down.svg"),
     icon_bytes!("clock", "clock.svg"),
     icon_bytes!("flat-list", "flat-list.svg"),
+    // The panel-topbar file-sidebar toggle: lucide's "list" glyph (the three
+    // dotted bullets and their rules). It names the sidebar toggle in the
+    // Review and File/Code content topbars without borrowing the general
+    // topbar's panel glyph.
+    icon_bytes!("list", "list.svg"),
     // The sidebar session menu's own rows (DSH's `workspace.*` glyphs): the
     // rename pencil, the archive box, its restore arrow, the "hide archived"
     // box with the slash, and the archived-only box with the check.
@@ -596,6 +601,23 @@ fn rasterize_icon(data: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// GP: the panel topbars' sidebar toggle is a stroked, round-capped lucide
+    /// glyph. A path resvg cannot parse (or a `currentColor` stroke the
+    /// rasterizer dropped) would leave the 14 pt control blank.
+    #[test]
+    fn the_list_toggle_icon_rasterizes() {
+        let (_, bytes) = ICON_FILES
+            .iter()
+            .find(|(name, _)| *name == "list")
+            .expect("list is registered in the icon atlas");
+        let (alpha, width, height) = rasterize_icon(bytes).expect("list.svg rasterizes");
+        assert!(width > 0 && height > 0);
+        assert!(
+            alpha.iter().any(|&a| a > 0),
+            "the list glyph rendered no opaque pixels"
+        );
+    }
 
     #[test]
     fn context_pill_icons_rasterize() {

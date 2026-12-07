@@ -475,7 +475,11 @@ fn build_review_topbar(
     .finish();
     let sidebar = Tooltip::new(
         TopbarButton::new(
-            Icon::new("panel-left-outline")
+            // GP: the Review content topbar's file-sidebar toggle is the
+            // lucide `list` glyph, in the same 26 pt / 14 pt control as the
+            // magnifier beside it. The general topbar keeps its own panel
+            // control.
+            Icon::new("list")
                 .with_size(14.0)
                 .with_theme_color(ColorToken::Muted, app)
                 .finish(),
@@ -496,14 +500,23 @@ fn build_review_topbar(
     if files == 0 {
         // 595: empty review keeps only the magnifier and the sidebar toggle.
         return crate::ui::chrome::side_tab_topbar_frame(
-            Flex::row()
-                .with_main_axis_size(MainAxisSize::Max)
-                .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                .with_spacing(2.0)
-                .with_child(Expanded::new(Empty::new().finish()).finish())
-                .with_child(search)
-                .with_child(sidebar)
-                .finish(),
+            Container::new(
+                Flex::row()
+                    .with_main_axis_size(MainAxisSize::Max)
+                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                    .with_spacing(2.0)
+                    .with_child(Expanded::new(Empty::new().finish()).finish())
+                    .with_child(search)
+                    .with_child(sidebar)
+                    .finish(),
+            )
+            .with_padding(EdgeInsets::new(
+                crate::ui::chrome::SIDE_TAB_TOPBAR_PADDING,
+                0.0,
+                crate::ui::chrome::SIDE_TAB_TOPBAR_PADDING,
+                0.0,
+            ))
+            .finish(),
         );
     }
     let added: u64 = detail.map(|detail| detail.added()).unwrap_or(0);
@@ -618,7 +631,16 @@ fn build_review_topbar(
         .with_child(search)
         .with_child(sidebar)
         .finish();
-    crate::ui::chrome::side_tab_topbar_frame(row)
+    crate::ui::chrome::side_tab_topbar_frame(
+        Container::new(row)
+            .with_padding(EdgeInsets::new(
+                crate::ui::chrome::SIDE_TAB_TOPBAR_PADDING,
+                0.0,
+                crate::ui::chrome::SIDE_TAB_TOPBAR_PADDING,
+                0.0,
+            ))
+            .finish(),
+    )
 }
 
 /// The topbar's leading content: the directory this review covers, its branch

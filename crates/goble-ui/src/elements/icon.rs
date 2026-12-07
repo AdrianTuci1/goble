@@ -207,5 +207,7 @@ mod tests {
         // The Browser chip and browser surface ask for a canonical atlas
         // entry; an unregistered name would be silently replaced by x-close.
         assert_eq!(icon_atlas_name("globe"), "globe");
+        // GP: the panel topbars' sidebar toggle is a canonical atlas entry.
+        assert_eq!(icon_atlas_name("list"), "list");
     }
 }

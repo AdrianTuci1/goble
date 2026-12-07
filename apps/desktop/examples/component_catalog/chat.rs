@@ -568,7 +568,7 @@ fn build_tool_pages(app: &AppContext, pages: &mut Vec<CatalogPage>) {
             app.theme.name,
             tool_guide(),
             vec![
-                bounds_metric("Measured row band"),
+                bounds_metric("Measured lane band"),
                 metric("Type", "14 pt / 400 · line 24"),
                 metric("Verb", if matches!(status, ToolCallStatus::Pending | ToolCallStatus::Running) { "Running N commands" } else { "Ran N commands" }),
                 metric("Chevron", "12 pt · 6 pt gap"),
@@ -600,7 +600,7 @@ fn build_tool_pages(app: &AppContext, pages: &mut Vec<CatalogPage>) {
             .with_pad(16.0, 10.0)
             .with_edge(),
         vec![
-            bounds_metric("Measured run block"),
+            bounds_metric("Measured lane band"),
             metric("Parent type", "14 pt / 400 · line 24"),
             metric("Member gap", "2 pt between run blocks"),
             metric("Member indent", "chat_typography::BODY_INDENT 22 pt"),
@@ -632,7 +632,7 @@ fn build_tool_pages(app: &AppContext, pages: &mut Vec<CatalogPage>) {
             .with_pad(16.0, 10.0)
             .with_edge(),
         vec![
-            bounds_metric("Measured row band"),
+            bounds_metric("Measured lane band"),
             metric("Verb", "Create agent · 14 pt / 400"),
             metric("Subject", "catalog-auditor · same 14 pt run"),
             metric("Chevron", "12 pt · 6 pt gap"),
@@ -663,7 +663,7 @@ fn build_tool_pages(app: &AppContext, pages: &mut Vec<CatalogPage>) {
             .with_pad(16.0, 10.0)
             .with_edge(),
         vec![
-            bounds_metric("Measured row + body"),
+            bounds_metric("Measured lane band"),
             metric("Body gap", "4 pt below the row"),
             metric("Card border", "1 pt Border"),
             metric("Card radius", "chat_typography::card_radius = 16 pt"),
@@ -700,7 +700,7 @@ fn build_tool_pages(app: &AppContext, pages: &mut Vec<CatalogPage>) {
             .with_pad(16.0, 10.0)
             .with_edge(),
         vec![
-            bounds_metric("Measured file row band"),
+            bounds_metric("Measured lane band"),
             metric("Icon", "14 pt file_icon_name() · 6 pt gap"),
             metric("Name", "14 pt / 400 Text"),
             metric("Counts", "+Success / −Error · 14 pt"),
@@ -738,7 +738,8 @@ fn build_terminal_pages(app: &AppContext, pages: &mut Vec<CatalogPage>) {
         app.theme.name,
         terminal_guide(),
         vec![
-            bounds_metric("Measured terminal section"),
+            bounds_metric("Measured lane band"),
+            metric("Content width", "728 pt (760 − 2 × 16 band)"),
             metric("Prompt row", "13 pt mono · Muted · 420 pt cap"),
             metric("Command line", "❯ Accent prefix · 13 pt mono"),
             metric("Body type", "13 pt mono · line-height 1.4 (18.2)"),
@@ -767,7 +768,8 @@ fn build_terminal_pages(app: &AppContext, pages: &mut Vec<CatalogPage>) {
         app.theme.name,
         terminal_guide(),
         vec![
-            bounds_metric("Measured terminal section"),
+            bounds_metric("Measured lane band"),
+            metric("Content width", "728 pt (760 − 2 × 16 band)"),
             metric("Prompt row", "13 pt mono · Muted"),
             metric("Command", "❯ Accent prefix · 13 pt mono"),
             metric("Output", "13 pt mono · 18.2 line"),
@@ -795,7 +797,7 @@ fn build_terminal_pages(app: &AppContext, pages: &mut Vec<CatalogPage>) {
         app.theme.name,
         terminal_guide(),
         vec![
-            bounds_metric("Measured terminal section"),
+            bounds_metric("Measured lane band"),
             metric("Failure wash", "Error token · alpha 22"),
             metric("Flag pole", "3 pt Error"),
             metric("Prompt row", "13 pt mono · Muted"),
@@ -824,7 +826,7 @@ fn build_terminal_pages(app: &AppContext, pages: &mut Vec<CatalogPage>) {
         app.theme.name,
         terminal_guide(),
         vec![
-            bounds_metric("Measured terminal section"),
+            bounds_metric("Measured lane band"),
             metric("Prompt", "user-supplied string · replaces path"),
             metric("Branch", "git:(feat/desktop-redesign)"),
             metric("Duration", "2.4s"),
@@ -848,9 +850,8 @@ fn bash_call(output: &str, status: ToolCallStatus) -> ToolCall {
 
 fn bash_guide() -> GuideSpec {
     GuideSpec::full("11 / 400 mono")
-        .with_pad(12.0, 8.0)
+        .with_pad(16.0, 10.0)
         .with_edge()
-        .with_radius(16.0)
 }
 
 fn build_bash_pages(app: &AppContext, pages: &mut Vec<CatalogPage>) {
@@ -868,7 +869,8 @@ fn build_bash_pages(app: &AppContext, pages: &mut Vec<CatalogPage>) {
         app.theme.name,
         bash_guide(),
         vec![
-            bounds_metric("Measured command card"),
+            bounds_metric("Measured lane band"),
+            metric("Content width", "728 pt (760 − 2 × 16 band)"),
             metric("Header padding", "12 / 8 / 10 / 8 pt"),
             metric("Command type", "11 pt mono · line 16"),
             metric("Status chip", "10.5 pt · Success = done"),
@@ -893,10 +895,11 @@ fn build_bash_pages(app: &AppContext, pages: &mut Vec<CatalogPage>) {
         app.theme.name,
         bash_guide(),
         vec![
-            bounds_metric("Measured command card"),
+            bounds_metric("Measured lane band"),
+            metric("Content width", "728 pt (760 − 2 × 16 band)"),
             metric("Wrap", "InlineText at card content width"),
             metric("Body type", "11 pt mono · line 16"),
-            metric("Content width", "760 − 12 − 16 = 732 pt"),
+            metric("Card content", "700 pt (728 − 12 − 16 padding)"),
             metric("Viewport", "236 pt max · Scrollable::Vertical"),
             metric("Status chip", "done · Success"),
         ],
@@ -917,7 +920,8 @@ fn build_bash_pages(app: &AppContext, pages: &mut Vec<CatalogPage>) {
         app.theme.name,
         bash_guide(),
         vec![
-            bounds_metric("Measured command card"),
+            bounds_metric("Measured lane band"),
+            metric("Content width", "728 pt (760 − 2 × 16 band)"),
             metric("Status chip", "10.5 pt · Error = failed"),
             metric("Output", "11 pt mono · ANSI lines"),
             metric("Exit code", "last captured line (exit code: 101)"),
@@ -1009,7 +1013,7 @@ fn build_plan_pages(app: &AppContext, pages: &mut Vec<CatalogPage>) {
             .with_pad(16.0, 10.0)
             .with_edge(),
         vec![
-            bounds_metric("Measured checklist block"),
+            bounds_metric("Measured lane band"),
             metric("Header type", "14 pt / 400 · line 22"),
             metric("Chevron", "12 pt"),
             metric("Status mark", "15 pt · status-running or check"),
@@ -1029,11 +1033,11 @@ fn build_plan_pages(app: &AppContext, pages: &mut Vec<CatalogPage>) {
         PLAN_SOURCES,
         app.theme.name,
         GuideSpec::full("14 / 400")
-            .with_pad(14.0, 3.0)
-            .with_edge()
-            .with_radius(10.0),
+            .with_pad(16.0, 10.0)
+            .with_edge(),
         vec![
-            bounds_metric("Measured checklist block"),
+            bounds_metric("Measured lane band"),
+            metric("Content width", "728 pt (760 − 2 × 16 band)"),
             metric("Card casing", "1 pt Border · radius 10"),
             metric("Step row", "padding 14 / 3 · 22 pt line"),
             metric("Status mark", "16 pt · gap 12"),
@@ -1080,7 +1084,7 @@ fn build_changes_pages(app: &AppContext, pages: &mut Vec<CatalogPage>) {
         "Expanding draws one real row per changed file: type icon, bold filename, tail-ellipsized directory path and the counts flush right, with a 1 pt rule between rows and the card's bottom radius intact.",
         CHANGES_SOURCES,
         app.theme.name,
-        GuideSpec::full("13 / 400 rows")
+        GuideSpec::full("13 / 400")
             .with_pad(16.0, 6.0)
             .with_edge()
             .with_radius(12.0),

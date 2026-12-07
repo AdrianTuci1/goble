@@ -1,0 +1,252 @@
+# Goble chat component catalog
+
+A measured catalog of the components the chat transcript draws, rendered from
+the real builders rather than from a mock. Every page is one component/state
+in one theme, with a clean specimen, the same state annotated with measurement
+guides, and a table of the values printed in points.
+
+- **PDF:** [chat-components-catalog.pdf](chat-components-catalog.pdf) — 42 pages
+  (21 states × dark and light), one component/state per page.
+- **Source pages:** [chat-components/](chat-components/) —
+  `<slug>-<theme>.png`, rendered at 2× (2000 px wide, 1000 pt logical).
+- **Generator:** `cargo run -p goble-app --example component_catalog -- chat`
+  (optional family filter: `-- chat terminal`). The example also assembles the
+  PDF in the same run, so the PNGs and the PDF cannot drift apart.
+- **No app behaviour changed:** the only non-example file is a `flate2`
+  dev-dependency used to embed the page images in the PDF.
+
+## How a page is measured
+
+Each page has two copies of the same real element tree:
+
+1. **Clean** — the component as drawn by its production builder.
+2. **Annotated** — the same state with guides painted on the laid-out bounds:
+   `W`/`H` overall dimensions, the horizontal and vertical insets, the corner
+   radius, the type size/weight, and the left/right alignment edges. The guide
+   colour is `Focus` mixed toward `Bg`; labels are `Text`/`Focus`.
+3. **Measured values** — the exact token or constant behind each number,
+   printed beside the component.
+
+The source PNGs are 2× (2 device pixels per logical point). The PDF places
+each 2000 px page on a 680 pt-wide page with proportional height, so the PDF
+carries about 2.94 source pixels per point and stays crisp at print size.
+
+Bubble-based specimens are measured across the transcript **lane** (760 pt).
+Their `ChatMessageBubble` band inset is `BAND_PADDING_X 16` /
+`BAND_PADDING_Y 10`, so the real row/card is **728 pt** wide
+(760 − 2 × 16). The direct cards (plan, changes) are measured at their own
+760 pt card width. This distinction is printed on every affected page.
+
+## Themes and tokens
+
+Both themes use the same geometry; only the theme slots change. Colours come
+from `ColorToken` in `crates/goble-ui/src/theme.rs`: `Bg`, `SurfaceRaised`,
+`Border`, `Text`, `Muted`, `Accent`, `Success`, `Error` (and `Focus` only for
+the catalog guides). Radii come from `Radius` (`Default = 8`) plus the
+component's own extra: chat body card **16**, plan/changes card **12**,
+work-thread casing **10**, hover band **6**, Review pill **7**.
+
+## Index
+
+| Pages (dark / light) | Component · state | What it shows | Source PNG | Logical size (pt) |
+| --- | --- | --- | --- | --- |
+| 01 / 22 | **Tool run — preparing** | Pending call; the parent reads `Running N commands`. | [dark](chat-components/tool-run-preparing-dark.png) · [light](chat-components/tool-run-preparing-light.png) | 1000 × 652 |
+| 02 / 23 | **Tool run — running** | Live parent; the member row shimmers in the animated frame. | [dark](chat-components/tool-run-running-dark.png) · [light](chat-components/tool-run-running-light.png) | 1000 × 652 |
+| 03 / 24 | **Tool run — done (anatomy)** | Completed run; the full guide set is on this page. | [dark](chat-components/tool-run-done-dark.png) · [light](chat-components/tool-run-done-light.png) | 1000 × 652 |
+| 04 / 25 | **Tool run — error** | Failed run; the `· N failed` suffix uses the Error token. | [dark](chat-components/tool-run-error-dark.png) · [light](chat-components/tool-run-error-light.png) | 1000 × 652 |
+| 05 / 26 | **Tool run — stopped** | User stop recorded as Error; no separate stopped token. | [dark](chat-components/tool-run-stopped-dark.png) · [light](chat-components/tool-run-stopped-light.png) | 1000 × 652 |
+| 06 / 27 | **Tool run — expanded** | Parent opened to the real member row at the 22 pt indent. | [dark](chat-components/tool-run-expanded-dark.png) · [light](chat-components/tool-run-expanded-light.png) | 1000 × 704 |
+| 07 / 28 | **Tool call — standalone** | Spawn row that ends a run: verb, name, chevron. | [dark](chat-components/tool-call-generic-dark.png) · [light](chat-components/tool-call-generic-light.png) | 1000 × 652 |
+| 08 / 29 | **Tool call — expanded body** | Standalone row over the bordered result card. | [dark](chat-components/tool-call-expanded-dark.png) · [light](chat-components/tool-call-expanded-light.png) | 1000 × 772 |
+| 09 / 30 | **Tool call — file row** | File-type icon, filename and recorded +/− counts. | [dark](chat-components/tool-call-file-dark.png) · [light](chat-components/tool-call-file-light.png) | 1000 × 652 |
+| 10 / 31 | **Terminal command — running** | Prompt + cwd, `❯` command, output, hover copy/filter. | [dark](chat-components/terminal-command-running-dark.png) · [light](chat-components/terminal-command-running-light.png) | 1000 × 871 |
+| 11 / 32 | **Terminal command — done** | Same block after success; the running pole is gone. | [dark](chat-components/terminal-command-done-dark.png) · [light](chat-components/terminal-command-done-light.png) | 1000 × 851 |
+| 12 / 33 | **Terminal command — error** | Error wash at alpha 22 and the 3 pt Error pole. | [dark](chat-components/terminal-command-failed-dark.png) · [light](chat-components/terminal-command-failed-light.png) | 1000 × 831 |
+| 13 / 34 | **Terminal command — prompt** | A shell prompt replaces the plain working-directory label. | [dark](chat-components/terminal-command-prompt-dark.png) · [light](chat-components/terminal-command-prompt-light.png) | 1000 × 831 |
+| 14 / 35 | **Bash output — multi-line** | Captured stdout in the command card with done chip and copy. | [dark](chat-components/bash-output-multiline-dark.png) · [light](chat-components/bash-output-multiline-light.png) | 1000 × 1066 |
+| 15 / 36 | **Bash output — wrapping** | One over-wide stdout line wraps at the card content width. | [dark](chat-components/bash-output-wrapping-dark.png) · [light](chat-components/bash-output-wrapping-light.png) | 1000 × 982 |
+| 16 / 37 | **Bash output — stderr** | Captured stderr, failed chip and the exit-code line. | [dark](chat-components/bash-output-stderr-dark.png) · [light](chat-components/bash-output-stderr-light.png) | 1000 × 1078 |
+| 17 / 38 | **Plan — artifact card** | Real plan card: glyph, title and description text column. | [dark](chat-components/plan-card-dark.png) · [light](chat-components/plan-card-light.png) | 1000 × 790 |
+| 18 / 39 | **Plan — checklist folded** | Elapsed, status mark and `done / total steps`. | [dark](chat-components/plan-checklist-collapsed-dark.png) · [light](chat-components/plan-checklist-collapsed-light.png) | 1000 × 684 |
+| 19 / 40 | **Plan — checklist expanded** | Real step rows with done / active / pending marks. | [dark](chat-components/plan-checklist-expanded-dark.png) · [light](chat-components/plan-checklist-expanded-light.png) | 1000 × 946 |
+| 20 / 41 | **Changes — collapsed** | `N files changed`, +/− counts, Review action. | [dark](chat-components/changes-card-collapsed-dark.png) · [light](chat-components/changes-card-collapsed-light.png) | 1000 × 672 |
+| 21 / 42 | **Changes — expanded** | One real file row per changed file, both counts. | [dark](chat-components/changes-card-expanded-dark.png) · [light](chat-components/changes-card-expanded-light.png) | 1000 × 890 |
+
+## 1. Tool call / run row
+
+Source: `crates/goble-ui/src/elements/chat_message_bubble/tool_call.rs`,
+`tool_body.rs`, `crates/goble-ui/src/elements/chat_typography.rs`,
+`crates/goble-core/src/harness/presentation.rs`.
+
+A run of execute calls collapses to one real parent row. The parent's verb is
+the status: `Running N commands` for Pending/Running, `Ran N commands` after
+success, and the `· N failed` suffix in the Error token after a failure. A
+user stop is stored as `ToolCallStatus::Error` with the stop result; Goble has
+no fifth status value, so there is no separate stopped glyph or colour.
+
+| Measurement | Value | Source |
+| --- | --- | --- |
+| Row type | **14 pt / 400**, line **24** | `chat_typography::BODY_SIZE 14`, `BODY_LH 24/14` |
+| Disclosure chevron | **12 pt**, **6 pt** gap | `verb_group_header` / `tool_call_header` |
+| Parent ↔ member gap | **2 pt** | run block spacing |
+| Member indent | **22 pt** | `chat_typography::BODY_INDENT` |
+| Transcript band inset | **16 pt** horizontal, **10 pt** vertical | `BAND_PADDING_X/Y` |
+| Row / lane width | **728 pt** inside a **760 pt** lane | `760 − 2 × 16` |
+| Hover band | inset **6 / 4**, radius **6** | `tool_row_hover_inset`, `HoverRow` |
+| File row icon | **14 pt**, **6 pt** gap | `file_tool_header` |
+| Body gap | **4 pt** | `single_call_column` spacing |
+| Body card | border **1 pt**, radius **16 pt** | `tool_body_card`, `chat_typography::card_radius` |
+| Body padding | **12 / 12 / 16 / 12** | `chat_typography::CARD_PADDING` |
+| Body type | **11 pt mono**, line **16** | `CODE_SIZE 11`, `CODE_SMALL_LH 16/11` |
+| Body viewport cap | **236 pt** inner | `CARD_MAX_INNER_HEIGHT` |
+| File diffstat | `+` = `Success`, `−` = `Error` | `file_tool_header` |
+
+States: [preparing](chat-components/tool-run-preparing-dark.png),
+[running](chat-components/tool-run-running-dark.png),
+[done / anatomy](chat-components/tool-run-done-dark.png),
+[error](chat-components/tool-run-error-dark.png),
+[stopped](chat-components/tool-run-stopped-dark.png),
+[expanded run](chat-components/tool-run-expanded-dark.png),
+[standalone call](chat-components/tool-call-generic-dark.png),
+[expanded body](chat-components/tool-call-expanded-dark.png),
+[file row](chat-components/tool-call-file-dark.png). Light variants use the
+same slugs with `-light`.
+
+## 2. Terminal command
+
+Source: `crates/goble-ui/src/elements/terminal_block/{block,data,filter}.rs`,
+composed in the transcript through `ChatMessageBubble::terminal_plumbing`.
+
+The chat's terminal section carries one mono prompt row (working directory or
+the shell's own prompt, branch, duration), then the real `❯` command line and
+its output. Copy and filter are hover-only controls; the catalog specimens
+paint the real hover state so the controls are visible. A running block stands
+a 3 pt accent pole on the left edge; a failed block washes the whole section in
+`Error` at alpha 22 and stands the pole in the Error token.
+
+| Measurement | Value | Source |
+| --- | --- | --- |
+| Block type | **13 pt mono**, line-height **1.4** → **18.2 pt** | `TerminalTextStyle::default` |
+| Prompt row | **Muted**, cap **420 pt** | `PROMPT_MAX_WIDTH` |
+| Header spacing | **8 pt** | `HEADER_SPACING` |
+| Copy / filter control | **24 × 24 pt**, icon **14 pt** | `BUTTON_SIZE` |
+| Command prefix | `❯ ` in `Accent` | `PROMPT_PREFIX` |
+| Flag pole | **3 pt** | `FLAG_POLE_WIDTH` |
+| Failure wash | `Error` at **alpha 22** | `FAILURE_WASH_ALPHA` |
+| Block width in lane | **728 pt** | lane 760 − 2 × 16 |
+
+States: [running](chat-components/terminal-command-running-dark.png),
+[done](chat-components/terminal-command-done-dark.png),
+[error](chat-components/terminal-command-failed-dark.png),
+[shell prompt](chat-components/terminal-command-prompt-dark.png).
+
+## 3. Bash output in chat
+
+Source: `crates/goble-ui/src/elements/chat_message_bubble/{tool_body,tool_call}.rs`
+(the expanded execute card), with output lines from `terminal_block/{data,line}.rs`.
+
+The command stays in the card's sticky header with its status chip and copy
+control; captured stdout/stderr flows in the 11 pt mono viewport below a 1 pt
+divider. One over-wide line wraps inside the card's content width (the card
+uses an inline text flow, not a clip), and the viewport scrolls after 236 pt.
+There is no separate exit-code footer: a harness result's exit code is the
+final captured output line (`exit code: 0` / `exit code: 101`).
+
+| Measurement | Value | Source |
+| --- | --- | --- |
+| Header padding | **12 / 8 / 10 / 8 pt** | `command_tool_body_card` |
+| Header spacing | **8 pt** | `command_tool_body_card` |
+| Status chip | **10.5 pt** regular | command header |
+| Copy/stop control | **20 pt** button, **13 pt** icon | `command_control` |
+| Command type | **11 pt mono**, line **16** | `CODE_SIZE` / `CODE_SMALL_LH` |
+| Divider | **1 pt** | `Divider::horizontal` |
+| Output padding | **12 / 8 / 12 / 10 pt** | command card |
+| Body type | **11 pt mono**, line **16** | `tool_body_span_row` |
+| Card border / radius | **1 pt** / **16 pt** | `command_tool_body_card` |
+| Viewport cap | **236 pt** | `CARD_MAX_INNER_HEIGHT` |
+| Card content | **700 pt** | 728 − 12 − 16 padding |
+
+States: [multi-line stdout](chat-components/bash-output-multiline-dark.png),
+[long-line wrapping](chat-components/bash-output-wrapping-dark.png),
+[stderr + exit code](chat-components/bash-output-stderr-dark.png).
+
+## 4. Plan
+
+Sources: `crates/goble-ui/src/elements/chat_message_bubble/plan_card.rs`,
+`bubble.rs`, `crates/goble-ui/src/elements/chat_content/{plan,cards}.rs`.
+
+Two real surfaces belong to the plan family and the catalog keeps them
+separate rather than inventing a combined card:
+
+- the **plan artifact card** (`build_plan_card`) with its glyph, title and
+  description; it opens the plan's entry in the Artifacts list;
+- the **work-thread checklist** (`ChatFragment::work_thread`) with elapsed time,
+  status mark, progress count and the step rows with done / active / pending
+  marks.
+
+| Measurement | Value | Source |
+| --- | --- | --- |
+| Plan card radius / border | **12 pt** / **1 pt** | `plan_card.rs` |
+| Plan card padding | **14 × 12 pt** | `CARD_PAD_X` / `CARD_PAD_Y` |
+| Plan glyph | **16 pt**, **8 pt** gap | `ICON_SIZE` / `ICON_GAP` |
+| Plan title | **15 pt / 700**, line **20** | `TITLE_SIZE` / `TITLE_LINE` |
+| Plan body | **14 pt / 400**, line-height **1.5** | `BODY_SIZE` / `BODY_LINE` |
+| Title → body | **6 pt** | `TEXT_GAP` |
+| Checklist header | **14 pt / 400**, line **22** | `bubble.rs` work thread |
+| Checklist chevron / mark | **12 pt** / **15 pt** | work thread |
+| Checklist progress | **14 pt / 500** | work thread |
+| Checklist header padding | **4 pt** vertical | work thread |
+| Checklist casing | border **1 pt**, radius **10 pt** | `card_shell` |
+| Step row | padding **14 / 3 pt**, **22 pt** line | `work_step_row` |
+| Step mark / gap | **16 pt** / **12 pt** | `StepMark::SIZE` |
+| Step rules | **1 pt** | work thread |
+| Checklist viewport | **300 pt** then scroll | `CARD_MAX_STEPS_HEIGHT` |
+
+States: [plan card](chat-components/plan-card-dark.png),
+[checklist folded](chat-components/plan-checklist-collapsed-dark.png),
+[checklist expanded](chat-components/plan-checklist-expanded-dark.png).
+
+## 5. Changes card
+
+Source: `crates/goble-ui/src/views/chat_view/changed_files_card.rs`.
+
+The compact end-of-turn card: the header states `N files changed`, the
+`+added` / `−removed` totals, a disclosure chevron and the Review pill.
+Expanding draws one row per changed file with the file-type icon, bold
+filename, tail-ellipsized directory and the per-file counts flush right.
+
+| Measurement | Value | Source |
+| --- | --- | --- |
+| Card radius / border | **12 pt** / **1 pt** | `CARD_RADIUS` / `HAIRLINE` |
+| Header padding | **16 / 7 pt** | `ROW_PAD_X` / `HEADER_PAD_Y` |
+| Title | **14 pt / 500**, line **20** | `TITLE_SIZE` |
+| File row padding | **16 / 6 pt** | `ROW_PAD_X` / `ROW_PAD_Y` |
+| Row type | **13 pt**, line **20** | `ROW_SIZE` / `ROW_LINE` |
+| File icon / gap | **15 pt** / **8 pt** | `file_row` |
+| Filename | **13 pt / 600** | `file_row` |
+| Directory | **13 pt / 400 Muted**, tail ellipsis | `TailPathText` |
+| Counts | **13 pt**, **6 pt** between + and − | `counts` |
+| Review pill | **12 pt** text, **13 pt** icon, pad **3 / 6**, radius **7**, **1 pt** casing | `review_button` |
+| Row rules | **1 pt** | `Divider` |
+
+States: [collapsed](chat-components/changes-card-collapsed-dark.png),
+[expanded](chat-components/changes-card-expanded-dark.png).
+
+## Honest gaps in the current components
+
+These are observations from the real builders, not catalog omissions:
+
+- A collapsed tool call is drawn as the aggregate parent (`Ran N commands`),
+  not as a per-call status card. Goble's `ToolCallStatus` has four values
+  (`Pending`, `Running`, `Finished`, `Error`); "preparing" is Pending and
+  "stopped" is Error with a stop result.
+- Tool rows carry no tool icon except the file-family row (file-type icon) and
+  the disclosure chevron. Status is worded in the parent verb and coloured in
+  the failed suffix; there is no separate status pill on a tool row.
+- The plan artifact card does not draw step rows today. The step checklist is
+  the separate work-thread block; both are catalogued so no combined card is
+  invented.
+- The terminal prompt renders the product's `❯` prefix (shown as `>` by the
+  bundled mono face); the docs keep the source glyph.
+- Bash output has no dedicated exit-code footer; the exit code is part of the
+  captured output.

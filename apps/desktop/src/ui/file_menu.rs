@@ -17,11 +17,13 @@ use std::rc::Rc;
 
 use goble_ui::elements::interactive::contains;
 use goble_ui::elements::{
-    AppContext, Element, Empty, EventContext, LayoutContext, PaintContext, Point, PointerMenu,
-    PopupMenu, PopupMenuItem, SizeConstraint,
+    popover, AppContext, Element, Empty, EventContext, LayoutContext, PaintContext, Point,
+    PointerMenu, PopupMenu, PopupMenuItem, SizeConstraint,
 };
 use goble_ui::event::{DispatchedEvent, BUTTON_SECONDARY};
 use goble_ui::geometry::{rectf, Vector2F};
+use goble_ui::platform::text_atlas::{advance_width, FontWeight};
+use goble_ui::theme::FontFamily;
 
 use super::UiActions;
 use crate::state::FileMenu;
@@ -103,11 +105,36 @@ fn enabled(target: &FileMenu, action: FileMenuAction) -> bool {
     }
 }
 
+/// The compact width of a file menu: the longest row plus the shared row and
+/// casing padding, clamped to the standard popover width range. The rows are
+/// single-line labels with one leading glyph, so this is the whole measurement;
+/// the height stays the shared 25pt compact row the default menu scale uses.
+fn menu_width(rows: &[(&'static str, FileMenuAction)]) -> f32 {
+    let widest = rows
+        .iter()
+        .map(|(label, _)| {
+            advance_width(
+                label,
+                popover::LABEL_SIZE,
+                FontWeight::Regular,
+                FontFamily::System,
+                false,
+            )
+        })
+        .fold(0.0_f32, f32::max);
+    // The row's glyph and the gap before its label, the row's own horizontal
+    // padding on both sides, then the casing's own gutter.
+    let content =
+        widest + popover::ICON_SIZE + 8.0 + popover::ROW_PADDING_X * 2.0 + popover::PADDING * 2.0;
+    content.clamp(popover::MIN_WIDTH, popover::WIDTH)
+}
+
 /// Build the menu the open target names, hung from the point the right click
 /// landed on. The app owns the target, the action and the close callback,
 /// because an element cannot remember that it was open across frames.
 pub(crate) fn build_file_menu(target: &FileMenu, actions: &UiActions) -> Box<dyn Element> {
     let rows = rows(target);
+    let width = menu_width(&rows);
     let items = rows
         .iter()
         .map(|(label, action)| {
@@ -129,6 +156,11 @@ pub(crate) fn build_file_menu(target: &FileMenu, actions: &UiActions) -> Box<dyn
     let on_action = actions.on_file_menu_action.clone();
     let chosen_rows = rows.clone();
     let menu = PopupMenu::new(Box::new(Empty::new()), items)
+        // A context menu is a compact card, not a panel: its width is its
+        // longest row plus the shared row/casing padding, inside the standard
+        // popover min/max. Without this a menu opened from a tree row takes the
+        // tree column's whole width and reads as a second panel.
+        .with_max_width(width)
         // The panel lives in the frame that the app's target opened; the app's
         // own target is what the next frame reads.
         .with_open(Rc::new(RefCell::new(true)))
@@ -280,6 +312,16 @@ mod tests {
             .collect()
     }
 
+    fn panel_width(commands: &[RenderCommand]) -> f32 {
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::FillRect { rect, .. } => Some(rect.width()),
+                _ => None,
+            })
+            .fold(0.0_f32, f32::max)
+    }
+
     #[test]
     fn the_menu_lists_the_shared_file_actions() {
         let reveal = show_in_file_manager_label();
@@ -395,6 +437,52 @@ mod tests {
                 "the panel draws {label:?}: {drawn:?}"
             );
         }
+    }
+
+    /// 1373: the menu is a compact card sized to its rows, not a wide panel.
+    /// In a roomy frame it keeps the shared popover's narrowest width, and the
+    /// rendered casing is exactly that width rather than the frame's.
+    #[test]
+    fn the_context_menu_is_sized_to_its_rows_between_the_shared_limits() {
+        let (target, _dir) = target(true, true);
+        let rows = rows(&target);
+        let width = menu_width(&rows);
+        assert!(
+            (popover::MIN_WIDTH..=popover::WIDTH).contains(&width),
+            "the menu stays inside the shared popover range: {width}"
+        );
+        assert_eq!(
+            width,
+            popover::MIN_WIDTH,
+            "the file actions fit the compact minimum, so they do not take the wide Overview card"
+        );
+
+        // A longer row does widen the card, but never past the shared maximum.
+        let long = "A file action label long enough to ask for more than the narrowest card";
+        let wider = menu_width(&[(long, FileMenuAction::Open)]);
+        assert!(
+            wider > popover::MIN_WIDTH && wider <= popover::WIDTH,
+            "a long row sizes the card to its content, within the cap: {wider}"
+        );
+
+        let actions = crate::actions::make_actions(
+            Rc::new(RefCell::new(crate::state::UiState::mock())),
+            None,
+            Rc::new(RefCell::new(crate::media::MediaState::mock())),
+            AppContext::default().window_control.clone(),
+            Rc::new(RefCell::new(1.0)),
+        );
+        let mut menu = build_file_menu(&target, &actions);
+        let commands = render(&mut menu);
+        let drawn_width = panel_width(&commands);
+        assert!(
+            (drawn_width - width).abs() < 0.5,
+            "the drawn casing is the compact measured width, not the frame's: {drawn_width} vs {width}"
+        );
+        assert!(
+            drawn_width < popover::WIDTH,
+            "the 800pt frame's room does not stretch the card: {drawn_width}"
+        );
     }
 
     #[test]

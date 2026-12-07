@@ -221,9 +221,11 @@ fn crumbs_for(path: &str, workspace_root: &str) -> Vec<Crumb> {
     crumbs
 }
 
-/// The trigger label: the segment text plus the small disclosure that says a
-/// click opens the sibling list. The current entry is drawn in primary ink;
-/// every other segment is secondary ink with the standard hover band.
+/// The trigger label: the segment text. The current entry is drawn in primary
+/// ink; every other segment is secondary ink with the standard hover band. The
+/// segment itself opens its sibling menu, so it draws no disclosure glyph: the
+/// row is the path UI, not a dropdown, and a caret there would read as a second
+/// control beside every folder name.
 fn trigger(app: &AppContext, crumb: &Crumb) -> Box<dyn Element> {
     let token = if crumb.current {
         ColorToken::Text
@@ -241,16 +243,10 @@ fn trigger(app: &AppContext, crumb: &Crumb) -> Box<dyn Element> {
         .with_theme_color(token, app)
         .with_max_lines(1)
         .finish();
-    let chevron = Icon::new("chevron-down")
-        .with_size(CRUMB_CHEVRON)
-        .with_theme_color(ColorToken::Muted, app)
-        .finish();
     let content = Flex::row()
         .with_main_axis_size(MainAxisSize::Min)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_spacing(3.0)
         .with_child(label)
-        .with_child(chevron)
         .finish();
     HoverRow::new(content)
         .with_padding(EdgeInsets::new(
@@ -418,5 +414,51 @@ mod tests {
         assert!(entries[0].is_dir);
         assert_eq!(listing, dir.path().to_string_lossy());
         assert!(entries.iter().all(|entry| entry.path != crumbs[0].path));
+    }
+
+    /// 1375: a shown breadcrumb is the path segment itself, with no extra
+    /// down-arrow menu affordance beside it. The segment still opens its
+    /// sibling menu on click; it just does not advertise that with a caret.
+    #[test]
+    fn a_breadcrumb_segment_draws_no_disclosure_chevron() {
+        use goble_ui::elements::{LayoutContext, PaintContext, SizeConstraint};
+        use goble_ui::geometry::vec2f;
+        use goble_ui::render::{RenderCommand, Renderer};
+
+        let app = AppContext::default();
+        let crumb = Crumb {
+            label: "chrome.rs".to_string(),
+            path: "/tmp/src/ui/chrome.rs".to_string(),
+            is_dir: false,
+            current: true,
+            root: false,
+        };
+        let mut trigger = trigger(&app, &crumb);
+        let _ = trigger.layout(
+            SizeConstraint::loose(vec2f(400.0, 60.0)),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        let mut ctx = PaintContext::new(Renderer::new());
+        trigger.paint(vec2f(0.0, 0.0), &mut ctx, &app);
+        let commands = ctx
+            .renderer
+            .take()
+            .map(|renderer| renderer.commands().to_vec())
+            .unwrap_or_default();
+        assert!(
+            commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::DrawText { text, .. } if text == "chrome.rs"
+            )),
+            "the segment's label is drawn: {commands:?}"
+        );
+        assert!(
+            !commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::DrawIcon { name, .. } if name == "chevron-down"
+            )),
+            "the path segment draws no menu caret: {commands:?}"
+        );
     }
 }

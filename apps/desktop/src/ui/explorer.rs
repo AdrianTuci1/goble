@@ -323,37 +323,17 @@ pub(crate) fn build_explorer(
 
         let on_toggle_dir = on_toggle_dir.clone();
         let on_open_file = on_open_file.clone();
-        let on_open_floating = actions.on_open_file_floating.clone();
         let on_file_menu = actions.on_file_menu.clone();
         let is_dir = row.is_dir;
         let menu_path = path.clone();
         let file_hint = crate::state::display_path(&path);
-        // A file row's trailing control opens the same file as a floating
-        // window; the row's own press still opens it docked. HoverRow gives the
-        // control the press first, so the two never fire together.
-        let mut content = Flex::row()
+        // A file row's press opens it docked. Floating is not a row affordance:
+        // that action lives only in the row's right-click menu, so the row keeps
+        // its full width for the name.
+        let content = Flex::row()
             .with_main_axis_size(MainAxisSize::Max)
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
             .with_child(Expanded::new(line).finish());
-        if !is_dir {
-            let float_path = path.clone();
-            content = content.with_child(
-                Tooltip::new(
-                    IconButton::new(
-                        Icon::new("fullscreen-enter")
-                            .with_size(12.0)
-                            .with_theme_color(ColorToken::Muted, app)
-                            .finish(),
-                    )
-                    .with_size(vec2f(20.0, 20.0))
-                    .with_on_click(move || (on_open_floating.borrow_mut())(float_path.clone()))
-                    .finish(),
-                    "Open in floating panel",
-                )
-                .with_position(TooltipPosition::Below)
-                .finish(),
-            );
-        }
         let mut row = HoverRow::new(content.finish())
             .with_padding(EdgeInsets::new(
                 crate::ui::reviewer::FILE_ROW_INSET,
@@ -775,5 +755,94 @@ mod tests {
         expanded.clear();
         let rows = cache.rows(&root, &expanded, true);
         assert_eq!(rows.len(), 1, "the closed directory hides its children");
+    }
+
+    /// 1374: a tree row has no trailing "open in floating panel" control. The
+    /// action is reachable from the row's right-click menu, not from a button
+    /// on the row, so the real tree's frame draws no float glyph on the file
+    /// row's line.
+    #[test]
+    fn a_file_row_draws_no_floating_panel_control() {
+        use std::sync::Arc;
+
+        use goble_ui::elements::{LayoutContext, PaintContext, SizeConstraint};
+        use goble_ui::geometry::vec2f;
+        use goble_ui::render::{RenderCommand, Renderer};
+
+        use crate::root_view::RootView;
+        use crate::state::SideTabKind;
+
+        let workspace = tempfile::tempdir().expect("temp workspace");
+        std::fs::write(workspace.path().join("main.rs"), "fn main() {}\n").unwrap();
+        let root_path = workspace.path().to_string_lossy().to_string();
+        let store_dir = tempfile::tempdir().expect("temp thread-store dir");
+        let desktop = Arc::new(goble_desktop_service::DesktopState::new(
+            goble_core::store::Store::open_in_memory().expect("in-memory store"),
+            goble_desktop_service::ThreadStore::new(store_dir.path()).expect("thread store"),
+        ));
+        let app = AppContext::default();
+        app.set_window_size(vec2f(1200.0, 900.0));
+        let view = RootView::new(&app, &desktop, None);
+        {
+            let state = view.state_rc();
+            let mut s = state.borrow_mut();
+            s.show_workspace_choice = false;
+            s.show_llm_key_banner = false;
+            s.show_onboarding_tip = false;
+            s.crons_open = false;
+            s.right_sidebar_open = true;
+            s.side_split_ratio = 0.5;
+            s.set_active_pane_path(root_path.clone());
+            s.open_file_tab(
+                workspace
+                    .path()
+                    .join("main.rs")
+                    .to_string_lossy()
+                    .to_string(),
+            );
+            s.side_file_tree_open = true;
+            *s.side_file_tree_width.borrow_mut() = 260.0;
+            s.active_side_tab = s
+                .side_tabs
+                .iter()
+                .position(|tab| *tab == SideTabKind::FileTab)
+                .unwrap_or(0);
+            s.ensure_pane_controls();
+        }
+        let mut root: Box<dyn Element> = Box::new(view);
+        let _ = root.layout(
+            SizeConstraint::loose(vec2f(1200.0, 900.0)),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        let mut ctx = PaintContext::new(Renderer::new());
+        root.paint(goble_ui::geometry::Vector2F::zero(), &mut ctx, &app);
+        let commands = ctx
+            .renderer
+            .take()
+            .map(|renderer| renderer.commands().to_vec())
+            .unwrap_or_default();
+        let row_y = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText {
+                    text,
+                    origin,
+                    font_size,
+                    ..
+                } if text == "main.rs" && (*font_size - ITEM_FONT_SIZE).abs() < 0.01 => {
+                    Some(origin.y)
+                }
+                _ => None,
+            })
+            .expect("the side file tree draws the main.rs row");
+        assert!(
+            !commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::DrawIcon { name, origin, .. }
+                    if name == "fullscreen-enter" && (origin.y - row_y).abs() < 12.0
+            )),
+            "the file row has no floating-panel control on its line: {commands:?}"
+        );
     }
 }

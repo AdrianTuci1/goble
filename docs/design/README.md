@@ -257,9 +257,16 @@ track/thumb and edge fades, while the transcript itself never scrolls
 sideways.
 
 Inline code and file/command tags (`chat-inline-chips-*`) are chips on the
-text's own line box: accent ink over a heavily desaturated accent tint mixed
+text's own line box: readable ink over a heavily desaturated accent tint mixed
 against the message surface, the same inset on both sides, and a rounded fill
 that never drops below the line. Links keep the accent ink and no chip. The
+chat highlight, the inline chip and the sidebar's active project folder share
+one **live Appearance accent** (`accent-highlight-*`, `accent-chip-*`,
+`accent-folder-*`): the highlight is that accent mixed toward the background,
+the chip is the same accent mixed much further toward the surface, and the
+active folder's icon and label use a readable form of the accent. A custom
+accent from Settings → Appearance repaints all three; nothing fixes a blue or
+green. The
 end-of-turn artifact card (`chat-artifact-card-*`, `chat-artifact-cards-*`,
 `chat-artifact-none-*`) sits directly above "N files changed": a 1 px-border
 rounded card with the document mark, the bold title and the Markdown-stripped

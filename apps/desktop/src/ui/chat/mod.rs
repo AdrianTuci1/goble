@@ -43,6 +43,7 @@ pub(crate) use workflow::build_workflow_view;
 fn chat_action_relay(
     on_open_url: Rc<RefCell<dyn FnMut(String)>>,
     on_copy_text: Rc<RefCell<dyn FnMut(String)>>,
+    on_insert_code_block: Rc<RefCell<dyn FnMut(Option<String>, String)>>,
     on_open_file: Rc<RefCell<dyn FnMut(String)>>,
     on_open_sub_agent: Option<Rc<RefCell<dyn FnMut(String)>>>,
     on_stop_sub_agent: Option<Rc<RefCell<dyn FnMut(String)>>>,
@@ -51,6 +52,9 @@ fn chat_action_relay(
     move |action| match action {
         ChatAction::OpenUrl(url) => (on_open_url.borrow_mut())(url),
         ChatAction::CopyText(text) => (on_copy_text.borrow_mut())(text),
+        ChatAction::InsertCodeBlock { language, code } => {
+            (on_insert_code_block.borrow_mut())(language, code)
+        }
         ChatAction::OpenFile(path) => (on_open_file.borrow_mut())(path),
         ChatAction::OpenSubAgent(child_id) => {
             if let Some(callback) = on_open_sub_agent.as_ref() {
@@ -133,12 +137,19 @@ mod relay_tests {
     fn file_and_stop_actions_reach_the_apps_handlers() {
         let opened = Rc::new(RefCell::new(Vec::<String>::new()));
         let stopped = Rc::new(RefCell::new(Vec::<String>::new()));
+        let inserted = Rc::new(RefCell::new(Vec::<(Option<String>, String)>::new()));
         let open_recorder = opened.clone();
         let stop_recorder = stopped.clone();
+        let insert_recorder = inserted.clone();
         let noop = || Rc::new(RefCell::new(|_: String| {}));
         let mut relay = chat_action_relay(
             Rc::new(RefCell::new(|_: String| {})),
             noop(),
+            Rc::new(RefCell::new(
+                move |language: Option<String>, code: String| {
+                    insert_recorder.borrow_mut().push((language, code));
+                },
+            )),
             Rc::new(RefCell::new(move |path: String| {
                 open_recorder.borrow_mut().push(path);
             })),
@@ -151,6 +162,10 @@ mod relay_tests {
 
         relay(ChatAction::OpenFile("src/lib.rs".to_string()));
         relay(ChatAction::StopTool("call-1".to_string()));
+        relay(ChatAction::InsertCodeBlock {
+            language: Some("bash".to_string()),
+            code: "cargo test".to_string(),
+        });
         assert_eq!(
             opened.borrow().as_slice(),
             &["src/lib.rs".to_string()],
@@ -160,6 +175,11 @@ mod relay_tests {
             stopped.borrow().as_slice(),
             &["call-1".to_string()],
             "StopTool reaches the pane's stop handler"
+        );
+        assert_eq!(
+            inserted.borrow().as_slice(),
+            &[(Some("bash".to_string()), "cargo test".to_string())],
+            "InsertCodeBlock reaches the composer's block insertion"
         );
     }
 }

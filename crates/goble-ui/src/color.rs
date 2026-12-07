@@ -58,6 +58,27 @@ impl ColorU {
             255,
         )
     }
+
+    /// WCAG relative luminance in `0..=1`, from the sRGB channels.
+    pub fn relative_luminance(&self) -> f32 {
+        let channel = |v: u8| {
+            let v = v as f32 / 255.0;
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(self.r) + 0.7152 * channel(self.g) + 0.0722 * channel(self.b)
+    }
+
+    /// The WCAG contrast ratio between two opaque colours (`1.0..=21.0`).
+    pub fn contrast_ratio(&self, other: &Self) -> f32 {
+        let a = self.relative_luminance();
+        let b = other.relative_luminance();
+        let (lighter, darker) = if a >= b { (a, b) } else { (b, a) };
+        (lighter + 0.05) / (darker + 0.05)
+    }
 }
 
 impl Default for ColorU {
@@ -146,5 +167,16 @@ mod tests {
         let a = ColorU::new(0, 0, 0, 255);
         let b = ColorU::new(255, 255, 255, 255);
         assert_eq!(a.mix(&b, 0.5), ColorU::new(128, 128, 128, 255));
+    }
+
+    /// The contrast ratio is the WCAG one: black/white is 21, a colour against
+    /// itself is 1, and the order of the two colours does not matter.
+    #[test]
+    fn contrast_ratio_is_symmetric_and_bounded() {
+        let black = ColorU::hex(0x000000);
+        let white = ColorU::hex(0xffffff);
+        assert!((black.contrast_ratio(&white) - 21.0).abs() < 0.01);
+        assert!((white.contrast_ratio(&black) - 21.0).abs() < 0.01);
+        assert!((black.contrast_ratio(&black) - 1.0).abs() < 0.01);
     }
 }

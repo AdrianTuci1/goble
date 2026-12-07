@@ -59,6 +59,34 @@ panel lists the segment's siblings with the current entry marked. The File row
 keeps one `panel-right` toggle for its tree/sidebar, in primary ink like the
 find, menu, diff and reload controls.
 
+## GP: one lateral inset, lucide `list` in the content topbars
+
+The general side-panel tab topbar and every tab's content topbar now share one
+lateral inset: `SIDE_SECTION_PADDING` and `SIDE_TAB_TOPBAR_PADDING` both resolve
+to **10 pt** on the left and right (the general bar came in from 12; the File
+and Terminal rows came out from 10/8 and Review from 0). Each row is symmetric,
+and the measured sheets draw dashed guides on both edges of the general bar and
+of the Review/File/Terminal content rows. The Review and File/Code content
+topbars replace their old panel/layers glyph with the lucide **`list`** icon
+(24 × 24 viewBox, stroke 2, round caps/joins: `M3 5h.01 M3 12h.01 M3 19h.01
+M8 5h13 M8 12h13 M8 19h13`), at the same 14 pt glyph and 26/24 pt control as
+the controls beside it. The general topbar keeps its own panel toggle, and its
+control set is otherwise unchanged.
+
+| State | Dark | Light |
+| --- | --- | --- |
+| General tab topbar (10 pt both sides) | [`topbar-dark.png`](side-panels/topbar-dark.png) | [`topbar-light.png`](side-panels/topbar-light.png) |
+| Review content topbar (`list` + 10 pt both sides) | [`review-dark.png`](side-panels/review-dark.png) | [`review-light.png`](side-panels/review-light.png) |
+| File content topbar (`list` + 10 pt both sides) | [`file-dark.png`](side-panels/file-dark.png) | [`file-light.png`](side-panels/file-light.png) |
+| Terminal content topbar (10 pt both sides) | [`terminal-dark.png`](side-panels/terminal-dark.png) | [`terminal-light.png`](side-panels/terminal-light.png) |
+
+Measured guides: [`review-measured-dark.png`](side-panels/review-measured-dark.png),
+[`file-measured-dark.png`](side-panels/file-measured-dark.png),
+[`terminal-measured-dark.png`](side-panels/terminal-measured-dark.png),
+[`review-measured-light.png`](side-panels/review-measured-light.png),
+[`file-measured-light.png`](side-panels/file-measured-light.png),
+[`terminal-measured-light.png`](side-panels/terminal-measured-light.png).
+
 ## FS: file context menus and the Markdown preview toggle
 
 Generator: `apps/desktop/examples/file_menu_preview.rs`
@@ -103,15 +131,16 @@ documented single 6 px inset. A non-Markdown file has no toggle at all.
   with three changed files (two tracked edits and one untracked document). It
   shows the Review tab's own 36 pt row (`Uncommitted` selector, `+13/−3`
   totals, the real Automations-New Commit split — label + chevron-down in one
-  accent casing at a 28 pt segment height — kebab/search/sidebar controls), the diff
+  accent casing at a 28 pt segment height — kebab/search controls and the
+  lucide `list` file-sidebar toggle), the diff
   column with an expanded `side-panels.md` card and an expanded `panels.rs`
   card, a folded `theme.rs` card, and the right-hand `Files Changed` rail
   (40% of the panel, clamped 200–420 pt; measured 226 pt here). There is no
   separate footer component in the current Review tab: the totals live in the
   Review row and each file header, and the rail is the only secondary column.
 - **File** — the real `build_side_file_surface` with the workspace tree open:
-  the FileTab topbar (full path title, tree toggle, `⋮`, diff, reload and
-  panel/sidebar controls), the 252 pt explorer column, the 1 pt divider, and
+  the FileTab topbar (full path title, lucide `list` tree toggle, `⋮`, diff,
+  reload and panel/sidebar controls), the 252 pt explorer column, the 1 pt divider, and
   the syntax-coloured viewer with its five-digit line-number gutter. The tab
   chip wears the file's own Rust type glyph (the Files-tree asset), the page
   and the tree paint the app `Bg`, and the tree rows draw only each entry's
@@ -142,7 +171,8 @@ Source: `apps/desktop/src/ui/chrome.rs`, `ui/shell/surface.rs`,
 | General topbar height (`CHROME_HEIGHT`) | **44** |
 | Quiet band above the strip (`CHROME_TOP_PADDING`) | **4** |
 | Content band inside the topbar | **40** |
-| Panel section left/right inset (`SIDE_SECTION_PADDING`) | **12** |
+| Panel section left/right inset (`SIDE_SECTION_PADDING`) | **10** |
+| Content topbar left/right inset (`SIDE_TAB_TOPBAR_PADDING`) | **10** |
 | Topbar control hit box (`CONTROL_BUTTON_SIZE`) | **30 × 30** |
 | Topbar control icon (`CONTROL_ICON_SIZE`) | **14** |
 | Gap between strip controls (`CONTROL_SPACING`) | **2** |
@@ -220,7 +250,7 @@ rail header/rows are the shipped `files_changed_rail`.
 | --- | --- |
 | File topbar | **36** (shared tab row frame) |
 | Topbar title | **12.5 / 500**, max one line, path from `display_path` |
-| Topbar controls | **24 × 24**, radius **6**, icon **14**, spacing **2**, row padding **10 / 2 / 8 / 2** |
+| Topbar controls | **24 × 24**, radius **6**, icon **14**, spacing **2**, row padding **10 / 2 / 10 / 2**; the tree/sidebar toggle is lucide `list` |
 | Tree column | state width **252**, clamped **150–420** (`side_file.rs`), **1 pt** divider, **6 pt** drag band |
 | Viewer inset | **0** — the line-number gutter starts on the tab's content edge |
 | Code text | mono **12**, line-height **1.35**, line box **17**, gutter **5 digits** |

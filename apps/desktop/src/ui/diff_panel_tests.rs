@@ -741,7 +741,7 @@ fn clicking_a_review_file_opens_the_side_files_tab() {
         .find_map(|command| match command {
             RenderCommand::DrawIcon {
                 name, origin, size, ..
-            } if name == "panel-left-outline" && origin.x > window().x / 2.0 && origin.y < 64.0 => {
+            } if name == "list" && origin.x > window().x / 2.0 && origin.y < 64.0 => {
                 Some(*origin + vec2f(*size / 2.0, *size / 2.0))
             }
             _ => None,

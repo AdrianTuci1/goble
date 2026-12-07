@@ -1275,6 +1275,9 @@ pub(crate) fn build_artifact_view(
                     ChatAction::OpenUrl(url) => (on_url.borrow_mut())(url),
                     ChatAction::CopyText(text) => (on_copy.borrow_mut())(text),
                     ChatAction::OpenFile(path) => (on_file.borrow_mut())(path),
+                    // A Markdown artifact has no composer of its own; its
+                    // fenced blocks stay copyable but not mentionable.
+                    ChatAction::InsertCodeBlock { .. } => {}
                     _ => {}
                 },
             );

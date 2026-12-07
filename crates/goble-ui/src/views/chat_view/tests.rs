@@ -4165,10 +4165,10 @@ mod drag_to_copy {
         assert!(selection.borrow().has_selection());
 
         // The highlight is painted over the transcript on the next frame, and
-        // the glyphs under it are redrawn in the background colour so selected
-        // text changes colour instead of keeping its own.
+        // the glyphs under it are redrawn in the readable contrast colour so
+        // selected text changes colour instead of keeping its own.
         let commands = paint(&mut view, vec2f(600.0, 480.0), &app);
-        let band = app.theme.color(ColorToken::Selection);
+        let band = crate::elements::accent::highlight_band(&app);
         assert!(
             commands.iter().any(|command| matches!(
                 command,
@@ -4177,7 +4177,7 @@ mod drag_to_copy {
             )),
             "the selection is drawn over the text it covers"
         );
-        let contrast = app.theme.color(ColorToken::Bg);
+        let contrast = crate::elements::accent::highlight_ink(&app, band);
         assert!(
             commands.iter().any(|command| matches!(
                 command,
@@ -4186,6 +4186,66 @@ mod drag_to_copy {
             )),
             "the selected glyphs are repainted in the contrast colour"
         );
+    }
+
+    /// GN: the highlight band is the live Appearance accent, not a fixed
+    /// selection tint. A custom red accent in either theme repaints the band
+    /// and keeps the selected glyphs readable on it.
+    #[test]
+    fn the_highlight_follows_the_live_custom_accent() {
+        use crate::theme::Theme;
+
+        for theme in [Theme::dark(), Theme::light()] {
+            let accent = crate::ColorU::hex(0xef4444);
+            let theme = theme.with_overrides(None, None, Some(accent), None, None);
+            let app = AppContext {
+                theme,
+                ..AppContext::default()
+            };
+            let (_, on_copy) = copy_sink();
+            let selection = Rc::new(RefCell::new(TranscriptSelection::default()));
+            let mut view = ChatView::new()
+                .with_messages(two_messages())
+                .with_transcript_selection(selection.clone())
+                .with_on_copy_terminal(Some(on_copy));
+
+            paint(&mut view, vec2f(600.0, 480.0), &app);
+            let recording = view.text_recording.borrow().clone();
+            let first = &recording.lines[0];
+            let last = recording.lines.last().unwrap();
+            drag(
+                &mut view,
+                vec2f(first.left + 1.0, first.top + first.height / 2.0),
+                vec2f(last.left + 400.0, last.top + last.height / 2.0),
+                &app,
+            );
+
+            let commands = paint(&mut view, vec2f(600.0, 480.0), &app);
+            let band = crate::elements::accent::highlight_band(&app);
+            assert_eq!(
+                band,
+                accent.mix(
+                    &app.theme.color(ColorToken::Bg),
+                    crate::elements::accent::HIGHLIGHT_BG_MIX
+                ),
+                "{}: the highlight is the custom accent mixed toward the background",
+                app.theme.name
+            );
+            assert!(
+                commands.iter().any(|command| matches!(
+                    command,
+                    RenderCommand::FillRect { color, .. } if *color == band
+                )),
+                "{}: the custom-accent band is painted",
+                app.theme.name
+            );
+            let ink = crate::elements::accent::highlight_ink(&app, band);
+            assert!(
+                ink.contrast_ratio(&band) >= crate::elements::accent::MIN_ACCENT_CONTRAST,
+                "{}: the selected glyphs stay readable on the custom band",
+                app.theme.name
+            );
+        }
     }
 
     #[test]
@@ -4290,7 +4350,7 @@ mod drag_to_copy {
         );
 
         let commands = paint(&mut view, vec2f(600.0, 520.0), &app);
-        let band = app.theme.color(ColorToken::Selection);
+        let band = crate::elements::accent::highlight_band(&app);
         let highlights_over_terminal = commands
             .iter()
             .filter(|command| {

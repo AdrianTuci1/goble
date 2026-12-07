@@ -108,10 +108,15 @@ fn diff_scene(path: &str) -> Box<dyn Element> {
 }
 
 fn chat_scene() -> Box<dyn Element> {
-    let markdown = "The same declarations in a chat answer:\n\n\
+    // The three fence labels the owner asked to read in the preview: a declared
+    // bash fence, a bare "text" fence, and Rust with a live function name. The
+    // last block is one long line, drawn unwrapped inside the card's horizontal
+    // viewport rather than folded at the pane's edge.
+    let markdown = "Fenced blocks in a chat answer, one card each:\n\n\
         ```rust\npub fn build_panes(state: &State) -> Vec<Pane> {\n    layout_panes(&state.panes)\n}\n```\n\n\
-        ```ts\nexport function buildPanes(state: State): Pane[] {\n  return layoutPanes(state);\n}\n```\n\n\
-        ```python\ndef build_panes(state):\n    return layout_panes(state)\n```";
+        ```bash\ncargo test -p goble-ui -- --nocapture\n```\n\n\
+        ```\nplain text stays plain; a bare fence is labelled text.\n```\n\n\
+        ```rust\npub fn build_panes(state: &State) -> Vec<Pane> { let panes = collect_panes(state); mark_visible(&panes); layout_panes(&panes) }\n```";
     let message = ChatMessage::from_markdown(ChatRole::Assistant, markdown);
     ChatMessageBubble::new(ChatRole::Assistant, message.fragments).finish()
 }
@@ -159,7 +164,7 @@ fn main() -> anyhow::Result<()> {
 
         let mut chat = chat_scene();
         let out = dir.join(format!("syntax-chat-code-{label}.png"));
-        raster::render_element_to_png(&assets, &app, &mut chat, 900.0, 430.0, 2.0, None, &out)?;
+        raster::render_element_to_png(&assets, &app, &mut chat, 900.0, 610.0, 2.0, None, &out)?;
         println!("wrote {}", out.display());
     }
     Ok(())

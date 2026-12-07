@@ -16,6 +16,9 @@
 //!   docs/design/previews/plugins-mcp-expanded-{dark,light}.png
 //!   docs/design/previews/plugins-mcp-kebab-{dark,light}.png
 //!   docs/design/previews/plugins-mcp-menu-{dark,light}.png
+//!   docs/design/previews/plugins-mcp-chips-{dark,light}.png
+//!   docs/design/previews/plugins-mcp-chip-hover-{dark,light}.png
+//!   docs/design/previews/plugins-mcp-chips-narrow-{dark,light}.png
 //!   docs/design/previews/plugins-collapsed-{dark,light}.png
 //!   docs/design/previews/plugins-narrow-{dark,light}.png
 //!   docs/design/previews/plugins-icon-map-{dark,light}.png
@@ -28,7 +31,9 @@ use std::sync::Arc;
 
 use goble_app::root_view::RootView;
 use goble_app::state::UiState;
-use goble_app::ui::customizations::{PluginCardEntry, PluginsPageState};
+use goble_app::ui::customizations::{
+    PluginCardEntry, PluginMcpEntry, PluginMcpTool, PluginsPageState,
+};
 use goble_core::store::Store;
 use goble_desktop_service::{DesktopState, ThreadStore};
 use goble_ui::elements::{
@@ -227,6 +232,53 @@ fn icon_map_card(app: &AppContext, card: &PluginCardEntry) -> Box<dyn Element> {
     .finish()
 }
 
+/// The reference's 26-tool server: a Blender MCP with a realistic spread of
+/// enabled and disabled tools, used only to exercise the wrapping chip flow at
+/// wide and narrow widths. It is a preview fixture, not shipped page data.
+fn blender_mcp() -> PluginMcpEntry {
+    let names = [
+        "create_scene",
+        "delete_object",
+        "get_scene_info",
+        "get_object_info",
+        "execute_blender_code",
+        "add_cube",
+        "add_sphere",
+        "add_cylinder",
+        "add_plane",
+        "add_light",
+        "add_camera",
+        "set_camera_view",
+        "render_frame",
+        "render_animation",
+        "export_scene",
+        "import_model",
+        "apply_material",
+        "create_material",
+        "select_object",
+        "transform_object",
+        "duplicate_object",
+        "join_objects",
+        "subdivide_mesh",
+        "bevel_mesh",
+        "smooth_shading",
+        "bake_textures",
+    ];
+    PluginMcpEntry {
+        id: "mcp-blender".into(),
+        name: "Blender".into(),
+        enabled: true,
+        tools: names
+            .into_iter()
+            .enumerate()
+            .map(|(i, name)| PluginMcpTool {
+                name: name.into(),
+                enabled: i % 5 != 3,
+            })
+            .collect(),
+    }
+}
+
 fn main() -> anyhow::Result<()> {
     let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/design/previews");
     std::fs::create_dir_all(&out)?;
@@ -286,9 +338,8 @@ fn main() -> anyhow::Result<()> {
             )?;
         }
 
-        // MCP expanded: the Browser server lists enabled and disabled tools as
-        // chips/rows inside the row; the disabled ones are muted and struck
-        // through, and the long list scrolls inside its cap.
+        // MCP expanded: the Browser server draws its tools as rounded mono
+        // pills in a wrapping flow; disabled pills are muted and struck.
         {
             let model = plugins.borrow_mut();
             if !model.is_mcp_expanded("mcp-browser") {
@@ -338,6 +389,68 @@ fn main() -> anyhow::Result<()> {
             let flag = plugins.borrow().flag("mcp-menu:mcp-browser".to_string());
             *flag.borrow_mut() = false;
         }
+
+        // The 26-tool Blender fixture, first in the MCP list: the chips wrap
+        // across the full card width with a mix of enabled and disabled tools.
+        // The wide, hovered and narrow shots all come from the same page.
+        {
+            let mut model = plugins.borrow_mut();
+            if model.is_mcp_expanded("mcp-browser") {
+                model.toggle_mcp_expanded("mcp-browser");
+            }
+            if !model.mcps.iter().any(|mcp| mcp.id == "mcp-blender") {
+                model.mcps.insert(0, blender_mcp());
+            }
+            if !model.is_mcp_expanded("mcp-blender") {
+                model.toggle_mcp_expanded("mcp-blender");
+            }
+        }
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        let chips = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        page_shot(
+            &assets,
+            &app,
+            &mut root,
+            vec2f(PAGE_W, PAGE_H),
+            None,
+            "mcp-chips",
+            &out,
+        )?;
+        let blender_tool =
+            text_at(&chips, "execute_blender_code").expect("the Blender server's chip flow");
+        page_shot(
+            &assets,
+            &app,
+            &mut root,
+            vec2f(PAGE_W, PAGE_H),
+            Some(blender_tool + vec2f(18.0, 8.0)),
+            "mcp-chip-hover",
+            &out,
+        )?;
+        let _ = frame(&mut root, &app, vec2f(NARROW_W, NARROW_H));
+        let _ = frame(&mut root, &app, vec2f(NARROW_W, NARROW_H));
+        page_shot(
+            &assets,
+            &app,
+            &mut root,
+            vec2f(NARROW_W, NARROW_H),
+            None,
+            "mcp-chips-narrow",
+            &out,
+        )?;
+        // Restore the shipped server set and the Browser expansion before the
+        // remaining shots, so those previews keep their original premise.
+        {
+            let mut model = plugins.borrow_mut();
+            model.mcps.retain(|mcp| mcp.id != "mcp-blender");
+            if model.is_mcp_expanded("mcp-blender") {
+                model.toggle_mcp_expanded("mcp-blender");
+            }
+            if !model.is_mcp_expanded("mcp-browser") {
+                model.toggle_mcp_expanded("mcp-browser");
+            }
+        }
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
 
         // Plugins is a collapsible list section, like the groups below it.
         {

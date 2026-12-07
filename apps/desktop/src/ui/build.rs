@@ -7894,6 +7894,284 @@ mod tests {
         );
     }
 
+    /// GQ/1507: the page has exactly one large "Customizations" heading in the
+    /// content area and no tagline or descriptive subtitle beneath it.
+    #[test]
+    fn customizations_page_has_one_large_title_and_no_tagline() {
+        let app = AppContext::default();
+        let size = vec2f(1400.0, 1200.0);
+        let (mut root, state, _dir) = open_customizations_page(&app, size);
+        let commands = render_element(&mut root, size, &app);
+        let sidebar_width = state.borrow().sidebar_width;
+        let content_titles: Vec<(
+            String,
+            f32,
+            goble_ui::platform::text_atlas::FontWeight,
+            Vector2F,
+        )> = commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText {
+                    text,
+                    origin,
+                    font_size,
+                    font_weight,
+                    ..
+                } if origin.x > sidebar_width && origin.y > crate::ui::chrome::CHROME_HEIGHT => {
+                    Some((text.clone(), *font_size, *font_weight, *origin))
+                }
+                _ => None,
+            })
+            .collect();
+        let title = content_titles
+            .iter()
+            .find(|(text, ..)| text == "Customizations")
+            .expect("the content area draws its Customizations title");
+        assert!(
+            title.1 >= 24.0,
+            "the title is a large page heading, not an eyebrow: {title:?}"
+        );
+        assert_eq!(
+            title.2,
+            goble_ui::platform::text_atlas::FontWeight::Bold,
+            "the title is the page's bold heading"
+        );
+        assert_eq!(
+            content_titles
+                .iter()
+                .filter(|(text, ..)| text == "Customizations")
+                .count(),
+            1,
+            "there is no small eyebrow title left beside the large one: {content_titles:?}"
+        );
+        assert!(
+            !content_titles
+                .iter()
+                .any(|(text, ..)| text.contains("Manage the plugins")),
+            "the tagline/subtitle is removed: {content_titles:?}"
+        );
+        // The Plugins section header itself is still the smaller 16pt section
+        // title, and no page subtitle sits between it and the rows.
+        let section = content_titles
+            .iter()
+            .find(|(text, ..)| text == "Plugins")
+            .expect("the Plugins section title");
+        assert!(
+            (section.1 - 16.0).abs() < 0.5,
+            "the Plugins section keeps its section-title scale: {section:?}"
+        );
+    }
+
+    /// GQ/1508-1512: plugin cards and every grouped row are flat at rest, become
+    /// one independent 12pt sidebar-style hover card under the pointer, keep
+    /// their text at the same origin while hovering, and Skills & Rules rows
+    /// carry no leading icon.
+    #[test]
+    fn customizations_rows_are_independent_hover_only_cards() {
+        let app = AppContext::default();
+        let size = vec2f(1400.0, 1200.0);
+        let (mut root, state, _dir) = open_customizations_page(&app, size);
+        let sidebar_width = state.borrow().sidebar_width;
+        let hover = app.theme.color(ColorToken::Hover);
+        let selected_fill = app.theme.color(ColorToken::Selected);
+        let border = app.theme.color(ColorToken::Border);
+        let surface = app.theme.color(ColorToken::Surface);
+
+        let origin_of = |commands: &[RenderCommand], label: &str| {
+            commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. } if text == label => Some(*origin),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("the {label:?} row"))
+        };
+        let contains = |rect: &goble_ui::geometry::RectF, point: Vector2F| {
+            point.x >= rect.min_x()
+                && point.x <= rect.max_x()
+                && point.y >= rect.min_y()
+                && point.y <= rect.max_y()
+        };
+        let hover_cards = |commands: &[RenderCommand]| -> Vec<goble_ui::geometry::RectF> {
+            commands
+                .iter()
+                .filter_map(|command| match command {
+                    RenderCommand::FillRect {
+                        rect,
+                        color,
+                        corner_radius,
+                    } if *color == hover
+                        && (*corner_radius - 12.0).abs() < 0.01
+                        && rect.width() > 300.0 =>
+                    {
+                        Some(*rect)
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let row_points = |commands: &[RenderCommand]| {
+            [
+                (
+                    "Subagent",
+                    origin_of(commands, "Subagent") + vec2f(10.0, 6.0),
+                ),
+                ("/commit", origin_of(commands, "/commit") + vec2f(10.0, 6.0)),
+                ("Explore", origin_of(commands, "Explore") + vec2f(10.0, 6.0)),
+                ("Browser", origin_of(commands, "Browser") + vec2f(10.0, 6.0)),
+            ]
+        };
+
+        // At rest: no row or card band, no card fill and no group border/panel.
+        // The page's own sheet is ContentBg; the only content fill at rest is
+        // the tiny MCP status dot and icon tiles, never a full-width card.
+        let rest = render_element(&mut root, size, &app);
+        let points = row_points(&rest);
+        for (label, point) in points.iter().copied() {
+            assert!(
+                !hover_cards(&rest).iter().any(|band| contains(band, point)),
+                "the {label:?} row is flat at rest"
+            );
+        }
+        assert!(
+            hover_cards(&rest).is_empty(),
+            "no hover card is painted without the pointer"
+        );
+        assert!(
+            !rest.iter().any(|command| matches!(
+                command,
+                RenderCommand::FillRect { rect, color, .. }
+                    if (*color == selected_fill || *color == surface)
+                        && rect.width() > 300.0
+                        && rect.min_x() > sidebar_width
+                        && rect.min_y() > crate::ui::chrome::CHROME_HEIGHT
+            )),
+            "rows have no persistent card background"
+        );
+        assert!(
+            !rest.iter().any(|command| matches!(
+                command,
+                RenderCommand::StrokeRect { rect, color, .. }
+                    if *color == border
+                        && rect.width() > 300.0
+                        && rect.min_x() > sidebar_width
+                        && rect.min_y() > crate::ui::chrome::CHROME_HEIGHT
+            )),
+            "rows have no persistent card border or shared group panel"
+        );
+
+        // Skills & Rules: only /command + Built In badge + description. No icon
+        // is drawn inside the row's band.
+        let skill = origin_of(&rest, "/commit");
+        let skill_band = goble_ui::geometry::rectf(
+            skill.x - 12.0,
+            skill.y - 10.0,
+            size.x - sidebar_width - 64.0,
+            36.0,
+        );
+        assert!(
+            !rest.iter().any(|command| matches!(
+                command,
+                RenderCommand::DrawIcon { origin, .. }
+                    if origin.x > sidebar_width
+                        && origin.y >= skill_band.min_y()
+                        && origin.y <= skill_band.max_y()
+            )),
+            "Skills & Rules rows draw no leading icon"
+        );
+        let skill_texts: Vec<&str> = rest
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. }
+                    if origin.x > sidebar_width
+                        && origin.y >= skill_band.min_y()
+                        && origin.y <= skill_band.max_y() =>
+                {
+                    Some(text.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            skill_texts,
+            vec![
+                "/commit",
+                "Built In",
+                "Create a clean commit from the current changes.",
+            ],
+            "a Skills & Rules row is only the slash command, badge and description"
+        );
+        // Agents still carry theirs, which proves the check above is row-local.
+        let agent = origin_of(&rest, "Explore");
+        assert!(
+            rest.iter().any(|command| matches!(
+                command,
+                RenderCommand::DrawIcon { origin, .. }
+                    if origin.x > sidebar_width
+                        && (origin.y - (agent.y - 6.0)).abs() < 12.0
+            )),
+            "Custom Agents rows keep their leading icon"
+        );
+
+        // Hover each row in turn: exactly one independent card is painted, it
+        // has the conversation row's 12pt Hover fill, it belongs to that row
+        // only, and the row labels do not move.
+        for (label, point) in points.iter().copied() {
+            let _ = render_element(&mut root, size, &app);
+            let rest = render_element(&mut root, size, &app);
+            let rest_origins: Vec<Vector2F> = row_points(&rest)
+                .iter()
+                .map(|(_, point)| *point - vec2f(10.0, 6.0))
+                .collect();
+            let _ = render_at(&mut root, &app, size, point);
+            let hovered = render_at(&mut root, &app, size, point);
+            let cards = hover_cards(&hovered);
+            assert_eq!(
+                cards.len(),
+                1,
+                "the {label:?} hover paints exactly one independent card: {cards:?}"
+            );
+            assert!(
+                contains(&cards[0], point),
+                "the {label:?} card sits under its own row: {cards:?}"
+            );
+            for (other, other_point) in row_points(&hovered) {
+                if other != label {
+                    assert!(
+                        !contains(&cards[0], other_point),
+                        "the {label:?} card does not share a panel with {other:?}"
+                    );
+                }
+            }
+            let hovered_origins: Vec<Vector2F> = row_points(&hovered)
+                .iter()
+                .map(|(_, point)| *point - vec2f(10.0, 6.0))
+                .collect();
+            assert_eq!(
+                rest_origins, hovered_origins,
+                "the {label:?} hover card must not shift the rows"
+            );
+        }
+
+        // The plugin grid is two independent cards side by side: hovering the
+        // first column never paints a band over the second column's card.
+        let rest = render_element(&mut root, size, &app);
+        let subagent = origin_of(&rest, "Subagent") + vec2f(10.0, 6.0);
+        let web = origin_of(&rest, "Web Search and fetch") + vec2f(10.0, 6.0);
+        let _ = render_at(&mut root, &app, size, subagent);
+        let hovered = render_at(&mut root, &app, size, subagent);
+        let cards = hover_cards(&hovered);
+        assert_eq!(cards.len(), 1, "one plugin card is hovered at a time");
+        assert!(
+            !contains(&cards[0], web),
+            "the Subagent card is independent of the Web Search card: {cards:?}"
+        );
+        assert!(
+            cards[0].width() < (size.x - sidebar_width) / 2.0 + 20.0,
+            "the plugin hover card is as wide as its own grid cell, not the page: {cards:?}"
+        );
+    }
+
     /// EW: Customizations is exclusive with Automations and Settings in both
     /// directions, and picking a conversation from the sidebar returns to the
     /// conversation (closing the page and restoring the side panel it hid).

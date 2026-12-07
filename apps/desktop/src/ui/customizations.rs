@@ -6,9 +6,9 @@
 //! grid, then the grouped Skills & Rules, Custom Agents and MCP Servers lists.
 //!
 //! The page uses the app's own sheet/card/row geometry and colour tokens. In
-//! particular, a plugin card or a grouped row answers the pointer with the same
-//! band, selected fill and text brightening as a sidebar conversation row; no
-//! hover treatment is invented here.
+//! particular, a plugin card or a grouped row is flat at rest and answers the
+//! pointer with the same band and text brightening as a sidebar conversation
+//! row; no group casing or persistent card is invented here.
 //!
 //! There is no plugin-management backend yet. The five built-in plugin cards
 //! are the product's own entries, the grouped rows are built-in reference
@@ -21,15 +21,13 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use goble_ui::elements::interactive::{handle_mouse_event, InteractiveState};
 use goble_ui::elements::text::measure_text;
 use goble_ui::elements::{
-    AppContext, Border, ConstrainedBox, Container, CrossAxisAlignment, EdgeInsets, Element,
-    EventContext, Fill, Flex, HoverRow, Icon, LayoutContext, MainAxisAlignment, MainAxisSize,
-    PaintContext, Point, PopupMenu, PopupMenuItem, PopupMenuPosition, PopupMenuStyle, Rect,
-    ScrollState, Scrollable, SizeConstraint, Spacer, Text, TopbarButton,
+    AppContext, Border, ConstrainedBox, Container, CrossAxisAlignment, EdgeInsets, Element, Fill,
+    Flex, HoverRow, Icon, LayoutContext, MainAxisAlignment, MainAxisSize, PaintContext, Point,
+    PopupMenu, PopupMenuItem, PopupMenuPosition, PopupMenuStyle, Rect, ScrollState, Scrollable,
+    SizeConstraint, Spacer, Text, TopbarButton,
 };
-use goble_ui::event::DispatchedEvent;
 use goble_ui::geometry::{rectf, vec2f, Vector2F};
 use goble_ui::platform::text_atlas::FontWeight;
 use goble_ui::theme::{ColorToken, FontFamily};
@@ -56,9 +54,9 @@ pub const PLUGINS_CARD_PADDING: f32 = 14.0;
 /// A grouped row's content inset.
 pub const PLUGINS_ROW_PADDING_X: f32 = 12.0;
 pub const PLUGINS_ROW_PADDING_Y: f32 = 10.0;
-/// The grouped card's inner gutter around its rows, so a row's rounded hover
-/// band stays inside the card's own radius.
-pub const PLUGINS_GROUP_PADDING: f32 = 4.0;
+/// The grouped rows' gutter around their independent hover cards. The rows are
+/// flat at rest, so this is the only space between them.
+pub const PLUGINS_ROW_GAP: f32 = 2.0;
 /// The icon tile on a plugin card.
 pub const PLUGINS_ICON_TILE: f32 = 34.0;
 /// The single-line description size and line box.
@@ -66,10 +64,6 @@ pub const PLUGINS_META_SIZE: f32 = 12.0;
 pub const PLUGINS_META_LINE: f32 = 1.5;
 /// The width below which the grid drops to one column.
 pub const PLUGINS_TWO_COLUMN_MIN: f32 = 800.0;
-
-/// The muted subtitle under the page title.
-pub const PLUGINS_SUBTITLE: &str =
-    "Manage the plugins, skills, agents and MCP servers available to your workspaces.";
 
 /// One plugin card.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -419,38 +413,14 @@ pub fn build_customizations_page(
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
         .with_spacing(PLUGINS_SECTION_GAP);
 
-    // The eyebrow names the surface the sidebar row opened; the title names
-    // the inventory inside it.
+    // The page has one large heading and no subtitle: the sidebar row already
+    // names the surface, and the inventory sections follow immediately below.
     section = section.with_child(
-        Flex::column()
-            .with_main_axis_size(MainAxisSize::Min)
-            .with_cross_axis_alignment(CrossAxisAlignment::Start)
-            .with_spacing(5.0)
-            .with_child(
-                Text::new("Customizations")
-                    .with_font_size(11.0)
-                    .with_weight(FontWeight::Medium)
-                    .with_theme_color(ColorToken::Muted, app)
-                    .finish(),
-            )
-            .with_child(
-                Text::new("Plugins")
-                    .with_font_size(24.0)
-                    .with_weight(FontWeight::Bold)
-                    .with_theme_color(ColorToken::Text, app)
-                    .finish(),
-            )
-            .with_child(
-                ConstrainedBox::new(
-                    Text::new(PLUGINS_SUBTITLE)
-                        .with_font_size(13.0)
-                        .with_line_height(1.5)
-                        .with_theme_color(ColorToken::Muted, app)
-                        .finish(),
-                )
-                .with_max_width(620.0)
-                .finish(),
-            )
+        Text::new("Customizations")
+            .with_font_size(24.0)
+            .with_line_height(1.25)
+            .with_weight(FontWeight::Bold)
+            .with_theme_color(ColorToken::Text, app)
             .finish(),
     );
 
@@ -746,8 +716,8 @@ fn plugin_grid(
 }
 
 /// One plugin card: icon tile, name + badge, one clipped muted description and
-/// a kebab menu. The card paints its own fill/border so hover and selection can
-/// use the app's two band tokens without a second casing.
+/// a kebab menu. The card itself is a [`HoverRow`], so at rest it draws no
+/// casing at all and the card appears only under the pointer.
 fn plugin_card(
     app: &AppContext,
     page: &Rc<RefCell<PluginsPageState>>,
@@ -759,7 +729,6 @@ fn plugin_card(
     let hovered = view.is_hovered(&key);
     let bright = selected || hovered;
     let menu_flag = page.borrow().flag(format!("card-menu:{}", card.id));
-    let menu_open = *menu_flag.borrow();
 
     let icon = Container::new(
         Icon::new(card.icon)
@@ -871,17 +840,17 @@ fn plugin_card(
 
     let state = Rc::clone(page);
     let id = key.clone();
-    PluginCard {
-        hover_key: Some((view.hover.clone(), key)),
-        content,
-        selected,
-        menu_open,
-        on_click: Rc::new(RefCell::new(move || state.borrow().select(&id))),
-        state: InteractiveState::default(),
-        size: None,
-        origin: None,
-    }
-    .finish()
+    // The same card a sidebar conversation row is: flat at rest, a 12pt
+    // `Hover`/`Selected` band while the pointer is over it, and no case, border
+    // or background of its own. It is an independent card per grid cell, not a
+    // shared panel around the grid.
+    HoverRow::new(content)
+        .with_corner_radius(PLUGINS_RADIUS)
+        .with_fill_width()
+        .with_selected(selected)
+        .with_hover_key(view.hover.clone(), key)
+        .with_on_click(move || state.borrow().select(&id))
+        .finish()
 }
 
 enum GroupKind {
@@ -891,7 +860,7 @@ enum GroupKind {
 }
 
 /// One grouped list section. The header carries the chevron, title, count and
-/// `+ Create`; the rows sit in a standard bordered group card.
+/// `+ Create`; every row below it is its own flat, hover-only card.
 #[allow(clippy::too_many_arguments)]
 fn group_section(
     app: &AppContext,
@@ -938,34 +907,27 @@ fn group_section(
         return column.finish();
     }
 
+    // Each row is its own card: there is no group casing, border, divider or
+    // shared background, only the small gutter between the independent rows.
     let mut rows = Flex::column()
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .with_spacing(0.0);
+        .with_spacing(PLUGINS_ROW_GAP);
     let mut painted = 0usize;
     match kind {
         GroupKind::Skills => {
             for entry in &view.skills {
-                if painted > 0 {
-                    rows = rows.with_child(row_rule(app));
-                }
-                rows = rows.with_child(list_row(app, page, view, entry));
+                rows = rows.with_child(list_row(app, page, view, entry, false));
                 painted += 1;
             }
         }
         GroupKind::Agents => {
             for entry in &view.agents {
-                if painted > 0 {
-                    rows = rows.with_child(row_rule(app));
-                }
-                rows = rows.with_child(list_row(app, page, view, entry));
+                rows = rows.with_child(list_row(app, page, view, entry, true));
                 painted += 1;
             }
         }
         GroupKind::Mcp => {
             for entry in &view.mcps {
-                if painted > 0 {
-                    rows = rows.with_child(row_rule(app));
-                }
                 rows = rows.with_child(mcp_row(app, page, view, entry));
                 painted += 1;
             }
@@ -989,13 +951,7 @@ fn group_section(
         );
     }
 
-    let card = Container::new(rows.finish())
-        .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
-        .with_border(Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)))
-        .with_corner_radius(PLUGINS_RADIUS)
-        .with_padding(EdgeInsets::uniform(PLUGINS_GROUP_PADDING))
-        .finish();
-    column = column.with_child(card);
+    column = column.with_child(rows.finish());
     column.finish()
 }
 
@@ -1013,31 +969,28 @@ fn empty_panel(app: &AppContext, copy: &str) -> Box<dyn Element> {
     .finish()
 }
 
-fn row_rule(app: &AppContext) -> Box<dyn Element> {
-    Container::new(Rect::new().with_size(vec2f(1.0, 1.0)).finish())
-        .with_background(Fill::Solid(app.theme.color(ColorToken::Border)))
-        .finish()
-}
-
-/// A Skills & Rules / Custom Agents row. Its hover band and selected fill use
-/// exactly the sidebar conversation row's `Hover` / `Selected` tokens, and the
-/// muted description brightens to the primary ink under the pointer.
+/// A Skills & Rules / Custom Agents row. At rest it draws no casing at all;
+/// under the pointer it is the sidebar conversation row's 12pt `Hover` card,
+/// and its muted description brightens to the primary ink. Skills rows draw no
+/// leading icon: only the slash command, its badge and the description.
 fn list_row(
     app: &AppContext,
     page: &Rc<RefCell<PluginsPageState>>,
     view: &PluginsPageState,
     entry: &PluginListEntry,
+    show_icon: bool,
 ) -> Box<dyn Element> {
     let key = format!("row:{}", entry.id);
     let selected = view.is_selected(&key);
     let hovered = view.is_hovered(&key);
     let bright = selected || hovered;
 
-    let row = Flex::row()
+    let mut row = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_spacing(10.0)
-        .with_child(
+        .with_spacing(10.0);
+    if show_icon {
+        row = row.with_child(
             Icon::new(entry.icon)
                 .with_size(16.0)
                 .with_theme_color(
@@ -1049,15 +1002,15 @@ fn list_row(
                     app,
                 )
                 .finish(),
-        )
-        .with_child(
-            Text::new(entry.name.clone())
-                .with_font_size(13.0)
-                .with_weight(FontWeight::Medium)
-                .with_theme_color(ColorToken::Text, app)
-                .finish(),
         );
-    let mut row = row;
+    }
+    row = row.with_child(
+        Text::new(entry.name.clone())
+            .with_font_size(13.0)
+            .with_weight(FontWeight::Medium)
+            .with_theme_color(ColorToken::Text, app)
+            .finish(),
+    );
     if let Some(badge) = &entry.badge {
         row = row.with_child(name_badge(app, badge));
     }
@@ -1090,7 +1043,8 @@ fn list_row(
             PLUGINS_ROW_PADDING_X,
             PLUGINS_ROW_PADDING_Y,
         ))
-        .with_corner_radius(10.0)
+        .with_corner_radius(PLUGINS_RADIUS)
+        .with_fill_width()
         .with_selected(selected)
         .with_hover_key(view.hover.clone(), key)
         .with_on_click(move || state.borrow().select(&id))
@@ -1147,95 +1101,12 @@ fn mcp_row(
             PLUGINS_ROW_PADDING_X,
             PLUGINS_ROW_PADDING_Y,
         ))
-        .with_corner_radius(10.0)
+        .with_corner_radius(PLUGINS_RADIUS)
+        .with_fill_width()
         .with_selected(selected)
         .with_hover_key(view.hover.clone(), key)
         .with_on_click(move || state.borrow().select(&id))
         .finish()
-}
-
-/// A plugin card element: paints the card casing, then the app's hover or
-/// selected band, then its content. The band and the selected fill are the same
-/// tokens the sidebar conversation rows use.
-struct PluginCard {
-    hover_key: Option<(Rc<RefCell<Option<String>>>, String)>,
-    content: Box<dyn Element>,
-    selected: bool,
-    menu_open: bool,
-    on_click: Rc<RefCell<dyn FnMut()>>,
-    state: InteractiveState,
-    size: Option<Vector2F>,
-    origin: Option<Point>,
-}
-
-impl Element for PluginCard {
-    fn layout(
-        &mut self,
-        constraint: SizeConstraint,
-        ctx: &mut LayoutContext,
-        app: &AppContext,
-    ) -> Vector2F {
-        let size = self.content.layout(constraint, ctx, app);
-        self.size = Some(size);
-        size
-    }
-
-    fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, app: &AppContext) {
-        self.origin = Some(Point::from_vec2f(origin, Default::default()));
-        let Some(size) = self.size else { return };
-        let bounds = rectf(origin.x, origin.y, size.x, size.y);
-        let hovered = ctx.hovered(bounds);
-        if let Some((cell, key)) = &self.hover_key {
-            let mut cell = cell.borrow_mut();
-            if hovered {
-                *cell = Some(key.clone());
-            } else if cell.as_deref() == Some(key.as_str()) {
-                *cell = None;
-            }
-        }
-        if let Some(renderer) = ctx.renderer.as_mut() {
-            let fill = if self.selected || self.menu_open {
-                app.theme.color(ColorToken::Selected)
-            } else if hovered {
-                app.theme.color(ColorToken::Hover)
-            } else {
-                app.theme.color(ColorToken::Surface)
-            };
-            renderer.fill_rounded_rect(bounds, fill, PLUGINS_RADIUS);
-            renderer.stroke_rect(
-                bounds,
-                app.theme.color(ColorToken::Border),
-                1.0,
-                PLUGINS_RADIUS,
-            );
-        }
-        self.content.paint(origin, ctx, app);
-    }
-
-    fn size(&self) -> Option<Vector2F> {
-        self.size
-    }
-
-    fn origin(&self) -> Option<Point> {
-        self.origin
-    }
-
-    fn dispatch_event(
-        &mut self,
-        event: &DispatchedEvent,
-        ctx: &mut EventContext,
-        app: &AppContext,
-    ) -> bool {
-        if self.content.dispatch_event(event, ctx, app) {
-            return true;
-        }
-        let Some(bounds) = self.bounds() else {
-            return false;
-        };
-        let callback = Rc::clone(&self.on_click);
-        let mut run = move || (callback.borrow_mut())();
-        handle_mouse_event(&mut self.state, event, bounds, ctx, &mut run)
-    }
 }
 
 /// A single-line run measured against no wrap width and clipped to the width

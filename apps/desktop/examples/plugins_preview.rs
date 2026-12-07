@@ -7,8 +7,12 @@
 //!
 //! Usage: cargo run -p goble-app --example plugins_preview
 //! Output:
+//!   docs/design/previews/plugins-title-{dark,light}.png
 //!   docs/design/previews/plugins-page-{dark,light}.png
-//!   docs/design/previews/plugins-hover-{dark,light}.png
+//!   docs/design/previews/plugins-hover-plugin-{dark,light}.png
+//!   docs/design/previews/plugins-hover-skill-{dark,light}.png
+//!   docs/design/previews/plugins-hover-agent-{dark,light}.png
+//!   docs/design/previews/plugins-hover-mcp-{dark,light}.png
 //!   docs/design/previews/plugins-narrow-{dark,light}.png
 //!   docs/design/previews/plugins-icon-map-{dark,light}.png
 
@@ -37,6 +41,7 @@ const PAGE_W: f32 = 1400.0;
 const PAGE_H: f32 = 1050.0;
 const NARROW_W: f32 = 840.0;
 const NARROW_H: f32 = 1200.0;
+const TITLE_H: f32 = 130.0;
 
 fn seed(state: &mut UiState, workspace: &Path) {
     state.show_workspace_choice = false;
@@ -255,35 +260,26 @@ fn main() -> anyhow::Result<()> {
             &out,
         )?;
 
-        // Hover: the pointer sits on the first card; the second paint builds
-        // the brightened description.
-        let subagent = text_at(&commands, "Subagent").expect("the Subagent card");
-        page_shot(
-            &assets,
-            &app,
-            &mut root,
-            vec2f(PAGE_W, PAGE_H),
-            Some(subagent + vec2f(36.0, 8.0)),
-            "hover",
-            &out,
-        )?;
-
-        // Row hover with the first card selected: the row band and the
-        // selected card fill are both visible in one frame, using the same
-        // tokens the sidebar conversation rows use.
-        *state.borrow().plugins_page.borrow().selected.borrow_mut() =
-            Some("plugin:subagent".to_string());
-        let commit = text_at(&commands, "/commit").expect("the /commit row");
-        page_shot(
-            &assets,
-            &app,
-            &mut root,
-            vec2f(PAGE_W, PAGE_H),
-            Some(commit + vec2f(24.0, 8.0)),
-            "row-hover",
-            &out,
-        )?;
-        *state.borrow().plugins_page.borrow().selected.borrow_mut() = None;
+        // One hover shot per row type. The pointer sits on that row only, so
+        // the frame proves the independent 12pt card and that no other row
+        // gains a band at the same time.
+        for (label, offset, name) in [
+            ("Subagent", vec2f(48.0, 8.0), "hover-plugin"),
+            ("/commit", vec2f(30.0, 8.0), "hover-skill"),
+            ("Explore", vec2f(30.0, 8.0), "hover-agent"),
+            ("Browser", vec2f(30.0, 8.0), "hover-mcp"),
+        ] {
+            let at = text_at(&commands, label).unwrap_or_else(|| panic!("the {label:?} row"));
+            page_shot(
+                &assets,
+                &app,
+                &mut root,
+                vec2f(PAGE_W, PAGE_H),
+                Some(at + offset),
+                name,
+                &out,
+            )?;
+        }
 
         // Narrow: the grid stacks to one column.
         let _ = frame(&mut root, &app, vec2f(NARROW_W, NARROW_H));
@@ -295,6 +291,20 @@ fn main() -> anyhow::Result<()> {
             vec2f(NARROW_W, NARROW_H),
             None,
             "narrow",
+            &out,
+        )?;
+
+        // Title only: a short viewport shows the large heading and confirms
+        // there is no tagline/subtitle under it.
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, TITLE_H));
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, TITLE_H));
+        page_shot(
+            &assets,
+            &app,
+            &mut root,
+            vec2f(PAGE_W, TITLE_H),
+            None,
+            "title",
             &out,
         )?;
 

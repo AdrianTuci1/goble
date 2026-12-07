@@ -21,7 +21,6 @@
 //!   docs/design/previews/plugins-mcp-chips-narrow-{dark,light}.png
 //!   docs/design/previews/plugins-collapsed-{dark,light}.png
 //!   docs/design/previews/plugins-narrow-{dark,light}.png
-//!   docs/design/previews/plugins-icon-map-{dark,light}.png
 
 #[path = "../../../crates/goble-ui/examples/composer_preview/raster.rs"]
 mod raster;
@@ -31,17 +30,11 @@ use std::sync::Arc;
 
 use goble_app::root_view::RootView;
 use goble_app::state::UiState;
-use goble_app::ui::customizations::{
-    PluginCardEntry, PluginMcpEntry, PluginMcpTool, PluginsPageState,
-};
+use goble_app::ui::customizations::{PluginMcpEntry, PluginMcpTool};
 use goble_core::store::Store;
 use goble_desktop_service::{DesktopState, ThreadStore};
-use goble_ui::elements::{
-    AppContext, Container, CrossAxisAlignment, EdgeInsets, Element, Fill, Flex, Icon,
-    LayoutContext, MainAxisSize, PaintContext, SizeConstraint, Text,
-};
+use goble_ui::elements::{AppContext, Element, LayoutContext, PaintContext, SizeConstraint};
 use goble_ui::geometry::{vec2f, Vector2F};
-use goble_ui::platform::text_atlas::FontWeight;
 use goble_ui::render::RenderCommand;
 use goble_ui::theme::{ColorToken, Theme};
 use goble_ui::ConversationEntry;
@@ -90,8 +83,7 @@ fn seed(state: &mut UiState, workspace: &Path) {
         .with_directory("/workspace"),
     ];
     // Keep the shipped page state, so the shots render the real five built-ins
-    // and the real grouped rows; no fixture mock.
-    let _ = PluginsPageState::default();
+    // and the real grouped rows; no fixture data or preview-only row builder.
 }
 
 /// Lay the live tree out and paint it, returning the frame's commands. Two
@@ -150,86 +142,6 @@ fn page_shot(
     }
     println!("wrote {}", path.display());
     Ok(())
-}
-
-/// The docs' icon map: the five plugin cards' DSH icon, the label, and the
-/// asset the card resolves to. This is a documentation sheet, not a product
-/// surface, but it draws the product's own icon assets.
-fn icon_map(app: &AppContext) -> Box<dyn Element> {
-    let cards = PluginsPageState::built_in_cards();
-    let mut row = Flex::row()
-        .with_main_axis_size(MainAxisSize::Max)
-        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .with_spacing(12.0);
-    for card in cards {
-        row = row.with_child(icon_map_card(app, &card));
-    }
-    Container::new(
-        Flex::column()
-            .with_main_axis_size(MainAxisSize::Min)
-            .with_cross_axis_alignment(CrossAxisAlignment::Start)
-            .with_spacing(6.0)
-            .with_child(
-                Text::new("Plugins icon map")
-                    .with_font_size(20.0)
-                    .with_weight(FontWeight::Bold)
-                    .with_theme_color(ColorToken::Text, app)
-                    .finish(),
-            )
-            .with_child(
-                Text::new("DSH icon names used by the five built-in plugin cards.")
-                    .with_font_size(12.0)
-                    .with_theme_color(ColorToken::Muted, app)
-                    .finish(),
-            )
-            .with_child(
-                Container::new(row.finish())
-                    .with_padding(EdgeInsets::new(0.0, 12.0, 0.0, 0.0))
-                    .finish(),
-            )
-            .finish(),
-    )
-    .with_background(Fill::Solid(app.theme.color(ColorToken::ContentBg)))
-    .with_padding(EdgeInsets::uniform(24.0))
-    .finish()
-}
-
-fn icon_map_card(app: &AppContext, card: &PluginCardEntry) -> Box<dyn Element> {
-    let icon = Container::new(
-        Icon::new(card.icon)
-            .with_size(20.0)
-            .with_theme_color(ColorToken::Text, app)
-            .finish(),
-    )
-    .with_background(Fill::Solid(app.theme.color(ColorToken::SurfaceRaised)))
-    .with_corner_radius(10.0)
-    .with_padding(EdgeInsets::uniform(10.0))
-    .finish();
-    Container::new(
-        Flex::column()
-            .with_main_axis_size(MainAxisSize::Min)
-            .with_cross_axis_alignment(CrossAxisAlignment::Start)
-            .with_spacing(6.0)
-            .with_child(icon)
-            .with_child(
-                Text::new(card.name.clone())
-                    .with_font_size(13.0)
-                    .with_weight(FontWeight::Medium)
-                    .with_theme_color(ColorToken::Text, app)
-                    .finish(),
-            )
-            .with_child(
-                Text::new(format!("DSH icon: {}", card.icon))
-                    .with_font_size(11.0)
-                    .with_theme_color(ColorToken::Muted, app)
-                    .finish(),
-            )
-            .finish(),
-    )
-    .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
-    .with_padding(EdgeInsets::uniform(14.0))
-    .with_corner_radius(12.0)
-    .finish()
 }
 
 /// The reference's 26-tool server: a Blender MCP with a realistic spread of
@@ -504,12 +416,6 @@ fn main() -> anyhow::Result<()> {
             "title",
             &out,
         )?;
-
-        // The docs icon map, drawn from the same icon names the cards use.
-        let mut map = icon_map(&app);
-        let path = out.join(format!("plugins-icon-map-{}.png", theme_label(&app)));
-        raster::render_element_to_png(&assets, &app, &mut map, 1180.0, 230.0, 2.0, None, &path)?;
-        println!("wrote {}", path.display());
     }
     Ok(())
 }

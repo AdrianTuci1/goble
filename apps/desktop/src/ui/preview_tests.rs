@@ -5,13 +5,16 @@ use std::cell::RefCell;
 use std::sync::Arc;
 use std::time::Duration;
 
+use goble_core::store::Store;
+use goble_desktop_service::{DesktopState, ThreadStore};
 use goble_ui::elements::{
     AppContext, Element, ImagePreview, LayoutContext, PaintContext, SizeConstraint, VideoStatus,
 };
-use goble_ui::geometry::vec2f;
-use goble_ui::render::RenderCommand;
+use goble_ui::geometry::{vec2f, Vector2F};
+use goble_ui::render::{RenderCommand, Renderer};
 use goble_ui::theme::Theme;
 
+use crate::root_view::RootView;
 use crate::state::{MediaPreviewAction, PreviewKind, SideTabKind, UiState};
 
 fn png(colour: image::Rgba<u8>, width: u32, height: u32) -> Vec<u8> {
@@ -406,4 +409,78 @@ fn preview_chips_are_typed_icons_and_the_tab_kind_names_them() {
     assert_eq!(SideTabKind::VideoPreview(7).icon(), "video");
     assert_eq!(SideTabKind::ImagePreview(7).preview_id(), Some(7));
     assert!(!SideTabKind::FileTab.is_preview());
+}
+
+/// The native image preview is a product side-panel tab, not an isolated
+/// widget mock: mounting the real [`RootView`] must draw the image surface
+/// inside the real sidebar, tab strip and panel topbar.
+#[test]
+fn an_image_preview_renders_inside_the_real_root_view() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let image = write_png(dir.path(), "shot.png", (64, 40), [20, 120, 240, 255]);
+    let store_dir = tempfile::tempdir().expect("temp thread-store dir");
+    let desktop = Arc::new(DesktopState::new(
+        Store::open_in_memory().expect("in-memory store"),
+        ThreadStore::new(store_dir.path()).expect("thread store"),
+    ));
+    let app = AppContext::default();
+    let view = RootView::new(&app, &desktop, None);
+    let state = view.state_rc();
+    {
+        let mut state = state.borrow_mut();
+        state.show_workspace_choice = false;
+        state.show_llm_key_banner = false;
+        state.show_onboarding_tip = false;
+        state.sidebar_visible = true;
+        state.right_sidebar_open = true;
+        state.set_active_pane_path(dir.path().to_string_lossy().to_string());
+        state.open_media_preview(image);
+        state.ensure_pane_controls();
+    }
+    assert!(
+        wait_for(&mut state.borrow_mut(), |state| {
+            state
+                .preview_tabs
+                .first()
+                .is_some_and(|tab| tab.data.borrow().image.is_some())
+        }),
+        "the real image decoder finishes"
+    );
+
+    let size = vec2f(1380.0, 920.0);
+    let mut root: Box<dyn Element> = Box::new(view);
+    let _ = root.layout(
+        SizeConstraint::loose(size),
+        &mut LayoutContext::default(),
+        &app,
+    );
+    let mut ctx = PaintContext::new(Renderer::new());
+    root.paint(Vector2F::zero(), &mut ctx, &app);
+    let commands = ctx
+        .renderer
+        .take()
+        .map(|renderer| renderer.commands().to_vec())
+        .unwrap_or_default();
+
+    let text = |needle: &str| {
+        commands.iter().any(
+            |command| matches!(command, RenderCommand::DrawText { text, .. } if text == needle),
+        )
+    };
+    assert!(text("New conversation"), "the real sidebar draws");
+    assert!(text("shot.png"), "the real side tab chip draws");
+    assert!(
+        commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawText { text, .. }
+                if text.starts_with("64 × 40") && text.contains("PNG")
+        )),
+        "the image surface's real metadata strip draws"
+    );
+    assert!(
+        commands
+            .iter()
+            .any(|command| matches!(command, RenderCommand::DrawImage { .. })),
+        "the decoded image is painted"
+    );
 }

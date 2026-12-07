@@ -2069,9 +2069,10 @@ fn a_press_on_the_usage_value_opens_the_standard_popover() {
     assert!(
         hovered_layer.iter().any(|command| matches!(
             command,
-            RenderCommand::FillRect { color, .. } if *color == app.theme.color(ColorToken::Hover)
+            RenderCommand::FillRect { color, .. }
+                if *color == app.theme.color(ColorToken::SurfaceRaised)
         )),
-        "a hovered popover row bands with the standard hover fill"
+        "a hovered popover row bands with the standard raised hover fill"
     );
 
     // A second press on the value closes it.
@@ -2092,6 +2093,102 @@ fn a_press_on_the_usage_value_opens_the_standard_popover() {
         &app,
     );
     assert!(!*open.borrow(), "the second press closes the popover");
+}
+
+/// 1404/1405: in a narrow window the footer keeps its items on one baseline and
+/// the open popover stays inside the window instead of spilling past an edge.
+#[test]
+fn the_footer_and_open_popover_fit_a_narrow_window() {
+    use crate::elements::{HoverChipLayer, LayoutContext, PaintContext, SizeConstraint};
+    use crate::render::{RenderCommand, Renderer};
+    use goble_core::llm::TokenUsage;
+
+    let app = AppContext::default();
+    let window = vec2f(360.0, 620.0);
+    app.set_window_size(window);
+    let open = Rc::new(RefCell::new(true));
+    let mut view: Box<dyn Element> = ChatView::new()
+        .with_messages(vec![ChatMessage::new(
+            ChatRole::Assistant,
+            vec![ChatFragment::text("Done.")],
+        )
+        .with_timestamp("2026-01-01T14:32:00Z")])
+        .with_composer_branch_label("feat/desktop-redesign")
+        .with_usage(TokenUsage {
+            input: 30_000,
+            cached: Some(5_000),
+            output: 10_400,
+        })
+        .with_usage_open(open)
+        .with_on_fork(|| {})
+        .finish();
+    let _ = view.layout(
+        SizeConstraint::loose(window),
+        &mut LayoutContext::default(),
+        &app,
+    );
+    let mut ctx = PaintContext::new(Renderer::new());
+    view.paint(vec2f(0.0, 0.0), &mut ctx, &app);
+    let main = ctx
+        .renderer
+        .take()
+        .map(|renderer| renderer.commands().to_vec())
+        .unwrap_or_default();
+    let mut layer_ctx = PaintContext::new(Renderer::new());
+    HoverChipLayer::new().paint(vec2f(0.0, 0.0), &mut layer_ctx, &app);
+    let layer = layer_ctx
+        .renderer
+        .take()
+        .map(|renderer| renderer.commands().to_vec())
+        .unwrap_or_default();
+
+    let text_origin = |commands: &[RenderCommand], needle: &str| -> Vector2F {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == needle => Some(*origin),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{needle:?} is drawn"))
+    };
+    let clock = super::transcript::local_clock("2026-01-01T14:32:00Z").expect("the clock parses");
+    let branch = text_origin(&main, "feat/desktop-redesign");
+    let usage = text_origin(&main, "35.4K tok");
+    let finish = text_origin(&main, &clock);
+    assert_eq!(branch.y, usage.y, "the narrow footer stays on one baseline");
+    assert_eq!(finish.y, usage.y, "the finish time stays on the baseline");
+    assert!(finish.x > usage.x, "the finish time still trails the row");
+    assert!(
+        finish.x + 40.0 <= window.x,
+        "the finish time stays inside the narrow window: {finish:?}"
+    );
+
+    let panel = layer
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::FillRect { rect, color, .. }
+                if *color == app.theme.color(ColorToken::Surface)
+                    && rect.width() > 250.0
+                    && rect.height() > 100.0 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .max_by(|a, b| (a.width() * a.height()).total_cmp(&(b.width() * b.height())))
+        .expect("the open popover paints its casing");
+    assert!(
+        panel.min_x() >= 0.0 && panel.max_x() <= window.x,
+        "the popover is clamped inside the narrow window: {panel:?}"
+    );
+    assert!(
+        panel.min_y() >= 0.0 && panel.max_y() <= window.y,
+        "the popover is inside the window vertically: {panel:?}"
+    );
+    assert!(
+        panel.max_y() <= usage.y - 6.0,
+        "and above the footer: {panel:?} against {usage:?}"
+    );
 }
 
 /// The details panel names only the fields the provider actually reported: a

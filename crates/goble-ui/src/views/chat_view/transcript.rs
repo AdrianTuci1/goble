@@ -166,6 +166,7 @@ fn usage_row_mono(
             popover::ROW_PADDING_Y,
         ))
         .with_corner_radius(popover::ROW_RADIUS)
+        .with_hover_token(ColorToken::SurfaceRaised)
         .finish()
 }
 

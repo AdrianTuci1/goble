@@ -298,7 +298,9 @@ in the same column), full-width add/del bands and syntax colours; a fixed
 260 pt Files Changed rail sits on the right. The review topbar ends in the More
 kebab and the round panel menu, and a 1 px rule separates panel 1 from panel 2;
 tabs and title centre on the 44 pt bar. `review-compare-*` is the same-scale
-side-by-side. The side panel launcher follows
+side-by-side; `filediff-card-collapsed-*` and `filediff-card-expanded-*` show
+the one gutter surviving the card's collapse and expand. The side panel
+launcher follows
 `side_panel_launcher_target.webp`: capsule search with a blue focus ring,
 hover-card rows (Review/Open File/Terminal/Browser/Side Question/Plugins), a
 Background Tasks count pill with four rows and See all;

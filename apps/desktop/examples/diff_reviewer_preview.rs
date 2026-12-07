@@ -14,6 +14,7 @@
 //! - `file-reviewer-list` — the staged/changes rail with a selection.
 //! - `file-reviewer-{empty,staged-only,unstaged-only,both}` — the FN/FO states.
 //! - `filediff-{unified,split}-hunk` — both product comparison layouts.
+//! - `filediff-card-{collapsed,expanded}` — a review file card closed and open.
 //! - `filediff-{unified,split}-{add-only,del-only}` — one-sided changes.
 //! - `filediff-empty` / `reviewer-clean` — no hunks, and a clean tree.
 //! - `filediff-selector-open` — the header's file menu open.
@@ -868,6 +869,104 @@ fn hunk_scene(app: &AppContext, split: bool) -> Box<dyn Element> {
     )
 }
 
+/// A Review file card: its header row, then its inline comparison when open.
+/// The collapsed and expanded previews use the same card, so the single
+/// gutter's position can be compared before and after the body appears.
+fn review_file_card(
+    app: &AppContext,
+    path: &str,
+    added: u32,
+    removed: u32,
+    open: bool,
+) -> Box<dyn Element> {
+    let icon_name = if path.ends_with(".rs") {
+        "file-rust"
+    } else {
+        "file"
+    };
+    let header = ConstrainedBox::new(
+        Container::new(
+            Flex::row()
+                .with_main_axis_size(MainAxisSize::Max)
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_spacing(8.0)
+                .with_child(icon(app, icon_name, 16.0, ColorToken::Muted))
+                .with_child(
+                    Text::new(path.to_string())
+                        .with_font_size(13.0)
+                        .with_line_height(20.0 / 13.0)
+                        .with_weight(FontWeight::Medium)
+                        .with_theme_color(ColorToken::Text, app)
+                        .with_max_lines(1)
+                        .finish(),
+                )
+                .with_child(Expanded::new(Empty::new().finish()).finish())
+                .with_child(counts(app, added, removed, 10.0))
+                .with_child(icon(
+                    app,
+                    if open {
+                        "chevron-down"
+                    } else {
+                        "chevron-right"
+                    },
+                    14.0,
+                    ColorToken::Muted,
+                ))
+                .finish(),
+        )
+        .with_padding(EdgeInsets::new(12.0, 12.0, 12.0, 12.0))
+        .finish(),
+    )
+    .with_height(46.0)
+    .finish();
+
+    let mut card = Flex::column()
+        .with_main_axis_size(MainAxisSize::Min)
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .with_child(header);
+    if open {
+        card = card.with_child(hairline()).with_child(
+            ConstrainedBox::new(diff_body(
+                app,
+                vec![review_hunk()],
+                false,
+                false,
+                None,
+                Some("rust"),
+            ))
+            .with_height(310.0)
+            .finish(),
+        );
+    }
+    Container::new(card.finish())
+        .with_background(Fill::Solid(app.theme.color(ColorToken::SurfaceRaised)))
+        .with_border(Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)))
+        .with_corner_radius(10.0)
+        .finish()
+}
+
+/// The expanded and collapsed review file card side by side with a second,
+/// closed row, so the one gutter is visible in both states.
+fn file_card_scene(app: &AppContext, open: bool) -> Box<dyn Element> {
+    let list = Flex::column()
+        .with_main_axis_size(MainAxisSize::Min)
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .with_spacing(10.0)
+        .with_child(review_file_card(app, "src/panes.rs", 18, 4, open))
+        .with_child(review_file_card(app, "Cargo.toml", 2, 1, false));
+    reviewer_shell(
+        app,
+        &FILES,
+        Some(2),
+        false,
+        false,
+        Container::new(list.finish())
+            .with_padding(EdgeInsets::uniform(12.0))
+            .finish(),
+        false,
+    )
+}
+
 fn one_sided_scene(app: &AppContext, add: bool, split: bool) -> Box<dyn Element> {
     let hunks = if add {
         vec![add_hunk()]
@@ -1183,6 +1282,18 @@ fn main() -> anyhow::Result<()> {
             (
                 "filediff-unified-hunk",
                 hunk_scene(&app, false),
+                1100.0,
+                680.0,
+            ),
+            (
+                "filediff-card-collapsed",
+                file_card_scene(&app, false),
+                1100.0,
+                680.0,
+            ),
+            (
+                "filediff-card-expanded",
+                file_card_scene(&app, true),
                 1100.0,
                 680.0,
             ),

@@ -146,6 +146,30 @@ pub(crate) fn resolved_side_split_ratio(ratio: f32, content_width: f32) -> f32 {
     }
 }
 
+/// The side panel share at which it counts as **full width** for the main
+/// pane's mini composer. The split's own ceiling is
+/// [`SIDE_SPLIT_MAX_RATIO`] (0.75); 0.70 is the last stretch a user can drag
+/// the boundary through without crossing the ceiling, so a panel dragged to its
+/// widest — or opened at the persisted wide split — puts the main pane in the
+/// narrow state. The composer itself still checks the pane's measured width, so
+/// a very wide window that leaves the main pane broad keeps the normal card.
+pub(crate) const SIDE_PANEL_FULL_WIDTH_RATIO: f32 = 0.70;
+
+/// Whether the side panel is open at (or dragged to) its full width. A
+/// maximized panel is not this state: it replaces the main pane instead of
+/// sitting beside it, so there is no narrow main card to turn into a mini.
+pub(crate) fn side_panel_is_full_width(
+    open: bool,
+    maximized: bool,
+    fraction: f32,
+    ratio: f32,
+    sheet_width: f32,
+) -> bool {
+    open && !maximized
+        && fraction >= 0.999
+        && resolved_side_split_ratio(ratio, sheet_width) >= SIDE_PANEL_FULL_WIDTH_RATIO
+}
+
 type SideSplitMoveHandler = Option<Rc<RefCell<dyn FnMut(f32)>>>;
 type SideSplitEndHandler = Option<Rc<RefCell<dyn FnMut()>>>;
 

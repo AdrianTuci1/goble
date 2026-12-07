@@ -498,6 +498,20 @@ pub fn build_agent_chat(
         (state.window_size.x - sidebar_w - panel_w).max(0.0),
         (pane_height - 160.0).max(0.0),
     );
+    // The main pane's composer is the only surface that can rest as the
+    // floating mini: the side panel is open at its widest split, so the main
+    // card is the narrow half. The side panel's own Agent tab is deliberately
+    // excluded — this state belongs to the main conversation, not to the
+    // panel's surface. The composer checks the pane's measured width again, so
+    // a wide window that still leaves the main pane broad keeps the normal card.
+    let side_panel_full_width = !state.responsive.secondary_hidden
+        && crate::ui::build::side_panel_is_full_width(
+            state.right_sidebar_open,
+            state.side_panel_maximized,
+            state.side_panel_fraction,
+            state.side_split_ratio,
+            (state.window_size.x - sidebar_w - crate::ui::shell::WORKSPACE_MARGIN).max(0.0),
+        );
     let mut chat = ChatView::new()
         .with_empty_available(available)
         .with_header(header)
@@ -627,6 +641,7 @@ pub fn build_agent_chat(
         // Only the active pane's composer is focused, so a background chat pane
         // never swallows keys before the active pane (e.g. a terminal) sees them.
         .with_composer_focused(active && session.composer_focused)
+        .with_mini_composer(side_panel_full_width && pane_id != crate::state::SIDE_AGENT_PANE_ID)
         .with_composer_caret(controls.caret.clone())
         .with_composer_anchor(controls.selection_anchor.clone())
         // The clipboard is the pane's own: a copy, a cut and a paste in the

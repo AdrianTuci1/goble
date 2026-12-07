@@ -345,6 +345,17 @@ impl ChatView {
         self
     }
 
+    /// Mark this pane as the narrow half of a full-width side panel. Its
+    /// composer then rests as the floating mini pill while the pane is narrow
+    /// and the input is not focused; focusing it expands the normal card, and
+    /// blurring it returns the mini. A wide pane keeps the normal card even
+    /// with this flag set, so the state only applies while the side panel is
+    /// actually taking the width.
+    pub fn with_mini_composer(mut self, enabled: bool) -> Self {
+        self.mini_composer = enabled;
+        self
+    }
+
     /// Share the composer's insertion point with the host, so the beam survives
     /// the per-frame rebuild.
     pub fn with_composer_caret(mut self, caret: Rc<RefCell<usize>>) -> Self {

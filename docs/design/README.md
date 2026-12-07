@@ -5,6 +5,13 @@ This folder holds the Penpot-ready design source for Goble.
 ## Files
 
 - `goble-tokens.json` — DTCG design tokens (colors, spacing, radius, typography, density, shadows). Import it into Penpot via the **Tokens** panel.
+- `component-catalog.md` — image contact sheets of the real components with
+  spacing/alignment guides, plus the token names and sizes each sheet uses.
+  PNGs live in `docs/design/catalog/`.
+- `side-panels.md` — dark/light sheets for each side-panel surface (Overview,
+  Review, File, Terminal and the general topbar), rendered at the panel's real
+  width from the real app tree. Clean and measured variants live in
+  `docs/design/side-panels/`.
 
 ## Workflow
 
@@ -172,9 +179,13 @@ full-height 1 px separator. The floating file panel is movable by its titlebar,
 resizes from the bottom-right grip, raises on click, and keeps its dock toggle.
 Previews: `side-terminal-*`, `side-task-output-*`, `side-question-*`,
 `side-origin-*`, `side-insert-chip-*`, `floating-file-*`, `floating-file-small-*`.
+The dedicated measured side-panel sheets are linked from `side-panels.md`.
 
 `docs/design/previews/` holds the headless-rendered screenshots used to check
-parity with the reference photos in `.refs/t3-new/`: shell (wide/narrow, dark
+parity with the reference photos in `.refs/t3-new/`: the no-project home
+workspace (`home-workspace-{files,breadcrumbs,terminal,project}-{dark,light}`,
+the Files tree root `~`, breadcrumbs rooted at `~`, the terminal cwd `~` and a
+chosen project overriding them), shell (wide/narrow, dark
 and light), an expanded stored workspace with no sessions (`sidebar-empty-workspace-*`),
 topbar with More open (plain, Split flyout, Copy flyout) and
 Overview open, the empty side panel's Start surface with its `+`, the Terminal
@@ -187,7 +198,11 @@ branch chips over the editor, plus the branch dropdown; dark and light), the Con
 heading with its new-chat "+" and shared project menu, the Automations panel
 (tasks and empty, switch on/off), the no-model announcement and the turn-driven
 scroll rail hover, the terminal rail with prev/next and per-window close, the
-square+hue colour control, the composer's model and permission trays, Settings
+square+hue colour control, the composer's name-only model chip and its model
+popover — first stage `Model / Reasoning level / Teamwork`, the provider/model
+destination and the reasoning-level destination (`composer-model-first-*`,
+`composer-model-open-*`, `composer-effort-open-*`, `popover-scale-model-*`) —
+and the permission tray, Settings
 (with an open select above later rows, integrations, General, Appearance in
 System/Light/Dark modes with the circular theme triple and mode-named palette
 section, the Appearance continuation with Code Preview open and the Chat
@@ -232,16 +247,26 @@ answers separated by 1 px rules; the terminal command card keeps the command in
 its header and its monospace output in a scrollable body; the work thread is
 the "Worked for X › n/m steps" row opening onto the done/active/pending
 checklist. `chat-*-compare-*` places the supplied target and the Goble render
-side by side at the same scale with the score. Markdown tables
-(`chat-table-fit-*`, `chat-table-wide-*`, `chat-table-narrow-*`) fill the lane
-when their content fits and otherwise get one horizontal viewport with a
-visible track/thumb and edge fades; the transcript itself never scrolls
+side by side at the same scale with the score. Markdown and CSV tables
+(`chat-table-fit-*`, `chat-table-wide-*`, `chat-table-narrow-*`,
+`markdown-table-preview-*`) are one standard-radius card: the border, raised
+header fill, body and horizontal scroll viewport are clipped to the same
+rounded corners, and the corners hold while the columns scroll. A table that
+fits fills the lane; a wider one gets one horizontal viewport with a visible
+track/thumb and edge fades, while the transcript itself never scrolls
 sideways.
 
 Inline code and file/command tags (`chat-inline-chips-*`) are chips on the
-text's own line box: accent ink over a heavily desaturated accent tint mixed
+text's own line box: readable ink over a heavily desaturated accent tint mixed
 against the message surface, the same inset on both sides, and a rounded fill
 that never drops below the line. Links keep the accent ink and no chip. The
+chat highlight, the inline chip and the sidebar's active project folder share
+one **live Appearance accent** (`accent-highlight-*`, `accent-chip-*`,
+`accent-folder-*`): the highlight is that accent mixed toward the background,
+the chip is the same accent mixed much further toward the surface, and the
+active folder's icon and label use a readable form of the accent. A custom
+accent from Settings → Appearance repaints all three; nothing fixes a blue or
+green. The
 end-of-turn artifact card (`chat-artifact-card-*`, `chat-artifact-cards-*`,
 `chat-artifact-none-*`) sits directly above "N files changed": a 1 px-border
 rounded card with the document mark, the bold title and the Markdown-stripped
@@ -272,16 +297,30 @@ whole list, and a query field that filters them. `file-spotlight-expanded-*`
 is the expanded list. Choosing a row opens that file in a file tab with the
 tree beside it and closes the spotlight; an empty workspace says so. The
 review surface follows `review_target.webp`:
-full-width file cards with a 1 px rounded Border, the real per-extension file
-icon, bold name, left-truncated path, counts and a trailing chevron; the
-expanded file shows its inline diff inside the card with line numbers,
-full-width add/del bands and syntax colours; a fixed 260 pt Files Changed rail
-sits on the right. The review topbar ends in the More kebab and the round panel
-menu, and a 1 px rule separates panel 1 from panel 2; tabs and title centre on
-the 44 pt bar. `review-compare-*` is the same-scale side-by-side. The side
-panel launcher follows `side_panel_launcher_target.webp`: capsule search with
-a blue focus ring, hover-card rows (Review/Open File/Terminal/Browser/Side
-Question/Plugins), a Background Tasks count pill with four rows and See all;
+flush, square, full-width file rows with no card fill, border, radius, gutter
+or outer inset. Each header carries the real per-extension file icon (Rust,
+Python, TypeScript/JavaScript, JSON, Markdown, SVG, TOML, shell, ...), bold
+name, left-truncated path, counts and a trailing chevron. Selection paints no
+persistent band; only the pointer's hover band marks the filename row. The
+expanded file shows its inline diff directly under that row, flush to the list
+edges, with one right-aligned line-number gutter (new-file numbering, removed
+lines keeping their old number in the same column), full-width add/del bands
+and syntax colours; a fixed 260 pt Files Changed rail sits on the right with
+the same flat rows and typed icons. The review topbar ends in the More kebab
+and the round panel menu, and a 1 px rule separates panel 1 from panel 2; tabs
+and title centre on the 44 pt bar. `review-compare-*` is the same-scale
+side-by-side; `filediff-card-collapsed-*` and `filediff-card-expanded-*` show
+the flush list and the one gutter surviving the file row's collapse and expand.
+The syntax previews (`syntax-diff-{rust,typescript,python}-{dark,light}` and
+`syntax-chat-code-{dark,light}`) pin the one highlighter path: function names
+keep the theme's Function Definition colour on context, added and removed rows
+while the add/del bands stay behind the text, and a chat fenced block wears the
+same runs. They are rendered by `apps/desktop/examples/syntax_colours_preview.rs`.
+The side panel
+launcher follows
+`side_panel_launcher_target.webp`: capsule search with a blue focus ring,
+hover-card rows (Review/Open File/Terminal/Browser/Side Question/Plugins), a
+Background Tasks count pill with four rows and See all;
 `launcher-compare-*` is the same-scale comparison. The tab-strip
 evidence shows multiple chips, a hovered chip with its fade-masked close X and
 the pinned `+` menu (`side-tabs-hover-*`, `side-tabs-add-*`). The close X
@@ -309,3 +348,28 @@ hamburger instead of the rail. The Settings sheet uses a full-height
 secondary rail (small muted heading, primary-text menu labels, no search field,
 no user footer, no row/section rules) and long 120 pt Interface Layout tiles
 with an 8 pt gap.
+
+## GQ: Customizations → Plugins surface
+
+The Customizations page hosts the real Plugins inventory: section headers with
+count badges and `+ Create`, a two-column plugin card grid (one column below
+800 content points), and the grouped Skills & Rules, Custom Agents and MCP
+Servers lists. The five plugin cards are exactly Subagent, Web Search and
+fetch, Agent Loop, Shell, and Remote Execution; every card carries a DSH icon
+and the icon mapping table (with the swap path) lives in
+[`plugins.md`](plugins.md). Cards and rows reuse the sidebar conversation
+row's `Hover`/`Selected` bands and muted-to-primary text brightening; the
+kebab, create menus, counts, collapse chevrons and empty states are live.
+Full-page, hover, narrow and icon-map sheets are in
+[`plugins-page-*`, `plugins-hover-*`, `plugins-row-hover-*`,
+`plugins-narrow-*` and `plugins-icon-map-*`](previews/), dark and light,
+generated by
+`apps/desktop/examples/plugins_preview.rs`.
+
+## Design sheets PDF
+
+[`goble-design-sheets.pdf`](goble-design-sheets.pdf) collects every current
+sheet at full resolution, one image per page: the component catalog
+(`catalog/`), the side-panel surfaces (`side-panels/`) and the latest product
+previews (`previews/`). It is regenerated from those PNGs; the images remain the
+source files.

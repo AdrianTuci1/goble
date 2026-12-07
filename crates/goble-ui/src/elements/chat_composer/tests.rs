@@ -2045,8 +2045,8 @@ fn a_composer_menu_shares_the_apps_keyboard_highlight() {
     let _ = paint_composer_in(&app, &mut composer, vec2f(600.0, 500.0));
     assert_eq!(
         *highlight.borrow(),
-        Some(0),
-        "the open attach menu starts on the item in force"
+        None,
+        "the open attach menu starts with no highlighted row"
     );
 
     let mut ctx = crate::elements::EventContext::default();
@@ -2061,6 +2061,8 @@ fn a_composer_menu_shares_the_apps_keyboard_highlight() {
         )
     };
     assert!(key(&mut composer, "ArrowDown"), "the menu takes the arrow");
+    assert_eq!(*highlight.borrow(), Some(0), "Down starts at the first row");
+    assert!(key(&mut composer, "ArrowDown"));
     assert_eq!(*highlight.borrow(), Some(1));
     assert!(key(&mut composer, "Enter"), "and Enter");
     assert_eq!(*picked.borrow(), Some(1));
@@ -3196,15 +3198,16 @@ fn a_background_composer_keeps_the_bands_keys_for_the_focused_one() {
     );
 }
 
-/// The model chip opens the standard popover, wired to the host's state: the
-/// popover opens on the model in force, the arrows walk the same rows the
-/// pointer does, Enter reports the flat model row (or the harness level id)
-/// through the host's callbacks and closes, Escape closes, and a background
-/// composer's open popover takes none of the focused pane's keys.
+/// The model chip opens the root popover, wired to the host's state: Enter on
+/// the first cell opens the provider/model list, the model in force is taken
+/// through the host's callback, the reasoning destination reports the harness
+/// level id, Escape closes, and a background composer's open popover takes none
+/// of the focused pane's keys.
 #[test]
 fn the_model_card_reports_the_model_and_level_the_host_wires() {
     use crate::elements::{
-        ComposerModelTray, EventContext, ModelTrayHarness, ModelTrayModel, ModelTrayState,
+        ComposerModelTray, EventContext, ModelTrayHarness, ModelTrayModel, ModelTrayPane,
+        ModelTrayState,
     };
 
     let app = AppContext::default();
@@ -3241,18 +3244,15 @@ fn the_model_card_reports_the_model_and_level_the_host_wires() {
 
     // The focused composer routes the popover's keys to the host's callbacks.
     let open = Rc::new(RefCell::new(true));
+    let state = Rc::new(RefCell::new(ModelTrayState::default()));
     let chosen: Rc<RefCell<Vec<usize>>> = Rc::new(RefCell::new(Vec::new()));
     let levels: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
     let log = chosen.clone();
     let level_log = levels.clone();
-    let tray = ComposerModelTray::new(
-        harness(),
-        Rc::new(RefCell::new(ModelTrayState::default())),
-        open.clone(),
-    )
-    .with_current("m1", "on")
-    .with_on_select_model(move |row| log.borrow_mut().push(row))
-    .with_on_select_level(move |level| level_log.borrow_mut().push(level));
+    let tray = ComposerModelTray::new(harness(), state.clone(), open.clone())
+        .with_current("m1", "on")
+        .with_on_select_model(move |row| log.borrow_mut().push(row))
+        .with_on_select_level(move |level| level_log.borrow_mut().push(level));
     let mut composer = ChatComposer::new()
         .with_model_label("Model One")
         .with_focused(true)
@@ -3262,21 +3262,38 @@ fn the_model_card_reports_the_model_and_level_the_host_wires() {
         &mut LayoutContext::default(),
         &app,
     );
-    // Enter takes the row in force (the first model), through the host's
-    // callback, and closes the popover.
+    // The root menu focuses Model; Enter opens the provider list in the same
+    // casing and does not pick anything yet.
     assert!(
         composer.dispatch_event(&key("Enter"), &mut ctx, &app),
         "the open popover takes Enter"
     );
+    assert_eq!(state.borrow().pane(), ModelTrayPane::Model);
+    assert!(chosen.borrow().is_empty());
+    assert!(*open.borrow(), "the Model destination opens in place");
+
+    // The host rebuilds after the stage change. The stage opens on the model in
+    // force; Enter reports its flat row through the host and closes.
+    let _ = composer.layout(
+        SizeConstraint::loose(vec2f(600.0, 500.0)),
+        &mut LayoutContext::default(),
+        &app,
+    );
+    assert!(composer.dispatch_event(&key("Enter"), &mut ctx, &app));
     assert_eq!(
         chosen.borrow().as_slice(),
         &[0],
         "Enter takes the model in force, through the host's callback"
     );
-    assert!(!*open.borrow(), "the pick closes the popover");
+    assert!(
+        !*open.borrow(),
+        "the model pick updates the chip and closes"
+    );
 
-    // Reopening starts on the model in force; one arrow reaches the next model.
+    // Reopen directly on the reasoning stage. It opens on the level in force;
+    // one Down reaches Off, and Enter reports it and closes.
     *open.borrow_mut() = true;
+    state.borrow_mut().pane = ModelTrayPane::Effort;
     let _ = composer.layout(
         SizeConstraint::loose(vec2f(600.0, 500.0)),
         &mut LayoutContext::default(),
@@ -3285,34 +3302,15 @@ fn the_model_card_reports_the_model_and_level_the_host_wires() {
     assert!(composer.dispatch_event(&key("ArrowDown"), &mut ctx, &app));
     assert!(composer.dispatch_event(&key("Enter"), &mut ctx, &app));
     assert_eq!(
-        chosen.borrow().as_slice(),
-        &[0, 1],
-        "Enter takes the row the arrow moved to"
-    );
-    assert!(!*open.borrow(), "the pick closes the popover");
-
-    // The effort section reports the level by the id its harness names.
-    *open.borrow_mut() = true;
-    *open.borrow_mut() = true;
-    let _ = composer.layout(
-        SizeConstraint::loose(vec2f(600.0, 500.0)),
-        &mut LayoutContext::default(),
-        &app,
-    );
-    // Current model -> next model -> Effort heading is skipped -> On -> Off.
-    for _ in 0..3 {
-        assert!(composer.dispatch_event(&key("ArrowDown"), &mut ctx, &app));
-    }
-    assert!(composer.dispatch_event(&key("Enter"), &mut ctx, &app));
-    assert_eq!(
         levels.borrow().as_slice(),
         &["off".to_string()],
         "the level is reported by its harness id"
     );
-    assert!(!*open.borrow(), "and the pick closes the popover");
+    assert!(!*open.borrow(), "and the level pick closes the popover");
 
-    // Escape closes an open popover.
+    // Escape closes an open root popover.
     *open.borrow_mut() = true;
+    state.borrow_mut().pane = ModelTrayPane::Root;
     let _ = composer.layout(
         SizeConstraint::loose(vec2f(600.0, 500.0)),
         &mut LayoutContext::default(),
@@ -3320,6 +3318,71 @@ fn the_model_card_reports_the_model_and_level_the_host_wires() {
     );
     assert!(composer.dispatch_event(&key("Escape"), &mut ctx, &app));
     assert!(!*open.borrow(), "Escape closes the popover");
+}
+
+/// FC/FE: the standalone footer switch is gone and the model chip carries no
+/// level; Teamwork lives directly in the model popover's first stage.
+#[test]
+fn the_composer_footer_has_no_teamwork_or_level_and_the_root_menu_does() {
+    use crate::elements::{
+        ComposerModelTray, ModelTrayHarness, ModelTrayModel, ModelTrayPane, ModelTrayState,
+    };
+
+    let app = AppContext::default();
+    let state = Rc::new(RefCell::new(ModelTrayState {
+        seeded: true,
+        ..ModelTrayState::default()
+    }));
+    let open = Rc::new(RefCell::new(false));
+    let tray = ComposerModelTray::new(
+        vec![
+            ModelTrayHarness::new("goble", "Goble").with_models(vec![ModelTrayModel::new(
+                "m1",
+                "Model One",
+            )
+            .with_thinking(vec!["on".to_string()])]),
+        ],
+        state.clone(),
+        open.clone(),
+    )
+    .with_current("m1", "on");
+    let mut composer = ChatComposer::new()
+        .with_model_label("Model One")
+        .with_model_tray(tray);
+    let (_, closed) = paint_composer_in(&app, &mut composer, vec2f(600.0, 500.0));
+    let closed_texts = drawn_texts(&closed);
+    assert!(
+        !closed_texts.iter().any(|text| text == "Teamwork"),
+        "the composer footer no longer draws Teamwork: {closed_texts:?}"
+    );
+    assert!(
+        !closed_texts.iter().any(|text| text == "On"),
+        "the closed chip no longer captions the reasoning level: {closed_texts:?}"
+    );
+
+    // The root menu is where all three controls live now.
+    {
+        let mut state = state.borrow_mut();
+        state.pane = ModelTrayPane::Root;
+        state.teamwork = false;
+    }
+    *open.borrow_mut() = true;
+    let (_, open_commands) = paint_composer_in(&app, &mut composer, vec2f(600.0, 500.0));
+    let texts = drawn_texts(&open_commands);
+    for label in ["Model", "Reasoning level", "Teamwork"] {
+        assert!(
+            texts.iter().any(|text| text == label),
+            "the first stage draws {label:?}: {texts:?}"
+        );
+    }
+    assert!(
+        !texts.iter().any(|text| text == "Back"),
+        "the first stage is not a drilled stage: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|text| text == "Off"),
+        "the row states the current value: {texts:?}"
+    );
 }
 
 /// 454/457: an integration with no key is an honest Configure status row, not
@@ -3368,11 +3431,11 @@ fn an_unconfigured_integration_draws_its_honest_status_row() {
 }
 
 /// The chip is DSH's model seat (`ModelSelect.module.css` `.trigger`): the
-/// catalogue's display name rather than the host's id, the effort beside it in
-/// the dimmer caption tone, no colour change when the card opens, and a chevron
-/// that flips with the open flag.
+/// catalogue's display name rather than the host's id, no reasoning-level
+/// caption and no second reasoning control, no colour change when the card
+/// opens, and a chevron that flips with the open flag.
 #[test]
-fn the_model_chip_names_the_catalogue_model_and_captions_the_effort() {
+fn the_model_chip_names_only_the_catalogue_model() {
     use crate::elements::{ComposerModelTray, ModelTrayHarness, ModelTrayModel, ModelTrayState};
     use crate::render::RenderCommand;
 
@@ -3412,14 +3475,10 @@ fn the_model_chip_names_the_catalogue_model_and_captions_the_effort() {
         )),
         "453: the chip shows only the model name, no provider prefix"
     );
-    assert_eq!(
-        color_of("High"),
-        Some(
-            app.theme
-                .color(ColorToken::Muted)
-                .mix(&app.theme.color(ColorToken::Bg), 0.35)
-        ),
-        "the effort caption follows the model name in the dimmer caption tone"
+    assert!(
+        !drawn_texts(&commands).iter().any(|text| text == "High"),
+        "FE: the chip never captions the reasoning level: {:?}",
+        drawn_texts(&commands)
     );
     assert!(
         !drawn_texts(&commands)

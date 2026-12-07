@@ -32,7 +32,7 @@ const ROW_PAD_X: f32 = 16.0;
 const ROW_PAD_Y: f32 = 6.0;
 const HEADER_PAD_Y: f32 = 7.0;
 
-pub(super) fn build_changed_files_card(
+pub fn build_changed_files_card(
     app: &AppContext,
     summary: &ChangedFiles,
     expanded: Rc<RefCell<bool>>,

@@ -1,10 +1,10 @@
-use goble_core::harness::ToolCallStatus;
 use crate::elements::{
     AppContext, Element, LayoutContext, PaintContext, Point, SelectionMove, SelectionPoint,
     SizeConstraint,
 };
 use crate::event::DispatchedEvent;
 use crate::geometry::Vector2F;
+use goble_core::harness::ToolCallStatus;
 
 use super::ChatView;
 
@@ -38,8 +38,8 @@ impl Element for ChatView {
                     if let Some(viewport) = scroll.painted_viewport() {
                         let margin = 24.0;
                         let max = scroll.max_offset();
-                        let target = (scroll.offset() + (top - viewport.min_y() - margin))
-                            .clamp(0.0, max);
+                        let target =
+                            (scroll.offset() + (top - viewport.min_y() - margin)).clamp(0.0, max);
                         let delta = target - scroll.offset();
                         if delta.abs() > 0.5 {
                             scroll.scroll_by(delta);
@@ -71,12 +71,20 @@ impl Element for ChatView {
     fn wants_animation(&self) -> bool {
         self.sub_agents.values().any(|row| row.is_running())
             || (self.animations
-                && self.messages.iter().any(|message| {
-                    message
-                        .tool_calls
-                        .iter()
-                        .any(|call| matches!(call.status, ToolCallStatus::Pending | ToolCallStatus::Running))
-                }))
+                && (self.shows_working_row()
+                    || self.messages.iter().any(|message| {
+                        message.tool_calls.iter().any(|call| {
+                            matches!(
+                                call.status,
+                                ToolCallStatus::Pending | ToolCallStatus::Running
+                            ) && goble_core::harness::tool_kind_for(&call.name)
+                                != goble_core::harness::ToolKind::SubAgent
+                                && !self
+                                    .sub_agents
+                                    .get(&call.id)
+                                    .is_some_and(|row| !row.is_running())
+                        })
+                    })))
             || self
                 .reveal
                 .as_ref()
@@ -101,14 +109,6 @@ impl Element for ChatView {
             _ => None,
         };
         if let Some(position) = pointer {
-            // The running-work popover is painted by the frame's last layer,
-            // outside this tree; a press on one of its cards belongs to that
-            // card (its Stop), not to a transcript row the card covers.
-            let running_work = self.running_work_overlay.borrow().panel_at(position);
-            if let Some(panel) = running_work {
-                panel.borrow_mut().dispatch_event(event, ctx, app);
-                return true;
-            }
             let panel = self.composer_slash_overlay.borrow().panel_at(position);
             if let Some(panel) = panel {
                 // The card owns every pointer event on its surface, even one
@@ -144,23 +144,20 @@ impl Element for ChatView {
                         }
                     }
                 }
-                let movement = if modifiers.shift
-                    && !modifiers.ctrl
-                    && !modifiers.command
-                    && !modifiers.alt
-                {
-                    match key.as_str() {
-                        "ArrowLeft" => Some(SelectionMove::Left),
-                        "ArrowRight" => Some(SelectionMove::Right),
-                        "ArrowUp" => Some(SelectionMove::Up),
-                        "ArrowDown" => Some(SelectionMove::Down),
-                        "Home" => Some(SelectionMove::Home),
-                        "End" => Some(SelectionMove::End),
-                        _ => None,
-                    }
-                } else {
-                    None
-                };
+                let movement =
+                    if modifiers.shift && !modifiers.ctrl && !modifiers.command && !modifiers.alt {
+                        match key.as_str() {
+                            "ArrowLeft" => Some(SelectionMove::Left),
+                            "ArrowRight" => Some(SelectionMove::Right),
+                            "ArrowUp" => Some(SelectionMove::Up),
+                            "ArrowDown" => Some(SelectionMove::Down),
+                            "Home" => Some(SelectionMove::Home),
+                            "End" => Some(SelectionMove::End),
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    };
                 if let Some(movement) = movement {
                     // A selection that is already live extends from its own
                     // frozen text. With no selection (or after a plain click)
@@ -178,9 +175,9 @@ impl Element for ChatView {
                                 SelectionMove::Left | SelectionMove::Up | SelectionMove::Home => {
                                     recording.end_point()
                                 }
-                                SelectionMove::Right
-                                | SelectionMove::Down
-                                | SelectionMove::End => SelectionPoint::new(0, 0),
+                                SelectionMove::Right | SelectionMove::Down | SelectionMove::End => {
+                                    SelectionPoint::new(0, 0)
+                                }
                             },
                         };
                         selection.borrow_mut().begin_keyboard(recording, point);

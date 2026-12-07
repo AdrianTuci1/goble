@@ -96,7 +96,7 @@ const Hero = () => {
         <div className="gpu-dashboard-placeholder">
           <img
             src="/misc/second.png"
-            alt="Octomus spotlight launcher"
+            alt="Goble: projects and conversations, a focused agent conversation, and Review diffs in the side panel"
             className="gpu-dashboard-img"
           />
         </div>

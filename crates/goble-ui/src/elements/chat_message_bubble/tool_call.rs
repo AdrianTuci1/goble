@@ -4,7 +4,6 @@ use std::rc::Rc;
 
 use super::shimmer::shimmer_if;
 use super::tool_block_gesture::ToolBlockGesture;
-use super::tool_body::build_tool_call_body;
 use crate::color::ColorU;
 use crate::elements::chat_content::{
     tool_fold_key, ChatAction, ChatPlan, InlineSpan as ModelSpan, InlineStyle, SubAgentRow,
@@ -12,14 +11,17 @@ use crate::elements::chat_content::{
 };
 use crate::elements::chat_typography;
 use crate::elements::{
-    file_icon_name, resolve_inline_span, Chip, CrossAxisAlignment, EdgeInsets, Element, Empty,
-    Expanded, FileTypeIcon, Flex, HoverRow, Icon, InlineText, MainAxisSize, Padding, TextSpan,
-    Tooltip,
+    file_icon_name, resolve_inline_span, Chip, ConstrainedBox, CrossAxisAlignment, EdgeInsets,
+    Element, Empty, EventContext, Expanded, FileTypeIcon, Flex, HoverRow, Icon, InlineText,
+    LayoutContext, MainAxisSize, Padding, PaintContext, Point, SizeConstraint, TextSpan, Tooltip,
 };
-use crate::geometry::vec2f;
+use crate::event::DispatchedEvent;
+use crate::geometry::{rectf, vec2f, RectF, Vector2F};
 use crate::theme::{ColorToken, FontFamily, SpacingToken};
 use chrono::{DateTime, Utc};
-use goble_core::harness::{subagent_subject, tool_row, ToolCallStatus, ToolKind};
+use goble_core::harness::{
+    one_line, subagent_subject, tool_display_name, tool_row, ToolCallStatus, ToolKind,
+};
 
 /// The prefix the app-owned fold map uses for a folded run, so a group's fold
 /// state never collides with the call that anchors the run.
@@ -67,8 +69,14 @@ pub(super) fn to_text_span(
     if is_code {
         // The tint belongs to the surface the bubble is drawn on: the user's
         // raised bubble or the assistant's content background. The resolver
-        // supplies the assistant default; the caller hands in the real one.
-        resolved = resolved.with_background(code_chip_background_color);
+        // supplies the assistant default; the caller hands in the real one,
+        // and the ink is made readable against that actual fill.
+        resolved = resolved
+            .with_background(code_chip_background_color)
+            .with_color(crate::elements::accent::readable_accent(
+                app,
+                code_chip_background_color,
+            ));
     }
     // A run that named its own colour keeps it in every style: the marker is
     // the source's statement, so it overrides the theme's text, accent or code
@@ -105,91 +113,6 @@ pub(super) fn to_text_span(
     })
 }
 
-/// The diffstat a recorded diff states, in the row's own ` +N/-M` style. Empty
-/// when the diff carries no change, so a row never states ` +0/-0`.
-fn recorded_diffstat(diff: &str) -> String {
-    let (mut added, mut removed) = (0usize, 0usize);
-    for hunk in crate::elements::parse_unified_diff(diff) {
-        added += hunk.added();
-        removed += hunk.removed();
-    }
-    if added == 0 && removed == 0 {
-        String::new()
-    } else {
-        format!(" +{added}/-{removed}")
-    }
-}
-
-/// One file a read/write/edit row names: its path, and the lines the change
-/// touched. A read has no diffstat; a mutation states the recorded diff's own
-/// counts, or the replacement its arguments spell when no diff was recorded.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct FileToolRow {
-    path: String,
-    added: usize,
-    removed: usize,
-}
-
-impl FileToolRow {
-    /// The file's name, without the directory the hover chip carries.
-    fn name(&self) -> &str {
-        self.path
-            .rsplit(|ch| ch == '/' || ch == '\\')
-            .next()
-            .unwrap_or(self.path.as_str())
-    }
-}
-
-/// The static row shape of a file tool call, or `None` for every other family.
-///
-/// A read/write/edit row is not a disclosure: the file icon, name and diffstat
-/// are the whole row, so there is no body to open and no chevron to draw. The
-/// parse decides the family, so a read that names a skill stays a skill row.
-fn file_tool_row(call: &ToolCall) -> Option<FileToolRow> {
-    let arguments: serde_json::Value =
-        serde_json::from_str(&call.arguments).unwrap_or(serde_json::Value::Null);
-    let parsed = tool_row(&call.name, &arguments, call.result.as_deref());
-    if !matches!(
-        parsed.kind,
-        ToolKind::Read | ToolKind::Create | ToolKind::Edit | ToolKind::Delete
-    ) {
-        return None;
-    }
-    let (added, removed) = if parsed.kind == ToolKind::Read {
-        (0, 0)
-    } else {
-        call_diff_totals(call)
-    };
-    Some(FileToolRow {
-        path: parsed.subject,
-        added,
-        removed,
-    })
-}
-
-/// The colour of the operand a row names. DSH draws the whole tool row in one
-/// tertiary ink, so every kind flattens to Goble's quiet ink; the per-kind
-/// colour language is kept below as the one-line revert seam if the owner ever
-/// wants grok-build's warm path / yellow command back.
-fn tool_subject_color(
-    _kind: ToolKind,
-    _mode: ToolDisplayMode,
-    app: &crate::elements::AppContext,
-) -> ColorU {
-    let _revert = |kind: ToolKind| match kind {
-        ToolKind::Read
-        | ToolKind::Create
-        | ToolKind::Delete
-        | ToolKind::Edit
-        | ToolKind::List
-        | ToolKind::WebFetch => app.theme.color(ColorToken::Path),
-        ToolKind::Execute => app.theme.color(ColorToken::Command),
-        ToolKind::Search | ToolKind::WebSearch => app.theme.color(ColorToken::Success),
-        _ => app.theme.color(ColorToken::Text),
-    };
-    chat_typography::chat_ink_quiet(app)
-}
-
 /// The room a tool row's hover card takes around its words. The row's layout
 /// does not move: only the painted band grows, so the text stays on the prose
 /// column and the highlight reads as a small card around it.
@@ -200,12 +123,477 @@ fn tool_row_hover_inset() -> EdgeInsets {
     EdgeInsets::new(6.0, 4.0, 6.0, 0.0)
 }
 
+/// The tool ACTION's one line: short verb + at most one short subject, with a
+/// file's own type icon drawn immediately before its name. The line is measured
+/// once and painted at a fixed height; when it cannot fit the chip's width it is
+/// clipped on the RIGHT, never wrapped or spilled.
+///
+/// The contract every row keeps (documented in `docs/design/chat-components.md`):
+/// - the ACTION names what happened, not the payload: `Read file panel.rs`,
+///   `Ran command cargo test`, `Searched TODO`, `Fetched example.com`, `Plan`;
+/// - a file family draws its coloured file-type icon between the verb and the
+///   basename; every other family draws no icon at all;
+/// - the subject is one basename, host or first token — never a full path,
+///   argument object, command or result;
+/// - the EXPANDED detail below the row owns the full path/arguments/command,
+///   the output/diff/content, stderr, exit code and status.
+pub(super) const TOOL_ACTION_HEIGHT: f32 = TOOL_ROW_FONT_SIZE * TOOL_ROW_LINE_HEIGHT;
+
+/// One tool call parsed for the ACTION line. `line()` is the string the
+/// render tests and the mapping table share; the row draws a file family's verb
+/// and name as two runs with the file's icon between them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ToolAction {
+    kind: ToolKind,
+    /// The file-type icon a file family draws immediately before its basename.
+    /// Every non-file family leaves this `None`, so no tool glyph leads a row.
+    file_icon: Option<&'static str>,
+    verb: String,
+    subject: String,
+}
+
+impl ToolAction {
+    fn line(&self) -> String {
+        if self.subject.is_empty() {
+            self.verb.clone()
+        } else {
+            format!("{} {}", self.verb, self.subject)
+        }
+    }
+}
+
+/// A one-line, right-clipped text box.
+///
+/// The child is laid out with an unbounded width so [`InlineText`] stays on one
+/// line (it never wraps), then painted under a clip. The box reports the
+/// smaller of the child's measured width and the width the row allocated, so a
+/// following chevron sits immediately after the visible text instead of at the
+/// far edge; when the text is longer than the slice, the reported width is the
+/// slice and the chevron follows the clipped text. It reports a fixed height
+/// whatever the child measured, so a long action cannot grow its row; hover and
+/// the expanded body are separate states that never change this height.
+struct ActionClip {
+    child: Option<Box<dyn Element>>,
+    height: f32,
+    /// Whether the box shrinks to its content's measured width. A `.fill()` box
+    /// keeps the row's whole slice, which a command header uses to hold its
+    /// controls at the trailing edge.
+    fit_content: bool,
+    width: f32,
+    size: Option<Vector2F>,
+    origin: Option<Point>,
+}
+
+impl ActionClip {
+    fn new(child: Box<dyn Element>) -> Self {
+        Self::sized(child, TOOL_ACTION_HEIGHT, true)
+    }
+
+    /// A one-line clip that fills the width it is given; the child is clipped
+    /// on the right at the row's edge. The caller reserves any trailing control
+    /// through the flex layout.
+    fn fill(child: Box<dyn Element>, height: f32) -> Self {
+        Self::sized(child, height, false)
+    }
+
+    fn sized(child: Box<dyn Element>, height: f32, fit_content: bool) -> Self {
+        Self {
+            child: Some(child),
+            height,
+            fit_content,
+            width: 0.0,
+            size: None,
+            origin: None,
+        }
+    }
+
+    fn clip_rect(&self) -> Option<RectF> {
+        let origin = self.origin?;
+        let size = self.size?;
+        Some(rectf(origin.x(), origin.y(), size.x, size.y))
+    }
+}
+
+impl Element for ActionClip {
+    fn layout(
+        &mut self,
+        constraint: SizeConstraint,
+        ctx: &mut LayoutContext,
+        app: &crate::elements::AppContext,
+    ) -> Vector2F {
+        let available = if constraint.max.x.is_finite() {
+            constraint.max.x.max(0.0)
+        } else {
+            0.0
+        };
+        // Unbounded width: the action must never wrap. The clip does the
+        // fitting, so the child's own measured width is what a following
+        // chevron follows.
+        let child_width = if let Some(child) = self.child.as_mut() {
+            child
+                .layout(
+                    SizeConstraint::loose(vec2f(f32::INFINITY, self.height)),
+                    ctx,
+                    app,
+                )
+                .x
+        } else {
+            0.0
+        };
+        self.width = if self.fit_content {
+            available.min(child_width)
+        } else {
+            available
+        };
+        let size = vec2f(self.width, self.height);
+        self.size = Some(size);
+        size
+    }
+
+    fn paint(
+        &mut self,
+        origin: Vector2F,
+        ctx: &mut PaintContext,
+        app: &crate::elements::AppContext,
+    ) {
+        self.origin = Some(Point::from_vec2f(origin, Default::default()));
+        let Some(clip) = self.clip_rect() else {
+            return;
+        };
+        // Always clip, even at zero width: an ACTION in a crushed slot must
+        // paint nothing rather than spill from under its chip.
+        if let Some(renderer) = ctx.renderer.as_mut() {
+            renderer.clip_rect(clip);
+        }
+        if let Some(child) = self.child.as_mut() {
+            child.paint(origin, ctx, app);
+        }
+        if let Some(renderer) = ctx.renderer.as_mut() {
+            renderer.pop_clip();
+        }
+    }
+
+    fn size(&self) -> Option<Vector2F> {
+        self.size
+    }
+
+    fn origin(&self) -> Option<Point> {
+        self.origin
+    }
+
+    fn dispatch_event(
+        &mut self,
+        event: &DispatchedEvent,
+        ctx: &mut EventContext,
+        app: &crate::elements::AppContext,
+    ) -> bool {
+        self.child
+            .as_mut()
+            .is_some_and(|child| child.dispatch_event(event, ctx, app))
+    }
+}
+
+/// The basename of a path: what a file ACTION names, never the directories.
+fn action_basename(path: &str) -> String {
+    path.rsplit(['/', '\\'])
+        .find(|part| !part.is_empty())
+        .unwrap_or(path)
+        .to_string()
+}
+
+/// The first whitespace-delimited token of a search/query subject.
+fn action_token(text: &str) -> String {
+    text.trim()
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .trim_matches(|character| {
+            matches!(
+                character,
+                '"' | '\'' | '`' | '\u{201c}' | '\u{201d}' | '\u{2018}' | '\u{2019}'
+            )
+        })
+        .to_string()
+}
+
+/// A command's short subject: the program and, when it is a plain word, its
+/// first argument. Never the whole command line, its flags or its output.
+fn action_command(command: &str) -> String {
+    let line = one_line(command);
+    let mut words = line.split_whitespace();
+    let Some(program) = words.next() else {
+        return String::new();
+    };
+    let mut subject = program.to_string();
+    if let Some(first) = words.next() {
+        if first
+            .chars()
+            .all(|character| character.is_alphanumeric() || "-_./".contains(character))
+        {
+            subject.push(' ');
+            subject.push_str(first);
+        }
+    }
+    subject
+}
+
+/// The host of a URL, without its scheme, userinfo, port or path.
+fn action_host(url: &str) -> Option<String> {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .unwrap_or(url);
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host = authority.rsplit('@').next()?.split(':').next()?;
+    if host.is_empty() {
+        None
+    } else {
+        Some(host.to_string())
+    }
+}
+
+/// The per-tool ACTION mapping. This is the single table the row and the design
+/// documentation share; it reads the same parsed family [`tool_row`] uses, so a
+/// skill read stays a skill and an unclaimed tool keeps its own name.
+fn tool_action(call: &ToolCall, running: bool) -> ToolAction {
+    if ChatPlan::is_plan_tool(&call.name) {
+        return ToolAction {
+            kind: ToolKind::Other,
+            file_icon: None,
+            verb: "Plan".to_string(),
+            subject: String::new(),
+        };
+    }
+    let arguments: serde_json::Value =
+        serde_json::from_str(&call.arguments).unwrap_or(serde_json::Value::Null);
+    let parsed = tool_row(&call.name, &arguments, call.result.as_deref());
+    let kind = parsed.kind;
+    let path = argument_str(&arguments, "path").unwrap_or_default();
+    // A file family draws the file's own type icon next to the basename. Every
+    // other family draws no icon at all: the row no longer leads with a
+    // tool-type glyph.
+    let file_icon = matches!(
+        kind,
+        ToolKind::Read | ToolKind::Create | ToolKind::Edit | ToolKind::Delete
+    )
+    .then(|| file_icon_name(path));
+    let verb = match kind {
+        ToolKind::Read if running => "Reading file",
+        ToolKind::Read => "Read file",
+        ToolKind::Skill if running => "Reading skill",
+        ToolKind::Skill => "Read skill",
+        ToolKind::Create | ToolKind::Edit if running => "Editing file",
+        ToolKind::Create | ToolKind::Edit => "Edited file",
+        ToolKind::Delete if running => "Deleting file",
+        ToolKind::Delete => "Deleted file",
+        ToolKind::Execute if running => "Running command",
+        ToolKind::Execute => "Ran command",
+        ToolKind::Search if running => "Searching",
+        ToolKind::Search => "Searched",
+        ToolKind::WebSearch if running => "Searching web",
+        ToolKind::WebSearch => "Searched web",
+        ToolKind::WebFetch if running => "Fetching",
+        ToolKind::WebFetch => "Fetched",
+        ToolKind::List if running => "Listing",
+        ToolKind::List => "Listed",
+        ToolKind::MemorySearch if running => "Searching memory",
+        ToolKind::MemorySearch => "Searched memory",
+        ToolKind::SearchTools if running => "Searching tools",
+        ToolKind::SearchTools => "Searched tools",
+        ToolKind::UseTool if running => "Calling tool",
+        ToolKind::UseTool => "Called tool",
+        ToolKind::Ask if running => "Asking",
+        ToolKind::Ask => "Asked",
+        ToolKind::SubAgent => "Agent",
+        ToolKind::Other => "Tool",
+    };
+    let verb = if kind == ToolKind::Other {
+        tool_display_name(&call.name)
+    } else {
+        verb.to_string()
+    };
+    let subject = match kind {
+        ToolKind::Read | ToolKind::Create | ToolKind::Edit | ToolKind::Delete | ToolKind::List => {
+            action_basename(path)
+        }
+        ToolKind::Skill => parsed.subject.clone(),
+        ToolKind::Execute => {
+            action_command(argument_str(&arguments, "command").unwrap_or(parsed.subject.as_str()))
+        }
+        ToolKind::Search => {
+            let pattern = argument_str(&arguments, "pattern")
+                .or_else(|| argument_str(&arguments, "query"))
+                .unwrap_or(parsed.subject.as_str());
+            action_token(pattern)
+        }
+        ToolKind::WebSearch | ToolKind::MemorySearch | ToolKind::SearchTools => {
+            action_token(argument_str(&arguments, "query").unwrap_or(parsed.subject.as_str()))
+        }
+        ToolKind::WebFetch => {
+            let url = argument_str(&arguments, "url").unwrap_or(parsed.subject.as_str());
+            action_host(url).unwrap_or_else(|| action_token(url))
+        }
+        ToolKind::UseTool => action_token(&parsed.subject),
+        ToolKind::Ask => action_token(&parsed.subject),
+        ToolKind::SubAgent => action_token(&parsed.subject),
+        ToolKind::Other => {
+            let first = parsed.detail.trim();
+            if first.is_empty() {
+                // The tool's own name is already the verb; drawing it again as
+                // the subject would repeat it (`ls · ls`).
+                String::new()
+            } else {
+                action_token(first)
+            }
+        }
+    };
+    ToolAction {
+        kind,
+        file_icon,
+        verb,
+        subject,
+    }
+}
+
+/// The ACTION line a call draws, exposed to the render tests so the per-tool
+/// mapping is asserted against the same builder the transcript uses.
+#[cfg(test)]
+pub(super) fn action_line_for(call: &ToolCall, running: bool) -> String {
+    tool_action(call, running).line()
+}
+
 /// A process-row run: the Settings family, so both a row's words and its
 /// glyphs follow the theme family.
 fn row_span(text: String, color: ColorU, app: &crate::elements::AppContext) -> TextSpan {
     TextSpan::plain(text)
         .with_color(color)
         .with_family(chat_typography::chat_font(app))
+}
+
+/// 1412: the disclosure glyph sits this far above the row's optical centre.
+/// The nudge is painted only; the row's text and chip keep the layout they had.
+const CHEVRON_NUDGE_Y: f32 = 2.0;
+
+/// The state a disclosure chevron reports. Direction follows the segment
+/// (right closed, down open); the ink follows what the segment is doing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChevronState {
+    Running,
+    Expanded,
+    Collapsed,
+    Completed,
+    Error,
+}
+
+impl ChevronState {
+    fn of(open: bool, running: bool, failed: bool, complete: bool) -> Self {
+        if open {
+            Self::Expanded
+        } else if failed {
+            Self::Error
+        } else if running {
+            Self::Running
+        } else if complete {
+            Self::Completed
+        } else {
+            Self::Collapsed
+        }
+    }
+
+    fn direction(self) -> &'static str {
+        match self {
+            Self::Expanded => "chevron-down",
+            Self::Running | Self::Collapsed | Self::Completed | Self::Error => "chevron-right",
+        }
+    }
+
+    fn ink(self, app: &crate::elements::AppContext) -> ColorU {
+        match self {
+            Self::Expanded | Self::Running => chat_typography::chat_ink(app),
+            Self::Error => app.theme.color(ColorToken::Error),
+            Self::Collapsed | Self::Completed => app.theme.color(ColorToken::Muted),
+        }
+    }
+}
+
+/// A child painted at a fixed vertical offset. Layout, size and hit-testing are
+/// the child's own; only the glyph's paint origin moves, which is exactly what
+/// the chevron nudge needs: the row, the text and its baseline stay put.
+struct Nudged {
+    child: Box<dyn Element>,
+    dy: f32,
+    size: Option<Vector2F>,
+    origin: Option<Point>,
+}
+
+impl Nudged {
+    fn new(child: Box<dyn Element>, dy: f32) -> Self {
+        Self {
+            child,
+            dy,
+            size: None,
+            origin: None,
+        }
+    }
+}
+
+impl Element for Nudged {
+    fn layout(
+        &mut self,
+        constraint: SizeConstraint,
+        ctx: &mut LayoutContext,
+        app: &crate::elements::AppContext,
+    ) -> Vector2F {
+        let size = self.child.layout(constraint, ctx, app);
+        self.size = Some(size);
+        size
+    }
+
+    fn paint(
+        &mut self,
+        origin: Vector2F,
+        ctx: &mut PaintContext,
+        app: &crate::elements::AppContext,
+    ) {
+        self.origin = Some(Point::from_vec2f(origin, Default::default()));
+        self.child.paint(origin + vec2f(0.0, self.dy), ctx, app);
+    }
+
+    fn size(&self) -> Option<Vector2F> {
+        self.size
+    }
+
+    fn origin(&self) -> Option<Point> {
+        self.origin
+    }
+
+    fn dispatch_event(
+        &mut self,
+        event: &DispatchedEvent,
+        ctx: &mut EventContext,
+        app: &crate::elements::AppContext,
+    ) -> bool {
+        self.child.dispatch_event(event, ctx, app)
+    }
+}
+
+/// The one disclosure glyph every process row shares: direction from the fold,
+/// ink from the segment state, and the 2 px upward nudge. The caller owns the
+/// gap before it (`with_spacing`) and can place it in a `Container` for the
+/// row's own inset.
+fn disclosure_chevron(
+    open: bool,
+    running: bool,
+    failed: bool,
+    complete: bool,
+    app: &crate::elements::AppContext,
+) -> Box<dyn Element> {
+    let state = ChevronState::of(open, running, failed, complete);
+    let icon = Icon::new(state.direction())
+        .with_size(12.0)
+        .with_color(state.ink(app))
+        .finish();
+    Nudged::new(icon, -CHEVRON_NUDGE_Y).finish()
 }
 
 /// The buckets a chain's header summarises, using grok-build's vocabulary. A
@@ -338,20 +726,359 @@ fn member_failed(call: &ToolCall) -> bool {
     call.status == ToolCallStatus::Error
 }
 
-/// The run's parent-row clock. A finished run states the span it observed; a
-/// running one states the live age of its start. A span the store could not
-/// timestamp states only the verb.
-fn work_parent_label(
+/// The app-owned fold key a phase group stores its open state under. Mirroring
+/// the run's key prefix keeps a phase's state from colliding with the call
+/// that anchors it.
+const PHASE_GROUP_KEY_PREFIX: &str = "phase-group:";
+
+/// A phase of a tool run: the contiguous stretch of calls that do the same
+/// broad kind of work. L2 draws one disclosure row per phase and L3 draws the
+/// calls inside it, so a long run reads `Explored …` / `Ran commands` /
+/// `Edited files` before any individual tool row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PhaseKind {
+    Explore,
+    Command,
+    Edit,
+    Web,
+    Tool,
+    Agent,
+    Question,
+}
+
+impl PhaseKind {
+    /// Parse a call's phase from the same row every other tool decision reads.
+    fn of(call: &ToolCall) -> Self {
+        let arguments: serde_json::Value =
+            serde_json::from_str(&call.arguments).unwrap_or(serde_json::Value::Null);
+        match tool_row(&call.name, &arguments, call.result.as_deref()).kind {
+            ToolKind::Read
+            | ToolKind::Skill
+            | ToolKind::List
+            | ToolKind::Search
+            | ToolKind::MemorySearch
+            | ToolKind::SearchTools => Self::Explore,
+            ToolKind::Execute => Self::Command,
+            ToolKind::Create | ToolKind::Edit | ToolKind::Delete => Self::Edit,
+            ToolKind::WebFetch | ToolKind::WebSearch => Self::Web,
+            ToolKind::UseTool | ToolKind::Other => Self::Tool,
+            ToolKind::SubAgent => Self::Agent,
+            ToolKind::Ask => Self::Question,
+        }
+    }
+
+    /// The live header's phrase for the action this phase names. The language
+    /// is deliberately the modern harness' own: a reader sees what the agent is
+    /// doing, not the name of a tool.
+    fn action(self) -> &'static str {
+        match self {
+            Self::Explore => "Exploring files…",
+            Self::Command => "Running commands…",
+            Self::Edit => "Editing files…",
+            Self::Web => "Browsing the web…",
+            Self::Tool => "Calling tools…",
+            Self::Agent => "Coordinating subagents…",
+            Self::Question => "Waiting for your action…",
+        }
+    }
+}
+
+/// One contiguous phase of a run. `start..end` indexes the message's visible
+/// calls, so a call's own fold key still matches its position.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PhaseSpan {
+    kind: PhaseKind,
+    start: usize,
+    end: usize,
+}
+
+impl PhaseSpan {
+    fn calls<'a>(&self, calls: &'a [ToolCall]) -> &'a [ToolCall] {
+        &calls[self.start..self.end]
+    }
+}
+
+/// Split a run into contiguous phases. A phase ends when the broad kind of
+/// work changes; an agent or a question is its own phase, so the child card and
+/// the waiting prompt never hide behind a tool count.
+fn phase_spans(calls: &[ToolCall]) -> Vec<PhaseSpan> {
+    let mut spans: Vec<PhaseSpan> = Vec::new();
+    for (index, call) in calls.iter().enumerate() {
+        let kind = PhaseKind::of(call);
+        match spans.last_mut() {
+            Some(last) if last.kind == kind => last.end = index + 1,
+            _ => spans.push(PhaseSpan {
+                kind,
+                start: index,
+                end: index + 1,
+            }),
+        }
+    }
+    spans
+}
+
+/// The app-owned key of the phase anchored by its first call. The key is stable
+/// while that call is, so the phase's open state survives the per-frame rebuild.
+fn phase_key(calls: &[ToolCall], start: usize) -> String {
+    format!(
+        "{PHASE_GROUP_KEY_PREFIX}{}",
+        tool_fold_key(&calls[start], start)
+    )
+}
+
+fn phase_open(fold: &Rc<RefCell<HashMap<String, ToolDisplayMode>>>, key: &str) -> bool {
+    fold.borrow().get(key).copied() == Some(ToolDisplayMode::Expanded)
+}
+
+fn phase_running(calls: &[ToolCall]) -> bool {
+    calls.iter().any(member_running)
+}
+
+fn phase_failed(calls: &[ToolCall]) -> usize {
+    calls.iter().filter(|call| member_failed(call)).count()
+}
+
+/// The current action the live header follows: the phase of the newest call
+/// that is still running, or `None` between calls while the model composes the
+/// next one. Re-derived every frame, so a tool switch changes the header on the
+/// event that carries it.
+fn current_action(calls: &[ToolCall]) -> Option<PhaseKind> {
+    calls
+        .iter()
+        .rev()
+        .find(|call| member_running(call))
+        .map(PhaseKind::of)
+}
+
+/// The verb one phase bucket renders. The phase vocabulary is broader than a
+/// single tool row's: a read is `Explored`, an edit is `Edited`.
+fn phase_verb(kind: VerbGroupKind, running: bool) -> &'static str {
+    let (past, present) = match kind {
+        VerbGroupKind::File | VerbGroupKind::Skill => ("Explored", "Exploring"),
+        VerbGroupKind::Search
+        | VerbGroupKind::WebSearch
+        | VerbGroupKind::MemorySearch
+        | VerbGroupKind::IntegrationSearch => ("Searched", "Searching"),
+        VerbGroupKind::Dir => ("Listed", "Listing"),
+        VerbGroupKind::WebFetch => ("Fetched", "Fetching"),
+        VerbGroupKind::Command => ("Ran", "Running"),
+        VerbGroupKind::EditFile => ("Edited", "Editing"),
+        VerbGroupKind::McpCall => ("Called", "Calling"),
+    };
+    if running {
+        present
+    } else {
+        past
+    }
+}
+
+/// The L2 line: the phase's own calls summarised in one combined sentence,
+/// with edits carrying their ` +A/-D` diffstat and failures their red suffix.
+fn phase_label(calls: &[ToolCall], running: bool) -> String {
+    // Count each tool family in first-appearance order, exactly as the old
+    // chain header did, so a phase that read two files and searched one
+    // pattern reads `Explored 2 files, searched 1 pattern`.
+    let mut buckets: Vec<(VerbGroupKind, usize, usize, usize)> = Vec::new();
+    for call in calls {
+        let Some(kind) = verb_group_kind(call) else {
+            continue;
+        };
+        let (added, removed) = if kind.is_edit() {
+            call_diff_totals(call)
+        } else {
+            (0, 0)
+        };
+        match buckets.iter_mut().find(|(bucket, ..)| *bucket == kind) {
+            Some((_, count, bucket_added, bucket_removed)) => {
+                *count += 1;
+                *bucket_added += added;
+                *bucket_removed += removed;
+            }
+            None => buckets.push((kind, 1, added, removed)),
+        }
+    }
+    let mut parts: Vec<String> = Vec::new();
+    for (index, (kind, count, added, removed)) in buckets.into_iter().enumerate() {
+        let mut part = format!(
+            "{} {} {}",
+            phase_verb(kind, running),
+            count,
+            kind.noun(count)
+        );
+        if kind.is_edit() && added + removed > 0 {
+            part.push_str(&format!(" +{added}/-{removed}"));
+        }
+        if index > 0 {
+            // The first verb leads the line; the continuation reads as a
+            // sentence rather than a second heading.
+            if let Some(first) = part.get(0..1) {
+                let lowered = first.to_lowercase();
+                part.replace_range(0..1, &lowered);
+            }
+        }
+        parts.push(part);
+    }
+    let mut label = if parts.is_empty() {
+        "Used tools".to_string()
+    } else {
+        parts.join(", ")
+    };
+    let failed = phase_failed(calls);
+    if failed > 0 {
+        label.push_str(&format!(" · {failed} failed"));
+    }
+    label
+}
+
+/// The L1 row's words. A completed run states the observed span; a running one
+/// follows the newest live action and keeps the clock in the same line.
+/// A short, natural-language name for the current activity. The compact header
+/// never shows a command line, path or arguments: three or four words at most.
+fn natural_action(action: &ToolAction, running: bool) -> String {
+    let present = |verb: &str, noun: &str| format!("{verb} {noun}");
+    match action.kind {
+        ToolKind::Execute => {
+            let command = action.subject.to_lowercase();
+            let words = if command.contains("test") {
+                ("Running", "tests")
+            } else if command.contains("build")
+                || command.contains("cargo check")
+                || command.contains("compile")
+            {
+                ("Checking", "the build")
+            } else if command.contains("diff")
+                || command.contains("review")
+                || command.contains("status")
+            {
+                ("Reviewing", "changes")
+            } else if command.contains("install")
+                || command.contains("npm i")
+                || command.contains("pnpm i")
+            {
+                ("Installing", "dependencies")
+            } else {
+                ("Running", "commands")
+            };
+            if running {
+                present(words.0, words.1)
+            } else {
+                let past = match words.0 {
+                    "Running" => "Ran",
+                    "Checking" => "Checked",
+                    "Reviewing" => "Reviewed",
+                    "Installing" => "Installed",
+                    other => other,
+                };
+                present(past, words.1)
+            }
+        }
+        ToolKind::Read | ToolKind::Skill => if running {
+            "Reading files"
+        } else {
+            "Read files"
+        }
+        .to_string(),
+        ToolKind::Create | ToolKind::Edit | ToolKind::Delete => if running {
+            "Editing files"
+        } else {
+            "Edited files"
+        }
+        .to_string(),
+        ToolKind::Search | ToolKind::WebSearch | ToolKind::MemorySearch | ToolKind::SearchTools => {
+            if running {
+                "Searching files"
+            } else {
+                "Searched files"
+            }
+            .to_string()
+        }
+        ToolKind::WebFetch => if running {
+            "Fetching pages"
+        } else {
+            "Fetched pages"
+        }
+        .to_string(),
+        ToolKind::List => if running {
+            "Listing files"
+        } else {
+            "Listed files"
+        }
+        .to_string(),
+        ToolKind::UseTool => "Using tools".to_string(),
+        ToolKind::Ask => if running {
+            "Asking a question"
+        } else {
+            "Asked a question"
+        }
+        .to_string(),
+        ToolKind::SubAgent => "Coordinating agents".to_string(),
+        ToolKind::Other if action.verb == "Plan" => "Planning".to_string(),
+        ToolKind::Other => if running {
+            "Using a tool"
+        } else {
+            "Used a tool"
+        }
+        .to_string(),
+    }
+}
+
+fn work_run_label(
     started_at: Option<&str>,
     finished_at: Option<&str>,
     running: bool,
+    calls: &[ToolCall],
 ) -> String {
+    let action = calls
+        .iter()
+        .rev()
+        .find(|call| !running || member_running(call))
+        .or_else(|| calls.last())
+        .map(|call| {
+            natural_action(
+                &tool_action(call, running && member_running(call)),
+                running && member_running(call),
+            )
+        })
+        .unwrap_or_default();
+    let duration = if running {
+        started_at.and_then(parse_timestamp).map(|started| {
+            let elapsed = Utc::now().signed_duration_since(started);
+            format_work_duration(elapsed.num_seconds())
+        })
+    } else {
+        started_at.and_then(parse_timestamp).map(|started| {
+            let finished = finished_at.and_then(parse_timestamp).unwrap_or(started);
+            format_work_duration(finished.signed_duration_since(started).num_seconds().max(0))
+        })
+    };
+    let duration = duration.unwrap_or_else(|| {
+        if running {
+            "Working…".to_string()
+        } else {
+            String::new()
+        }
+    });
+    match (action.is_empty(), duration.is_empty()) {
+        (false, false) => format!("{action} {duration}"),
+        (false, true) => action,
+        (true, false) => duration,
+        (true, true) => "Worked".to_string(),
+    }
+}
+
+/// The run's parent-row clock. A finished run states the span it observed; a
+/// running one states the live age of its start. A span the store could not
+/// timestamp states only the verb.
+fn work_parent_label(started_at: Option<&str>, finished_at: Option<&str>, running: bool) -> String {
     let started = started_at.and_then(parse_timestamp);
     if running {
         return match started {
             Some(started) => {
                 let elapsed = Utc::now().signed_duration_since(started);
-                format!("Working for {}", format_work_duration(elapsed.num_seconds()))
+                format!(
+                    "Working for {}",
+                    format_work_duration(elapsed.num_seconds())
+                )
             }
             None => "Working…".to_string(),
         };
@@ -365,8 +1092,7 @@ fn work_parent_label(
 }
 
 fn parse_timestamp(value: &str) -> Option<DateTime<Utc>> {
-    DateTime::parse_from_rfc3339(value
-        .trim())
+    DateTime::parse_from_rfc3339(value.trim())
         .ok()
         .map(|time| time.with_timezone(&Utc))
 }
@@ -423,7 +1149,7 @@ fn diff_totals(diff: &str) -> (usize, usize) {
 /// carried one, else the diffstat the call's own arguments imply. The parse
 /// reads a replace's old and new text into the row's ` +A/-R` detail, which is
 /// the same count a recorded diff would state.
-fn call_diff_totals(call: &ToolCall) -> (usize, usize) {
+pub(super) fn call_diff_totals(call: &ToolCall) -> (usize, usize) {
     if let Some(diff) = call.diff.as_deref() {
         let totals = diff_totals(diff);
         if totals.0 + totals.1 > 0 {
@@ -586,14 +1312,26 @@ pub(crate) fn tool_fold_targets(
             end: tool_calls.len(),
         }];
         if open {
-            for (index, call) in tool_calls.iter().enumerate() {
-                if file_tool_row(call).is_some() {
-                    continue;
-                }
-                targets.push(ToolFoldTarget::Call {
-                    key: tool_fold_key(call, index),
-                    index,
+            // The opened run draws its phase rows. Each phase is its own
+            // disclosure, and only an open phase exposes its calls to the
+            // arrow keys.
+            for phase in phase_spans(tool_calls) {
+                let key = phase_key(tool_calls, phase.start);
+                let phase_is_open = fold.get(&key).copied() == Some(ToolDisplayMode::Expanded);
+                targets.push(ToolFoldTarget::Group {
+                    key,
+                    start: phase.start,
+                    end: phase.end,
                 });
+                if phase_is_open {
+                    for index in phase.start..phase.end {
+                        let call = &tool_calls[index];
+                        targets.push(ToolFoldTarget::Call {
+                            key: tool_fold_key(call, index),
+                            index,
+                        });
+                    }
+                }
             }
         }
         return targets;
@@ -611,12 +1349,8 @@ pub(crate) fn tool_fold_targets(
             run_step(&tool_calls[index], mode_of(index)),
             RunStep::Member(_)
         ) {
-            // A file row opens its file; it never opens a body, so the
-            // transcript's fold keys must not stop on it.
-            if file_tool_row(&tool_calls[index]).is_none() {
-                let key = tool_fold_key(&tool_calls[index], index);
-                targets.push(ToolFoldTarget::Call { key, index });
-            }
+            let key = tool_fold_key(&tool_calls[index], index);
+            targets.push(ToolFoldTarget::Call { key, index });
             index += 1;
             continue;
         }
@@ -644,9 +1378,6 @@ pub(crate) fn tool_fold_targets(
         // it closes the run back to its header.
         if open {
             for member in start..end {
-                if file_tool_row(&tool_calls[member]).is_some() {
-                    continue;
-                }
                 targets.push(ToolFoldTarget::Call {
                     key: tool_fold_key(&tool_calls[member], member),
                     index: member,
@@ -666,21 +1397,21 @@ pub(crate) fn tool_fold_targets(
 fn verb_group_header(
     label: &str,
     failed: usize,
+    running: bool,
     key: &str,
     fold: &Rc<RefCell<HashMap<String, ToolDisplayMode>>>,
     hover: &Rc<RefCell<Option<String>>>,
-    member_hovered: bool,
     app: &crate::elements::AppContext,
 ) -> Box<dyn Element> {
     let open = verb_group_open(fold, key);
     let hovered = hover.borrow().as_deref() == Some(key);
-    // The header carries the arrow whenever the block reads as selected: open,
-    // under the pointer, or with one of its member rows under it — the states
-    // an open call or a run under the pointer reads in.
-    let active = open || hovered || member_hovered;
-    // The row stays in the quiet ink even under the pointer: the hover is a
-    // muted band, not a second emphasis tier.
-    let base = app.theme.color(ColorToken::Muted);
+    // Selected reads primary; at rest the row stays in the quiet ink. The
+    // pointer adds no band of its own, only the brighter ink.
+    let base = if open || hovered {
+        chat_typography::chat_ink(app)
+    } else {
+        app.theme.color(ColorToken::Muted)
+    };
     // DSH's disclosure row: plain words at 13 / 24 in the quiet ink (hover /
     // open reads primary). The group carries no glyph, only the chevron the
     // expanded body reveals through its rows.
@@ -699,23 +1430,27 @@ fn verb_group_header(
         .finish();
     // DSH's disclosure: the aggregated run is the one tool row with a small
     // trailing chevron (right closed, down open). A member call is plain text.
-    let chevron = Icon::new(if open {
-        "chevron-down"
-    } else {
-        "chevron-right"
-    })
-    .with_size(12.0)
-    .with_theme_color(ColorToken::Muted, app)
+    let chevron = crate::elements::Container::new(disclosure_chevron(
+        open,
+        running,
+        failed > 0,
+        !running,
+        app,
+    ))
+    .with_padding(crate::elements::EdgeInsets::uniform(0.0))
     .finish();
-    let chevron = crate::elements::Container::new(chevron)
-        .with_padding(crate::elements::EdgeInsets::new(0.0, 0.0, 0.0, 6.0))
-        .finish();
     let row = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(6.0)
-        .with_child(words)
+        // Not `Expanded`: the clip must report the text's own width so the
+        // chevron can sit immediately after it, while the row itself still
+        // fills the available width through `MainAxisSize::Max`.
+        .with_child(ActionClip::new(words).finish())
         .with_child(chevron)
+        .finish();
+    let row = ConstrainedBox::new(row)
+        .with_height(TOOL_ACTION_HEIGHT)
         .finish();
 
     let toggle = fold.clone();
@@ -775,9 +1510,6 @@ fn single_call_column(
     } else {
         fold.borrow().get(&key).copied().unwrap_or(fallback)
     };
-    // A file row is a static line: no fold of its own decides what it draws,
-    // and no body follows it. Its click opens the file instead.
-    let file_row = file_tool_row(call);
     let header = tool_call_header(
         call,
         &key,
@@ -787,7 +1519,6 @@ fn single_call_column(
         fold,
         hover,
         record,
-        file_row.as_ref(),
         sub_agent_model,
         spinner_phase,
         animations,
@@ -803,22 +1534,11 @@ fn single_call_column(
         .with_spacing(4.0)
         .with_child(header);
 
-    if record.is_none() && file_row.is_none() && mode != ToolDisplayMode::Collapsed {
-        let rows = build_tool_call_body(call, mode, record, app);
-        let body = if let Some(command) = super::tool_body::command_of(call) {
-            // A command's body keeps its command in a sticky header, so the
-            // output scrolls under a fixed line instead of carrying it away.
-            Some(super::tool_body::command_tool_body_card(
-                &key, &command, call, rows, on_action, app,
-            ))
-        } else if rows.is_empty() {
-            None
-        } else {
-            // The body card starts on the row's own text origin. A call inside
-            // an opened cluster is indented with its row by the wrapper below.
-            Some(super::tool_body::tool_body_card(&key, rows, app))
-        };
-        if let Some(body) = body {
+    if record.is_none() && mode != ToolDisplayMode::Collapsed {
+        // The expanded detail is a separate area under the ACTION: request,
+        // content, stderr and status, each in its own block and scroll. It
+        // never widens or grows the action row above it.
+        if let Some(body) = super::tool_body::tool_detail_card(&key, call, mode, on_action, app) {
             call_column = call_column.with_child(body);
         }
     }
@@ -834,22 +1554,23 @@ fn single_call_column(
     } else {
         call_column
     };
-    // A file row keeps the cluster's gesture around it: it is static, so the
-    // run's own double click still closes the run. Every other row reports its
-    // own fold.
-    (
-        call_column,
-        mode == ToolDisplayMode::Collapsed || file_row.is_some(),
-    )
+    (call_column, mode == ToolDisplayMode::Collapsed)
 }
 
-/// One message's whole tool run, under the one parent row that owns it.
+/// One message's whole tool run, drawn as the modern harness' three levels.
 ///
-/// Software Engineering draws the parent as `Worked for 2m 14s` (or
-/// `Working for …` while the run is live) with a chevron; opening it draws every
-/// call as a child at the section's own indent. Knowledge Work draws the same
-/// parent as the stored natural-language summary, with no children. Both modes
-/// read the same stored record — switching layouts only changes this drawing.
+/// L1 is the one `Working for …` / `Worked for …` row that owns the whole run.
+/// It is collapsed by default, whether the turn is live or settled: the reader
+/// opens it to see the work. L2 draws one disclosure per contiguous phase of
+/// work (`Explored …`, `Ran commands`, `Edited files`), so a long sequence is
+/// read before its individual calls are. L3 draws the calls of a phase, each
+/// with its own body fold. Opening or closing any level touches only that level;
+/// the L1 words are recomputed from the newest live call, so the header follows
+/// the current action while the turn runs.
+///
+/// Knowledge Work keeps the same parent but draws the stored natural-language
+/// summary instead of the phases and calls. Both modes read the same record —
+/// switching layouts only changes this drawing.
 #[allow(clippy::too_many_arguments)]
 fn build_work_run_rows(
     tool_calls: &[ToolCall],
@@ -867,30 +1588,26 @@ fn build_work_run_rows(
     on_action: &Option<Rc<RefCell<dyn FnMut(ChatAction) + 'static>>>,
     app: &crate::elements::AppContext,
 ) -> Box<dyn Element> {
-    // A live turn keeps the run open even between individual calls (the model
-    // may be writing the next call): compression belongs to completion only.
+    // A live turn is running even between individual calls, because the model
+    // may be writing the next one. The work row's default stays folded in both
+    // states: compression is the reader's choice, not a completion effect.
     let running = turn_running || tool_calls.iter().any(member_running);
     let key = work_run_key(tool_calls);
-    // A live run is open by default so its steps are visible; the moment it
-    // completes it falls back to the single "Worked for …" parent unless the
-    // user explicitly opened it. An explicit click always wins over the default.
-    let stored = fold.borrow().get(&key).copied();
-    let open = !knowledge_work
-        && stored
-            .map(|mode| mode == ToolDisplayMode::Expanded)
-            .unwrap_or(running);
+    let open = !knowledge_work && work_run_open(fold, &key);
     let label = if knowledge_work {
         work_summary
             .map(str::to_string)
             .unwrap_or_else(|| work_parent_label(work_started_at, work_finished_at, running))
     } else {
-        work_parent_label(work_started_at, work_finished_at, running)
+        work_run_label(work_started_at, work_finished_at, running, tool_calls)
     };
+    let failed = tool_calls.iter().filter(|call| member_failed(call)).count();
     let header = work_run_header(
         &label,
         running,
         open,
         knowledge_work,
+        failed,
         &key,
         fold,
         hover,
@@ -906,27 +1623,133 @@ fn build_work_run_rows(
         .with_spacing(2.0)
         .with_child(header);
     if open {
-        for (index, call) in tool_calls.iter().enumerate() {
-            let (element, _) = single_call_column(
-                call,
-                index,
-                true,
+        for phase in phase_spans(tool_calls) {
+            let calls = phase.calls(tool_calls);
+            let phase_key = phase_key(tool_calls, phase.start);
+            let phase_is_open = phase_open(fold, &phase_key);
+            let phase_is_running = phase_running(calls);
+            let phase_has_failed = phase_failed(calls) > 0;
+            let phase_label = phase_label(calls, phase_is_running);
+            column = column.with_child(phase_group_header(
+                &phase_label,
+                phase_is_running,
+                phase_is_open,
+                phase_has_failed,
+                &phase_key,
                 fold,
                 hover,
-                sub_agents,
-                sub_agent_model,
                 spinner_phase,
                 animations,
-                on_action,
                 app,
-            );
-            column = column.with_child(element);
-        }
-        if running {
-            column = column.with_child(working_tail(spinner_phase, animations, app));
+            ));
+            if !phase_is_open {
+                continue;
+            }
+            for index in phase.start..phase.end {
+                let call = &tool_calls[index];
+                let (element, _) = single_call_column(
+                    call,
+                    index,
+                    false,
+                    fold,
+                    hover,
+                    sub_agents,
+                    sub_agent_model,
+                    spinner_phase,
+                    animations,
+                    on_action,
+                    app,
+                );
+                // L3 sits one more step in than its phase row. The wrapper is
+                // outside the call column so an opened body keeps the same
+                // indent as the row that names it.
+                column = column.with_child(
+                    Padding::new(
+                        element,
+                        EdgeInsets::new(chat_typography::BODY_INDENT * 2.0, 0.0, 0.0, 0.0),
+                    )
+                    .finish(),
+                );
+            }
         }
     }
     column.finish()
+}
+
+/// The L2 phase row: one disclosure per grouped phase, with its own fold state
+/// independent of the L1 run and of every call's body.
+#[allow(clippy::too_many_arguments)]
+fn phase_group_header(
+    label: &str,
+    running: bool,
+    open: bool,
+    failed: bool,
+    key: &str,
+    fold: &Rc<RefCell<HashMap<String, ToolDisplayMode>>>,
+    hover: &Rc<RefCell<Option<String>>>,
+    spinner_phase: f32,
+    animations: bool,
+    app: &crate::elements::AppContext,
+) -> Box<dyn Element> {
+    let ink = if open {
+        chat_typography::chat_ink(app)
+    } else {
+        app.theme.color(ColorToken::Muted)
+    };
+    let words = shimmer_if(
+        InlineText::new(vec![row_span(label.to_string(), ink, app)])
+            .with_font_size(TOOL_ROW_FONT_SIZE)
+            .with_line_height(TOOL_ROW_LINE_HEIGHT)
+            .with_fit_content(true)
+            .finish(),
+        running,
+        spinner_phase,
+        animations,
+    );
+    let chevron =
+        crate::elements::Container::new(disclosure_chevron(open, running, failed, !running, app))
+            .with_padding(crate::elements::EdgeInsets::uniform(0.0))
+            .finish();
+    let row = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(6.0)
+        // Not `Expanded`: the clip must report the text's own width so the
+        // chevron can sit immediately after it, while the row itself still
+        // fills the available width through `MainAxisSize::Max`.
+        .with_child(ActionClip::new(words).finish())
+        .with_child(chevron)
+        .finish();
+    let row = ConstrainedBox::new(row)
+        .with_height(TOOL_ACTION_HEIGHT)
+        .finish();
+    let toggle = fold.clone();
+    let toggle_key = key.to_string();
+    let close_key = key.to_string();
+    let header = HoverRow::new(row)
+        .with_corner_radius(6.0)
+        .with_hover_token(ColorToken::SurfaceRaised)
+        .with_hover_inset(tool_row_hover_inset())
+        .with_hover_key(hover.clone(), key.to_string())
+        .with_on_click(move || {
+            let mut folds = toggle.borrow_mut();
+            let open = folds.get(&toggle_key).copied() == Some(ToolDisplayMode::Expanded);
+            folds.insert(
+                toggle_key.clone(),
+                if open {
+                    ToolDisplayMode::Collapsed
+                } else {
+                    ToolDisplayMode::Expanded
+                },
+            );
+        })
+        .with_on_double_click(collapse_on_double_click(fold, close_key))
+        .finish();
+    Padding::new(
+        header,
+        EdgeInsets::new(chat_typography::BODY_INDENT, 0.0, 0.0, 0.0),
+    )
+    .finish()
 }
 
 /// The parent row's own words. The disclosure chevron exists only when there
@@ -937,6 +1760,7 @@ fn work_run_header(
     running: bool,
     open: bool,
     knowledge_work: bool,
+    failed: usize,
     key: &str,
     fold: &Rc<RefCell<HashMap<String, ToolDisplayMode>>>,
     hover: &Rc<RefCell<Option<String>>>,
@@ -963,20 +1787,27 @@ fn work_run_header(
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(6.0)
-        .with_child(words);
+        // Not `Expanded`: the clip must report the text's own width so the
+        // chevron can sit immediately after it, while the row itself still
+        // fills the available width through `MainAxisSize::Max`.
+        .with_child(ActionClip::new(words).finish());
     if !knowledge_work {
         row = row.with_child(
-            Icon::new(if open {
-                "chevron-down"
-            } else {
-                "chevron-right"
-            })
-            .with_size(12.0)
-            .with_theme_color(ColorToken::Muted, app)
+            crate::elements::Container::new(disclosure_chevron(
+                open,
+                running,
+                failed > 0,
+                !running,
+                app,
+            ))
+            .with_padding(crate::elements::EdgeInsets::uniform(0.0))
             .finish(),
         );
     }
     let row = row.finish();
+    let row = ConstrainedBox::new(row)
+        .with_height(TOOL_ACTION_HEIGHT)
+        .finish();
     if knowledge_work {
         return row;
     }
@@ -1000,30 +1831,6 @@ fn work_run_header(
             );
         })
         .finish()
-}
-
-/// The live tail at the end of an expanded chain, indented exactly like the
-/// run's child rows. It exists only while the run is running.
-fn working_tail(spinner_phase: f32, animations: bool, app: &crate::elements::AppContext) -> Box<dyn Element> {
-    let words = shimmer_if(
-        InlineText::new(vec![row_span(
-            "Working".to_string(),
-            chat_typography::chat_ink_quiet(app),
-            app,
-        )])
-        .with_font_size(TOOL_ROW_FONT_SIZE)
-        .with_line_height(TOOL_ROW_LINE_HEIGHT)
-        .with_fit_content(true)
-        .finish(),
-        true,
-        spinner_phase,
-        animations,
-    );
-    Padding::new(
-        words,
-        EdgeInsets::new(chat_typography::BODY_INDENT, 0.0, 0.0, 0.0),
-    )
-    .finish()
 }
 
 /// Tool invocations drawn as inline rows in the pager idiom: a status mark and
@@ -1067,7 +1874,12 @@ pub(super) fn build_tool_call_rows(
         .cloned()
         .collect();
     let tool_calls: &[ToolCall] = &visible;
-    if !tool_calls.is_empty() && (work_started_at.is_some() || work_summary.is_some()) {
+    // A live turn always uses the three-level run, even before the first
+    // persisted row stamps a span: the compact header is the live surface, and
+    // "Working…" is honest when the app has not observed the start yet.
+    if !tool_calls.is_empty()
+        && (work_started_at.is_some() || work_summary.is_some() || turn_running)
+    {
         return build_work_run_rows(
             tool_calls,
             fold,
@@ -1161,15 +1973,7 @@ pub(super) fn build_tool_call_rows(
 
         let group_key = verb_group_key(tool_calls, start);
         let open = verb_group_open(fold, &group_key);
-        let member_keys: Vec<String> = (start..end)
-            .map(|member| tool_fold_key(&tool_calls[member], member))
-            .collect();
-        let member_hovered = {
-            let hovered = hover.borrow();
-            let hovered = hovered.as_deref();
-            member_keys.iter().any(|key| hovered == Some(key.as_str()))
-        };
-        let (label, _running, failed) = verb_group_label(&tool_calls[start..end], start, fold);
+        let (label, running, failed) = verb_group_label(&tool_calls[start..end], start, fold);
         // The run's gesture is attached per segment rather than around the whole
         // run: a member the user opened is a block of its own, so a double click
         // inside it closes the member rather than the run. `segment` gathers the
@@ -1180,13 +1984,7 @@ pub(super) fn build_tool_call_rows(
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
             .with_spacing(2.0)
             .with_child(verb_group_header(
-                &label,
-                failed,
-                &group_key,
-                fold,
-                hover,
-                member_hovered,
-                app,
+                &label, failed, running, &group_key, fold, hover, app,
             ));
         // The header is what the first segment always holds, so it is never
         // empty; a segment started after an opened member is, until a folded
@@ -1293,84 +2091,144 @@ fn sub_agent_detail(record: &SubAgentRow, model: &str) -> String {
     format!("· {doing}")
 }
 
-/// A file tool row: the file's own coloured type icon, its name, and the lines
-/// its change touched. There is no verb, no chevron and no body — opening the
-/// file is the row's only action, and the path chip on hover names the file in
-/// full.
-fn file_tool_header(
-    file: &FileToolRow,
+/// The file's own coloured type icon, drawn immediately before its basename.
+/// It is the only glyph a file ACTION carries; no tool-type glyph leads a row.
+fn file_action_icon(name: &'static str) -> Box<dyn Element> {
+    FileTypeIcon::new(name).with_size(14.0).finish()
+}
+
+/// A one-line, right-clipped mono line at a fixed height. The expanded command
+/// header uses it so a long command never wraps or spills into its output.
+pub(super) fn clipped_line(child: Box<dyn Element>, height: f32) -> Box<dyn Element> {
+    ActionClip::fill(child, height).finish()
+}
+
+/// The call's fold toggle, shared by the row and its disclosure chevron.
+fn toggle_call_fold(
+    fold: &Rc<RefCell<HashMap<String, ToolDisplayMode>>>,
+    key: &str,
+    fallback: ToolDisplayMode,
+) -> impl FnMut() + 'static {
+    let fold = fold.clone();
+    let key = key.to_string();
+    move || {
+        let mut folds = fold.borrow_mut();
+        let current = folds.get(&key).copied().unwrap_or(fallback);
+        folds.insert(key.clone(), current.next());
+    }
+}
+
+/// The tool ACTION: one fixed-height row with the family glyph, the short verb
+/// and at most one short subject, clipped on the right inside the hover chip.
+/// A click advances the call's fold; a file row's click still opens the file,
+/// and its chevron opens the expanded detail without stealing the open action.
+#[allow(clippy::too_many_arguments)]
+fn tool_action_header(
+    call: &ToolCall,
+    action: &ToolAction,
+    key: &str,
+    fallback: ToolDisplayMode,
+    mode: ToolDisplayMode,
+    chain_open: bool,
     running: bool,
+    fold: &Rc<RefCell<HashMap<String, ToolDisplayMode>>>,
+    hover: &Rc<RefCell<Option<String>>>,
     spinner_phase: f32,
     animations: bool,
     on_action: &Option<Rc<RefCell<dyn FnMut(ChatAction) + 'static>>>,
     app: &crate::elements::AppContext,
 ) -> Box<dyn Element> {
-    let family = chat_typography::chat_font(app);
-    let mut spans = vec![TextSpan::plain(file.name().to_string())
-        .with_color(chat_typography::chat_ink(app))
-        .with_family(family)];
-    if file.added > 0 {
-        spans.push(
-            TextSpan::plain(format!(" +{}", file.added))
-                .with_color(app.theme.color(ColorToken::Success))
-                .with_family(family),
-        );
-    }
-    if file.removed > 0 {
-        spans.push(
-            TextSpan::plain(format!(" -{}", file.removed))
-                .with_color(app.theme.color(ColorToken::Error))
-                .with_family(family),
-        );
-    }
-    let words = shimmer_if(
-        InlineText::new(spans)
+    let hovered = hover.borrow().as_deref() == Some(key);
+    let active = chain_open || hovered || mode != ToolDisplayMode::Collapsed;
+    let ink = if active {
+        chat_typography::chat_ink(app)
+    } else {
+        chat_typography::chat_ink_quiet(app)
+    };
+    let failed = call.status == ToolCallStatus::Error;
+    let text_run = |text: String| {
+        InlineText::new(vec![row_span(text, ink, app)])
             .with_font_size(TOOL_ROW_FONT_SIZE)
             .with_line_height(TOOL_ROW_LINE_HEIGHT)
+            .with_fit_content(true)
+            .finish()
+    };
+    // A file family draws the file's own icon between its verb and basename;
+    // every other family is one text run with no glyph before it. The file icon
+    // is never at the row start.
+    let words: Box<dyn Element> = match action.file_icon {
+        Some(icon) if !action.subject.is_empty() => Flex::row()
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(6.0)
+            .with_child(text_run(action.verb.clone()))
+            .with_child(file_action_icon(icon))
+            .with_child(text_run(action.subject.clone()))
             .finish(),
+        _ => text_run(action.line()),
+    };
+    let words = shimmer_if(words, running, spinner_phase, animations);
+    let chevron = Chip::flat(disclosure_chevron(
+        mode != ToolDisplayMode::Collapsed,
         running,
-        spinner_phase,
-        animations,
-    );
+        failed,
+        !running,
+        app,
+    ))
+    .with_on_click(toggle_call_fold(fold, key, fallback))
+    .finish();
     let row = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(6.0)
-        .with_child(
-            FileTypeIcon::new(file_icon_name(&file.path))
-                .with_size(14.0)
-                .finish(),
-        )
-        .with_child(Expanded::new(words).with_flex(1.0).finish())
+        // Not `Expanded`: the clip must report the text's own width so the
+        // chevron can sit immediately after it, while the row itself still
+        // fills the available width through `MainAxisSize::Max`.
+        .with_child(ActionClip::new(words).finish())
+        .with_child(chevron)
+        .finish();
+    // The fixed 24 pt box is what keeps the row from growing for a long
+    // action, hovering, or opening its detail underneath.
+    let row = ConstrainedBox::new(row)
+        .with_height(TOOL_ACTION_HEIGHT)
         .finish();
 
-    let mut row = HoverRow::new(row)
-        .with_corner_radius(chat_typography::card_radius(app))
-        .with_hover_inset(tool_row_hover_inset());
-    if let Some(callback) = on_action {
-        let callback = callback.clone();
-        let path = file.path.clone();
-        row = row.with_on_click(move || {
-            (callback.borrow_mut())(ChatAction::OpenFile(path.clone()));
+    let path = serde_json::from_str::<serde_json::Value>(&call.arguments)
+        .ok()
+        .and_then(|arguments| {
+            argument_str(&arguments, "path")
+                .or_else(|| argument_str(&arguments, "file_path"))
+                .map(str::to_string)
         });
+    let is_file_action = matches!(
+        action.kind,
+        ToolKind::Read | ToolKind::Create | ToolKind::Edit | ToolKind::Delete
+    );
+    let mut hover_row = HoverRow::new(row)
+        .with_corner_radius(6.0)
+        .with_hover_token(ColorToken::SurfaceRaised)
+        .with_hover_inset(tool_row_hover_inset())
+        .with_hover_key(hover.clone(), key.to_string());
+    if is_file_action {
+        let open = path.clone().zip(on_action.clone());
+        if let Some((path, callback)) = open {
+            hover_row = hover_row.with_on_click(move || {
+                (callback.borrow_mut())(ChatAction::OpenFile(path.clone()));
+            });
+        }
+    } else {
+        hover_row = hover_row.with_on_click(toggle_call_fold(fold, key, fallback));
     }
-    Tooltip::new(row.finish(), file.path.clone()).finish()
+    let row = hover_row.finish();
+    match path.filter(|_| is_file_action) {
+        Some(path) => Tooltip::new(row, path).finish(),
+        None => row,
+    }
 }
 
-/// The row a call draws: the call parsed into the words its family gives it
-/// ([`tool_row`]) — the bold verb, the operand its arguments carry and the dim
-/// detail its result states. A call is named by its tool only when no family
-/// claims it. `chain_open` marks a member of a chain the user opened: it is
-/// indented under the chain's header and its label reads white.
-/// The row is clickable: a click advances that call's fold, the mouse arm of
-/// the same toggle.
-///
-/// A spawned child draws a different row, [`sub_agent_card`]: the record's
-/// live status, and the controls that enter and stop the child.
-///
-/// The row carries no underline at any weight: grok-build paints a tool row's
-/// path and URL plain even when they carry a link target, and the runs here are
-/// drawn the same way.
+/// The row a call draws: its ACTION contract in one fixed line (short verb, at
+/// most one short subject, and a file icon only before a filename), with the
+/// full detail left to the expanded body underneath. A spawn still draws the
+/// child's own card.
 pub(super) fn tool_call_header(
     call: &ToolCall,
     key: &str,
@@ -1380,7 +2238,6 @@ pub(super) fn tool_call_header(
     fold: &Rc<RefCell<HashMap<String, ToolDisplayMode>>>,
     hover: &Rc<RefCell<Option<String>>>,
     sub_agent: Option<&SubAgentRow>,
-    file_row: Option<&FileToolRow>,
     sub_agent_model: &str,
     spinner_phase: f32,
     animations: bool,
@@ -1388,27 +2245,6 @@ pub(super) fn tool_call_header(
     app: &crate::elements::AppContext,
 ) -> Box<dyn Element> {
     let running = member_running(call);
-    if let Some(file) = file_row {
-        return file_tool_header(
-            file,
-            running,
-            spinner_phase,
-            animations,
-            on_action,
-            app,
-        );
-    }
-    let arguments: serde_json::Value =
-        serde_json::from_str(&call.arguments).unwrap_or(serde_json::Value::Null);
-    let mut parsed = tool_row(&call.name, &arguments, call.result.as_deref());
-    // A recorded change states its own diffstat: what the tool actually added
-    // and removed, which a write's arguments alone cannot say.
-    if let Some(diff) = call.diff.as_deref() {
-        let stat = recorded_diffstat(diff);
-        if !stat.is_empty() {
-            parsed.detail = stat;
-        }
-    }
     if let Some(record) = sub_agent {
         // The card reads the child's own record: its mark turns while the
         // child runs, and its controls are the two gestures the pane's dock
@@ -1422,112 +2258,26 @@ pub(super) fn tool_call_header(
             app,
         );
     }
-
-    // The row is one wrapping flow: the verb, the operand and the detail,
-    // separated by the spaces they already carry. A long operand or detail
-    // breaks inside the transcript's width, and an over-wide token breaks
-    // inside it too, instead of being drawn past the pane's right edge.
-    //
-    // DSH's tool row is a plain nested text row: one tertiary ink (hover /
-    // open reads primary), its verb at the row's regular weight. No glyph,
-    // marker, dot or status icon leads it.
-    let hovered = hover.borrow().as_deref() == Some(key);
-    let active = chain_open || hovered || mode != ToolDisplayMode::Collapsed;
-    let quiet = chat_typography::chat_ink_quiet(app);
-    let primary = chat_typography::chat_ink(app);
-    let text_ink = if active { primary } else { quiet };
-    // Deliberate deviation from DSH's `[title] gap8 [2×2 dot] gap8 [summary]`
-    // split: Goble's row is one wrapping prose flow (a long path or command
-    // breaks inside the pane instead of being truncated), and a fixed 2×2 box
-    // cannot sit between two runs of one wrapping `InlineText`. The dot tokens
-    // (`DOT_SIZE`/`DOT_RADIUS`/`DOT_GAP`) stay in the type sheet as the seam
-    // for a future single-line truncating row; the row's ink and weight are
-    // DSH's.
-    let mut spans: Vec<TextSpan> = Vec::new();
-    if !parsed.verb.is_empty() {
-        spans.push(row_span(parsed.verb.to_string(), text_ink, app));
-    }
-    if !parsed.subject.is_empty() {
-        // The operand keeps the row's ink; the per-kind colour language lives
-        // in `tool_subject_color` as the revert seam.
-        let color = if active {
-            primary
-        } else {
-            tool_subject_color(parsed.kind, mode, app)
-        };
-        spans.push(row_span(parsed.subject.clone(), color, app));
-    }
-    let name_spans = spans.clone();
-    // One space between the operand and the detail, whether the family spells
-    // its detail with a leading space (` (2 entries)`, ` +1/-1`) or not. A
-    // failed call's summary is DSH's error ink; a stopped one would be the warn
-    // label, which Goble has no separate status for.
-    let detail = parsed.detail.trim_start();
-    if !detail.is_empty() {
-        let color = if call.status == ToolCallStatus::Error {
-            app.theme.color(ColorToken::Error)
-        } else if active {
-            primary
-        } else {
-            quiet
-        };
-        spans.push(row_span(format!(" {detail}"), color, app));
-    }
-    let name_words = shimmer_if(
-        InlineText::new(name_spans)
-            .with_font_size(TOOL_ROW_FONT_SIZE)
-            .with_line_height(TOOL_ROW_LINE_HEIGHT)
-            .with_fit_content(true)
-            .finish(),
+    let action = tool_action(call, running);
+    let mut header = tool_action_header(
+        call,
+        &action,
+        key,
+        fallback,
+        mode,
+        chain_open,
         running,
+        fold,
+        hover,
         spinner_phase,
         animations,
+        on_action,
+        app,
     );
-    let detail_words = InlineText::new(spans)
-        .with_font_size(TOOL_ROW_FONT_SIZE)
-        .with_line_height(TOOL_ROW_LINE_HEIGHT)
-        .finish();
-    // 311: the disclosure chevron sits immediately after the tool name, not at
-    // the row's trailing edge; the detail follows it and wraps in the rest.
-    let chevron = Icon::new(if active {
-        "chevron-down"
-    } else {
-        "chevron-right"
-    })
-    .with_size(12.0)
-    .with_color(text_ink)
-    .finish();
-    let chevron = crate::elements::Container::new(chevron)
-        .with_padding(crate::elements::EdgeInsets::new(0.0, 0.0, 0.0, 6.0))
-        .finish();
-    let mut row = Flex::row()
-        .with_main_axis_size(MainAxisSize::Max)
-        .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_spacing(6.0)
-        .with_child(name_words)
-        .with_child(chevron);
-    if !detail.is_empty() {
-        row = row.with_child(Expanded::new(detail_words).with_flex(1.0).finish());
-    }
-    let row = row.finish();
-
-    let toggle = fold.clone();
-    let hover_key = key.to_string();
-    let toggle_key = key.to_string();
-    HoverRow::new(row)
-        .with_corner_radius(6.0)
-        .with_hover_token(ColorToken::SurfaceRaised)
-        .with_hover_inset(tool_row_hover_inset())
-        .with_hover_key(hover.clone(), hover_key)
-        .with_on_click(move || {
-            let mut folds = toggle.borrow_mut();
-            let current = folds.get(&toggle_key).copied().unwrap_or(fallback);
-            folds.insert(toggle_key.clone(), current.next());
-        })
-        // A double click closes the call the row opened, without stepping it on
-        // through `Truncated` and `Expanded` a third time.
+    header = ToolBlockGesture::new(header)
         .with_on_double_click(collapse_on_double_click(fold, key.to_string()))
-        .finish()
+        .finish();
+    header
 }
 
 /// A spawned child's card, in grok-build's shape: one small line whose leading

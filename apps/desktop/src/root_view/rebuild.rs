@@ -72,10 +72,9 @@ fn new_worktree_action(
         match crate::ui::pickers::create_worktree(&cwd) {
             Ok((path, _branch)) => {
                 state.set_pane_path(pane_id, path.clone());
-                if let (Some(chat), Some(desktop)) = (
-                    state.pane_conversation_id(pane_id),
-                    desktop.as_deref(),
-                ) {
+                if let (Some(chat), Some(desktop)) =
+                    (state.pane_conversation_id(pane_id), desktop.as_deref())
+                {
                     if let Err(error) = desktop.set_chat_working_dir(&chat, &path) {
                         log::warn!("set_chat_working_dir failed: {error}");
                     }
@@ -284,10 +283,8 @@ impl RootView {
                             .unwrap_or_default();
                         ctx.harness_menu_open = controls.harness_menu_open.clone();
                         ctx.harness_submenu_index = controls.harness_submenu_index.clone();
-                        ctx.harness_submenu_highlight =
-                            controls.harness_submenu_highlight.clone();
-                        ctx.harness_submenu_keyboard =
-                            controls.harness_submenu_keyboard.clone();
+                        ctx.harness_submenu_highlight = controls.harness_submenu_highlight.clone();
+                        ctx.harness_submenu_keyboard = controls.harness_submenu_keyboard.clone();
                         ctx.ssh_menu_query = controls.ssh_menu_query.clone();
                         ctx.ssh_menu_caret = controls.ssh_menu_caret.clone();
 
@@ -326,11 +323,8 @@ impl RootView {
                         // The reference's environment menu is the three
                         // places this machine can run work: here, a cloud
                         // worker, or an SSH host with its own search flyout.
-                        ctx.harness_ids = vec![
-                            "local".to_string(),
-                            "remote".to_string(),
-                            String::new(),
-                        ];
+                        ctx.harness_ids =
+                            vec!["local".to_string(), "remote".to_string(), String::new()];
                         let query = controls.ssh_menu_query.borrow().trim().to_lowercase();
                         let recent: Vec<String> = s
                             .ssh_recent_hosts
@@ -344,8 +338,7 @@ impl RootView {
                             .ssh_config_hosts
                             .iter()
                             .filter(|host| {
-                                (query.is_empty()
-                                    || host.alias.to_lowercase().contains(&query))
+                                (query.is_empty() || host.alias.to_lowercase().contains(&query))
                                     && !recent.iter().any(|alias| alias == &host.alias)
                             })
                             .cloned()
@@ -428,14 +421,19 @@ impl RootView {
                         ctx.dir_menu_open = controls.dir_menu_open.clone();
                         ctx.dir_menu_highlight = controls.dir_menu_highlight.clone();
                         ctx.dir_menu_scroll = controls.dir_menu_scroll.clone();
+                        // The home workspace reads `~` (1346), exactly like
+                        // the terminal header and breadcrumb root: the chip
+                        // must not spell the user's absolute home path. Every
+                        // other directory keeps its own last segment.
                         ctx.dir_label = if cwd.trim().is_empty() {
                             String::new()
                         } else {
-                            std::path::Path::new(&cwd)
+                            let shown = crate::state::display_path(&cwd);
+                            std::path::Path::new(&shown)
                                 .file_name()
                                 .map(|name| name.to_string_lossy().to_string())
                                 .filter(|name| !name.trim().is_empty())
-                                .unwrap_or_else(|| cwd.clone())
+                                .unwrap_or(shown)
                         };
                         // The project tray is the reference's short list of
                         // project folders, not a directory browser: the
@@ -453,27 +451,23 @@ impl RootView {
                             {
                                 continue;
                             }
-                            project_paths.push((
-                                workspace.path.clone(),
-                                workspace.display_title(),
-                            ));
+                            project_paths.push((workspace.path.clone(), workspace.display_title()));
                         }
                         if !cwd.trim().is_empty()
                             && !project_paths.iter().any(|(path, _)| path == &cwd)
                         {
                             project_paths.insert(0, (cwd.clone(), ctx.dir_label.clone()));
                         }
-                        ctx.dir_ids = project_paths
-                            .iter()
-                            .map(|(path, _)| path.clone())
-                            .collect();
-                        ctx.dir_ids.push(crate::ui::COMPOSER_NEW_PROJECT.to_string());
-                        ctx.dir_ids.push(crate::ui::COMPOSER_CLEAR_PROJECT.to_string());
+                        ctx.dir_ids = project_paths.iter().map(|(path, _)| path.clone()).collect();
+                        ctx.dir_ids
+                            .push(crate::ui::COMPOSER_NEW_PROJECT.to_string());
+                        ctx.dir_ids
+                            .push(crate::ui::COMPOSER_CLEAR_PROJECT.to_string());
                         ctx.dir_items = project_paths
                             .iter()
                             .map(|(path, label)| {
-                                let mut item = PopupMenuItem::new(label.clone())
-                                    .with_icon("folder");
+                                let mut item =
+                                    PopupMenuItem::new(label.clone()).with_icon("folder");
                                 if path == &cwd {
                                     item = item.selected();
                                 }
@@ -486,14 +480,17 @@ impl RootView {
                         // binds a directory from the OS panel. Each is a
                         // sentinel id the picker handler recognises before it
                         // treats the value as a path.
-                        ctx.dir_ids.push(crate::ui::pickers::NEW_PROJECT_ROW.to_string());
+                        ctx.dir_ids
+                            .push(crate::ui::pickers::NEW_PROJECT_ROW.to_string());
                         ctx.dir_items.push(
                             PopupMenuItem::new("New Project")
                                 .with_icon("project-add")
                                 .with_separator_before(),
                         );
-                        ctx.dir_ids.push(crate::ui::pickers::NO_PROJECT_ROW.to_string());
-                        ctx.dir_items.push(PopupMenuItem::new("No Project").with_icon("file"));
+                        ctx.dir_ids
+                            .push(crate::ui::pickers::NO_PROJECT_ROW.to_string());
+                        ctx.dir_items
+                            .push(PopupMenuItem::new("No Project").with_icon("file"));
                         // The native chooser is the last row: the same
                         // bind-project gesture the old composer pill used, so
                         // the chosen directory is persisted on the conversation
@@ -554,8 +551,7 @@ impl RootView {
                             .with_icon("folder")
                             .as_header()];
                         for row in branch_rows {
-                            let mut item =
-                                PopupMenuItem::new(row.name.clone()).with_icon("branch");
+                            let mut item = PopupMenuItem::new(row.name.clone()).with_icon("branch");
                             if row.current {
                                 item = item.selected();
                             }
@@ -626,6 +622,10 @@ impl RootView {
                 &s.explorer_expanded,
                 explorer_visible,
             );
+            // The sticky root row's disclosure: a tree with any open folder is
+            // expanded, so its chevron and collapse-all control point the way
+            // the next press will move the tree.
+            let explorer_root_expanded = explorer_rows.iter().any(|row| row.is_dir && row.expanded);
             // Every file view on screen reads its file here, once — when the
             // file changed — instead of per frame in the element tree, and the
             // same pass highlights the lines it just read. Only the active
@@ -677,30 +677,48 @@ impl RootView {
             // Every review pane on screen reads its repository's changes here,
             // under the pickers' short cache: the panel is rebuilt every frame,
             // and one `git diff` per frame would make the app wait on the disk.
-            let pane_diffs: HashMap<u64, Option<Rc<crate::ui::pickers::DiffDetail>>> = {
-                let mut wanted = Vec::new();
+            // The panes that draw the review this frame. A diff leaf owns its
+            // own comparison; the side-panel Review tab draws the ACTIVE pane's
+            // review (and keeps the pane it was opened from), and neither is
+            // necessarily a diff leaf. Both the read and the highlight-job pass
+            // walk this one list, so a card in the side panel gets its colour
+            // exactly like a card in a split diff pane.
+            let review_panes: Vec<(u64, String)> = {
+                let mut panes: Vec<(u64, String)> = Vec::new();
                 if let Some(space) = s.spaces.get(s.active_space) {
                     let mut leaves = Vec::new();
                     space.root.diff_leaves(&mut leaves);
-                    for (id, cwd) in leaves {
-                        let generation = *s.pane_controls(id).diff_refresh.borrow();
-                        wanted.push((id, cwd, generation));
+                    panes.extend(leaves);
+                }
+                if s.active_side_tab_kind() == crate::state::SideTabKind::Review {
+                    if let Some((pane, cwd)) = s.side_review.clone() {
+                        if !panes.iter().any(|(id, _)| *id == pane) {
+                            panes.push((pane, cwd));
+                        }
                     }
-                    // Q: the side-panel Review tab reads its source pane's
-                    // directory without adding a diff pane to the layout.
-                    if s.active_side_tab_kind() == crate::state::SideTabKind::Review {
-                        if let Some((pane, cwd)) = s.side_review.clone() {
-                            if !wanted.iter().any(|(id, _, _)| *id == pane) {
-                                let generation = *s.pane_controls(pane).diff_refresh.borrow();
-                                wanted.push((pane, cwd, generation));
-                            }
+                    let active = s.active_pane_id;
+                    if !panes.iter().any(|(id, _)| *id == active) {
+                        let cwd = s
+                            .pane_sessions
+                            .get(&active)
+                            .map(|session| session.path.clone())
+                            .filter(|path| !path.trim().is_empty())
+                            .unwrap_or_else(|| s.composer_path.clone());
+                        if !cwd.trim().is_empty() {
+                            panes.push((active, cwd));
                         }
                     }
                 }
+                panes
+            };
+            let pane_diffs: HashMap<u64, Option<Rc<crate::ui::pickers::DiffDetail>>> = {
                 let mut pickers = self.pickers.borrow_mut();
-                wanted
-                    .into_iter()
-                    .map(|(id, cwd, generation)| (id, pickers.diff_detail(&cwd, generation)))
+                review_panes
+                    .iter()
+                    .map(|(id, cwd)| {
+                        let generation = *s.pane_controls(*id).diff_refresh.borrow();
+                        (*id, pickers.diff_detail(cwd, generation))
+                    })
                     .collect()
             };
             // The changed files the review panes last laid out. Only those are
@@ -710,45 +728,42 @@ impl RootView {
             let pane_diff_editors = {
                 let mut editors_wanted: Vec<(u64, String)> = Vec::new();
                 let mut cards_wanted: Vec<(u64, String)> = Vec::new();
-                if let Some(space) = s.spaces.get(s.active_space) {
-                    let mut leaves = Vec::new();
-                    space.root.diff_leaves(&mut leaves);
-                    for (id, _cwd) in leaves {
-                        let Some(Some(detail)) = pane_diffs.get(&id) else {
-                            continue;
-                        };
-                        let visible = s.pane_controls(id).diff_visible.borrow().clone();
-                        let editing = s.pane_controls(id).diff_editing.borrow().clone();
-                        let mut paths = visible;
-                        if paths.is_empty() {
-                            // The first frame has no measured boxes yet: take
-                            // the first few files so the list opens with their
-                            // text instead of a row of placeholders.
-                            paths = detail
-                                .files
-                                .iter()
-                                .filter(|file| !file.binary && !file.truncated)
-                                .take(4)
-                                .map(|file| file.absolute_path.clone())
-                                .collect();
-                        }
-                        for path in paths {
-                            // A file showing its whole text needs the read; a
-                            // card needs only its changed lines coloured. Both
-                            // sides ask the pane which body it draws, so the
-                            // read and the paint agree on one answer.
-                            let shows_editor = detail
-                                .files
-                                .iter()
-                                .find(|file| file.absolute_path == path)
-                                .is_some_and(|file| {
-                                    crate::ui::diff_panel::file_shows_editor(file, &editing)
-                                });
-                            if shows_editor {
-                                editors_wanted.push((id, path));
-                            } else {
-                                cards_wanted.push((id, path));
-                            }
+                for (id, _cwd) in &review_panes {
+                    let id = *id;
+                    let Some(Some(detail)) = pane_diffs.get(&id) else {
+                        continue;
+                    };
+                    let visible = s.pane_controls(id).diff_visible.borrow().clone();
+                    let editing = s.pane_controls(id).diff_editing.borrow().clone();
+                    let mut paths = visible;
+                    if paths.is_empty() {
+                        // The first frame has no measured boxes yet: take
+                        // the first few files so the list opens with their
+                        // text instead of a row of placeholders.
+                        paths = detail
+                            .files
+                            .iter()
+                            .filter(|file| !file.binary && !file.truncated)
+                            .take(4)
+                            .map(|file| file.absolute_path.clone())
+                            .collect();
+                    }
+                    for path in paths {
+                        // A file showing its whole text needs the read; a
+                        // card needs only its changed lines coloured. Both
+                        // sides ask the pane which body it draws, so the
+                        // read and the paint agree on one answer.
+                        let shows_editor = detail
+                            .files
+                            .iter()
+                            .find(|file| file.absolute_path == path)
+                            .is_some_and(|file| {
+                                crate::ui::diff_panel::file_shows_editor(file, &editing)
+                            });
+                        if shows_editor {
+                            editors_wanted.push((id, path));
+                        } else {
+                            cards_wanted.push((id, path));
                         }
                     }
                 }
@@ -816,6 +831,9 @@ impl RootView {
                 browser_url: s.browser_url.clone(),
                 browser_url_draft: s.browser_url_draft.clone(),
                 browser_url_focused: s.browser_url_focused.clone(),
+                browser_url_caret: s.browser_url_caret.clone(),
+                browser_url_scroll: s.browser_url_scroll.clone(),
+                browser_url_select_all: s.browser_url_select_all.clone(),
                 browser_title,
                 browser_favicon,
                 review_rail_width: s.review_rail_width.clone(),
@@ -966,7 +984,9 @@ impl RootView {
                 },
                 explorer_root: explorer_root.clone(),
                 explorer_rows,
+                explorer_root_expanded,
                 explorer_hover: s.explorer_hover.clone(),
+                review_hover: s.review_hover.clone(),
                 sidebar_hover_row: s.sidebar_hover_row.clone(),
                 sidebar_focus_row: s.sidebar_focus_row.clone(),
                 sidebar_menu_open: s.sidebar_menu_open.clone(),
@@ -977,6 +997,7 @@ impl RootView {
                 automations_new_menu_open: s.automations_new_menu_open.clone(),
                 automations_highlight: s.automations_highlight,
                 customizations_open: s.customizations_open,
+                plugins_page: s.plugins_page.clone(),
                 project_menu_open: s.project_menu_open.clone(),
                 changed_files_open: s.changed_files_open.clone(),
                 settings_overlay_open: s.settings_overlay_open,
@@ -995,6 +1016,17 @@ impl RootView {
                 side_file_tree_open: s.side_file_tree_open,
                 side_file_tree_width: s.side_file_tree_width.clone(),
                 side_file_tree_resizing: s.side_file_tree_resizing.clone(),
+                file_find_open: s.file_find_open,
+                file_find_query: s.file_find_query.clone(),
+                file_find_case_sensitive: s.file_find_case_sensitive,
+                file_find_whole_word: s.file_find_whole_word,
+                file_find_regex: s.file_find_regex,
+                file_find_current: s.file_find_current,
+                file_find_focus: s.file_find_focus,
+                file_find_caret: s.file_find_caret,
+                file_find_scroll: s.file_find_scroll,
+                file_find_total: s.file_find_total.clone(),
+                file_find_scroll_pending: s.file_find_scroll_pending.clone(),
                 recent_files: s.recent_files.clone(),
                 file_spotlight_open: s.file_spotlight_open,
                 file_spotlight_query: s.file_spotlight_query.clone(),
@@ -1034,6 +1066,8 @@ impl RootView {
                     keys.sort();
                     keys
                 },
+                overview_section_page: s.overview_section_page.clone(),
+                overview_focus_key: s.overview_focus_key.clone(),
                 overview_scroll: s.overview_scroll.clone(),
                 space_rename_editing: s.space_rename_editing,
                 command_held: s.command_held,

@@ -159,6 +159,20 @@ fn a_terminal_command_card_opens_onto_its_scrollable_monospace_output() {
         card_border(&commands).is_some(),
         "the command card is bordered"
     );
+    assert!(
+        !commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawIcon { name, .. } if name == "terminal"
+        )),
+        "the terminal card's command header draws no tool-type glyph: {commands:?}"
+    );
+    assert!(
+        commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::ClipRect(rect) if (rect.height() - 18.0).abs() < 0.01
+        )),
+        "the command header is a one-line clipped box"
+    );
 
     let header = run_origin(&commands, "cargo test -p goble-ui");
     click_at(&mut bubble, &app, header + vec2f(12.0, 8.0));
@@ -183,6 +197,40 @@ fn a_terminal_command_card_opens_onto_its_scrollable_monospace_output() {
         "the output lives in its own scroll viewport"
     );
     assert_eq!(fold.borrow().get("command-1"), Some(&true));
+}
+
+#[test]
+fn a_long_terminal_command_header_stays_one_clipped_line() {
+    let app = AppContext::default();
+    let long = format!("cargo test -p goble-ui --lib {}", "a".repeat(400));
+    let card = TerminalCommandCard::new("command-long", &long, "ok\n");
+    let mut bubble = ChatMessageBubble::new(
+        ChatRole::Assistant,
+        vec![ChatFragment::terminal_command(card)],
+    );
+    let commands = paint_bubble_at(&mut bubble, &app, 320.0);
+    let clip = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::ClipRect(rect) if (rect.height() - 18.0).abs() < 0.01 => Some(*rect),
+            _ => None,
+        })
+        .expect("the command header paints under its one-line clip");
+    assert!(
+        clip.width() <= 320.0,
+        "the header clip stays inside the card, got {clip:?}"
+    );
+    assert_eq!(
+        commands
+            .iter()
+            .filter(|command| matches!(
+                command,
+                RenderCommand::DrawText { text, .. } if text == &long
+            ))
+            .count(),
+        1,
+        "the long command is drawn once as one clipped line"
+    );
 }
 
 #[test]
@@ -362,7 +410,10 @@ fn a_two_question_card_keeps_padding_for_each_option_block() {
     let commands = paint_bubble(&mut bubble, &app);
     let texts = drawn_texts(&commands);
     for expected in ["Which runtime?", "Which database?", "1. Local", "2. SQLite"] {
-        assert!(texts.iter().any(|text| text == expected), "{expected:?}: {texts:?}");
+        assert!(
+            texts.iter().any(|text| text == expected),
+            "{expected:?}: {texts:?}"
+        );
     }
     let x = |needle: &str| {
         commands
@@ -374,7 +425,11 @@ fn a_two_question_card_keeps_padding_for_each_option_block() {
             .unwrap_or_else(|| panic!("{needle:?} is drawn"))
     };
     for text in ["Which runtime?", "1. Local", "Which database?", "2. SQLite"] {
-        assert!(x(text) >= 12.0, "{text:?} keeps the card inner padding: {}", x(text));
+        assert!(
+            x(text) >= 12.0,
+            "{text:?} keeps the card inner padding: {}",
+            x(text)
+        );
     }
 }
 
@@ -408,12 +463,21 @@ fn an_answered_question_shows_the_question_then_its_answer() {
         "keep it small",
     ] {
         assert_eq!(
-            texts.iter().filter(|text| text.as_str() == expected).count(),
+            texts
+                .iter()
+                .filter(|text| text.as_str() == expected)
+                .count(),
             1,
             "the chain draws {expected:?} exactly once: {texts:?}"
         );
     }
-    for absent in ["Local", "Redis", "Choose a runtime.", "Choose databases.", "Type a note."] {
+    for absent in [
+        "Local",
+        "Redis",
+        "Choose a runtime.",
+        "Choose databases.",
+        "Type a note.",
+    ] {
         assert!(
             !texts.iter().any(|text| text == absent),
             "an answered chain draws no unselected option/prompt: {absent:?}: {texts:?}"

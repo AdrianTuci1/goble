@@ -6,6 +6,11 @@ use crate::color::ColorU;
 /// step away from the surface it sits on.
 const SELECTION_BG_MIX: f32 = 0.55;
 
+/// The Appearance page's default Accent channel. The theme's built-in neutral
+/// accent (`#9a9a9a`) is not what that page shows for an unset accent, so the
+/// live Appearance accent resolves to this blue instead.
+pub const DEFAULT_APPEARANCE_ACCENT: u32 = 0x2f71e3;
+
 /// A complete theme for Goble UI.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Theme {
@@ -230,6 +235,22 @@ impl Theme {
     /// Resolve the accent color to a concrete [`ColorU`].
     pub fn accent_color(&self) -> ColorU {
         self.accent.color()
+    }
+
+    /// The live Appearance accent: the custom accent the Appearance page wrote
+    /// when one is set, otherwise the preset accent, and the page's own default
+    /// blue instead of the neutral built-in `Accent` token. Accent-driven chat
+    /// runs, chips, sidebar folders and toggles all read this one value so a
+    /// custom accent changes them together.
+    pub fn live_accent(&self) -> ColorU {
+        self.custom_accent.unwrap_or_else(|| {
+            let base = self.accent.color();
+            if base == ColorU::hex(0x9a9a9a) {
+                ColorU::hex(DEFAULT_APPEARANCE_ACCENT)
+            } else {
+                base
+            }
+        })
     }
 
     /// The palette a terminal paints with: the theme's own text, background and
@@ -797,32 +818,24 @@ mod tests {
     fn secondary_is_derived_near_the_background_and_ignores_a_stale_value() {
         let bg = ColorU::hex(0x101418);
         let stale = ColorU::hex(0xff00ff);
-        let theme = Theme::dark().with_overrides(
-            None,
-            Some(stale),
-            None,
-            Some(bg),
-            None,
-        );
+        let theme = Theme::dark().with_overrides(None, Some(stale), None, Some(bg), None);
         let secondary = theme.secondary.expect("derived secondary");
         assert_ne!(secondary, stale, "the manual secondary is ignored");
         assert_ne!(secondary, bg, "the split still has two tones");
         let delta = (secondary.r as i32 - bg.r as i32).abs()
             + (secondary.g as i32 - bg.g as i32).abs()
             + (secondary.b as i32 - bg.b as i32).abs();
-        assert!(delta > 0 && delta < 80, "secondary stays near background: {delta}");
+        assert!(
+            delta > 0 && delta < 80,
+            "secondary stays near background: {delta}"
+        );
         assert_eq!(
             theme.color(ColorToken::Surface),
             secondary,
             "panels use the derived tone"
         );
-        let moved = Theme::dark().with_overrides(
-            None,
-            None,
-            None,
-            Some(ColorU::hex(0x20262e)),
-            None,
-        );
+        let moved =
+            Theme::dark().with_overrides(None, None, None, Some(ColorU::hex(0x20262e)), None);
         assert_ne!(
             moved.secondary.expect("derived secondary"),
             secondary,
@@ -863,6 +876,30 @@ mod tests {
     #[test]
     fn accent_color_resolves() {
         assert_eq!(AccentColor::Blue.color(), ColorU::hex(0x9a9a9a));
+    }
+
+    /// The live Appearance accent is the page's default blue when no custom
+    /// accent is set, the custom colour when one is, and it is not the neutral
+    /// built-in `Accent` token.
+    #[test]
+    fn the_live_accent_is_the_appearance_default_or_the_custom_colour() {
+        for theme in [Theme::dark(), Theme::light()] {
+            assert_eq!(
+                theme.live_accent(),
+                ColorU::hex(DEFAULT_APPEARANCE_ACCENT),
+                "{}: unset accent resolves to the Appearance default blue",
+                theme.name
+            );
+            assert_ne!(
+                theme.live_accent(),
+                theme.color(ColorToken::Accent),
+                "{}: the live accent is not the neutral built-in token",
+                theme.name
+            );
+        }
+        let custom = ColorU::hex(0xef4444);
+        let theme = Theme::dark().with_overrides(None, None, Some(custom), None, None);
+        assert_eq!(theme.live_accent(), custom);
     }
 
     /// A selection band is a tint, not a solid accent strip: the accent pulled

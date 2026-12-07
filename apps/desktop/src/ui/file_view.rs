@@ -58,16 +58,16 @@ const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_LINES: usize = 2_000;
 /// How many monospace digits the line-number gutter reserves. The number is
 /// padded to it, so the columns line up under a monospace face.
-const GUTTER_DIGITS: usize = 5;
+pub const GUTTER_DIGITS: usize = 5;
 /// The size the file's own lines are drawn at, and their line box.
-const LINE_FONT_SIZE: f32 = 12.0;
-const LINE_HEIGHT: f32 = 1.35;
+pub const LINE_FONT_SIZE: f32 = 12.0;
+pub const LINE_HEIGHT: f32 = 1.35;
 /// One line's box: what a row of the body is laid out at, and so what a spacer
 /// standing in for a line the pane is not drawing has to take. A highlighted
 /// row's `Code` measures `ceil(LINE_FONT_SIZE * LINE_HEIGHT)` and a plain row's
 /// `Text` measures that line box unrounded, so the plain body is held to this
 /// height — one row of either kind measures exactly this, which a test pins.
-const LINE_BOX: f32 = 17.0;
+pub const LINE_BOX: f32 = 17.0;
 /// How many lines the read-only body draws before the pane has reported a
 /// viewport to size itself against. The first frame has no measurement, so it
 /// draws a screenful for the tallest pane; the frame after draws what fits.
@@ -179,6 +179,15 @@ impl FileContent {
     /// line the body shows.
     pub(crate) fn runs(&self) -> Option<&Rc<Vec<HighlightedLine>>> {
         self.runs.as_ref()
+    }
+
+    /// The text lines the view draws, for the Find bar. `None` for an image or
+    /// a file that is not text.
+    pub(crate) fn lines(&self) -> Option<&[String]> {
+        match &self.body {
+            FileBody::Lines { shown, .. } => Some(shown),
+            _ => None,
+        }
     }
 }
 
@@ -1204,7 +1213,7 @@ pub(crate) fn build_file_view(
     pane_id: u64,
     path: &str,
 ) -> Box<dyn Element> {
-    build_file_view_impl(app, state, actions, pane_id, path, true, true)
+    build_file_view_impl(app, state, actions, pane_id, path, true, true, None)
 }
 
 /// 770: the same file surface without its own header, for the floating window
@@ -1216,7 +1225,7 @@ pub(crate) fn build_file_view_without_header(
     pane_id: u64,
     path: &str,
 ) -> Box<dyn Element> {
-    build_file_view_impl(app, state, actions, pane_id, path, false, true)
+    build_file_view_impl(app, state, actions, pane_id, path, false, true, None)
 }
 
 /// 937: the side-panel file tab's viewer. It is the headerless surface with no
@@ -1230,8 +1239,9 @@ pub(crate) fn build_side_file_view(
     actions: &UiActions,
     pane_id: u64,
     path: &str,
+    find: Option<&super::file_find::FindView>,
 ) -> Box<dyn Element> {
-    build_file_view_impl(app, state, actions, pane_id, path, false, false)
+    build_file_view_impl(app, state, actions, pane_id, path, false, false, find)
 }
 
 /// The side panel's formatted Markdown artifact view.
@@ -1265,6 +1275,9 @@ pub(crate) fn build_artifact_view(
                     ChatAction::OpenUrl(url) => (on_url.borrow_mut())(url),
                     ChatAction::CopyText(text) => (on_copy.borrow_mut())(text),
                     ChatAction::OpenFile(path) => (on_file.borrow_mut())(path),
+                    // A Markdown artifact has no composer of its own; its
+                    // fenced blocks stay copyable but not mentionable.
+                    ChatAction::InsertCodeBlock { .. } => {}
                     _ => {}
                 },
             );
@@ -1303,6 +1316,7 @@ fn build_file_view_impl(
     path: &str,
     show_header: bool,
     wrapper_pad: bool,
+    find: Option<&super::file_find::FindView>,
 ) -> Box<dyn Element> {
     let sm = app.theme.spacing_px(SpacingToken::Sm);
     let file = state.pane_files.get(&pane_id);
@@ -1315,18 +1329,29 @@ fn build_file_view_impl(
         .filter(|buffer| buffer.borrow().editable())
         .cloned();
     let body = match &editing {
-        Some(buffer) => editor_view(
+        // 1300: the Find bar is a read mode over the code. While it is open the
+        // pane draws the read-only highlighted body, where the match bands can
+        // sit under the syntax runs; closing the bar brings the editor back.
+        Some(buffer) if find.is_none() => editor_view(
             state,
             pane_id,
             buffer,
             file.and_then(|file| file.runs.as_ref()),
         ),
-        None => match file {
+        _ => match file {
             Some(FileContent {
                 body: FileBody::Lines { shown, total },
                 runs,
                 ..
-            }) => lines_view(app, state, pane_id, Rc::clone(shown), runs.as_ref(), *total),
+            }) => lines_view(
+                app,
+                state,
+                pane_id,
+                Rc::clone(shown),
+                runs.as_ref(),
+                *total,
+                find,
+            ),
             // 939: an image is fitted to the tab, with no wrapper inset and no
             // scroll range of its own — the viewport is its frame.
             Some(FileContent {
@@ -1596,7 +1621,17 @@ fn file_title(
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
             .with_spacing(6.0);
         for file in &files {
-            row = row.with_child(file_chip(app, actions, pane_id, file, file == path));
+            let chip = file_chip(app, actions, pane_id, file, file == path);
+            // 1359: every file chip in the pane's topbar is a surface of that
+            // file, so its own secondary press opens the shared path menu.
+            let on_menu = actions.on_file_menu.clone();
+            let menu_path = file.clone();
+            row = row.with_child(super::file_menu::context_click(
+                chip,
+                Rc::new(RefCell::new(move |at| {
+                    (on_menu.borrow_mut())(menu_path.clone(), menu_path.clone(), at);
+                })),
+            ));
         }
         if let Some(detail) = detail {
             row = row.with_child(
@@ -1682,7 +1717,16 @@ fn file_title(
                 .finish(),
         );
     }
-    row.finish()
+    // 1359: the open file's topbar is a surface of the file, so a secondary
+    // press on its title opens Copy file path / Show in Finder.
+    let on_menu = actions.on_file_menu.clone();
+    let menu_path = path.to_string();
+    super::file_menu::context_click(
+        row.finish(),
+        Rc::new(RefCell::new(move |at| {
+            (on_menu.borrow_mut())(menu_path.clone(), menu_path.clone(), at);
+        })),
+    )
 }
 
 /// One file in a pane's chip row. The file the pane shows is filled in and
@@ -2134,6 +2178,7 @@ fn lines_view(
     lines: Rc<Vec<String>>,
     runs: Option<&Rc<Vec<HighlightedLine>>>,
     total: usize,
+    find: Option<&super::file_find::FindView>,
 ) -> Box<dyn Element> {
     let window = drawn_window(state, pane_id, lines.len());
     let mut list = Flex::column()
@@ -2150,7 +2195,8 @@ fn lines_view(
         let runs = runs
             .and_then(|runs| runs.get(index))
             .filter(|runs| !runs.is_empty());
-        list = list.with_child(line_row(app, index + 1, line, runs));
+        let matches = find.map(|find| find.line_matches(index)).unwrap_or(&[]);
+        list = list.with_child(line_row(app, index + 1, line, runs, matches));
     }
     if window.end < lines.len() {
         list = list.with_child(filler(lines.len() - window.end));
@@ -2189,6 +2235,7 @@ fn line_row(
     number: usize,
     line: &str,
     runs: Option<&HighlightedLine>,
+    matches: &[(usize, usize, bool)],
 ) -> Box<dyn Element> {
     let text: Box<dyn Element> = match runs {
         // One line's runs are one entry of the lines `Code` paints.
@@ -2204,6 +2251,13 @@ fn line_row(
             .with_theme_color(ColorToken::Text, app)
             .with_max_lines(1)
             .finish(),
+    };
+    // The Find bar's matches paint as a selection band under the ordinary run,
+    // so the syntax colours above them stay the file's own.
+    let text: Box<dyn Element> = if matches.is_empty() {
+        text
+    } else {
+        super::file_find::highlight_line(app, line, text, matches)
     };
     // `Code` rounds a line box up to a whole pixel and `Text` does not, so a
     // plain line would advance a fraction short of a highlighted one and walk
@@ -3222,8 +3276,8 @@ mod tests {
         let constraint = SizeConstraint::loose(Vector2F::new(600.0, 400.0));
         let mut ctx = LayoutContext;
 
-        let mut plain = line_row(&app, 1, line, None);
-        let mut highlighted = line_row(&app, 1, line, Some(&runs[0]));
+        let mut plain = line_row(&app, 1, line, None, &[]);
+        let mut highlighted = line_row(&app, 1, line, Some(&runs[0]), &[]);
         assert_eq!(
             plain.layout(constraint, &mut ctx, &app).y,
             LINE_BOX,

@@ -23,12 +23,13 @@ const CODE_BG_PAD: f32 = 1.5;
 /// The code chip's corner radius. Small enough to read as a highlight rather
 /// than a control, rounded enough to match the reference's pill.
 const CODE_BG_RADIUS: f32 = 4.0;
-/// How far the accent is pulled toward the bubble before it becomes a code
-/// chip's fill. This is deliberately heavy: the chip is a quiet highlight under
-/// accent ink, not a second accent surface. The base is the bubble's own
-/// background (the user bubble's raised surface, or the assistant's content
-/// background), so the tint sits on the surface it is drawn over.
-pub const CODE_CHIP_BG_MIX: f32 = 0.86;
+/// How far the live Appearance accent is pulled toward the bubble before it
+/// becomes a code chip's fill. This is deliberately heavy: the chip is a quiet
+/// highlight under readable accent ink, not a second accent surface. The base
+/// is the bubble's own background (the user bubble's raised surface, or the
+/// assistant's content background), so the tint sits on the surface it is
+/// drawn over.
+pub const CODE_CHIP_BG_MIX: f32 = crate::elements::accent::CHIP_BG_MIX;
 /// The room between an inline glyph and the run it leads.
 const ICON_GAP: f32 = 4.0;
 
@@ -417,13 +418,8 @@ impl Element for InlineText {
             // applied only where a style boundary starts a new run (see
             // `align_after_last_run`), which is cheap and leaves the wrap
             // budget alone.
-            let advance = advance_width(
-                &text,
-                self.font_size,
-                span.weight,
-                span.family,
-                span.italic,
-            );
+            let advance =
+                advance_width(&text, self.font_size, span.weight, span.family, span.italic);
             let budget = advance;
 
             if is_space {
@@ -603,7 +599,10 @@ impl Element for InlineText {
                 .get(index + 1)
                 .is_none_or(|next| (next.y - placed[index].y).abs() >= 0.5);
             let run = &mut placed[index];
-            if last_on_line && !run.over_wide && run.span.icon.is_none() && !run.span.text.is_empty()
+            if last_on_line
+                && !run.over_wide
+                && run.span.icon.is_none()
+                && !run.span.text.is_empty()
             {
                 run.width = advance_width_exact(
                     &run.span.text,
@@ -792,14 +791,20 @@ impl Element for InlineText {
     }
 }
 
-/// The fill a code chip draws on `background`: the theme accent pulled heavily
-/// toward the surface the chip sits on. The result keeps the accent's hue while
-/// losing most of its saturation, which is what makes the chip read as a tint
-/// rather than a grey band.
-pub fn code_chip_background(app: &AppContext, background: ColorU) -> ColorU {
-    app.theme
-        .color(ColorToken::Accent)
-        .mix(&background, CODE_CHIP_BG_MIX)
+/// The fill a code chip draws on `surface`: the live Appearance accent pulled
+/// heavily toward the surface the chip sits on. The result keeps the accent's
+/// hue while losing most of its saturation, which is what makes the chip read
+/// as a tint rather than a grey band. A custom accent from Settings follows
+/// through the same call.
+pub fn code_chip_background(app: &AppContext, surface: ColorU) -> ColorU {
+    crate::elements::accent::chip_fill(app, surface)
+}
+
+/// The ink a code chip draws over `surface`: the live accent when it is already
+/// readable on the chip's tinted fill, otherwise the smallest mix toward the
+/// theme's text that reaches AA contrast. The hue stays in the accent family.
+pub fn code_chip_ink(app: &AppContext, surface: ColorU) -> ColorU {
+    crate::elements::accent::readable_accent(app, code_chip_background(app, surface))
 }
 
 /// Resolve an inline span's style to a renderable [`TextSpan`] using theme colors.
@@ -819,23 +824,15 @@ pub fn resolve_span(
         FontWeight::Regular
     };
     let (family, color, background) = if is_code {
-        // Code is the accent's chip: mono glyphs in the accent ink on an accent
-        // tint pulled heavily toward the surface beneath it. A plain colour
-        // made a path look like a link; the tint is what makes it a chip.
-        (
-            FontFamily::Mono,
-            app.theme.color(ColorToken::Accent),
-            Some(code_chip_background(
-                app,
-                app.theme.color(ColorToken::ContentBg),
-            )),
-        )
+        // Code is the live accent's chip: mono glyphs in a readable accent ink
+        // on an accent tint pulled heavily toward the surface beneath it. A
+        // plain colour made a path look like a link; the tint is what makes it
+        // a chip.
+        let surface = app.theme.color(ColorToken::ContentBg);
+        let fill = code_chip_background(app, surface);
+        (FontFamily::Mono, code_chip_ink(app, surface), Some(fill))
     } else if is_link {
-        (
-            FontFamily::System,
-            app.theme.color(ColorToken::Accent),
-            None,
-        )
+        (FontFamily::System, app.theme.live_accent(), None)
     } else {
         (FontFamily::System, app.theme.color(ColorToken::Text), None)
     };
@@ -1114,115 +1111,123 @@ mod tests {
 
     /// A code chip is the line box the words beside it sit on: its top and
     /// bottom are the line's, its centre is the line's centre, its ink is the
-    /// theme accent and its fill is the accent pulled heavily toward the
-    /// bubble. Both a paragraph's words and its chips share one baseline.
+    /// live accent made readable on the chip's fill, and its fill is that
+    /// accent pulled heavily toward the bubble. Both a paragraph's words and
+    /// its chips share one baseline. Default and custom accents both resolve.
     #[test]
     fn a_code_chip_sits_on_the_text_line_in_accent_ink_and_tint() {
-        for theme in [crate::theme::Theme::dark(), crate::theme::Theme::light()] {
-            let app = AppContext {
-                theme,
-                ..AppContext::default()
-            };
-            let accent = app.theme.color(ColorToken::Accent);
-            let expected_fill = code_chip_background(&app, app.theme.color(ColorToken::ContentBg));
-            let spans = vec![
-                TextSpan::plain("Run "),
-                resolve_span("cargo test".into(), false, false, true, false, &app),
-                TextSpan::plain(", then open "),
-                resolve_span("src/main.rs:42".into(), false, false, true, false, &app),
-                TextSpan::plain(" — punctuation, done."),
-            ];
-            let mut inline = InlineText::new(spans)
-                .with_font_size(14.0)
-                .with_line_height(24.0 / 14.0);
-            inline.layout(
-                SizeConstraint::loose(vec2f(800.0, 200.0)),
-                &mut LayoutContext::default(),
-                &app,
-            );
-            let line_h = 14.0 * (24.0 / 14.0);
-            let line_y = inline.placed.first().expect("the paragraph is placed").y;
-            let code = inline
-                .placed
-                .iter()
-                .find(|placed| placed.span.text == "cargo test")
-                .expect("the code run is placed");
-            let (code_x, code_width, code_color, code_background) = (
-                code.x,
-                code.width,
-                code.span.color,
-                code.span.background,
-            );
-            assert_eq!(code.y, line_y, "the chip's text shares the line top");
-            assert_eq!(code_color, accent, "the chip's text is the accent ink");
-            assert_eq!(
-                code_background,
-                Some(expected_fill),
-                "the chip's fill is the accent tint over the content background"
-            );
-            for placed in &inline.placed {
+        for base in [crate::theme::Theme::dark(), crate::theme::Theme::light()] {
+            for accent in [None, Some(ColorU::hex(0x8b5cf6))] {
+                let mut theme = base.clone();
+                theme.custom_accent = accent;
+                let app = AppContext {
+                    theme,
+                    ..AppContext::default()
+                };
+                let expected_fill =
+                    code_chip_background(&app, app.theme.color(ColorToken::ContentBg));
+                let expected_ink = code_chip_ink(&app, app.theme.color(ColorToken::ContentBg));
+                assert!(
+                    expected_ink.contrast_ratio(&expected_fill)
+                        >= crate::elements::accent::MIN_ACCENT_CONTRAST,
+                    "{}: the chip ink is readable on its fill",
+                    app.theme.name
+                );
+                let spans = vec![
+                    TextSpan::plain("Run "),
+                    resolve_span("cargo test".into(), false, false, true, false, &app),
+                    TextSpan::plain(", then open "),
+                    resolve_span("src/main.rs:42".into(), false, false, true, false, &app),
+                    TextSpan::plain(" — punctuation, done."),
+                ];
+                let mut inline = InlineText::new(spans)
+                    .with_font_size(14.0)
+                    .with_line_height(24.0 / 14.0);
+                inline.layout(
+                    SizeConstraint::loose(vec2f(800.0, 200.0)),
+                    &mut LayoutContext::default(),
+                    &app,
+                );
+                let line_h = 14.0 * (24.0 / 14.0);
+                let line_y = inline.placed.first().expect("the paragraph is placed").y;
+                let code = inline
+                    .placed
+                    .iter()
+                    .find(|placed| placed.span.text == "cargo test")
+                    .expect("the code run is placed");
+                let (code_x, code_width, code_color, code_background) =
+                    (code.x, code.width, code.span.color, code.span.background);
+                assert_eq!(code.y, line_y, "the chip's text shares the line top");
                 assert_eq!(
-                    placed.y, line_y,
-                    "a one-line paragraph keeps every run on the same line"
+                    code_color, expected_ink,
+                    "the chip's text is the readable live-accent ink"
+                );
+                assert_eq!(
+                    code_background,
+                    Some(expected_fill),
+                    "the chip's fill is the accent tint over the content background"
+                );
+                for placed in &inline.placed {
+                    assert_eq!(
+                        placed.y, line_y,
+                        "a one-line paragraph keeps every run on the same line"
+                    );
+                }
+
+                let mut element: Box<dyn Element> = Box::new(inline);
+                let commands =
+                    crate::test_util::render_element(&mut element, vec2f(800.0, 200.0), &app);
+                let (rect, radius) = commands
+                    .iter()
+                    .find_map(|command| match command {
+                        RenderCommand::FillRect {
+                            rect,
+                            color,
+                            corner_radius,
+                        } if *color == expected_fill => Some((*rect, *corner_radius)),
+                        _ => None,
+                    })
+                    .expect("the chip paints its tinted fill");
+                assert_eq!(radius, CODE_BG_RADIUS, "the chip is rounded");
+                assert_eq!(
+                    rect.min_y(),
+                    line_y,
+                    "the chip starts on the text line's own top edge"
+                );
+                assert!(
+                    rect.min_y() >= line_y - 0.01 && rect.max_y() <= line_y + line_h + 0.01,
+                    "the chip never drops below its line: {rect:?} against {line_y}..{}",
+                    line_y + line_h
+                );
+                assert!(
+                    rect.height() < line_h,
+                    "the chip is snug around the text, not the whole line box: {rect:?}"
+                );
+                assert_eq!(
+                    rect.center().x,
+                    code_x + code_width / 2.0,
+                    "the chip keeps symmetric room on both sides of the run"
+                );
+                assert_eq!(
+                    rect.width(),
+                    code_width + CODE_BG_PAD * 2.0,
+                    "the chip hugs the run with the same inset on each side"
+                );
+                let text_origin = commands
+                    .iter()
+                    .find_map(|command| match command {
+                        RenderCommand::DrawText { origin, text, .. } if text == "cargo test" => {
+                            Some(*origin)
+                        }
+                        _ => None,
+                    })
+                    .expect("the code run draws");
+                assert_eq!(
+                    text_origin.x,
+                    rect.min_x() + CODE_BG_PAD,
+                    "the glyphs keep the same inset from the chip's left edge"
                 );
             }
-
-            let mut element: Box<dyn Element> = Box::new(inline);
-            let commands = crate::test_util::render_element(
-                &mut element,
-                vec2f(800.0, 200.0),
-                &app,
-            );
-            let (rect, radius) = commands
-                .iter()
-                .find_map(|command| match command {
-                    RenderCommand::FillRect {
-                        rect,
-                        color,
-                        corner_radius,
-                    } if *color == expected_fill => Some((*rect, *corner_radius)),
-                    _ => None,
-                })
-                .expect("the chip paints its tinted fill");
-            assert_eq!(radius, CODE_BG_RADIUS, "the chip is rounded");
-            assert_eq!(
-                rect.min_y(),
-                line_y,
-                "the chip starts on the text line's own top edge"
-            );
-            assert!(
-                rect.min_y() >= line_y - 0.01 && rect.max_y() <= line_y + line_h + 0.01,
-                "the chip never drops below its line: {rect:?} against {line_y}..{}",
-                line_y + line_h
-            );
-            assert!(
-                rect.height() < line_h,
-                "the chip is snug around the text, not the whole line box: {rect:?}"
-            );
-            assert_eq!(
-                rect.center().x,
-                code_x + code_width / 2.0,
-                "the chip keeps symmetric room on both sides of the run"
-            );
-            assert_eq!(
-                rect.width(),
-                code_width + CODE_BG_PAD * 2.0,
-                "the chip hugs the run with the same inset on each side"
-            );
-            let text_origin = commands
-                .iter()
-                .find_map(|command| match command {
-                    RenderCommand::DrawText { origin, text, .. } if text == "cargo test" => {
-                        Some(*origin)
-                    }
-                    _ => None,
-                })
-                .expect("the code run draws");
-            assert_eq!(
-                text_origin.x,
-                rect.min_x() + CODE_BG_PAD,
-                "the glyphs keep the same inset from the chip's left edge"
-            );
         }
     }
 

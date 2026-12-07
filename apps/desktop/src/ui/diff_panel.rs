@@ -24,12 +24,11 @@ use std::rc::Rc;
 
 use goble_ui::color::ColorU;
 use goble_ui::elements::{
-    popover,
-    AppContext, Axis, Border, Button, ButtonVariant, ConstrainedBox, Container, CrossAxisAlignment,
-    Divider, EdgeInsets, Element, Empty, Expanded, Fill, Flex, HoverRow, Icon, IconButton,
-    KeyHandler, LayoutContext, MainAxisAlignment, MainAxisSize, PaintContext, Point, PopupMenu,
-    PopupMenuItem, PopupMenuPosition, ReviewTab, ReviewTabFile, Scrollable, SizeConstraint, Stack,
-    Text, TextArea, TextInput, Tooltip, TooltipPosition, TopbarButton,
+    popover, AppContext, Axis, Border, Button, ButtonVariant, ConstrainedBox, Container,
+    CrossAxisAlignment, Divider, EdgeInsets, Element, Empty, Expanded, Fill, Flex, HoverRow, Icon,
+    IconButton, KeyHandler, LayoutContext, MainAxisAlignment, MainAxisSize, PaintContext, Point,
+    PopupMenu, PopupMenuItem, PopupMenuPosition, Rect, ReviewTab, ReviewTabFile, Scrollable,
+    SizeConstraint, Stack, Text, TextArea, TextInput, Tooltip, TooltipPosition, TopbarButton,
 };
 use goble_ui::geometry::{rectf, vec2f, Vector2F};
 use goble_ui::platform::text_atlas::FontWeight;
@@ -40,6 +39,7 @@ use super::file_menu;
 use super::file_view::{DiffEditor, FileKeys};
 use super::pickers::{DiffDetail, DiffFileDetail};
 use super::reviewer;
+use super::split_segment::SplitSegment;
 use super::{DiffPanelAction, UiActions, UiSnapshot};
 
 /// Width of the file list. The panel is a full pane, so the list stays a side
@@ -67,6 +67,11 @@ const STATS_FROM: f32 = 400.0;
 /// Below this width the commit's label would crowd its chevron, so the commit
 /// keeps its check and its tooltip names it.
 const COMPACT_COMMIT: f32 = 280.0;
+/// The side-panel Review rail's share of the panel width, with the two bounds
+/// the real builder clamps it to.
+pub const REVIEW_RAIL_FRACTION: f32 = 0.40;
+pub const REVIEW_RAIL_MIN_WIDTH: f32 = 200.0;
+pub const REVIEW_RAIL_MAX_WIDTH: f32 = 420.0;
 /// The fixed heights the review column is measured in. An in-place editor reads
 /// the scroll region's offset against its own top (its rows are stacked with
 /// every other file's in one region), so each file's top is the sum of the
@@ -74,16 +79,16 @@ const COMPACT_COMMIT: f32 = 280.0;
 /// heights those blocks are laid out at, and a test pins the editor's rows to
 /// the same box the field uses.
 /// DSH's changed-file card header: a 40pt file tile in a 60pt row.
-pub(crate) const FILE_HEADER_HEIGHT: f32 = 31.0;
+pub const FILE_HEADER_HEIGHT: f32 = 31.0;
 const FILE_TILE_SIZE: f32 = 40.0;
 /// The height of the review's controls bar under the pane's topbar, and of the
 /// hairline that separates the two. The bars are the pane's overlay chrome, so
 /// the content column reserves their heights to start below them.
-const TOOLBAR_HEIGHT: f32 = 32.0;
-const TOOLBAR_SEPARATOR_HEIGHT: f32 = 1.0;
+pub const TOOLBAR_HEIGHT: f32 = 32.0;
+pub const TOOLBAR_SEPARATOR_HEIGHT: f32 = 1.0;
 /// The clear space between two file boxes, measured into the next box's top.
-const FILE_BOX_GAP: f32 = 0.0;
-const LIST_PAD_TOP: f32 = 0.0;
+pub const FILE_BOX_GAP: f32 = 0.0;
+pub const LIST_PAD_TOP: f32 = 0.0;
 /// How far above and below the viewport a file box is still built: enough for
 /// a wheel's next frame, so scrolling into a box never shows a hole.
 const VISIBLE_MARGIN: f32 = 320.0;
@@ -94,16 +99,16 @@ const FIRST_FRAME_VIEWPORT: f32 = 760.0;
 /// files fills one screenful per frame instead of paying for the whole list at
 /// once.
 const MAX_VISIBLE_READS: usize = 4;
-const DIFF_ROW_HEIGHT: f32 = 12.0 * 1.35;
-const DIFF_PAD_TOP: f32 = 8.0;
-const DIFF_PAD_BOTTOM: f32 = 8.0;
-const EDITOR_LINE_HEIGHT: f32 = 17.0;
+pub const DIFF_ROW_HEIGHT: f32 = 12.0 * 1.35;
+pub const DIFF_PAD_TOP: f32 = 8.0;
+pub const DIFF_PAD_BOTTOM: f32 = 8.0;
+pub const EDITOR_LINE_HEIGHT: f32 = 17.0;
 const EDITOR_PAD_TOP: f32 = 4.0;
 const EDITOR_PAD_BOTTOM: f32 = 8.0;
 const NOTE_HEIGHT: f32 = 28.0;
 /// The digits the in-place editor pads its line numbers to, the same gutter the
 /// file pane draws.
-const GUTTER_DIGITS: usize = 5;
+pub const GUTTER_DIGITS: usize = 5;
 const EDITOR_LINE_HEIGHT_FACTOR: f32 = 1.35;
 
 /// One horizontal offset per changed file, keyed by absolute path. A card's
@@ -180,6 +185,8 @@ pub(crate) fn build_diff_pane(
                     open: commit_open,
                     menu_open: controls.diff_commit_menu_open.clone(),
                     status: controls.diff_git_status.borrow().clone(),
+                    busy: *controls.diff_git_busy.borrow(),
+                    has_changes: !detail.files.is_empty(),
                 },
             ))
         }
@@ -224,7 +231,7 @@ pub(crate) fn build_diff_pane(
             .map(|bounds| bounds.width())
             .unwrap_or(1024.0);
         let rail_width = if sidebar {
-            (pane_width * 0.40).clamp(200.0, 420.0)
+            (pane_width * REVIEW_RAIL_FRACTION).clamp(REVIEW_RAIL_MIN_WIDTH, REVIEW_RAIL_MAX_WIDTH)
         } else {
             0.0
         };
@@ -261,6 +268,7 @@ pub(crate) fn build_diff_pane(
                     controls.diff_commit_focus.clone(),
                     content_width,
                     rail_width,
+                    state.review_hover.clone(),
                 ))
                 .finish(),
             )
@@ -366,7 +374,7 @@ pub(crate) fn build_review_tab(
         let selected = controls.diff_selected.borrow().clone();
         let expanded = controls.diff_expanded.borrow().clone();
         let rail_width = if show_rail {
-            (panel_width * 0.40).clamp(200.0, 420.0)
+            (panel_width * REVIEW_RAIL_FRACTION).clamp(REVIEW_RAIL_MIN_WIDTH, REVIEW_RAIL_MAX_WIDTH)
         } else {
             0.0
         };
@@ -394,6 +402,7 @@ pub(crate) fn build_review_tab(
                     controls.diff_commit_focus.clone(),
                     (panel_width - rail_width - if show_rail { 1.0 } else { 0.0 }).max(200.0),
                     rail_width,
+                    state.review_hover.clone(),
                 ))
                 .finish(),
             )
@@ -426,6 +435,11 @@ struct CommitView {
     open: bool,
     menu_open: Rc<RefCell<bool>>,
     status: Option<(String, bool)>,
+    /// A commit/push/pull-request job is running off the frame.
+    busy: bool,
+    /// The working tree has at least one changed file. A clean tree keeps the
+    /// same Commit shape, dimmed, and reports why.
+    has_changes: bool,
 }
 
 /// 223: the review's own 1 pt-separated icon row, directly under the general
@@ -461,7 +475,11 @@ fn build_review_topbar(
     .finish();
     let sidebar = Tooltip::new(
         TopbarButton::new(
-            Icon::new("panel-left-outline")
+            // GP: the Review content topbar's file-sidebar toggle is the
+            // lucide `list` glyph, in the same 26 pt / 14 pt control as the
+            // magnifier beside it. The general topbar keeps its own panel
+            // control.
+            Icon::new("list")
                 .with_size(14.0)
                 .with_theme_color(ColorToken::Muted, app)
                 .finish(),
@@ -482,14 +500,23 @@ fn build_review_topbar(
     if files == 0 {
         // 595: empty review keeps only the magnifier and the sidebar toggle.
         return crate::ui::chrome::side_tab_topbar_frame(
-            Flex::row()
-                .with_main_axis_size(MainAxisSize::Max)
-                .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                .with_spacing(2.0)
-                .with_child(Expanded::new(Empty::new().finish()).finish())
-                .with_child(search)
-                .with_child(sidebar)
-                .finish(),
+            Container::new(
+                Flex::row()
+                    .with_main_axis_size(MainAxisSize::Max)
+                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                    .with_spacing(2.0)
+                    .with_child(Expanded::new(Empty::new().finish()).finish())
+                    .with_child(search)
+                    .with_child(sidebar)
+                    .finish(),
+            )
+            .with_padding(EdgeInsets::new(
+                crate::ui::chrome::SIDE_TAB_TOPBAR_PADDING,
+                0.0,
+                crate::ui::chrome::SIDE_TAB_TOPBAR_PADDING,
+                0.0,
+            ))
+            .finish(),
         );
     }
     let added: u64 = detail.map(|detail| detail.added()).unwrap_or(0);
@@ -547,54 +574,33 @@ fn build_review_topbar(
                 .finish(),
         )
         .finish();
-    let commit = {
-        let on_diff = on_diff.clone();
-        Button::new(
-            Text::new("Commit")
-                .with_font_size(12.0)
-                .with_theme_color(ColorToken::Text, app)
-                .finish(),
-        )
-        .with_variant(ButtonVariant::Primary)
-        .with_on_click(move || (on_diff.borrow_mut())(pane_id, DiffPanelAction::ToggleCommit))
-        .finish()
-    };
-    let commit_menu = PopupMenu::new(
-        TopbarButton::new(
-            Icon::new("chevron-down")
-                .with_size(11.0)
-                .with_theme_color(ColorToken::Text, app)
-                .finish(),
-        )
-        .with_size(22.0)
-        .with_corner_radius(6.0)
-        .finish(),
-        vec![
-            PopupMenuItem::new("Amend").with_description("Amend the last commit"),
-            PopupMenuItem::new("Push").with_description("Push the current branch"),
-        ],
-    )
-    .with_open(state.review_commit_open.clone())
-    .with_position(PopupMenuPosition::Below)
-    .with_max_height(popover::max_height(state.window_size.y))
-    .with_on_select(|_| {})
-    .finish();
-    let split = Flex::row()
-        .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_spacing(0.0)
-        .with_child(commit)
-        .with_child(
-            ConstrainedBox::new(
-                Container::new(Empty::new().finish())
-                    .with_background(Fill::Solid(app.theme.color(ColorToken::Border)))
-                    .finish(),
-            )
-            .with_width(1.0)
-            .with_height(18.0)
-            .finish(),
-        )
-        .with_child(commit_menu)
-        .finish();
+    // 1290: the Review side panel's Commit is the same joined split control
+    // as Automations' New: one casing, a 1 pt divider, the label and the
+    // chevron-down in the same button, and the live Appearance accent fill.
+    // The control keeps its 24 pt segment height (26 pt with the casing) in
+    // every state; a clean tree or a running git job only dims it and reports
+    // why in the tooltip.
+    let controls = state.pane_controls.get(&pane_id).cloned();
+    let commit_busy = controls
+        .as_ref()
+        .is_some_and(|controls| *controls.diff_git_busy.borrow());
+    let commit_status = controls
+        .as_ref()
+        .and_then(|controls| controls.diff_git_status.borrow().clone());
+    let commit_menu_open = controls
+        .as_ref()
+        .map(|controls| controls.diff_commit_menu_open.clone())
+        .unwrap_or_else(|| Rc::new(RefCell::new(false)));
+    let split = commit_split(
+        app,
+        actions,
+        pane_id,
+        commit_menu_open,
+        false,
+        commit_busy,
+        files > 0,
+        commit_status,
+    );
     let on_diff_kebab = on_diff.clone();
     let kebab = Tooltip::new(
         TopbarButton::new(
@@ -625,7 +631,16 @@ fn build_review_topbar(
         .with_child(search)
         .with_child(sidebar)
         .finish();
-    crate::ui::chrome::side_tab_topbar_frame(row)
+    crate::ui::chrome::side_tab_topbar_frame(
+        Container::new(row)
+            .with_padding(EdgeInsets::new(
+                crate::ui::chrome::SIDE_TAB_TOPBAR_PADDING,
+                0.0,
+                crate::ui::chrome::SIDE_TAB_TOPBAR_PADDING,
+                0.0,
+            ))
+            .finish(),
+    )
 }
 
 /// The topbar's leading content: the directory this review covers, its branch
@@ -725,6 +740,9 @@ fn review_controls(
         pane_id,
         commit.menu_open.clone(),
         compact,
+        commit.busy,
+        commit.has_changes,
+        commit.status.clone(),
     ));
 
     // DSH's own review-tab header: the changed-file selector, the selected
@@ -784,7 +802,9 @@ fn review_tab_header(
         .files
         .iter()
         .map(|file| ReviewTabFile {
-            path: file.path.clone(),
+            // The Review list names a file by its workspace-relative path; the
+            // absolute path stays on `paths` for selection/open actions.
+            path: relative_to_root(&detail.root, &file.path),
             added: u64::from(file.added),
             removed: u64::from(file.removed),
             status: reviewer::status_of(file)
@@ -843,6 +863,15 @@ fn review_tab_header(
             (on_other.borrow_mut())(pane_id, DiffPanelAction::CopyPaths(copy_paths.clone()));
         })
         .finish()
+}
+
+/// A file path relative to the workspace root, for the Review list.
+fn relative_to_root(root: &str, path: &str) -> String {
+    let root = crate::state::display_path(root);
+    std::path::Path::new(path)
+        .strip_prefix(std::path::Path::new(&root))
+        .map(|relative| relative.to_string_lossy().to_string())
+        .unwrap_or_else(|_| path.to_string())
 }
 
 /// A label cut to at most `max` characters, ending in an ellipsis when it was
@@ -960,91 +989,258 @@ impl Element for PathLabel {
     }
 }
 
-/// The primary Commit button and its menu: push and the pull request. The menu
-/// is the split button's own chevron beside the primary, so the commit stays
-/// one press and the two jobs that reach the network sit behind it.
-fn commit_split(
-    app: &AppContext,
-    actions: &UiActions,
-    pane_id: u64,
-    open: Rc<RefCell<bool>>,
-    compact: bool,
-) -> Box<dyn Element> {
-    let trigger = Button::new(
-        Icon::new("chevron-down")
-            .with_size(12.0)
-            .with_theme_color(ColorToken::Muted, app)
-            .finish(),
-    )
-    .with_variant(ButtonVariant::Default)
-    .with_corner_radius(0.0)
-    .finish();
-    let items = vec![
-        PopupMenuItem::new("Push").with_icon("arrow-up"),
-        PopupMenuItem::new("Create pull request").with_icon("git-branch"),
-    ];
-    let on_select = actions.on_diff_panel.clone();
-    let menu = PopupMenu::new(trigger, items)
-        .with_open(open)
-        .with_position(PopupMenuPosition::BelowEnd)
-        .with_on_select(move |index| {
-            let action = match index {
-                0 => DiffPanelAction::Push,
-                1 => DiffPanelAction::CreatePr,
-                _ => return,
-            };
-            (on_select.borrow_mut())(pane_id, action);
-        })
-        .finish();
-    Flex::row()
-        .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_spacing(2.0)
-        .with_child(commit_button(app, actions, pane_id, compact))
-        .with_child(menu)
-        .finish()
+/// The review's joined Commit control: the same construction as the
+/// Automations page's New button — one solid casing split by a 1px rule into a
+/// primary half and a chevron half, each its own hover target. The casing is
+/// the live Appearance accent (a custom accent, else the page default), and the
+/// label/icon ink is the black or white that contrasts with that fill.
+///
+/// A busy job or a clean tree only dims the same shape: the geometry never
+/// changes, the reason is reported in the status line and tooltip, and the
+/// primary still opens the commit flow so the reason is never a silent no-op.
+///
+/// FL 1316: Commit is a 100% capsule, not a compact rounded rectangle. A
+/// segment's radius is half its height, so each outer end is a true
+/// semicircle; the casing's radius is half the padded casing height, so the
+/// 1 pt ring stays concentric with both caps. These are constants rather
+/// than per-state values, so the disabled and busy controls cannot drift to a
+/// different radius. Automations' `New` keeps the compact 6/7 register.
+pub const COMMIT_HEIGHT: f32 = super::split_segment::SPLIT_HEIGHT;
+pub const COMMIT_RADIUS: f32 = COMMIT_HEIGHT / 2.0;
+pub const COMMIT_CASING_RADIUS: f32 = COMMIT_HEIGHT / 2.0 + super::split_segment::SPLIT_CASING_PAD;
+pub const COMMIT_LABEL_SIZE: f32 = super::split_segment::SPLIT_LABEL_SIZE;
+
+fn commit_accent(app: &AppContext) -> ColorU {
+    goble_ui::elements::live_accent(app)
 }
 
-/// The primary Commit control: the check, its label and the accent fill, square
-/// like the rest of the review. The toolbar and the commit bar both draw it, so
-/// a commit reads the same in either place. A compact toolbar drops the word
-/// and keeps the check, with the tooltip naming it.
-fn commit_button(
+fn commit_label(
     app: &AppContext,
-    actions: &UiActions,
-    pane_id: u64,
+    ink: ColorU,
     compact: bool,
+    icon: &'static str,
 ) -> Box<dyn Element> {
-    let mut label = Flex::row()
+    let mut row = Flex::row()
+        .with_main_axis_size(MainAxisSize::Min)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_spacing(4.0)
+        .with_spacing(super::split_segment::SPLIT_GAP)
         .with_child(
-            Icon::new("check")
-                .with_size(12.0)
-                .with_theme_color(ColorToken::Text, app)
+            Icon::new(icon)
+                .with_size(super::split_segment::SPLIT_PRIMARY_ICON)
+                .with_color(ink)
                 .finish(),
         );
     if !compact {
-        label = label.with_child(
+        row = row.with_child(
             Text::new("Commit")
-                .with_font_size(TOOLBAR_TEXT)
-                .with_theme_color(ColorToken::Text, app)
+                .with_font_size(COMMIT_LABEL_SIZE)
+                .with_weight(FontWeight::Medium)
+                .with_color(ink)
                 .with_max_lines(1)
                 .finish(),
         );
     }
-    let on_commit = actions.on_diff_panel.clone();
-    let button = Button::new(label.finish())
-        .with_variant(ButtonVariant::Primary)
-        .with_corner_radius(0.0)
-        .with_on_click(move || (on_commit.borrow_mut())(pane_id, DiffPanelAction::Commit))
+    Container::new(row.finish())
+        .with_padding(EdgeInsets::new(
+            super::split_segment::SPLIT_PRIMARY_PAD,
+            0.0,
+            super::split_segment::SPLIT_PRIMARY_PAD,
+            0.0,
+        ))
+        .finish()
+}
+
+/// The joined control, with its callbacks handed in so the headless preview
+/// example draws the product control instead of a mock.
+pub(crate) fn build_commit_split_control(
+    app: &AppContext,
+    menu_open: Rc<RefCell<bool>>,
+    disabled: bool,
+    reason: Option<String>,
+    compact: bool,
+    on_primary: Rc<RefCell<dyn FnMut()>>,
+    on_menu: Rc<RefCell<dyn FnMut(usize)>>,
+) -> Box<dyn Element> {
+    let accent = commit_accent(app);
+    let dim = accent.mix(&app.theme.color(ColorToken::Bg), 0.55);
+    let casing = if disabled { dim } else { accent };
+    let ink = if disabled {
+        // Keep the same contrasting ink, pulled a step toward the fill so the
+        // dimmed control reads as unavailable without changing its shape.
+        super::split_segment::contrast_ink(accent).mix(&accent, 0.22)
+    } else {
+        super::split_segment::contrast_ink(accent)
+    };
+    let hover_fill = if disabled {
+        casing
+    } else {
+        // The same accent shift the topbar's Update now pill uses.
+        accent.mix(&app.theme.color(ColorToken::Text), 0.18)
+    };
+    let divider_color = casing.mix(&ink, 0.18);
+
+    let primary = SplitSegment::new(
+        ConstrainedBox::new(commit_label(app, ink, compact, "check")).finish(),
+        casing,
+        hover_fill,
+        COMMIT_RADIUS,
+        COMMIT_HEIGHT,
+    )
+    .with_corners(super::split_segment::SegmentCorners::Left)
+    .with_on_click(move || (on_primary.borrow_mut())())
+    .finish();
+
+    let divider = ConstrainedBox::new(
+        Container::new(Rect::new().finish())
+            .with_background(Fill::Solid(divider_color))
+            .finish(),
+    )
+    .with_width(1.0)
+    .with_height(COMMIT_HEIGHT)
+    .finish();
+
+    let arrow = Container::new(
+        Icon::new("chevron-down")
+            .with_size(super::split_segment::SPLIT_CHEVRON_ICON)
+            .with_color(ink)
+            .finish(),
+    )
+    .with_padding(EdgeInsets::new(
+        super::split_segment::SPLIT_CHEVRON_PAD,
+        0.0,
+        super::split_segment::SPLIT_CHEVRON_PAD,
+        0.0,
+    ))
+    .finish();
+    let menu_trigger = SplitSegment::new(arrow, casing, hover_fill, COMMIT_RADIUS, COMMIT_HEIGHT)
+        .with_corners(super::split_segment::SegmentCorners::Right)
         .finish();
-    if compact {
-        Tooltip::new(button, "Commit")
+    let menu = PopupMenu::new(
+        menu_trigger,
+        vec![
+            PopupMenuItem::new("Push").with_icon("arrow-up"),
+            PopupMenuItem::new("Create pull request").with_icon("git-branch"),
+        ],
+    )
+    .with_open(menu_open)
+    .with_position(PopupMenuPosition::BelowEnd)
+    .with_on_select(move |index| (on_menu.borrow_mut())(index))
+    .finish();
+
+    let split = Container::new(
+        Flex::row()
+            .with_main_axis_size(MainAxisSize::Min)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(0.0)
+            .with_child(primary)
+            .with_child(divider)
+            .with_child(menu)
+            .finish(),
+    )
+    .with_background(Fill::Solid(casing))
+    .with_corner_radius(COMMIT_CASING_RADIUS)
+    .with_padding(EdgeInsets::uniform(super::split_segment::SPLIT_CASING_PAD))
+    .finish();
+
+    if compact || reason.is_some() {
+        Tooltip::new(split, reason.as_deref().unwrap_or("Commit"))
             .with_position(TooltipPosition::Above)
             .finish()
     } else {
-        button
+        split
     }
+}
+
+/// The primary Commit control on its own, for the message bar under the
+/// toolbar: same height, radius, padding, label weight and accent as the split
+/// control's primary half.
+fn commit_primary(app: &AppContext, actions: &UiActions, pane_id: u64) -> Box<dyn Element> {
+    let accent = commit_accent(app);
+    let ink = super::split_segment::contrast_ink(accent);
+    let hover_fill = accent.mix(&app.theme.color(ColorToken::Text), 0.18);
+    let on_commit = actions.on_diff_panel.clone();
+    let primary = SplitSegment::new(
+        ConstrainedBox::new(commit_label(app, ink, false, "check")).finish(),
+        accent,
+        hover_fill,
+        COMMIT_RADIUS,
+        COMMIT_HEIGHT,
+    )
+    .with_on_click(move || (on_commit.borrow_mut())(pane_id, DiffPanelAction::Commit))
+    .finish();
+    Container::new(primary)
+        .with_background(Fill::Solid(accent))
+        .with_corner_radius(COMMIT_CASING_RADIUS)
+        .with_padding(EdgeInsets::uniform(super::split_segment::SPLIT_CASING_PAD))
+        .finish()
+}
+
+/// The toolbar's Commit split, with the pane's own action wiring.
+fn commit_split(
+    app: &AppContext,
+    actions: &UiActions,
+    pane_id: u64,
+    menu_open: Rc<RefCell<bool>>,
+    compact: bool,
+    busy: bool,
+    has_changes: bool,
+    status: Option<(String, bool)>,
+) -> Box<dyn Element> {
+    let reason = if busy {
+        Some(
+            status
+                .as_ref()
+                .map(|(text, _)| text.clone())
+                .unwrap_or_else(|| "A git job is already running".to_string()),
+        )
+    } else if !has_changes {
+        Some("No changes to commit".to_string())
+    } else {
+        None
+    };
+    let disabled = reason.is_some();
+    let on_diff = actions.on_diff_panel.clone();
+    let primary_reason = reason.clone();
+    let on_primary: Rc<RefCell<dyn FnMut()>> = Rc::new(RefCell::new(move || {
+        let action = match primary_reason.clone() {
+            Some(reason) => DiffPanelAction::OpenCommit(reason),
+            None => DiffPanelAction::Commit,
+        };
+        (on_diff.borrow_mut())(pane_id, action);
+    }));
+    let on_menu_diff = actions.on_diff_panel.clone();
+    let on_menu: Rc<RefCell<dyn FnMut(usize)>> = Rc::new(RefCell::new(move |index| {
+        let action = match index {
+            0 => DiffPanelAction::Push,
+            1 => DiffPanelAction::CreatePr,
+            _ => return,
+        };
+        (on_menu_diff.borrow_mut())(pane_id, action);
+    }));
+    build_commit_split_control(
+        app, menu_open, disabled, reason, compact, on_primary, on_menu,
+    )
+}
+
+/// The product controls in the headless preview: Commit's split at its resting
+/// accent, or dimmed with the reason the real control reports.
+#[doc(hidden)]
+pub fn build_commit_preview_control(
+    app: &AppContext,
+    disabled: bool,
+    reason: Option<&str>,
+) -> Box<dyn Element> {
+    let noop: Rc<RefCell<dyn FnMut()>> = Rc::new(RefCell::new(|| {}));
+    let menu_noop: Rc<RefCell<dyn FnMut(usize)>> = Rc::new(RefCell::new(|_| {}));
+    build_commit_split_control(
+        app,
+        Rc::new(RefCell::new(false)),
+        disabled,
+        reason.map(str::to_string),
+        false,
+        noop,
+        menu_noop,
+    )
 }
 
 /// The bar under the topbar: the message the commit and its split button's
@@ -1072,8 +1268,8 @@ fn commit_bar(
         .with_on_focus_change(move |gained| *on_focus.borrow_mut() = gained)
         .with_on_submit(move || (on_submit.borrow_mut())(pane_id, DiffPanelAction::Commit))
         .finish();
-    // The bar's commit is the topbar's own control, so the two read the same.
-    let commit = commit_button(app, actions, pane_id, false);
+    // The bar's commit is the topbar's own primary, so the two read the same.
+    let commit = commit_primary(app, actions, pane_id);
     let close = icon_button(app, "close", "Close commit", {
         let on_close = actions.on_diff_panel.clone();
         move || (on_close.borrow_mut())(pane_id, DiffPanelAction::ToggleCommit)
@@ -1141,10 +1337,8 @@ fn body(
     commit_focus: Rc<RefCell<bool>>,
     content_width: f32,
     rail_width: f32,
+    review_hover: Rc<RefCell<Option<String>>>,
 ) -> Box<dyn Element> {
-    if detail.files.is_empty() {
-        return empty_state(app, "No open changes");
-    }
     // A selected file the working tree no longer has leaves every file in the
     // view rather than an empty pane.
     let selected = selected.filter(|path| detail.files.iter().any(|file| file.path == *path));
@@ -1159,29 +1353,35 @@ fn body(
     // second file list — each file opens inline under its own header.
     let keyboard_expanded = expanded.clone();
     let edit_focus = Rc::clone(&focus);
-    row = row.with_child(
-        Expanded::new(diff_list(
-            app,
-            actions,
-            pane_id,
-            detail,
-            selected,
-            expanded,
-            editing,
-            focus,
-            editors,
-            hscroll,
-            visible,
-            active,
-            scroll,
-            revert,
-            &view,
-            content_width,
-        ))
-        .finish(),
-    );
+    if detail.files.is_empty() {
+        // FN: a clean tree still owns the rail, because both of its sections
+        // have their own "No file changes" state; only the comparison column
+        // is empty.
+        *visible.borrow_mut() = Vec::new();
+        row = row.with_child(Expanded::new(empty_state(app, "No open changes")).finish());
+    } else {
+        row = row.with_child(
+            Expanded::new(diff_list(
+                app,
+                actions,
+                pane_id,
+                detail,
+                expanded,
+                editing,
+                focus,
+                editors,
+                hscroll,
+                visible,
+                active,
+                scroll,
+                revert,
+                &view,
+                content_width,
+            ))
+            .finish(),
+        );
+    }
     if sidebar {
-        let _ = list_scroll;
         row = row
             .with_child(divider(app))
             .with_child(reviewer::files_changed_rail(
@@ -1189,8 +1389,9 @@ fn body(
                 actions,
                 pane_id,
                 detail,
-                selected_path.as_deref(),
                 rail_width,
+                list_scroll,
+                review_hover,
             ));
     }
     let row = row.finish();
@@ -1263,7 +1464,6 @@ fn diff_list(
     actions: &UiActions,
     pane_id: u64,
     detail: &DiffDetail,
-    selected: Option<String>,
     expanded: BTreeMap<String, bool>,
     editing: BTreeMap<String, bool>,
     focus: Rc<RefCell<Option<String>>>,
@@ -1332,7 +1532,6 @@ fn diff_list(
             revert.borrow().as_deref() == Some(file.path.as_str()),
             view,
             content_width,
-            selected.as_deref() == Some(file.path.as_str()),
         ));
         top = bottom;
     }
@@ -1424,7 +1623,6 @@ fn file_block(
     confirming_revert: bool,
     view: &crate::state::DiffReviewState,
     content_width: f32,
-    selected: bool,
 ) -> Box<dyn Element> {
     let mut column = Flex::column()
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
@@ -1438,7 +1636,6 @@ fn file_block(
             editor,
             confirming_revert,
             content_width,
-            selected,
         ))
         // 225: every filename row is followed by a 1 px rule at the card width.
         .with_child(Divider::horizontal().finish());
@@ -1496,7 +1693,6 @@ fn file_header(
     editor: Option<&Rc<DiffEditor>>,
     confirming_revert: bool,
     content_width: f32,
-    selected: bool,
 ) -> Box<dyn Element> {
     let on_diff = actions.on_diff_panel.clone();
     let path = file.path.clone();
@@ -1555,13 +1751,17 @@ fn file_header(
     let header = HoverRow::new(
         ConstrainedBox::new(
             Container::new(row)
-                .with_padding(EdgeInsets::new(reviewer::FILE_ROW_INSET, 8.0, reviewer::FILE_ROW_INSET, 8.0))
+                .with_padding(EdgeInsets::new(
+                    reviewer::FILE_ROW_INSET,
+                    8.0,
+                    reviewer::FILE_ROW_INSET,
+                    8.0,
+                ))
                 .finish(),
         )
         .with_width(content_width)
         .finish(),
     )
-    .with_selected(selected)
     .with_on_click(move || {
         (on_diff.borrow_mut())(pane_id, DiffPanelAction::Select(Some(select_path.clone())));
         (on_diff.borrow_mut())(pane_id, DiffPanelAction::SetFileOpen(path.clone(), !open))

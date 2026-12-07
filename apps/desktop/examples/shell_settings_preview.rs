@@ -79,7 +79,10 @@ fn seed(state: &mut UiState, desktop: &DesktopState) {
     state.refresh_settings_all(desktop);
     let open_started = std::time::Instant::now();
     state.open_settings_tab(Some(desktop));
-    println!("[settings-profile] preview open={:?}", open_started.elapsed());
+    println!(
+        "[settings-profile] preview open={:?}",
+        open_started.elapsed()
+    );
 }
 
 fn main() -> anyhow::Result<()> {
@@ -139,8 +142,14 @@ fn main() -> anyhow::Result<()> {
         ("src/main.rs", "fn main() {\n    println!(\"hello\");\n}\n"),
         ("src/app.rs", "pub struct App {\n    pub panes: usize,\n}\n"),
         ("src/layout.rs", "pub fn layout() {}\n"),
-        ("README.md", "# File workspace\n\nA real preview directory.\n"),
-        ("Cargo.toml", "[package]\nname = \"preview\"\nversion = \"0.1.0\"\n"),
+        (
+            "README.md",
+            "# File workspace\n\nA real preview directory.\n",
+        ),
+        (
+            "Cargo.toml",
+            "[package]\nname = \"preview\"\nversion = \"0.1.0\"\n",
+        ),
         ("docs/design.md", "# Design notes\n"),
     ] {
         std::fs::write(file_root.join(relative), body)?;
@@ -406,6 +415,18 @@ fn main() -> anyhow::Result<()> {
             ),
             (
                 "overview-live",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "overview-cards",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "overview-cards-see-all",
                 vec2f(1600.0, 1000.0),
                 false,
                 SettingsCategory::General,
@@ -1135,9 +1156,7 @@ fn main() -> anyhow::Result<()> {
                     s.right_sidebar_open = true;
                     s.side_split_ratio = 0.54;
                     s.set_active_pane_path(file_root.to_string_lossy().to_string());
-                    s.open_file_tab(
-                        file_root.join("src/main.rs").to_string_lossy().to_string(),
-                    );
+                    s.open_file_tab(file_root.join("src/main.rs").to_string_lossy().to_string());
                     *s.side_file_tree_width.borrow_mut() = 232.0;
                     s.side_file_tree_open = name == "side-file-tree";
                 }
@@ -1426,7 +1445,10 @@ fn main() -> anyhow::Result<()> {
                     let src = repo_path.join("src");
                     std::fs::create_dir_all(&src)?;
                     let file = src.join("main.rs");
-                    std::fs::write(&file, "fn main() {\n    println!(\"hello from the real code viewer\");\n}\n")?;
+                    std::fs::write(
+                        &file,
+                        "fn main() {\n    println!(\"hello from the real code viewer\");\n}\n",
+                    )?;
                     let file = file.to_string_lossy().to_string();
                     s.right_sidebar_open = true;
                     s.open_artifact(file.clone());
@@ -1478,10 +1500,8 @@ fn main() -> anyhow::Result<()> {
                     s.right_sidebar_open = true;
                     s.side_tabs = vec![goble_app::state::SideTabKind::Overview];
                     s.active_side_tab = 0;
-                    s.overview_hidden_sections
-                        .insert("Artifacts".to_string());
-                    s.overview_hidden_sections
-                        .insert("Links".to_string());
+                    s.overview_hidden_sections.insert("Artifacts".to_string());
+                    s.overview_hidden_sections.insert("Links".to_string());
                 }
                 if name == "artifacts-overview"
                     || name == "artifacts-rail"
@@ -1529,29 +1549,28 @@ fn main() -> anyhow::Result<()> {
                         s.conversation_artifacts.insert(conversation, records);
                     }
                     if name == "search-groups" {
-                    s.right_sidebar_open = true;
-                    s.side_tabs = vec![goble_app::state::SideTabKind::Overview];
-                    s.active_side_tab = 0;
-                    s.global_search_query = "report".to_string();
-                    s.global_search_searched = true;
-                    s.global_search_rows = vec![
-                        goble_app::ui::SearchRow {
-                            path: "/workspace/.goble/report.md".to_string(),
-                            name: "report.md".to_string(),
-                            line: None,
-                            text: "report.md".to_string(),
-                        },
-                        goble_app::ui::SearchRow {
-                            path: "/workspace/.goble/audit.md".to_string(),
-                            name: "audit.md".to_string(),
-                            line: None,
-                            text: "audit.md".to_string(),
-                        },
-                    ];
-                }
-                if name == "overview-sections-hidden" {
-                        s.overview_hidden_sections
-                            .insert("Artifacts".to_string());
+                        s.right_sidebar_open = true;
+                        s.side_tabs = vec![goble_app::state::SideTabKind::Overview];
+                        s.active_side_tab = 0;
+                        s.global_search_query = "report".to_string();
+                        s.global_search_searched = true;
+                        s.global_search_rows = vec![
+                            goble_app::ui::SearchRow {
+                                path: "/workspace/.goble/report.md".to_string(),
+                                name: "report.md".to_string(),
+                                line: None,
+                                text: "report.md".to_string(),
+                            },
+                            goble_app::ui::SearchRow {
+                                path: "/workspace/.goble/audit.md".to_string(),
+                                name: "audit.md".to_string(),
+                                line: None,
+                                text: "audit.md".to_string(),
+                            },
+                        ];
+                    }
+                    if name == "overview-sections-hidden" {
+                        s.overview_hidden_sections.insert("Artifacts".to_string());
                     }
                 }
                 if name == "side-automations"
@@ -1600,14 +1619,12 @@ fn main() -> anyhow::Result<()> {
                     // The Edit sheet, pre-filled with saved rules so the
                     // screenshot shows the real editor rather than an empty
                     // panel.
-                    s.settings.form = Some(
-                        goble_app::ui::settings::SettingsForm::BrowserRules(Box::new(
-                            goble_app::ui::settings::state::BrowserRulesForm {
-                                allowed: "https://docs.example.com\nhttps://goble.dev".to_string(),
-                                denied: "https://docs.example.com/private".to_string(),
-                            },
-                        )),
-                    );
+                    s.settings.form = Some(goble_app::ui::settings::SettingsForm::BrowserRules(
+                        Box::new(goble_app::ui::settings::state::BrowserRulesForm {
+                            allowed: "https://docs.example.com\nhttps://goble.dev".to_string(),
+                            denied: "https://docs.example.com/private".to_string(),
+                        }),
+                    ));
                     s.settings.region = goble_app::ui::settings::SettingsRegion::Sheet;
                 }
                 if name == "settings-select-open" {
@@ -1626,14 +1643,18 @@ fn main() -> anyhow::Result<()> {
                     s.right_sidebar_open = true;
                     *s.chrome_overview_open.borrow_mut() = true;
                 }
-                if name == "overview-live" {
-                    // 642: six real side questions and fifty real running
-                    // tasks, with the search focused. The list is scrolled and
-                    // the pointer rests on See all in the final render.
+                if name == "overview-live" || name.starts_with("overview-cards") {
+                    // 642/1423: six real side questions and fifty real running
+                    // tasks. The live shot keeps the search focused; the card
+                    // comparison shots leave it unfocused and show the section
+                    // cards beside the sidebar's conversation cards.
                     s.right_sidebar_open = true;
                     s.side_tabs = vec![goble_app::state::SideTabKind::Overview];
                     s.active_side_tab = 0;
-                    s.global_search_focused = true;
+                    s.global_search_focused = name == "overview-live";
+                    if name == "overview-cards-see-all" {
+                        s.open_overview_section_page("side-questions");
+                    }
                     s.ensure_pane_controls();
                     {
                         let runtime = s
@@ -1895,7 +1916,9 @@ fn main() -> anyhow::Result<()> {
                     let messages = vec![
                         ChatMessage::new(
                             ChatRole::User,
-                            vec![ChatFragment::text("Which runtime and databases did we pick?")],
+                            vec![ChatFragment::text(
+                                "Which runtime and databases did we pick?",
+                            )],
                         ),
                         ChatMessage::new(
                             ChatRole::Assistant,
@@ -1922,11 +1945,8 @@ fn main() -> anyhow::Result<()> {
                                         "Redis".into(),
                                     ])
                                     .with_answer("Postgres, SQLite"),
-                                    Question::new(
-                                        "Orice altă cerință?",
-                                        "Scrie un răspuns liber.",
-                                    )
-                                    .with_answer("keep it small"),
+                                    Question::new("Orice altă cerință?", "Scrie un răspuns liber.")
+                                        .with_answer("keep it small"),
                                 ],
                             ))],
                         ),
@@ -2286,6 +2306,32 @@ fn main() -> anyhow::Result<()> {
                     );
                 }
             }
+            if name == "overview-cards" {
+                // 1423: the pointer rests on the first side-question card, so
+                // the shot shows the same 32 pt/radius-12 hover card the
+                // sidebar's conversations draw.
+                let commands = raster::render_commands(&mut root, size, &app);
+                if let Some(origin) = commands.iter().find_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. }
+                        if text == "Estimate Timp Credite Modal" =>
+                    {
+                        Some(*origin)
+                    }
+                    _ => None,
+                }) {
+                    let _ = raster::render_element_to_png_at(
+                        &assets,
+                        &app,
+                        &mut root,
+                        size.x,
+                        size.y,
+                        1.0,
+                        origin + vec2f(20.0, 5.0),
+                        None,
+                        &path,
+                    );
+                }
+            }
             if name == "overview-live" {
                 // Scroll the list under the pinned header, then paint with the
                 // pointer on the side-questions "See all" control.
@@ -2441,12 +2487,12 @@ fn main() -> anyhow::Result<()> {
                 // Copy (row 4) in the open menu, then open its flyout with
                 // Right — the same keys the app handles.
                 if name != "panel-more" {
-                    // One frame with the menu open: its rebuild puts the
-                    // keyboard on the first row, so the Down count below lands
-                    // on Split/Copy rather than just seeding the highlight.
+                    // No row is highlighted on open now: the first Down seeds
+                    // row zero, then each further Down walks one row, so Split
+                    // (row 3) needs four and Copy (row 4) five.
                     let _ = raster::render_commands(&mut root, size, &app);
                     let mut ctx = EventContext::default();
-                    let steps = if name == "panel-more-copy" { 4 } else { 3 };
+                    let steps = if name == "panel-more-copy" { 5 } else { 4 };
                     for _ in 0..steps {
                         let _ = root.dispatch_event(
                             &DispatchedEvent::KeyDown {

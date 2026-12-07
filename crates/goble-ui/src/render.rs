@@ -286,6 +286,18 @@ impl Renderer {
         &self.commands
     }
 
+    /// The number of commands painted so far. A wrapper that paints a child
+    /// and then re-colours the text the child drew marks this before the
+    /// child's paint and reads the new commands back with [`Self::commands_since`].
+    pub(crate) fn command_count(&self) -> usize {
+        self.commands.len()
+    }
+
+    /// The commands painted after `start`, in paint order.
+    pub(crate) fn commands_since(&self, start: usize) -> &[RenderCommand] {
+        self.commands.get(start..).unwrap_or(&[])
+    }
+
     pub fn clear(&mut self) {
         self.commands.clear();
     }

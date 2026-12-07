@@ -54,6 +54,11 @@ impl Store {
                 workspace_routing TEXT,
                 medium_id TEXT,
                 parent_chat_id TEXT,
+                -- The main conversation this row is a Side Question of, when
+                -- it is one. A side question is a real conversation with its
+                -- own messages, but it is reached only from the origin
+                -- conversation's side panel, never from the sidebar/search.
+                side_question_of TEXT,
                 working_dir TEXT,
                 usage_input INTEGER NOT NULL DEFAULT 0,
                 usage_output INTEGER NOT NULL DEFAULT 0,
@@ -343,6 +348,21 @@ impl Store {
         if !has_parent {
             conn.execute("ALTER TABLE chats ADD COLUMN parent_chat_id TEXT", [])
                 .context("failed to add chats.parent_chat_id")?;
+        }
+
+        // Same idiom for `side_question_of`: present only on a Side Question's
+        // own chats row, naming the main conversation it was asked from. The
+        // sidebar and spotlight listings leave these rows out.
+        let has_side_question_of: bool = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('chats') WHERE name = 'side_question_of'",
+                [],
+                |r| r.get(0),
+            )
+            .context("failed to check for chats.side_question_of")?;
+        if !has_side_question_of {
+            conn.execute("ALTER TABLE chats ADD COLUMN side_question_of TEXT", [])
+                .context("failed to add chats.side_question_of")?;
         }
 
         // Same idiom for `working_dir`: the directory a conversation works in,

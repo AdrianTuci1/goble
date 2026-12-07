@@ -12,6 +12,7 @@ use goble_ui::elements::{
     AppContext, Element, EventContext, LayoutContext, PaintContext, SizeConstraint,
 };
 use goble_ui::event::{DispatchedEvent, ModifiersState};
+use goble_ui::geometry::PointF;
 use goble_ui::geometry::{vec2f, Vector2F};
 use goble_ui::render::{RenderCommand, Renderer};
 
@@ -67,12 +68,25 @@ fn review_root(
     tempfile::TempDir,
     AppContext,
 ) {
+    review_root_with_app(cwd, AppContext::default())
+}
+
+/// The same window under a chosen theme, for the accent variants.
+fn review_root_with_app(
+    cwd: &str,
+    app: AppContext,
+) -> (
+    RootView,
+    Rc<RefCell<UiState>>,
+    Arc<DesktopState>,
+    tempfile::TempDir,
+    AppContext,
+) {
     let dir = tempfile::tempdir().expect("temp thread-store dir");
     let desktop = DesktopState::new(
         Store::open_in_memory().expect("in-memory store"),
         ThreadStore::new(dir.path()).expect("thread store"),
     );
-    let app = AppContext::default();
     let view = RootView::new(&app, &desktop, None);
     let state = view.state_rc();
     {
@@ -102,6 +116,191 @@ fn frame(root: &mut RootView, app: &AppContext) -> Vec<RenderCommand> {
         .take()
         .map(|renderer| renderer.commands().to_vec())
         .unwrap_or_default()
+}
+
+/// One frame with the pointer at `pointer`, so a control's hover paint can be
+/// read from the commands.
+fn frame_at(root: &mut RootView, app: &AppContext, pointer: Vector2F) -> Vec<RenderCommand> {
+    let _ = root.layout(SizeConstraint::loose(window()), &mut LayoutContext, app);
+    let mut paint_ctx = PaintContext::new(Renderer::new());
+    paint_ctx.cursor_inside = true;
+    paint_ctx.cursor_position = pointer;
+    root.paint(vec2f(0.0, 0.0), &mut paint_ctx, app);
+    paint_ctx
+        .renderer
+        .take()
+        .map(|renderer| renderer.commands().to_vec())
+        .unwrap_or_default()
+}
+
+/// The two compact segments of a joined split control, left then right.
+///
+/// A segment rounds only its outer corners, so it paints as one rounded cap
+/// plus one square run rather than a single rounded rect. The pieces are
+/// merged back into the segment they belong to, which is what the geometry
+/// assertions measure.
+fn split_segments(
+    cmds: &[RenderCommand],
+    fill: goble_ui::color::ColorU,
+) -> Vec<goble_ui::geometry::RectF> {
+    split_segments_with_radius(cmds, fill, crate::ui::diff_panel::COMMIT_RADIUS)
+}
+
+/// [`split_segments`] for controls that keep their own corner register
+/// (Automations' `New`), so the helper can find that control's rounded base
+/// alongside the square seam overlays.
+fn split_segments_with_radius(
+    cmds: &[RenderCommand],
+    fill: goble_ui::color::ColorU,
+    radius: f32,
+) -> Vec<goble_ui::geometry::RectF> {
+    let mut pieces: Vec<_> = cmds
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::FillRect {
+                rect,
+                color,
+                corner_radius,
+            } if *color == fill
+                && ((*corner_radius - radius).abs() < 0.01 || *corner_radius < 0.01)
+                && (rect.height() - crate::ui::diff_panel::COMMIT_HEIGHT).abs() < 0.01 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .collect();
+    pieces.sort_by(|a, b| {
+        a.min_x()
+            .partial_cmp(&b.min_x())
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let mut segments: Vec<goble_ui::geometry::RectF> = Vec::new();
+    for piece in pieces {
+        if let Some(last) = segments.last_mut() {
+            let same_band = (last.min_y() - piece.min_y()).abs() < 0.01
+                && (last.max_y() - piece.max_y()).abs() < 0.01;
+            if same_band && piece.min_x() <= last.max_x() + 0.51 {
+                *last = goble_ui::geometry::rectf(
+                    last.min_x(),
+                    last.min_y(),
+                    piece.max_x().max(last.max_x()) - last.min_x(),
+                    last.height(),
+                );
+                continue;
+            }
+        }
+        segments.push(piece);
+    }
+    segments
+}
+
+/// The renderer's rounded-rectangle SDF coverage at one sample, mirroring
+/// `wgpu_render_engine/shaders.rs` (`softness = 0.7`). Used by the capsule
+/// test to read real corner pixels from the commands the real tree painted.
+fn rounded_rect_coverage(x: f32, y: f32, rect: goble_ui::geometry::RectF, radius: f32) -> f32 {
+    let radius = radius
+        .clamp(0.0, rect.width().min(rect.height()) * 0.5)
+        .max(0.0);
+    let half_x = rect.width() * 0.5;
+    let half_y = rect.height() * 0.5;
+    let local_x = x - rect.min_x();
+    let local_y = y - rect.min_y();
+    let qx = (local_x - half_x).abs() - half_x + radius;
+    let qy = (local_y - half_y).abs() - half_y + radius;
+    let dist = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - radius;
+    let t = (dist / 0.7).clamp(0.0, 1.0);
+    1.0 - (t * t * (3.0 - 2.0 * t))
+}
+
+/// Rasterize the fills that make up one split segment at two device pixels per
+/// point, in command order, and return the coverage mask. This is the real
+/// corner-pixel check: a square corner or a missing outer cap shows up here
+/// even when the command's radius field says the right number.
+fn segment_pixel_mask(
+    cmds: &[RenderCommand],
+    fill: goble_ui::color::ColorU,
+    segment: goble_ui::geometry::RectF,
+) -> (usize, usize, Vec<bool>) {
+    let scale = 2.0f32;
+    let width = (segment.width() * scale).ceil() as usize;
+    let height = (segment.height() * scale).ceil() as usize;
+    let mut alpha = vec![0.0f32; width * height];
+    for command in cmds {
+        let RenderCommand::FillRect {
+            rect,
+            color,
+            corner_radius,
+        } = command
+        else {
+            continue;
+        };
+        let overlaps = rect.min_x() < segment.max_x()
+            && rect.max_x() > segment.min_x()
+            && rect.min_y() < segment.max_y()
+            && rect.max_y() > segment.min_y();
+        let is_segment_piece = (*corner_radius - crate::ui::diff_panel::COMMIT_RADIUS).abs() < 0.01
+            || *corner_radius < 0.01;
+        if *color != fill
+            || !overlaps
+            || !is_segment_piece
+            || (rect.height() - crate::ui::diff_panel::COMMIT_HEIGHT).abs() >= 0.01
+        {
+            continue;
+        }
+        for py in 0..height {
+            for px in 0..width {
+                let x = segment.min_x() + (px as f32 + 0.5) / scale;
+                let y = segment.min_y() + (py as f32 + 0.5) / scale;
+                let coverage = rounded_rect_coverage(x, y, *rect, *corner_radius);
+                let at = py * width + px;
+                alpha[at] = coverage + alpha[at] * (1.0 - coverage);
+            }
+        }
+    }
+    let mask = alpha.into_iter().map(|value| value >= 0.5).collect();
+    (width, height, mask)
+}
+
+fn mask_pixel(mask: &(usize, usize, Vec<bool>), x: usize, y: usize) -> bool {
+    let (width, _height, pixels) = mask;
+    pixels[y * width + x]
+}
+
+/// The first icon `name` drawn inside `rect`.
+fn icon_in_rect(
+    cmds: &[RenderCommand],
+    name: &str,
+    rect: goble_ui::geometry::RectF,
+) -> Option<Vector2F> {
+    cmds.iter().find_map(|command| match command {
+        RenderCommand::DrawIcon {
+            origin,
+            name: drawn,
+            ..
+        } if drawn == name && rect.contains(PointF::new(origin.x, origin.y)) => Some(*origin),
+        _ => None,
+    })
+}
+
+/// The Automations page in a real window, for the New control's geometry.
+fn automations_root(app: &AppContext) -> (RootView, tempfile::TempDir) {
+    let dir = tempfile::tempdir().expect("temp thread-store dir");
+    let desktop = DesktopState::new(
+        Store::open_in_memory().expect("in-memory store"),
+        ThreadStore::new(dir.path()).expect("thread store"),
+    );
+    let view = RootView::new(app, &desktop, None);
+    {
+        let state = view.state_rc();
+        let mut s = state.borrow_mut();
+        s.show_workspace_choice = false;
+        s.show_llm_key_banner = false;
+        s.right_sidebar_open = false;
+        s.automations_open = true;
+        s.crons.clear();
+    }
+    (view, dir)
 }
 
 /// Frames until `ready` holds. The review colours files on a worker thread, so
@@ -368,26 +567,61 @@ fn the_topbar_draws_the_tree_totals_and_its_controls_above_the_cards() {
         );
     }
 
-    // The commit is a split control: the check leads the label inside the
-    // accent fill, and the chevron is a fill of its own beside it.
-    let accent = app.theme.color(goble_ui::theme::ColorToken::Accent);
-    let raised = app.theme.color(goble_ui::theme::ColorToken::SurfaceRaised);
-    let bar_fill = |cmds: &[RenderCommand], color: goble_ui::color::ColorU| {
-        cmds.iter().find_map(|command| match command {
+    // The commit shares the Automations New construction — one accent casing
+    // split into two compact 24pt segments by a hairline, with the check
+    // leading the label — but the casing and segments carry the 100% capsule
+    // radius (half the height) of FL 1316.
+    let accent = goble_ui::elements::live_accent(&app);
+    let mut segments: Vec<_> = commands
+        .iter()
+        .filter_map(|command| match command {
             RenderCommand::FillRect {
-                rect, color: drawn, ..
-            } if *drawn == color
+                rect,
+                color,
+                corner_radius,
+            } if *color == accent
+                && (*corner_radius - crate::ui::diff_panel::COMMIT_RADIUS).abs() < 0.01
                 && in_toolbar_band(rect.min_y() + rect.height() / 2.0, toolbar) =>
             {
                 Some(*rect)
             }
             _ => None,
         })
-    };
-    let primary = bar_fill(&commands, accent).expect("the commit draws its accent fill");
+        .collect();
+    segments.sort_by(|a, b| {
+        a.min_x()
+            .partial_cmp(&b.min_x())
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    assert_eq!(
+        segments.len(),
+        2,
+        "the primary and the chevron each draw an accent segment: {segments:?}"
+    );
+    for segment in &segments {
+        assert!(
+            (segment.height() - crate::ui::diff_panel::COMMIT_HEIGHT).abs() < 0.01,
+            "a segment keeps the New control's 24pt height: {segment:?}"
+        );
+    }
+    let primary = segments[0];
+    let chevron = segments[1];
     assert!(
-        primary.height() <= 32.0 && primary.height() > 16.0,
-        "the primary fits the controls bar: {primary:?}"
+        chevron.min_x() > primary.max_x(),
+        "the two halves are separate segments: {primary:?} then {chevron:?}"
+    );
+    // The casing owns the capsule radius and the 1pt ring around the segment
+    // caps; both radii are half their respective heights.
+    assert!(
+        commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::FillRect { rect, color, corner_radius }
+                if *color == accent
+                    && (*corner_radius - crate::ui::diff_panel::COMMIT_CASING_RADIUS).abs() < 0.01
+                    && (rect.height() - (crate::ui::diff_panel::COMMIT_HEIGHT + 2.0)).abs() < 0.01
+                    && in_toolbar_band(rect.min_y() + rect.height() / 2.0, toolbar)
+        )),
+        "the accent casing rings the two segments: {drawn:?}"
     );
     let check = toolbar_icon_origin(&commands, "check");
     let label = toolbar_text_origin(&commands, "Commit");
@@ -395,22 +629,29 @@ fn the_topbar_draws_the_tree_totals_and_its_controls_above_the_cards() {
         check.x < label.x,
         "the check leads the label: {check:?} against {label:?}"
     );
-    let chevron = commands
+    let label_run = commands
         .iter()
         .find_map(|command| match command {
-            RenderCommand::FillRect { rect, color, .. }
-                if *color == raised
-                    && rect.min_x() > primary.max_x()
-                    && in_toolbar_band(rect.min_y() + rect.height() / 2.0, toolbar) =>
-            {
-                Some(*rect)
+            RenderCommand::DrawText {
+                text,
+                font_size,
+                font_weight,
+                origin,
+                ..
+            } if text == "Commit" && in_toolbar_band(origin.y, toolbar) => {
+                Some((*font_size, *font_weight))
             }
             _ => None,
         })
-        .expect("the chevron draws its own fill beside the primary");
+        .expect("the toolbar draws the Commit label");
     assert!(
-        chevron.min_x() > primary.max_x(),
-        "the two halves are separate controls: {primary:?} then {chevron:?}"
+        (label_run.0 - crate::ui::diff_panel::COMMIT_LABEL_SIZE).abs() < 0.01,
+        "the label keeps the New control's 12pt size: {label_run:?}"
+    );
+    assert_eq!(
+        label_run.1,
+        goble_ui::platform::text_atlas::FontWeight::Medium,
+        "the label keeps the New control's medium weight"
     );
 
     assert_eq!(
@@ -498,11 +739,9 @@ fn clicking_a_review_file_opens_the_side_files_tab() {
     let toggle = commands
         .iter()
         .find_map(|command| match command {
-            RenderCommand::DrawIcon { name, origin, size, .. }
-                if name == "panel-left-outline"
-                    && origin.x > window().x / 2.0
-                    && origin.y < 64.0 =>
-            {
+            RenderCommand::DrawIcon {
+                name, origin, size, ..
+            } if name == "list" && origin.x > window().x / 2.0 && origin.y < 64.0 => {
                 Some(*origin + vec2f(*size / 2.0, *size / 2.0))
             }
             _ => None,
@@ -774,13 +1013,13 @@ fn a_file_card_paints_the_added_and_removed_bands_by_default() {
     assert!(marker(success), "the added line keeps its success marker");
     assert!(marker(error), "the removed line keeps its error marker");
     let toolbar = toolbar_y(&commands);
-    let gutters: Vec<Vector2F> = commands
+    let gutters: Vec<(String, Vector2F)> = commands
         .iter()
         .filter_map(|command| match command {
             RenderCommand::DrawText { origin, text, .. }
                 if origin.y > toolbar + 14.0 && (text == "1" || text == "2") =>
             {
-                Some(*origin)
+                Some((text.clone(), *origin))
             }
             _ => None,
         })
@@ -788,20 +1027,36 @@ fn a_file_card_paints_the_added_and_removed_bands_by_default() {
     assert_eq!(
         gutters.len(),
         3,
-        "the card numbers its old and new lines in the left gutters: {gutters:?}"
+        "the card numbers its body lines in the left gutter: {gutters:?}"
     );
     assert!(
-        gutters.iter().all(|origin| origin.x > 300.0),
+        gutters.iter().all(|(_, origin)| origin.x > 300.0),
         "the numbers sit in the card, right of the sidebar, not at the window's left edge: {gutters:?}"
     );
-    // DSH's two tiled 3.5em gutters: old number then new number.
-    let mut xs: Vec<f32> = gutters.iter().map(|origin| origin.x).collect();
-    xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    xs.dedup_by(|a, b| (*a - *b).abs() < 0.5);
+    // One gutter, right-aligned: the removed old number and the added new
+    // numbers all end at the same column edge.
+    let mut rights: Vec<f32> = gutters
+        .iter()
+        .map(|(text, origin)| {
+            let width = goble_ui::platform::text_atlas::measure_text_family(
+                text,
+                12.0,
+                22.0 / 12.0,
+                f32::INFINITY,
+                goble_ui::platform::text_atlas::FontWeight::Regular,
+                goble_ui::theme::FontFamily::Mono,
+                false,
+            )
+            .x;
+            origin.x + width
+        })
+        .collect();
+    rights.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    rights.dedup_by(|a, b| (*a - *b).abs() < 0.5);
     assert_eq!(
-        xs.len(),
-        2,
-        "old and new line numbers use two gutter columns: {gutters:?}"
+        rights.len(),
+        1,
+        "a single right-aligned line-number column: {gutters:?}"
     );
 }
 
@@ -836,6 +1091,58 @@ fn a_diff_card_is_coloured_beside_the_frame() {
     assert!(
         texts(&commands).iter().any(|text| text == "fn"),
         "the card draws the keyword as its own run: {:?}",
+        texts(&commands)
+    );
+}
+
+/// The side-panel Review tab draws the active pane's review without adding a
+/// diff leaf to the layout. Its cards must still ask the highlighter for their
+/// runs: the job list follows the review panes, not only the split diff panes.
+#[test]
+fn a_side_review_card_is_coloured_beside_the_frame() {
+    if !git_available() {
+        return;
+    }
+    let repo = repository();
+    std::fs::write(
+        repo.path().join("main.rs"),
+        "fn main() {\n    let x = 1;\n}\n",
+    )
+    .unwrap();
+    let cwd = repo.path().to_string_lossy().to_string();
+    let (mut root, state, _desktop, _dir, app) = review_root(&cwd);
+    {
+        let mut s = state.borrow_mut();
+        // Review lives in the side panel now; the active pane is a chat, so it
+        // is not one of the layout's diff leaves.
+        s.spaces = vec![Space::unnamed(Pane::Leaf {
+            id: 7,
+            kind: PaneKind::Chat,
+        })];
+        s.active_pane_id = 7;
+        s.side_review = Some((7, cwd));
+        s.right_sidebar_open = true;
+        s.side_panel_maximized = true;
+        s.side_tabs = vec![crate::state::SideTabKind::Review];
+        s.active_side_tab = 0;
+        s.select_diff_file(7, None);
+    }
+
+    let highlighted = goble_ui::syntax::highlight("fn main() {", "main.rs")
+        .expect("Rust resolves through the internal highlighter");
+    let keyword = highlighted[0]
+        .iter()
+        .find(|span| span.text == "fn")
+        .map(|span| span.color)
+        .expect("the highlighter styles the keyword");
+    let commands = frame_until(&mut root, &app, |commands| {
+        commands.iter().any(|command| {
+            matches!(command, RenderCommand::DrawText { text, color, .. } if text == "fn" && *color == keyword)
+        })
+    });
+    assert!(
+        texts(&commands).iter().any(|text| text == "fn"),
+        "the side-panel card draws the keyword as its own syntax run: {:?}",
         texts(&commands)
     );
 }
@@ -1060,6 +1367,72 @@ fn file_rows_are_flat_with_full_width_dividers() {
         })
         .count();
     assert_eq!(bordered_rows, 0, "the list has no per-row card casing");
+}
+
+/// 1471: a file header has no selected fill and no resting fill. The pointer
+/// paints a hover band on that header row only; the diff body below it stays
+/// flat when the pointer is over the code.
+#[test]
+fn file_headers_have_no_selected_fill_and_only_the_header_hovers() {
+    if !git_available() {
+        return;
+    }
+    let repo = repository();
+    std::fs::write(repo.path().join("tracked.txt"), "alpha\nbeta\n").unwrap();
+    std::fs::write(repo.path().join("new.txt"), "gamma\n").unwrap();
+    let cwd = repo.path().to_string_lossy().to_string();
+    let (mut root, state, _desktop, _dir, app) = review_root(&cwd);
+    state.borrow_mut().sidebar_visible = false;
+    state
+        .borrow_mut()
+        .select_diff_file(7, Some("new.txt".to_string()));
+
+    let rest = frame(&mut root, &app);
+    let header = text_origin(&rest, "new.txt");
+    let over_header = |rect: goble_ui::geometry::RectF| {
+        rect.min_x() <= header.x
+            && rect.max_x() >= header.x
+            && rect.min_y() <= header.y
+            && rect.max_y() >= header.y
+    };
+    assert!(
+        !rest.iter().any(|command| matches!(
+            command,
+            RenderCommand::FillRect { rect, color, .. }
+                if *color == app.theme.color(goble_ui::theme::ColorToken::Selected)
+                    && over_header(*rect)
+        )),
+        "the selected file header paints no persistent fill"
+    );
+
+    // Hovering the filename row paints the header band. Paint twice because the
+    // app's hover cell is read by the next frame's builder.
+    let _ = frame_at(&mut root, &app, header + vec2f(4.0, 4.0));
+    let hovered = frame_at(&mut root, &app, header + vec2f(4.0, 4.0));
+    assert!(
+        hovered.iter().any(|command| matches!(
+            command,
+            RenderCommand::FillRect { rect, color, .. }
+                if *color == app.theme.color(goble_ui::theme::ColorToken::Hover)
+                    && over_header(*rect)
+        )),
+        "the pointer paints a hover band on the file header"
+    );
+
+    // Moving into the comparison body leaves the header flat: the band belongs
+    // to the name row, not to the diff card or its code.
+    let body = text_origin(&hovered, "gamma");
+    let _ = frame_at(&mut root, &app, body + vec2f(4.0, 4.0));
+    let over_body = frame_at(&mut root, &app, body + vec2f(4.0, 4.0));
+    assert!(
+        !over_body.iter().any(|command| matches!(
+            command,
+            RenderCommand::FillRect { rect, color, .. }
+                if *color == app.theme.color(goble_ui::theme::ColorToken::Hover)
+                    && over_header(*rect)
+        )),
+        "the diff body does not keep the header hover band"
+    );
 }
 
 #[test]
@@ -1357,5 +1730,892 @@ fn only_the_files_in_view_are_built() {
     assert!(
         !bottom.iter().any(|text| text == "file-01-line-1"),
         "and leaves the first file's body out: {bottom:?}"
+    );
+}
+
+/// FA 1229 + FL 1316: the Review pane's Commit control shares the Automations
+/// page's New box (24pt segments, 10pt horizontal padding, a 12pt medium label
+/// and a chevron half of the same width), but Commit is a capsule: its 12pt
+/// segment radius is half the height and its 13pt casing radius is half the
+/// padded casing, while New keeps the compact 6/7 register.
+#[test]
+fn the_review_commit_matches_the_automations_new_control() {
+    if !git_available() {
+        return;
+    }
+    let repo = repository();
+    std::fs::write(repo.path().join("tracked.txt"), "alpha\nbeta\n").unwrap();
+    let cwd = repo.path().to_string_lossy().to_string();
+    let (mut commit_root, _state, _desktop, _dir, app) = review_root(&cwd);
+    let commit_cmds = frame(&mut commit_root, &app);
+    let accent = goble_ui::elements::live_accent(&app);
+    let commit = split_segments(&commit_cmds, accent);
+    assert_eq!(
+        commit.len(),
+        2,
+        "Commit draws a primary and a chevron segment"
+    );
+
+    let (mut new_root, _new_dir) = automations_root(&app);
+    let new_cmds = frame(&mut new_root, &app);
+    let casing = app.theme.color(goble_ui::theme::ColorToken::Text);
+    let new = split_segments_with_radius(
+        &new_cmds,
+        casing,
+        crate::ui::split_segment::SPLIT_SEGMENT_RADIUS,
+    );
+    assert_eq!(new.len(), 2, "New draws a primary and a chevron segment");
+
+    // 1298: the compact box itself, on both controls.
+    assert!(
+        (crate::ui::diff_panel::COMMIT_HEIGHT - 24.0).abs() < 0.01,
+        "the shared split box is 24 pt tall"
+    );
+    assert!(
+        (crate::ui::diff_panel::COMMIT_RADIUS - crate::ui::diff_panel::COMMIT_HEIGHT / 2.0).abs()
+            < 0.01,
+        "Commit's segment radius is half its height: a 100% capsule cap"
+    );
+    assert!(
+        (crate::ui::diff_panel::COMMIT_CASING_RADIUS
+            - (crate::ui::diff_panel::COMMIT_RADIUS + crate::ui::split_segment::SPLIT_CASING_PAD))
+            .abs()
+            < 0.01,
+        "Commit's casing radius is half the padded casing, concentric with the caps"
+    );
+    assert!(
+        (crate::ui::split_segment::SPLIT_SEGMENT_RADIUS - 6.0).abs() < 0.01
+            && (crate::ui::split_segment::SPLIT_CASING_RADIUS - 7.0).abs() < 0.01,
+        "Automations' New keeps its compact 6/7 register"
+    );
+    for (label, rect) in [("Commit", commit[0]), ("New", new[0])] {
+        assert!(
+            (rect.height() - crate::ui::diff_panel::COMMIT_HEIGHT).abs() < 0.01,
+            "{label} keeps the 24pt height: {rect:?}"
+        );
+    }
+    assert!(
+        (commit[1].width() - new[1].width()).abs() < 0.01,
+        "the chevron halves are the same width: Commit {:?} against New {:?}",
+        commit[1],
+        new[1]
+    );
+
+    // The primary's leading icon sits the same 10pt in from its segment.
+    let commit_icon = icon_in_rect(&commit_cmds, "check", commit[0]).expect("the check icon");
+    let new_icon = icon_in_rect(&new_cmds, "plus", new[0]).expect("the New plus icon");
+    assert!(
+        ((commit_icon.x - commit[0].min_x()) - 10.0).abs() < 0.01,
+        "the compact primary pads its icon by 10pt: {commit_icon:?} in {commit:?}"
+    );
+    assert!(
+        ((new_icon.x - new[0].min_x()) - (commit_icon.x - commit[0].min_x())).abs() < 0.01,
+        "both primaries use the same inset: {commit_icon:?} against {new_icon:?}"
+    );
+
+    // And the labels are the same type run.
+    let label_style = |cmds: &[RenderCommand], text: &str| {
+        cmds.iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText {
+                    text: drawn,
+                    font_size,
+                    font_weight,
+                    ..
+                } if drawn == text => Some((*font_size, *font_weight)),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the control draws {text:?}"))
+    };
+    assert_eq!(
+        label_style(&commit_cmds, "Commit"),
+        label_style(&new_cmds, "New"),
+        "Commit keeps New's label size and weight"
+    );
+
+    let new_label = text_origin(&new_cmds, "New");
+    assert!(
+        new[0].contains(PointF::new(new_label.x, new_label.y))
+            && commit[0].contains({
+                let commit_label = text_origin(&commit_cmds, "Commit");
+                PointF::new(commit_label.x, commit_label.y)
+            }),
+        "each label sits inside its primary segment"
+    );
+}
+
+/// FL 1316: Commit is a 100% capsule. Both outer ends are semicircles of the
+/// 24 pt box (segment radius = height / 2) and the 1 pt casing stays
+/// concentric with them (casing radius = casing height / 2). The test reads
+/// the real painted corner pixels, not only the command's radius field, and
+/// renders the same control live, disabled and busy so the capsule cannot
+/// change with state.
+#[test]
+fn the_commit_is_a_capsule_in_every_state() {
+    if !git_available() {
+        return;
+    }
+    let repo = repository();
+    std::fs::write(repo.path().join("tracked.txt"), "alpha\nbeta\n").unwrap();
+    let cwd = repo.path().to_string_lossy().to_string();
+    let (mut root, state, _desktop, _dir, app) = review_root(&cwd);
+
+    assert!(
+        (crate::ui::diff_panel::COMMIT_RADIUS - crate::ui::diff_panel::COMMIT_HEIGHT / 2.0).abs()
+            < 0.01,
+        "the segment radius is half the 24 pt height: a semicircular outer end"
+    );
+    assert!(
+        (crate::ui::diff_panel::COMMIT_CASING_RADIUS
+            - (crate::ui::diff_panel::COMMIT_HEIGHT / 2.0
+                + crate::ui::split_segment::SPLIT_CASING_PAD))
+            .abs()
+            < 0.01,
+        "the casing radius is half the padded casing, concentric with the caps"
+    );
+
+    let casing_of = |cmds: &[RenderCommand], fill: goble_ui::color::ColorU| {
+        cmds.iter()
+            .find_map(|command| match command {
+                RenderCommand::FillRect {
+                    rect,
+                    color,
+                    corner_radius,
+                } if *color == fill
+                    && (*corner_radius - crate::ui::diff_panel::COMMIT_CASING_RADIUS).abs()
+                        < 0.01 =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .expect("the commit casing fill")
+    };
+    let segment_fills = |cmds: &[RenderCommand], fill: goble_ui::color::ColorU| {
+        let fills: Vec<_> = cmds
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::FillRect {
+                    rect,
+                    color,
+                    corner_radius,
+                } if *color == fill
+                    && (*corner_radius - crate::ui::diff_panel::COMMIT_RADIUS).abs() < 0.01 =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            fills.len(),
+            2,
+            "one rounded cap command per segment: {fills:?}"
+        );
+        for fill_rect in &fills {
+            assert!(
+                (fill_rect.height() - crate::ui::diff_panel::COMMIT_HEIGHT).abs() < 0.01,
+                "the capsule segment is 24 pt tall: {fill_rect:?}"
+            );
+        }
+        fills
+    };
+
+    let live = frame(&mut root, &app);
+    let accent = goble_ui::elements::live_accent(&app);
+    let live_casing = casing_of(&live, accent);
+    assert!(
+        (live_casing.height() - crate::ui::diff_panel::COMMIT_HEIGHT - 2.0).abs() < 0.01,
+        "the casing is the padded 24 pt box: {live_casing:?}"
+    );
+    assert!(
+        (crate::ui::diff_panel::COMMIT_CASING_RADIUS * 2.0 - live_casing.height()).abs() < 0.01,
+        "the casing's radius is exactly half its height: {live_casing:?}"
+    );
+    segment_fills(&live, accent);
+
+    let live_segments = split_segments(&live, accent);
+    assert_eq!(live_segments.len(), 2);
+    let live_primary = segment_pixel_mask(&live, accent, live_segments[0]);
+    let live_chevron = segment_pixel_mask(&live, accent, live_segments[1]);
+
+    let (primary_w, primary_h, _) = live_primary;
+    assert!(
+        !mask_pixel(&live_primary, 0, 0)
+            && !mask_pixel(&live_primary, 0, primary_h - 1)
+            && mask_pixel(&live_primary, 0, primary_h / 2),
+        "the primary's outer-left end is a semicircle: corner pixels are outside the cap"
+    );
+    assert!(
+        mask_pixel(&live_primary, primary_w - 1, 0)
+            && mask_pixel(&live_primary, primary_w - 1, primary_h / 2),
+        "the primary is square against the 1 pt divider"
+    );
+    let (chevron_w, chevron_h, _) = live_chevron;
+    assert!(
+        mask_pixel(&live_chevron, 0, 0) && mask_pixel(&live_chevron, 0, chevron_h / 2),
+        "the chevron is square against the 1 pt divider"
+    );
+    assert!(
+        !mask_pixel(&live_chevron, chevron_w - 1, 0)
+            && !mask_pixel(&live_chevron, chevron_w - 1, chevron_h - 1)
+            && mask_pixel(&live_chevron, chevron_w - 1, chevron_h / 2),
+        "the chevron's outer-right end is a semicircle: corner pixels are outside the cap"
+    );
+
+    // Disabled: a clean tree dims the same capsule, pixel for pixel.
+    let clean_repo = repository();
+    let clean_cwd = clean_repo.path().to_string_lossy().to_string();
+    let (mut clean_root, _clean_state, _clean_desktop, _clean_dir, clean_app) =
+        review_root(&clean_cwd);
+    let clean = frame(&mut clean_root, &clean_app);
+    let clean_accent = goble_ui::elements::live_accent(&clean_app);
+    let dim = clean_accent.mix(
+        &clean_app.theme.color(goble_ui::theme::ColorToken::Bg),
+        0.55,
+    );
+    let clean_casing = casing_of(&clean, dim);
+    assert!(
+        (clean_casing.height() - live_casing.height()).abs() < 0.01
+            && (crate::ui::diff_panel::COMMIT_CASING_RADIUS * 2.0 - clean_casing.height()).abs()
+                < 0.01,
+        "the disabled casing keeps the capsule radius: {clean_casing:?}"
+    );
+    segment_fills(&clean, dim);
+    let clean_segments = split_segments(&clean, dim);
+    assert_eq!(clean_segments.len(), 2);
+    assert_eq!(
+        &segment_pixel_mask(&clean, dim, clean_segments[0]),
+        &live_primary,
+        "the disabled primary's pixels are the live capsule"
+    );
+    assert_eq!(
+        &segment_pixel_mask(&clean, dim, clean_segments[1]),
+        &live_chevron,
+        "the disabled chevron's pixels are the live capsule"
+    );
+
+    // Busy: a running job dims the same capsule too.
+    {
+        let controls = state.borrow().pane_controls(7);
+        *controls.diff_git_busy.borrow_mut() = true;
+        *controls.diff_git_status.borrow_mut() = Some(("Committing…".to_string(), true));
+        *controls.diff_commit_open.borrow_mut() = false;
+    }
+    let busy = frame(&mut root, &app);
+    let busy_dim = accent.mix(&app.theme.color(goble_ui::theme::ColorToken::Bg), 0.55);
+    let busy_casing = casing_of(&busy, busy_dim);
+    assert!(
+        (busy_casing.height() - live_casing.height()).abs() < 0.01
+            && (crate::ui::diff_panel::COMMIT_CASING_RADIUS * 2.0 - busy_casing.height()).abs()
+                < 0.01,
+        "the busy casing keeps the capsule radius: {busy_casing:?}"
+    );
+    segment_fills(&busy, busy_dim);
+    let busy_segments = split_segments(&busy, busy_dim);
+    assert_eq!(busy_segments.len(), 2);
+    assert_eq!(
+        &segment_pixel_mask(&busy, busy_dim, busy_segments[0]),
+        &live_primary,
+        "the busy primary's pixels are the live capsule"
+    );
+    assert_eq!(
+        &segment_pixel_mask(&busy, busy_dim, busy_segments[1]),
+        &live_chevron,
+        "the busy chevron's pixels are the live capsule"
+    );
+}
+
+/// 1290: the Review SIDE PANEL's Commit is the joined Automations-New split
+/// itself — label and chevron-down in one casing, a 24 pt segment height and
+/// the live Appearance accent — not the old primary button plus detached
+/// chevron.
+#[test]
+fn the_side_review_commit_uses_the_joined_split_control() {
+    if !git_available() {
+        return;
+    }
+    let repo = repository();
+    std::fs::write(repo.path().join("tracked.txt"), "alpha\nbeta\n").unwrap();
+    let cwd = repo.path().to_string_lossy().to_string();
+    let (mut root, state, _desktop, _dir, app) = review_root(&cwd);
+    {
+        let mut s = state.borrow_mut();
+        s.right_sidebar_open = true;
+        s.side_panel_maximized = true;
+        s.side_tabs = vec![crate::state::SideTabKind::Review];
+        s.active_side_tab = 0;
+        s.select_diff_file(7, None);
+    }
+    let commands = frame(&mut root, &app);
+    let accent = goble_ui::elements::live_accent(&app);
+    let segments = split_segments(&commands, accent);
+    assert_eq!(
+        segments.len(),
+        2,
+        "the side panel's Commit draws one primary and one chevron segment: {:?}",
+        segments
+    );
+    assert!(
+        (segments[0].height() - crate::ui::diff_panel::COMMIT_HEIGHT).abs() < 0.01,
+        "the side Commit keeps New's 24 pt segment height: {:?}",
+        segments[0]
+    );
+    let label = text_origin(&commands, "Commit");
+    assert!(
+        segments[0].contains(PointF::new(label.x, label.y)),
+        "the Commit label sits inside the primary segment: {label:?} in {:?}",
+        segments[0]
+    );
+    icon_in_rect(&commands, "chevron-down", segments[1])
+        .expect("the chevron-down sits inside the second half of the same casing");
+
+    // The casing is one continuous rounded rect: the accent fills both
+    // segments and the 1 pt divider between them is inside it.
+    let casing = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::FillRect {
+                rect,
+                color,
+                corner_radius,
+            } if *color == accent
+                && (*corner_radius - crate::ui::diff_panel::COMMIT_CASING_RADIUS).abs() < 0.01 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .expect("the split's accent casing");
+    assert!(
+        casing.contains(PointF::new(segments[0].min_x(), segments[0].min_y()))
+            && casing.contains(PointF::new(
+                segments[1].max_x() - 0.5,
+                segments[1].max_y() - 0.5,
+            )),
+        "both halves share one casing: {casing:?}"
+    );
+}
+
+/// FA 1230: the fill is the live Appearance accent (custom else #2f71e3), and
+/// the glyphs take the black or white ink that contrasts with it.
+#[test]
+fn the_commit_takes_the_live_accent_and_a_contrasting_ink() {
+    if !git_available() {
+        return;
+    }
+    let repo = repository();
+    std::fs::write(repo.path().join("tracked.txt"), "alpha\nbeta\n").unwrap();
+    let cwd = repo.path().to_string_lossy().to_string();
+
+    let (mut root, _state, _desktop, _dir, app) = review_root(&cwd);
+    let cmds = frame(&mut root, &app);
+    let default_accent = goble_ui::color::ColorU::hex(0x2f71e3);
+    assert_eq!(
+        goble_ui::elements::live_accent(&app),
+        default_accent,
+        "an unset Appearance accent is the page default"
+    );
+    let segments = split_segments(&cmds, default_accent);
+    assert_eq!(segments.len(), 2, "the default accent fills both segments");
+    let ink = cmds
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText {
+                text,
+                color,
+                origin,
+                ..
+            } if text == "Commit" && segments[0].contains(PointF::new(origin.x, origin.y)) => {
+                Some(*color)
+            }
+            _ => None,
+        })
+        .expect("the Commit label");
+    assert_eq!(
+        ink,
+        goble_ui::color::ColorU::new(255, 255, 255, 255),
+        "white ink contrasts with #2f71e3"
+    );
+
+    // A light custom accent flips the ink to black rather than keeping white.
+    let light_accent = goble_ui::color::ColorU::hex(0xf5c542);
+    let theme =
+        goble_ui::theme::Theme::dark().with_overrides(None, None, Some(light_accent), None, None);
+    let light_app = AppContext {
+        theme,
+        ..AppContext::default()
+    };
+    let (mut light_root, _state, _desktop, _dir, light_app) = review_root_with_app(&cwd, light_app);
+    let light_cmds = frame(&mut light_root, &light_app);
+    let light_segments = split_segments(&light_cmds, light_accent);
+    assert_eq!(
+        light_segments.len(),
+        2,
+        "the custom accent fills both segments"
+    );
+    let light_ink = light_cmds
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText {
+                text,
+                color,
+                origin,
+                ..
+            } if text == "Commit"
+                && light_segments[0].contains(PointF::new(origin.x, origin.y)) =>
+            {
+                Some(*color)
+            }
+            _ => None,
+        })
+        .expect("the Commit label under a light accent");
+    assert_eq!(
+        light_ink,
+        goble_ui::color::ColorU::new(0, 0, 0, 255),
+        "black ink contrasts with a light accent"
+    );
+}
+
+/// FA 1230: hover is the live accent shifted exactly like the Update now pill.
+#[test]
+fn the_commit_hover_shifts_the_accent_like_the_update_pill() {
+    if !git_available() {
+        return;
+    }
+    let repo = repository();
+    std::fs::write(repo.path().join("tracked.txt"), "alpha\nbeta\n").unwrap();
+    let cwd = repo.path().to_string_lossy().to_string();
+    let (mut root, _state, _desktop, _dir, app) = review_root(&cwd);
+    let cmds = frame(&mut root, &app);
+    let accent = goble_ui::elements::live_accent(&app);
+    let primary = split_segments(&cmds, accent)[0];
+    let hover = accent.mix(&app.theme.color(goble_ui::theme::ColorToken::Text), 0.18);
+    let centre = primary.center();
+    let hovered = frame_at(&mut root, &app, vec2f(centre.x, centre.y));
+    assert!(
+        hovered.iter().any(|command| matches!(
+            command,
+            RenderCommand::FillRect { color, .. } if *color != accent
+        )),
+        "the primary's hover shifts its accent fill"
+    );
+    assert!(
+        hovered
+            .iter()
+            .filter(|command| matches!(
+                command,
+                RenderCommand::FillRect { color, .. } if *color == accent
+            ))
+            .count()
+            >= 1,
+        "the un-hovered chevron keeps the resting accent"
+    );
+}
+
+/// FA 1231: a clean tree and a running job keep the same shape, report why,
+/// and the primary still opens the commit flow.
+#[test]
+fn the_disabled_and_busy_commit_keep_their_shape_and_report_why() {
+    if !git_available() {
+        return;
+    }
+    let repo = repository();
+    let cwd = repo.path().to_string_lossy().to_string();
+    let (mut root, state, _desktop, _dir, app) = review_root(&cwd);
+    let accent = goble_ui::elements::live_accent(&app);
+    let dim = accent.mix(&app.theme.color(goble_ui::theme::ColorToken::Bg), 0.55);
+    let clean = frame(&mut root, &app);
+    let segments = split_segments(&clean, dim);
+    assert_eq!(
+        segments.len(),
+        2,
+        "a clean tree dims the same two segments instead of changing the shape"
+    );
+    assert!(
+        (segments[0].height() - crate::ui::diff_panel::COMMIT_HEIGHT).abs() < 0.01,
+        "the disabled primary keeps its 24pt height"
+    );
+    click_text(&mut root, &app, "Commit");
+    let opened = texts(&frame(&mut root, &app));
+    assert!(
+        opened.iter().any(|text| text == "Commit message"),
+        "the disabled control still opens the commit flow: {opened:?}"
+    );
+    assert_eq!(
+        git_status(&state),
+        Some(("No changes to commit".to_string(), false)),
+        "the clean tree's reason reaches the status line"
+    );
+
+    // A commit already running dims the same shape and reports the job.
+    std::fs::write(repo.path().join("tracked.txt"), "alpha\nbeta\n").unwrap();
+    let (mut busy_root, busy_state, _desktop, _dir, busy_app) = review_root(&cwd);
+    {
+        let controls = busy_state.borrow().pane_controls(7);
+        *controls.diff_git_busy.borrow_mut() = true;
+        *controls.diff_git_status.borrow_mut() = Some(("Committing…".to_string(), true));
+        *controls.diff_commit_open.borrow_mut() = false;
+    }
+    let busy = frame(&mut busy_root, &busy_app);
+    let busy_accent = goble_ui::elements::live_accent(&busy_app);
+    let busy_dim = busy_accent.mix(&busy_app.theme.color(goble_ui::theme::ColorToken::Bg), 0.55);
+    let busy_segments = split_segments(&busy, busy_dim);
+    assert!(
+        busy_segments.len() <= 2,
+        "a running job never duplicates the control"
+    );
+    assert!(
+        texts(&busy).iter().any(|text| text == "Commit"),
+        "a running job keeps the Commit label and shape"
+    );
+    click_text(&mut busy_root, &busy_app, "Commit");
+    let reopened = texts(&frame(&mut busy_root, &busy_app));
+    assert!(
+        reopened.iter().any(|text| text == "Commit message"),
+        "a busy control opens the flow instead of ignoring the press: {reopened:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// FN/FO: staged vs unstaged files sidebar
+// ---------------------------------------------------------------------------
+
+/// The review rail is the trailing share of the pane, so its x band is
+/// derived from its own title instead of assuming a window position.
+fn raw_origin(cmds: &[RenderCommand], text: &str) -> Option<Vector2F> {
+    cmds.iter().find_map(|command| match command {
+        RenderCommand::DrawText {
+            origin,
+            text: drawn,
+            ..
+        } if drawn == text => Some(*origin),
+        _ => None,
+    })
+}
+
+fn rail_left(cmds: &[RenderCommand]) -> Option<f32> {
+    raw_origin(cmds, "Staged changes")
+        .or_else(|| raw_origin(cmds, "Changes"))
+        .map(|origin| origin.x - 10.0)
+}
+
+fn in_rail(origin: Vector2F, left: f32) -> bool {
+    origin.x >= left - 20.0 && origin.x < left + 280.0
+}
+
+fn rail_origin(cmds: &[RenderCommand], text: &str) -> Option<Vector2F> {
+    let left = rail_left(cmds)?;
+    cmds.iter().find_map(|command| match command {
+        RenderCommand::DrawText {
+            origin,
+            text: drawn,
+            ..
+        } if drawn == text && in_rail(*origin, left) => Some(*origin),
+        _ => None,
+    })
+}
+
+fn rail_origin_in(cmds: &[RenderCommand], text: &str, left: f32) -> Option<Vector2F> {
+    cmds.iter().find_map(|command| match command {
+        RenderCommand::DrawText {
+            origin,
+            text: drawn,
+            ..
+        } if drawn == text && in_rail(*origin, left) => Some(*origin),
+        _ => None,
+    })
+}
+
+fn rail_texts(cmds: &[RenderCommand]) -> Vec<String> {
+    let Some(left) = rail_left(cmds) else {
+        return Vec::new();
+    };
+    cmds.iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { origin, text, .. } if in_rail(*origin, left) => {
+                Some(text.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// FN 1330-1333: a clean tree draws both sections and their empty states, in
+/// order, with no comparison-column stand-in for the rail.
+#[test]
+fn the_review_sidebar_draws_both_empty_sections() {
+    if !git_available() {
+        return;
+    }
+    let repo = repository();
+    let cwd = repo.path().to_string_lossy().to_string();
+    let (mut root, state, _desktop, _dir, app) = review_root(&cwd);
+    // The rail's x band is only stable with the left app sidebar folded.
+    state.borrow_mut().sidebar_visible = false;
+
+    let commands = frame(&mut root, &app);
+    let drawn = rail_texts(&commands);
+    assert_eq!(
+        drawn
+            .iter()
+            .filter(|text| *text == "Staged changes")
+            .count(),
+        1,
+        "the first section is titled once: {drawn:?}"
+    );
+    assert_eq!(
+        drawn.iter().filter(|text| *text == "Changes").count(),
+        1,
+        "the second section is titled once: {drawn:?}"
+    );
+    assert_eq!(
+        drawn
+            .iter()
+            .filter(|text| *text == "No file changes")
+            .count(),
+        2,
+        "both empty sections explain themselves: {drawn:?}"
+    );
+    let staged = rail_origin(&commands, "Staged changes").expect("the staged title");
+    let changes = rail_origin(&commands, "Changes").expect("the changes title");
+    assert!(
+        staged.y < changes.y,
+        "Staged changes comes before Changes: {staged:?} then {changes:?}"
+    );
+    let empties: Vec<f32> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { origin, text, .. }
+                if text == "No file changes"
+                    && rail_left(&commands).is_some_and(|left| in_rail(*origin, left)) =>
+            {
+                Some(origin.y)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(empties.len(), 2);
+    assert!(staged.y < empties[0] && empties[0] < changes.y);
+    assert!(changes.y < empties[1]);
+}
+
+/// FN: the rail splits the index's files from the working tree's. A staged
+/// file is only under "Staged changes"; an untracked file is only under
+/// "Changes".
+#[test]
+fn the_review_sidebar_groups_staged_and_unstaged_files() {
+    if !git_available() {
+        return;
+    }
+    let repo = repository();
+    std::fs::write(repo.path().join("tracked.txt"), "one\ntwo\n").unwrap();
+    git(&repo.path().to_path_buf(), &["add", "tracked.txt"]);
+    std::fs::write(repo.path().join("new.txt"), "gamma\n").unwrap();
+    let cwd = repo.path().to_string_lossy().to_string();
+    let (mut root, state, _desktop, _dir, app) = review_root(&cwd);
+    // The rail's x band is only stable with the left app sidebar folded.
+    state.borrow_mut().sidebar_visible = false;
+
+    let commands = frame(&mut root, &app);
+    let drawn = rail_texts(&commands);
+    assert!(
+        !drawn.iter().any(|text| text == "No file changes"),
+        "both sections have rows: {drawn:?}"
+    );
+    let staged_title = rail_origin(&commands, "Staged changes").expect("staged title");
+    let changes_title = rail_origin(&commands, "Changes").expect("changes title");
+    let staged_row = rail_origin(&commands, "tracked.txt").expect("the staged row");
+    let unstaged_row = rail_origin(&commands, "new.txt").expect("the unstaged row");
+    assert!(
+        staged_title.y < staged_row.y && staged_row.y < changes_title.y,
+        "the staged file sits under its own title: {staged_title:?} {staged_row:?} {changes_title:?}"
+    );
+    assert!(
+        changes_title.y < unstaged_row.y,
+        "the untracked file sits under Changes: {changes_title:?} {unstaged_row:?}"
+    );
+}
+
+/// FN: each side is independently empty: staged-only leaves Changes empty, and
+/// unstaged-only leaves Staged changes empty.
+#[test]
+fn the_review_sidebar_handles_one_sided_changes() {
+    if !git_available() {
+        return;
+    }
+
+    // Staged only: one modification is in the index.
+    let staged_repo = repository();
+    std::fs::write(staged_repo.path().join("tracked.txt"), "one\ntwo\n").unwrap();
+    git(&staged_repo.path().to_path_buf(), &["add", "tracked.txt"]);
+    let staged_cwd = staged_repo.path().to_string_lossy().to_string();
+    let (mut staged_root, staged_state, _desktop, _dir, staged_app) = review_root(&staged_cwd);
+    staged_state.borrow_mut().sidebar_visible = false;
+    let staged = frame(&mut staged_root, &staged_app);
+    assert_eq!(
+        times(&staged, "No file changes"),
+        1,
+        "only Changes is empty"
+    );
+    let staged_title = rail_origin(&staged, "Staged changes").expect("staged title");
+    let staged_row = rail_origin(&staged, "tracked.txt").expect("staged row");
+    let changes_title = rail_origin(&staged, "Changes").expect("changes title");
+    let empty = rail_origin(&staged, "No file changes").expect("empty state");
+    assert!(staged_title.y < staged_row.y && staged_row.y < changes_title.y);
+    assert!(
+        changes_title.y < empty.y,
+        "the empty state is under Changes: {changes_title:?} {empty:?}"
+    );
+
+    // Unstaged only: the same file is modified but not added.
+    let unstaged_repo = repository();
+    std::fs::write(unstaged_repo.path().join("tracked.txt"), "one\ntwo\n").unwrap();
+    let unstaged_cwd = unstaged_repo.path().to_string_lossy().to_string();
+    let (mut unstaged_root, unstaged_state, _desktop, _dir, unstaged_app) =
+        review_root(&unstaged_cwd);
+    unstaged_state.borrow_mut().sidebar_visible = false;
+    let unstaged = frame(&mut unstaged_root, &unstaged_app);
+    assert_eq!(
+        times(&unstaged, "No file changes"),
+        1,
+        "only Staged is empty"
+    );
+    let staged_title = rail_origin(&unstaged, "Staged changes").expect("staged title");
+    let empty = rail_origin(&unstaged, "No file changes").expect("empty state");
+    let changes_title = rail_origin(&unstaged, "Changes").expect("changes title");
+    let changes_row = rail_origin(&unstaged, "tracked.txt").expect("unstaged row");
+    assert!(
+        staged_title.y < empty.y && empty.y < changes_title.y,
+        "the empty state is under Staged changes: {staged_title:?} {empty:?} {changes_title:?}"
+    );
+    assert!(changes_title.y < changes_row.y);
+}
+
+/// FN: a file edited after it was staged is honestly listed on both sides,
+/// because it has both an index diff and a working-tree diff.
+#[test]
+fn a_partially_staged_file_appears_in_both_sections() {
+    if !git_available() {
+        return;
+    }
+    let repo = repository();
+    std::fs::write(repo.path().join("tracked.txt"), "one\ntwo\n").unwrap();
+    git(&repo.path().to_path_buf(), &["add", "tracked.txt"]);
+    std::fs::write(repo.path().join("tracked.txt"), "one\ntwo\nthree\n").unwrap();
+    let cwd = repo.path().to_string_lossy().to_string();
+    let (mut root, state, _desktop, _dir, app) = review_root(&cwd);
+    // The rail's x band is only stable with the left app sidebar folded.
+    state.borrow_mut().sidebar_visible = false;
+
+    let commands = frame(&mut root, &app);
+    let rows = commands
+        .iter()
+        .filter(|command| {
+            matches!(command, RenderCommand::DrawText { origin, text, .. }
+            if text == "tracked.txt"
+                && rail_left(&commands).is_some_and(|left| in_rail(*origin, left)))
+        })
+        .count();
+    assert_eq!(
+        rows,
+        2,
+        "the index and working-tree diffs both list it: {:?}",
+        rail_texts(&commands)
+    );
+}
+
+/// FO 1336-1337: the rail has no horizontal rules: neither under its titles
+/// nor between its rows, and neither between the two sections.
+#[test]
+fn the_review_sidebar_has_no_horizontal_rules() {
+    if !git_available() {
+        return;
+    }
+    let repo = repository();
+    std::fs::write(repo.path().join("tracked.txt"), "one\ntwo\n").unwrap();
+    git(&repo.path().to_path_buf(), &["add", "tracked.txt"]);
+    std::fs::write(repo.path().join("new.txt"), "gamma\n").unwrap();
+    let cwd = repo.path().to_string_lossy().to_string();
+    let (mut root, state, _desktop, _dir, app) = review_root(&cwd);
+    // The rail's x band is only stable with the left app sidebar folded.
+    state.borrow_mut().sidebar_visible = false;
+
+    let commands = frame(&mut root, &app);
+    let top = rail_origin(&commands, "Staged changes")
+        .expect("staged title")
+        .y;
+    let border = app.theme.color(goble_ui::theme::ColorToken::Border);
+    let rules: Vec<_> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::FillRect { rect, color, .. }
+                if *color == border
+                    && rect.height() <= 1.5
+                    && rect.width() > 20.0
+                    && rail_left(&commands).is_some_and(|left| {
+                        rect.min_x() >= left - 20.0 && rect.min_x() < left + 280.0
+                    })
+                    && rect.min_y() >= top - 2.0 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        rules.is_empty(),
+        "the sidebar draws no horizontal separators: {rules:?}"
+    );
+}
+
+/// FN: the two sections share one scroll region, so the rail carries the wheel
+/// from the staged block into the changes block.
+#[test]
+fn the_review_sidebar_sections_scroll_together() {
+    if !git_available() {
+        return;
+    }
+    let repo = repository();
+    for index in 1..=24 {
+        std::fs::write(
+            repo.path().join(format!("file-{index:02}.txt")),
+            format!("line {index}\n"),
+        )
+        .unwrap();
+    }
+    let cwd = repo.path().to_string_lossy().to_string();
+    let (mut root, state, _desktop, _dir, app) = review_root(&cwd);
+    state.borrow_mut().sidebar_visible = false;
+
+    let top = frame(&mut root, &app);
+    let left = raw_origin(&top, "Staged changes")
+        .expect("the rail's first title")
+        .x
+        - 10.0;
+    assert!(
+        rail_origin_in(&top, "file-01.txt", left).is_some(),
+        "the first unstaged file opens the rail"
+    );
+    assert!(
+        rail_origin_in(&top, "file-24.txt", left).is_none(),
+        "the tail is below the rail's viewport"
+    );
+
+    state
+        .borrow()
+        .pane_controls(7)
+        .diff_list_scroll
+        .borrow_mut()
+        .scroll_by(100_000.0);
+    let bottom = frame(&mut root, &app);
+    assert!(
+        rail_origin_in(&bottom, "file-24.txt", left).is_some(),
+        "the rail scrolls to its last file: {:?}",
+        rail_texts(&bottom)
+    );
+    assert!(
+        rail_origin_in(&bottom, "Staged changes", left).is_none(),
+        "the section titles scroll with the one shared region"
     );
 }

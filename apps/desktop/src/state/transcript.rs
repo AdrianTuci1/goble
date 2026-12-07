@@ -249,6 +249,12 @@ impl MessageParseCache {
         // message carrying it and of the call inside that message.
         let mut call_sites: HashMap<String, (usize, usize)> = HashMap::new();
         for row in rows {
+            // The hidden system context a Side Question is given at its start
+            // is request material, not a turn either side took: it must never
+            // be drawn as prose in the side transcript.
+            if row.role == "context" {
+                continue;
+            }
             let call_id = (row.role == "tool").then(|| tool_result_call_id(&row.content));
             if let Some((message_index, call_index)) =
                 call_id.and_then(|id| call_sites.get(id).copied())
@@ -301,9 +307,9 @@ impl MessageParseCache {
             if message.work_finished_at.is_none() {
                 message.work_finished_at = message.timestamp.clone();
             }
-            message.work_summary = Some(
-                goble_ui::elements::chat_content::summarize_tool_calls(&message.tool_calls),
-            );
+            message.work_summary = Some(goble_ui::elements::chat_content::summarize_tool_calls(
+                &message.tool_calls,
+            ));
         }
         messages
     }
@@ -480,11 +486,7 @@ pub(crate) fn overlay_in_flight(
         }
         let mut found = false;
         for (index, message) in messages.iter_mut().enumerate() {
-            if let Some(existing) = message
-                .tool_calls
-                .iter_mut()
-                .find(|c| c.id == call.id)
-            {
+            if let Some(existing) = message.tool_calls.iter_mut().find(|c| c.id == call.id) {
                 let carried = call
                     .result
                     .is_none()
@@ -494,6 +496,7 @@ pub(crate) fn overlay_in_flight(
                 if existing.result.is_none() {
                     existing.result = carried;
                 }
+                stamp_live_work_start(message);
                 touched.push(index);
                 found = true;
                 break;
@@ -514,11 +517,13 @@ pub(crate) fn overlay_in_flight(
         match target {
             Some(index) => {
                 messages[index].tool_calls.push(call.clone());
+                stamp_live_work_start(&mut messages[index]);
                 touched.push(index);
             }
             None => {
                 let mut message = ChatMessage::new(ChatRole::Assistant, Vec::new());
                 message.tool_calls.push(call.clone());
+                stamp_live_work_start(&mut message);
                 messages.push(message);
                 touched.push(messages.len() - 1);
             }
@@ -530,6 +535,17 @@ pub(crate) fn overlay_in_flight(
         if let Some(message) = messages.get_mut(index) {
             restamp_live_calls(message);
         }
+    }
+}
+
+/// Stamp a live turn's observed start on the message the overlay is building.
+/// The persisted row carries the store's `created_at`; before that row lands the
+/// app still knows when it first saw the call running, so the compact work
+/// header can state a real `Working for …` instead of an unclocked `Working…`.
+/// Only the first stamp wins: every later overlay frame leaves it alone.
+fn stamp_live_work_start(message: &mut ChatMessage) {
+    if message.work_started_at.is_none() {
+        message.work_started_at = Some(Utc::now().to_rfc3339());
     }
 }
 

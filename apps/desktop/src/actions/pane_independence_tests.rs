@@ -1903,7 +1903,11 @@ fn the_side_agent_tab_owns_its_own_conversation_and_draft() {
         "the side conversation is never the active pane's"
     );
     assert!(
-        desktop.list_chats().iter().any(|chat| chat.id == side),
+        desktop.get_chat(&side).is_some(),
         "the side conversation is a real store chat"
+    );
+    assert!(
+        desktop.list_chats().iter().all(|chat| chat.id != side),
+        "the side conversation is not a sidebar conversation"
     );
 }

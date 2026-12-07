@@ -17,11 +17,13 @@ use std::rc::Rc;
 
 use goble_ui::elements::interactive::contains;
 use goble_ui::elements::{
-    AppContext, Element, Empty, EventContext, LayoutContext, PaintContext, Point, PointerMenu,
-    PopupMenu, PopupMenuItem, SizeConstraint,
+    popover, AppContext, Element, Empty, EventContext, LayoutContext, PaintContext, Point,
+    PointerMenu, PopupMenu, PopupMenuItem, SizeConstraint,
 };
 use goble_ui::event::{DispatchedEvent, BUTTON_SECONDARY};
 use goble_ui::geometry::{rectf, Vector2F};
+use goble_ui::platform::text_atlas::{advance_width, FontWeight};
+use goble_ui::theme::FontFamily;
 
 use super::UiActions;
 use crate::state::FileMenu;
@@ -33,8 +35,10 @@ pub enum FileMenuAction {
     Open,
     /// Open the file as one window over the current layout.
     OpenFloating,
-    /// Copy the path shown for the file.
+    /// Copy the path shown for the file or folder.
     CopyPath,
+    /// Reveal the file or folder in the platform's file manager.
+    RevealInFinder,
     /// Restore the file from `HEAD` (or remove an untracked one). Offered only
     /// when the real git backend resolved the file.
     Revert,
@@ -42,14 +46,46 @@ pub enum FileMenuAction {
     OpenEditor,
 }
 
+/// The Copy-path row's label: a directory is not a file, and naming the wrong
+/// one in a menu is the kind of detail a context menu must not get wrong.
+pub(crate) fn copy_path_label(is_dir: bool) -> &'static str {
+    if is_dir {
+        "Copy folder path"
+    } else {
+        "Copy file path"
+    }
+}
+
+/// The reveal row's label: DSH localizes the same action per platform
+/// (`menu.finder` "Show in Finder" on macOS, `menu.reveal` "Show in folder"
+/// elsewhere), so the row reads the platform's own file manager.
+pub(crate) fn show_in_file_manager_label() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Show in Finder"
+    } else {
+        "Show in folder"
+    }
+}
+
 /// The rows the menu draws, in order, as `(label, action)`. The list is one
 /// value so a row and the action choosing it cannot drift apart, and the
 /// Revert row exists only for a real backend.
 pub(crate) fn rows(target: &FileMenu) -> Vec<(&'static str, FileMenuAction)> {
+    let reveal = show_in_file_manager_label();
+    let copy = copy_path_label(target.is_dir);
+    if target.is_dir {
+        // A folder has no code body to open, float or edit: its menu keeps the
+        // two path actions the reference gives a directory.
+        return vec![
+            (copy, FileMenuAction::CopyPath),
+            (reveal, FileMenuAction::RevealInFinder),
+        ];
+    }
     let mut rows = vec![
         ("Open", FileMenuAction::Open),
         ("Open in floating panel", FileMenuAction::OpenFloating),
-        ("Copy path", FileMenuAction::CopyPath),
+        (copy, FileMenuAction::CopyPath),
+        (reveal, FileMenuAction::RevealInFinder),
     ];
     if target.revert.is_some() {
         rows.push(("Revert", FileMenuAction::Revert));
@@ -64,8 +100,33 @@ fn enabled(target: &FileMenu, action: FileMenuAction) -> bool {
         FileMenuAction::Open | FileMenuAction::OpenFloating | FileMenuAction::OpenEditor => {
             Path::new(&target.path).exists()
         }
+        FileMenuAction::RevealInFinder => Path::new(&target.path).exists(),
         FileMenuAction::CopyPath | FileMenuAction::Revert => true,
     }
+}
+
+/// The compact width of a file menu: the longest row plus the shared row and
+/// casing padding, clamped to the standard popover width range. The rows are
+/// single-line labels with one leading glyph, so this is the whole measurement;
+/// the height stays the shared 25pt compact row the default menu scale uses.
+fn menu_width(rows: &[(&'static str, FileMenuAction)]) -> f32 {
+    let widest = rows
+        .iter()
+        .map(|(label, _)| {
+            advance_width(
+                label,
+                popover::LABEL_SIZE,
+                FontWeight::Regular,
+                FontFamily::System,
+                false,
+            )
+        })
+        .fold(0.0_f32, f32::max);
+    // The row's glyph and the gap before its label, the row's own horizontal
+    // padding on both sides, then the casing's own gutter.
+    let content =
+        widest + popover::ICON_SIZE + 8.0 + popover::ROW_PADDING_X * 2.0 + popover::PADDING * 2.0;
+    content.clamp(popover::MIN_WIDTH, popover::WIDTH)
 }
 
 /// Build the menu the open target names, hung from the point the right click
@@ -73,6 +134,7 @@ fn enabled(target: &FileMenu, action: FileMenuAction) -> bool {
 /// because an element cannot remember that it was open across frames.
 pub(crate) fn build_file_menu(target: &FileMenu, actions: &UiActions) -> Box<dyn Element> {
     let rows = rows(target);
+    let width = menu_width(&rows);
     let items = rows
         .iter()
         .map(|(label, action)| {
@@ -81,6 +143,7 @@ pub(crate) fn build_file_menu(target: &FileMenu, actions: &UiActions) -> Box<dyn
                 FileMenuAction::Open => item.with_icon("file"),
                 FileMenuAction::OpenFloating => item.with_icon("fullscreen-enter"),
                 FileMenuAction::CopyPath => item.with_icon("copy"),
+                FileMenuAction::RevealInFinder => item.with_icon("folder-open"),
                 FileMenuAction::Revert => item.with_icon("undo"),
                 FileMenuAction::OpenEditor => item.with_icon("maximize-01"),
             };
@@ -93,6 +156,11 @@ pub(crate) fn build_file_menu(target: &FileMenu, actions: &UiActions) -> Box<dyn
     let on_action = actions.on_file_menu_action.clone();
     let chosen_rows = rows.clone();
     let menu = PopupMenu::new(Box::new(Empty::new()), items)
+        // A context menu is a compact card, not a panel: its width is its
+        // longest row plus the shared row/casing padding, inside the standard
+        // popover min/max. Without this a menu opened from a tree row takes the
+        // tree column's whole width and reads as a second panel.
+        .with_max_width(width)
         // The panel lives in the frame that the app's target opened; the app's
         // own target is what the next frame reads.
         .with_open(Rc::new(RefCell::new(true)))
@@ -207,6 +275,7 @@ mod tests {
         (
             FileMenu {
                 path: path.to_string_lossy().to_string(),
+                is_dir: false,
                 copy_path: "src/main.rs".to_string(),
                 at: vec2f(120.0, 80.0),
                 revert: revert.then(|| FileRevertTarget {
@@ -243,8 +312,19 @@ mod tests {
             .collect()
     }
 
+    fn panel_width(commands: &[RenderCommand]) -> f32 {
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::FillRect { rect, .. } => Some(rect.width()),
+                _ => None,
+            })
+            .fold(0.0_f32, f32::max)
+    }
+
     #[test]
     fn the_menu_lists_the_shared_file_actions() {
+        let reveal = show_in_file_manager_label();
         let (without_revert_target, _dir) = target(true, false);
         let without_revert = rows(&without_revert_target);
         assert_eq!(
@@ -255,7 +335,8 @@ mod tests {
             vec![
                 "Open",
                 "Open in floating panel",
-                "Copy path",
+                "Copy file path",
+                reveal,
                 "Open in editor"
             ]
         );
@@ -274,7 +355,8 @@ mod tests {
             vec![
                 "Open",
                 "Open in floating panel",
-                "Copy path",
+                "Copy file path",
+                reveal,
                 "Revert",
                 "Open in editor"
             ],
@@ -282,14 +364,50 @@ mod tests {
         );
     }
 
+    /// A folder's menu names its path as a folder's and keeps only the actions
+    /// that apply to a directory: copy it, reveal it.
+    #[test]
+    fn a_folder_menu_has_the_folder_labels_and_path_actions() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let folder = dir.path().join("docs");
+        std::fs::create_dir(&folder).expect("folder");
+        let target = FileMenu {
+            path: folder.to_string_lossy().to_string(),
+            is_dir: true,
+            copy_path: folder.to_string_lossy().to_string(),
+            at: vec2f(10.0, 10.0),
+            revert: None,
+        };
+        let drawn = rows(&target);
+        assert_eq!(
+            drawn,
+            vec![
+                ("Copy folder path", FileMenuAction::CopyPath),
+                (show_in_file_manager_label(), FileMenuAction::RevealInFinder),
+            ],
+            "a folder has no code body to open, float or edit"
+        );
+        assert_eq!(copy_path_label(false), "Copy file path");
+        assert_ne!(copy_path_label(false), copy_path_label(true));
+    }
+
     #[test]
     fn a_deleted_file_disables_the_rows_that_need_it_on_disk() {
-        let (target, _dir) = target(false, true);
-        assert!(enabled(&target, FileMenuAction::CopyPath));
-        assert!(enabled(&target, FileMenuAction::Revert));
-        assert!(!enabled(&target, FileMenuAction::Open));
-        assert!(!enabled(&target, FileMenuAction::OpenFloating));
-        assert!(!enabled(&target, FileMenuAction::OpenEditor));
+        let (gone, _dir) = target(false, true);
+        assert!(enabled(&gone, FileMenuAction::CopyPath));
+        assert!(enabled(&gone, FileMenuAction::Revert));
+        assert!(!enabled(&gone, FileMenuAction::Open));
+        assert!(!enabled(&gone, FileMenuAction::OpenFloating));
+        assert!(!enabled(&gone, FileMenuAction::OpenEditor));
+        assert!(
+            !enabled(&gone, FileMenuAction::RevealInFinder),
+            "a path that is gone cannot be revealed"
+        );
+        let (existing, _dir) = target(true, false);
+        assert!(
+            enabled(&existing, FileMenuAction::RevealInFinder),
+            "an existing file can be revealed"
+        );
     }
 
     #[test]
@@ -309,7 +427,8 @@ mod tests {
         for label in [
             "Open",
             "Open in floating panel",
-            "Copy path",
+            "Copy file path",
+            show_in_file_manager_label(),
             "Revert",
             "Open in editor",
         ] {
@@ -318,6 +437,52 @@ mod tests {
                 "the panel draws {label:?}: {drawn:?}"
             );
         }
+    }
+
+    /// 1373: the menu is a compact card sized to its rows, not a wide panel.
+    /// In a roomy frame it keeps the shared popover's narrowest width, and the
+    /// rendered casing is exactly that width rather than the frame's.
+    #[test]
+    fn the_context_menu_is_sized_to_its_rows_between_the_shared_limits() {
+        let (target, _dir) = target(true, true);
+        let rows = rows(&target);
+        let width = menu_width(&rows);
+        assert!(
+            (popover::MIN_WIDTH..=popover::WIDTH).contains(&width),
+            "the menu stays inside the shared popover range: {width}"
+        );
+        assert_eq!(
+            width,
+            popover::MIN_WIDTH,
+            "the file actions fit the compact minimum, so they do not take the wide Overview card"
+        );
+
+        // A longer row does widen the card, but never past the shared maximum.
+        let long = "A file action label long enough to ask for more than the narrowest card";
+        let wider = menu_width(&[(long, FileMenuAction::Open)]);
+        assert!(
+            wider > popover::MIN_WIDTH && wider <= popover::WIDTH,
+            "a long row sizes the card to its content, within the cap: {wider}"
+        );
+
+        let actions = crate::actions::make_actions(
+            Rc::new(RefCell::new(crate::state::UiState::mock())),
+            None,
+            Rc::new(RefCell::new(crate::media::MediaState::mock())),
+            AppContext::default().window_control.clone(),
+            Rc::new(RefCell::new(1.0)),
+        );
+        let mut menu = build_file_menu(&target, &actions);
+        let commands = render(&mut menu);
+        let drawn_width = panel_width(&commands);
+        assert!(
+            (drawn_width - width).abs() < 0.5,
+            "the drawn casing is the compact measured width, not the frame's: {drawn_width} vs {width}"
+        );
+        assert!(
+            drawn_width < popover::WIDTH,
+            "the 800pt frame's room does not stretch the card: {drawn_width}"
+        );
     }
 
     #[test]
@@ -369,11 +534,17 @@ mod tests {
         let _ = render(&mut menu);
 
         let mut ctx = EventContext::default();
+        // Opening highlights nothing (the reference's rule); the first Down
+        // puts the highlight on the first row, then Enter takes it.
+        let down = DispatchedEvent::KeyDown {
+            key: "ArrowDown".to_string(),
+            modifiers: ModifiersState::none(),
+        };
+        assert!(menu.dispatch_event(&down, &mut ctx, &app));
         let enter = DispatchedEvent::KeyDown {
             key: "Enter".to_string(),
             modifiers: ModifiersState::none(),
         };
-        // The menu opens with the first row highlighted; Enter takes it.
         assert!(menu.dispatch_event(&enter, &mut ctx, &app));
         assert!(
             state.borrow().file_menu.borrow().is_none(),

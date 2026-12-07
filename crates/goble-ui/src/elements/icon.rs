@@ -134,6 +134,7 @@ pub(crate) fn icon_atlas_name(name: IconName) -> IconName {
         "sparkle" | "ai" | "stars" => "sparkle",
         "ai-assistant" | "agent-logo" => "ai-assistant",
         "copy" | "copy-transcript" => "copy",
+        "at" | "at-sign" | "mention" | "insert-code" => "at-sign",
         "refresh" | "restart" | "rerun" => "refresh",
         "terminal" => "terminal",
         "terminal-input" => "terminal-input",
@@ -206,5 +207,7 @@ mod tests {
         // The Browser chip and browser surface ask for a canonical atlas
         // entry; an unregistered name would be silently replaced by x-close.
         assert_eq!(icon_atlas_name("globe"), "globe");
+        // GP: the panel topbars' sidebar toggle is a canonical atlas entry.
+        assert_eq!(icon_atlas_name("list"), "list");
     }
 }

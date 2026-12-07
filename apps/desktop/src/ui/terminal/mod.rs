@@ -48,8 +48,8 @@ mod tests;
 pub use blocks::{executed_command_block, executed_command_block_at, section_data};
 pub use build::{build_terminal, build_terminal_dock};
 
-const FONT_SIZE: f32 = 12.0;
-const LINE_HEIGHT: f32 = 1.35;
+pub const FONT_SIZE: f32 = 12.0;
+pub const LINE_HEIGHT: f32 = 1.35;
 
 /// The id the terminal's right-click menu registers under in the window's one
 /// open-menu state, so an outside press or Escape dismisses it like every other

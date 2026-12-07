@@ -450,6 +450,9 @@ fn the_select_follows_the_keyboard_and_dismisses_outside() {
             &app,
         )
     };
+    // No row is highlighted on open: the first Down lands on Manual and the
+    // second moves to Plan.
+    assert!(key(&mut select, "ArrowDown"));
     assert!(key(&mut select, "ArrowDown"));
     assert!(key(&mut select, "Enter"));
     assert_eq!(chosen.get(), 1, "Down moved to Plan and Enter took it");

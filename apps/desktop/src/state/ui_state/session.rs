@@ -544,6 +544,18 @@ impl UiState {
             file_tree_open: self.side_file_tree_open,
             file_tree_width: *self.side_file_tree_width.borrow(),
             file_tab: self.side_file_tab.clone(),
+            // The Side Question belongs to the conversation whose panel this
+            // is: its conversation id, unsent draft and origin turn are saved
+            // beside the tabs so they come back with this conversation only.
+            side_chat_id: self
+                .pane_chat_id(super::SIDE_AGENT_PANE_ID)
+                .filter(|id| !id.is_empty()),
+            side_draft: self
+                .pane_sessions
+                .get(&super::SIDE_AGENT_PANE_ID)
+                .map(|session| session.draft.clone())
+                .unwrap_or_default(),
+            side_origin: self.side_question_origin.clone(),
         };
         if let Some(desktop) = desktop {
             if let Ok(json) = serde_json::to_string(&state) {
@@ -594,6 +606,11 @@ impl UiState {
                     .and_then(|json| serde_json::from_str(&json).ok())
             })
             .unwrap_or_default();
+        // Pull the side question's own binding out before the rest of the
+        // saved panel is consumed.
+        let side_chat_id = state.side_chat_id.clone();
+        let side_draft = state.side_draft.clone();
+        let side_origin = state.side_origin.clone();
         let restored = if state.tabs.is_empty() {
             vec![SideTabKind::Overview]
         } else {
@@ -654,6 +671,35 @@ impl UiState {
         self.side_file_tab = state.file_tab;
         self.side_file_tree_open = state.file_tree_open;
         *self.side_file_tree_width.borrow_mut() = state.file_tree_width;
+        self.restore_side_question_panel(side_chat_id, side_draft, side_origin, desktop);
+    }
+
+    /// Point the reserved side-panel Agent pane at `conversation_id`'s own side
+    /// question, or clear it when that conversation has not asked one yet.
+    ///
+    /// The side pane is a single reserved id shared by every origin
+    /// conversation, so its transcript is dropped whenever the binding changes;
+    /// [`Self::refresh_messages`] then re-reads the restored conversation from
+    /// the store. This is what keeps one conversation's side question out of
+    /// another conversation's panel while still bringing it back on return.
+    fn restore_side_question_panel(
+        &mut self,
+        chat_id: Option<String>,
+        draft: String,
+        origin: Option<super::SideQuestionOrigin>,
+        _desktop: Option<&DesktopState>,
+    ) {
+        let chat_id = chat_id.filter(|id| !id.is_empty());
+        let previous = self.pane_chat_id(super::SIDE_AGENT_PANE_ID);
+        if previous != chat_id {
+            self.pane_runtime.remove(&super::SIDE_AGENT_PANE_ID);
+            self.clear_pane_transcript_selection(super::SIDE_AGENT_PANE_ID);
+        }
+        let session = self.pane_sessions.entry(super::SIDE_AGENT_PANE_ID).or_default();
+        session.conversation_id = chat_id.unwrap_or_default();
+        session.draft = draft;
+        self.side_question_origin = origin;
+        self.side_composer_focused = false;
     }
 
     /// Drop a reveal request once the transcript reports it has scrolled the
@@ -806,7 +852,14 @@ impl UiState {
     ) -> Option<String> {
         let desktop = desktop?;
         let messages = desktop.list_chat_messages(source_id).unwrap_or_default();
-        let source = desktop.list_chats().into_iter().find(|c| c.id == source_id);
+        // A Side Question is hidden from the sidebar listing but is still a
+        // real row: `get_chat` finds it so Continue carries its title,
+        // provider and model into the new ordinary conversation.
+        let source = desktop
+            .list_chats()
+            .into_iter()
+            .find(|c| c.id == source_id)
+            .or_else(|| desktop.get_chat(source_id));
         let title = source
             .as_ref()
             .map(|c| format!("Fork of {}", c.title))
@@ -872,6 +925,41 @@ impl UiState {
         self.set_active_pane_draft(text.clone());
         let controls = self.pane_controls_mut(pane_id);
         *controls.caret.borrow_mut() = text.chars().count();
+        *controls.slash_index.borrow_mut() = 0;
+        *controls.slash_dismissed.borrow_mut() = true;
+    }
+
+    /// Put a transcript code block into the active pane's composer as a fenced
+    /// block, keeping what the user already typed. The fence is appended after
+    /// a blank line (when the draft is not empty) and the caret lands at its
+    /// end, exactly where the inserted block leaves off.
+    pub fn insert_active_pane_code_block(&mut self, language: Option<String>, code: String) {
+        let language = language
+            .as_deref()
+            .map(str::trim)
+            .filter(|language| !language.is_empty());
+        let block = match language {
+            Some(language) => format!("```{language}\n{code}\n```"),
+            None => format!("```\n{code}\n```"),
+        };
+        let pane_id = self.active_pane_id;
+        let mut draft = self
+            .pane_sessions
+            .get(&pane_id)
+            .map(|session| session.draft.clone())
+            .unwrap_or_default();
+        if !draft.is_empty() {
+            if !draft.ends_with('\n') {
+                draft.push('\n');
+            }
+            if !draft.ends_with("\n\n") {
+                draft.push('\n');
+            }
+        }
+        draft.push_str(&block);
+        self.set_active_pane_draft(draft.clone());
+        let controls = self.pane_controls_mut(pane_id);
+        *controls.caret.borrow_mut() = draft.chars().count();
         *controls.slash_index.borrow_mut() = 0;
         *controls.slash_dismissed.borrow_mut() = true;
     }
@@ -1118,6 +1206,7 @@ impl UiState {
                 *controls.diff_commit_message.borrow_mut() = String::new();
             }
             *controls.diff_git_status.borrow_mut() = Some((text, ok));
+            *controls.diff_git_busy.borrow_mut() = false;
             *controls.diff_refresh.borrow_mut() += 1;
         }
     }
@@ -1356,6 +1445,35 @@ mod tests {
             goble_core::store::Store::open_in_memory().expect("in-memory store"),
             goble_desktop_service::ThreadStore::new(dir).expect("thread store"),
         )
+    }
+
+    /// A code block's `@` control appends the fence to the composer, keeping
+    /// what the user already typed and leaving the caret after the block.
+    #[test]
+    fn a_code_block_inserts_into_the_composer_draft() {
+        let mut state = UiState::mock();
+        state.set_active_pane_draft("explain this".to_string());
+
+        state.insert_active_pane_code_block(
+            Some("rust".to_string()),
+            "pub fn build_panes() {}".to_string(),
+        );
+
+        let expected = "explain this\n\n```rust\npub fn build_panes() {}\n```";
+        assert_eq!(state.composer_draft, expected);
+        assert_eq!(
+            state
+                .pane_sessions
+                .get(&1)
+                .map(|session| session.draft.as_str()),
+            Some(expected)
+        );
+        let controls = state.pane_controls(1);
+        assert_eq!(
+            *controls.caret.borrow(),
+            expected.chars().count(),
+            "the caret lands after the inserted block"
+        );
     }
 
     /// The conversation a CLI harness opens is named for the conversation the

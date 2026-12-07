@@ -11,8 +11,12 @@
 //!
 //! Once per theme:
 //! - `changed-files-card-{folded,expanded}` — the shipped transcript card.
-//! - `file-reviewer-list` — the rail with selection and A/M/D statuses.
+//! - `file-reviewer-list` — the staged/changes rail with a selection.
+//! - `file-reviewer-{empty,staged-only,unstaged-only,both}` — the FN/FO states.
 //! - `filediff-{unified,split}-hunk` — both product comparison layouts.
+//! - `filediff-card-{collapsed,expanded}` — a flush, square review file row
+//!   closed and open: no card fill, radius, gutter or outer inset, with the
+//!   real per-extension icon and a hover-only header.
 //! - `filediff-{unified,split}-{add-only,del-only}` — one-sided changes.
 //! - `filediff-empty` / `reviewer-clean` — no hunks, and a clean tree.
 //! - `filediff-selector-open` — the header's file menu open.
@@ -30,10 +34,10 @@ use goble_core::harness::ToolCallStatus;
 use goble_ui::elements::chat_content::ToolCall;
 use goble_ui::elements::diff::{DiffLine, DiffLineKind, Hunk};
 use goble_ui::elements::{
-    AppContext, Axis, Border, ConstrainedBox, Container, CrossAxisAlignment, DiffLayout, DiffSpec,
-    Divider, EdgeInsets, Element, Empty, Expanded, FileDiffView, Fill, Flex, HoverRow, Icon,
-    MainAxisAlignment, MainAxisSize, PopupMenu, PopupMenuItem, PopupMenuPosition, ScrollState,
-    Scrollable, Stack, Text,
+    file_icon_name, AppContext, Axis, Border, ConstrainedBox, Container, CrossAxisAlignment,
+    DiffLayout, DiffSpec, Divider, EdgeInsets, Element, Empty, Expanded, FileDiffView,
+    FileTypeIcon, Fill, Flex, HoverRow, Icon, MainAxisAlignment, MainAxisSize, PopupMenu,
+    PopupMenuItem, PopupMenuPosition, ScrollState, Scrollable, Stack, Text,
 };
 use goble_ui::geometry::vec2f;
 use goble_ui::platform::text_atlas::FontWeight;
@@ -54,6 +58,9 @@ struct FileItem {
     added: u32,
     removed: u32,
     status: char,
+    /// FN: the index owns this file's change (a partially staged file is not
+    /// modelled by the preview's flat rows).
+    staged: bool,
 }
 
 const FILES: [FileItem; 7] = [
@@ -61,51 +68,52 @@ const FILES: [FileItem; 7] = [
         path: "README.md",
         added: 36,
         removed: 0,
+        staged: true,
         status: 'M',
     },
     FileItem {
         path: "docs/diff-reviewer.md",
         added: 72,
         removed: 0,
+        staged: true,
         status: 'A',
     },
     FileItem {
         path: "src/panes.rs",
         added: 18,
         removed: 4,
+        staged: true,
         status: 'M',
     },
     FileItem {
         path: "src/legacy_review.rs",
         added: 0,
         removed: 36,
+        staged: false,
         status: 'D',
     },
     FileItem {
         path: "assets/diff-split.svg",
         added: 12,
         removed: 0,
+        staged: false,
         status: 'A',
     },
     FileItem {
         path: "Cargo.toml",
         added: 2,
         removed: 1,
+        staged: false,
         status: 'M',
     },
     FileItem {
         path: "src/ui/diff_panel.rs",
         added: 0,
         removed: 0,
+        staged: false,
         status: 'M',
     },
 ];
-
-fn total(files: &[FileItem]) -> (u32, u32) {
-    files
-        .iter()
-        .fold((0, 0), |(a, d), file| (a + file.added, d + file.removed))
-}
 
 // ---------------------------------------------------------------------------
 // Diff data
@@ -256,7 +264,12 @@ fn del_hunk() -> Hunk {
 /// the same frame.
 fn long_hunk() -> Hunk {
     hunk(vec![
-        line(DiffLineKind::Context, Some(40), Some(40), "fn build_reviewer(state: &ReviewState) -> Reviewer {"),
+        line(
+            DiffLineKind::Context,
+            Some(40),
+            Some(40),
+            "fn build_reviewer(state: &ReviewState) -> Reviewer {",
+        ),
         line(
             DiffLineKind::Removed,
             Some(41),
@@ -425,87 +438,41 @@ fn file_row(app: &AppContext, file: &FileItem, selected: bool) -> Box<dyn Elemen
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(7.0)
-        .with_child(icon(app, "file", 14.0, ColorToken::Muted))
+        .with_child(
+            FileTypeIcon::new(file_icon_name(file.path))
+                .with_size(16.0)
+                .finish(),
+        )
         .with_child(mono(app, status.to_string(), 10.0, status_color(status)))
         .with_child(Expanded::new(titles.finish()).finish())
         .with_child(counts(app, file.added, file.removed, 10.0))
         .finish();
+    let _ = selected;
+    // 1471: no selected/non-selected fill. Rows are flat; the pointer's hover
+    // band is the only fill, and it hugs the filename row rather than the list
+    // card around it.
     HoverRow::new(row)
-        .with_selected(selected)
-        .with_corner_radius(6.0)
-        .with_padding(EdgeInsets::new(6.0, 8.0, 6.0, 8.0))
+        .with_padding(EdgeInsets::new(7.0, 8.0, 7.0, 8.0))
         .finish()
 }
 
 fn file_rail(app: &AppContext, files: &[FileItem], selected: Option<usize>) -> Box<dyn Element> {
-    let (added, removed) = total(files);
     let mut column = Flex::column()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch);
-    let header = Flex::row()
-        .with_main_axis_size(MainAxisSize::Max)
-        .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_spacing(8.0)
-        .with_child(label(
-            app,
-            format!("Changes · {}", files.len()),
-            11.0,
-            FontWeight::Medium,
-            ColorToken::Muted,
-        ))
-        .with_child(Expanded::new(Empty::new().finish()).finish())
-        .with_child(counts(app, added, removed, 10.0))
-        .finish();
-    column = column.with_child(
-        ConstrainedBox::new(
-            Container::new(header)
-                .with_padding(EdgeInsets::new(0.0, 12.0, 0.0, 10.0))
-                .finish(),
-        )
-        .with_height(HEADER_HEIGHT)
-        .finish(),
-    );
-    column = column.with_child(hairline());
-    if files.is_empty() {
-        column = column.with_child(
-            Container::new(
-                Text::new("No changed files")
-                    .with_font_size(11.0)
-                    .with_theme_color(ColorToken::Muted, app)
-                    .finish(),
-            )
-            .with_padding(EdgeInsets::new(10.0, 12.0, 10.0, 10.0))
-            .finish(),
-        );
-    }
-    if !files.is_empty() {
-        column = column.with_child(
-            HoverRow::new(
-                Flex::row()
-                    .with_main_axis_size(MainAxisSize::Max)
-                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                    .with_spacing(6.0)
-                    .with_child(icon(app, "flat-list", 13.0, ColorToken::Muted))
-                    .with_child(label(
-                        app,
-                        "All changes",
-                        11.0,
-                        FontWeight::Regular,
-                        ColorToken::Muted,
-                    ))
-                    .finish(),
-            )
-            .with_padding(EdgeInsets::new(6.0, 10.0, 6.0, 10.0))
-            .finish(),
-        );
-    }
-    for (index, file) in files.iter().enumerate() {
-        column = column.with_child(
-            Container::new(file_row(app, file, selected == Some(index)))
-                .with_padding(EdgeInsets::new(0.0, 8.0, 0.0, 8.0))
-                .finish(),
-        );
-    }
+    let staged: Vec<(usize, &FileItem)> = files
+        .iter()
+        .enumerate()
+        .filter(|(_, file)| file.staged)
+        .collect();
+    let unstaged: Vec<(usize, &FileItem)> = files
+        .iter()
+        .enumerate()
+        .filter(|(_, file)| !file.staged)
+        .collect();
+    column = column
+        .with_child(rail_section(app, "Staged changes", &staged, selected))
+        .with_child(rail_section(app, "Changes", &unstaged, selected));
     column = column.with_child(
         Container::new(
             Text::new("M modified · A added · D deleted")
@@ -519,18 +486,69 @@ fn file_rail(app: &AppContext, files: &[FileItem], selected: Option<usize>) -> B
     );
     ConstrainedBox::new(
         Container::new(column.finish())
-            .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
+            .with_background(Fill::Solid(app.theme.color(ColorToken::Bg)))
             .finish(),
     )
     .with_width(RAIL_WIDTH)
     .finish()
 }
 
+/// FN/FO: the review rail's two sections, with the same title metrics and
+/// muted 11pt empty state the app draws. No rule under a title or between
+/// rows; the spacing is the whole separation.
+fn rail_section(
+    app: &AppContext,
+    title: &str,
+    files: &[(usize, &FileItem)],
+    selected: Option<usize>,
+) -> Box<dyn Element> {
+    let mut section = Flex::column()
+        .with_main_axis_size(MainAxisSize::Min)
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .with_child(
+            Container::new(
+                Text::new(title.to_string())
+                    .with_font_size(12.0)
+                    .with_line_height(16.0 / 12.0)
+                    .with_weight(FontWeight::Medium)
+                    .with_theme_color(ColorToken::Muted, app)
+                    .finish(),
+            )
+            .with_padding(EdgeInsets::new(10.0, 12.0, 10.0, 2.0))
+            .finish(),
+        );
+    if files.is_empty() {
+        section = section.with_child(
+            Container::new(
+                Text::new("No file changes")
+                    .with_font_size(11.0)
+                    .with_line_height(16.0 / 11.0)
+                    .with_theme_color(ColorToken::Muted, app)
+                    .finish(),
+            )
+            .with_padding(EdgeInsets::new(10.0, 0.0, 10.0, 8.0))
+            .finish(),
+        );
+    } else {
+        for (index, file) in files {
+            // 1470: the row runs to both edges of the rail. Nothing wraps it in
+            // a card gutter or an outer inset; its own content padding is the
+            // only inset, exactly like the Review list.
+            section = section.with_child(file_row(app, file, selected == Some(*index)));
+        }
+    }
+    section.finish()
+}
+
 fn selector_button(app: &AppContext, path: &str, open: bool) -> Box<dyn Element> {
     let row = Flex::row()
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(5.0)
-        .with_child(icon(app, "file", 13.0, ColorToken::Muted))
+        .with_child(
+            FileTypeIcon::new(file_icon_name(path))
+                .with_size(14.0)
+                .finish(),
+        )
         .with_child(
             Text::new(path.to_string())
                 .with_font_size(12.0)
@@ -839,56 +857,20 @@ fn card_diff(path: &str, added: u32, removed: u32, status: char) -> String {
 }
 
 fn reviewer_list_scene(app: &AppContext) -> Box<dyn Element> {
-    let mut column = Flex::column()
-        .with_main_axis_size(MainAxisSize::Min)
-        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .with_child(
-            Container::new(
-                Flex::row()
-                    .with_main_axis_size(MainAxisSize::Max)
-                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                    .with_child(label(
-                        app,
-                        "Changed files",
-                        14.0,
-                        FontWeight::Medium,
-                        ColorToken::Text,
-                    ))
-                    .with_child(Expanded::new(Empty::new().finish()).finish())
-                    .with_child(counts(app, 140, 41, 11.0))
-                    .finish(),
-            )
-            .with_padding(EdgeInsets::new(0.0, 14.0, 14.0, 14.0))
-            .finish(),
-        )
-        .with_child(hairline());
-    for (index, file) in FILES.iter().enumerate() {
-        column = column.with_child(
-            Container::new(file_row(app, file, index == 2))
-                .with_padding(EdgeInsets::new(0.0, 8.0, 0.0, 8.0))
-                .finish(),
-        );
-    }
-    column = column.with_child(
-        Container::new(
-            Text::new("M modified · A added · D deleted")
-                .with_font_size(9.0)
-                .with_theme_color(ColorToken::Muted, app)
-                .finish(),
-        )
-        .with_padding(EdgeInsets::new(8.0, 12.0, 8.0, 12.0))
-        .finish(),
-    );
-    Container::new(
-        Container::new(column.finish())
-            .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
-            .with_border(Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)))
-            .with_corner_radius(12.0)
-            .finish(),
-    )
-    .with_padding(EdgeInsets::uniform(16.0))
-    .with_background(Fill::Solid(app.theme.color(ColorToken::Bg)))
-    .finish()
+    files_sidebar_scene(app, &FILES, Some(2))
+}
+
+/// FN/FO: the Review files sidebar on its own, so the staged and changes
+/// sections, their empty states and the absent separators are all visible.
+fn files_sidebar_scene(
+    app: &AppContext,
+    files: &[FileItem],
+    selected: Option<usize>,
+) -> Box<dyn Element> {
+    Container::new(file_rail(app, files, selected))
+        .with_padding(EdgeInsets::uniform(16.0))
+        .with_background(Fill::Solid(app.theme.color(ColorToken::Bg)))
+        .finish()
 }
 
 fn hunk_scene(app: &AppContext, split: bool) -> Box<dyn Element> {
@@ -901,6 +883,111 @@ fn hunk_scene(app: &AppContext, split: bool) -> Box<dyn Element> {
         diff_body(app, vec![review_hunk()], split, false, None, Some("rust")),
         false,
     )
+}
+
+/// A Review file card: its header row, then its inline comparison when open.
+/// 1470/1471/1473: the card is flush and square — no raised fill, border,
+/// radius, gutter or outer padding. Its header is the one hover target; the
+/// diff body is never filled by selection.
+fn review_file_card(
+    app: &AppContext,
+    path: &str,
+    added: u32,
+    removed: u32,
+    open: bool,
+) -> Box<dyn Element> {
+    let (dir, name) = path
+        .rsplit_once('/')
+        .map(|(dir, name)| (dir.to_string(), name.to_string()))
+        .unwrap_or_else(|| (String::new(), path.to_string()));
+    let header_row = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(8.0)
+        .with_child(
+            FileTypeIcon::new(file_icon_name(path))
+                .with_size(16.0)
+                .finish(),
+        )
+        .with_child(
+            Text::new(name)
+                .with_font_size(13.0)
+                .with_line_height(20.0 / 13.0)
+                .with_weight(FontWeight::SemiBold)
+                .with_theme_color(ColorToken::Text, app)
+                .with_max_lines(1)
+                .finish(),
+        )
+        .with_child(
+            Expanded::new(
+                Text::new(dir)
+                    .with_font_size(12.0)
+                    .with_theme_color(ColorToken::Muted, app)
+                    .with_max_lines(1)
+                    .finish(),
+            )
+            .finish(),
+        )
+        .with_child(counts(app, added, removed, 10.0))
+        .with_child(icon(
+            app,
+            if open {
+                "chevron-down"
+            } else {
+                "chevron-right"
+            },
+            13.0,
+            ColorToken::Muted,
+        ))
+        .finish();
+    let header = HoverRow::new(
+        ConstrainedBox::new(
+            Container::new(header_row)
+                .with_padding(EdgeInsets::new(7.0, 8.0, 7.0, 8.0))
+                .finish(),
+        )
+        .finish(),
+    )
+    .with_fill_width()
+    .finish();
+    let header = ConstrainedBox::new(header).with_height(31.0).finish();
+
+    let mut card = Flex::column()
+        .with_main_axis_size(MainAxisSize::Min)
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .with_child(header)
+        .with_child(hairline());
+    if open {
+        card = card
+            .with_child(
+                ConstrainedBox::new(diff_body(
+                    app,
+                    vec![review_hunk()],
+                    false,
+                    false,
+                    None,
+                    Some("rust"),
+                ))
+                .with_height(310.0)
+                .finish(),
+            )
+            .with_child(hairline());
+    }
+    card.finish()
+}
+
+/// The expanded and collapsed review file card side by side with a second,
+/// closed row, so the one gutter is visible in both states.
+fn file_card_scene(app: &AppContext, open: bool) -> Box<dyn Element> {
+    // 1470: the file cards are the list. No 12 pt page gutter, no 10 pt gap
+    // between cards, no card casing around them; the first header starts at the
+    // review column's own top edge and every row runs full width.
+    let list = Flex::column()
+        .with_main_axis_size(MainAxisSize::Min)
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .with_child(review_file_card(app, "src/panes.rs", 18, 4, open))
+        .with_child(review_file_card(app, "Cargo.toml", 2, 1, false));
+    reviewer_shell(app, &FILES, Some(2), false, false, list.finish(), false)
 }
 
 fn one_sided_scene(app: &AppContext, add: bool, split: bool) -> Box<dyn Element> {
@@ -1192,8 +1279,44 @@ fn main() -> anyhow::Result<()> {
                 540.0,
             ),
             (
+                "file-reviewer-empty",
+                files_sidebar_scene(&app, &[], None),
+                380.0,
+                540.0,
+            ),
+            (
+                "file-reviewer-staged-only",
+                files_sidebar_scene(&app, &FILES[..3], Some(2)),
+                380.0,
+                540.0,
+            ),
+            (
+                "file-reviewer-unstaged-only",
+                files_sidebar_scene(&app, &FILES[3..], Some(1)),
+                380.0,
+                540.0,
+            ),
+            (
+                "file-reviewer-both",
+                files_sidebar_scene(&app, &FILES, Some(2)),
+                380.0,
+                540.0,
+            ),
+            (
                 "filediff-unified-hunk",
                 hunk_scene(&app, false),
+                1100.0,
+                680.0,
+            ),
+            (
+                "filediff-card-collapsed",
+                file_card_scene(&app, false),
+                1100.0,
+                680.0,
+            ),
+            (
+                "filediff-card-expanded",
+                file_card_scene(&app, true),
                 1100.0,
                 680.0,
             ),

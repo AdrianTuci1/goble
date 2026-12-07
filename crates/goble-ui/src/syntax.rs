@@ -18,8 +18,8 @@ use std::io::Cursor;
 use std::sync::OnceLock;
 
 use syntect::easy::HighlightLines;
-use syntect::highlighting::{FontStyle, Theme, ThemeSet};
-use syntect::parsing::SyntaxSet;
+use syntect::highlighting::{FontStyle, Theme, ThemeItem, ThemeSet};
+use syntect::parsing::{Scope, SyntaxSet};
 use syntect::util::LinesWithEndings;
 
 use crate::color::ColorU;
@@ -32,9 +32,70 @@ use crate::theme::FontFamily;
 /// engine is syntect, which is what the harness uses too.
 const THEME_FILE: &[u8] = include_bytes!("../assets/themes/grok-night.tmTheme");
 
+/// The vendored theme a missing function scope is filled from. It is the same
+/// Grok Night data the highlighter already ships; this is the fallback source,
+/// not a second highlighter.
+const FUNCTION_FALLBACK_THEME_FILE: &[u8] = include_bytes!("../assets/themes/grok-night.tmTheme");
+
 struct Syntaxes {
     syntax_set: SyntaxSet,
     theme: Theme,
+}
+
+fn load_theme(bytes: &[u8]) -> Theme {
+    ThemeSet::load_from_reader(&mut Cursor::new(bytes)).expect("a bundled syntax theme must parse")
+}
+
+/// Whether a selector names a function's own scope rather than a broad
+/// container (`source.rust`) that merely encloses one.
+fn scope_is_function(scope: Scope) -> bool {
+    let name = scope.to_string();
+    [
+        "entity.name.function",
+        "support.function",
+        "variable.function",
+    ]
+    .iter()
+    .any(|function| name == *function || name.starts_with(&format!("{function}.")))
+}
+
+fn item_styles_function(item: &ThemeItem) -> bool {
+    item.style.foreground.is_some()
+        && item.scope.selectors.iter().any(|selector| {
+            selector
+                .path
+                .scopes
+                .iter()
+                .any(|scope| scope_is_function(*scope))
+        })
+}
+
+/// The theme's Function Definition rule, looked up by scope rather than by the
+/// display name so a renamed item still resolves.
+fn function_theme_item(theme: &Theme) -> Option<&ThemeItem> {
+    theme.scopes.iter().find(|item| item_styles_function(item))
+}
+
+fn theme_styles_function_scope(theme: &Theme) -> bool {
+    function_theme_item(theme).is_some()
+}
+
+/// Fill a theme that has no Function Definition scope from the vendored theme
+/// data. Every rule that names a function scope — `entity.name.function` and
+/// `support.function` included — is copied as a real `ThemeItem`, so syntect
+/// applies it through the same selector engine as every other scope; no parser
+/// or scope list is invented here.
+fn with_function_scope_fallback(mut theme: Theme, fallback: &Theme) -> Theme {
+    if !theme_styles_function_scope(&theme) {
+        theme.scopes.extend(
+            fallback
+                .scopes
+                .iter()
+                .filter(|item| item_styles_function(item))
+                .cloned(),
+        );
+    }
+    theme
 }
 
 /// The grammar set and theme, built once per process. Loading bat's grammar
@@ -42,11 +103,11 @@ struct Syntaxes {
 fn syntaxes() -> &'static Syntaxes {
     static SYNTAXES: OnceLock<Syntaxes> = OnceLock::new();
     SYNTAXES.get_or_init(|| {
-        let theme = ThemeSet::load_from_reader(&mut Cursor::new(THEME_FILE))
-            .expect("the bundled Grok Night theme must parse");
+        let theme = load_theme(THEME_FILE);
+        let fallback = load_theme(FUNCTION_FALLBACK_THEME_FILE);
         Syntaxes {
             syntax_set: two_face::syntax::extra_newlines(),
-            theme,
+            theme: with_function_scope_fallback(theme, &fallback),
         }
     })
 }
@@ -273,5 +334,100 @@ mod tests {
             Some(ColorU::new(0x9e, 0xce, 0x6a, 0xff)),
             "the string's text wears its string colour"
         );
+    }
+}
+
+#[cfg(test)]
+mod function_scope_tests {
+    use super::*;
+
+    fn foreground(item: &ThemeItem) -> ColorU {
+        let color = item
+            .style
+            .foreground
+            .expect("a function theme item carries a foreground");
+        ColorU::new(color.r, color.g, color.b, color.a)
+    }
+
+    /// The function's own name is a distinct scope from the `fn`/`def`
+    /// keyword and the call punctuation. Its colour is Grok Night's Function
+    /// Definition rule (`#7aa2f7`), for every grammar the review opens.
+    #[test]
+    fn function_names_use_the_themes_function_definition_colour() {
+        let rust = highlight(
+            "fn build_panes(state: &State) -> Vec<Pane> {",
+            "src/panes.rs",
+        )
+        .expect("Rust resolves through the path");
+        let typescript = highlight(
+            "export function buildPanes(state: State): Pane[] {",
+            "src/panes.ts",
+        )
+        .expect("TypeScript resolves through the path");
+        let python = highlight("def build_panes(state):", "src/panes.py")
+            .expect("Python resolves through the path");
+        for (language, lines, name) in [
+            ("Rust", rust, "build_panes"),
+            ("TypeScript", typescript, "buildPanes"),
+            ("Python", python, "build_panes"),
+        ] {
+            let function = lines
+                .iter()
+                .flatten()
+                .find(|span| span.text == name)
+                .unwrap_or_else(|| panic!("{language} names the function"));
+            assert_eq!(
+                function.color,
+                ColorU::new(0x7a, 0xa2, 0xf7, 0xff),
+                "{language} function names take the theme Function Definition colour"
+            );
+        }
+    }
+
+    #[test]
+    fn the_active_theme_has_a_function_scope() {
+        assert!(
+            theme_styles_function_scope(&syntaxes().theme),
+            "the vendored active theme styles function names"
+        );
+    }
+
+    /// A theme that names no function scope still colours function names: the
+    /// rule is copied from the vendored Grok Night data, through syntect's own
+    /// selector engine, not from a new parser or a hard-coded UI colour.
+    #[test]
+    fn a_theme_without_a_function_scope_gets_the_vendored_function_colour() {
+        let fallback = load_theme(FUNCTION_FALLBACK_THEME_FILE);
+        let expected =
+            foreground(function_theme_item(&fallback).expect("Grok Night styles a function scope"));
+        let mut stripped = fallback.clone();
+        stripped.scopes.retain(|item| !item_styles_function(item));
+        assert!(
+            !theme_styles_function_scope(&stripped),
+            "the stripped fixture must actually lack a function scope"
+        );
+
+        let filled = with_function_scope_fallback(stripped, &fallback);
+        let actual =
+            foreground(function_theme_item(&filled).expect("the fallback adds the function scope"));
+        assert_eq!(
+            actual, expected,
+            "the missing scope is filled with Grok Night's Function Definition colour"
+        );
+        for scope in ["entity.name.function", "support.function"] {
+            assert!(
+                filled.scopes.iter().any(|item| {
+                    item.style.foreground.is_some()
+                        && item.scope.selectors.iter().any(|selector| {
+                            selector
+                                .path
+                                .scopes
+                                .iter()
+                                .any(|path| path.to_string() == scope)
+                        })
+                }),
+                "the vendored fallback fills {scope}"
+            );
+        }
     }
 }

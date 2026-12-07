@@ -73,7 +73,9 @@ impl UiState {
         self.last_opened_file = Some(path.clone());
         self.side_files_show_explorer = false;
         self.side_file = Some(path.clone());
-        self.side_file_formatted = false;
+        // A Markdown document reopens in the mode the user last chose for it;
+        // every other file has only the source view.
+        self.side_file_formatted = self.remembered_markdown_preview(&path);
         self.side_file_tree_open = true;
         self.file_spotlight_open = false;
         if keep_file_tab {
@@ -106,8 +108,9 @@ impl UiState {
         self.last_opened_file = Some(path.clone());
         self.side_files_show_explorer = false;
         self.side_file = Some(path.clone());
-        self.side_file_tab = Some(path);
+        self.side_file_tab = Some(path.clone());
         self.side_file_formatted = true;
+        self.markdown_preview_modes.insert(path, true);
         self.side_file_tree_open = true;
         self.file_spotlight_open = false;
         self.add_side_tab(super::SideTabKind::FileTab);
@@ -416,7 +419,7 @@ impl UiState {
             dir_menu_open: Rc::new(RefCell::new(false)),
             dir_menu_scroll: PanelScroll::default(),
             branch_menu_open: Rc::new(RefCell::new(false)),
-            composer_branch: current_branch(&current_dir_display()),
+            composer_branch: current_branch(&home_workspace_path()),
             agent_name: "Goble Agent".to_string(),
             agent_busy: false,
             auto_approve: false,
@@ -540,6 +543,7 @@ impl UiState {
             global_search_worker: Rc::new(SearchWorker::new()),
             sidebar_scroll: Rc::new(RefCell::new(ScrollState::default())),
             explorer_hover: Rc::new(RefCell::new(None)),
+            review_hover: Rc::new(RefCell::new(None)),
             sidebar_hover_row: Rc::new(RefCell::new(None)),
             sidebar_focus_row: Rc::new(RefCell::new(None)),
             sidebar_menu_open: Rc::new(RefCell::new(false)),
@@ -559,6 +563,8 @@ impl UiState {
             explorer_scroll: Rc::new(RefCell::new(ScrollState::default())),
             global_search_scroll: Rc::new(RefCell::new(ScrollState::default())),
             overview_expanded_sections: HashSet::new(),
+            overview_section_page: None,
+            overview_focus_key: Rc::new(RefCell::new(None)),
             overview_hidden_sections: HashSet::new(),
             overview_scroll: Rc::new(RefCell::new(ScrollState::default())),
             spotlight: crate::ui::spotlight::SpotlightState::default(),
@@ -582,14 +588,14 @@ impl UiState {
             next_pane_id: 2,
             active_pane_id: 1,
             dragging_pane_id: None,
-            composer_path: current_dir_display(),
+            composer_path: home_workspace_path(),
             pane_hover: HashMap::from([(1u64, Rc::new(RefCell::new(false)))]),
             pane_sessions: HashMap::from([(
                 1u64,
                 PaneSession {
                     conversation_id: String::new(),
                     draft: String::new(),
-                    path: current_dir_display(),
+                    path: home_workspace_path(),
                     daemon_session_id: String::new(),
                 },
             )]),
@@ -619,6 +625,9 @@ impl UiState {
             automations_highlight: 0,
             customizations_open: false,
             customizations_restore_sidebar: None,
+            plugins_page: Rc::new(RefCell::new(
+                crate::ui::customizations::PluginsPageState::default(),
+            )),
             project_menu_open: Rc::new(RefCell::new(false)),
             changed_files_open: Rc::new(RefCell::new(false)),
             settings_overlay_open: false,
@@ -632,6 +641,9 @@ impl UiState {
             browser_url: std::rc::Rc::new(std::cell::RefCell::new(String::new())),
             browser_url_draft: std::rc::Rc::new(std::cell::RefCell::new(String::new())),
             browser_url_focused: std::rc::Rc::new(std::cell::RefCell::new(false)),
+            browser_url_caret: std::rc::Rc::new(std::cell::RefCell::new(0)),
+            browser_url_scroll: std::rc::Rc::new(std::cell::RefCell::new(0.0)),
+            browser_url_select_all: std::rc::Rc::new(std::cell::RefCell::new(false)),
             browser_meta: std::rc::Rc::new(std::cell::RefCell::new(Default::default())),
             review_rail_width: std::rc::Rc::new(std::cell::RefCell::new(280.0)),
             review_uncommitted_open: std::rc::Rc::new(std::cell::RefCell::new(false)),
@@ -639,6 +651,7 @@ impl UiState {
             side_review: None,
             side_file: None,
             side_file_formatted: false,
+            markdown_preview_modes: HashMap::new(),
             conversation_artifacts: HashMap::new(),
             side_file_tab: None,
             last_opened_file: None,
@@ -646,6 +659,17 @@ impl UiState {
             side_file_tree_open: true,
             side_file_tree_width: std::rc::Rc::new(std::cell::RefCell::new(240.0)),
             side_file_tree_resizing: std::rc::Rc::new(std::cell::RefCell::new(false)),
+            file_find_open: false,
+            file_find_query: String::new(),
+            file_find_case_sensitive: false,
+            file_find_whole_word: false,
+            file_find_regex: false,
+            file_find_current: 0,
+            file_find_focus: false,
+            file_find_caret: 0,
+            file_find_scroll: 0.0,
+            file_find_total: std::rc::Rc::new(std::cell::RefCell::new(0)),
+            file_find_scroll_pending: std::rc::Rc::new(std::cell::RefCell::new(false)),
             recent_files: Vec::new(),
             file_spotlight_open: false,
             file_spotlight_query: String::new(),

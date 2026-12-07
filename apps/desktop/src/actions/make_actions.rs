@@ -24,8 +24,9 @@ use super::prompt::{
 };
 use crate::media::MediaState;
 use crate::state::{
-    default_pane_path, routing_to_str, DiffGitResult, InboxKind, SideTabAction, SideTabKind,
-    SpaceMenu, SpacePressRun, UiState, MULTI_CLICK_INTERVAL_MS, NEW_CONVERSATION_TITLE,
+    default_pane_path, home_workspace_path, routing_to_str, DiffGitResult, InboxKind,
+    SideTabAction, SideTabKind, SpaceMenu, SpacePressRun, UiState, MULTI_CLICK_INTERVAL_MS,
+    NEW_CONVERSATION_TITLE,
 };
 use crate::terminal::{classify_input, InputClass};
 use crate::ui::color_picker::ColorTarget;
@@ -269,6 +270,8 @@ pub fn make_actions(
     let on_select_sidebar_view = Rc::clone(&state);
     let on_toggle_section = Rc::clone(&state);
     let on_toggle_overview_see_all = Rc::clone(&state);
+    let on_open_overview_section_page = Rc::clone(&state);
+    let on_close_overview_section_page = Rc::clone(&state);
     let on_toggle_overview_section = Rc::clone(&state);
     let on_toggle_star = Rc::clone(&state);
     let desktop_toggle_star = desktop.clone();
@@ -313,12 +316,16 @@ pub fn make_actions(
     let on_sidebar_workspace_menu = Rc::clone(&state);
     let on_toast_dismiss = Rc::clone(&state);
     let on_toggle_explorer_dir = Rc::clone(&state);
+    let on_toggle_explorer_all = Rc::clone(&state);
     let on_explorer_file_click = Rc::clone(&state);
     let on_open_file_side = Rc::clone(&state);
+    let on_reveal_side_folder = Rc::clone(&state);
     let on_open_artifact = Rc::clone(&state);
     let on_open_files_tab = Rc::clone(&state);
     let on_file_spotlight = Rc::clone(&state);
     let on_toggle_side_file_tree = Rc::clone(&state);
+    let on_toggle_markdown_preview = Rc::clone(&state);
+    let on_file_find = Rc::clone(&state);
     let on_open_explorer = Rc::clone(&state);
     let desktop_explorer = desktop.clone();
     let on_open_file_floating = Rc::clone(&state);
@@ -348,6 +355,7 @@ pub fn make_actions(
     let on_slash_close = Rc::clone(&state);
     let on_slash_dismiss = Rc::clone(&state);
     let on_composer_insert = Rc::clone(&state);
+    let on_composer_insert_block = Rc::clone(&state);
     let on_composer_focus_change = Rc::clone(&state);
     let on_send_message = Rc::clone(&state);
     let on_load_older_state = Rc::clone(&state);
@@ -914,7 +922,8 @@ pub fn make_actions(
                 let controls = state.pane_controls_mut(pane_id);
                 controls.model = model.clone();
                 *controls.model_menu_open.borrow_mut() = false;
-                *controls.model_tray_open.borrow_mut() = false;
+                // The model tray closes with the pick: the chip shows the new
+                // model, and the next open starts on the root menu.
             }
             if pane_id == state.active_pane_id {
                 state.selected_model = model;
@@ -1285,6 +1294,13 @@ pub fn make_actions(
                 .borrow_mut()
                 .insert_active_pane_trigger_text(text);
         })),
+        on_composer_insert_block: Rc::new(RefCell::new(
+            move |language: Option<String>, code: String| {
+                on_composer_insert_block
+                    .borrow_mut()
+                    .insert_active_pane_code_block(language, code);
+            },
+        )),
         on_composer_focus_change: Rc::new(RefCell::new(move |focused: bool| {
             on_composer_focus_change.borrow_mut().composer_focused = focused;
         })),
@@ -1331,12 +1347,19 @@ pub fn make_actions(
                         // the bubble header and Show have a stable origin.
                         state.capture_side_question_origin();
                     }
-                    if state.can_run_agent_turn(pane_id) && !state.pane_owns_conversation(pane_id) {
-                        state.bind_pane_new_conversation_titled(
-                            pane_id,
-                            crate::state::SIDE_AGENT_TITLE,
-                            desktop_side_chat.as_deref(),
-                        );
+                    let newly_bound =
+                        state.can_run_agent_turn(pane_id) && !state.pane_owns_conversation(pane_id);
+                    if newly_bound {
+                        state.bind_side_question_conversation(desktop_side_chat.as_deref());
+                    }
+                    // The side question carries the main conversation's most
+                    // recent turns as hidden system context. It is written once
+                    // (the call is a no-op when the row already exists), before
+                    // the first question, so every later side turn reads the
+                    // same context from the side conversation's history. Main
+                    // is only read here.
+                    if let Some(desktop) = desktop_side_chat.as_deref() {
+                        state.ensure_side_question_context(desktop);
                     }
                     let ran = send_agent_prompt_with_attachments(
                         &mut state,
@@ -1715,16 +1738,25 @@ pub fn make_actions(
             }
             if path == crate::ui::pickers::NO_PROJECT_ROW {
                 state.leave_content_pages();
-                state.set_pane_path(pane_id, String::new());
+                // 1346: "No Project" is the home workspace, not an empty one.
+                // The pane keeps a real directory so the file tree, search,
+                // shell cwd and composer context keep working, and the choice
+                // is persisted with the pane and its conversation like a
+                // project choice is.
+                let home = home_workspace_path();
+                state.set_pane_path(pane_id, home.clone());
+                // The project is gone, so the branch it showed is gone too.
+                state.pane_controls_mut(pane_id).branch.clear();
                 let flag = state.pane_controls(pane_id).dir_menu_open.clone();
                 *flag.borrow_mut() = false;
                 if let (Some(chat), Some(desktop)) = (
                     state.pane_conversation_id(pane_id),
                     desktop_select_dir.as_ref(),
                 ) {
-                    if let Err(e) = desktop.set_chat_working_dir(&chat, "") {
+                    if let Err(e) = desktop.set_chat_working_dir(&chat, &home) {
                         log::warn!("set_chat_working_dir failed: {e}");
                     }
+                    state.save_panes(desktop);
                 }
                 return;
             }
@@ -2561,6 +2593,14 @@ pub fn make_actions(
                         *controls.diff_commit_focus.borrow_mut() = !showing;
                         *controls.diff_commit_menu_open.borrow_mut() = false;
                     }
+                    DiffPanelAction::OpenCommit(reason) => {
+                        state.focus_pane(pane_id);
+                        let controls = state.pane_controls_mut(pane_id);
+                        *controls.diff_commit_open.borrow_mut() = true;
+                        *controls.diff_commit_focus.borrow_mut() = true;
+                        *controls.diff_commit_menu_open.borrow_mut() = false;
+                        *controls.diff_git_status.borrow_mut() = Some((reason, false));
+                    }
                     DiffPanelAction::SetCommitMessage(message) => {
                         let controls = state.pane_controls_mut(pane_id);
                         *controls.diff_commit_message.borrow_mut() = message;
@@ -2570,6 +2610,22 @@ pub fn make_actions(
                         state.focus_pane(pane_id);
                         let cwd = state.pane_cwd(pane_id);
                         let controls = state.pane_controls_mut(pane_id);
+                        if *controls.diff_git_busy.borrow() {
+                            // A second job would race the first. The control
+                            // keeps its shape; pressing it opens the flow and
+                            // reports the job already in progress.
+                            let reason = controls
+                                .diff_git_status
+                                .borrow()
+                                .as_ref()
+                                .map(|(text, _)| text.clone())
+                                .unwrap_or_else(|| "A git job is already running".to_string());
+                            *controls.diff_commit_open.borrow_mut() = true;
+                            *controls.diff_commit_focus.borrow_mut() = true;
+                            *controls.diff_commit_menu_open.borrow_mut() = false;
+                            *controls.diff_git_status.borrow_mut() = Some((reason, true));
+                            return;
+                        }
                         let message = controls.diff_commit_message.borrow().trim().to_string();
                         if message.is_empty() {
                             // A commit needs its message: the bar opens on the
@@ -2592,6 +2648,7 @@ pub fn make_actions(
                         *controls.diff_commit_menu_open.borrow_mut() = false;
                         *controls.diff_git_status.borrow_mut() =
                             Some(("Committing…".to_string(), true));
+                        *controls.diff_git_busy.borrow_mut() = true;
                         spawn_git_job(
                             cwd,
                             GitJob::Commit(message),
@@ -2609,6 +2666,7 @@ pub fn make_actions(
                         };
                         *controls.diff_git_status.borrow_mut() =
                             Some(("Pushing…".to_string(), true));
+                        *controls.diff_git_busy.borrow_mut() = true;
                         spawn_git_job(cwd, GitJob::Push, Arc::clone(&controls.diff_git_result));
                     }
                     DiffPanelAction::CreatePr => {
@@ -2622,6 +2680,7 @@ pub fn make_actions(
                         };
                         *controls.diff_git_status.borrow_mut() =
                             Some(("Opening a pull request…".to_string(), true));
+                        *controls.diff_git_busy.borrow_mut() = true;
                         spawn_git_job(cwd, GitJob::CreatePr, Arc::clone(&controls.diff_git_result));
                     }
                     DiffPanelAction::CopyLink(path) => {
@@ -2646,6 +2705,7 @@ pub fn make_actions(
                         };
                         *controls.diff_git_status.borrow_mut() =
                             Some((format!("Reverting {path}…"), true));
+                        *controls.diff_git_busy.borrow_mut() = true;
                         spawn_git_job(
                             cwd,
                             GitJob::Revert(path),
@@ -2700,6 +2760,13 @@ pub fn make_actions(
                 FileMenuAction::CopyPath => {
                     crate::clipboard::copy_text(&target.copy_path);
                 }
+                FileMenuAction::RevealInFinder => {
+                    // The platform call is the real one (NSWorkspace on macOS,
+                    // the desktop's file manager elsewhere); on failure the
+                    // state raises the same reveal toast the workspace row
+                    // uses, so the menu never pretends the folder opened.
+                    state.reveal_workspace_in_file_manager(&target.path);
+                }
                 FileMenuAction::Revert => {
                     let Some(revert) = target.revert else {
                         return;
@@ -2715,6 +2782,7 @@ pub fn make_actions(
                             let controls = state.pane_controls(pane_id);
                             *controls.diff_git_status.borrow_mut() =
                                 Some((format!("Reverting {}…", revert.git_path), true));
+                            *controls.diff_git_busy.borrow_mut() = true;
                             controls.diff_git_result.clone()
                         })
                         .unwrap_or_else(|| Arc::new(std::sync::Mutex::new(None)));
@@ -2800,6 +2868,16 @@ pub fn make_actions(
             if !state.overview_expanded_sections.remove(&key) {
                 state.overview_expanded_sections.insert(key);
             }
+        })),
+        on_open_overview_section_page: Rc::new(RefCell::new(move |key: String| {
+            on_open_overview_section_page
+                .borrow_mut()
+                .open_overview_section_page(key);
+        })),
+        on_close_overview_section_page: Rc::new(RefCell::new(move || {
+            on_close_overview_section_page
+                .borrow_mut()
+                .close_overview_section_page();
         })),
         on_toggle_star: Rc::new(RefCell::new(move |id: String| {
             let mut state = on_toggle_star.borrow_mut();
@@ -2941,12 +3019,21 @@ pub fn make_actions(
         on_clear_project: Rc::new(RefCell::new(move || {
             let mut state = on_clear_project.borrow_mut();
             state.leave_content_pages();
-            state.set_active_pane_path(String::new());
-            if let Some(chat) = state.pane_conversation_id(state.active_pane_id) {
+            // 1346: clearing the project returns the pane to the user's home
+            // directory — a real workspace for the Files tree, file search,
+            // shell cwd and composer context. A project chosen later overrides
+            // it again, and the choice is persisted with the pane (and the
+            // conversation when one is bound).
+            let home = home_workspace_path();
+            let pane = state.active_pane_id;
+            state.set_active_pane_path(home.clone());
+            state.pane_controls_mut(pane).branch.clear();
+            if let Some(chat) = state.pane_conversation_id(pane) {
                 if let Some(desktop) = desktop_clear_project.as_ref() {
-                    if let Err(e) = desktop.set_chat_working_dir(&chat, "") {
+                    if let Err(e) = desktop.set_chat_working_dir(&chat, &home) {
                         log::warn!("set_chat_working_dir failed: {e}");
                     }
+                    state.save_panes(desktop);
                 }
             }
         })),
@@ -3102,11 +3189,23 @@ pub fn make_actions(
                 state.explorer_expanded.insert(path);
             }
         })),
+        on_toggle_explorer_all: Rc::new(RefCell::new(move || {
+            let mut state = on_toggle_explorer_all.borrow_mut();
+            if !state.explorer_expanded.is_empty() {
+                state.explorer_expanded.clear();
+            } else {
+                let root = state.active_working_directory();
+                state.explorer_expanded = crate::ui::explorer::all_directories(&root);
+            }
+        })),
         on_explorer_file_click: Rc::new(RefCell::new(move |path: String| {
             on_explorer_file_click.borrow_mut().open_file_side(path);
         })),
         on_open_file_side: Rc::new(RefCell::new(move |path: String| {
             on_open_file_side.borrow_mut().open_file_side(path);
+        })),
+        on_reveal_side_folder: Rc::new(RefCell::new(move |path: String| {
+            on_reveal_side_folder.borrow_mut().reveal_side_folder(path);
         })),
         on_open_artifact: Rc::new(RefCell::new(move |path: String| {
             on_open_artifact.borrow_mut().open_artifact(path);
@@ -3133,6 +3232,31 @@ pub fn make_actions(
                 .borrow_mut()
                 .toggle_side_file_tree();
         })),
+        on_toggle_markdown_preview: Rc::new(RefCell::new(move || {
+            on_toggle_markdown_preview
+                .borrow_mut()
+                .toggle_side_file_markdown();
+        })),
+        on_file_find: Rc::new(RefCell::new(
+            move |action: crate::ui::file_find::FileFindAction| {
+                use crate::ui::file_find::FileFindAction;
+                let mut state = on_file_find.borrow_mut();
+                match action {
+                    FileFindAction::Toggle => state.toggle_file_find(),
+                    FileFindAction::Close => state.close_file_find(),
+                    FileFindAction::Query(query) => state.set_file_find_query(query),
+                    FileFindAction::Focus(focused) => state.set_file_find_focus(focused),
+                    FileFindAction::Caret(caret, scroll) => {
+                        state.set_file_find_caret(caret, scroll)
+                    }
+                    FileFindAction::ToggleCase => state.toggle_file_find_case(),
+                    FileFindAction::ToggleWholeWord => state.toggle_file_find_whole_word(),
+                    FileFindAction::ToggleRegex => state.toggle_file_find_regex(),
+                    FileFindAction::Next => state.next_file_find(),
+                    FileFindAction::Previous => state.previous_file_find(),
+                }
+            },
+        )),
         on_open_explorer: Rc::new(RefCell::new(move || {
             let mut state = on_open_explorer.borrow_mut();
             open_explorer_pane(&mut state, desktop_explorer.as_ref());
@@ -4905,11 +5029,12 @@ fn create_conversation_space(
     state.workspace_routing = Some(WorkspaceRouting::from_routing(routing));
     ensure_pane_hover(state, id);
     // A new conversation starts unbound: the project is chosen explicitly from
-    // the composer's project pill, so it lands under "Not in project" until
-    // then. A workspace row's New session sets its path immediately after.
+    // the composer's project pill, so it lands in the home workspace until
+    // then (1346). A workspace row's New session sets its path immediately
+    // after, overriding the fallback.
     let project_id = media.borrow().default_project_for_medium(&medium_id);
     let path = if title == NEW_CONVERSATION_TITLE {
-        String::new()
+        home_workspace_path()
     } else {
         default_pane_path(&project_id, desktop_state)
     };

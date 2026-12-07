@@ -23,6 +23,7 @@ mod agents;
 mod artifacts;
 mod chat_paging;
 mod close;
+mod file_find;
 mod file_menu;
 mod file_spotlight;
 mod inbox;
@@ -43,8 +44,9 @@ mod work_dock;
 mod worker;
 mod workspace_rows;
 
-pub use agents::{PaneAgentState, TurnOutcome};
+pub use agents::{side_question_context, PaneAgentState, TurnOutcome};
 pub use file_menu::{FileMenu, FileRevertTarget};
+pub use file_spotlight::is_markdown_file;
 pub use inbox::{InboxItem, InboxKind};
 pub use onboarding::{ONBOARDING_STEPS, ONBOARDING_USAGE};
 pub use pane_move::{PaneDrag, PaneDrop, PaneMove};
@@ -87,6 +89,21 @@ pub const SIDE_FILE_PANE_ID: u64 = u64::MAX - 2;
 /// placeholder like [`NEW_CONVERSATION_TITLE`], replaced by the first prompt's
 /// subject through the same title path a pane's conversation uses.
 pub const SIDE_AGENT_TITLE: &str = "New side question";
+
+/// How much of the main conversation a Side Question carries as context, in
+/// characters (roughly four per token).
+///
+/// The side question is answered against what was just discussed, so the most
+/// recent turns are read first and the walk stops when this budget is spent.
+/// The budget is deliberately a fraction of a model context window: the side
+/// question needs the recent thread, not the main conversation's whole
+/// lifetime, and its own exchange still has to fit beside it.
+pub const SIDE_QUESTION_CONTEXT_BUDGET: usize = 16_000;
+
+/// The longest single main-conversation message included in a Side Question's
+/// context. One huge tool result must not spend the whole budget before the
+/// turns around it are read.
+pub const SIDE_QUESTION_CONTEXT_MESSAGE_LIMIT: usize = 2_000;
 
 /// The name a fresh cloud agent draws while its conversation has no subject
 /// yet: a viewer pane starts on the worker, and the surface that opens for it
@@ -251,6 +268,20 @@ pub struct SidePanelConversationState {
     /// The file shown by the FileTab, per conversation.
     #[serde(default)]
     pub file_tab: Option<String>,
+    /// The Side Question conversation this panel owns, per conversation.
+    ///
+    /// A side question is a real chat of its own, but it is reached only
+    /// through this panel: the id travels with the origin conversation's side
+    /// panel state, so closing the panel or switching away and back restores
+    /// the same question. `None` means this conversation has not asked one yet.
+    #[serde(default)]
+    pub side_chat_id: Option<String>,
+    /// The side composer's unsent draft, per origin conversation.
+    #[serde(default)]
+    pub side_draft: String,
+    /// The main turn this side question started from, per origin conversation.
+    #[serde(default)]
+    pub side_origin: Option<SideQuestionOrigin>,
 }
 
 impl Default for SidePanelConversationState {
@@ -268,6 +299,9 @@ impl Default for SidePanelConversationState {
             file_tree_open: true,
             file_tree_width: 240.0,
             file_tab: None,
+            side_chat_id: None,
+            side_draft: String::new(),
+            side_origin: None,
         }
     }
 }
@@ -690,6 +724,9 @@ pub struct UiState {
     /// itself is read at paint time, so the row styles one frame after the
     /// pointer reaches it.
     pub explorer_hover: Rc<RefCell<Option<String>>>,
+    /// The Review files-rail row under the pointer, by path, shared with the
+    /// rail so its hover ink survives the per-frame element rebuild (1384).
+    pub review_hover: Rc<RefCell<Option<String>>>,
     /// The Workspaces row under the pointer on the last frame, by key:
     /// `header:settings`, `header:new`, `action:new-conversation`,
     /// `group:<folder>` or `session:<id>`. The rows swap their trailing cluster
@@ -768,6 +805,15 @@ pub struct UiState {
     /// only the list under it scrolls, so a fold must not reset when the list
     /// moves.
     pub overview_expanded_sections: HashSet<String>,
+    /// 1424: the Overview section whose full list/page is open, by key
+    /// (`side-questions`, `background-tasks`, `artifacts`). `None` is the
+    /// launcher; `Some` is the section's own scrollable page with a Back
+    /// control. App-owned so the page survives the per-frame rebuild.
+    pub overview_section_page: Option<String>,
+    /// 1424: the row holding the Overview's keyboard focus: a "See all"
+    /// control (`overview:see-all:<key>`) or the page's Back control
+    /// (`overview:section-back`). Tab moves it, Enter/Space activates it.
+    pub overview_focus_key: Rc<RefCell<Option<String>>>,
     /// 908: Overview sections the user unchecked in Customize Sections.
     /// Only these names are hidden; the default is every section visible.
     pub overview_hidden_sections: HashSet<String>,
@@ -933,6 +979,10 @@ pub struct UiState {
     /// The side-panel open state to restore when Customizations closes, the
     /// same bookkeeping the Automations page keeps.
     pub customizations_restore_sidebar: Option<bool>,
+    /// The Customizations -> Plugins surface's app-owned state: cards, grouped
+    /// rows, collapse/hover/selection, menu flags and scroll. Shared with the
+    /// per-frame builder so interactions survive the rebuild.
+    pub plugins_page: Rc<RefCell<crate::ui::customizations::PluginsPageState>>,
     /// Whether the composer's project pill menu is up.
     pub project_menu_open: Rc<RefCell<bool>>,
     /// The chat transcript's changed-files card fold, shared across rebuilds.
@@ -961,6 +1011,14 @@ pub struct UiState {
     pub browser_url_draft: Rc<RefCell<String>>,
     /// Whether the URL bar owns the keyboard.
     pub browser_url_focused: Rc<RefCell<bool>>,
+    /// The URL bar's insertion point and horizontal scroll, kept across the
+    /// per-frame element rebuild so Arrow/Home/End editing does not jump to
+    /// the end of the URL on every frame.
+    pub browser_url_caret: Rc<RefCell<usize>>,
+    pub browser_url_scroll: Rc<RefCell<f32>>,
+    /// Whether the whole URL is selected (the URL bar selects all on focus;
+    /// the first typed character replaces it).
+    pub browser_url_select_all: Rc<RefCell<bool>>,
     /// 1015/1017: the live page record the platform WebView writes. It is the
     /// same handle `WindowControl` holds (assigned in `RootView::new`), so a
     /// title or favicon update reaches this frame without a reopen.
@@ -982,8 +1040,13 @@ pub struct UiState {
     /// the Files tab.
     pub side_file: Option<String>,
     /// Whether the side panel's file tab draws its file as formatted Markdown
-    /// (an artifact) instead of the ordinary text editor.
+    /// (an artifact, or a Markdown file whose preview the user turned on)
+    /// instead of the ordinary text editor.
     pub side_file_formatted: bool,
+    /// The Markdown files the user chose to view formatted, keyed by path. The
+    /// tab's current mode is `side_file_formatted`; this map is what makes the
+    /// mode stick when the File tab returns to the same document.
+    pub markdown_preview_modes: HashMap<String, bool>,
     /// 616: the path the hover-opened file tab shows.
     pub side_file_tab: Option<String>,
     /// The most recently opened file anywhere (a chat link, the explorer, the
@@ -1002,6 +1065,20 @@ pub struct UiState {
     pub side_file_tree_width: Rc<RefCell<f32>>,
     /// 848: whether the tree's divider is being dragged.
     pub side_file_tree_resizing: Rc<RefCell<bool>>,
+    /// 1299/1300: the file tab's Find bar: open flag, query, the three search
+    /// options, which match is current, focus and the request to scroll the
+    /// code to that match. The matches themselves are derived each frame.
+    pub file_find_open: bool,
+    pub file_find_query: String,
+    pub file_find_case_sensitive: bool,
+    pub file_find_whole_word: bool,
+    pub file_find_regex: bool,
+    pub file_find_current: usize,
+    pub file_find_focus: bool,
+    pub file_find_caret: usize,
+    pub file_find_scroll: f32,
+    pub file_find_total: Rc<RefCell<usize>>,
+    pub file_find_scroll_pending: Rc<RefCell<bool>>,
     /// 849: the workspace files the "Open File" spotlight lists, newest first.
     /// Read from the workspace when the spotlight opens, never per frame.
     pub recent_files: Vec<RecentFile>,
@@ -1276,6 +1353,46 @@ impl UiState {
         if !self.overview_hidden_sections.remove(title) {
             self.overview_hidden_sections.insert(title.to_string());
         }
+    }
+
+    /// 1424: the sections whose "See all" is currently offered, in the order
+    /// the Overview draws them. The keyboard's Tab cycle walks exactly these
+    /// keys, so a hidden or non-overflowing section is never a dead stop.
+    pub fn overview_see_all_keys(&self) -> Vec<String> {
+        let mut keys = Vec::new();
+        if self.overview_section_enabled("Side Questions") && self.side_questions().len() > 4 {
+            keys.push("side-questions".to_string());
+        }
+        let tasks = self
+            .pane_live_work(self.active_pane_id)
+            .iter()
+            .filter(|item| item.kind == crate::state::PaneWorkKind::Task)
+            .count();
+        if self.overview_section_enabled("Background Tasks") && tasks > 4 {
+            keys.push("background-tasks".to_string());
+        }
+        if self.overview_section_enabled("Artifacts") && self.artifacts().len() > 4 {
+            keys.push("artifacts".to_string());
+        }
+        keys
+    }
+
+    /// 1424: open one section's full list/page. The page lives in the side
+    /// panel's Overview tab, so opening it from the tasks rail also brings that
+    /// tab forward; the scroll offset starts at the top of the full list.
+    pub fn open_overview_section_page(&mut self, key: impl Into<String>) {
+        self.overview_section_page = Some(key.into());
+        self.overview_scroll.borrow_mut().reset();
+        *self.overview_focus_key.borrow_mut() = None;
+        self.add_side_tab(SideTabKind::Overview);
+        self.right_sidebar_open = true;
+    }
+
+    /// 1424: leave a section's full list and return to the launcher.
+    pub fn close_overview_section_page(&mut self) {
+        self.overview_section_page = None;
+        self.overview_scroll.borrow_mut().reset();
+        *self.overview_focus_key.borrow_mut() = None;
     }
 }
 

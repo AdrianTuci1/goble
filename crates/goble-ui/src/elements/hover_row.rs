@@ -46,6 +46,10 @@ pub struct HoverRow {
     /// under the pointer (a tool row that shows its arrow, say) turns the band
     /// off and carries the hover in its content instead.
     hover_highlight: bool,
+    /// Whether the selected row paints its `Selected` band. A sidebar/list row
+    /// can drop the grey hover band while keeping the selected fill, so the
+    /// pointer only shifts the row's ink and selection still reads.
+    selected_highlight: bool,
     /// Take the full width the parent offers (a topbar title pill). The hover
     /// band then spans the slot instead of hugging the text.
     fill_width: bool,
@@ -74,6 +78,7 @@ impl HoverRow {
             hover_color: None,
             hover_inset: EdgeInsets::uniform(0.0),
             hover_highlight: true,
+            selected_highlight: true,
             fill_width: false,
             top_rounded_only: false,
             hover_key: None,
@@ -123,9 +128,6 @@ impl HoverRow {
         self
     }
 
-    /// Keep the row's hover out of its paint: no band, no selected fill. The
-    /// row still reports its hover through [`Self::with_hover_key`], which is
-    /// what a row whose content itself answers the pointer needs.
     /// Round the hover band's top corners only; the bottom edge stays square.
     pub fn with_top_rounded_hover(mut self) -> Self {
         self.top_rounded_only = true;
@@ -142,7 +144,19 @@ impl HoverRow {
         self
     }
 
+    /// Keep the row's hover out of its paint: no hover band and no selected
+    /// fill. The row still reports its hover through [`Self::with_hover_key`],
+    /// which is what a row whose content itself answers the pointer needs.
     pub fn with_quiet_hover(mut self) -> Self {
+        self.hover_highlight = false;
+        self.selected_highlight = false;
+        self
+    }
+
+    /// Drop only the pointer's grey band: a selected row still paints its
+    /// `Selected` fill. The rows that answer the pointer by brightening their
+    /// own ink pass this so selection remains the one filled state.
+    pub fn without_hover_band(mut self) -> Self {
         self.hover_highlight = false;
         self
     }
@@ -235,11 +249,9 @@ impl Element for HoverRow {
             }
         }
         if let Some(bounds) = bounds {
-            let background = if !self.hover_highlight {
-                None
-            } else if self.selected {
+            let background = if self.selected && self.selected_highlight {
                 Some(ColorToken::Selected)
-            } else if hovered {
+            } else if hovered && self.hover_highlight {
                 Some(self.hover_token)
             } else {
                 None
@@ -417,6 +429,56 @@ mod tests {
             .filter(|command| matches!(command, RenderCommand::FillRect { .. }))
             .count();
         assert_eq!(fills, 0, "a quiet row paints no band over {band:?}");
+    }
+
+    /// The sidebar rows answer the pointer by brightening their ink, not by
+    /// filling a grey band. A selected row still keeps its `Selected` fill, so
+    /// selection remains the only painted row state.
+    #[test]
+    fn a_row_can_drop_the_hover_band_and_keep_the_selected_fill() {
+        let app = AppContext::default();
+        let fills = |ctx: &PaintContext| -> Vec<crate::color::ColorU> {
+            ctx.renderer
+                .as_ref()
+                .expect("renderer")
+                .commands()
+                .iter()
+                .filter_map(|command| match command {
+                    RenderCommand::FillRect { color, .. } => Some(*color),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        let mut over = PaintContext::new(Renderer::new());
+        over.cursor_inside = true;
+        over.cursor_position = vec2f(10.0, 10.0);
+        let _ = paint(
+            &mut row(Text::new("src").finish()).without_hover_band(),
+            &mut over,
+            &app,
+        );
+        assert!(
+            fills(&over).is_empty(),
+            "the hovered row paints no band: {:?}",
+            fills(&over)
+        );
+
+        let mut selected = PaintContext::new(Renderer::new());
+        selected.cursor_inside = true;
+        selected.cursor_position = vec2f(10.0, 10.0);
+        let _ = paint(
+            &mut row(Text::new("src").finish())
+                .with_selected(true)
+                .without_hover_band(),
+            &mut selected,
+            &app,
+        );
+        assert!(
+            fills(&selected).contains(&app.theme.color(ColorToken::Selected)),
+            "the selected row keeps its fill: {:?}",
+            fills(&selected)
+        );
     }
 
     /// A rounded row paints its highlight with the given corner radius, which is

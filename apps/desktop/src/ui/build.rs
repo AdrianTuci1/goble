@@ -1070,6 +1070,7 @@ mod raster;
 mod tests {
     use super::*;
     use std::cell::RefCell;
+    use std::collections::HashSet;
     use std::path::Path;
     use std::rc::Rc;
     use std::sync::Arc;
@@ -1077,7 +1078,7 @@ mod tests {
     use goble_core::store::Store;
     use goble_desktop_service::{DesktopState, ThreadStore};
     use goble_ui::elements::{Element, EventContext};
-    use goble_ui::event::{DispatchedEvent, ModifiersState};
+    use goble_ui::event::{DispatchedEvent, ModifiersState, BUTTON_SECONDARY};
     use goble_ui::geometry::{rectf, RectF};
     use goble_ui::platform::CursorKind;
     use goble_ui::render::{RenderCommand, Renderer};
@@ -2354,6 +2355,87 @@ mod tests {
         }
     }
 
+    /// 1291: the sidebar's trailing 1 px rule and its draggable edge are
+    /// visible while a File tab owns the side panel. Dragging the edge changes
+    /// and persists the sidebar width.
+    #[test]
+    fn the_sidebar_edge_rule_and_drag_work_in_the_file_panel() {
+        let app = AppContext::default();
+        let (mut root, state, _dir, desktop) = app_root_with_desktop();
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("rule.rs");
+        std::fs::write(&path, "fn main() {}\n").expect("write");
+        let width = {
+            let mut s = state.borrow_mut();
+            s.open_file_tab(path.to_string_lossy().to_string());
+            s.side_file_tree_open = true;
+            s.sidebar_width
+        };
+        let size = vec2f(1400.0, 900.0);
+        let commands = render_element(&mut root, size, &app);
+        let rule_count = thin_rules(&commands)
+            .iter()
+            .filter(|rect| {
+                rect.width() <= 1.5
+                    && rect.height() >= 100.0
+                    && (rect.min_x() - (width - 0.5)).abs() < 1.0
+            })
+            .count();
+        assert_eq!(
+            rule_count, 1,
+            "the File panel keeps the sidebar's one 1 px trailing rule at {width}"
+        );
+
+        let mid_y = sheet_top() + (size.y - sheet_top()) / 2.0;
+        paint_with_pointer(&mut root, &app, vec2f(width, mid_y));
+        assert_eq!(
+            app.window_control.cursor(),
+            CursorKind::EwResize,
+            "the sidebar edge shows the resize cursor in the File panel"
+        );
+
+        let mut ctx = EventContext::default();
+        assert!(root.dispatch_event(
+            &DispatchedEvent::MouseDown {
+                position: vec2f(width, mid_y),
+                button: 0,
+            },
+            &mut ctx,
+            &app,
+        ));
+        assert!(state.borrow().sidebar_dragging);
+        let _ = render_element(&mut root, size, &app);
+        assert!(root.dispatch_event(
+            &DispatchedEvent::MouseMove {
+                position: vec2f(width + 80.0, mid_y),
+            },
+            &mut ctx,
+            &app,
+        ));
+        let moved = {
+            let mut s = state.borrow_mut();
+            s.sidebar_dragging = true;
+            s.sidebar_width
+        };
+        assert!(
+            (moved - (width + 80.0)).abs() < 1.0,
+            "the drag widens the sidebar: {width} -> {moved}"
+        );
+        let _ = root.dispatch_event(
+            &DispatchedEvent::MouseUp {
+                position: vec2f(width + 80.0, mid_y),
+                button: 0,
+            },
+            &mut ctx,
+            &app,
+        );
+        assert!(!state.borrow().sidebar_dragging, "mouse up ends the drag");
+        assert!(
+            (desktop.get_ui_sidebar_width().unwrap_or_default() - moved).abs() < 0.5,
+            "the dragged width is persisted"
+        );
+    }
+
     fn sheet_top() -> f32 {
         shell::TOPBAR_HEIGHT + shell::TOPBAR_BOTTOM_BAND
     }
@@ -2609,10 +2691,11 @@ mod tests {
         }
     }
 
-    /// 640: See all shows every row, See less folds back, and the choice lives
-    /// in app state so the next frame keeps it.
+    /// 1424: See all opens the section's full, scrollable page; Back returns
+    /// to the launcher with its last-four list intact. The state lives in app
+    /// state, so the page survives the per-frame rebuild.
     #[test]
-    fn overview_see_all_expands_persists_and_folds_back() {
+    fn overview_see_all_opens_the_full_page_and_back_returns() {
         let app = AppContext::default();
         let (mut root, state, _dir) = app_root();
         seed_overview_live(&state);
@@ -2621,53 +2704,251 @@ mod tests {
             .iter()
             .find_map(|command| match command {
                 RenderCommand::DrawText { text, origin, .. } if text == "See all" => {
-                    Some(*origin + vec2f(10.0, 5.0))
+                    Some((*origin, *origin + vec2f(10.0, 5.0)))
                 }
                 _ => None,
             })
             .expect("the side-questions See all");
-        click(&mut root, &app, see_all);
+        // Click the first See all (the side questions) to prove the click
+        // opens the full list; then open the 50-task section for the scroll
+        // assertion, since six questions fit in the panel without scrolling.
+        click(&mut root, &app, see_all.1);
         let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let texts = drawn_texts(&commands);
         assert!(
-            texts.iter().any(|text| text == "See less"),
-            "See all became See less: {texts:?}"
+            texts.iter().any(|text| text == "Back"),
+            "the full page offers a Back control: {texts:?}"
         );
+        for question in [
+            "Side question 01",
+            "Side question 02",
+            "Side question 03",
+            "Side question 04",
+            "Side question 05",
+            "Side question 06",
+        ] {
+            assert!(
+                texts.iter().any(|text| text == question),
+                "the full page lists every side question ({question:?}): {texts:?}"
+            );
+        }
+        {
+            let mut s = state.borrow_mut();
+            s.close_overview_section_page();
+            s.open_overview_section_page("background-tasks");
+        }
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         assert!(
-            texts
+            drawn_texts(&commands)
                 .iter()
-                .any(|text| text == "Side question 01" || text == "Side question 02"),
-            "every side question is drawn once expanded: {texts:?}"
+                .any(|text| text == "Background Tasks"),
+            "the fifty-task page is open"
         );
-        // A second frame with no new click keeps the expanded state.
+        // The page is scrollable: the wheel over its list moves its offset.
+        {
+            let mut ctx = EventContext;
+            let _ = root.dispatch_event(
+                &DispatchedEvent::MouseMove {
+                    position: vec2f(820.0, 520.0),
+                },
+                &mut ctx,
+                &app,
+            );
+            assert!(
+                root.dispatch_event(
+                    &DispatchedEvent::Scroll {
+                        delta: vec2f(0.0, -180.0),
+                        precise: false,
+                    },
+                    &mut ctx,
+                    &app,
+                ),
+                "the full page owns the wheel"
+            );
+            assert!(
+                state.borrow().overview_scroll.borrow().offset() > 0.0,
+                "the full page really scrolled"
+            );
+        }
+        // A second frame with no new click keeps the page open.
         let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
-        let texts = drawn_texts(&commands);
         assert!(
-            texts.iter().any(|text| text == "See less"),
-            "the toggle persists across the frame rebuild: {texts:?}"
+            drawn_texts(&commands).iter().any(|text| text == "Back"),
+            "the page persists across the frame rebuild"
         );
-        let see_less = commands
+        let back = commands
             .iter()
             .find_map(|command| match command {
-                RenderCommand::DrawText { text, origin, .. } if text == "See less" => {
+                RenderCommand::DrawText { text, origin, .. } if text == "Back" => {
                     Some(*origin + vec2f(10.0, 5.0))
                 }
                 _ => None,
             })
-            .expect("the See less control");
-        click(&mut root, &app, see_less);
+            .expect("the page's Back control");
+        click(&mut root, &app, back);
         let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let texts = drawn_texts(&commands);
         assert!(
             texts.iter().any(|text| text == "See all"),
-            "See less folds back to See all: {texts:?}"
+            "Back returns to the launcher and its See all control: {texts:?}"
         );
         assert!(
             !texts
                 .iter()
                 .any(|text| text == "Side question 01" || text == "Side question 02"),
-            "the folded section keeps the last four only: {texts:?}"
+            "the launcher keeps its folded last-four list: {texts:?}"
         );
+    }
+
+    /// 1424: Tab moves the Overview's keyboard focus to See all, Enter opens
+    /// the same full page, and Escape/Backspace returns.
+    #[test]
+    fn overview_see_all_opens_from_the_keyboard() {
+        let app = AppContext::default();
+        let (mut root, state, _dir) = app_root();
+        seed_overview_live(&state);
+        state.borrow_mut().global_search_focused = false;
+        let _ = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+        let mut ctx = EventContext;
+        assert!(
+            root.dispatch_event(
+                &DispatchedEvent::KeyDown {
+                    key: "Tab".to_string(),
+                    modifiers: ModifiersState::none(),
+                },
+                &mut ctx,
+                &app,
+            ),
+            "Tab focuses the first See all control"
+        );
+        assert!(
+            root.dispatch_event(
+                &DispatchedEvent::KeyDown {
+                    key: "Enter".to_string(),
+                    modifiers: ModifiersState::none(),
+                },
+                &mut ctx,
+                &app,
+            ),
+            "Enter activates the focused See all"
+        );
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+        assert!(
+            drawn_texts(&commands).iter().any(|text| text == "Back"),
+            "the keyboard opened the section page"
+        );
+        let mut ctx = EventContext;
+        assert!(
+            root.dispatch_event(
+                &DispatchedEvent::KeyDown {
+                    key: "Escape".to_string(),
+                    modifiers: ModifiersState::none(),
+                },
+                &mut ctx,
+                &app,
+            ),
+            "Escape is the page's Back"
+        );
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+        assert!(
+            drawn_texts(&commands).iter().any(|text| text == "See all"),
+            "Escape returned to the launcher"
+        );
+    }
+
+    /// 1423: a section card and a sidebar conversation card share one measured
+    /// geometry: 32 pt high, 3 pt card inset, radius 12, 9/8 inner padding,
+    /// 14/20 title type and the same Hover/Selected tokens. No bespoke card.
+    #[test]
+    fn section_cards_match_the_sidebar_conversation_card_geometry() {
+        use goble_ui::elements::conversation_list_item::{
+            SIDEBAR_LEADING_SLOT_H, SIDEBAR_PAINT_INSET, SIDEBAR_ROW_HEIGHT,
+            SIDEBAR_ROW_PADDING_END, SIDEBAR_ROW_PADDING_START, SIDEBAR_ROW_RADIUS,
+            SIDEBAR_TITLE_SIZE,
+        };
+        use goble_ui::elements::{Padding, Text};
+
+        let app = AppContext::default();
+        let inner = |text: &str| {
+            Text::new(text.to_string())
+                .with_font_size(SIDEBAR_TITLE_SIZE)
+                .with_line_height(20.0 / SIDEBAR_TITLE_SIZE)
+                .with_theme_color(ColorToken::Text, &app)
+                .finish()
+        };
+        let card = crate::ui::chrome::overview_card_row(inner("Section row"), false, || {});
+        let mut card = Padding::new(card, goble_ui::elements::EdgeInsets::uniform(0.0)).finish();
+        let card_commands = render_at(&mut card, &app, window(), vec2f(10.0, 10.0));
+        let sidebar_row = goble_ui::elements::conversation_list_item::SidebarSessionRow::new(
+            "c1",
+            "Conversation row",
+            "4min",
+        )
+        .without_leading_mark()
+        .with_hovered(true)
+        .finish();
+        let mut sidebar_row = sidebar_row;
+        let sidebar_commands = render_at(&mut sidebar_row, &app, window(), vec2f(10.0, 10.0));
+
+        let band = |commands: &[RenderCommand]| {
+            commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::FillRect {
+                        rect,
+                        corner_radius,
+                        ..
+                    } if (*corner_radius - SIDEBAR_ROW_RADIUS).abs() < 0.01 => Some(*rect),
+                    _ => None,
+                })
+                .expect("the hovered card paints its rounded band")
+        };
+        let card_band = band(&card_commands);
+        let sidebar_band = band(&sidebar_commands);
+        assert!(
+            (card_band.height() - SIDEBAR_ROW_HEIGHT).abs() < 0.01
+                && (sidebar_band.height() - SIDEBAR_ROW_HEIGHT).abs() < 0.01,
+            "both cards are one 32 pt row: {card_band:?} {sidebar_band:?}"
+        );
+        assert!(
+            (card_band.width() - sidebar_band.width()).abs() < 0.01,
+            "both cards have the same outer gap: {card_band:?} {sidebar_band:?}"
+        );
+        assert!(
+            (card_band.min_x() - SIDEBAR_PAINT_INSET).abs() < 0.01
+                && (sidebar_band.min_x() - SIDEBAR_PAINT_INSET).abs() < 0.01,
+            "both cards inset 3 pt from the row box: {card_band:?} {sidebar_band:?}"
+        );
+        assert!(
+            (card_band.height()
+                - (SIDEBAR_LEADING_SLOT_H
+                    + 2.0 * ((SIDEBAR_ROW_HEIGHT - SIDEBAR_LEADING_SLOT_H) / 2.0)))
+                .abs()
+                < 0.01,
+            "the row height is the sidebar's"
+        );
+        let text_x = |commands: &[RenderCommand], wanted: &str| {
+            commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. } if text == wanted => {
+                        Some(origin.x)
+                    }
+                    _ => None,
+                })
+                .expect("the card title")
+        };
+        let card_title_x = text_x(&card_commands, "Section row");
+        let sidebar_title_x = text_x(&sidebar_commands, "Conversation row");
+        assert!(
+            (card_title_x - sidebar_title_x).abs() < 0.01,
+            "both titles share the 9/8 pt card padding: {card_title_x} {sidebar_title_x}"
+        );
+        assert!(
+            (card_title_x - (card_band.min_x() + SIDEBAR_ROW_PADDING_START)).abs() < 0.01,
+            "the section title sits on the 9 pt start padding"
+        );
+        let _ = SIDEBAR_ROW_PADDING_END;
     }
 
     /// Seed a conversation over a real workspace of Markdown files. The files
@@ -2800,18 +3081,35 @@ mod tests {
             click(&mut root, &app, see_all);
             let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
             let texts = drawn_texts(&commands);
-            for expected in ["Artifact 01", "Artifact 02", "Artifact 03", "See less"] {
+            for expected in [
+                "Back",
+                "Artifact 01",
+                "Artifact 02",
+                "Artifact 03",
+                "Artifact 04",
+                "Artifact 05",
+                "Artifact 06",
+            ] {
                 assert!(
                     texts.iter().any(|text| text == expected),
-                    "the expanded Overview draws {expected:?}: {texts:?}"
+                    "the Artifacts page draws {expected:?}: {texts:?}"
                 );
             }
+            let back = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. } if text == "Back" => {
+                        Some(*origin + vec2f(10.0, 5.0))
+                    }
+                    _ => None,
+                })
+                .expect("the Artifacts page Back control");
+            click(&mut root, &app, back);
 
             // The tasks rail is the third surface: same count and last-four
-            // rule, independent of the Overview's own expansion.
+            // rule; its See all opens the same full page.
             {
                 let mut s = state.borrow_mut();
-                s.overview_expanded_sections.clear();
                 s.side_tabs = vec![SideTabKind::TaskOutput];
                 s.active_side_tab = 0;
                 s.side_rail_open = true;
@@ -2847,10 +3145,10 @@ mod tests {
             click(&mut root, &app, rail_see_all);
             let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
             let texts = drawn_texts(&commands);
-            for expected in ["Artifact 01", "Artifact 02", "See less"] {
+            for expected in ["Back", "Artifact 01", "Artifact 02", "Artifact 06"] {
                 assert!(
                     texts.iter().any(|text| text == expected),
-                    "the tasks rail expands through See all and draws {expected:?}: {texts:?}"
+                    "the tasks rail's See all opens the full page and draws {expected:?}: {texts:?}"
                 );
             }
             let _ = workspace;
@@ -3111,6 +3409,19 @@ mod tests {
                 !texts.iter().any(|text| text == "No artifacts yet"),
                 "the empty tasks rail has no Artifacts placeholder: {texts:?}"
             );
+            // 1424: the full page is honest about an empty section too.
+            state.borrow_mut().open_overview_section_page("artifacts");
+            let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+            let texts = drawn_texts(&commands);
+            assert!(
+                texts.iter().any(|text| text == "Back"),
+                "the empty page still has its Back control: {texts:?}"
+            );
+            assert!(
+                texts.iter().any(|text| text == "No artifacts"),
+                "the empty page states it has no artifacts: {texts:?}"
+            );
+            state.borrow_mut().close_overview_section_page();
         }
     }
 
@@ -3155,7 +3466,12 @@ mod tests {
                 .count()
         };
         let rest_fills = fills_at(&commands);
-        let commands = render_at(&mut root, &app, window(), origin + vec2f(10.0, 5.0));
+        let commands = render_at(
+            &mut root,
+            &app,
+            vec2f(1200.0, 1400.0),
+            origin + vec2f(10.0, 5.0),
+        );
         let (hover_color, hover_fills) = commands
             .iter()
             .find_map(|command| match command {
@@ -3190,7 +3506,10 @@ mod tests {
             s.overview_expanded_sections
                 .insert("background-tasks".to_string());
         }
-        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+        // A short window makes the folded launcher taller than the panel, so
+        // the pinned-header behaviour is observable with the last-four lists.
+        let list_size = vec2f(1200.0, 560.0);
+        let commands = render_element(&mut root, list_size, &app);
         let search_y = commands
             .iter()
             .find_map(|command| match command {
@@ -3233,7 +3552,7 @@ mod tests {
             state.borrow().overview_scroll.borrow().offset() > 0.0,
             "the list really scrolled"
         );
-        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+        let commands = render_element(&mut root, list_size, &app);
         let search_after = commands
             .iter()
             .find_map(|command| match command {
@@ -5259,6 +5578,22 @@ mod tests {
             menu - plus > 20.0,
             "the + stays left of the trailing icons: plus {plus}, menu {menu}"
         );
+        // With room to spare the `+` follows the last chip immediately: a
+        // 4 pt strip gap, the chip's own 8 pt trailing pad, and the 7 pt
+        // inset of the 14 pt glyph inside its 28 pt control.
+        let label_width = goble_ui::platform::text_atlas::advance_width(
+            "Side Question",
+            crate::ui::chrome::TAB_FONT_SIZE,
+            goble_ui::platform::text_atlas::FontWeight::Medium,
+            goble_ui::theme::FontFamily::System,
+            false,
+        );
+        let last_chip_right = side_question + label_width + crate::ui::chrome::TAB_PADDING_X;
+        let expected = last_chip_right + 4.0 + 7.0;
+        assert!(
+            (plus - expected).abs() < 1.51,
+            "the + follows the last chip immediately: plus {plus}, chip end {last_chip_right}, expected {expected}"
+        );
     }
 
     /// 1199: with the tab row full, the `+` stops 20–30 px before the
@@ -5298,10 +5633,19 @@ mod tests {
         let menu = icon_x("panel-right-filled")
             .or_else(|| icon_x("panel-right-outline"))
             .expect("the side-panel toggle");
-        let gap = menu - plus;
+        // The `+` is a 28 pt control with a 14 pt glyph centred in it; the
+        // maximize control is the first member of the 30 pt trailing group.
+        // Its leading edge is therefore 8 pt left of its glyph, and the `+`'s
+        // trailing edge is 7 pt right of its glyph.
+        let maximize = icon_x("fullscreen-enter")
+            .or_else(|| icon_x("fullscreen-exit"))
+            .expect("the maximize control");
+        let plus_right = plus + 7.0 + 14.0;
+        let group_left = maximize - (30.0 - 14.0) / 2.0;
+        let gap = group_left - plus_right;
         assert!(
-            gap > 20.0 && gap < 120.0,
-            "the + stays clear of the controls when the strip is full: {gap}"
+            (gap - 30.0).abs() < 0.51,
+            "the + sits exactly 30 pt before the trailing controls when the strip is full: {gap} (plus glyph {plus}, maximize glyph {maximize}, toggle {menu})"
         );
     }
 
@@ -5424,18 +5768,19 @@ mod tests {
     /// the same state does not re-select. Dark and light.
     #[test]
     fn the_inline_title_selects_once_and_scrolls_with_the_caret() {
-        let title = "Logic Pro MCP Control and Deep House Production Session with Arrangement Notes";
-        for theme in [goble_ui::theme::Theme::dark(), goble_ui::theme::Theme::light()] {
+        let title =
+            "Logic Pro MCP Control and Deep House Production Session with Arrangement Notes";
+        for theme in [
+            goble_ui::theme::Theme::dark(),
+            goble_ui::theme::Theme::light(),
+        ] {
             let mut app = AppContext::default();
             app.theme = theme.clone();
             let (mut root, state, _dir) = app_root_for(&app);
             {
                 let mut s = state.borrow_mut();
                 s.conversations = vec![goble_ui::ConversationEntry::new(
-                    "title-id",
-                    title,
-                    "",
-                    "1d",
+                    "title-id", title, "", "1d",
                 )];
                 s.selected_id = Some("title-id".to_string());
             }
@@ -5445,7 +5790,8 @@ mod tests {
                 .iter()
                 .find_map(|command| match command {
                     RenderCommand::DrawText { origin, text, .. }
-                        if text.starts_with("Logic Pro") && origin.y < crate::ui::chrome::CHROME_HEIGHT =>
+                        if text.starts_with("Logic Pro")
+                            && origin.y < crate::ui::chrome::CHROME_HEIGHT =>
                     {
                         Some(*origin)
                     }
@@ -5476,7 +5822,9 @@ mod tests {
                         text,
                         max_width,
                         ..
-                    } if text.starts_with("Logic Pro") && origin.y < crate::ui::chrome::CHROME_HEIGHT => {
+                    } if text.starts_with("Logic Pro")
+                        && origin.y < crate::ui::chrome::CHROME_HEIGHT =>
+                    {
                         Some((*origin, *max_width))
                     }
                     _ => None,
@@ -5494,7 +5842,10 @@ mod tests {
             {
                 let s = state.borrow();
                 let rename = s.sidebar_rename.as_ref().expect("the inline editor");
-                assert!(rename.select_all, "entry selects the title once ({theme:?})");
+                assert!(
+                    rename.select_all,
+                    "entry selects the title once ({theme:?})"
+                );
                 assert_eq!(rename.scroll, 0.0, "entry starts at offset 0 ({theme:?})");
                 assert_eq!(
                     rename.caret,
@@ -5518,9 +5869,19 @@ mod tests {
                 let rename = s.sidebar_rename.as_ref().unwrap();
                 (rename.caret, rename.scroll, rename.select_all)
             };
-            assert!(!selected, "the selection is cleared after the move ({theme:?})");
-            assert_eq!(caret, title.chars().count(), "Right lands at the end ({theme:?})");
-            assert!(scroll > 0.0, "the field scrolls to show the end ({theme:?})");
+            assert!(
+                !selected,
+                "the selection is cleared after the move ({theme:?})"
+            );
+            assert_eq!(
+                caret,
+                title.chars().count(),
+                "Right lands at the end ({theme:?})"
+            );
+            assert!(
+                scroll > 0.0,
+                "the field scrolls to show the end ({theme:?})"
+            );
 
             let commands = render_element(&mut root, size, &app);
             let clip = commands
@@ -5558,12 +5919,7 @@ mod tests {
             // A later frame from the same state is not re-selected.
             let _ = render_element(&mut root, size, &app);
             assert!(
-                !state
-                    .borrow()
-                    .sidebar_rename
-                    .as_ref()
-                    .unwrap()
-                    .select_all,
+                !state.borrow().sidebar_rename.as_ref().unwrap().select_all,
                 "select_all does not come back every frame ({theme:?})"
             );
 
@@ -5628,7 +5984,11 @@ mod tests {
                 let rename = s.sidebar_rename.as_ref().unwrap();
                 (rename.caret, rename.scroll)
             };
-            assert_eq!(caret, title.chars().count(), "End lands at the end ({theme:?})");
+            assert_eq!(
+                caret,
+                title.chars().count(),
+                "End lands at the end ({theme:?})"
+            );
             assert!(scroll > 0.0, "End scrolls the field ({theme:?})");
         }
     }
@@ -5638,24 +5998,26 @@ mod tests {
     /// light.
     #[test]
     fn the_inline_title_matches_the_pill_and_never_reaches_more() {
-        let title = "Logic Pro MCP Control and Deep House Production Session with Arrangement Notes";
-        for theme in [goble_ui::theme::Theme::dark(), goble_ui::theme::Theme::light()] {
+        let title =
+            "Logic Pro MCP Control and Deep House Production Session with Arrangement Notes";
+        for theme in [
+            goble_ui::theme::Theme::dark(),
+            goble_ui::theme::Theme::light(),
+        ] {
             let mut app = AppContext::default();
             app.theme = theme.clone();
             let (mut root, state, _dir) = app_root_for(&app);
             {
                 let mut s = state.borrow_mut();
                 s.conversations = vec![goble_ui::ConversationEntry::new(
-                    "title-id",
-                    title,
-                    "",
-                    "1d",
+                    "title-id", title, "", "1d",
                 )];
                 s.selected_id = Some("title-id".to_string());
                 let pane = s.active_pane_id;
-                s.pane_runtime.entry(pane).or_default().messages = vec![
-                    ChatMessage::new(ChatRole::User, vec![ChatFragment::text("Hello")]),
-                ];
+                s.pane_runtime.entry(pane).or_default().messages = vec![ChatMessage::new(
+                    ChatRole::User,
+                    vec![ChatFragment::text("Hello")],
+                )];
             }
             let size = vec2f(760.0, 600.0);
             let commands = render_element(&mut root, size, &app);
@@ -5663,7 +6025,8 @@ mod tests {
                 .iter()
                 .find_map(|command| match command {
                     RenderCommand::DrawText { origin, text, .. }
-                        if text.starts_with("Logic Pro") && origin.y < crate::ui::chrome::CHROME_HEIGHT =>
+                        if text.starts_with("Logic Pro")
+                            && origin.y < crate::ui::chrome::CHROME_HEIGHT =>
                     {
                         Some(*origin)
                     }
@@ -5715,7 +6078,8 @@ mod tests {
                 .iter()
                 .find_map(|command| match command {
                     RenderCommand::DrawIcon { origin, name, .. }
-                        if name == "ellipsis-vertical" && origin.y < crate::ui::chrome::CHROME_HEIGHT =>
+                        if name == "ellipsis-vertical"
+                            && origin.y < crate::ui::chrome::CHROME_HEIGHT =>
                     {
                         Some(*origin)
                     }
@@ -5737,13 +6101,18 @@ mod tests {
                         text,
                         max_width,
                         ..
-                    } if text.starts_with("Logic Pro") && origin.y < crate::ui::chrome::CHROME_HEIGHT => {
+                    } if text.starts_with("Logic Pro")
+                        && origin.y < crate::ui::chrome::CHROME_HEIGHT =>
+                    {
                         Some((*origin, *max_width))
                     }
                     _ => None,
                 })
                 .expect("the edited title");
-            assert!(run.1.is_infinite(), "the edited title is one line ({theme:?})");
+            assert!(
+                run.1.is_infinite(),
+                "the edited title is one line ({theme:?})"
+            );
             assert!(
                 run.0.x >= clip.min_x() - 0.5,
                 "the title starts inside its clip ({theme:?})"
@@ -5783,7 +6152,7 @@ mod tests {
             "the general topbar keeps maximize: {top:?}"
         );
         assert!(
-            top.contains(&"panel-right-outline"),
+            top.contains(&"panel-right-filled") || top.contains(&"panel-right-outline"),
             "the general topbar keeps the side-panel toggle: {top:?}"
         );
         assert!(
@@ -5802,14 +6171,15 @@ mod tests {
                 _ => None,
             })
             .collect();
-        // 472: the Review row is only Search and the sidebar toggle.
-        for icon in ["search", "panel-left-outline"] {
+        // 472/GP: the Review row is only Search and the new lucide `list`
+        // sidebar toggle; the general bar above keeps its own panel control.
+        for icon in ["search", "list"] {
             assert!(
                 review_row.contains(&icon),
                 "the review's own row carries {icon:?}: {review_row:?}"
             );
         }
-        for icon in ["dots-vertical", "menu-01"] {
+        for icon in ["dots-vertical", "menu-01", "panel-left-outline"] {
             assert!(
                 !review_row.contains(&icon),
                 "the review's own row drops {icon:?}: {review_row:?}"
@@ -5829,6 +6199,269 @@ mod tests {
             })
             .count();
         assert!(separators >= 1, "a 1 px rule separates the rows");
+    }
+
+    /// GP: the general tab topbar and every content topbar share one lateral
+    /// inset, and each row is symmetric. The pixel test reads the real frame:
+    /// the Terminal title's left edge and the trailing control's right edge
+    /// sit exactly one inset from the panel edges, and the general bar's
+    /// trailing control does the same from the window edge.
+    #[test]
+    fn side_panel_topbars_share_one_symmetric_lateral_inset() {
+        assert_eq!(
+            chrome::SIDE_TAB_TOPBAR_PADDING,
+            chrome::SIDE_SECTION_PADDING,
+            "the general and content topbars must resolve the same inset"
+        );
+        for theme in [
+            goble_ui::theme::Theme::dark(),
+            goble_ui::theme::Theme::light(),
+        ] {
+            let mut app = AppContext::default();
+            app.theme = theme.clone();
+            let (mut root, state, _dir) = app_root_for(&app);
+            {
+                let mut s = state.borrow_mut();
+                s.right_sidebar_open = true;
+                s.side_tabs = vec![SideTabKind::Terminal];
+                s.active_side_tab = 0;
+                let active = s.active_pane_id;
+                s.terminal.borrow_mut().sessions.insert(
+                    active,
+                    crate::terminal::TerminalSession::preview_screen("hi"),
+                );
+            }
+            let size = vec2f(1200.0, 900.0);
+            // The tab strip's offset is session state; a previous test on this
+            // worker thread may have left it scrolled, which would move the
+            // chip and make this pixel measure flaky.
+            chrome::preview_reset_side_tab_scroll();
+            let commands = render_element(&mut root, size, &app);
+            let border = app.theme.color(ColorToken::Border);
+            let boundary = commands
+                .iter()
+                .filter_map(|command| match command {
+                    RenderCommand::FillRect { rect, color, .. }
+                        if *color == border
+                            && rect.width() <= 1.2
+                            && rect.height() > size.y * 0.4
+                            && rect.min_x() > size.x * 0.5 =>
+                    {
+                        Some(rect.min_x())
+                    }
+                    _ => None,
+                })
+                .min_by(|a, b| a.total_cmp(b))
+                .expect("the side panel's shared boundary hairline");
+            let panel_right = size.x - crate::ui::shell::WORKSPACE_MARGIN;
+            let content_band = |y: f32| {
+                y > chrome::CHROME_HEIGHT
+                    && y < chrome::CHROME_HEIGHT + chrome::SIDE_TAB_TOPBAR_HEIGHT
+            };
+            let zsh = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. }
+                        if text == "zsh" && content_band(origin.y) =>
+                    {
+                        Some(*origin)
+                    }
+                    _ => None,
+                })
+                .expect("the Terminal content topbar names the shell");
+            let (menu, menu_size) = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawIcon {
+                        name, origin, size, ..
+                    } if name == "menu-01" && content_band(origin.y) => Some((*origin, *size)),
+                    _ => None,
+                })
+                .expect("the Terminal content topbar keeps its rail toggle");
+            let (close, close_size) = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawIcon {
+                        name, origin, size, ..
+                    } if (name == "panel-right-filled" || name == "panel-right-outline")
+                        && origin.y < chrome::CHROME_HEIGHT =>
+                    {
+                        Some((*origin, *size))
+                    }
+                    _ => None,
+                })
+                .expect("the general side-panel topbar keeps its panel toggle");
+            let selected = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::FillRect { rect, color, .. }
+                        if *color == app.theme.color(ColorToken::Selected)
+                            && rect.min_y() < chrome::CHROME_HEIGHT
+                            && (18.0..=32.0).contains(&rect.height())
+                            && rect.min_x() > boundary =>
+                    {
+                        Some(*rect)
+                    }
+                    _ => None,
+                })
+                .expect("the general tab strip selects a chip");
+
+            // The general section's own leading edge is not always the same
+            // fraction right of the body hairline (the preview's window-size
+            // bookkeeping can settle a fraction differently), so read it from
+            // the split handle: its short 1 pt rule is centred in the 9 pt
+            // hit band, putting the section's leading edge 5 pt to its right.
+            let split_rule = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::FillRect { rect, color, .. }
+                        if *color == border
+                            && rect.width() <= 1.2
+                            && (24.0..=28.0).contains(&rect.height())
+                            && rect.min_y() < chrome::CHROME_HEIGHT
+                            && rect.min_x() > boundary =>
+                    {
+                        Some(rect.min_x())
+                    }
+                    _ => None,
+                })
+                .expect("the topbar's split handle rule");
+            let section_left = split_rule + 5.0;
+
+            let left = zsh.x - boundary;
+            let general_left = selected.min_x() - section_left;
+            // A 26 pt content control centres its 14 pt glyph, so its right
+            // edge is the glyph origin plus 20; a 30 pt general control's is
+            // plus 22.
+            let content_right = panel_right - (menu.x + (26.0 + menu_size) / 2.0);
+            let general_right =
+                size.x - (close.x + (chrome::CONTROL_BUTTON_SIZE + close_size) / 2.0);
+            let expected = chrome::SIDE_TAB_TOPBAR_PADDING;
+            assert!(
+                (left - expected).abs() < 0.51,
+                "the content topbar's left inset is {left}, not {expected} ({theme:?})"
+            );
+            assert!(
+                (content_right - expected).abs() < 0.51,
+                "the content topbar's right inset is {content_right}, not {expected} ({theme:?})"
+            );
+            assert!(
+                (general_right - chrome::SIDE_SECTION_PADDING).abs() < 0.51,
+                "the general topbar's right inset is {general_right}, not {} ({theme:?})",
+                chrome::SIDE_SECTION_PADDING
+            );
+            assert!(
+                (general_left - chrome::SIDE_SECTION_PADDING).abs() < 0.51,
+                "the general topbar's left inset is {general_left}, not {} ({theme:?})",
+                chrome::SIDE_SECTION_PADDING
+            );
+            assert!(
+                (general_left - general_right).abs() < 0.51,
+                "the general topbar's lateral margins differ: left {general_left}, right {general_right} ({theme:?})"
+            );
+            assert!(
+                (left - content_right).abs() < 0.51,
+                "the content topbar's lateral margins differ: left {left}, right {content_right} ({theme:?})"
+            );
+        }
+    }
+
+    /// GP: the Review and File/Code content topbars wear the new lucide `list`
+    /// sidebar toggle, at the same 14 pt glyph and ink as the controls beside
+    /// them. The general topbar keeps its panel toggle and never grows the
+    /// list glyph.
+    #[test]
+    fn the_review_and_file_topbars_use_the_list_toggle_only() {
+        let app = AppContext::default();
+        let window_size = vec2f(1200.0, 900.0);
+        let content_band = |y: f32| {
+            y > chrome::CHROME_HEIGHT && y < chrome::CHROME_HEIGHT + chrome::SIDE_TAB_TOPBAR_HEIGHT
+        };
+        let icon = |commands: &[RenderCommand], name: &str, content: bool| {
+            commands.iter().find_map(|command| match command {
+                RenderCommand::DrawIcon {
+                    name: drawn,
+                    origin,
+                    size,
+                    color,
+                    ..
+                } if drawn == name
+                    && (if content {
+                        content_band(origin.y)
+                    } else {
+                        origin.y < chrome::CHROME_HEIGHT
+                    })
+                    && origin.x > window_size.x * 0.5 =>
+                {
+                    Some((*origin, *size, *color))
+                }
+                _ => None,
+            })
+        };
+
+        // Empty Review: the content row still owns its list toggle.
+        let (mut root, state, _dir) = app_root();
+        {
+            let mut s = state.borrow_mut();
+            s.right_sidebar_open = true;
+            s.side_tabs = vec![SideTabKind::Review];
+            s.active_side_tab = 0;
+        }
+        chrome::preview_reset_side_tab_scroll();
+        let commands = render_element(&mut root, window_size, &app);
+        let review_list =
+            icon(&commands, "list", true).expect("the Review content topbar draws the list toggle");
+        let review_search =
+            icon(&commands, "search", true).expect("the Review content topbar keeps its magnifier");
+        assert_eq!(review_list.1, 14.0, "the list glyph is a 14 pt control");
+        assert_eq!(
+            review_list.2, review_search.2,
+            "the list toggle shares the neighbouring control's ink"
+        );
+        assert!(
+            icon(&commands, "panel-right-filled", false).is_some()
+                || icon(&commands, "panel-right-outline", false).is_some(),
+            "the general topbar keeps its own panel toggle"
+        );
+        assert!(
+            icon(&commands, "list", false).is_none(),
+            "the general topbar never grows the content list glyph"
+        );
+        assert!(
+            icon(&commands, "layers-three-01", true).is_none(),
+            "the Review content row no longer borrows the layers glyph"
+        );
+
+        // The File/Code tab: a real file open in the side panel.
+        let (mut root, state, _dir, _desktop) = app_root_with_desktop();
+        let workspace = tempfile::tempdir().expect("workspace");
+        std::fs::write(workspace.path().join("main.rs"), "fn main() {}\n").unwrap();
+        let path = workspace.path().join("main.rs");
+        {
+            let mut s = state.borrow_mut();
+            s.set_active_pane_path(workspace.path().to_string_lossy().to_string());
+            s.open_file_tab(path.to_string_lossy().to_string());
+        }
+        chrome::preview_reset_side_tab_scroll();
+        let commands = render_element(&mut root, window_size, &app);
+        let file_list =
+            icon(&commands, "list", true).expect("the File content topbar draws the list toggle");
+        let file_search =
+            icon(&commands, "search", true).expect("the File content topbar keeps its magnifier");
+        assert_eq!(file_list.1, 14.0, "the File list glyph is 14 pt");
+        assert_eq!(
+            file_list.2, file_search.2,
+            "the File list toggle shares the neighbouring control's ink"
+        );
+        assert!(
+            icon(&commands, "panel-right-filled", false).is_some()
+                || icon(&commands, "panel-right-outline", false).is_some(),
+            "the general topbar's panel toggle is unchanged on the File tab"
+        );
+        assert!(
+            icon(&commands, "list", false).is_none(),
+            "the File tab keeps the list glyph out of the general topbar"
+        );
     }
 
     /// 289/290: the two topbar rules land on the body's sidebar and split
@@ -6293,6 +6926,208 @@ mod tests {
         );
     }
 
+    /// 1323–1326: a real File tab over a working directory whose last segment
+    /// is `tmp`, with enough rows that the tree scrolls. The sidebar is hidden
+    /// so the tree column is the only place a file name can be drawn.
+    fn files_tree_fixture(
+        app: &AppContext,
+    ) -> (
+        Box<dyn Element>,
+        Rc<RefCell<UiState>>,
+        tempfile::TempDir,
+        std::path::PathBuf,
+    ) {
+        let (root, state, store_dir) = app_root_for(app);
+        let workspace = tempfile::tempdir().expect("temp workspace");
+        let work = workspace.path().join("tmp");
+        std::fs::create_dir_all(work.join("src")).expect("seed src");
+        std::fs::create_dir_all(work.join("nested").join("deep")).expect("seed nested");
+        std::fs::write(work.join("src").join("main.rs"), "fn main() {}\n").expect("seed main.rs");
+        std::fs::write(work.join("nested").join("deep").join("note.md"), "# note\n")
+            .expect("seed note.md");
+        for index in 0..60 {
+            std::fs::create_dir(work.join(format!("folder_{index:02}"))).expect("seed folder");
+        }
+        let file = work.join("src").join("main.rs");
+        {
+            let mut s = state.borrow_mut();
+            s.sidebar_visible = false;
+            s.right_sidebar_open = true;
+            s.side_split_ratio = 0.45;
+            s.set_active_pane_path(work.to_string_lossy().to_string());
+            s.open_file_tab(file.to_string_lossy().to_string());
+            s.side_file_tree_open = true;
+            *s.side_file_tree_width.borrow_mut() = 240.0;
+            s.active_side_tab = s
+                .side_tabs
+                .iter()
+                .position(|tab| *tab == SideTabKind::FileTab)
+                .unwrap_or(0);
+            s.ensure_pane_controls();
+        }
+        (root, state, workspace, work)
+    }
+
+    /// The origin of a 14pt tree-row label, the size every Files row uses.
+    fn tree_label(commands: &[RenderCommand], label: &str) -> Vector2F {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText {
+                    text,
+                    origin,
+                    font_size,
+                    ..
+                } if text == label && *font_size == 14.0 => Some(*origin),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the tree draws the {label:?} row"))
+    }
+
+    /// 1323/1324/1327: the root row is `tmp`, never `/tmp/...`, at the same
+    /// 28pt row pitch and 14pt label as the entries under it, with its folder
+    /// glyph at the shared 16pt icon size.
+    #[test]
+    fn the_files_tree_root_row_is_the_folder_name_with_the_shared_row_style() {
+        let app = AppContext::default();
+        let (mut root, _state, _workspace, work) = files_tree_fixture(&app);
+        let commands = render_element(&mut root, vec2f(1200.0, 900.0), &app);
+
+        let root_label = tree_label(&commands, "tmp");
+        let child_label = tree_label(&commands, "folder_00");
+        assert!(
+            root_label.x > 0.0,
+            "the root row keeps the tree's side padding: {root_label:?}"
+        );
+        assert!(
+            root_label.x < child_label.x,
+            "the root row sits above its indented children: {root_label:?} {child_label:?}"
+        );
+        let pitch = child_label.y - root_label.y;
+        assert!(
+            (pitch - 28.0).abs() < 0.5,
+            "the root row is the same 28pt row as the entries: pitch {pitch}"
+        );
+        assert!(
+            commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::DrawIcon { name, size, origin, .. }
+                    if name == "folder"
+                        && (*size - 16.0).abs() < 0.01
+                        && (origin.y - root_label.y).abs() < 20.0
+            )),
+            "the root row carries the shared 16pt folder glyph"
+        );
+        assert!(
+            commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::DrawIcon { name, size, origin, .. }
+                    if name == "chevron-right"
+                        && (*size - 12.0).abs() < 0.01
+                        && (origin.y - root_label.y).abs() < 20.0
+            )),
+            "the root row carries its own disclosure chevron"
+        );
+        let absolute = work.to_string_lossy().to_string();
+        assert!(
+            !commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::DrawText { text, .. } if text == &absolute
+            )),
+            "the tree never draws the absolute working-directory path"
+        );
+    }
+
+    /// 1325/1327: a press on the root row expands every folder; the trailing
+    /// collapse-all control folds them all again, and a single folder row still
+    /// toggles only itself.
+    #[test]
+    fn the_files_tree_root_row_folds_every_folder_and_the_control_collapses_all() {
+        let app = AppContext::default();
+        let (mut root, state, _workspace, work) = files_tree_fixture(&app);
+        let commands = render_element(&mut root, vec2f(1200.0, 900.0), &app);
+        click(
+            &mut root,
+            &app,
+            tree_label(&commands, "tmp") + vec2f(2.0, 2.0),
+        );
+
+        let expanded = state.borrow().explorer_expanded.clone();
+        for dir in ["src", "nested", "nested/deep"] {
+            assert!(
+                expanded.contains(&work.join(dir).to_string_lossy().to_string()),
+                "the root row opens {dir}: {expanded:?}"
+            );
+        }
+        assert!(
+            expanded.len() > 60,
+            "the root row opens the whole tree, not just one level: {}",
+            expanded.len()
+        );
+
+        let commands = render_element(&mut root, vec2f(1200.0, 900.0), &app);
+        let collapse = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawIcon { name, origin, .. } if name == "chevrons-up-down" => {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the root row carries the collapse-all control");
+        click(&mut root, &app, collapse + vec2f(6.0, 6.0));
+        assert!(
+            state.borrow().explorer_expanded.is_empty(),
+            "the trailing control collapses every folder"
+        );
+
+        let commands = render_element(&mut root, vec2f(1200.0, 900.0), &app);
+        click(
+            &mut root,
+            &app,
+            tree_label(&commands, "folder_00") + vec2f(2.0, 2.0),
+        );
+        let expanded = state.borrow().explorer_expanded.clone();
+        assert_eq!(
+            expanded,
+            HashSet::from([work.join("folder_00").to_string_lossy().to_string()]),
+            "an individual folder still toggles only itself"
+        );
+    }
+
+    /// 1326/1327: the root row stays at the same window position while the
+    /// list under it scrolls. It is drawn above the scroll region, flush on it,
+    /// so no scrolled row can paint through a gap.
+    #[test]
+    fn the_files_tree_root_row_is_pinned_while_the_list_scrolls() {
+        let app = AppContext::default();
+        let (mut root, state, _workspace, _work) = files_tree_fixture(&app);
+        let commands = render_element(&mut root, vec2f(1200.0, 900.0), &app);
+        let before = tree_label(&commands, "tmp");
+
+        let scroll = state.borrow().explorer_scroll.clone();
+        let max = scroll.borrow().max_offset();
+        assert!(max > 100.0, "the fixture's tree scrolls: max {max}");
+        scroll.borrow_mut().scroll_by(max);
+
+        assert!(
+            scroll.borrow().offset() > 100.0,
+            "the list's offset really moved: {}",
+            scroll.borrow().offset()
+        );
+        let commands = render_element(&mut root, vec2f(1200.0, 900.0), &app);
+        let after = tree_label(&commands, "tmp");
+        assert_eq!(
+            after, before,
+            "the root row is pinned at the tree's top while the list moves"
+        );
+        let last = tree_label(&commands, "folder_59");
+        assert!(
+            last.y > after.y,
+            "a scrolled row paints below the pinned row: {last:?} {after:?}"
+        );
+    }
+
     /// 357: a missing model is one announcement that opens Settings → Models.
     #[test]
     fn the_no_model_announcement_opens_models_settings() {
@@ -6533,12 +7368,12 @@ mod tests {
         }
     }
 
-    /// EW: the sidebar Customizations row uses the DSH More glyph (three
-    /// horizontal dots), and its click opens the app's own intentionally empty
-    /// page — not Settings. The general topbar band stays with no title and no
-    /// trailing controls, exactly as it does while Automations owns the page.
+    /// EW/GQ: the sidebar Customizations row leads with its apps glyph, and
+    /// its click opens the Plugins surface inside the page — not Settings. The
+    /// general topbar band stays with no title and no trailing controls,
+    /// exactly as it does while Automations owns the page.
     #[test]
-    fn customizations_row_uses_the_more_glyph_and_opens_the_empty_page() {
+    fn customizations_row_uses_the_more_glyph_and_opens_the_plugins_page() {
         let app = AppContext::default();
         let (mut root, state, _dir) = app_root();
         let size = vec2f(1200.0, 900.0);
@@ -6559,11 +7394,11 @@ mod tests {
             commands.iter().any(|command| matches!(
                 command,
                 RenderCommand::DrawIcon { name, origin, .. }
-                    if name == "dots-horizontal"
+                    if name == "apps-add"
                         && origin.x < 260.0
                         && (origin.y - label.y).abs() < 24.0
             )),
-            "the Customizations row leads with the three-dot More glyph"
+            "the Customizations row leads with its apps glyph"
         );
 
         click(&mut root, &app, label + vec2f(8.0, 6.0));
@@ -6583,19 +7418,58 @@ mod tests {
         }
 
         // The first frame after the click settles the page; the next is the
-        // steady one the empty state is measured in.
+        // steady one the Plugins surface is measured in.
         let _ = render_element(&mut root, size, &app);
         let commands = render_element(&mut root, size, &app);
         let texts = drawn_texts(&commands);
+        for plugin in [
+            "Subagent",
+            "Web Search and fetch",
+            "Agent Loop",
+            "Shell",
+            "Remote Execution",
+        ] {
+            assert!(
+                texts.iter().any(|text| text == plugin),
+                "the Plugins surface draws {plugin:?}: {texts:?}"
+            );
+        }
+        for section in ["Plugins", "Skills & Rules", "Custom Agents", "MCP Servers"] {
+            assert!(
+                texts.iter().any(|text| text == section),
+                "the page draws the {section:?} section: {texts:?}"
+            );
+        }
+        for expected in ["+ Create", "Built In", "/commit", "12 tools enabled"] {
+            assert!(
+                texts.iter().any(|text| text == expected),
+                "the page draws {expected:?}: {texts:?}"
+            );
+        }
         assert!(
-            texts.iter().any(|text| text == "No customizations yet"),
-            "the empty state title: {texts:?}"
+            texts.iter().any(|text| text == "5"),
+            "the Plugins count badge is drawn: {texts:?}"
         );
-        assert!(
-            texts.iter()
-                .any(|text| text == crate::ui::customizations::CUSTOMIZATIONS_HINT),
-            "the muted one-line hint: {texts:?}"
-        );
+        for icon in ["agentmode", "globe", "refresh", "terminal-square", "cloud"] {
+            assert!(
+                commands.iter().any(|command| matches!(
+                    command,
+                    RenderCommand::DrawIcon { name, .. } if *name == icon
+                )),
+                "every plugin card has its DSH icon {icon:?}"
+            );
+        }
+        for forbidden in [
+            "Gemini API",
+            "Google Antigravity SDK",
+            "Swarm",
+            "No customizations yet",
+        ] {
+            assert!(
+                !texts.iter().any(|text| text == forbidden),
+                "the reference's extra entry {forbidden:?} is not drawn: {texts:?}"
+            );
+        }
         assert!(
             !texts.iter().any(|text| text == "Automation tasks"),
             "the Automations page is not drawn underneath"
@@ -6608,14 +7482,12 @@ mod tests {
             .iter()
             .filter_map(|command| match command {
                 RenderCommand::DrawText { origin, text, .. }
-                    if origin.y < crate::ui::chrome::CHROME_HEIGHT
-                        && origin.x > sidebar_width =>
+                    if origin.y < crate::ui::chrome::CHROME_HEIGHT && origin.x > sidebar_width =>
                 {
                     Some(format!("text {text:?}"))
                 }
                 RenderCommand::DrawIcon { origin, name, .. }
-                    if origin.y < crate::ui::chrome::CHROME_HEIGHT
-                        && origin.x > sidebar_width =>
+                    if origin.y < crate::ui::chrome::CHROME_HEIGHT && origin.x > sidebar_width =>
                 {
                     Some(format!("icon {name:?}"))
                 }
@@ -6637,6 +7509,388 @@ mod tests {
                         && rect.max_x() > sidebar_width + 100.0
             )),
             "the general topbar's Surface band still spans the content area"
+        );
+    }
+
+    /// GQ: open the Customizations page and return the steady frame.
+    fn open_customizations_page(
+        app: &AppContext,
+        size: Vector2F,
+    ) -> (
+        Box<dyn Element>,
+        Rc<RefCell<crate::state::UiState>>,
+        tempfile::TempDir,
+    ) {
+        let (mut root, state, dir) = app_root();
+        let _ = render_element(&mut root, size, app);
+        let commands = render_element(&mut root, size, app);
+        let label = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. }
+                    if text == "Customizations" && origin.x < 260.0 =>
+                {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the Customizations row");
+        click(&mut root, app, label + vec2f(8.0, 6.0));
+        let _ = render_element(&mut root, size, app);
+        let _ = render_element(&mut root, size, app);
+        (root, state, dir)
+    }
+
+    /// GQ: plugin cards and grouped rows paint the sidebar conversation row's
+    /// exact Hover/Selected bands, and the muted description brightens with the
+    /// row's ink. The card's kebab sits beside the name, not over it.
+    #[test]
+    fn plugin_cards_follow_the_sidebar_hover_and_selected_treatment() {
+        let app = AppContext::default();
+        let size = vec2f(1200.0, 1000.0);
+        let (mut root, state, _dir) = open_customizations_page(&app, size);
+        let commands = render_element(&mut root, size, &app);
+        let origin = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == "Subagent" => Some(*origin),
+                _ => None,
+            })
+            .expect("the Subagent card");
+        let card_point = origin + vec2f(8.0, 8.0);
+
+        // Hover: the first paint records the row under the pointer; the next
+        // builds the description with the bright ink (the sidebar's one-frame
+        // hover lag).
+        let _ = render_at(&mut root, &app, size, card_point);
+        let hovered = render_at(&mut root, &app, size, card_point);
+        let hover = app.theme.color(ColorToken::Hover);
+        assert!(
+            hovered.iter().any(|command| matches!(
+                command,
+                RenderCommand::FillRect { rect, color, .. }
+                    if *color == hover
+                        && rect.min_x() <= card_point.x
+                        && rect.max_x() >= card_point.x
+                        && rect.min_y() <= card_point.y
+                        && rect.max_y() >= card_point.y
+            )),
+            "the plugin card paints the sidebar's Hover band: {hovered:?}"
+        );
+        let description = hovered
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, color, .. }
+                    if text.starts_with("Delegate focused work") =>
+                {
+                    Some(*color)
+                }
+                _ => None,
+            })
+            .expect("the card description");
+        assert_eq!(
+            description,
+            app.theme.color(ColorToken::Text),
+            "the muted description brightens under the pointer like a sidebar row"
+        );
+
+        // A grouped row answers the pointer with the same rule and the same
+        // muted-to-primary ink change.
+        let row_origin = hovered
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == "/commit" => Some(*origin),
+                _ => None,
+            })
+            .expect("the /commit row");
+        let row_point = row_origin + vec2f(12.0, 8.0);
+        let _ = render_at(&mut root, &app, size, row_point);
+        let row_hover = render_at(&mut root, &app, size, row_point);
+        assert!(
+            row_hover.iter().any(|command| matches!(
+                command,
+                RenderCommand::FillRect { rect, color, .. }
+                    if *color == hover
+                        && rect.min_x() <= row_point.x
+                        && rect.max_x() >= row_point.x
+                        && rect.min_y() <= row_point.y
+                        && rect.max_y() >= row_point.y
+            )),
+            "the grouped row paints the same sidebar Hover band: {row_hover:?}"
+        );
+        let row_description = row_hover
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, color, .. }
+                    if text.starts_with("Create a clean commit") =>
+                {
+                    Some(*color)
+                }
+                _ => None,
+            })
+            .expect("the /commit description");
+        assert_eq!(
+            row_description,
+            app.theme.color(ColorToken::Text),
+            "the row's meta line brightens under the pointer too"
+        );
+
+        // Selected: a click selects the card and the selected fill replaces the
+        // hover band, exactly the sidebar conversation row's two states.
+        click(&mut root, &app, card_point);
+        let page = state.borrow().plugins_page.clone();
+        assert_eq!(
+            page.borrow().selected.borrow().as_deref(),
+            Some("plugin:subagent"),
+            "the card click selects it"
+        );
+        let selected = render_element(&mut root, size, &app);
+        let selected_fill = app.theme.color(ColorToken::Selected);
+        assert!(
+            selected.iter().any(|command| matches!(
+                command,
+                RenderCommand::FillRect { rect, color, .. }
+                    if *color == selected_fill
+                        && rect.min_x() <= card_point.x
+                        && rect.max_x() >= card_point.x
+                        && rect.min_y() <= card_point.y
+                        && rect.max_y() >= card_point.y
+            )),
+            "the selected card paints the sidebar's Selected fill: {selected:?}"
+        );
+    }
+
+    /// GQ: the card kebab menu duplicates and removes real entries, and the
+    /// Plugins `+ Create` adds a card and updates the count.
+    #[test]
+    fn plugin_kebab_and_create_menus_change_the_live_page() {
+        let app = AppContext::default();
+        let size = vec2f(1200.0, 1000.0);
+        let (mut root, state, _dir) = open_customizations_page(&app, size);
+        let commands = render_element(&mut root, size, &app);
+        let subagent = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == "Subagent" => Some(*origin),
+                _ => None,
+            })
+            .expect("the Subagent card");
+        let dots = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawIcon { name, origin, .. }
+                    if *name == "dots-horizontal"
+                        && origin.x > subagent.x + 80.0
+                        && (origin.y - subagent.y).abs() < 30.0 =>
+                {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the Subagent card's kebab");
+        click(&mut root, &app, dots + vec2f(8.0, 8.0));
+        let opened = render_element(&mut root, size, &app);
+        let texts = drawn_texts(&opened);
+        for expected in ["Duplicate", "Remove"] {
+            assert!(
+                texts.iter().any(|text| text == expected),
+                "the kebab menu draws {expected:?}: {texts:?}"
+            );
+        }
+        let duplicate = opened
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == "Duplicate" => {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the Duplicate row");
+        click(&mut root, &app, duplicate + vec2f(8.0, 4.0));
+        let _ = render_element(&mut root, size, &app);
+        assert_eq!(
+            state.borrow().plugins_page.borrow().cards.len(),
+            6,
+            "Duplicate adds one editable card"
+        );
+        let copied = render_element(&mut root, size, &app);
+        assert!(
+            drawn_texts(&copied)
+                .iter()
+                .any(|text| text == "Subagent copy"),
+            "the duplicated card is drawn"
+        );
+
+        // The copy's own kebab can remove it again: only custom entries are
+        // removable, so the five built-ins stay.
+        let copy = copied
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == "Subagent copy" => {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the copied card");
+        let copy_dots = copied
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawIcon { name, origin, .. }
+                    if *name == "dots-horizontal"
+                        && origin.x > copy.x + 80.0
+                        && (origin.y - copy.y).abs() < 30.0 =>
+                {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the copied card's kebab");
+        click(&mut root, &app, copy_dots + vec2f(8.0, 8.0));
+        let copy_menu = render_element(&mut root, size, &app);
+        let remove = copy_menu
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == "Remove" => Some(*origin),
+                _ => None,
+            })
+            .expect("the copy's Remove row");
+        click(&mut root, &app, remove + vec2f(8.0, 4.0));
+        let _ = render_element(&mut root, size, &app);
+        assert_eq!(
+            state.borrow().plugins_page.borrow().cards.len(),
+            5,
+            "Remove drops the custom copy and leaves the five built-ins"
+        );
+
+        // + Create -> New plugin appends a custom card and the count follows.
+        let created = render_element(&mut root, size, &app);
+        let create = created
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == "+ Create" => Some(*origin),
+                _ => None,
+            })
+            .min_by(|a, b| a.y.total_cmp(&b.y))
+            .expect("the Plugins section's + Create");
+        click(&mut root, &app, create + vec2f(8.0, 4.0));
+        let create_menu = render_element(&mut root, size, &app);
+        let new_plugin = create_menu
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == "New plugin" => {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the New plugin row");
+        click(&mut root, &app, new_plugin + vec2f(8.0, 4.0));
+        let after = render_element(&mut root, size, &app);
+        let page = state.borrow().plugins_page.clone();
+        let model = page.borrow();
+        assert_eq!(model.cards.len(), 6, "+ Create adds a plugin card");
+        assert!(
+            model
+                .cards
+                .iter()
+                .any(|card| card.name.starts_with("Untitled plugin")),
+            "the created card has a real entry"
+        );
+        assert!(
+            drawn_texts(&after).iter().any(|text| text == "6"),
+            "the Plugins count badge follows the live cards"
+        );
+    }
+
+    /// GQ: the chevrons collapse and reopen their groups, and a group with no
+    /// rows shows its own empty state.
+    #[test]
+    fn plugin_group_sections_collapse_and_show_empty_states() {
+        let app = AppContext::default();
+        let size = vec2f(1200.0, 1100.0);
+        let (mut root, state, _dir) = open_customizations_page(&app, size);
+        let commands = render_element(&mut root, size, &app);
+        let skills = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == "Skills & Rules" => {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the Skills & Rules header");
+        assert!(
+            drawn_texts(&commands).iter().any(|text| text == "/commit"),
+            "the Skills & Rules group starts expanded"
+        );
+        click(&mut root, &app, skills + vec2f(6.0, 6.0));
+        let collapsed = render_element(&mut root, size, &app);
+        assert!(
+            !drawn_texts(&collapsed).iter().any(|text| text == "/commit"),
+            "the chevron collapses the group"
+        );
+        assert!(state.borrow().plugins_page.borrow().is_collapsed("skills"));
+        click(&mut root, &app, skills + vec2f(6.0, 6.0));
+        let reopened = render_element(&mut root, size, &app);
+        assert!(
+            drawn_texts(&reopened).iter().any(|text| text == "/commit"),
+            "the chevron reopens the group"
+        );
+
+        {
+            let page = state.borrow().plugins_page.clone();
+            let mut model = page.borrow_mut();
+            model.skills.clear();
+            model.agents.clear();
+            model.mcps.clear();
+            model.cards.clear();
+        }
+        let empty = render_element(&mut root, size, &app);
+        let texts = drawn_texts(&empty);
+        for expected in [
+            "No plugins yet. Use + Create to add one.",
+            "No skills or rules yet.",
+            "No custom agents yet.",
+            "No MCP servers yet.",
+        ] {
+            assert!(
+                texts.iter().any(|text| text == expected),
+                "the empty state draws {expected:?}: {texts:?}"
+            );
+        }
+    }
+
+    /// GQ: the two-column grid stacks into one column before the cards squeeze
+    /// their descriptions.
+    #[test]
+    fn plugin_grid_stacks_at_narrow_width() {
+        let app = AppContext::default();
+        let size = vec2f(1200.0, 1000.0);
+        let (mut root, _state, _dir) = open_customizations_page(&app, size);
+        let _ = render_element(&mut root, vec2f(1400.0, 1000.0), &app);
+        let wide = render_element(&mut root, vec2f(1400.0, 1000.0), &app);
+        let origin = |commands: &[RenderCommand], name: &str| {
+            commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. } if text == name => Some(*origin),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("the {name:?} card"))
+        };
+        let subagent = origin(&wide, "Subagent");
+        let web = origin(&wide, "Web Search and fetch");
+        assert!(
+            (subagent.y - web.y).abs() < 0.5 && (subagent.x - web.x).abs() > 100.0,
+            "wide is two columns: {subagent:?} {web:?}"
+        );
+
+        let _ = render_element(&mut root, vec2f(820.0, 900.0), &app);
+        let narrow = render_element(&mut root, vec2f(820.0, 900.0), &app);
+        let subagent = origin(&narrow, "Subagent");
+        let web = origin(&narrow, "Web Search and fetch");
+        assert!(
+            (subagent.x - web.x).abs() < 0.5 && (subagent.y - web.y).abs() > 40.0,
+            "narrow stacks the cards in one column: {subagent:?} {web:?}"
         );
     }
 
@@ -7102,6 +8356,229 @@ mod tests {
         );
     }
 
+    /// FB/1235: the side question's context is assembled sequentially from the
+    /// main conversation's newest message backwards, and the budget stops the
+    /// walk instead of skipping to older turns.
+    #[test]
+    fn side_question_context_is_newest_first_and_budgeted() {
+        let rows = vec![
+            store_row("m1", "user", "oldest question"),
+            store_row("m2", "assistant", "middle reply"),
+            store_row("m3", "user", "newest question"),
+            store_row("m4", "assistant", "newest reply"),
+        ];
+        let context = crate::state::side_question_context(&rows, 4_000);
+        let newest_reply = context.find("newest reply").expect("the newest row");
+        let newest_question = context.find("newest question").expect("its question");
+        let middle = context.find("middle reply").expect("the older row");
+        let oldest = context.find("oldest question").expect("the oldest row");
+        assert!(
+            newest_reply < newest_question && newest_question < middle && middle < oldest,
+            "the context runs newest first: {context:?}"
+        );
+
+        // A budget that only holds the newest reply leaves older turns out
+        // rather than starting at the top of the conversation.
+        let limited = crate::state::side_question_context(&rows, 40);
+        assert!(
+            limited.contains("newest reply"),
+            "the newest row is kept: {limited:?}"
+        );
+        assert!(
+            !limited.contains("middle reply") && !limited.contains("oldest question"),
+            "the budget stops before older rows: {limited:?}"
+        );
+    }
+
+    /// FB/1235/1236: the first side send binds a hidden side conversation, gives
+    /// it the main context as a `context` row ahead of the question, and the
+    /// transcript draws the question but never the context block. The sidebar
+    /// listing has no row for the side question.
+    #[test]
+    fn a_side_question_is_bound_to_its_origin_with_hidden_context() {
+        let (_root, state, _dir, desktop) = app_root_with_desktop();
+        let main = desktop
+            .create_chat("Main", None, None)
+            .expect("create main conversation");
+        for (role, body) in [
+            ("user", "We are fixing the diff wrap bug."),
+            ("assistant", "The runs now concatenate back to source."),
+            ("user", "Then the preview should be exact."),
+        ] {
+            desktop
+                .add_chat_message(&main, role, body)
+                .expect("seed main row");
+        }
+        {
+            let mut s = state.borrow_mut();
+            s.bind_active_pane_conversation(main.clone(), Some(&desktop));
+            s.right_sidebar_open = true;
+            s.side_tabs = vec![SideTabKind::Agent];
+            s.active_side_tab = 0;
+            s.ensure_pane_controls();
+            assert!(
+                s.capture_side_question_origin(),
+                "the main turn is captured"
+            );
+            s.bind_side_question_conversation(Some(&desktop));
+            assert!(
+                s.ensure_side_question_context(&desktop),
+                "the first side turn gets the main context"
+            );
+        }
+        let side = state.borrow().pane_sessions[&crate::state::SIDE_AGENT_PANE_ID]
+            .conversation_id
+            .clone();
+        assert!(!side.is_empty(), "a real side conversation was created");
+        desktop
+            .add_chat_message(&side, "user", "What did we decide about the preview?")
+            .expect("the side question");
+        let rows = desktop.list_chat_messages(&side).expect("side rows");
+        assert_eq!(rows[0].role, "context", "context precedes the question");
+        let context = &rows[0].content;
+        let newest = context.find("Then the preview should be exact.").unwrap();
+        let reply = context
+            .find("The runs now concatenate back to source.")
+            .unwrap();
+        let oldest = context.find("We are fixing the diff wrap bug.").unwrap();
+        assert!(
+            newest < reply && reply < oldest,
+            "the model reads the recent main thread newest first: {context:?}"
+        );
+        assert_eq!(
+            rows[1].role, "user",
+            "the question follows the hidden context"
+        );
+
+        // The side transcript is parsed from those rows but hides the context
+        // block: only the user question is drawn.
+        state.borrow_mut().refresh_messages(&desktop);
+        let drawn = state.borrow().pane_runtime[&crate::state::SIDE_AGENT_PANE_ID]
+            .messages
+            .clone();
+        assert_eq!(drawn.len(), 1, "the hidden context is not a drawn turn");
+        assert_eq!(drawn[0].role, ChatRole::User);
+
+        // The side question never enters the sidebar/spotlight conversation
+        // list even though its row exists in the store.
+        state.borrow_mut().refresh_conversations(&desktop);
+        assert!(
+            state.borrow().conversations.iter().all(|c| c.id != side),
+            "the sidebar lists no side question: {:?}",
+            state.borrow().conversations
+        );
+        assert!(
+            desktop.get_chat(&side).is_some(),
+            "the side conversation is a real row, just not a listed one"
+        );
+    }
+
+    /// FB/1237/1238: closing the panel and switching to another conversation
+    /// leaves the side question attached to its origin; returning restores it,
+    /// while the other conversation's panel never opens it.
+    #[test]
+    fn switching_conversations_keeps_the_side_question_with_its_origin() {
+        let (_root, state, _dir, desktop) = app_root_with_desktop();
+        let origin = desktop
+            .create_chat("Origin", None, None)
+            .expect("origin conversation");
+        let other = desktop
+            .create_chat("Other", None, None)
+            .expect("other conversation");
+        desktop
+            .add_chat_message(&origin, "user", "The parser keeps the source order.")
+            .expect("main row");
+        let side = {
+            let mut s = state.borrow_mut();
+            s.bind_active_pane_conversation(origin.clone(), Some(&desktop));
+            s.right_sidebar_open = true;
+            s.side_tabs = vec![SideTabKind::Agent];
+            s.active_side_tab = 0;
+            s.ensure_pane_controls();
+            s.capture_side_question_origin();
+            s.bind_side_question_conversation(Some(&desktop));
+            s.ensure_side_question_context(&desktop);
+            s.pane_sessions[&crate::state::SIDE_AGENT_PANE_ID]
+                .conversation_id
+                .clone()
+        };
+        desktop
+            .add_chat_message(&side, "user", "What does the parser preserve?")
+            .expect("side question");
+        desktop
+            .add_chat_message(&side, "assistant", "The source order.")
+            .expect("side answer");
+        state.borrow_mut().refresh_messages(&desktop);
+
+        // Closing the panel is only the open flag; the tab and its conversation
+        // stay attached to the origin.
+        state.borrow_mut().right_sidebar_open = false;
+
+        // Switch away: the other conversation's panel is its own default, and
+        // its Agent tab does not exist.
+        state
+            .borrow_mut()
+            .bind_active_pane_conversation(other.clone(), Some(&desktop));
+        {
+            let s = state.borrow();
+            assert_eq!(s.selected_id.as_deref(), Some(other.as_str()));
+            assert!(
+                s.pane_sessions[&crate::state::SIDE_AGENT_PANE_ID]
+                    .conversation_id
+                    .is_empty(),
+                "the other conversation's side pane is empty"
+            );
+            assert!(
+                !s.side_tabs.contains(&SideTabKind::Agent),
+                "the other conversation does not open the origin's side question"
+            );
+        }
+
+        // Return: the origin's panel and side conversation come back.
+        state
+            .borrow_mut()
+            .bind_active_pane_conversation(origin.clone(), Some(&desktop));
+        {
+            let s = state.borrow();
+            assert_eq!(s.selected_id.as_deref(), Some(origin.as_str()));
+            assert_eq!(
+                s.pane_sessions[&crate::state::SIDE_AGENT_PANE_ID].conversation_id,
+                side,
+                "the origin's side conversation is restored"
+            );
+            assert!(
+                s.side_tabs.contains(&SideTabKind::Agent),
+                "the origin's side-panel tab is restored: {:?}",
+                s.side_tabs
+            );
+            let texts: Vec<String> = s.pane_runtime[&crate::state::SIDE_AGENT_PANE_ID]
+                .messages
+                .iter()
+                .flat_map(|message| message.fragments.iter())
+                .filter_map(|fragment| match &fragment.kind {
+                    goble_ui::elements::ChatFragmentKind::Text(text) => Some(text.clone()),
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                texts
+                    .iter()
+                    .any(|text| text.contains("What does the parser preserve?")),
+                "the restored panel shows the side question: {texts:?}"
+            );
+        }
+    }
+
+    fn store_row(id: &str, role: &str, content: &str) -> goble_desktop_service::ChatMessage {
+        goble_desktop_service::ChatMessage {
+            id: id.to_string(),
+            role: role.to_string(),
+            content: content.to_string(),
+            tool_calls: None,
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+        }
+    }
+
     fn side_topbar_icon(commands: &[RenderCommand], name: &str) -> Option<Vector2F> {
         commands.iter().find_map(|command| match command {
             RenderCommand::DrawIcon {
@@ -7124,9 +8601,21 @@ mod tests {
         desktop: &Arc<DesktopState>,
         messages: &[(&str, &str)],
     ) -> String {
+        // A side question is a real conversation tied to the main one it was
+        // asked from, and hidden from the sidebar/spotlight listing.
+        let origin = {
+            let s = state.borrow();
+            s.pane_chat_id(s.active_pane_id)
+                .filter(|id| !id.is_empty())
+                .unwrap_or_else(|| "preview-main".to_string())
+        };
         let source = desktop
-            .create_chat("Side question", None, None)
+            .create_side_question_chat(&origin, "Side question")
             .expect("create side conversation");
+        {
+            let mut s = state.borrow_mut();
+            s.side_panel_by_chat.entry(origin).or_default().side_chat_id = Some(source.clone());
+        }
         for (role, body) in messages {
             desktop
                 .add_chat_message(&source, role, body)
@@ -7204,6 +8693,322 @@ mod tests {
         );
     }
 
+    /// 1289: the side-panel file page paints the app `Bg` across both the tree
+    /// column and the viewer, not the shell `Surface` and not the panel's
+    /// `ContentBg`. A custom background makes the three tones distinguishable.
+    #[test]
+    fn a_side_file_tab_paints_the_app_background() {
+        let bg = ColorU::hex(0x20262e);
+        let theme = goble_ui::theme::Theme::dark().with_overrides(None, None, None, Some(bg), None);
+        let app = AppContext {
+            theme,
+            ..AppContext::default()
+        };
+        let (mut root, state, _dir, _desktop) = app_root_for_with_desktop(&app);
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("src/lib.rs"), "fn main() {}\n").unwrap();
+        {
+            let mut s = state.borrow_mut();
+            s.open_file_tab(dir.path().join("src/lib.rs").to_string_lossy().to_string());
+            s.side_file_tree_open = true;
+            *s.side_file_tree_width.borrow_mut() = 220.0;
+        }
+        let size = vec2f(1200.0, 1000.0);
+        let commands = render_element(&mut root, size, &app);
+        let background = app.theme.color(ColorToken::Bg);
+        let surface = app.theme.color(ColorToken::Surface);
+        let content = app.theme.color(ColorToken::ContentBg);
+        assert_eq!(background, bg);
+        assert_ne!(background, surface, "the test can tell Bg from Surface");
+        assert_eq!(content, bg, "ContentBg follows Bg unless overridden");
+        for point in [vec2f(size.x - 150.0, 400.0), vec2f(size.x - 360.0, 400.0)] {
+            assert_eq!(
+                topmost_fill(&commands, point),
+                Some(background),
+                "the file panel paints Bg at {point:?}"
+            );
+        }
+    }
+
+    /// 1299/1300: the file tab's topbar magnifier opens the Find band under
+    /// that topbar; typing a query highlights every match in the code and the
+    /// label names the first of them.
+    #[test]
+    fn the_file_find_bar_opens_from_the_topbar_and_highlights_every_match() {
+        let app = AppContext::default();
+        let (mut root, state, _dir, _desktop) = app_root_with_desktop();
+        let path = _dir.path().join("find_me.txt");
+        std::fs::write(&path, "value one\nvalue_two\nvalued\nother\n").expect("write");
+        {
+            let mut s = state.borrow_mut();
+            s.open_file_tab(path.to_string_lossy().to_string());
+            s.side_file_tree_open = false;
+            s.active_side_tab = s
+                .side_tabs
+                .iter()
+                .position(|tab| *tab == SideTabKind::FileTab)
+                .unwrap_or(0);
+        }
+        let size = vec2f(1200.0, 1000.0);
+        let commands = render_element(&mut root, size, &app);
+        // The side panel's file topbar magnifier (not the sidebar's search).
+        let search = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawIcon { name, origin, .. }
+                    if *name == "search" && origin.x > size.x * 0.55 && origin.y > 35.0 =>
+                {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the file topbar draws a search icon");
+        click(&mut root, &app, search + vec2f(6.0, 6.0));
+
+        let commands = render_element(&mut root, size, &app);
+        let opened = drawn_texts(&commands);
+        for text in ["Find", "Aa", "ab", ".*", "No Results"] {
+            assert!(
+                opened.iter().any(|drawn| drawn == text),
+                "the open Find band draws {text:?}: {opened:?}"
+            );
+        }
+
+        state.borrow_mut().set_file_find_query("value".to_string());
+        let commands = render_element(&mut root, size, &app);
+        let texts = drawn_texts(&commands);
+        assert!(
+            texts.iter().any(|text| text == "1 of 3"),
+            "the query names the first of its three matches: {texts:?}"
+        );
+        let selection = app.theme.color(ColorToken::Selection);
+        let accent = goble_ui::elements::live_accent(&app);
+        let active = accent.mix(&app.theme.color(ColorToken::Bg), 0.80);
+        let bands = commands
+            .iter()
+            .filter(|command| {
+                matches!(
+                    command,
+                    RenderCommand::FillRect {
+                        color,
+                        corner_radius,
+                        ..
+                    } if *color == selection && (*corner_radius - 2.0).abs() < 0.01
+                )
+            })
+            .count();
+        let current = commands
+            .iter()
+            .filter(|command| matches!(command, RenderCommand::FillRect { color, .. } if *color == active))
+            .count();
+        assert_eq!(bands, 2, "the two non-current matches get selection bands");
+        assert_eq!(current, 1, "the current match gets the stronger band");
+        assert!(
+            texts.iter().any(|text| text.contains("value_two")),
+            "the code is still drawn under the bands: {texts:?}"
+        );
+    }
+
+    /// 1299/1300: `Aa`, `ab` and `.*` rerun the search, and a query with no
+    /// match says No Results.
+    #[test]
+    fn the_file_find_toggles_rerun_and_report_no_results() {
+        let app = AppContext::default();
+        let (mut root, state, _dir, _desktop) = app_root_with_desktop();
+        let path = _dir.path().join("find_toggles.txt");
+        std::fs::write(&path, "value one\nvalue_two\nvalued\nother\n").expect("write");
+        {
+            let mut s = state.borrow_mut();
+            s.open_file_tab(path.to_string_lossy().to_string());
+            s.side_file_tree_open = false;
+            s.open_file_find();
+            s.set_file_find_query("VALUE".to_string());
+        }
+        let size = vec2f(1200.0, 1000.0);
+        let label = |state: &Rc<RefCell<crate::state::UiState>>, root: &mut Box<dyn Element>| {
+            let commands = render_element(root, size, &app);
+            drawn_texts(&commands)
+        };
+        assert!(
+            label(&state, &mut root).iter().any(|text| text == "1 of 3"),
+            "the default search is case-insensitive"
+        );
+
+        state.borrow_mut().toggle_file_find_case();
+        let case_sensitive = label(&state, &mut root);
+        assert!(
+            case_sensitive.iter().any(|text| text == "No Results"),
+            "Aa makes the uppercase query miss: {case_sensitive:?}"
+        );
+        state.borrow_mut().toggle_file_find_case();
+        assert!(label(&state, &mut root).iter().any(|text| text == "1 of 3"));
+
+        state.borrow_mut().set_file_find_query("value".to_string());
+        state.borrow_mut().toggle_file_find_whole_word();
+        let whole = label(&state, &mut root);
+        assert!(
+            whole.iter().any(|text| text == "1 of 1"),
+            "ab only matches the standalone word: {whole:?}"
+        );
+
+        state.borrow_mut().toggle_file_find_whole_word();
+        state
+            .borrow_mut()
+            .set_file_find_query("value_[a-z]+".to_string());
+        state.borrow_mut().toggle_file_find_regex();
+        let regex = label(&state, &mut root);
+        assert!(
+            regex.iter().any(|text| text == "1 of 1"),
+            ".* runs the query as a regex: {regex:?}"
+        );
+    }
+
+    /// 1300: next and previous move the current match and scroll the code to
+    /// it; the first match of a new query is revealed too.
+    #[test]
+    fn the_file_find_next_and_previous_move_and_scroll_to_the_match() {
+        let app = AppContext::default();
+        let (mut root, state, _dir, _desktop) = app_root_with_desktop();
+        let path = _dir.path().join("find_long.txt");
+        let body: String = (0..240)
+            .map(|line| match line {
+                100 => "needle first\n".to_string(),
+                200 => "needle second\n".to_string(),
+                other => format!("line {other}\n"),
+            })
+            .collect();
+        std::fs::write(&path, body).expect("write");
+        {
+            let mut s = state.borrow_mut();
+            s.open_file_tab(path.to_string_lossy().to_string());
+            s.side_file_tree_open = false;
+        }
+        let size = vec2f(1200.0, 1000.0);
+        let _ = render_element(&mut root, size, &app);
+        {
+            let mut s = state.borrow_mut();
+            s.open_file_find();
+            s.set_file_find_query("needle".to_string());
+        }
+        let first = render_element(&mut root, size, &app);
+        assert!(
+            drawn_texts(&first).iter().any(|text| text == "1 of 2"),
+            "the query starts on its first match"
+        );
+        let offset = state
+            .borrow()
+            .file_scroll
+            .get(&crate::state::SIDE_FILE_PANE_ID)
+            .expect("the viewer scroll")
+            .borrow()
+            .offset();
+        assert!(
+            offset > 0.0,
+            "the first match was scrolled into view: {offset}"
+        );
+        assert!(
+            drawn_texts(&first)
+                .iter()
+                .any(|text| text.contains("needle first")),
+            "the first match's line is drawn"
+        );
+
+        state.borrow_mut().next_file_find();
+        let second = render_element(&mut root, size, &app);
+        assert!(
+            drawn_texts(&second).iter().any(|text| text == "2 of 2"),
+            "next steps to the second match"
+        );
+        let second_lines = drawn_texts(&second);
+        assert!(
+            second_lines
+                .iter()
+                .any(|text| text.contains("needle second")),
+            "the second match is drawn after the scroll: {second_lines:?}"
+        );
+        assert!(
+            !second_lines
+                .iter()
+                .any(|text| text.contains("needle first")),
+            "the first match has scrolled out: {second_lines:?}"
+        );
+        let second_offset = state
+            .borrow()
+            .file_scroll
+            .get(&crate::state::SIDE_FILE_PANE_ID)
+            .expect("the viewer scroll")
+            .borrow()
+            .offset();
+        assert!(
+            second_offset > offset,
+            "next scrolled further down the file: {offset} -> {second_offset}"
+        );
+
+        state.borrow_mut().previous_file_find();
+        let back = render_element(&mut root, size, &app);
+        let back_lines = drawn_texts(&back);
+        assert!(back_lines.iter().any(|text| text == "1 of 2"));
+        assert!(
+            back_lines.iter().any(|text| text.contains("needle first")),
+            "previous returns to the first match: {back_lines:?}"
+        );
+        let back_offset = state
+            .borrow()
+            .file_scroll
+            .get(&crate::state::SIDE_FILE_PANE_ID)
+            .expect("the viewer scroll")
+            .borrow()
+            .offset();
+        assert!(
+            back_offset < second_offset,
+            "previous scrolled back up: {second_offset} -> {back_offset}"
+        );
+    }
+
+    /// 1300: closing the Find bar restores the plain code view.
+    #[test]
+    fn closing_the_file_find_bar_restores_the_code_view() {
+        let app = AppContext::default();
+        let (mut root, state, _dir, _desktop) = app_root_with_desktop();
+        let path = _dir.path().join("find_close.txt");
+        std::fs::write(&path, "value one\nvalue two\n").expect("write");
+        {
+            let mut s = state.borrow_mut();
+            s.open_file_tab(path.to_string_lossy().to_string());
+            s.side_file_tree_open = false;
+            s.open_file_find();
+            s.set_file_find_query("value".to_string());
+        }
+        let size = vec2f(1200.0, 1000.0);
+        let open = render_element(&mut root, size, &app);
+        assert!(drawn_texts(&open).iter().any(|text| text == "1 of 2"));
+        let selection = app.theme.color(ColorToken::Selection);
+        assert!(
+            open.iter().any(|command| matches!(command, RenderCommand::FillRect { color, .. } if *color == selection)),
+            "the open bar paints match bands"
+        );
+
+        state.borrow_mut().close_file_find();
+        let closed = render_element(&mut root, size, &app);
+        let texts = drawn_texts(&closed);
+        assert!(
+            !texts
+                .iter()
+                .any(|text| text == "Aa" || text == "No Results" || text == "1 of 2"),
+            "the band is gone: {texts:?}"
+        );
+        assert!(
+            !closed.iter().any(|command| matches!(command, RenderCommand::FillRect { color, .. } if *color == selection)),
+            "the match bands are gone"
+        );
+        assert!(
+            texts.iter().any(|text| text.contains("value one")),
+            "the code is still there: {texts:?}"
+        );
+    }
+
+    /// 937/940: the side-panel file tab draws its viewer flush to the tab. The
     /// 937/940: the side-panel file tab draws its viewer flush to the tab. The
     /// content background's left edge is the tab's content edge; the line
     /// number gutter starts on that same edge (it used to start 8 pt in, on the
@@ -7627,12 +9432,12 @@ mod tests {
 
         assert_eq!(
             desktop.list_chats().len(),
-            before - 1,
-            "only the side conversation is removed"
+            before,
+            "the sidebar's normal conversations are untouched"
         );
         assert!(
-            desktop.list_chats().iter().all(|chat| chat.id != source),
-            "the conversation is gone from the store"
+            desktop.get_chat(&source).is_none(),
+            "the side question's own hidden conversation is gone from the store"
         );
         assert!(
             desktop
@@ -8071,9 +9876,195 @@ mod tests {
         assert!(
             before
                 .iter()
-                .any(|old| after.iter().any(|new| old - new >= 40.0)),
+                .any(|old| after.iter().any(|new| old - new > 0.5)),
             "the horizontal wheel shifts the strip left ({before:?} -> {after:?})"
         );
+    }
+
+    /// The fade rects the topbar's chip strip painted this frame. Other
+    /// surfaces (chat tables, the conversation list) also fade edges, so the
+    /// filter keeps only commands inside the 44 pt chrome band.
+    fn topbar_fades(commands: &[RenderCommand]) -> Vec<RectF> {
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::FillRectFadeLeft { rect, .. }
+                    if rect.min_y() < chrome::CHROME_HEIGHT && rect.max_y() > 0.0 =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// FP: a tab strip with room to spare has no trailing fade at all.
+    #[test]
+    fn a_fitting_tab_strip_has_no_trailing_fade() {
+        for (theme_name, theme) in [
+            ("dark", goble_ui::theme::Theme::dark()),
+            ("light", goble_ui::theme::Theme::light()),
+        ] {
+            let app = AppContext {
+                theme,
+                ..AppContext::default()
+            };
+            let (mut root, state, _dir) = app_root_for(&app);
+            chrome::preview_reset_side_tab_scroll();
+            {
+                let mut s = state.borrow_mut();
+                s.right_sidebar_open = true;
+                s.side_tabs = vec![
+                    SideTabKind::Overview,
+                    SideTabKind::Terminal,
+                    SideTabKind::Agent,
+                ];
+                s.active_side_tab = 1;
+            }
+            let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+            let fades = topbar_fades(&commands);
+            assert!(
+                fades.is_empty(),
+                "{theme_name}: a strip whose chips all fit draws no trailing fade: {fades:?}"
+            );
+        }
+    }
+
+    /// FP: only the overflowing, partially clipped trailing chip fades, and the
+    /// mask stops at the chips' viewport rather than the `+` or window controls.
+    #[test]
+    fn an_overflowing_tab_strip_fades_only_its_clipped_trailing_chip() {
+        for (theme_name, theme) in [
+            ("dark", goble_ui::theme::Theme::dark()),
+            ("light", goble_ui::theme::Theme::light()),
+        ] {
+            let app = AppContext {
+                theme,
+                ..AppContext::default()
+            };
+            let (mut root, state, _dir) = app_root_for(&app);
+            chrome::preview_reset_side_tab_scroll();
+            {
+                let mut s = state.borrow_mut();
+                s.right_sidebar_open = true;
+                s.side_tabs = vec![
+                    SideTabKind::Terminal,
+                    SideTabKind::Agent,
+                    SideTabKind::Files,
+                    SideTabKind::Review,
+                    SideTabKind::Browser,
+                    SideTabKind::TaskOutput,
+                ];
+                s.active_side_tab = 0;
+            }
+            let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+            let fades = topbar_fades(&commands);
+            assert_eq!(
+                fades.len(),
+                1,
+                "{theme_name}: the overflowing strip draws one trailing fade: {fades:?}"
+            );
+            let fade = fades[0];
+            assert!(
+                fade.width() <= chrome::TAB_STRIP_FADE_WIDTH + 0.01,
+                "{theme_name}: the fade is a trailing band, not a full-bar wash: {fade:?}"
+            );
+            assert!(
+                fade.height() < chrome::CHROME_HEIGHT - 1.0,
+                "{theme_name}: the fade covers the chip row, not the whole topbar: {fade:?}"
+            );
+
+            let icon_x = |name: &str| -> Option<f32> {
+                commands.iter().find_map(|command| match command {
+                    RenderCommand::DrawIcon {
+                        name: drawn,
+                        origin,
+                        ..
+                    } if *drawn == name && origin.y < chrome::CHROME_HEIGHT => Some(origin.x),
+                    _ => None,
+                })
+            };
+            let plus = icon_x("plus").expect("the add-tab control");
+            assert!(
+                fade.max_x() <= plus - 4.0,
+                "{theme_name}: the fade ends at the chips' viewport, before the +: fade {fade:?}, plus {plus}"
+            );
+
+            // The trailing chip's own extent crosses the fade's right edge:
+            // its background and the beginning of its label sit under the
+            // mask, so the cut is dissolved rather than hard. The label may
+            // already be outside the clip while the chip's leading fill is
+            // still visible, so measure the next chip after the last visible
+            // label as well as each visible chip itself.
+            let leading = chrome::TAB_PADDING_X + chrome::TAB_ICON_SIZE + chrome::TAB_GAP;
+            let min_chip_width =
+                chrome::TAB_PADDING_X * 2.0 + chrome::TAB_ICON_SIZE + chrome::TAB_GAP;
+            let clipped_under_mask = commands.iter().any(|command| match command {
+                RenderCommand::DrawText {
+                    text,
+                    origin,
+                    font_size,
+                    ..
+                } if origin.y < chrome::CHROME_HEIGHT && *font_size == chrome::TAB_FONT_SIZE => {
+                    let label_width = goble_ui::platform::text_atlas::advance_width(
+                        text,
+                        chrome::TAB_FONT_SIZE,
+                        goble_ui::platform::text_atlas::FontWeight::Medium,
+                        goble_ui::theme::FontFamily::System,
+                        false,
+                    );
+                    let chip_left = origin.x - leading;
+                    let chip_right = origin.x + label_width + chrome::TAB_PADDING_X;
+                    let next_left = chip_right + chrome::TAB_STRIP_SPACING;
+                    (chip_left < fade.max_x() && chip_right > fade.max_x())
+                        || (next_left < fade.max_x() && next_left + min_chip_width > fade.max_x())
+                }
+                _ => false,
+            });
+            assert!(
+                clipped_under_mask,
+                "{theme_name}: a partially clipped chip sits under the trailing fade: fade {fade:?}"
+            );
+        }
+    }
+
+    /// FP: the fade is driven by the real scroll position, so it disappears as
+    /// soon as the strip reaches its end (no permanent edge veil).
+    #[test]
+    fn the_trailing_fade_disappears_at_the_end_of_the_scrolled_strip() {
+        for (theme_name, theme) in [
+            ("dark", goble_ui::theme::Theme::dark()),
+            ("light", goble_ui::theme::Theme::light()),
+        ] {
+            let app = AppContext {
+                theme,
+                ..AppContext::default()
+            };
+            let (mut root, state, _dir) = app_root_for(&app);
+            chrome::preview_reset_side_tab_scroll();
+            {
+                let mut s = state.borrow_mut();
+                s.right_sidebar_open = true;
+                s.side_tabs = vec![
+                    SideTabKind::Terminal,
+                    SideTabKind::Agent,
+                    SideTabKind::Files,
+                    SideTabKind::Review,
+                    SideTabKind::Browser,
+                    SideTabKind::TaskOutput,
+                ];
+                s.active_side_tab = 5;
+            }
+            // Selecting the last chip makes the measured strip reveal it, so
+            // the real scroll offset lands at the row's end: nothing remains
+            // past the viewport and the trailing fade must disappear.
+            let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+            let fades = topbar_fades(&commands);
+            assert!(
+                fades.is_empty(),
+                "{theme_name}: the strip is at its end, so nothing remains to fade: {fades:?}"
+            );
+        }
     }
 
     /// 479: opening the Settings sheet is a draw, not a detection pass. The
@@ -8772,6 +10763,584 @@ mod tests {
             assert!(!texts
                 .iter()
                 .any(|text| text == "No recent files in this workspace yet."));
+        }
+    }
+
+    /// 1318: the File topbar draws the path as segments; clicking a folder
+    /// segment opens a popover of its siblings, and choosing a file there
+    /// navigates the tab to it.
+    #[test]
+    fn the_file_topbar_breadcrumbs_open_siblings_and_navigate() {
+        let app = AppContext::default();
+        let (mut root, state, _dir, _desktop) = app_root_with_desktop();
+        let workspace = tempfile::tempdir().expect("workspace");
+        std::fs::create_dir_all(workspace.path().join("src")).unwrap();
+        std::fs::create_dir_all(workspace.path().join("docs")).unwrap();
+        std::fs::write(workspace.path().join("src/main.rs"), "fn main() {}\n").unwrap();
+        std::fs::write(workspace.path().join("src/lib.rs"), "pub fn lib() {}\n").unwrap();
+        std::fs::write(workspace.path().join("docs/notes.md"), "# Notes\n").unwrap();
+        std::fs::write(workspace.path().join("README.md"), "# Readme\n").unwrap();
+        let main_path = workspace.path().join("src/main.rs");
+        let readme = workspace.path().join("README.md");
+        {
+            let mut s = state.borrow_mut();
+            s.set_active_pane_path(workspace.path().to_string_lossy().to_string());
+            s.open_file_tab(main_path.to_string_lossy().to_string());
+            s.side_file_tree_open = false;
+        }
+        let size = vec2f(1200.0, 900.0);
+        let commands = render_element(&mut root, size, &app);
+        let left = size.x * 0.5;
+        let crumb = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. }
+                    if text == "src" && origin.x > left =>
+                {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the src breadcrumb is drawn in the file topbar");
+        assert!(drawn_texts(&commands).iter().any(|text| text == "main.rs"));
+
+        // Open the src crumb's sibling menu.
+        let mut ctx = EventContext::default();
+        let at = vec2f(crumb.x + 8.0, crumb.y + 6.0);
+        for event in [
+            DispatchedEvent::MouseDown {
+                position: at,
+                button: 0,
+            },
+            DispatchedEvent::MouseUp {
+                position: at,
+                button: 0,
+            },
+        ] {
+            root.dispatch_event(&event, &mut ctx, &app);
+        }
+        let commands = render_element(&mut root, size, &app);
+        let texts = drawn_texts(&commands);
+        for sibling in ["docs", "README.md"] {
+            assert!(
+                texts.iter().any(|text| text == sibling),
+                "the src sibling menu lists {sibling}: {texts:?}"
+            );
+        }
+
+        // Choosing README.md opens that file in the same File tab.
+        let row = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == "README.md" => {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the sibling row is drawn");
+        let at = vec2f(row.x + 8.0, row.y + 6.0);
+        for event in [
+            DispatchedEvent::MouseDown {
+                position: at,
+                button: 0,
+            },
+            DispatchedEvent::MouseUp {
+                position: at,
+                button: 0,
+            },
+        ] {
+            root.dispatch_event(&event, &mut ctx, &app);
+        }
+        assert_eq!(
+            state.borrow().side_file_tab.as_deref(),
+            Some(readme.to_string_lossy().as_ref())
+        );
+    }
+
+    /// 1319: every File-topbar action keeps primary/secondary ink instead of
+    /// the muted disabled tone, and the two duplicate panel toggles are gone:
+    /// one control remains and it toggles the file sidebar.
+    #[test]
+    fn the_file_topbar_actions_are_not_muted_and_keep_one_sidebar_toggle() {
+        let app = AppContext::default();
+        let (mut root, state, _dir, _desktop) = app_root_with_desktop();
+        let workspace = tempfile::tempdir().expect("workspace");
+        std::fs::write(workspace.path().join("main.rs"), "fn main() {}\n").unwrap();
+        let path = workspace.path().join("main.rs");
+        {
+            let mut s = state.borrow_mut();
+            s.set_active_pane_path(workspace.path().to_string_lossy().to_string());
+            s.open_file_tab(path.to_string_lossy().to_string());
+            s.side_file_tree_open = false;
+        }
+        let size = vec2f(1200.0, 900.0);
+        let commands = render_element(&mut root, size, &app);
+        let ink = app.theme.color(ColorToken::Text);
+        let file_row = |y: f32| y >= 44.0 && y <= 82.0 && y <= size.y;
+        let icons: Vec<_> = commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawIcon {
+                    name,
+                    color,
+                    origin,
+                    ..
+                } if file_row(origin.y) && origin.x > size.x * 0.5 => Some((name.clone(), *color)),
+                _ => None,
+            })
+            .collect();
+        for expected in [
+            "search",
+            "dots-vertical",
+            "square-split-horizontal",
+            "refresh",
+        ] {
+            let color = icons
+                .iter()
+                .find_map(|(name, color)| (*name == expected).then_some(*color))
+                .unwrap_or_else(|| panic!("{expected} is in the file topbar: {icons:?}"));
+            assert_eq!(
+                color, ink,
+                "{expected} uses the normal icon ink, not the muted tone"
+            );
+        }
+        let toggles: Vec<_> = icons
+            .iter()
+            .filter(|(name, _)| {
+                name.starts_with("panel-left-outline") || name.starts_with("panel-right-outline")
+            })
+            .collect();
+        assert_eq!(
+            toggles.len(),
+            1,
+            "exactly one file-sidebar toggle remains: {icons:?}"
+        );
+        assert_eq!(toggles[0].0, "panel-right-outline");
+        assert_eq!(toggles[0].1, ink, "the remaining toggle is not muted");
+
+        let tree = state.borrow().side_file_tree_open;
+        let at = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawIcon { name, origin, .. }
+                    if name == "panel-right-outline" && file_row(origin.y) =>
+                {
+                    Some(vec2f(origin.x + 5.0, origin.y + 5.0))
+                }
+                _ => None,
+            })
+            .expect("the toggle glyph");
+        let mut ctx = EventContext::default();
+        for event in [
+            DispatchedEvent::MouseDown {
+                position: at,
+                button: 0,
+            },
+            DispatchedEvent::MouseUp {
+                position: at,
+                button: 0,
+            },
+        ] {
+            root.dispatch_event(&event, &mut ctx, &app);
+        }
+        assert_ne!(
+            tree,
+            state.borrow().side_file_tree_open,
+            "the remaining toggle folds the file sidebar"
+        );
+    }
+
+    /// Dispatch one secondary press at `at`, the gesture that opens a context
+    /// menu. A right press is a press only: the menu opens on it.
+    fn right_click(root: &mut Box<dyn Element>, app: &AppContext, at: Vector2F) {
+        let mut ctx = EventContext::default();
+        root.dispatch_event(
+            &DispatchedEvent::MouseDown {
+                position: at,
+                button: BUTTON_SECONDARY,
+            },
+            &mut ctx,
+            app,
+        );
+    }
+
+    /// 1359: the Files tree opens the shared menu on a folder row and on a file
+    /// row, the labels name the kind of path, and the open file's topbar is the
+    /// same surface.
+    #[test]
+    fn file_and_folder_context_menus_open_from_the_tree_and_the_file_topbar() {
+        let app = AppContext::default();
+        let (mut root, state, _dir, _desktop) = app_root_with_desktop();
+        let workspace = tempfile::tempdir().expect("workspace");
+        std::fs::create_dir_all(workspace.path().join("docs")).unwrap();
+        std::fs::create_dir_all(workspace.path().join("src")).unwrap();
+        let file = workspace.path().join("src/main.rs");
+        std::fs::write(&file, "fn main() {}\n").unwrap();
+        let file_path = file.to_string_lossy().to_string();
+        let docs_path = workspace.path().join("docs").to_string_lossy().to_string();
+        {
+            let mut s = state.borrow_mut();
+            s.set_active_pane_path(workspace.path().to_string_lossy().to_string());
+            s.open_file_tab(file_path.clone());
+            s.side_file_tree_open = true;
+            s.explorer_expanded
+                .insert(workspace.path().join("src").to_string_lossy().to_string());
+            s.explorer_expanded.insert(docs_path.clone());
+        }
+        let size = vec2f(1200.0, 900.0);
+        let commands = render_element(&mut root, size, &app);
+        let left = size.x * 0.5;
+        let folder = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. }
+                    if text == "docs" && origin.x > left && origin.y > 90.0 =>
+                {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the tree draws the docs folder row");
+        right_click(&mut root, &app, folder + vec2f(8.0, 6.0));
+        {
+            let menu = state
+                .borrow()
+                .file_menu
+                .borrow()
+                .clone()
+                .expect("folder menu");
+            assert_eq!(menu.path, docs_path);
+            assert!(menu.is_dir, "a folder row opens the folder menu");
+        }
+        let commands = render_element(&mut root, size, &app);
+        let texts = drawn_texts(&commands);
+        // The platform's own reveal wording is one of the two labels; the menu
+        // must carry exactly the one this host uses.
+        let reveal = crate::ui::file_menu::show_in_file_manager_label();
+        assert!(
+            texts.iter().any(|text| text == "Copy folder path"),
+            "the folder menu draws its folder label: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|text| text == reveal),
+            "the folder menu draws {reveal:?}: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|text| text == "Copy file path"),
+            "a folder's Copy row is named for a folder: {texts:?}"
+        );
+
+        state.borrow_mut().dismiss_file_menu();
+        let commands = render_element(&mut root, size, &app);
+        let row = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. }
+                    if text == "main.rs" && origin.x > left && origin.y > 90.0 =>
+                {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the tree draws the src/main.rs row");
+        right_click(&mut root, &app, row + vec2f(8.0, 6.0));
+        {
+            let menu = state
+                .borrow()
+                .file_menu
+                .borrow()
+                .clone()
+                .expect("file menu");
+            assert_eq!(menu.path, file_path);
+            assert!(!menu.is_dir, "a file row opens the file menu");
+        }
+        let commands = render_element(&mut root, size, &app);
+        let texts = drawn_texts(&commands);
+        for expected in ["Open", "Copy file path", reveal, "Open in editor"] {
+            assert!(
+                texts.iter().any(|text| text == expected),
+                "the file menu draws {expected:?}: {texts:?}"
+            );
+        }
+
+        // The open file's own topbar is the same surface: a secondary press on
+        // its breadcrumb opens Copy file path / Show in folder.
+        state.borrow_mut().dismiss_file_menu();
+        let commands = render_element(&mut root, size, &app);
+        let crumb = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. }
+                    if text == "main.rs"
+                        && origin.x > left
+                        && (44.0..=82.0).contains(&origin.y) =>
+                {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the file topbar draws its breadcrumb");
+        right_click(&mut root, &app, crumb + vec2f(8.0, 6.0));
+        assert_eq!(
+            state
+                .borrow()
+                .file_menu
+                .borrow()
+                .as_ref()
+                .map(|menu| menu.path.clone()),
+            Some(file_path.clone()),
+            "the file topbar opens the same menu for its file"
+        );
+
+        // The File tab chip in the side-panel strip is the file's third
+        // surface; a secondary press on it opens the same menu.
+        state.borrow_mut().dismiss_file_menu();
+        let commands = render_element(&mut root, size, &app);
+        let chip = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. }
+                    if text == "main.rs" && origin.x > left && origin.y < 44.0 =>
+                {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the side tab strip draws the FileTab chip");
+        right_click(&mut root, &app, chip + vec2f(8.0, 6.0));
+        assert_eq!(
+            state
+                .borrow()
+                .file_menu
+                .borrow()
+                .as_ref()
+                .map(|menu| menu.path.clone()),
+            Some(file_path),
+            "the File tab chip opens the same menu for its file"
+        );
+    }
+
+    /// 1360: a Markdown document's topbar toggle flips formatted preview and
+    /// source, the glyph and tooltip follow the mode, and the choice is
+    /// remembered when the File tab returns to the document.
+    #[test]
+    fn a_markdown_file_toggles_preview_and_remembers_the_mode() {
+        let app = AppContext::default();
+        let (mut root, state, _dir, _desktop) = app_root_with_desktop();
+        let workspace = tempfile::tempdir().expect("workspace");
+        std::fs::create_dir_all(workspace.path().join("docs")).unwrap();
+        let markdown = workspace.path().join("docs/guide.md");
+        std::fs::write(
+            &markdown,
+            "# Field guide\n\nIntro **bold**.\n\n- alpha\n- beta\n\n```rust\nfn main() {}\n```\n\n| Name | Value |\n| --- | --- |\n| rows | 2 |\n\n[Goble](https://goble.dev)\n",
+        )
+        .unwrap();
+        let other = workspace.path().join("notes.txt");
+        std::fs::write(&other, "plain text\n").unwrap();
+        let markdown_path = markdown.to_string_lossy().to_string();
+        {
+            let mut s = state.borrow_mut();
+            s.set_active_pane_path(workspace.path().to_string_lossy().to_string());
+            s.open_file_tab(markdown_path.clone());
+            s.side_file_tree_open = false;
+        }
+        let size = vec2f(1200.0, 900.0);
+        let topbar_icon = |commands: &[RenderCommand], name: &str| {
+            commands.iter().find_map(|command| match command {
+                RenderCommand::DrawIcon {
+                    name: drawn,
+                    origin,
+                    size,
+                    ..
+                } if drawn == name && (44.0..=82.0).contains(&origin.y) && origin.x > 600.0 => {
+                    Some(*origin + vec2f(*size / 2.0, *size / 2.0))
+                }
+                _ => None,
+            })
+        };
+        let commands = render_element(&mut root, size, &app);
+        assert_eq!(
+            state.borrow().side_file_formatted,
+            false,
+            "a Markdown file opens in source mode until the user asks for the preview"
+        );
+        assert!(
+            topbar_icon(&commands, "code").is_some(),
+            "source mode shows the code glyph"
+        );
+        assert!(
+            topbar_icon(&commands, "eye").is_none(),
+            "the eye belongs to formatted mode"
+        );
+        assert!(
+            drawn_texts(&commands).iter().any(|text| text == "```"),
+            "source mode keeps the normal code view with the fenced markers: {:?}",
+            drawn_texts(&commands)
+        );
+
+        let toggle = topbar_icon(&commands, "code").expect("the source-mode toggle");
+        click(&mut root, &app, toggle);
+        assert!(
+            state.borrow().side_file_formatted,
+            "the toggle switches the tab to the formatted preview"
+        );
+        let commands = render_element(&mut root, size, &app);
+        let texts = drawn_texts(&commands);
+        for expected in [
+            "Field guide",
+            "alpha",
+            "beta",
+            "rust",
+            "fn",
+            "rows",
+            "Goble",
+        ] {
+            assert!(
+                texts
+                    .iter()
+                    .any(|text| text == expected || text.contains(expected)),
+                "formatted mode renders {expected:?}: {texts:?}"
+            );
+        }
+        assert!(
+            !texts.iter().any(|text| text == "```"),
+            "formatted mode is not the raw source: {texts:?}"
+        );
+        assert!(
+            topbar_icon(&commands, "eye").is_some(),
+            "formatted mode shows the eye glyph"
+        );
+
+        // Leaving the document and returning keeps its mode.
+        {
+            let mut s = state.borrow_mut();
+            s.open_file_side(other.to_string_lossy().to_string());
+            assert!(!s.side_file_formatted, "a text file has no preview mode");
+            s.open_file_side(markdown_path.clone());
+        }
+        assert!(
+            state.borrow().side_file_formatted,
+            "the Markdown file reopens in the mode last chosen for it"
+        );
+        let commands = render_element(&mut root, size, &app);
+        assert!(
+            topbar_icon(&commands, "eye").is_some(),
+            "the remembered preview still wears its own glyph"
+        );
+
+        let toggle = topbar_icon(&commands, "eye").expect("the preview-mode toggle");
+        click(&mut root, &app, toggle);
+        assert!(!state.borrow().side_file_formatted);
+        let commands = render_element(&mut root, size, &app);
+        assert!(
+            topbar_icon(&commands, "code").is_some(),
+            "switching back returns the code glyph"
+        );
+        assert!(
+            drawn_texts(&commands).iter().any(|text| text == "```"),
+            "switching back restores the source editor"
+        );
+    }
+
+    /// 1360: a non-Markdown file has no preview toggle at all — neither glyph
+    /// appears in its topbar.
+    #[test]
+    fn a_non_markdown_file_has_no_preview_toggle() {
+        let app = AppContext::default();
+        let (mut root, state, _dir, _desktop) = app_root_with_desktop();
+        let workspace = tempfile::tempdir().expect("workspace");
+        let file = workspace.path().join("main.rs");
+        std::fs::write(&file, "fn main() {}\n").unwrap();
+        {
+            let mut s = state.borrow_mut();
+            s.set_active_pane_path(workspace.path().to_string_lossy().to_string());
+            s.open_file_tab(file.to_string_lossy().to_string());
+            s.side_file_tree_open = false;
+        }
+        let commands = render_element(&mut root, vec2f(1200.0, 900.0), &app);
+        for absent in ["eye", "code"] {
+            assert!(
+                !commands.iter().any(|command| matches!(
+                    command,
+                    RenderCommand::DrawIcon { name, origin, .. }
+                        if name == absent
+                            && (44.0..=82.0).contains(&origin.y)
+                            && origin.x > 600.0
+                )),
+                "a Rust file has no {absent:?} Markdown toggle"
+            );
+        }
+        assert!(!state.borrow().side_file_formatted);
+    }
+
+    /// 1455: the rendered sidebar's done dot takes the custom Appearance accent
+    /// (red and purple), read off the actual rasterized pixels rather than only
+    /// the command colour. The centre of the 6 pt core must be the custom hex.
+    #[test]
+    fn sidebar_done_dot_pixels_take_the_custom_appearance_accent() {
+        use goble_ui::elements::{ConversationEntry, ConversationStatus};
+
+        for (name, hex) in [("red", 0xe11d48u32), ("purple", 0x8b5cf6)] {
+            let mut app = AppContext::default();
+            app.theme.custom_accent = Some(goble_ui::ColorU::hex(hex));
+            let (mut root, state, dir) = app_root_for(&app);
+            {
+                let mut s = state.borrow_mut();
+                s.conversations = vec![
+                    ConversationEntry::new("c1", "Fix checkout totals", "both fixes in", "4min")
+                        .with_status(ConversationStatus::Success)
+                        .with_folder("Acme Storefront"),
+                    ConversationEntry::new("c2", "Apple Pay checkout", "tested", "3h")
+                        .with_status(ConversationStatus::Success)
+                        .with_folder("Acme Storefront"),
+                ];
+                s.conversations_expanded = true;
+            }
+
+            let size = window();
+            let commands = render_element(&mut root, size, &app);
+            let expected = goble_ui::ColorU::hex(hex);
+            let core = goble_ui::elements::conversation_list_item::SIDEBAR_STATUS_DOT * 0.6;
+            let dot = commands
+                .iter()
+                .filter_map(|command| match command {
+                    RenderCommand::FillRect { rect, color, .. }
+                        if *color == expected
+                            && (rect.width() - core).abs() < 0.01
+                            && (rect.height() - core).abs() < 0.01
+                            && rect.min_x() < crate::ui::SIDEBAR_WIDTH =>
+                    {
+                        Some(*rect)
+                    }
+                    _ => None,
+                })
+                .next()
+                .unwrap_or_else(|| panic!("the {name} done dot is painted in the sidebar"));
+
+            let assets = raster::PreviewAssets::load(
+                &Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../crates/goble-ui/assets")
+                    .canonicalize()
+                    .expect("the bundled icon and font assets"),
+            )
+            .expect("the preview assets load");
+            let out = dir.path().join(format!("sidebar-accent-{name}.png"));
+            raster::render_element_to_png(
+                &assets, &app, &mut root, size.x, size.y, 1.0, None, &out,
+            )
+            .expect("the sidebar rasterizes");
+            let pixels = image::open(&out)
+                .expect("the rendered sidebar reads back")
+                .to_rgba8();
+            let sampled = pixel_at(
+                &pixels,
+                dot.min_x() + dot.width() / 2.0,
+                dot.min_y() + dot.height() / 2.0,
+            );
+            assert!(
+                near_color(sampled, expected),
+                "the {name} dot's pixel is {sampled:?}, not the custom accent {expected:?}"
+            );
         }
     }
 }

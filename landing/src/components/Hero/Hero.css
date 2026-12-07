@@ -186,6 +186,8 @@
      out of the page. */
   width: calc(100% + 10rem);
   margin-top: 2.5rem;
+  /* The screenshot sits on the frame's bottom edge and is centred
+     horizontally, like the reference splash frame. */
   padding: 4.5rem 0 0;
   position: relative;
   overflow: hidden;
@@ -228,6 +230,7 @@
   height: auto;
   object-fit: contain;
   display: block;
+  margin: 0 auto;
   position: relative;
   z-index: 1;
 }

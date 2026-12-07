@@ -363,19 +363,9 @@ pub fn build_agent_chat(
         }))
     };
     // No tasks/sub-agents strip in the chat panel header: work items live in
-    // the side panel's rail/Overview and in the transcript's closing summary.
+    // the side panel's rail/Overview and in the live "Working for …" transcript
+    // row/tool chain. 1385 removed the legacy closing summary row.
     let work_dock: Option<Box<dyn Element>> = None;
-    // The running-work popover's Stop names the pane it was drawn in, so a
-    // frame that has already moved the active pane stops the work the card
-    // belongs to rather than whichever pane is focused by the time it fires.
-    let on_stop_running_work = {
-        let stop = actions.on_stop_running_work.clone();
-        Rc::new(RefCell::new(
-            move |kind: goble_ui::RunningWorkKind, id: String| {
-                (stop.borrow_mut())(pane_id, kind, id)
-            },
-        )) as Rc<RefCell<dyn FnMut(goble_ui::RunningWorkKind, String)>>
-    };
     let on_select_harness = actions.on_select_harness.clone();
     let on_select_dir = actions.on_select_dir.clone();
     let on_select_branch = actions.on_select_branch.clone();
@@ -597,12 +587,8 @@ pub fn build_agent_chat(
         // their status, activity and elapsed time from these, not from the
         // spawn call's arguments.
         .with_sub_agents(session.sub_agents.clone())
-        // The closing footer's live-work summary and the popover its hover
-        // opens: the counts come from the same work the pane's dock holds, and
-        // the open flag is the pane's own so a hover survives the rebuild.
-        .with_running_work(session.running_work.clone())
-        .with_running_work_open(controls.running_work_open.clone())
-        .with_on_stop_running_work(on_stop_running_work)
+        // 1385: no legacy closing summary row; the live Working row and tool
+        // chain above carry the in-flight work.
         .with_sub_agent_model(controls.model.clone())
         .with_spinner_phase(session.work_dock_phase)
         // The interface layout and motion choices are window-wide Settings
@@ -617,6 +603,7 @@ pub fn build_agent_chat(
         .with_on_action(chat_action_relay(
             on_open_url,
             actions.on_copy_terminal.clone(),
+            actions.on_composer_insert_block.clone(),
             {
                 let open = actions.on_open_file_side.clone();
                 let cwd = session.composer_path.clone();
@@ -809,13 +796,6 @@ pub fn build_agent_chat(
                 (on_thinking_select.borrow_mut())(pane_id, level);
             });
             chat = chat.with_composer_model_tray(tray);
-        }
-        // The footer's own teamwork switch: one real, persisted app-wide mode.
-        {
-            let on_toggle_teamwork = actions.on_toggle_agent_teamwork.clone();
-            chat = chat.with_composer_teamwork(state.agent_teamwork, move |enabled| {
-                (on_toggle_teamwork.borrow_mut())(enabled);
-            });
         }
         // The approval policy is the native agent's too: a CLI harness decides
         // its own approvals, so the always-approve control would write a
@@ -1301,6 +1281,7 @@ mod link_action_tests {
                 .with_on_action(chat_action_relay(
                     on_open_url,
                     Rc::new(RefCell::new(|_: String| {})),
+                    Rc::new(RefCell::new(|_: Option<String>, _: String| {})),
                     Rc::new(RefCell::new(|_: String| {})),
                     None,
                     None,

@@ -41,7 +41,7 @@ const GpuProfiling = () => {
                   <span className="dot" />
                   <span className="dot" />
                 </div>
-                <img src="/media/composer.png" alt="Octomus running an end-to-end test" />
+                <img src="/media/composer.png" alt="Goble agent running the test suite in the chat" />
                 <span className="test-cursor" />
               </div>
               <div className="test-shot-overlay">

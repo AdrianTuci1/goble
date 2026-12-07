@@ -714,7 +714,7 @@ fn e_cycles_the_transcript_tool_folds_and_survives_a_rebuild() {
     let mut view = build(&fold);
     let truncated = render_element(&mut view, vec2f(600.0, 800.0), &app);
     assert!(
-        has_text(&truncated, "Run cargo test"),
+        has_text(&truncated, "Ran command cargo test"),
         "the first press draws the command row"
     );
     assert!(
@@ -805,7 +805,7 @@ fn right_opens_the_newest_fold_and_left_closes_it() {
         "the two commands start as one folded run: {folded}"
     );
     assert!(
-        !folded.contains("Run cmd-a"),
+        !folded.contains("Ran command cmd-a"),
         "the folded run hides its members: {folded}"
     );
 
@@ -814,7 +814,7 @@ fn right_opens_the_newest_fold_and_left_closes_it() {
     let mut view = build(&fold);
     let run = drawn(&mut view);
     assert!(
-        run.contains("Run cmd-a") && run.contains("Run cmd-b"),
+        run.contains("Ran command cmd-a") && run.contains("Ran command cmd-b"),
         "the run opens to its members: {run}"
     );
     assert!(
@@ -840,7 +840,7 @@ fn right_opens_the_newest_fold_and_left_closes_it() {
     let mut view = build(&fold);
     let closed = drawn(&mut view);
     assert!(
-        !closed.contains("cmd-b line 7") && closed.contains("Run cmd-b"),
+        !closed.contains("cmd-b line 7") && closed.contains("Ran command cmd-b"),
         "Left closes the command's body, not the run: {closed}"
     );
 
@@ -848,7 +848,7 @@ fn right_opens_the_newest_fold_and_left_closes_it() {
     let mut view = build(&fold);
     let folded_again = drawn(&mut view);
     assert!(
-        folded_again.contains("Ran 2 commands") && !folded_again.contains("Run cmd-a"),
+        folded_again.contains("Ran 2 commands") && !folded_again.contains("Ran command cmd-a"),
         "Left closes the run back to its header: {folded_again}"
     );
 }
@@ -1499,13 +1499,14 @@ fn a_composerless_view_shows_no_input_line_and_hands_escape_to_its_handler() {
     );
 }
 
-/// The transcript's closing footer is DeepSeek Harness' completed-turn usage
-/// area: a muted `database` pill reading `Usage 490 tok` beside the Fork action
-/// (the DSH branch glyph), both 28 px rows that rest without a band and band
-/// under the pointer. A press opens the details panel above the pill; the panel
-/// carries only the fields the provider reported and lists the Goble additions
-/// (Consumed = spend, Total = call size) rather than inventing DSH's routes,
-/// cache write or reasoning buckets.
+/// The transcript's closing footer: the branch row (branch glyph + branch name,
+/// no `Fork`/`Branch` word) and the usage row (usage glyph + `490 tok`, no
+/// `Usage` word), both 28 px rows that rest without a band and band under the
+/// pointer, with the muted finish time trailing the same baseline. A press opens
+/// the standard details popover above the pill; the panel carries only the
+/// fields the provider reported and lists the Goble additions (Consumed = spend,
+/// Total = call size) rather than inventing DSH's routes, cache write or
+/// reasoning buckets.
 #[test]
 fn the_transcript_footer_shows_fork_and_the_reported_token_usage() {
     use crate::elements::interactive::contains;
@@ -1586,6 +1587,20 @@ fn the_transcript_footer_shows_fork_and_the_reported_token_usage() {
             .unwrap_or_else(|| panic!("{needle:?} is drawn: {:?}", texts(commands)))
     }
 
+    fn icon_origin(commands: &[RenderCommand], name: &str) -> Vector2F {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawIcon {
+                    name: drawn,
+                    origin,
+                    ..
+                } if drawn == name => Some(*origin),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the {name:?} icon is drawn: {:?}", icons(commands)))
+    }
+
     /// The fills that could be a row's band: the frame's own background and the
     /// 1px rules are not candidates for a control's hover band.
     fn bands(commands: &[RenderCommand]) -> Vec<RectF> {
@@ -1607,15 +1622,17 @@ fn the_transcript_footer_shows_fork_and_the_reported_token_usage() {
     }
 
     let app = AppContext::default();
-    let messages = vec![ChatMessage::new(
-        ChatRole::Assistant,
-        vec![ChatFragment::text("Hi")],
-    )];
+    let finished_at = "2026-01-01T14:32:00Z";
+    let messages = vec![
+        ChatMessage::new(ChatRole::Assistant, vec![ChatFragment::text("Hi")])
+            .with_timestamp(finished_at),
+    ];
     let forked = std::rc::Rc::new(std::cell::RefCell::new(0usize));
     let forked_clone = forked.clone();
     let open = std::rc::Rc::new(std::cell::RefCell::new(false));
     let mut view = ChatView::new()
         .with_messages(messages.clone())
+        .with_composer_branch_label("feat/desktop-redesign")
         .with_usage(TokenUsage {
             input: 1_234,
             cached: Some(800),
@@ -1625,17 +1642,32 @@ fn the_transcript_footer_shows_fork_and_the_reported_token_usage() {
         .with_on_fork(move || *forked_clone.borrow_mut() += 1)
         .finish();
 
-    // At rest: DSH's pill and glyph, and neither affordance is a filled control.
+    // 1408: at rest the branch row is its glyph only and the usage pill is its
+    // value only, with the finish time trailing the same row. Neither the git
+    // branch name nor the old Fork label reaches the chrome.
     let rest = paint_with(&mut view, None, &app);
     let drawn = texts(&rest);
     let drawn_icons = icons(&rest);
     assert!(
-        drawn.iter().any(|t| t == "Fork"),
-        "no fork affordance: {drawn:?}"
+        !drawn.iter().any(|t| t == "feat/desktop-redesign"),
+        "the branch row draws no GitHub branch name: {drawn:?}"
     );
     assert!(
-        drawn.iter().any(|t| t == "Usage 490 tok"),
-        "the pill reads the conversation's spend in DSH's idiom: {drawn:?}"
+        !drawn.iter().any(|t| t == "Fork" || t == "Branch"),
+        "the branch row carries no Fork/Branch word: {drawn:?}"
+    );
+    assert!(
+        drawn.iter().any(|t| t == "490 tok"),
+        "the usage pill is the value only: {drawn:?}"
+    );
+    assert!(
+        !drawn.iter().any(|t| t.starts_with("Usage ")),
+        "the usage row carries no Usage word: {drawn:?}"
+    );
+    let clock = super::transcript::local_clock(finished_at).expect("the finish time parses");
+    assert!(
+        drawn.iter().any(|t| *t == clock),
+        "the footer shows the turn's local finish time {clock:?}: {drawn:?}"
     );
     assert!(
         !drawn.iter().any(|t| t == "490 tokens"),
@@ -1664,11 +1696,16 @@ fn the_transcript_footer_shows_fork_and_the_reported_token_usage() {
         "the git-graph glyph is not the fork mark: {drawn_icons:?}"
     );
 
-    let fork_origin = text_origin(&rest, "Fork");
-    let usage_origin = text_origin(&rest, "Usage 490 tok");
+    let fork_origin = icon_origin(&rest, "branch");
+    let usage_origin = text_origin(&rest, "490 tok");
+    let clock_origin = text_origin(&rest, &clock);
     assert_eq!(
-        fork_origin.y, usage_origin.y,
-        "the two affordances are one closing row"
+        clock_origin.y, usage_origin.y,
+        "the finish time shares the usage baseline"
+    );
+    assert!(
+        clock_origin.x > usage_origin.x,
+        "the finish time trails the row: {clock_origin:?} against {usage_origin:?}"
     );
     let probe = |origin: Vector2F| origin + vec2f(1.0, 1.0);
     let resting = bands(&rest);
@@ -1746,14 +1783,18 @@ fn the_transcript_footer_shows_fork_and_the_reported_token_usage() {
             "the panel shows {needle:?}: {drawn:?}"
         );
     }
-    // The panel hangs above the pill, DSH's anchor with its 8 px gap.
+    // The panel hangs above the pill on the shared 6 px popover gap. The
+    // shadow layers are wider than the casing, so select the casing's own
+    // width rather than the outermost shadow.
     let panel = fills(&layer)
         .into_iter()
-        .find(|rect| rect.width() >= 300.0 && rect.height() > 100.0)
+        .find(|rect| {
+            (rect.width() - super::usage_popover::PANEL_WIDTH).abs() < 0.05 && rect.height() > 100.0
+        })
         .expect("the panel's raised surface is drawn");
     assert!(
-        panel.max_y() <= usage_origin.y - 8.0,
-        "the panel opens above the pill: {panel:?} against {usage_origin:?}"
+        panel.max_y() <= usage_origin.y - 6.0,
+        "the panel opens above the pill on the shared 6 px gap: {panel:?} against {usage_origin:?}"
     );
     assert!(
         panel.min_y() >= 0.0,
@@ -1763,12 +1804,16 @@ fn the_transcript_footer_shows_fork_and_the_reported_token_usage() {
     // says so, with no number invented to fill it, and no disclosure to open.
     let mut bare = ChatView::new()
         .with_messages(messages)
+        .with_composer_branch_label("main")
         .with_usage_open(std::rc::Rc::new(std::cell::RefCell::new(false)))
         .with_on_fork(|| {})
         .finish();
     let rest = paint_with(&mut bare, None, &app);
     let drawn = texts(&rest);
-    assert!(drawn.iter().any(|t| t == "Fork"), "{drawn:?}");
+    assert!(
+        !drawn.iter().any(|t| t == "main"),
+        "the branch row draws no branch name: {drawn:?}"
+    );
     assert!(
         drawn.iter().any(|t| t == "no usage yet"),
         "the usage slot states that nothing was reported: {drawn:?}"
@@ -1785,6 +1830,399 @@ fn the_transcript_footer_shows_fork_and_the_reported_token_usage() {
             .find(|band| contains(*band, probe(usage_origin))),
         None,
         "the empty slot is a reading, not a control: no hover band"
+    );
+}
+
+/// 1402/1404: the closing row is icon + value/name only, all on one baseline,
+/// with the finish time muted at the trailing end. The exact "35.4K tok" form
+/// is the one the owner asked to see.
+#[test]
+fn the_footer_is_icon_only_with_a_35_4k_usage_and_a_finish_time() {
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+    use goble_core::llm::TokenUsage;
+
+    let app = AppContext::default();
+    let finished_at = "2026-01-01T14:32:00Z";
+    let mut view: Box<dyn Element> = ChatView::new()
+        .with_messages(vec![ChatMessage::new(
+            ChatRole::Assistant,
+            vec![ChatFragment::text("Done.")],
+        )
+        .with_timestamp(finished_at)])
+        .with_composer_branch_label("feat/desktop-redesign")
+        .with_usage(TokenUsage {
+            input: 30_000,
+            cached: Some(5_000),
+            output: 10_400,
+        })
+        .with_on_fork(|| {})
+        .finish();
+    let commands = render_element(&mut view, vec2f(640.0, 520.0), &app);
+    let texts: Vec<String> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    let origin = |needle: &str| -> Vector2F {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == needle => Some(*origin),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{needle:?} is drawn: {texts:?}"))
+    };
+
+    assert!(
+        !texts.iter().any(|text| text == "feat/desktop-redesign"),
+        "the branch row draws no branch name: {texts:?}"
+    );
+    assert!(
+        commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawIcon { name, .. } if name == "branch"
+        )),
+        "the branch row is its glyph: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|text| text == "35.4K tok"),
+        "the usage row is the compact value only: {texts:?}"
+    );
+    assert!(
+        !texts
+            .iter()
+            .any(|text| text == "Fork" || text == "Branch" || text.starts_with("Usage ")),
+        "no Fork/Branch/Usage words on the row: {texts:?}"
+    );
+    let clock = super::transcript::local_clock(finished_at).expect("the finish time parses");
+    assert!(
+        texts.iter().any(|text| *text == clock),
+        "the footer shows the finish time {clock:?}: {texts:?}"
+    );
+
+    let usage = origin("35.4K tok");
+    let finish = origin(&clock);
+    assert_eq!(finish.y, usage.y, "the finish time shares the baseline");
+    assert!(
+        finish.x > usage.x,
+        "the finish time trails the row: {finish:?} against {usage:?}"
+    );
+    // The finish time is the muted ink, not the main text tier.
+    let finish_color = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, color, .. } if text == &clock => Some(*color),
+            _ => None,
+        })
+        .expect("the finish time is drawn");
+    assert_eq!(
+        finish_color,
+        app.theme.color(ColorToken::Muted),
+        "the finish time is muted"
+    );
+}
+
+/// 1403: a press on the usage value really opens the standard popover above
+/// the footer, with the shared casing/shadow and the aligned rows. A second
+/// press closes it again.
+#[test]
+fn a_press_on_the_usage_value_opens_the_standard_popover() {
+    use crate::elements::{HoverChipLayer, LayoutContext, PaintContext, SizeConstraint};
+    use crate::event::DispatchedEvent;
+    use crate::render::{RenderCommand, Renderer};
+    use goble_core::llm::TokenUsage;
+
+    fn frame(
+        view: &mut Box<dyn Element>,
+        app: &AppContext,
+        cursor: Option<Vector2F>,
+    ) -> (Vec<RenderCommand>, Vec<RenderCommand>, Option<RectF>) {
+        let size = vec2f(640.0, 620.0);
+        let _ = view.layout(
+            SizeConstraint::loose(size),
+            &mut LayoutContext::default(),
+            app,
+        );
+        let mut ctx = PaintContext::new(Renderer::new());
+        view.paint(vec2f(0.0, 0.0), &mut ctx, app);
+        let main = ctx
+            .renderer
+            .take()
+            .map(|renderer| renderer.commands().to_vec())
+            .unwrap_or_default();
+        let mut layer_ctx = PaintContext::new(Renderer::new());
+        if let Some(position) = cursor {
+            layer_ctx.cursor_inside = true;
+            layer_ctx.cursor_position = position;
+        }
+        HoverChipLayer::new().paint(vec2f(0.0, 0.0), &mut layer_ctx, app);
+        let layer = layer_ctx
+            .renderer
+            .take()
+            .map(|renderer| renderer.commands().to_vec())
+            .unwrap_or_default();
+        let panel = layer
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::FillRect { rect, color, .. }
+                    if *color == app.theme.color(ColorToken::Surface)
+                        && rect.width() > 300.0
+                        && rect.height() > 100.0 =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .max_by(|a, b| (a.width() * a.height()).total_cmp(&(b.width() * b.height())));
+        (main, layer, panel)
+    }
+
+    let app = AppContext::default();
+    app.set_window_size(vec2f(640.0, 620.0));
+    let open = Rc::new(RefCell::new(false));
+    let mut view: Box<dyn Element> = ChatView::new()
+        .with_messages(vec![ChatMessage::new(
+            ChatRole::Assistant,
+            vec![ChatFragment::text("Done.")],
+        )
+        .with_timestamp("2026-01-01T14:32:00Z")])
+        .with_composer_branch_label("feat/desktop-redesign")
+        .with_usage(TokenUsage {
+            input: 30_000,
+            cached: Some(5_000),
+            output: 10_400,
+        })
+        .with_usage_open(open.clone())
+        .with_on_fork(|| {})
+        .finish();
+
+    let (main, layer, panel) = frame(&mut view, &app, None);
+    assert!(panel.is_none(), "a closed pill queues no panel");
+    assert!(
+        !layer
+            .iter()
+            .any(|command| matches!(command, RenderCommand::DrawText { text, .. } if text == "Session usage")),
+        "no details before the press"
+    );
+    let usage = main
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. } if text == "35.4K tok" => Some(*origin),
+            _ => None,
+        })
+        .expect("the usage value is drawn");
+    let press = usage + vec2f(2.0, 2.0);
+    let mut ctx = crate::elements::EventContext;
+    for event in [
+        DispatchedEvent::MouseDown {
+            position: press,
+            button: 0,
+        },
+        DispatchedEvent::MouseUp {
+            position: press,
+            button: 0,
+        },
+    ] {
+        let _ = view.dispatch_event(&event, &mut ctx, &app);
+    }
+    assert!(*open.borrow(), "the press on the value opens the popover");
+
+    let (main, layer, panel) = frame(&mut view, &app, None);
+    let panel = panel.expect("the open popover paints its casing");
+    assert!(
+        panel.max_y() <= usage.y - 6.0,
+        "the popover opens above the footer: {panel:?} against {usage:?}"
+    );
+    assert!(
+        panel.min_x() >= 0.0 && panel.max_x() <= 640.0,
+        "the popover stays inside the window: {panel:?}"
+    );
+    let panel_texts: Vec<&str> = layer
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    for needle in [
+        "Session usage",
+        "40,400",
+        "Model",
+        "Input (uncached)",
+        "Output",
+    ] {
+        assert!(
+            panel_texts.iter().any(|text| *text == needle),
+            "the popover shows {needle:?}: {panel_texts:?}"
+        );
+    }
+    assert!(
+        layer.iter().any(|command| matches!(
+            command,
+            RenderCommand::FillRect { color, .. }
+                if color.a == 24
+        )),
+        "the standard soft shadow is painted under the casing"
+    );
+    assert!(
+        layer.iter().any(|command| matches!(
+            command,
+            RenderCommand::StrokeRect { rect, .. } if rect.width() > 300.0
+        )),
+        "the casing carries its 1 px border"
+    );
+
+    // The popover rows hover like every standard popover row: the pointer over
+    // the Model row paints the shared hover band.
+    let model = layer
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. } if text == "Model" => Some(*origin),
+            _ => None,
+        })
+        .expect("the Model row is drawn");
+    let (_, hovered_layer, _) = frame(&mut view, &app, Some(model + vec2f(2.0, 2.0)));
+    assert!(
+        hovered_layer.iter().any(|command| matches!(
+            command,
+            RenderCommand::FillRect { color, .. }
+                if *color == app.theme.color(ColorToken::SurfaceRaised)
+        )),
+        "a hovered popover row bands with the standard raised hover fill"
+    );
+
+    // A second press on the value closes it.
+    let _ = view.dispatch_event(
+        &DispatchedEvent::MouseDown {
+            position: press,
+            button: 0,
+        },
+        &mut ctx,
+        &app,
+    );
+    let _ = view.dispatch_event(
+        &DispatchedEvent::MouseUp {
+            position: press,
+            button: 0,
+        },
+        &mut ctx,
+        &app,
+    );
+    assert!(!*open.borrow(), "the second press closes the popover");
+}
+
+/// 1404/1405: in a narrow window the footer keeps its items on one baseline and
+/// the open popover stays inside the window instead of spilling past an edge.
+#[test]
+fn the_footer_and_open_popover_fit_a_narrow_window() {
+    use crate::elements::{HoverChipLayer, LayoutContext, PaintContext, SizeConstraint};
+    use crate::render::{RenderCommand, Renderer};
+    use goble_core::llm::TokenUsage;
+
+    let app = AppContext::default();
+    let window = vec2f(360.0, 620.0);
+    app.set_window_size(window);
+    let open = Rc::new(RefCell::new(true));
+    let mut view: Box<dyn Element> = ChatView::new()
+        .with_messages(vec![ChatMessage::new(
+            ChatRole::Assistant,
+            vec![ChatFragment::text("Done.")],
+        )
+        .with_timestamp("2026-01-01T14:32:00Z")])
+        .with_composer_branch_label("feat/desktop-redesign")
+        .with_usage(TokenUsage {
+            input: 30_000,
+            cached: Some(5_000),
+            output: 10_400,
+        })
+        .with_usage_open(open)
+        .with_on_fork(|| {})
+        .finish();
+    let _ = view.layout(
+        SizeConstraint::loose(window),
+        &mut LayoutContext::default(),
+        &app,
+    );
+    let mut ctx = PaintContext::new(Renderer::new());
+    view.paint(vec2f(0.0, 0.0), &mut ctx, &app);
+    let main = ctx
+        .renderer
+        .take()
+        .map(|renderer| renderer.commands().to_vec())
+        .unwrap_or_default();
+    let mut layer_ctx = PaintContext::new(Renderer::new());
+    HoverChipLayer::new().paint(vec2f(0.0, 0.0), &mut layer_ctx, &app);
+    let layer = layer_ctx
+        .renderer
+        .take()
+        .map(|renderer| renderer.commands().to_vec())
+        .unwrap_or_default();
+
+    let text_origin = |commands: &[RenderCommand], needle: &str| -> Vector2F {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == needle => Some(*origin),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{needle:?} is drawn"))
+    };
+    let icon_origin = |commands: &[RenderCommand], name: &str| -> Vector2F {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawIcon {
+                    name: drawn,
+                    origin,
+                    ..
+                } if drawn == name => Some(*origin),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the {name:?} icon is drawn"))
+    };
+    let clock = super::transcript::local_clock("2026-01-01T14:32:00Z").expect("the clock parses");
+    let branch = icon_origin(&main, "branch");
+    let usage = text_origin(&main, "35.4K tok");
+    let finish = text_origin(&main, &clock);
+    assert!(
+        branch.x >= 0.0 && branch.x + 14.0 <= window.x,
+        "the icon-only branch row stays inside the narrow window: {branch:?}"
+    );
+    assert_eq!(finish.y, usage.y, "the finish time stays on the baseline");
+    assert!(finish.x > usage.x, "the finish time still trails the row");
+    assert!(
+        finish.x + 40.0 <= window.x,
+        "the finish time stays inside the narrow window: {finish:?}"
+    );
+
+    let panel = layer
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::FillRect { rect, color, .. }
+                if *color == app.theme.color(ColorToken::Surface)
+                    && rect.width() > 250.0
+                    && rect.height() > 100.0 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .max_by(|a, b| (a.width() * a.height()).total_cmp(&(b.width() * b.height())))
+        .expect("the open popover paints its casing");
+    assert!(
+        panel.min_x() >= 0.0 && panel.max_x() <= window.x,
+        "the popover is clamped inside the narrow window: {panel:?}"
+    );
+    assert!(
+        panel.min_y() >= 0.0 && panel.max_y() <= window.y,
+        "the popover is inside the window vertically: {panel:?}"
+    );
+    assert!(
+        panel.max_y() <= usage.y - 6.0,
+        "and above the footer: {panel:?} against {usage:?}"
     );
 }
 
@@ -2077,9 +2515,9 @@ fn the_usage_area_follows_the_light_theme_too() {
         layer.iter().any(|command| matches!(
             command,
             RenderCommand::FillRect { color, .. }
-                if *color == app.theme.color(ColorToken::SurfaceRaised)
+                if *color == app.theme.color(ColorToken::Surface)
         )),
-        "the light theme's raised surface is the panel fill"
+        "the light theme's standard popover surface is the panel fill"
     );
     assert!(
         layer.iter().any(|command| matches!(
@@ -2230,6 +2668,7 @@ fn the_footer_waits_until_the_turn_finishes() {
 
     let mut busy = ChatView::new()
         .with_messages(messages.clone())
+        .with_composer_branch_label("main")
         .with_usage(usage)
         .with_on_fork(|| {})
         .with_turn_status(TurnStatus::busy(TurnActivity::Thinking, None, 0))
@@ -2238,12 +2677,13 @@ fn the_footer_waits_until_the_turn_finishes() {
     assert!(
         !labels
             .iter()
-            .any(|text| text == "Fork" || text.contains("tokens")),
+            .any(|text| text == "main" || text.contains("tok")),
         "a running turn draws no closing row: {labels:?}"
     );
 
     let mut waiting = ChatView::new()
         .with_messages(messages.clone())
+        .with_composer_branch_label("main")
         .with_usage(usage)
         .with_on_fork(|| {})
         .with_command_proposal(Some(CommandProposalUi::new(
@@ -2256,7 +2696,7 @@ fn the_footer_waits_until_the_turn_finishes() {
     assert!(
         !labels
             .iter()
-            .any(|text| text == "Fork" || text.contains("tokens")),
+            .any(|text| text == "main" || text.contains("tok")),
         "a pending decision draws no closing row: {labels:?}"
     );
 
@@ -2265,6 +2705,7 @@ fn the_footer_waits_until_the_turn_finishes() {
     let open = std::rc::Rc::new(std::cell::RefCell::new(true));
     let mut busy = ChatView::new()
         .with_messages(messages.clone())
+        .with_composer_branch_label("main")
         .with_usage(usage)
         .with_usage_open(open.clone())
         .with_on_fork(|| {})
@@ -2278,14 +2719,36 @@ fn the_footer_waits_until_the_turn_finishes() {
 
     let mut done = ChatView::new()
         .with_messages(messages)
+        .with_composer_branch_label("main")
         .with_usage(usage)
         .with_on_fork(|| {})
         .finish();
     let labels = drawn(&mut done);
     assert!(
-        labels.iter().any(|text| text == "Fork")
-            && labels.iter().any(|text| text == "Usage 490 tok"),
-        "once the turn is over the row is back: {labels:?}"
+        labels.iter().any(|text| text == "490 tok"),
+        "once the turn is over the usage row is back: {labels:?}"
+    );
+    assert!(
+        !labels.iter().any(|text| text == "main"),
+        "the branch row keeps its icon but no branch name: {labels:?}"
+    );
+    let branch_icon = render_element(&mut done, vec2f(600.0, 480.0), &app)
+        .iter()
+        .any(|command| {
+            matches!(
+                command,
+                RenderCommand::DrawIcon { name, .. } if name == "branch"
+            )
+        });
+    assert!(
+        branch_icon,
+        "once the turn is over the icon-only branch row is back"
+    );
+    assert!(
+        !labels
+            .iter()
+            .any(|text| text == "Fork" || text.starts_with("Usage ")),
+        "the row has no Fork/Usage words: {labels:?}"
     );
 }
 
@@ -3220,6 +3683,7 @@ mod the_footers_place {
                 ChatRole::User,
                 vec![ChatFragment::text(last_message)],
             )])
+            .with_composer_branch_label("main")
             .with_scroll_state(scroll)
             .with_usage(TokenUsage {
                 input: 1_234,
@@ -3242,6 +3706,7 @@ mod the_footers_place {
             .collect();
         ChatView::new()
             .with_messages(messages)
+            .with_composer_branch_label("main")
             .with_scroll_state(scroll)
             .with_usage(TokenUsage {
                 input: 1_234,
@@ -3281,6 +3746,20 @@ mod the_footers_place {
                 _ => None,
             })
             .unwrap_or_else(|| panic!("{needle:?} is drawn"))
+    }
+
+    fn icon_origin(commands: &[RenderCommand], name: &str) -> Vector2F {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawIcon {
+                    name: drawn,
+                    origin,
+                    ..
+                } if drawn == name => Some(*origin),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the {name:?} icon is drawn"))
     }
 
     fn texts(commands: &[RenderCommand]) -> Vec<String> {
@@ -3358,9 +3837,12 @@ mod the_footers_place {
         let mut view = pane("Salut", scroll);
 
         let rest = frame(&mut view, size, &app, None);
-        let fork = text_origin(&rest, "Fork");
-        let usage = text_origin(&rest, "Usage 490 tok");
-        assert_eq!(fork.y, usage.y, "the two affordances are one closing row");
+        let fork = icon_origin(&rest, "branch");
+        let usage = text_origin(&rest, "490 tok");
+        assert!(
+            (fork.y - usage.y).abs() <= 8.0,
+            "the two affordances are one closing row: {fork:?} against {usage:?}"
+        );
         assert!(
             usage.x > fork.x,
             "the usage disclosure follows the fork on that row: {usage:?} against {fork:?}"
@@ -3405,7 +3887,7 @@ mod the_footers_place {
             let scroll = Rc::new(RefCell::new(ScrollState::following()));
             let mut view = pane("Salut", scroll.clone());
             let rest = frame(&mut view, size, &app, None);
-            let fork = text_origin(&rest, "Fork");
+            let fork = icon_origin(&rest, "branch");
             let row = last_row(&rest, &app, fork.y);
             let probe = fork + vec2f(1.0, 1.0);
             let hovered = frame(&mut view, size, &app, Some(probe));
@@ -3445,7 +3927,7 @@ mod the_footers_place {
 
         let pinned = frame(&mut view, size, &app, None);
         let viewport = viewport(&pinned);
-        let pinned_fork = text_origin(&pinned, "Fork");
+        let pinned_fork = icon_origin(&pinned, "branch");
         assert!(
             scroll.borrow().max_offset() > 0.0,
             "40 messages are taller than the pane"
@@ -3462,7 +3944,7 @@ mod the_footers_place {
         let scrolled = frame(&mut view, size, &app, None);
         assert_close(
             "the footer moves with the transcript's scroll offset",
-            text_origin(&scrolled, "Fork").y - pinned_fork.y,
+            icon_origin(&scrolled, "branch").y - pinned_fork.y,
             8.0,
         );
 
@@ -3475,7 +3957,11 @@ mod the_footers_place {
             "the transcript is at its start"
         );
         assert!(
-            !texts(&top).iter().any(|text| text == "Fork"),
+            top.iter().all(|command| !matches!(
+                command,
+                RenderCommand::DrawIcon { name, origin, .. }
+                    if name == "branch" && origin.y <= viewport.max_y()
+            )),
             "at the start of the history the footer is out of the viewport, not stranded over \
              the composer"
         );
@@ -3493,7 +3979,7 @@ mod the_footers_place {
 
         let mut first = pane("Salut", scroll.clone());
         let rest = frame(&mut first, size, &app, None);
-        let fork = text_origin(&rest, "Fork");
+        let fork = icon_origin(&rest, "branch");
         let row = last_row(&rest, &app, fork.y);
         let probe = fork + vec2f(1.0, 1.0);
         let hovered = frame(&mut first, size, &app, Some(probe));
@@ -3504,7 +3990,7 @@ mod the_footers_place {
         for (frame_index, chunk) in [120_usize, 260, 400].into_iter().enumerate() {
             let mut streaming = pane(&"x".repeat(chunk), scroll.clone());
             let grown = frame(&mut streaming, size, &app, None);
-            let grown_fork = text_origin(&grown, "Fork");
+            let grown_fork = icon_origin(&grown, "branch");
             let grown_row = last_row(&grown, &app, grown_fork.y);
             assert!(
                 grown_row.height() > row.height(),
@@ -3548,6 +4034,7 @@ mod the_footers_place {
         let scroll = Rc::new(RefCell::new(ScrollState::following()));
         let mut view = ChatView::new()
             .with_scroll_state(scroll)
+            .with_composer_branch_label("main")
             .with_usage(TokenUsage {
                 input: 1_234,
                 cached: Some(800),
@@ -3558,12 +4045,14 @@ mod the_footers_place {
         let commands = frame(&mut view, vec2f(600.0, 520.0), &app, None);
         let drawn = texts(&commands);
         assert!(
-            drawn.iter().any(|text| text.to_lowercase().contains("what")),
+            drawn
+                .iter()
+                .any(|text| text.to_lowercase().contains("what")),
             "the welcome greeting is what a fresh pane shows: {drawn:?}"
         );
         assert!(
-            !drawn.iter().any(|text| text == "Fork"),
-            "no message to sit under, so no fork: {drawn:?}"
+            !drawn.iter().any(|text| text == "main"),
+            "no message to sit under, so no branch row: {drawn:?}"
         );
         assert!(
             !drawn
@@ -3676,10 +4165,10 @@ mod drag_to_copy {
         assert!(selection.borrow().has_selection());
 
         // The highlight is painted over the transcript on the next frame, and
-        // the glyphs under it are redrawn in the background colour so selected
-        // text changes colour instead of keeping its own.
+        // the glyphs under it are redrawn in the readable contrast colour so
+        // selected text changes colour instead of keeping its own.
         let commands = paint(&mut view, vec2f(600.0, 480.0), &app);
-        let band = app.theme.color(ColorToken::Selection);
+        let band = crate::elements::accent::highlight_band(&app);
         assert!(
             commands.iter().any(|command| matches!(
                 command,
@@ -3688,7 +4177,7 @@ mod drag_to_copy {
             )),
             "the selection is drawn over the text it covers"
         );
-        let contrast = app.theme.color(ColorToken::Bg);
+        let contrast = crate::elements::accent::highlight_ink(&app, band);
         assert!(
             commands.iter().any(|command| matches!(
                 command,
@@ -3697,6 +4186,66 @@ mod drag_to_copy {
             )),
             "the selected glyphs are repainted in the contrast colour"
         );
+    }
+
+    /// GN: the highlight band is the live Appearance accent, not a fixed
+    /// selection tint. A custom red accent in either theme repaints the band
+    /// and keeps the selected glyphs readable on it.
+    #[test]
+    fn the_highlight_follows_the_live_custom_accent() {
+        use crate::theme::Theme;
+
+        for theme in [Theme::dark(), Theme::light()] {
+            let accent = crate::ColorU::hex(0xef4444);
+            let theme = theme.with_overrides(None, None, Some(accent), None, None);
+            let app = AppContext {
+                theme,
+                ..AppContext::default()
+            };
+            let (_, on_copy) = copy_sink();
+            let selection = Rc::new(RefCell::new(TranscriptSelection::default()));
+            let mut view = ChatView::new()
+                .with_messages(two_messages())
+                .with_transcript_selection(selection.clone())
+                .with_on_copy_terminal(Some(on_copy));
+
+            paint(&mut view, vec2f(600.0, 480.0), &app);
+            let recording = view.text_recording.borrow().clone();
+            let first = &recording.lines[0];
+            let last = recording.lines.last().unwrap();
+            drag(
+                &mut view,
+                vec2f(first.left + 1.0, first.top + first.height / 2.0),
+                vec2f(last.left + 400.0, last.top + last.height / 2.0),
+                &app,
+            );
+
+            let commands = paint(&mut view, vec2f(600.0, 480.0), &app);
+            let band = crate::elements::accent::highlight_band(&app);
+            assert_eq!(
+                band,
+                accent.mix(
+                    &app.theme.color(ColorToken::Bg),
+                    crate::elements::accent::HIGHLIGHT_BG_MIX
+                ),
+                "{}: the highlight is the custom accent mixed toward the background",
+                app.theme.name
+            );
+            assert!(
+                commands.iter().any(|command| matches!(
+                    command,
+                    RenderCommand::FillRect { color, .. } if *color == band
+                )),
+                "{}: the custom-accent band is painted",
+                app.theme.name
+            );
+            let ink = crate::elements::accent::highlight_ink(&app, band);
+            assert!(
+                ink.contrast_ratio(&band) >= crate::elements::accent::MIN_ACCENT_CONTRAST,
+                "{}: the selected glyphs stay readable on the custom band",
+                app.theme.name
+            );
+        }
     }
 
     #[test]
@@ -3801,7 +4350,7 @@ mod drag_to_copy {
         );
 
         let commands = paint(&mut view, vec2f(600.0, 520.0), &app);
-        let band = app.theme.color(ColorToken::Selection);
+        let band = crate::elements::accent::highlight_band(&app);
         let highlights_over_terminal = commands
             .iter()
             .filter(|command| {
@@ -4195,8 +4744,8 @@ fn the_notice_surfaces_draw_dsh_type() {
     assert!((reason.1 - chat_typography::ROW_TIGHT_LH).abs() < 1e-5);
     assert_eq!(reason.2, app.theme.color(ColorToken::Muted));
 
-    // The usage pill: a 12 / 20 label and a 14 px glyph in a 28 px pill.
-    let label = run("Usage ");
+    // The usage pill: a 12 / 20 value and a 14 px glyph in a 28 px pill.
+    let label = run("390 tok");
     assert_eq!(label.0, 12.0);
     assert!((label.1 - chat_typography::PILL_LH).abs() < 1e-5);
     assert_eq!(label.2, app.theme.color(ColorToken::Muted));
@@ -5654,7 +6203,7 @@ fn a_side_question_bubble_leads_with_its_origin_and_show() {
 }
 
 /// DC: the Side Question transcript's footer carries
-/// `Insert into main conversation` beside Fork and Usage.
+/// `Insert into main conversation` beside the branch and usage rows.
 #[test]
 fn the_side_transcript_footer_inserts_into_the_main_conversation() {
     use crate::render::RenderCommand;
@@ -5670,6 +6219,7 @@ fn the_side_transcript_footer_inserts_into_the_main_conversation() {
             ChatMessage::new(ChatRole::User, vec![ChatFragment::text("What changed?")]),
             ChatMessage::new(ChatRole::Assistant, vec![ChatFragment::text("The diff.")]),
         ])
+        .with_composer_branch_label("main")
         .with_usage(TokenUsage {
             input: 100,
             cached: None,
@@ -5686,7 +6236,13 @@ fn the_side_transcript_footer_inserts_into_the_main_conversation() {
             _ => None,
         })
         .collect();
-    assert!(texts.iter().any(|text| *text == "Fork"), "{texts:?}");
+    assert!(
+        commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawIcon { name, .. } if name == "branch"
+        )),
+        "the branch row keeps its icon, not its name: {texts:?}"
+    );
     assert!(
         texts
             .iter()
@@ -5694,7 +6250,7 @@ fn the_side_transcript_footer_inserts_into_the_main_conversation() {
         "the footer's side-question action: {texts:?}"
     );
     assert!(
-        texts.iter().any(|text| text.starts_with("Usage")),
+        texts.iter().any(|text| *text == "120 tok"),
         "the usage pill keeps its place beside the new action: {texts:?}"
     );
     let insert = commands
@@ -5917,12 +6473,68 @@ fn the_context_row_is_only_drawn_while_the_conversation_is_empty() {
     }
 }
 
-/// 1164/1165: while a turn runs its tool run parent stays expanded and live —
-/// each new call is drawn under it and the Working tail is last. Compression
-/// applies on completion only: the same calls then collapse to one
-/// "Worked for …" row.
+/// 1386: neither a user message nor a finished answer brings the context row
+/// back. Once the conversation has any message the composer is the compact
+/// footer, and a side question suppresses the row through its own
+/// `with_context_row(false)`.
 #[test]
-fn a_running_turn_keeps_new_tool_rows_live_and_compresses_on_completion() {
+fn a_reply_never_brings_the_context_row_back() {
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+
+    let app = AppContext::default();
+    let user = ChatMessage::new(ChatRole::User, vec![ChatFragment::text("first prompt")]);
+    let answer = ChatMessage::new(ChatRole::Assistant, vec![ChatFragment::text("the reply")]);
+    let mut view = ChatView::new()
+        .with_messages(vec![user, answer])
+        .with_composer_harness_label("This Computer")
+        .with_composer_dir_label("Acme Storefront")
+        .with_composer_branch_label("fix/checkout-totals")
+        .finish();
+    let commands = render_element(&mut view, vec2f(600.0, 520.0), &app);
+    let texts: Vec<&str> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    for chip in ["This Computer", "Acme Storefront", "fix/checkout-totals"] {
+        assert!(
+            !texts.iter().any(|text| *text == chip),
+            "an answered conversation keeps the {chip:?} row retired: {texts:?}"
+        );
+    }
+
+    // A side question passes `with_context_row(false)`: even an empty
+    // transcript draws no environment/project/branch row.
+    let mut aside = ChatView::new()
+        .with_context_row(false)
+        .with_composer_harness_label("This Computer")
+        .with_composer_dir_label("Acme Storefront")
+        .with_composer_branch_label("fix/checkout-totals")
+        .finish();
+    let commands = render_element(&mut aside, vec2f(600.0, 520.0), &app);
+    let texts: Vec<&str> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    for chip in ["This Computer", "Acme Storefront", "fix/checkout-totals"] {
+        assert!(
+            !texts.iter().any(|text| *text == chip),
+            "a side question suppresses the {chip:?} row: {texts:?}"
+        );
+    }
+}
+
+/// 1409: while a turn runs its tool run is a single compact row whose header
+/// follows the newest live action, with no unrolled tool rows. Completion keeps
+/// the same one-row parent and switches the words to `Worked for …`.
+#[test]
+fn a_running_turn_stays_compact_and_compresses_on_completion() {
     use crate::elements::chat_content::ToolCall;
     use crate::elements::{TurnActivity, TurnStatus};
     use crate::render::RenderCommand;
@@ -5969,30 +6581,34 @@ fn a_running_turn_keeps_new_tool_rows_live_and_compresses_on_completion() {
                 ToolCallStatus::Running,
             ),
         ])
-        .with_work_run("Read 1 file and ran 1 command.", Some(started.clone()), None);
+        .with_work_run(
+            "Read 1 file and ran 1 command.",
+            Some(started.clone()),
+            None,
+        );
     let live_texts = texts(
         live.clone(),
         TurnStatus::busy(TurnActivity::Responding, None, 1),
     );
     assert!(
-        live_texts.iter().any(|text| text.starts_with("Working for")),
-        "the live parent states its age: {live_texts:?}"
+        live_texts
+            .iter()
+            .any(|text| text.starts_with("Running commands… · Working for")),
+        "the compact header follows the newest live action: {live_texts:?}"
     );
     assert!(
-        live_texts.iter().any(|text| text == "a.rs"),
-        "the earlier call is visible while the turn runs: {live_texts:?}"
-    );
-    assert!(
-        live_texts.iter().any(|text| text == "Working"),
-        "the Working tail closes the live chain: {live_texts:?}"
+        !live_texts
+            .iter()
+            .any(|text| text == "a.rs" || text == "Working"),
+        "a live run is collapsed: no child row and no Working tail: {live_texts:?}"
     );
     assert!(
         !live_texts.iter().any(|text| text.starts_with("Worked for")),
-        "a running turn is never compressed: {live_texts:?}"
+        "a running turn states Working: {live_texts:?}"
     );
 
     // The last call finished but the turn is still writing its answer: the
-    // chain must stay live until the turn completes (1164).
+    // compact parent is still live, with the clock and no invented action.
     let between_calls = ChatMessage::new(ChatRole::Assistant, Vec::new())
         .with_tool_calls(vec![call(
             "c1",
@@ -6012,11 +6628,11 @@ fn a_running_turn_keeps_new_tool_rows_live_and_compresses_on_completion() {
         "the run stays live between calls: {between_texts:?}"
     );
     assert!(
-        between_texts.iter().any(|text| text == "a.rs"),
-        "the finished call stays visible until the turn ends: {between_texts:?}"
+        !between_texts.iter().any(|text| text == "a.rs"),
+        "the compact parent keeps its child rows folded: {between_texts:?}"
     );
 
-    // Completion: the same completed turn collapses to the single parent row.
+    // Completion: the same completed turn keeps the one-row parent.
     let completed = ChatMessage::new(ChatRole::Assistant, Vec::new())
         .with_tool_calls(vec![
             call(
@@ -6048,7 +6664,7 @@ fn a_running_turn_keeps_new_tool_rows_live_and_compresses_on_completion() {
         !completed_texts
             .iter()
             .any(|text| text == "a.rs" || text == "Working"),
-        "completion hides the children and the tail: {completed_texts:?}"
+        "completion keeps the children and the tail hidden: {completed_texts:?}"
     );
 }
 
@@ -6115,7 +6731,9 @@ fn the_plan_card_shows_its_steps_updates_live_and_survives_completion() {
     ]);
     let updated_texts = render(updated);
     assert!(
-        updated_texts.iter().any(|text| text == "Ship the plan card"),
+        updated_texts
+            .iter()
+            .any(|text| text == "Ship the plan card"),
         "the card stays live as the plan is rewritten: {updated_texts:?}"
     );
     assert!(
@@ -6161,5 +6779,235 @@ fn the_plan_card_shows_its_steps_updates_live_and_survives_completion() {
             .iter()
             .any(|text| text == "Ship the plan card"),
         "the plan card remains after completion: {completed_texts:?}"
+    );
+}
+
+/// 1411: a real turn shows the plan card while it is planning/executing — not
+/// only after completion and not only in a fixture. The card sits above the
+/// compact work header during the run, then settles with the completed turn.
+#[test]
+fn a_real_running_turn_shows_the_plan_above_the_compact_chain() {
+    use crate::elements::chat_content::ToolCall;
+    use crate::elements::{TurnActivity, TurnStatus};
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+    use goble_core::harness::ToolCallStatus;
+
+    let app = AppContext::default();
+    let plan = ToolCall {
+        id: "plan-live".to_string(),
+        name: "update_plan".to_string(),
+        arguments: r#"{"explanation":"Ship the plan card","plan":[
+            {"step":"Parse the call","status":"completed"},
+            {"step":"Render the card","status":"in_progress"},
+            {"step":"Add tests","status":"pending"}
+        ]}"#
+        .to_string(),
+        status: ToolCallStatus::Running,
+        result: None,
+        diff: None,
+    };
+    let read = ToolCall {
+        id: "read-live".to_string(),
+        name: "read_file".to_string(),
+        arguments: r#"{"path":"src/plan.rs"}"#.to_string(),
+        status: ToolCallStatus::Running,
+        result: None,
+        diff: None,
+    };
+    let started = chrono::Utc::now().to_rfc3339();
+    let message = ChatMessage::new(ChatRole::Assistant, Vec::new())
+        .with_tool_calls(vec![plan, read])
+        .with_work_run("Explored 1 file.", Some(started.clone()), None);
+    let commands = |message: ChatMessage, status: TurnStatus| {
+        let mut view = ChatView::new()
+            .without_composer()
+            .with_messages(vec![message])
+            .with_turn_status(status)
+            .finish();
+        render_element(&mut view, vec2f(720.0, 700.0), &app)
+    };
+    let text_origin = |commands: &[RenderCommand], needle: &str| {
+        commands.iter().find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. } if text == needle => Some(*origin),
+            _ => None,
+        })
+    };
+
+    let running = commands(
+        message.clone(),
+        TurnStatus::busy(TurnActivity::Responding, None, 1),
+    );
+    let texts: Vec<&str> = running
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts.iter().any(|text| *text == "Ship the plan card"),
+        "the live planning turn draws the real plan card: {texts:?}"
+    );
+    let plan_y = text_origin(&running, "Ship the plan card")
+        .expect("the card title")
+        .y;
+    let header_y = running
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. }
+                if text.starts_with("Exploring files… · Working for") =>
+            {
+                Some(origin.y)
+            }
+            _ => None,
+        })
+        .expect("the compact work header follows the live action");
+    assert!(
+        plan_y < header_y,
+        "the plan card sits above the compact chain while the turn runs: {plan_y} against {header_y}"
+    );
+    assert!(
+        !texts.iter().any(|text| *text == "src/plan.rs"),
+        "the live chain stays collapsed under the plan: {texts:?}"
+    );
+
+    let mut settled = message;
+    for call in &mut settled.tool_calls {
+        if call.name == "read_file" {
+            call.status = ToolCallStatus::Finished;
+        }
+    }
+    settled.work_finished_at = Some(chrono::Utc::now().to_rfc3339());
+    let completed = commands(settled, TurnStatus::Idle);
+    let completed_texts: Vec<&str> = completed
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        completed_texts
+            .iter()
+            .any(|text| *text == "Ship the plan card"),
+        "the plan card settles with the completed turn: {completed_texts:?}"
+    );
+    assert!(
+        completed_texts
+            .iter()
+            .any(|text| text.starts_with("Worked for")),
+        "the settled run states Worked for: {completed_texts:?}"
+    );
+}
+
+/// 1225: a sent prompt is acknowledged at once even before any tool call. The
+/// live `Working…` row sits under the user's message with the real elapsed
+/// time; the first tool replaces it with the chain, and the first answer
+/// fragment replaces it with the reply.
+#[test]
+fn a_sent_prompt_shows_working_until_the_first_tool_or_answer() {
+    use std::time::Duration;
+
+    use crate::elements::chat_content::ToolCall;
+    use crate::elements::{TurnActivity, TurnStatus};
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+    use goble_core::harness::ToolCallStatus;
+
+    let app = AppContext::default();
+    let user = ChatMessage::new(
+        ChatRole::User,
+        vec![ChatFragment::text("Run the suite and tell me what broke.")],
+    );
+    let texts = |messages: Vec<ChatMessage>, status: TurnStatus| {
+        let mut view = ChatView::new()
+            .without_composer()
+            .with_messages(messages)
+            .with_turn_status(status)
+            .finish();
+        render_element(&mut view, vec2f(720.0, 700.0), &app)
+            .into_iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect::<Vec<String>>()
+    };
+
+    // The prompt is sent and the model has not streamed anything yet: no tool
+    // call exists, but the row states Working and the observed elapsed time.
+    let waiting = texts(
+        vec![user.clone()],
+        TurnStatus::busy(
+            TurnActivity::WaitingForResponse,
+            Some(Duration::from_secs(5)),
+            0,
+        ),
+    );
+    assert!(
+        waiting.iter().any(|text| text == "Working…"),
+        "the sent prompt draws the live Working row: {waiting:?}"
+    );
+    assert!(
+        waiting.iter().any(|text| text == "0:05"),
+        "the row carries the turn's real elapsed time: {waiting:?}"
+    );
+
+    // The first tool call replaces the placeholder: the chain states its own
+    // live parent and the running row is drawn by the call, not twice.
+    let calls = vec![ToolCall {
+        id: "call-1".to_string(),
+        name: "run_command".to_string(),
+        arguments: r#"{"command":"cargo test"}"#.to_string(),
+        status: ToolCallStatus::Running,
+        result: None,
+        diff: None,
+    }];
+    let tool = ChatMessage::new(ChatRole::Assistant, Vec::new())
+        .with_tool_calls(calls)
+        .with_work_run(
+            "Ran 1 command.",
+            Some(chrono::Utc::now().to_rfc3339()),
+            None,
+        );
+    let chained = texts(
+        vec![user.clone(), tool],
+        TurnStatus::busy(
+            TurnActivity::Tool {
+                name: "run_command".to_string(),
+                arguments: r#"{"command":"cargo test"}"#.to_string(),
+            },
+            Some(Duration::from_secs(6)),
+            1,
+        ),
+    );
+    assert!(
+        !chained.iter().any(|text| text == "Working…"),
+        "the first tool replaces the placeholder: {chained:?}"
+    );
+    assert!(
+        chained
+            .iter()
+            .any(|text| text.contains("Working for") && text.starts_with("Running commands…")),
+        "the tool joins the live compact header with its action: {chained:?}"
+    );
+
+    // The final answer starts streaming: the placeholder is gone and the
+    // reply is what the transcript shows under the prompt.
+    let answer = ChatMessage::from_markdown(ChatRole::Assistant, "The suite is green now.");
+    let answered = texts(
+        vec![user, answer],
+        TurnStatus::busy(TurnActivity::Responding, Some(Duration::from_secs(7)), 0),
+    );
+    assert!(
+        !answered.iter().any(|text| text == "Working…"),
+        "the first answer fragment replaces the placeholder: {answered:?}"
+    );
+    assert!(
+        answered
+            .iter()
+            .any(|text| text.contains("The suite is green now.")),
+        "the answer itself is drawn: {answered:?}"
     );
 }

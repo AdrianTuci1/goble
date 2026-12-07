@@ -27,20 +27,26 @@ use crate::ui::{UiActions, UiSnapshot};
 
 /// A chip's glyph and label sizes. The strip is chrome-scale: it sits in the
 /// 43 pt side section, not in the panel body.
-const TAB_ICON_SIZE: f32 = 14.0;
-const TAB_FONT_SIZE: f32 = 12.5;
-const TAB_PADDING_X: f32 = 8.0;
-const TAB_PADDING_Y: f32 = 5.0;
-const TAB_GAP: f32 = 6.0;
+pub const TAB_ICON_SIZE: f32 = 14.0;
+pub const TAB_FONT_SIZE: f32 = 12.5;
+pub const TAB_PADDING_X: f32 = 8.0;
+pub const TAB_PADDING_Y: f32 = 5.0;
+/// 1317: every chip (rest, selected, hover, agent) is the same height, and the
+/// `+` control matches it, so the whole strip reads as one row on the topbar's
+/// centreline. The chip's own content is centred inside this box.
+pub const TAB_CHIP_HEIGHT: f32 = 28.0;
+pub const TAB_GAP: f32 = 6.0;
+/// The gap the strip leaves between two chips.
+pub const TAB_STRIP_SPACING: f32 = 4.0;
 /// The close control's circular hover surface. The "x" overlays the trailing
 /// label: it is painted only on hover and reserves no width, so the chip is
 /// exactly as wide with or without a close control. The hit test is clipped at
 /// the chip's midpoint, so a click on the chip centre always selects.
-pub(crate) const TAB_CLOSE_SIZE: f32 = 14.0;
+pub const TAB_CLOSE_SIZE: f32 = 14.0;
 /// The width of the gradient that masks the label under the close surface.
 /// It runs from bare label to the chip's own fill over a generous band, so the
 /// trailing glyphs disappear into the chip rather than meeting the x head-on.
-const TAB_CLOSE_FADE: f32 = 24.0;
+pub const TAB_CLOSE_FADE: f32 = 24.0;
 
 /// The natural width of a chip whose label measures `label_width`. The close
 /// control sits inside the trailing padding, so it never adds width. The chrome
@@ -72,7 +78,7 @@ pub fn build_tab_strip(
     let mut row = Flex::row()
         .with_main_axis_size(MainAxisSize::Min)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_spacing(4.0);
+        .with_spacing(TAB_STRIP_SPACING);
     for (index, kind) in state.side_tabs.iter().enumerate() {
         // Overview is the panel's home surface, not a strip chip: the strip is
         // empty while it is the only surface, and every real tab (Terminal,
@@ -97,21 +103,62 @@ pub fn build_tab_strip(
         } else {
             (None, None)
         };
-        row = row.with_child(
-            SideTabChip::new(
-                app,
-                *kind,
-                label,
-                favicon,
-                selected,
-                true,
-                move || (on_select.borrow_mut())(SideTabAction::Select(index)),
-                move || (on_close.borrow_mut())(SideTabAction::Close(index)),
-            )
-            .finish(),
-        );
+        let chip = SideTabChip::new(
+            app,
+            *kind,
+            label,
+            favicon,
+            selected,
+            true,
+            move || (on_select.borrow_mut())(SideTabAction::Select(index)),
+            move || (on_close.borrow_mut())(SideTabAction::Close(index)),
+        )
+        .finish();
+        // 1359: the File tab itself is one of the open file's surfaces, so a
+        // secondary press on its chip offers the same path actions as the
+        // topbar and the tree.
+        let chip = if *kind == SideTabKind::FileTab {
+            match state.side_file_tab.clone() {
+                Some(path) => {
+                    let on_menu = actions.on_file_menu.clone();
+                    crate::ui::file_menu::context_click(
+                        chip,
+                        Rc::new(RefCell::new(move |at| {
+                            (on_menu.borrow_mut())(path.clone(), path.clone(), at);
+                        })),
+                    )
+                }
+                None => chip,
+            }
+        } else {
+            chip
+        };
+        row = row.with_child(chip);
     }
     row.finish()
+}
+
+/// Preview-only constructor for the real side-panel chip, so the committed
+/// component catalog draws the product chip instead of a mock.
+#[doc(hidden)]
+pub fn build_side_tab_chip_preview(
+    app: &AppContext,
+    kind: SideTabKind,
+    label: Option<&str>,
+    selected: bool,
+    closeable: bool,
+) -> Box<dyn Element> {
+    SideTabChip::new(
+        app,
+        kind,
+        label.map(str::to_string),
+        None,
+        selected,
+        closeable,
+        || {},
+        || {},
+    )
+    .finish()
 }
 
 /// Wrap side-panel content so a horizontal scroll gesture steps the tab strip.
@@ -176,15 +223,24 @@ impl SideTabChip {
         } else {
             ColorToken::Muted
         };
+        let label_text = label.unwrap_or_else(|| kind.title().to_string());
         let icon: Box<dyn Element> = if kind == SideTabKind::Browser {
             FaviconIcon::new(app, favicon, TAB_ICON_SIZE, token).finish()
+        } else if kind == SideTabKind::FileTab {
+            // 1287: a file tab wears the file's own type glyph, the same
+            // multi-colour asset the Files tree draws for that name, instead
+            // of the generic tab icon.
+            crate::ui::reviewer::FileTypeIcon::new(
+                crate::ui::reviewer::file_type_icon(&label_text),
+                TAB_ICON_SIZE,
+            )
+            .finish()
         } else {
             Icon::new(kind.icon())
                 .with_size(TAB_ICON_SIZE)
                 .with_theme_color(token, app)
                 .finish()
         };
-        let label_text = label.unwrap_or_else(|| kind.title().to_string());
         let label = Text::new(label_text.clone())
             .with_font_size(TAB_FONT_SIZE)
             .with_weight(FontWeight::Medium)
@@ -297,11 +353,16 @@ impl Element for SideTabChip {
             Vector2F::zero()
         };
         let width = chip_natural_width(self.label_size.x).min(constraint.max.x.max(0.0));
-        let height = self.label_size.y.max(TAB_ICON_SIZE).max(if self.closeable {
+        // 1317: one fixed pill height. A label's fractional line box used to
+        // make a chip 25 pt tall while the selected/hover fill, the agent chip
+        // and the 28 pt `+` sat on different boxes; the fixed height centres
+        // every one of them on the same line.
+        let content = self.label_size.y.max(TAB_ICON_SIZE).max(if self.closeable {
             TAB_CLOSE_SIZE
         } else {
             0.0
-        }) + TAB_PADDING_Y * 2.0;
+        });
+        let height = TAB_CHIP_HEIGHT.max(content + TAB_PADDING_Y * 2.0);
         let size = vec2f(width.max(constraint.min.x.min(constraint.max.x)), height);
         self.size = Some(size);
         size
@@ -768,6 +829,41 @@ mod tests {
         })
     }
 
+    /// 1317: every tab chip is the same 28 pt pill, so a selected, plain,
+    /// hovered or agent chip cannot sit on a different line than its neighbours
+    /// (the `+` control is built at the same height).
+    #[test]
+    fn every_tab_chip_is_the_same_height() {
+        let app = AppContext::default();
+        for kind in [
+            SideTabKind::Agent,
+            SideTabKind::Files,
+            SideTabKind::Terminal,
+            SideTabKind::TaskOutput,
+            SideTabKind::Review,
+            SideTabKind::Browser,
+            SideTabKind::FileTab,
+        ] {
+            for selected in [false, true] {
+                let chip = laid_out_chip_of(
+                    &app,
+                    kind,
+                    None,
+                    selected,
+                    true,
+                    Rc::new(Cell::new(0)),
+                    Rc::new(Cell::new(0)),
+                );
+                let size = chip.size.expect("the laid-out chip");
+                assert!(
+                    (size.y - TAB_CHIP_HEIGHT).abs() < 0.01,
+                    "{kind:?} selected={selected} is {} pt, expected {TAB_CHIP_HEIGHT}",
+                    size.y
+                );
+            }
+        }
+    }
+
     /// Clicking a chip selects it; the trailing close square closes it instead.
     #[test]
     fn a_chip_clicks_and_its_hover_x_closes() {
@@ -1021,13 +1117,26 @@ mod tests {
             );
             let size = chip.size.unwrap();
             let commands = paint_chip(&mut chip, &app, Some(vec2f(size.x / 2.0, size.y / 2.0)));
-            assert!(
-                commands.iter().any(
-                    |command| matches!(command, RenderCommand::DrawIcon { name, .. } if *name == kind.icon())
-                ),
-                "{kind:?} keeps its {} icon",
-                kind.icon()
-            );
+            if kind == SideTabKind::FileTab {
+                // 1287: a file tab shows the file's own type asset instead of
+                // the generic tab glyph.
+                assert!(
+                    commands.iter().any(|command| matches!(
+                        command,
+                        RenderCommand::DrawImage { source, .. }
+                            if source.starts_with("file-type:")
+                    )),
+                    "{kind:?} draws its file-type asset"
+                );
+            } else {
+                assert!(
+                    commands.iter().any(
+                        |command| matches!(command, RenderCommand::DrawIcon { name, .. } if *name == kind.icon())
+                    ),
+                    "{kind:?} keeps its {} icon",
+                    kind.icon()
+                );
+            }
         }
     }
 
@@ -1323,6 +1432,61 @@ mod tests {
             !commands.iter().any(|command| matches!(command, RenderCommand::FillRect { rect, .. } if (*rect == image.0))),
             "the favicon has no white plate behind it"
         );
+    }
+
+    /// 1287: an active file tab draws the file's own multi-colour type glyph
+    /// (the same asset the Files tree uses), not the generic tab icon.
+    #[test]
+    fn a_file_chip_draws_the_files_own_type_icon() {
+        for (theme_name, theme) in [
+            ("dark", goble_ui::theme::Theme::dark()),
+            ("light", goble_ui::theme::Theme::light()),
+        ] {
+            let app = AppContext {
+                theme,
+                ..AppContext::default()
+            };
+            for (name, source) in [
+                ("lib.rs", "file-type:file-rust"),
+                ("README.md", "file-type:file-markdown"),
+                ("widget.tsx", "file-type:file-typescript"),
+            ] {
+                let mut chip = SideTabChip::new(
+                    &app,
+                    SideTabKind::FileTab,
+                    Some(name.to_string()),
+                    None,
+                    true,
+                    true,
+                    || {},
+                    || {},
+                );
+                let size = chip.layout(
+                    SizeConstraint::loose(vec2f(300.0, 40.0)),
+                    &mut LayoutContext::default(),
+                    &app,
+                );
+                let commands = paint_chip(&mut chip, &app, None);
+                let image = commands.iter().find_map(|command| match command {
+                    RenderCommand::DrawImage { rect, source, .. } if source == source => {
+                        Some((*rect, source))
+                    }
+                    _ => None,
+                });
+                let (rect, drawn) = image.unwrap_or_else(|| panic!("{name}: {commands:?}"));
+                assert_eq!(drawn, source);
+                assert_eq!(rect.width(), TAB_ICON_SIZE);
+                assert_eq!(rect.height(), TAB_ICON_SIZE);
+                assert_eq!(rect.min_y(), (size.y - TAB_ICON_SIZE) / 2.0);
+                assert!(
+                    !commands.iter().any(|command| matches!(
+                        command,
+                        RenderCommand::DrawIcon { name, .. } if name == "file"
+                    )),
+                    "{theme_name}/{name} does not fall back to the generic file glyph"
+                );
+            }
+        }
     }
 
     /// 1017: a page with no favicon yet keeps the globe, so the chip never

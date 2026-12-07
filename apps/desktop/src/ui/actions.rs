@@ -75,6 +75,10 @@ pub enum DiffPanelAction {
     OpenFileTab(String),
     /// Open or close the commit bar under the topbar.
     ToggleCommit,
+    /// Open the commit bar on its message field with the reason the control
+    /// is disabled or busy. The Commit shape stays the same, and pressing it
+    /// still opens the flow instead of being a silent no-op.
+    OpenCommit(String),
     /// Hold the commit bar's message as it is typed.
     SetCommitMessage(String),
     /// Stage every change and commit it with the bar's message.
@@ -215,6 +219,10 @@ pub struct UiActions {
     /// token in the active pane's draft, so what the harness reads is the token
     /// the user picked.
     pub on_composer_insert: Rc<RefCell<dyn FnMut(String)>>,
+    /// Put a transcript code block into the active pane's composer, as the
+    /// block header's `@` control does. The fence is appended at the end of the
+    /// draft, so an in-progress prompt is kept.
+    pub on_composer_insert_block: Rc<RefCell<dyn FnMut(Option<String>, String)>>,
     pub on_attach: Rc<RefCell<dyn FnMut()>>,
     pub on_voice: Rc<RefCell<dyn FnMut()>>,
     pub on_select_model: Rc<RefCell<dyn FnMut()>>,
@@ -363,6 +371,9 @@ pub struct UiActions {
     pub on_file_menu_action: Rc<RefCell<dyn FnMut(FileMenuAction)>>,
     /// The file context menu closed itself (outside press, Escape or a row).
     pub on_file_menu_close: Rc<RefCell<dyn FnMut()>>,
+    /// 1360: switch the File tab's Markdown document between its formatted
+    /// preview and the source editor.
+    pub on_toggle_markdown_preview: Rc<RefCell<dyn FnMut()>>,
     /// Toggle the sidebar conversation list between "a few cards" and the full,
     /// scrollable list.
     pub on_toggle_conversations_expanded: Rc<RefCell<dyn FnMut()>>,
@@ -374,6 +385,10 @@ pub struct UiActions {
     /// 640: expand or fold one Overview section ("See all"/"See less"), by its
     /// key. The state is app-owned so the choice survives the frame rebuild.
     pub on_toggle_overview_see_all: Rc<RefCell<dyn FnMut(String)>>,
+    /// 1424: open one Overview section's full list/page ("See all"), or return
+    /// to the launcher from it ("Back").
+    pub on_open_overview_section_page: Rc<RefCell<dyn FnMut(String)>>,
+    pub on_close_overview_section_page: Rc<RefCell<dyn FnMut()>>,
     pub on_toggle_overview_section: Rc<RefCell<dyn FnMut(String)>>,
     /// Star or unstar a conversation, from its card's menu.
     pub on_toggle_star: Rc<RefCell<dyn FnMut(String)>>,
@@ -449,11 +464,18 @@ pub struct UiActions {
     pub on_toast_dismiss: Rc<RefCell<dyn FnMut()>>,
     /// Expand or collapse a directory in the project explorer, by path.
     pub on_toggle_explorer_dir: Rc<RefCell<dyn FnMut(String)>>,
+    /// Collapse every open folder in the project explorer, or open them all
+    /// when the tree is collapsed. The sticky root row and its trailing
+    /// control both call this; `Cmd/Ctrl+Shift+E` is its keyboard chord.
+    pub on_toggle_explorer_all: Rc<RefCell<dyn FnMut()>>,
     /// Hand a file path to the active pane's input, from a click in the project
     /// explorer or on a global-search result.
     pub on_explorer_file_click: Rc<RefCell<dyn FnMut(String)>>,
     /// Y: open a file in the side panel's Files tab (no pane split).
     pub on_open_file_side: Rc<RefCell<dyn FnMut(String)>>,
+    /// 1318: navigate the File-tab breadcrumb popover to a folder, revealing it
+    /// in the tab's tree.
+    pub on_reveal_side_folder: Rc<RefCell<dyn FnMut(String)>>,
     /// Open a Markdown artifact in the side panel's file tab, formatted.
     pub on_open_artifact: Rc<RefCell<dyn FnMut(String)>>,
     /// Y/849: the "Open File" launcher opens the recent-file spotlight.
@@ -462,6 +484,9 @@ pub struct UiActions {
     pub on_file_spotlight: Rc<RefCell<dyn FnMut(crate::ui::file_spotlight::FileSpotlightAction)>>,
     /// 848: show or hide the tree column beside a side-panel file.
     pub on_toggle_side_file_tree: Rc<RefCell<dyn FnMut()>>,
+    /// 1299/1300: one dispatch for the side file tab's Find bar (open/close,
+    /// query, toggles, next/previous).
+    pub on_file_find: Rc<RefCell<dyn FnMut(crate::ui::file_find::FileFindAction)>>,
     /// 285: open the workspace file explorer from the Files side tab.
     pub on_open_explorer: Rc<RefCell<dyn FnMut()>>,
     /// Open a file in a file pane and arrange the active space as floating

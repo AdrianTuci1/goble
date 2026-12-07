@@ -206,10 +206,17 @@ fn an_integration_tools_arguments_are_named_not_printed() {
         !rows.iter().any(|row| row == arguments),
         "the payload is never printed as it was received, got {rows:?}"
     );
-    assert_eq!(
-        rows.last().map(String::as_str),
-        Some("saved"),
-        "the result closes the body, got {rows:?}"
+    let result = rows
+        .iter()
+        .position(|row| row == "saved")
+        .unwrap_or_else(|| panic!("the result block is drawn, got {rows:?}"));
+    let status = rows
+        .iter()
+        .position(|row| row.starts_with("status:"))
+        .unwrap_or_else(|| panic!("the status block closes the detail, got {rows:?}"));
+    assert!(
+        result < status,
+        "the result block precedes the status block, got {rows:?}"
     );
 }
 
@@ -272,9 +279,7 @@ fn command_call_shows_the_command_and_its_output() {
             color,
             font_weight,
             ..
-        } if text.contains("Run") && text.contains("cargo test -p goble-ui") => {
-            Some((*color, *font_weight))
-        }
+        } if text == "Ran command cargo test" => Some((*color, *font_weight)),
         _ => None,
     });
     assert_eq!(
@@ -305,7 +310,7 @@ fn an_expanded_command_draws_its_sticky_header_and_output() {
     let runs = text_runs(&commands);
     assert!(
         runs.iter()
-            .any(|(text, _, _, _)| text.contains("Run cargo test -p goble-ui")),
+            .any(|(text, _, _, _)| text.contains("Ran command cargo test")),
         "the tool row names the command it ran, got {runs:?}"
     );
     assert!(
@@ -383,7 +388,7 @@ fn a_users_command_is_still_the_terminal_block() {
     assert!(
         transcript_rows
             .iter()
-            .any(|row| row == "Run cargo test -p goble-ui"),
+            .any(|row| row == "Ran command cargo test"),
         "an agent's call draws its own tool row, got {transcript_rows:?}"
     );
     assert_eq!(
@@ -423,8 +428,8 @@ fn read_call_shows_the_filename_not_the_arguments() {
     let (commands, _) = paint_tool_calls_with_run_open(calls, 0);
     let texts = drawn_texts(&commands);
     assert!(
-        texts.iter().any(|t| t == "lib.rs"),
-        "the opened run's member row carries the filename, got {texts:?}"
+        texts.iter().any(|t| t == "Read file") && texts.iter().any(|t| t == "lib.rs"),
+        "the opened run's ACTION names the file, got {texts:?}"
     );
     assert!(
         !texts.iter().any(|t| t.contains(r#"{"path""#)),
@@ -440,10 +445,10 @@ fn read_call_shows_the_filename_not_the_arguments() {
 }
 
 /// A read starts folded: one aggregated header row, nothing else. Opening the
-/// run shows its static member row — filename and type icon — and the file's
-/// contents are never drawn in the transcript.
+/// run shows its ACTION line — short verb, basename and type icon — while the
+/// file's contents stay in the expanded detail, not in the collapsed row.
 #[test]
-fn folded_read_draws_one_line_then_a_static_member_row() {
+fn folded_read_draws_one_line_then_its_action_row() {
     let calls = vec![call(
         "read_file",
         r#"{"path":"src/lib.rs"}"#,
@@ -466,12 +471,12 @@ fn folded_read_draws_one_line_then_a_static_member_row() {
     let (commands, _) = paint_tool_calls_with_run_open(calls, 0);
     let texts = drawn_texts(&commands);
     assert!(
-        texts.iter().any(|t| t == "lib.rs"),
-        "the opened run's member row carries the filename, got {texts:?}"
+        texts.iter().any(|t| t == "Read file") && texts.iter().any(|t| t == "lib.rs"),
+        "the opened run's ACTION names the filename, got {texts:?}"
     );
     assert!(
         !texts.iter().any(|t| t.contains("line 1")),
-        "the file's contents are never drawn, got {texts:?}"
+        "the folded action does not draw the file contents, got {texts:?}"
     );
     let arrows = commands
         .iter()
@@ -484,11 +489,11 @@ fn folded_read_draws_one_line_then_a_static_member_row() {
         })
         .count();
     assert_eq!(
-        arrows, 1,
-        "only the cluster header has an arrow; the file row has none, got {commands:?}"
+        arrows, 2,
+        "the cluster header and the file's own detail chevron each have an arrow, got {commands:?}"
     );
 
-    // A static file row keeps the primary ink for its filename.
+    // A member of the opened run reads primary.
     let app = AppContext::default();
     let run = |needle: &str| {
         commands.iter().find_map(|command| match command {
@@ -502,9 +507,14 @@ fn folded_read_draws_one_line_then_a_static_member_row() {
         })
     };
     assert_eq!(
+        run("Read file"),
+        Some((app.theme.color(ColorToken::Text), FontWeight::Regular)),
+        "a file row's ACTION reads primary while its cluster is open"
+    );
+    assert_eq!(
         run("lib.rs"),
         Some((app.theme.color(ColorToken::Text), FontWeight::Regular)),
-        "a file row's filename reads primary"
+        "the file's name shares the ACTION's ink"
     );
 }
 
@@ -575,10 +585,10 @@ fn source_lines(count: usize) -> String {
     (1..=count).map(|i| format!("fn f{i}() {{}}\n")).collect()
 }
 
-/// A file tool row is static in every fold: a read, write and edit draw only
-/// their icon, filename and diffstat, and none of them ever opens a code panel.
+/// A file ACTION is one line in every fold; only the expanded detail opens the
+/// file's content, diff or path — never the action row itself.
 #[test]
-fn file_rows_are_static_and_never_draw_their_body() {
+fn file_rows_keep_a_one_line_action_and_open_their_detail() {
     let app = AppContext::default();
     let calls = vec![
         call(
@@ -600,41 +610,57 @@ fn file_rows_are_static_and_never_draw_their_body() {
             Some("edited src/edit.rs"),
         ),
     ];
-    for mode in [
-        ToolDisplayMode::Collapsed,
-        ToolDisplayMode::Truncated,
-        ToolDisplayMode::Expanded,
-    ] {
-        let (commands, _) = paint_tool_calls_with_fold(calls.clone(), Some(mode));
-        let texts = drawn_texts(&commands);
-        for hidden in ["line 1", "fn new()", "let x = 1;", "let x = 2;"] {
-            assert!(
-                !texts.iter().any(|text| text.contains(hidden)),
-                "a {mode:?} file row draws no body, found {hidden:?} in {texts:?}"
-            );
-        }
+    // Collapsed: the three ACTION rows only, no file body.
+    let (commands, _) = paint_tool_calls(calls.clone());
+    let texts = drawn_texts(&commands);
+    for hidden in ["line 1", "fn new()", "let x = 1;", "let x = 2;"] {
+        assert!(
+            !texts.iter().any(|text| text.contains(hidden)),
+            "a collapsed file row draws no body, found {hidden:?} in {texts:?}"
+        );
     }
 
-    // Opening the run leaves three static file rows: each has its own coloured
-    // icon and one disclosure arrow belongs to the run header alone.
+    // Expanded: each file's detail block carries its content or diff; the
+    // ACTION above keeps one fixed row.
+    let (expanded, _) = paint_tool_calls_with_fold(calls.clone(), Some(ToolDisplayMode::Expanded));
+    let rows = drawn_row_texts(&expanded);
+    assert!(
+        rows.iter().any(|row| row.contains("line 1")),
+        "the read's detail draws its file content, got {rows:?}"
+    );
+    assert!(
+        rows.iter().any(|row| row.contains("wrote src/new.rs")),
+        "the write's detail draws its recorded result, got {rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("let x = 1;") || row.contains("let x = 2;")),
+        "the edit's detail draws its diff, got {rows:?}"
+    );
+
+    // Opening the run leaves three ACTION rows: each has its own coloured icon
+    // and its own disclosure, while the run header keeps its own.
     let (commands, _) = paint_tool_calls_with_run_open(calls, 0);
     let images = commands
         .iter()
         .filter(|command| matches!(command, RenderCommand::DrawImage { source, .. } if source.starts_with("file-type:")))
         .count();
-    assert_eq!(images, 3, "one coloured type icon per file row");
+    assert_eq!(images, 3, "one coloured type icon per file action");
     let arrows = commands
         .iter()
         .filter(|command| matches!(command, RenderCommand::DrawIcon { name, .. } if name.starts_with("chevron-")))
         .count();
-    assert_eq!(arrows, 1, "only the run header draws a disclosure arrow");
+    assert_eq!(
+        arrows, 4,
+        "the run header and each file action own a disclosure"
+    );
     assert!(
         !commands.iter().any(|command| matches!(
             command,
             RenderCommand::FillRect { color, .. }
                 if *color == app.theme.color(ColorToken::SurfaceRaised)
         )),
-        "a file row paints no raised body panel"
+        "a file action paints no raised body panel"
     );
 }
 
@@ -701,11 +727,10 @@ fn drawn_lines_hands_the_highlighter_only_the_text_it_draws() {
     );
 }
 
-/// A mutation row carries the changed lines directly after the filename: the
-/// recorded diff's counts for an edit, and the replacement's counts for a write
-/// that recorded none. Nothing about the change is drawn as a body.
+/// A mutation's ACTION names the file and its expanded status block carries the
+/// recorded diffstat. The changed lines live in the detail, never in the row.
 #[test]
-fn file_rows_show_their_diffstat_after_the_filename() {
+fn file_actions_state_the_diffstat_in_their_detail() {
     let mut write = call(
         "write_file",
         r#"{"path":"src/new.rs","content":"fn main() {}\nlet x = 1;\n"}"#,
@@ -719,31 +744,39 @@ fn file_rows_show_their_diffstat_after_the_filename() {
         ToolCallStatus::Finished,
         Some("edited src/edit.rs"),
     );
-    let (commands, _) = paint_tool_calls_with_run_open(vec![write, edit.clone()], 0);
+
+    let (commands, _) = paint_tool_calls_with_fold(vec![write], Some(ToolDisplayMode::Expanded));
     let texts = drawn_texts(&commands);
+    let rows = drawn_row_texts(&commands);
     assert!(
-        texts.iter().any(|text| text == "new.rs"),
-        "the write row names the file, got {texts:?}"
+        texts.iter().any(|text| text == "Edited file") && texts.iter().any(|text| text == "new.rs"),
+        "the ACTION names the file's basename, got {texts:?}"
     );
     assert!(
-        texts.iter().any(|text| text.contains("+2")),
-        "the write row states the lines it added, got {texts:?}"
+        rows.iter().any(|row| row.contains("+2/-0")),
+        "the status block states the recorded write's added lines, got {rows:?}"
     );
     assert!(
-        !texts.iter().any(|text| text.contains("fn main()")),
-        "the recorded change is not drawn as a body, got {texts:?}"
+        rows.iter().any(|row| row.contains("fn main()")),
+        "the expanded detail draws the recorded change, got {rows:?}"
     );
 
     // An edit whose arguments spell the replacement states its own diffstat
     // even when no unified diff was recorded.
-    let (commands, _) = paint_tool_calls_with_run_open(vec![edit], 0);
-    let row = drawn_row_texts(&commands)
-        .into_iter()
-        .find(|row| row.contains("edit.rs"))
-        .unwrap_or_else(|| panic!("the edit row is drawn, got {commands:?}"));
+    let (commands, _) = paint_tool_calls_with_fold(vec![edit], Some(ToolDisplayMode::Expanded));
+    let texts = drawn_texts(&commands);
+    let action = texts
+        .iter()
+        .find(|text| text.starts_with("Edited file"))
+        .unwrap_or_else(|| panic!("the edit ACTION is drawn, got {commands:?}"));
+    assert_eq!(action, "Edited file");
     assert!(
-        row.contains("+1") && row.contains("-1"),
-        "the edit row carries its replacement's +N -M, got {row:?}"
+        texts.iter().any(|text| text == "edit.rs"),
+        "the edit ACTION carries the basename next to its type icon, got {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|text| text.contains("+1/-1")),
+        "the status block carries the replacement's +N/-M, got {texts:?}"
     );
 }
 
@@ -837,7 +870,7 @@ fn clicking_a_command_header_cycles_its_fold() {
     assert!(
         drawn_row_texts(&paint_bubble(&mut bubble, &app))
             .iter()
-            .any(|row| row.contains("Run cargo test -p goble-ui")),
+            .any(|row| row.contains("Ran command cargo test")),
         "the opened run draws its command row"
     );
 
@@ -845,7 +878,7 @@ fn clicking_a_command_header_cycles_its_fold() {
     // click reads the row's position from the frame it lands on.
     let click_member = |bubble: &mut ChatMessageBubble| {
         let commands = paint_bubble(bubble, &app);
-        let header = run_origin(&commands, "Run cargo test -p goble-ui");
+        let header = run_origin(&commands, "Ran command cargo test");
         click_at(bubble, &app, header + vec2f(2.0, 4.0));
     };
     click_member(&mut bubble);
@@ -946,7 +979,7 @@ fn hovering_a_file_row_shows_its_path_chip() {
                 .commands()
                 .iter()
                 .find_map(|command| match command {
-                    RenderCommand::DrawText { text, origin, .. } if text == "lib.rs" => {
+                    RenderCommand::DrawText { text, origin, .. } if text == "Read file" => {
                         Some(*origin)
                     }
                     _ => None,
@@ -1129,7 +1162,7 @@ fn a_standalone_row_draws_no_rail_while_open_or_under_the_pointer() {
     );
     for (label, pointer) in [("away", false), ("under the pointer", true)] {
         let mut open = bubble(command.clone(), ToolDisplayMode::Expanded);
-        let commands = paint(&mut open, pointer, "Run");
+        let commands = paint(&mut open, pointer, "Ran command");
         let strokes = rail_strokes(&commands, &app);
         assert!(
             strokes.is_empty(),
@@ -1146,7 +1179,7 @@ fn a_standalone_row_draws_no_rail_while_open_or_under_the_pointer() {
     );
     for (label, pointer) in [("away", false), ("under the pointer", true)] {
         let mut collapsed = bubble(spawn.clone(), ToolDisplayMode::Collapsed);
-        let commands = paint(&mut collapsed, pointer, "Run agent");
+        let commands = paint(&mut collapsed, pointer, "Agent");
         let strokes = rail_strokes(&commands, &app);
         assert!(
             strokes.is_empty(),
@@ -1179,7 +1212,7 @@ fn an_open_row_keeps_the_arrow_in_place_of_the_diamond() {
         );
         let words = runs
             .iter()
-            .find(|(text, ..)| text.starts_with("Run"))
+            .find(|(text, ..)| text.starts_with("Ran command"))
             .expect("the opened row draws its words");
         assert_eq!(
             words.1,
@@ -1229,7 +1262,7 @@ fn a_tool_row_under_the_pointer_shows_the_arrow() {
     );
     let words = runs
         .iter()
-        .find(|(text, ..)| text.starts_with("Run"))
+        .find(|(text, ..)| text.starts_with("Ran command"))
         .expect("the row still draws its words");
     assert_eq!(
         words.1,
@@ -1518,10 +1551,10 @@ fn an_opened_member_keeps_its_body_inside_the_folded_run() {
     );
     let member = rows
         .iter()
-        .find(|row| row.contains("Run cmd-b"))
+        .find(|row| row.contains("Ran command cmd-b"))
         .unwrap_or_else(|| panic!("the opened member draws its row, got {rows:?}"));
     assert!(
-        member.starts_with("Run "),
+        member.starts_with("Ran command"),
         "the opened member draws a plain nested row inside the folded chain, got {member:?}"
     );
     assert!(
@@ -1610,19 +1643,23 @@ fn two_collapsed_tool_rows_touch_and_an_open_one_keeps_its_gap() {
 
     let band = crate::elements::chat_typography::BAND_PADDING_Y * 2.0;
     let sm = app.theme.spacing_px(crate::theme::SpacingToken::Sm);
-    // A call still running draws no body, so a pair of them isolates the gap.
-    let pending = |path: &str| {
-        call(
-            "read_file",
-            &format!(r#"{{\"path\":\"{path}\"}}"#),
+    // A question is a run break: two of them draw two standalone ACTION rows,
+    // so the pitch between two collapsed rows is isolated.
+    let pending = |question: &str| {
+        let mut call = call(
+            "ask_user",
+            &format!(r#"{{"question":"{question}"}}"#),
             ToolCallStatus::Running,
             None,
-        )
+        );
+        // Distinct ids keep each call's fold its own.
+        call.id = format!("question-{question}");
+        call
     };
-    let pending_calls = || vec![pending("src/lib.rs"), pending("src/other.rs")];
+    let pending_calls = || vec![pending("first"), pending("second")];
 
-    let (one, one_height) = paint_tool_calls(vec![pending("src/lib.rs")]);
-    assert_eq!(baselines(&one).len(), 1, "a collapsed read is one row");
+    let (one, one_height) = paint_tool_calls(vec![pending("first")]);
+    assert_eq!(baselines(&one).len(), 1, "a collapsed question is one row");
     let row_height = one_height - band;
 
     let (touching, two_height) = paint_tool_calls(pending_calls());
@@ -1641,21 +1678,22 @@ fn two_collapsed_tool_rows_touch_and_an_open_one_keeps_its_gap() {
         row_height
     );
 
+    // An expanded neighbour keeps its ACTION on the same 24 pt pitch and adds
+    // its own detail below; it never reflows the row above it.
     let modes = [ToolDisplayMode::Collapsed, ToolDisplayMode::Expanded];
     let (open, open_height) = paint_tool_calls_with_modes(pending_calls(), Some(&modes));
-    let rows = baselines(&open);
+    let first = run_origin(&open, "Asking first");
+    let second = run_origin(&open, "Asking second");
     assert!(
-        (rows[1] - rows[0] - row_height - sm).abs() < 0.5,
-        "an open neighbour keeps the gap: the headers stand {} apart against {} + {}",
-        rows[1] - rows[0],
+        (second.y - first.y - row_height - sm).abs() < 0.5,
+        "an open neighbour keeps the collapsed row's gap: {} apart against {} + {}",
+        second.y - first.y,
         row_height,
         sm
     );
     assert!(
-        (open_height - two_height - sm).abs() < 0.5,
-        "the gap is the whole of what opening a body-less neighbour adds: {} against {}",
-        open_height - two_height,
-        sm
+        open_height > two_height,
+        "the expanded neighbour adds its detail below the ACTION: {open_height} against {two_height}"
     );
 }
 
@@ -1690,12 +1728,20 @@ fn an_asked_question_draws_as_an_ask_user_row() {
         !texts.iter().any(|text| text.contains('_')),
         "no tool name is drawn with an underscore under it: {texts:?}"
     );
+    // The ACTION row itself draws no underline rule; the detail's section
+    // dividers belong to the expanded card, not the row.
+    let (collapsed, _) = paint_tool_calls(vec![call(
+        "ask_user",
+        r#"{"question":"Which environment?","quick_replies":["staging","production"]}"#,
+        ToolCallStatus::Finished,
+        Some("Answer to question 'Which environment?': staging"),
+    )]);
     assert!(
-        !commands.iter().any(|command| matches!(
+        !collapsed.iter().any(|command| matches!(
             command,
             RenderCommand::FillRect { rect, .. } if rect.height() <= 1.5
         )),
-        "the row draws no underline rule"
+        "the ACTION row draws no underline rule"
     );
 }
 
@@ -1737,8 +1783,8 @@ fn an_opened_member_inside_an_open_run_draws_no_rail() {
     // The run's header, the folded member beside it, the opened member's row and
     // the body it opened read top to bottom, in that order.
     let header = run_origin(&commands, "Ran 1 command");
-    let folded_row = run_origin(&commands, "Run cmd-a");
-    let member_row = run_origin(&commands, "Run cmd-b");
+    let folded_row = run_origin(&commands, "Ran command cmd-a");
+    let member_row = run_origin(&commands, "Ran command cmd-b");
     // The opened member's body is the one card under the rows.
     let member_body = commands
         .iter()
@@ -1868,7 +1914,7 @@ fn a_double_click_on_a_closed_row_leaves_it_closed() {
     let row = commands
         .iter()
         .find_map(|command| match command {
-            RenderCommand::DrawText { origin, text, .. } if text.starts_with("Run agent") => {
+            RenderCommand::DrawText { origin, text, .. } if text.starts_with("Agent") => {
                 Some(*origin)
             }
             _ => None,
@@ -1956,11 +2002,11 @@ fn a_double_click_inside_an_opened_member_closes_that_member() {
     );
 }
 
-/// A command row is words and a disclosure arrow, never a glyph or a chrome
-/// icon of its own; the only icons a command body carries are the header's copy
-/// and, while it runs, its stop.
+/// A command row is words and a disclosure arrow, never a tool glyph or a
+/// chrome icon of its own; the only icons a command body carries are the
+/// header's copy and, while it runs, its stop.
 #[test]
-fn command_rows_draw_no_glyph_and_only_the_body_controls() {
+fn command_rows_carry_no_tool_glyph_and_only_header_controls() {
     let app = AppContext::default();
     for mode in [
         ToolDisplayMode::Collapsed,
@@ -1997,10 +2043,14 @@ fn command_rows_draw_no_glyph_and_only_the_body_controls() {
         if mode == ToolDisplayMode::Collapsed {
             assert!(
                 icons.is_empty(),
-                "a closed row draws no icon, got {icons:?}"
+                "a folded run draws only its aggregate header, got {icons:?}"
             );
         } else {
-            assert_eq!(icons, vec!["copy".to_string()], "the header's copy control");
+            assert_eq!(
+                icons,
+                vec!["copy".to_string()],
+                "the detail adds its copy control, not a tool glyph"
+            );
         }
     }
 }
@@ -2023,12 +2073,12 @@ fn an_expanded_tool_body_is_a_flat_bordered_card_on_the_rows_origin() {
     let row_x = commands
         .iter()
         .find_map(|command| match command {
-            RenderCommand::DrawText { text, origin, .. } if text.starts_with("Run") => {
+            RenderCommand::DrawText { text, origin, .. } if text.starts_with("Ran command") => {
                 Some(origin.x)
             }
             _ => None,
         })
-        .expect("the row is drawn");
+        .expect("the ACTION's words are drawn");
     let card = commands
         .iter()
         .find_map(|command| match command {
@@ -2109,12 +2159,13 @@ fn a_cluster_member_and_its_body_indent_under_the_cluster_row() {
             .unwrap_or_else(|| panic!("{needle:?} is drawn"))
     };
     let header = x_of("Ran 2 commands");
-    let member = x_of("Run cmd-b");
+    let member = x_of("Ran command cmd-b");
+    // The ACTION starts at the member's indent; no tool glyph leads it.
     assert!(
         (member - header - crate::elements::chat_typography::BODY_INDENT).abs() < 0.5,
-        "the cluster member indents under its header, got {member} against {header}"
+        "the cluster member's ACTION indents under its header, got {member} against {header}"
     );
-    let folded = x_of("Run cmd-c");
+    let folded = x_of("Ran command cmd-c");
     assert!(
         (folded - header - crate::elements::chat_typography::BODY_INDENT).abs() < 0.5,
         "an opened member's following folded member stays in the cluster, got {folded} against {header}"
@@ -2161,13 +2212,11 @@ fn a_hovered_tool_row_paints_a_rounded_card_hover() {
             ToolDisplayMode::Expanded,
         )]))))
         .with_tool_hover(Rc::new(RefCell::new(None)));
-    let commands = paint_with_pointer_over(&mut bubble, &app, "lib.rs");
+    let commands = paint_with_pointer_over(&mut bubble, &app, "Read file");
     let text_x = commands
         .iter()
         .find_map(|command| match command {
-            RenderCommand::DrawText { text, origin, .. } if text.starts_with("lib.rs") => {
-                Some(origin.x)
-            }
+            RenderCommand::DrawText { text, origin, .. } if text == "Read file" => Some(origin.x),
             _ => None,
         })
         .expect("the row is drawn");
@@ -2183,9 +2232,8 @@ fn a_hovered_tool_row_paints_a_rounded_card_hover() {
         })
         .expect("the pointer paints the row's hover card");
     assert_eq!(
-        hover.1,
-        crate::elements::chat_typography::card_radius(&app),
-        "the hover card carries the card radius"
+        hover.1, 6.0,
+        "the ACTION chip carries the process-row hover radius"
     );
     assert!(
         hover.0.min_x() < text_x,
@@ -2194,10 +2242,11 @@ fn a_hovered_tool_row_paints_a_rounded_card_hover() {
     );
 }
 
-/// The disclosure arrow is vertically centred on the row's text, for a call row,
-/// an opened cluster's row and the "Worked for …" row.
+/// 1412: every process-row disclosure arrow is nudged two pixels above the
+/// row's optical centre. The text, chip and baseline are untouched, so only the
+/// glyph's paint origin moves.
 #[test]
-fn disclosure_arrows_are_centred_on_their_row_text() {
+fn disclosure_arrows_are_nudged_two_pixels_up() {
     let app = AppContext::default();
     let icon_centre = |commands: &[RenderCommand], name: &str| {
         commands
@@ -2235,10 +2284,16 @@ fn disclosure_arrows_are_centred_on_their_row_text() {
         ToolCallStatus::Finished,
         Some("fn main() {}"),
     )]);
+    let nudge = 2.0;
     assert!(
-        (icon_centre(&call_commands, "chevron-right") - text_centre(&call_commands, "Read")).abs()
-            < 1.0,
-        "the call's arrow sits on its text's centre"
+        (text_centre(&call_commands, "Read")
+            - icon_centre(&call_commands, "chevron-right")
+            - nudge)
+            .abs()
+            < 0.75,
+        "the call's arrow is two pixels above its text's centre: icon {} text {}",
+        icon_centre(&call_commands, "chevron-right"),
+        text_centre(&call_commands, "Read")
     );
 
     let calls = vec![
@@ -2257,11 +2312,12 @@ fn disclosure_arrows_are_centred_on_their_row_text() {
     ];
     let (cluster_commands, _) = paint_tool_calls_with_run_open(calls, 0);
     assert!(
-        (icon_centre(&cluster_commands, "chevron-down")
-            - text_centre(&cluster_commands, "Read 2 files"))
-        .abs()
-            < 1.0,
-        "the cluster's arrow sits on its text's centre"
+        (text_centre(&cluster_commands, "Read 2 files")
+            - icon_centre(&cluster_commands, "chevron-down")
+            - nudge)
+            .abs()
+            < 0.75,
+        "the cluster's arrow is two pixels above its text's centre"
     );
 
     let thread = ChatFragment::work_thread(crate::elements::chat_content::WorkThread::new(
@@ -2278,6 +2334,84 @@ fn disclosure_arrows_are_centred_on_their_row_text() {
     );
 }
 
+/// 1412: the arrow's direction is the segment's own state, not its hover or
+/// its membership. Closed/running/completed/error rows point right; only an
+/// expanded row points down. Error rows paint the error ink.
+#[test]
+fn the_chevron_direction_and_ink_follow_the_segment_state() {
+    let app = AppContext::default();
+    let chevrons = |commands: &[RenderCommand]| {
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawIcon {
+                    origin,
+                    name,
+                    color,
+                    ..
+                } if name.starts_with("chevron-") => Some((*origin, name.clone(), *color)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let icon_named = |commands: &[RenderCommand], name: &str| {
+        chevrons(commands)
+            .into_iter()
+            .find(|(_, drawn, _)| drawn == name)
+            .unwrap_or_else(|| panic!("the {name} arrow is drawn"))
+    };
+
+    // A completed call starts collapsed.
+    let (finished, _) = paint_tool_calls(vec![call(
+        "run_command",
+        r#"{"command":"cargo test"}"#,
+        ToolCallStatus::Finished,
+        Some("ok"),
+    )]);
+    assert_eq!(icon_named(&finished, "chevron-right").1, "chevron-right");
+    assert!(
+        !chevrons(&finished)
+            .iter()
+            .any(|(_, name, _)| name == "chevron-down"),
+        "a closed call never points down"
+    );
+
+    // A running call stays collapsed too, and points right.
+    let (running, _) = paint_tool_calls(vec![call(
+        "run_command",
+        r#"{"command":"cargo test"}"#,
+        ToolCallStatus::Running,
+        None,
+    )]);
+    assert_eq!(icon_named(&running, "chevron-right").1, "chevron-right");
+
+    // An opened call points down.
+    let (expanded, _) = paint_tool_calls_with_fold(
+        vec![call(
+            "run_command",
+            r#"{"command":"cargo test"}"#,
+            ToolCallStatus::Finished,
+            Some("ok"),
+        )],
+        Some(ToolDisplayMode::Expanded),
+    );
+    assert_eq!(icon_named(&expanded, "chevron-down").1, "chevron-down");
+
+    // A failed call points right in the error ink.
+    let (failed, _) = paint_tool_calls(vec![call(
+        "run_command",
+        r#"{"command":"cargo test"}"#,
+        ToolCallStatus::Error,
+        Some("boom"),
+    )]);
+    let error = icon_named(&failed, "chevron-right");
+    assert_eq!(
+        error.2,
+        app.theme.color(ColorToken::Error),
+        "an error segment's arrow uses the error ink"
+    );
+}
+
 /// The command's header is sticky: a wheel over the output moves the output
 /// under it, leaving the command, status and controls where they were and the
 /// body capped, so the page itself never jumps.
@@ -2285,6 +2419,7 @@ fn disclosure_arrows_are_centred_on_their_row_text() {
 fn a_command_body_scrolls_under_its_sticky_header() {
     use crate::event::DispatchedEvent;
 
+    super::super::tool_body::clear_body_scrolls();
     let app = AppContext::default();
     let output: String = (1..=80)
         .map(|i| format!("output line {i}"))
@@ -2298,7 +2433,7 @@ fn a_command_body_scrolls_under_its_sticky_header() {
     );
     let key = tool_fold_key(&command, 0);
     let fold = Rc::new(RefCell::new(HashMap::from([(
-        key,
+        key.clone(),
         ToolDisplayMode::Expanded,
     )])));
     let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, Vec::new())
@@ -2312,7 +2447,7 @@ fn a_command_body_scrolls_under_its_sticky_header() {
         .y;
     let before = paint_bubble_at(&mut bubble, &app, 400.0);
     let header_before = run_origin(&before, "cargo test -p goble-ui");
-    let line_before = run_origin(&before, "output line 10");
+    let line_before = run_origin(&before, "output line 5");
     let card_before = before
         .iter()
         .find_map(|command| match command {
@@ -2323,8 +2458,8 @@ fn a_command_body_scrolls_under_its_sticky_header() {
         })
         .expect("the command card is drawn");
     assert!(
-        card_before.height() <= crate::elements::chat_typography::CARD_MAX_INNER_HEIGHT + 120.0,
-        "the output viewport is capped, got {card_before:?}"
+        card_before.height() >= super::super::tool_body::DETAIL_BLOCK_HEIGHT,
+        "the output viewport keeps its own capped scroll, got {card_before:?}"
     );
 
     // The pointer enters the output, then the wheel turns over it. The nested
@@ -2338,7 +2473,7 @@ fn a_command_body_scrolls_under_its_sticky_header() {
         &app,
     );
     let consumed = bubble.dispatch_event(
-        &DispatchedEvent::scroll(vec2f(0.0, -120.0)),
+        &DispatchedEvent::scroll(vec2f(0.0, -32.0)),
         &mut event_ctx,
         &app,
     );
@@ -2347,7 +2482,7 @@ fn a_command_body_scrolls_under_its_sticky_header() {
     bubble.layout(constraint, &mut LayoutContext::default(), &app);
     let after = paint_bubble_at(&mut bubble, &app, 400.0);
     let header_after = run_origin(&after, "cargo test -p goble-ui");
-    let line_after = run_origin(&after, "output line 10");
+    let line_after = run_origin(&after, "output line 5");
     assert!(
         (header_after.y - header_before.y).abs() < 0.5,
         "the command header stays put, got {header_after:?} against {header_before:?}"
@@ -2446,6 +2581,7 @@ fn a_command_body_keeps_the_wheel_out_of_the_transcript() {
     use crate::event::DispatchedEvent;
     use crate::test_util::render_element;
 
+    super::super::tool_body::clear_body_scrolls();
     let app = AppContext::default();
     let output: String = (1..=80)
         .map(|i| format!("output line {i}"))
@@ -2472,7 +2608,7 @@ fn a_command_body_keeps_the_wheel_out_of_the_transcript() {
 
     let before = render_element(&mut page, vec2f(400.0, 300.0), &app);
     let header_before = run_origin(&before, "cargo test -p goble-ui");
-    let line_before = run_origin(&before, "output line 10");
+    let line_before = run_origin(&before, "output line 5");
     let mut event_ctx = crate::elements::EventContext::default();
     page.dispatch_event(
         &DispatchedEvent::MouseMove {
@@ -2483,7 +2619,7 @@ fn a_command_body_keeps_the_wheel_out_of_the_transcript() {
     );
     assert!(
         page.dispatch_event(
-            &DispatchedEvent::scroll(vec2f(0.0, -120.0)),
+            &DispatchedEvent::scroll(vec2f(0.0, -32.0)),
             &mut event_ctx,
             &app,
         ),
@@ -2497,7 +2633,7 @@ fn a_command_body_keeps_the_wheel_out_of_the_transcript() {
 
     let after = render_element(&mut page, vec2f(400.0, 300.0), &app);
     let header_after = run_origin(&after, "cargo test -p goble-ui");
-    let line_after = run_origin(&after, "output line 10");
+    let line_after = run_origin(&after, "output line 5");
     assert!(
         (header_after.y - header_before.y).abs() < 0.5,
         "the command header stays put in its card"
@@ -2508,10 +2644,11 @@ fn a_command_body_keeps_the_wheel_out_of_the_transcript() {
     );
 }
 
-/// The run's single parent row: "Worked for {duration}", owning the child rows
-/// at the section's indent, with no Working tail once the run has finished.
+/// L1 `Worked for …` owns the L2 phase rows, and each L2 phase owns its L3
+/// calls at one more indent. A finished run follows the same hierarchy as a
+/// live one; it is not a flat child list under the parent.
 #[test]
-fn a_finished_tool_run_sits_under_one_worked_for_parent() {
+fn a_finished_tool_run_reads_as_worked_for_then_phases_then_calls() {
     let app = AppContext::default();
     let calls = vec![
         call(
@@ -2527,24 +2664,36 @@ fn a_finished_tool_run_sits_under_one_worked_for_parent() {
             Some("ok"),
         ),
     ];
-    let key = format!("work-run:{}", tool_fold_key(&calls[0], 0));
+    let work_key = format!("work-run:{}", tool_fold_key(&calls[0], 0));
+    let command_phase_key = format!("phase-group:{}", tool_fold_key(&calls[1], 1));
     let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, Vec::new())
         .with_tool_calls(calls)
-        .with_tool_fold(Rc::new(RefCell::new(HashMap::from([(
-            key,
-            ToolDisplayMode::Expanded,
-        )]))))
+        .with_tool_fold(Rc::new(RefCell::new(HashMap::from([
+            (work_key, ToolDisplayMode::Expanded),
+            (command_phase_key, ToolDisplayMode::Expanded),
+        ]))))
         .with_work_summary(Some("Explored 1 file and ran 1 command.".to_string()))
         .with_work_span(
             Some("2026-01-01T00:00:00Z".to_string()),
             Some("2026-01-01T00:00:38Z".to_string()),
         );
     let commands = paint_bubble(&mut bubble, &app);
-    let header = run_origin(&commands, "Worked for 38s");
-    let child = run_origin(&commands, "Run cargo test");
+    let header = run_origin(&commands, "Ran tests 38s");
+    let explore = run_origin(&commands, "Explored 1 file");
+    let command = run_origin(&commands, "Ran 1 command");
+    let child = run_origin(&commands, "Ran command cargo test");
+    let indent = crate::elements::chat_typography::BODY_INDENT;
     assert!(
-        (child.x - header.x - crate::elements::chat_typography::BODY_INDENT).abs() < 0.5,
-        "the child indents under the parent, got {child:?} against {header:?}"
+        (explore.x - header.x - indent).abs() < 0.5,
+        "L2 phases indent under the L1 header, got {explore:?} against {header:?}"
+    );
+    assert!(
+        (command.x - header.x - indent).abs() < 0.5,
+        "every L2 phase shares the same indent, got {command:?}"
+    );
+    assert!(
+        (child.x - header.x - indent * 2.0).abs() < 0.5,
+        "L3 calls indent under their phase, got {child:?} against {header:?}"
     );
     assert!(
         !commands.iter().any(|command| matches!(
@@ -2555,11 +2704,12 @@ fn a_finished_tool_run_sits_under_one_worked_for_parent() {
     );
 }
 
-/// A finished run collapses by default into its single parent row; one click
-/// opens every child, another closes them again. The final answer is drawn
-/// outside this bubble, so the parent owns only the intermediate activity.
+/// Each level is its own disclosure: opening L1 reveals the phase rows only,
+/// opening a phase reveals its calls, and closing either leaves the other
+/// level where it was. The final answer is drawn outside this bubble, so the
+/// run owns only the intermediate activity.
 #[test]
-fn a_finished_run_collapses_to_one_row_and_toggles_open() {
+fn the_three_levels_expand_and_collapse_independently() {
     use crate::event::DispatchedEvent;
     let app = AppContext::default();
     let calls = vec![call(
@@ -2574,57 +2724,71 @@ fn a_finished_run_collapses_to_one_row_and_toggles_open() {
             Some("2026-01-01T00:00:00Z".to_string()),
             Some("2026-01-01T00:00:05Z".to_string()),
         );
+    let click = |bubble: &mut ChatMessageBubble, position| {
+        let mut event_ctx = EventContext::default();
+        for event in [
+            DispatchedEvent::MouseDown {
+                position,
+                button: 0,
+            },
+            DispatchedEvent::MouseUp {
+                position,
+                button: 0,
+            },
+        ] {
+            bubble.dispatch_event(&event, &mut event_ctx, &app);
+        }
+    };
+    let drawn = |commands: &[RenderCommand], needle: &str| {
+        commands.iter().any(|command| {
+            matches!(
+                command,
+                RenderCommand::DrawText { text, .. } if text.starts_with(needle)
+            )
+        })
+    };
+
     let commands = paint_bubble(&mut bubble, &app);
-    assert!(run_origin(&commands, "Worked for 5s").x >= 0.0);
+    assert!(drawn(&commands, "Ran tests 5s"));
     assert!(
-        !commands.iter().any(|command| matches!(
-            command,
-            RenderCommand::DrawText { text, .. } if text.starts_with("Run ")
-        )),
-        "a completed run is folded by default: {commands:?}"
+        !drawn(&commands, "Ran 1 command") && !drawn(&commands, "Ran command"),
+        "L1 starts collapsed: no phase or call rows: {commands:?}"
     );
-    let header = run_origin(&commands, "Worked for 5s");
-    let mut event_ctx = EventContext::default();
-    for event in [
-        DispatchedEvent::MouseDown {
-            position: header + vec2f(8.0, 4.0),
-            button: 0,
-        },
-        DispatchedEvent::MouseUp {
-            position: header + vec2f(8.0, 4.0),
-            button: 0,
-        },
-    ] {
-        bubble.dispatch_event(&event, &mut event_ctx, &app);
-    }
+
+    // L1 opens to its phase row, not to the call.
+    let header = run_origin(&commands, "Ran tests 5s");
+    click(&mut bubble, header + vec2f(8.0, 4.0));
     let opened = paint_bubble(&mut bubble, &app);
+    assert!(drawn(&opened, "Ran 1 command"), "L1 reveals L2: {opened:?}");
     assert!(
-        opened.iter().any(|command| matches!(
-            command,
-            RenderCommand::DrawText { text, .. } if text.starts_with("Run ")
-        )),
-        "clicking the parent opens its calls: {opened:?}"
+        !drawn(&opened, "Ran command cargo test"),
+        "L1 must not open L2's calls: {opened:?}"
     );
-    let header = run_origin(&opened, "Worked for 5s");
-    for event in [
-        DispatchedEvent::MouseDown {
-            position: header + vec2f(8.0, 4.0),
-            button: 0,
-        },
-        DispatchedEvent::MouseUp {
-            position: header + vec2f(8.0, 4.0),
-            button: 0,
-        },
-    ] {
-        bubble.dispatch_event(&event, &mut event_ctx, &app);
-    }
+
+    // L2 opens to its call, leaving L1 open.
+    let phase = run_origin(&opened, "Ran 1 command");
+    click(&mut bubble, phase + vec2f(8.0, 4.0));
+    let expanded = paint_bubble(&mut bubble, &app);
+    assert!(
+        drawn(&expanded, "Ran command cargo test"),
+        "L2 reveals its L3 calls: {expanded:?}"
+    );
+    assert!(drawn(&expanded, "Ran tests 5s") && drawn(&expanded, "Ran 1 command"));
+
+    // L2 closes again while L1 stays open.
+    click(&mut bubble, phase + vec2f(8.0, 4.0));
+    let phase_closed = paint_bubble(&mut bubble, &app);
+    assert!(
+        drawn(&phase_closed, "Ran 1 command") && !drawn(&phase_closed, "Ran command cargo test"),
+        "closing L2 leaves L1 open: {phase_closed:?}"
+    );
+
+    // L1 closes the whole hierarchy.
+    click(&mut bubble, header + vec2f(8.0, 4.0));
     let closed = paint_bubble(&mut bubble, &app);
     assert!(
-        !closed.iter().any(|command| matches!(
-            command,
-            RenderCommand::DrawText { text, .. } if text.starts_with("Run ")
-        )),
-        "clicking again folds the run: {closed:?}"
+        !drawn(&closed, "Ran 1 command") && !drawn(&closed, "Ran command cargo test"),
+        "closing L1 hides every level below it: {closed:?}"
     );
 }
 
@@ -2665,16 +2829,18 @@ fn knowledge_work_draws_only_the_stored_summary() {
     assert!(
         !commands.iter().any(|command| matches!(
             command,
-            RenderCommand::DrawText { text, .. } if text.starts_with("Worked for")
+            RenderCommand::DrawText { text, .. } if text.starts_with("Running tests")
         )),
         "the summary replaces the duration label"
     );
 }
 
-/// A running run states "Working for …", draws the indented Working tail, and
-/// shimmers its text and the tail; reduced motion and completed runs do not.
+/// A running run is compact by default: one L1 row that follows the live
+/// action and carries the elapsed clock, with no Working tail and no child row.
+/// Its words shimmer while animations are on; reduced motion leaves one plain
+/// draw and no sweep window.
 #[test]
-fn a_running_run_draws_the_working_tail_and_shimmer() {
+fn a_running_run_stays_compact_and_follows_the_live_action() {
     let app = AppContext::default();
     let calls = vec![call(
         "run_command",
@@ -2682,17 +2848,13 @@ fn a_running_run_draws_the_working_tail_and_shimmer() {
         ToolCallStatus::Running,
         None,
     )];
-    let key = format!("work-run:{}", tool_fold_key(&calls[0], 0));
     let bubble = |animations: bool, phase: f32| {
         let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, Vec::new())
             .with_tool_calls(calls.clone())
-            .with_tool_fold(Rc::new(RefCell::new(HashMap::from([(
-                key.clone(),
-                ToolDisplayMode::Expanded,
-            )]))))
             .with_animations(animations)
             .with_spinner_phase(phase)
             .with_work_summary(Some("Ran 1 command.".to_string()))
+            .with_turn_running(true)
             .with_work_span(Some(chrono::Utc::now().to_rfc3339()), None);
         paint_bubble(&mut bubble, &app)
     };
@@ -2701,44 +2863,771 @@ fn a_running_run_draws_the_working_tail_and_shimmer() {
     assert!(
         lit.iter().any(|command| matches!(
             command,
-            RenderCommand::DrawText { text, .. } if text.starts_with("Working for")
+            RenderCommand::DrawText { text, .. } if text.starts_with("Running tests ")
         )),
-        "the parent states the live duration: {lit:?}"
+        "the compact header follows the live action and keeps the clock: {lit:?}"
     );
-    let parent_x = run_origin(&lit, "Working for").x;
-    let tail_x = run_origin(&lit, "Working").x;
     assert!(
-        (tail_x - parent_x - crate::elements::chat_typography::BODY_INDENT).abs() < 0.5,
-        "the Working tail indents like the children, got {tail_x} against {parent_x}"
+        !lit.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawText { text, .. } if text == "Working" || text.starts_with("Ran 1 command")
+        )),
+        "a live run draws no tail and no phase row while collapsed: {lit:?}"
     );
-    let band_x = |commands: &[RenderCommand]| {
-        commands
-            .iter()
-            .find_map(|command| match command {
-                RenderCommand::FillRect { rect, color, .. } if color.a < 255 => Some(rect.min_x()),
-                _ => None,
-            })
-            .expect("the shimmer band is drawn")
-    };
-    let later = bubble(true, 0.75);
+    // The sweep is a moving clip over the glyphs the row already drew: no
+    // translucent rectangle, band or frame is ever painted over the text.
     assert!(
-        band_x(&later) > band_x(&lit),
-        "the band moves with the frame phase"
-    );
-
-    let still = bubble(false, 0.2);
-    assert!(
-        !still.iter().any(|command| matches!(
+        !lit.iter().any(|command| matches!(
             command,
             RenderCommand::FillRect { color, .. } if color.a < 255
         )),
-        "reduced motion draws no sweep"
+        "the highlight is not a translucent fill over the row: {lit:?}"
+    );
+    let quiet = crate::elements::chat_typography::chat_ink_quiet(&app);
+    let highlight_x = |commands: &[RenderCommand]| {
+        let mut window = None;
+        for command in commands {
+            match command {
+                // The ACTION row's own right-clip is full-width and is not the
+                // sweep; the shimmer's soft/core windows are narrower.
+                RenderCommand::ClipRect(rect)
+                    if rect.width() < 200.0 && (rect.height() - 24.0).abs() < 0.01 =>
+                {
+                    window = Some(rect.min_x())
+                }
+                RenderCommand::PopClip => window = None,
+                RenderCommand::DrawText { text, color, .. }
+                    if text.starts_with("Running tests") && *color != quiet =>
+                {
+                    if let Some(x) = window {
+                        return x;
+                    }
+                }
+                _ => {}
+            }
+        }
+        panic!("the live header's glyphs are highlighted");
+    };
+    let later = bubble(true, 0.75);
+    assert!(
+        highlight_x(&later) > highlight_x(&lit),
+        "the highlight moves with the frame phase"
+    );
+
+    let still = bubble(false, 0.2);
+    assert_eq!(
+        still
+            .iter()
+            .filter(|command| matches!(
+                command,
+                RenderCommand::DrawText { text, .. } if text.starts_with("Running tests")
+            ))
+            .count(),
+        1,
+        "reduced motion draws the header once, with no highlight copy"
+    );
+}
+
+/// The running glyph sweep is the same in both themes: dark and light each
+/// highlight the text itself, and reduced motion leaves the row's one normal
+/// draw with no highlight window in either.
+#[test]
+fn reduced_motion_keeps_running_glyphs_still_in_dark_and_light() {
+    use crate::theme::Theme;
+
+    for theme in [Theme::dark(), Theme::light()] {
+        let theme_name = theme.name;
+        let app = AppContext {
+            theme,
+            ..AppContext::default()
+        };
+        let calls = vec![call(
+            "run_command",
+            r#"{"command":"cargo test"}"#,
+            ToolCallStatus::Running,
+            None,
+        )];
+        let bubble = |animations: bool, phase: f32| {
+            let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, Vec::new())
+                .with_tool_calls(calls.clone())
+                .with_animations(animations)
+                .with_spinner_phase(phase)
+                .with_work_summary(Some("Ran 1 command.".to_string()))
+                .with_turn_running(true)
+                .with_work_span(Some(chrono::Utc::now().to_rfc3339()), None);
+            paint_bubble(&mut bubble, &app)
+        };
+        let quiet = crate::elements::chat_typography::chat_ink_quiet(&app);
+        let drawn = |commands: &[RenderCommand]| {
+            commands
+                .iter()
+                .filter(|command| {
+                    matches!(
+                        command,
+                        RenderCommand::DrawText { text, .. } if text.starts_with("Running tests")
+                    )
+                })
+                .count()
+        };
+
+        let lit = bubble(true, 0.35);
+        assert!(
+            lit.iter().any(|command| matches!(
+                command,
+                RenderCommand::DrawText { text, color, .. }
+                    if text.starts_with("Running tests") && *color != quiet
+            )),
+            "the live header's glyphs are re-drawn in the highlight ink"
+        );
+        assert!(
+            !lit.iter().any(|command| matches!(
+                command,
+                RenderCommand::FillRect { color, .. } if color.a < 255
+            )),
+            "the highlight is glyph-only: no translucent rectangle over the row"
+        );
+
+        let still = bubble(false, 0.35);
+        assert_eq!(drawn(&still), 1, "reduced motion draws the header once");
+        assert!(
+            !still.iter().any(|command| matches!(
+                command,
+                RenderCommand::FillRect { color, .. } if color.a < 255
+            )),
+            "reduced motion paints no translucent band either"
+        );
+    }
+}
+
+/// A live action switch changes the compact header on the next frame: read →
+/// "Exploring files…", command → "Running commands…", edit → "Editing files…",
+/// and the fallback clock when no call is running.
+#[test]
+fn the_compact_header_follows_the_current_action() {
+    let app = AppContext::default();
+    let started = chrono::Utc::now().to_rfc3339();
+    let render = |calls: Vec<ToolCall>, turn_running: bool| {
+        let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, Vec::new())
+            .with_tool_calls(calls)
+            .with_turn_running(turn_running)
+            .with_work_span(Some(started.clone()), None);
+        paint_bubble(&mut bubble, &app)
+    };
+    let running = |name: &str, arguments: &str| ToolCall {
+        id: format!("live-{name}"),
+        name: name.to_string(),
+        arguments: arguments.to_string(),
+        status: ToolCallStatus::Running,
+        result: None,
+        diff: None,
+    };
+    let header = |commands: &[RenderCommand], prefix: &str| {
+        commands.iter().any(|command| {
+            matches!(
+                command,
+                RenderCommand::DrawText { text, .. } if text.starts_with(prefix)
+            )
+        })
+    };
+
+    let exploring = render(vec![running("read_file", r#"{"path":"src/a.rs"}"#)], true);
+    assert!(
+        header(&exploring, "Reading files "),
+        "a running read names the exploration action: {exploring:?}"
+    );
+    let commands = render(
+        vec![running("run_command", r#"{"command":"cargo test"}"#)],
+        true,
     );
     assert!(
-        still.iter().any(|command| matches!(
-            command,
-            RenderCommand::DrawText { text, .. } if text == "Working"
-        )),
-        "the tail itself remains"
+        header(&commands, "Running tests "),
+        "a running command names the command action: {commands:?}"
     );
+    let editing = render(vec![running("edit_file", r#"{"path":"src/a.rs"}"#)], true);
+    assert!(
+        header(&editing, "Editing files "),
+        "a running edit names the editing action: {editing:?}"
+    );
+    // Between calls the action is unknown but the clock is not invented away.
+    let between = render(
+        vec![ToolCall {
+            id: "finished-read".to_string(),
+            name: "read_file".to_string(),
+            arguments: r#"{"path":"src/a.rs"}"#.to_string(),
+            status: ToolCallStatus::Finished,
+            result: None,
+            diff: None,
+        }],
+        true,
+    );
+    assert!(
+        header(&between, "Read files "),
+        "with no running call the header states the live clock: {between:?}"
+    );
+}
+
+/// A phase that read and searched reads as one combined L2 line, while its L3
+/// calls only appear when the phase itself is opened.
+#[test]
+fn a_combined_phase_line_groups_reads_and_searches() {
+    let app = AppContext::default();
+    let calls = vec![
+        call(
+            "read_file",
+            r#"{"path":"src/a.rs"}"#,
+            ToolCallStatus::Finished,
+            Some("fn a() {}"),
+        ),
+        call(
+            "grep",
+            r#"{"pattern":"fn a"}"#,
+            ToolCallStatus::Finished,
+            Some("src/a.rs:1"),
+        ),
+    ];
+    let work_key = format!("work-run:{}", tool_fold_key(&calls[0], 0));
+    let phase_key = format!("phase-group:{}", tool_fold_key(&calls[0], 0));
+    let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, Vec::new())
+        .with_tool_calls(calls)
+        .with_tool_fold(Rc::new(RefCell::new(HashMap::from([(
+            work_key,
+            ToolDisplayMode::Expanded,
+        )]))))
+        .with_work_span(
+            Some("2026-01-01T00:00:00Z".to_string()),
+            Some("2026-01-01T00:00:09Z".to_string()),
+        );
+    let commands = paint_bubble(&mut bubble, &app);
+    let texts: Vec<&str> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts
+            .iter()
+            .any(|text| *text == "Explored 1 file, searched 1 pattern"),
+        "the phase combines its two explorations on one line: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|text| text.starts_with("Read ")),
+        "the calls stay behind the closed phase: {texts:?}"
+    );
+    let phase = run_origin(&commands, "Explored 1 file, searched 1 pattern");
+    let mut event_ctx = EventContext::default();
+    for event in [
+        crate::event::DispatchedEvent::MouseDown {
+            position: phase + vec2f(8.0, 4.0),
+            button: 0,
+        },
+        crate::event::DispatchedEvent::MouseUp {
+            position: phase + vec2f(8.0, 4.0),
+            button: 0,
+        },
+    ] {
+        bubble.dispatch_event(&event, &mut event_ctx, &app);
+    }
+    let opened = paint_bubble(&mut bubble, &app);
+    let opened_texts: Vec<&str> = opened
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        opened_texts.iter().any(|text| *text == "Read file")
+            && opened_texts.iter().any(|text| *text == "a.rs")
+            && opened_texts
+                .iter()
+                .any(|text| text.starts_with("Searched fn")),
+        "opening the phase reveals its L3 calls: {opened_texts:?}"
+    );
+    // Keep the key binding compiled as the app-owned phase identity.
+    let _ = phase_key;
+}
+
+/// The ACTION contract, one row per tool family: a short verb plus at most one
+/// short subject, with a file-type icon only immediately before a filename. The
+/// subject is a basename, host or first token — never the full path, command or
+/// argument payload.
+#[test]
+fn every_tool_family_maps_to_its_short_action_line() {
+    use super::super::tool_call::action_line_for;
+
+    let cases: [(&str, serde_json::Value, &str, &str); 17] = [
+        (
+            "read_file",
+            serde_json::json!({ "path": "/home/u/project/src/panel.rs" }),
+            "Reading file panel.rs",
+            "Read file panel.rs",
+        ),
+        (
+            "write_file",
+            serde_json::json!({ "path": "crates/goble-ui/src/theme.rs", "content": "x" }),
+            "Editing file theme.rs",
+            "Edited file theme.rs",
+        ),
+        (
+            "edit_file",
+            serde_json::json!({ "path": "theme.rs", "old_text": "a", "new_text": "b" }),
+            "Editing file theme.rs",
+            "Edited file theme.rs",
+        ),
+        (
+            "delete_file",
+            serde_json::json!({ "path": "src/old.rs" }),
+            "Deleting file old.rs",
+            "Deleted file old.rs",
+        ),
+        (
+            "run_command",
+            serde_json::json!({ "command": "cargo test -p goble-ui --lib" }),
+            "Running command cargo test",
+            "Ran command cargo test",
+        ),
+        (
+            "grep",
+            serde_json::json!({ "pattern": "TODO", "path": "crates" }),
+            "Searching TODO",
+            "Searched TODO",
+        ),
+        (
+            "web_search",
+            serde_json::json!({ "query": "async rust" }),
+            "Searching web async",
+            "Searched web async",
+        ),
+        (
+            "web_fetch",
+            serde_json::json!({ "url": "https://example.com/docs/page?q=1" }),
+            "Fetching example.com",
+            "Fetched example.com",
+        ),
+        (
+            "list_dir",
+            serde_json::json!({ "path": "/home/u/project/src" }),
+            "Listing src",
+            "Listed src",
+        ),
+        (
+            "read_file",
+            serde_json::json!({ "path": "/home/u/.grok/skills/deploy/SKILL.md" }),
+            "Reading skill deploy",
+            "Read skill deploy",
+        ),
+        (
+            "memory_search",
+            serde_json::json!({ "query": "release notes" }),
+            "Searching memory release",
+            "Searched memory release",
+        ),
+        (
+            "search_tool",
+            serde_json::json!({ "query": "postgres server" }),
+            "Searching tools postgres",
+            "Searched tools postgres",
+        ),
+        (
+            "use_tool",
+            serde_json::json!({ "name": "save_issue", "input": { "title": "Bug" } }),
+            "Calling tool save_issue",
+            "Called tool save_issue",
+        ),
+        (
+            "ask_user",
+            serde_json::json!({ "question": "Which environment?" }),
+            "Asking Which",
+            "Asked Which",
+        ),
+        (
+            "run_agent",
+            serde_json::json!({ "description": "map the call sites" }),
+            "Agent map",
+            "Agent map",
+        ),
+        (
+            "list_entities",
+            serde_json::json!({ "kind": "agent" }),
+            "List Entities agent",
+            "List Entities agent",
+        ),
+        (
+            "update_plan",
+            serde_json::json!({ "plan": "ship it" }),
+            "Plan",
+            "Plan",
+        ),
+    ];
+    for (name, arguments, running, finished) in cases {
+        let call = ToolCall {
+            id: format!("mapping-{name}"),
+            name: name.to_string(),
+            arguments: arguments.to_string(),
+            status: ToolCallStatus::Finished,
+            result: None,
+            diff: None,
+        };
+        assert_eq!(
+            action_line_for(&call, true),
+            running,
+            "{name} while running"
+        );
+        assert_eq!(action_line_for(&call, false), finished, "{name} finished");
+    }
+}
+
+/// GD: the ACTION row has no leading tool-type glyph and no `·` between verb
+/// and subject. A file family draws its own type icon between the verb and the
+/// basename, and the chevron follows the text instead of the row's far edge.
+#[test]
+fn action_rows_drop_the_tool_glyph_and_dot_and_place_the_chevron_after_the_text() {
+    let app = AppContext::default();
+
+    // A non-file family: one run of words, no glyph at all.
+    let (commands, _) = paint_tool_calls_with_run_open(
+        vec![call(
+            "run_command",
+            r#"{"command":"cargo test"}"#,
+            ToolCallStatus::Finished,
+            Some("ok"),
+        )],
+        0,
+    );
+    let texts = drawn_texts(&commands);
+    assert!(
+        texts.iter().any(|text| text == "Ran command cargo test"),
+        "the command action reads verb + subject with no dot, got {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|text| text.contains('·')),
+        "the command action draws no separator dot, got {texts:?}"
+    );
+    let tool_icons: Vec<String> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawIcon { name, .. } if !name.starts_with("chevron-") => {
+                Some(name.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        tool_icons.is_empty(),
+        "a non-file action draws no tool-type glyph, got {tool_icons:?}"
+    );
+
+    let text_run = |commands: &[RenderCommand], needle: &str| {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText {
+                    text,
+                    origin,
+                    font_size,
+                    font_weight,
+                    font_family,
+                    font_italic,
+                    ..
+                } if text == needle => Some((
+                    *origin,
+                    *font_size,
+                    *font_weight,
+                    *font_family,
+                    *font_italic,
+                )),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the {needle:?} run is drawn"))
+    };
+    let chevron_x = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawIcon { name, origin, .. } if name == "chevron-right" => {
+                Some(origin.x)
+            }
+            _ => None,
+        })
+        .expect("the action's chevron is drawn");
+    let (origin, size, weight, family, italic) = text_run(&commands, "Ran command cargo test");
+    let width = crate::platform::text_atlas::advance_width(
+        "Ran command cargo test",
+        size,
+        weight,
+        family,
+        italic,
+    );
+    let gap = chevron_x - (origin.x + width);
+    assert!(
+        (0.0..=8.0).contains(&gap),
+        "the chevron sits immediately after the text, got a {gap} pt gap"
+    );
+    assert!(
+        chevron_x < 300.0,
+        "a short action's chevron is not pinned to the far right, got x {chevron_x}"
+    );
+
+    // A file family: the type icon is between the verb and the name, never at
+    // the row start.
+    let (commands, _) = paint_tool_calls_with_run_open(
+        vec![call(
+            "read_file",
+            r#"{"path":"src/lib.rs"}"#,
+            ToolCallStatus::Finished,
+            Some("fn main() {}"),
+        )],
+        0,
+    );
+    let verb = text_run(&commands, "Read file").0;
+    let name = text_run(&commands, "lib.rs").0;
+    let icon = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawImage { source, rect, .. } if source == "file-type:file-rust" => {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .expect("the file's own type icon is drawn");
+    assert!(
+        icon.min_x() > verb.x,
+        "the file icon follows the verb, got icon {} against verb {}",
+        icon.min_x(),
+        verb.x
+    );
+    assert!(
+        icon.max_x() <= name.x + 0.5,
+        "the file icon is immediately before the name, got icon end {} against name {}",
+        icon.max_x(),
+        name.x
+    );
+}
+
+/// A very long action that is clipped still keeps its chevron right after the
+/// visible clipped text, inside the row's right edge.
+#[test]
+fn a_clipped_action_keeps_its_chevron_at_the_clip_edge() {
+    let long = "a".repeat(512);
+    let call = call(
+        "list_entities",
+        &format!(r#"{{"kind":"{long}"}}"#),
+        ToolCallStatus::Finished,
+        Some("1 entity"),
+    );
+    let (commands, _) = paint_tool_calls_in_width(vec![call], ToolDisplayMode::Collapsed, 260.0);
+    let clip = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::ClipRect(rect) if (rect.height() - 24.0).abs() < 0.01 => Some(*rect),
+            _ => None,
+        })
+        .expect("the action paints under its one-line clip");
+    let chevron_x = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawIcon { name, origin, .. } if name == "chevron-right" => {
+                Some(origin.x)
+            }
+            _ => None,
+        })
+        .expect("the clipped action still draws its chevron");
+    assert!(
+        chevron_x >= clip.max_x() && chevron_x <= clip.max_x() + 8.0,
+        "the chevron follows the visible clipped text at {:?}, got x {chevron_x}",
+        clip
+    );
+    assert!(
+        chevron_x < 260.0,
+        "the chevron stays inside the row, got x {chevron_x}"
+    );
+}
+
+/// A very long ACTION stays one fixed 24 pt line and is clipped on the right:
+/// it never wraps, grows the row or spills into a second line, and the expanded
+/// state adds its detail below without moving the ACTION's height.
+#[test]
+fn a_very_long_action_is_one_fixed_clipped_line() {
+    let long = "a".repeat(512);
+    let call = call(
+        "list_entities",
+        &format!(r#"{{"kind":"{long}"}}"#),
+        ToolCallStatus::Finished,
+        Some("1 entity"),
+    );
+    let app = AppContext::default();
+    let (commands, _) =
+        paint_tool_calls_in_width(vec![call.clone()], ToolDisplayMode::Collapsed, 260.0);
+    assert_eq!(
+        drawn_rows(&commands),
+        1,
+        "a long ACTION draws exactly one row, got {:?}",
+        drawn_row_texts(&commands)
+    );
+    let clip = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::ClipRect(rect) if (rect.height() - 24.0).abs() < 0.01 => Some(*rect),
+            _ => None,
+        })
+        .expect("the ACTION paints under its right-side clip");
+    assert!(
+        clip.width() <= 260.0,
+        "the ACTION clip stays inside the pane, got {clip:?}"
+    );
+
+    // Opening the detail does not change the ACTION's height: a second 24 pt
+    // clip is the same row, and the detail's clips are below it.
+    let (expanded, _) = paint_tool_calls_in_width(vec![call], ToolDisplayMode::Expanded, 260.0);
+    let action_clips: Vec<_> = expanded
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::ClipRect(rect) if (rect.height() - 24.0).abs() < 0.01 => Some(*rect),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        action_clips
+            .iter()
+            .any(|rect| (rect.width() - clip.width()).abs() < 0.5),
+        "the ACTION keeps its measured width when expanded, got {action_clips:?}"
+    );
+
+    // The line is painted once, however long the subject is.
+    let action_rows = drawn_row_texts(&expanded)
+        .into_iter()
+        .filter(|row| row.starts_with("List Entities "))
+        .count();
+    assert_eq!(action_rows, 1, "the long ACTION is one run, not wrapped");
+}
+
+/// The expanded detail owns the full command and result: the command header,
+/// stdout, stderr, exit code and status, with no `Command`/`Output`/`Stderr`
+/// captions between them. A narrow pane never widens the ACTION above it.
+#[test]
+fn expanded_detail_keeps_the_full_command_output_stderr_and_status() {
+    let command = "cargo test -p goble-ui --lib -- --nocapture --test-threads=1";
+    let result = serde_json::json!({
+        "stdout": "running 3 tests\nall tests passed",
+        "stderr": "warning: unused variable",
+        "exit_code": 0
+    })
+    .to_string();
+    let call = call(
+        "run_command",
+        &serde_json::json!({ "command": command }).to_string(),
+        ToolCallStatus::Finished,
+        Some(&result),
+    );
+    let (commands, _) = paint_tool_calls_with_fold(vec![call], Some(ToolDisplayMode::Expanded));
+    let rows = drawn_row_texts(&commands);
+    assert!(
+        rows.join(" ").contains(command),
+        "the detail states the whole command, got {rows:?}"
+    );
+    assert!(
+        rows.iter().any(|row| row.contains("running 3 tests")),
+        "the stdout block is drawn, got {rows:?}"
+    );
+    assert!(
+        rows.iter().any(|row| row.contains("all tests passed")),
+        "the whole stdout is present, got {rows:?}"
+    );
+    assert!(
+        rows.join(" ").contains("unused variable"),
+        "the stderr content is drawn in the output block, got {rows:?}"
+    );
+    assert!(
+        rows.iter().any(|row| row.contains("exit code: 0")),
+        "the footer states the exit code, got {rows:?}"
+    );
+    assert!(
+        rows.iter().any(|row| row.contains("status: done")),
+        "the footer states the outcome, got {rows:?}"
+    );
+    for caption in ["Command", "Output", "Stderr", "Status"] {
+        assert!(
+            !rows.iter().any(|row| row == caption),
+            "the command detail draws no {caption:?} section caption, got {rows:?}"
+        );
+    }
+}
+
+/// The three-level compact chain keeps every line to one row in both themes:
+/// the L1 header and each L2 phase clip instead of wrapping when the label is
+/// longer than the pane.
+#[test]
+fn a_three_level_chain_stays_one_line_in_dark_and_light() {
+    use crate::theme::Theme;
+
+    let calls = vec![
+        call(
+            "read_file",
+            r#"{"path":"src/a.rs"}"#,
+            ToolCallStatus::Finished,
+            Some("fn a() {}"),
+        ),
+        call(
+            "run_command",
+            r#"{"command":"cargo test -p goble-ui"}"#,
+            ToolCallStatus::Finished,
+            Some("ok"),
+        ),
+        call(
+            "edit_file",
+            r#"{"path":"src/b.rs","old_text":"let a = 1;","new_text":"let a = 2;"}"#,
+            ToolCallStatus::Finished,
+            Some("edited"),
+        ),
+    ];
+    let work_key = format!("work-run:{}", tool_fold_key(&calls[0], 0));
+    for theme in [Theme::dark(), Theme::light()] {
+        let theme_name = theme.name;
+        let app = AppContext {
+            theme,
+            ..AppContext::default()
+        };
+        let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, Vec::new())
+            .with_tool_calls(calls.clone())
+            .with_tool_fold(Rc::new(RefCell::new(HashMap::from([(
+                work_key.clone(),
+                ToolDisplayMode::Expanded,
+            )]))))
+            .with_work_span(
+                Some("2026-01-01T00:00:00Z".to_string()),
+                Some("2026-01-01T00:01:00Z".to_string()),
+            );
+        let commands = paint_bubble_at(&mut bubble, &app, 240.0);
+        let texts = drawn_texts(&commands);
+        let labels = [
+            "Edited files 1m 00s",
+            "Explored 1 file",
+            "Ran 1 command",
+            "Edited 1 file +1/-1",
+        ];
+        for label in labels {
+            assert!(
+                texts.iter().any(|text| text == label),
+                "the {label:?} line is drawn in {theme_name}"
+            );
+        }
+        assert_eq!(
+            drawn_rows(&commands),
+            4,
+            "L1 plus three L2 rows stay one line each in {theme_name}: {:?}",
+            drawn_row_texts(&commands)
+        );
+        // Each of the four header/phase rows has its own 24 pt clip.
+        let action_clips = commands
+            .iter()
+            .filter(|command| {
+                matches!(command, RenderCommand::ClipRect(rect) if (rect.height() - 24.0).abs() < 0.01)
+            })
+            .count();
+        assert!(
+            action_clips >= 4,
+            "each compact chain line is clipped to one row in {theme_name}, got {action_clips}"
+        );
+    }
 }

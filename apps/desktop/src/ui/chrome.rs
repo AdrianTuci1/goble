@@ -9,13 +9,20 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use goble_ui::color::ColorU;
+use goble_ui::elements::conversation_list_item::{
+    SIDEBAR_LABEL_GAP, SIDEBAR_LEADING_SLOT_H, SIDEBAR_LEADING_SLOT_W, SIDEBAR_PAINT_INSET,
+    SIDEBAR_ROW_GAP, SIDEBAR_ROW_HEIGHT, SIDEBAR_ROW_PADDING_END, SIDEBAR_ROW_PADDING_START,
+    SIDEBAR_ROW_RADIUS, SIDEBAR_TIME_SIZE, SIDEBAR_TITLE_LINE, SIDEBAR_TITLE_SIZE,
+    SIDEBAR_TRAILING_GAP,
+};
 use goble_ui::elements::interactive::contains;
 use goble_ui::elements::{
-    popover, AppContext, Axis, Border, Clipped, ConstrainedBox, Container, CrossAxisAlignment, Divider,
-    EdgeInsets, Element, Empty, EventContext, Expanded, Fill, Flex, HoverRow, Icon, KeyHandler,
-    LayoutContext, MainAxisAlignment, MainAxisSize, MenuId, MenuPointer, PaintContext, Point, PopupMenu,
-    PopupMenuItem, PopupMenuPosition, ScrollState, Scrollable, SearchInput, SizeConstraint, Spacer,
-    Stack, Text, TextInput, Tooltip, TooltipPosition, TopbarButton,
+    popover, AppContext, Axis, Border, Clipped, ConstrainedBox, Container, CrossAxisAlignment,
+    Divider, EdgeInsets, Element, Empty, EventContext, Expanded, Fill, Flex, HoverRow, Icon,
+    KeyHandler, LayoutContext, MainAxisAlignment, MainAxisSize, MenuId, MenuPointer, Padding,
+    PaintContext, Point, PopupMenu, PopupMenuItem, PopupMenuPosition, ScrollState, Scrollable,
+    SearchInput, SizeConstraint, Spacer, Stack, Text, TextInput, Tooltip, TooltipPosition,
+    TopbarButton,
 };
 use goble_ui::event::{DispatchedEvent, BUTTON_PRIMARY};
 use goble_ui::geometry::{rectf, vec2f, PointF, RectF, Size2F, Vector2F};
@@ -23,10 +30,17 @@ use goble_ui::platform::text_atlas::{advance_width, FontWeight};
 use goble_ui::theme::{ColorToken, FontFamily};
 
 use crate::state::{SideTabAction, SideTabKind};
+use crate::ui::browser::browser_tab_label;
 use crate::ui::{DiffPanelAction, PaneKind, SideChatAction, SidebarView, UiActions, UiSnapshot};
 
 #[path = "side_tabs.rs"]
 mod side_tabs;
+pub use side_tabs::build_side_tab_chip_preview;
+#[doc(hidden)]
+pub use side_tabs::{
+    TAB_CLOSE_FADE, TAB_CLOSE_SIZE, TAB_FONT_SIZE, TAB_GAP, TAB_ICON_SIZE, TAB_PADDING_X,
+    TAB_PADDING_Y, TAB_STRIP_SPACING,
+};
 
 /// The strip's height: the one row the window's chrome occupies.
 pub const CHROME_HEIGHT: f32 = 44.0;
@@ -38,7 +52,7 @@ pub const CHROME_HEIGHT: f32 = 44.0;
 pub const SIDE_TAB_TOPBAR_HEIGHT: f32 = 36.0;
 /// The quiet band above the strip's content. The Surface covers the whole 42 pt,
 /// so the padding reads as one continuous material, not as a second bar.
-const CHROME_TOP_PADDING: f32 = 4.0;
+pub const CHROME_TOP_PADDING: f32 = 4.0;
 /// The strip's content band, below [`CHROME_TOP_PADDING`]. The section rules
 /// span exactly this height, so every section bottom ends where the content
 /// sheet begins.
@@ -48,7 +62,7 @@ pub const OVERVIEW_WIDTH: f32 = 320.0;
 
 /// A top-row control's glyph. 15.5 pt reads clearly inside the strip without
 /// filling its hit box edge to edge.
-const CONTROL_ICON_SIZE: f32 = 14.0;
+pub const CONTROL_ICON_SIZE: f32 = 14.0;
 /// The nav arrows keep the previous optical size (everything else shrank 10%).
 const ARROW_ICON_SIZE: f32 = 15.5;
 /// More and Overview are 15% below the previous 15.5 px glyph.
@@ -56,10 +70,10 @@ const SMALL_ICON_SIZE: f32 = 13.2;
 /// A top-row control's square hit box. The 30 pt box is the compact end of the
 /// 29–30 pt range and still lets the four leading controls share the 200 pt
 /// sidebar section.
-const CONTROL_BUTTON_SIZE: f32 = 30.0;
+pub const CONTROL_BUTTON_SIZE: f32 = 30.0;
 /// The gap between two strip controls. It is deliberately tight: DSH's leading
 /// control cluster reads as one group rather than four separate buttons.
-const CONTROL_SPACING: f32 = 2.0;
+pub const CONTROL_SPACING: f32 = 2.0;
 /// The vertical padding that centers a 30 pt control row inside the 40 pt
 /// content band.
 const SECTION_VERTICAL_PADDING: f32 = (CHROME_HEIGHT - CONTROL_BUTTON_SIZE) / 2.0;
@@ -68,14 +82,24 @@ const SECTION_VERTICAL_PADDING: f32 = (CHROME_HEIGHT - CONTROL_BUTTON_SIZE) / 2.
 /// exception: they center on the full bar instead (see [`traffic_lights`]).
 const SECTION_TOP_PADDING: f32 = (CHROME_HEIGHT - CONTROL_BUTTON_SIZE) / 2.0;
 /// A section rule's width: one physical pixel, painted as a filled Empty.
-const SEPARATOR_WIDTH: f32 = 1.0;
+pub const SEPARATOR_WIDTH: f32 = 1.0;
 /// The main section's leading padding: the title starts where the pane area's
 /// own left edge does, not at the rule.
 const MAIN_SECTION_LEFT_PADDING: f32 = CONTROL_SPACING;
 /// The main section's trailing padding, before the More control.
 const MAIN_SECTION_RIGHT_PADDING: f32 = 12.0;
-/// The side-panel section's inset on both sides.
-const SIDE_SECTION_PADDING: f32 = 12.0;
+/// The lateral inset shared by the general side-panel tab topbar and every
+/// tab's own content topbar. The owner's latest correction: the general bar
+/// came in from 12 pt and the content rows came out from their old 8/0 pt, so
+/// both now read the same left and right margin (and each row is symmetric).
+pub const SIDE_SECTION_PADDING: f32 = 10.0;
+/// The content topbar's own lateral inset, aliased to the general section's so
+/// the two rows can never drift apart again.
+pub const SIDE_TAB_TOPBAR_PADDING: f32 = SIDE_SECTION_PADDING;
+/// The general side-panel section's leading edge sits this far right of the
+/// shared boundary: the split's 9 pt topbar hit band overlaps the panel by 4.
+/// The preview guide uses it to measure the general bar's leading inset.
+pub const SIDE_SECTION_LEFT_OFFSET: f32 = TOPBAR_SPLIT_HIT - 4.0;
 
 // The Overview popover is the reference surface every other popover follows;
 // its dimensions come from the shared scale rather than local numbers.
@@ -95,6 +119,24 @@ const OVERVIEW_SIDE_QUESTIONS_SEE_ALL: &str = "side-questions";
 const OVERVIEW_TASKS_SEE_ALL: &str = "background-tasks";
 const OVERVIEW_ARTIFACTS_SEE_ALL: &str = "artifacts";
 
+/// 1424: the two keyboard-focus ids the Overview's Tab cycle uses. The root
+/// view owns the Tab/Enter handling because the rows are mouse elements; the
+/// builder reads the same ids to paint the focus ring.
+pub(crate) const OVERVIEW_SEE_ALL_FOCUS_PREFIX: &str = "overview:see-all:";
+pub(crate) const OVERVIEW_SECTION_BACK_FOCUS: &str = "overview:section-back";
+
+/// 1424: the focus id of a section's "See all" control.
+pub(crate) fn overview_see_all_focus_key(section: &str) -> String {
+    format!("{OVERVIEW_SEE_ALL_FOCUS_PREFIX}{section}")
+}
+
+/// The Overview launcher's header and list geometry, kept in one place so the
+/// design sheet quotes the same values the builder uses.
+pub const OVERVIEW_MAX_WIDTH: f32 = 530.0;
+pub const OVERVIEW_HEADER_PADDING: f32 = 20.0;
+pub const OVERVIEW_HEADER_BOTTOM: f32 = 8.0;
+pub const OVERVIEW_LIST_BOTTOM: f32 = 12.0;
+
 thread_local! {
     // Session-only element state the snapshot has no field for: the tab
     // strip's horizontal scroll offset and the Overview popover's keyboard
@@ -107,12 +149,32 @@ thread_local! {
         Rc::new(RefCell::new(ScrollState::default()));
     static OVERVIEW_SCROLL: Rc<RefCell<ScrollState>> =
         Rc::new(RefCell::new(ScrollState::default()));
-    static OVERVIEW_HIGHLIGHT: Cell<usize> = Cell::new(0);
-    static SIDE_TAB_REVEAL: Cell<Option<(usize, usize, i32)>> = Cell::new(None);
+    static OVERVIEW_HIGHLIGHT: Cell<Option<usize>> = Cell::new(None);
+    static SIDE_TAB_REVEAL: Cell<Option<(usize, usize)>> = Cell::new(None);
 }
 
 fn side_tab_scroll() -> Rc<RefCell<ScrollState>> {
     SIDE_TAB_SCROLL.with(Rc::clone)
+}
+
+/// Reset the session-only tab-strip offset. Preview and test scenes share the
+/// process-wide strip state, so a scene that starts at the strip's end must be
+/// able to put it back at the start before its own measuring frame.
+#[doc(hidden)]
+pub fn preview_reset_side_tab_scroll() {
+    side_tab_scroll().borrow_mut().reset();
+    SIDE_TAB_REVEAL.with(|last| last.set(None));
+}
+
+/// Move the real tab-strip offset to `fraction` of its measured scroll range.
+/// Previews use it after the measuring frame to render the overflowed strip
+/// scrolled to its end; the paint code reads the same state a wheel would move.
+#[doc(hidden)]
+pub fn preview_scroll_side_tabs_to(fraction: f32) {
+    let scroll = side_tab_scroll();
+    let mut state = scroll.borrow_mut();
+    let max = state.max_offset();
+    state.scroll_by(max * fraction.clamp(0.0, 1.0));
 }
 
 fn overview_scroll() -> Rc<RefCell<ScrollState>> {
@@ -267,9 +329,9 @@ pub fn build_chrome_row(
             } else {
                 "panel-left-outline"
             })
-                .with_size(CONTROL_ICON_SIZE)
-                .with_theme_color(ColorToken::Text, app)
-                .finish(),
+            .with_size(CONTROL_ICON_SIZE)
+            .with_theme_color(ColorToken::Text, app)
+            .finish(),
         )
         .with_size(CONTROL_BUTTON_SIZE)
         .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
@@ -289,7 +351,11 @@ pub fn build_chrome_row(
     let back_glyph = Icon::new("arrow-left")
         .with_size(ARROW_ICON_SIZE)
         .with_theme_color(
-            if state.can_nav_back { ColorToken::Text } else { ColorToken::Muted },
+            if state.can_nav_back {
+                ColorToken::Text
+            } else {
+                ColorToken::Muted
+            },
             app,
         )
         .finish();
@@ -310,7 +376,11 @@ pub fn build_chrome_row(
     let forward_glyph = Icon::new("arrow-right")
         .with_size(ARROW_ICON_SIZE)
         .with_theme_color(
-            if state.can_nav_forward { ColorToken::Text } else { ColorToken::Muted },
+            if state.can_nav_forward {
+                ColorToken::Text
+            } else {
+                ColorToken::Muted
+            },
             app,
         )
         .finish();
@@ -448,13 +518,7 @@ pub fn build_chrome_row(
         let natural_width = if shown.is_empty() {
             20.0
         } else {
-            advance_width(
-                &shown,
-                14.5,
-                FontWeight::Regular,
-                FontFamily::System,
-                false,
-            ) + 20.0
+            advance_width(&shown, 14.5, FontWeight::Regular, FontFamily::System, false) + 20.0
         };
         let editor_width = natural_width.min(box_max);
         let editor = ConstrainedBox::new(editor)
@@ -709,14 +773,14 @@ pub fn build_chrome_row(
                 .with_theme_color(ColorToken::Text, app)
                 .finish(),
         )
-            .with_size(CONTROL_BUTTON_SIZE)
-            .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
-            .with_active(overview_active)
-            .with_on_click(move || {
-                let mut open = toggle_overview.borrow_mut();
-                *open = !*open;
-            })
-            .finish(),
+        .with_size(CONTROL_BUTTON_SIZE)
+        .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
+        .with_active(overview_active)
+        .with_on_click(move || {
+            let mut open = toggle_overview.borrow_mut();
+            *open = !*open;
+        })
+        .finish(),
         "Overview",
     )
     .with_position(TooltipPosition::Below)
@@ -868,13 +932,9 @@ pub fn build_chrome_row(
             .finish();
         let row = Container::new(row)
             .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
-            .with_border(
-                Border::bottom(1.0).with_border_color(app.theme.color(ColorToken::Border)),
-            )
+            .with_border(Border::bottom(1.0).with_border_color(app.theme.color(ColorToken::Border)))
             .finish();
-        return ConstrainedBox::new(row)
-            .with_height(CHROME_HEIGHT)
-            .finish();
+        return ConstrainedBox::new(row).with_height(CHROME_HEIGHT).finish();
     }
     if panel_open {
         let maximized = panel_maximized;
@@ -895,13 +955,7 @@ pub fn build_chrome_row(
             // until that path stops stealing the clicks.
             // No scroll container between the pointer and the chips: the row
             // is laid out directly in the bar so the chips own every press.
-            let chips = side_tabs::build_tab_strip(app, state, actions);
-            Flex::row()
-                .with_main_axis_size(MainAxisSize::Max)
-                .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                .with_child(Expanded::new(chips).finish())
-                .with_child(side_tab_add_menu(app, state, actions))
-                .finish()
+            TabStripScroller::new(app, state, actions).finish()
         } else {
             // With no open tab the panel shows the Overview menu in its body;
             // the "+" is not part of the bar in that state.
@@ -949,13 +1003,22 @@ pub fn build_chrome_row(
         )
         .with_position(TooltipPosition::Below)
         .finish();
+        // The window controls are one trailing group. The tab strip's
+        // section ends on the group's leading edge, so when the chips
+        // overflow the `+` measures its exact 30 pt gap from that edge.
+        let trailing_group = Flex::row()
+            .with_main_axis_size(MainAxisSize::Min)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(CONTROL_SPACING)
+            .with_child(max_button)
+            .with_child(close_button)
+            .finish();
         let side_section = Flex::row()
             .with_main_axis_size(MainAxisSize::Max)
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
-            .with_spacing(CONTROL_SPACING)
+            .with_spacing(0.0)
             .with_child(Expanded::new(tab_strip).finish())
-            .with_child(max_button)
-            .with_child(close_button)
+            .with_child(trailing_group)
             .finish();
         let side_section = Container::new(side_section)
             .with_padding(EdgeInsets::new(
@@ -995,7 +1058,7 @@ pub fn build_chrome_row(
         let side_section_width = if maximized {
             content_width
         } else {
-            (window_width - boundary_x - (TOPBAR_SPLIT_HIT - 4.0)).max(0.0)
+            (window_width - boundary_x - SIDE_SECTION_LEFT_OFFSET).max(0.0)
         };
         // The first frame (and a headless test) can build before the window
         // measures itself: fall back to the flexible section until the width is
@@ -1263,7 +1326,12 @@ impl Element for TopbarSplitSeparator {
             let height = (CHROME_CONTENT_HEIGHT - inset * 2.0).max(1.0);
             let top = origin.y + (CHROME_HEIGHT - height) / 2.0;
             renderer.fill_rounded_rect(
-                rectf(origin.x + (size.x - SEPARATOR_WIDTH) / 2.0, top, SEPARATOR_WIDTH, height),
+                rectf(
+                    origin.x + (size.x - SEPARATOR_WIDTH) / 2.0,
+                    top,
+                    SEPARATOR_WIDTH,
+                    height,
+                ),
                 self.app_rule,
                 0.0,
             );
@@ -1308,14 +1376,15 @@ impl Element for TopbarSplitSeparator {
                 // The tree is rebuilt every frame, so the drag is derived from
                 // the global pointer state and the live boundary, not from a
                 // field that a repaint would reset.
-                let ratio = (self.ratio + (origin.x() - position.x) / self.span)
-                    .clamp(0.25, 0.75);
+                let ratio = (self.ratio + (origin.x() - position.x) / self.span).clamp(0.25, 0.75);
                 self.ratio = ratio;
                 self.dragging = true;
                 (self.on_move.borrow_mut())(ratio);
                 return true;
             }
-            DispatchedEvent::MouseUp { button, .. } if *button == BUTTON_PRIMARY && self.dragging => {
+            DispatchedEvent::MouseUp { button, .. }
+                if *button == BUTTON_PRIMARY && self.dragging =>
+            {
                 self.dragging = false;
                 (self.on_end.borrow_mut())();
                 return true;
@@ -1400,7 +1469,7 @@ fn truncate_label(text: &str, max_chars: usize) -> String {
 /// The chip strip's width measurements, used to reveal the tab the state says
 /// is selected. These mirror `side_tabs.rs`'s chip geometry: the strip measures
 /// each chip at its natural label width, then clips and offsets the whole row.
-const TAB_STRIP_GAP: f32 = 4.0;
+pub const TAB_STRIP_GAP: f32 = 4.0;
 /// The chip row's height: the strip centres it on the bar's middle line.
 const TAB_STRIP_CHIP_HEIGHT: f32 = 30.0;
 
@@ -1415,22 +1484,29 @@ struct TabStripScroller {
     widths: Vec<f32>,
     active: usize,
     tabs: usize,
-    indices: Vec<usize>,
-    on_reorder: Rc<RefCell<dyn FnMut(SideTabAction)>>,
-    drag: Option<(f32, usize, usize)>,
     scroll: Rc<RefCell<ScrollState>>,
     size: Option<Vector2F>,
     origin: Option<Point>,
     scroll_size: Vector2F,
+    overflow: bool,
+    pointer: Option<Vector2F>,
 }
 
-/// The gap between the chips' viewport and the fixed `+` control.
+/// The gap between the chips' viewport and the fixed `+` control while the
+/// chips still fit.
 const TAB_STRIP_ADD_GAP: f32 = 4.0;
+/// 1288: when the chips overflow, the `+` keeps EXACTLY this distance from the
+/// trailing window-control group (maximize + toggle). The strip's own trailing
+/// edge is the group's leading edge, so the `+` is placed 30 pt in from it.
+pub const TAB_STRIP_TRAILING_GAP: f32 = 30.0;
+/// The width of the mask that dissolves the trailing, partially clipped chip
+/// into the bar. It is clipped to the chips' own viewport, so it can never
+/// paint over the fixed `+` or the window controls to its right.
+pub const TAB_STRIP_FADE_WIDTH: f32 = 24.0;
 
 impl TabStripScroller {
     fn new(app: &AppContext, state: &UiSnapshot, actions: &UiActions) -> Self {
         let mut widths = Vec::new();
-        let mut indices = Vec::new();
         let mut active = 0;
         for (index, kind) in state.side_tabs.iter().enumerate() {
             if matches!(*kind, SideTabKind::Overview | SideTabKind::NewTab) {
@@ -1439,23 +1515,24 @@ impl TabStripScroller {
             if index == state.active_side_tab {
                 active = widths.len();
             }
-            let label_text = if *kind == SideTabKind::FileTab {
+            let label_text: String = if *kind == SideTabKind::FileTab {
                 state
                     .side_file_tab
                     .as_deref()
-                    .map(|path| path.rsplit('/').next().unwrap_or(path))
-                    .unwrap_or("File")
+                    .map(|path| path.rsplit('/').next().unwrap_or(path).to_string())
+                    .unwrap_or_else(|| "File".to_string())
+            } else if *kind == SideTabKind::Browser {
+                browser_tab_label(state)
             } else {
-                kind.title()
+                kind.title().to_string()
             };
             let label = advance_width(
-                label_text,
+                &label_text,
                 12.5,
                 FontWeight::Medium,
                 FontFamily::System,
                 false,
             );
-            indices.push(index);
             // The same function the chip element lays itself out with: the
             // close x overlays the label and adds no width, so the measuring
             // pass and the painted chip cannot drift apart.
@@ -1464,10 +1541,9 @@ impl TabStripScroller {
         let tabs = widths.len();
         let scroll = side_tab_scroll();
         // Only the chips live inside the clipped, scrollable viewport. The `+`
-        // control is a sibling OUTSIDE it: it keeps its place right beside the
-        // visible chips until the room runs out, and its add menu is never
-        // clipped by the strip's viewport (it used to scroll out of view and
-        // paint behind the window controls).
+        // is a sibling OUTSIDE it: while there is room it sits immediately
+        // after the last chip; when the row overflows it stops exactly 30 pt
+        // before the window controls and the chips clip/scroll behind it.
         let scrollable = Scrollable::new(
             side_tabs::build_tab_strip(app, state, actions),
             Axis::Horizontal,
@@ -1480,14 +1556,17 @@ impl TabStripScroller {
             widths,
             active,
             tabs,
-            indices,
-            on_reorder: actions.on_side_tab.clone(),
-            drag: None,
             scroll,
             size: None,
             origin: None,
             scroll_size: Vector2F::zero(),
+            overflow: false,
+            pointer: None,
         }
+    }
+
+    fn finish(self) -> Box<dyn Element> {
+        Box::new(self)
     }
 
     /// The natural width of the chip row, gaps included.
@@ -1508,7 +1587,10 @@ impl TabStripScroller {
         // atlas rounds advances). Quantise it, so a manual horizontal scroll
         // is not mistaken for a selection change and snapped back to the
         // selected chip every frame.
-        let key = (self.active, self.tabs, viewport.round() as i32);
+        // Only a selection change re-reveals. A viewport that settles a few
+        // points after the first frame (or a live resize) must not snap a
+        // manual horizontal scroll back to the selected chip.
+        let key = (self.active, self.tabs);
         let already = SIDE_TAB_REVEAL.with(|last| last.get() == Some(key));
         if already {
             return;
@@ -1533,24 +1615,39 @@ impl TabStripScroller {
             state.scroll_by(target - current);
         }
     }
-}
 
-impl TabStripScroller {
-    /// The visual chip index under `x`, relative to the strip origin.
-    fn chip_at(&self, x: f32) -> Option<usize> {
-        let mut left = -self.scroll.borrow().offset();
-        for (index, width) in self.widths.iter().enumerate() {
-            if x >= left && x < left + width {
-                return Some(index);
-            }
-            left += width + TAB_STRIP_GAP;
+    /// The trailing mask, in window coordinates, while chips remain clipped
+    /// past the viewport's right edge. It is derived from the measured chip row
+    /// and the real scroll offset: no overflow (the row fits) and the end of
+    /// the row (nothing left to scroll to) both return `None`, so the fade is
+    /// never permanent. It spans the chips' own clipped viewport only, never
+    /// the fixed `+` or the window controls.
+    fn trailing_fade_rect(&self, origin: Vector2F, chips_y: f32) -> Option<RectF> {
+        if !self.overflow || self.scroll_size.x <= 0.0 {
+            return None;
         }
-        None
+        let offset = self.scroll.borrow().painted_offset();
+        let max = self.scroll.borrow().max_offset();
+        if max - offset <= 0.5 {
+            return None;
+        }
+        let width = TAB_STRIP_FADE_WIDTH.min(self.scroll_size.x);
+        Some(rectf(
+            origin.x + self.scroll_size.x - width,
+            chips_y,
+            width,
+            self.scroll_size.y,
+        ))
     }
 
-    fn chip_left(&self, index: usize) -> f32 {
-        let widths: f32 = self.widths.iter().take(index).sum();
-        -self.scroll.borrow().offset() + widths + TAB_STRIP_GAP * index as f32
+    fn pointer_inside(&self, position: Vector2F) -> bool {
+        let Some(origin) = self.origin else {
+            return false;
+        };
+        position.x >= origin.x()
+            && position.x <= origin.x() + self.scroll_size.x
+            && position.y >= origin.y()
+            && position.y <= origin.y() + self.size.map(|size| size.y).unwrap_or(0.0)
     }
 }
 
@@ -1570,7 +1667,17 @@ impl Element for TabStripScroller {
         // Chips centre on the bar's own middle line: the scroll viewport is the
         // chip row's height, not the full strip.
         let chips_height = TAB_STRIP_CHIP_HEIGHT.min(height);
-        let viewport_width = (constraint.max.x - add_size.x - TAB_STRIP_ADD_GAP).max(0.0);
+        let available = constraint.max.x.max(0.0);
+        let trailing_room = add_size.x + TAB_STRIP_ADD_GAP + TAB_STRIP_TRAILING_GAP;
+        let trailing = if available >= trailing_room {
+            TAB_STRIP_TRAILING_GAP
+        } else {
+            0.0
+        };
+        let viewport_limit = (available - add_size.x - TAB_STRIP_ADD_GAP - trailing).max(0.0);
+        let natural = self.chips_width();
+        self.overflow = natural > viewport_limit + 0.5;
+        let viewport_width = natural.min(viewport_limit);
         self.scroll_size = self.scrollable.layout(
             SizeConstraint::new(
                 vec2f(viewport_width, chips_height),
@@ -1580,10 +1687,15 @@ impl Element for TabStripScroller {
             app,
         );
         self.reveal_selected(self.scroll_size.x);
-        let size = vec2f(
-            (self.scroll_size.x + TAB_STRIP_ADD_GAP + add_size.x).min(constraint.max.x),
-            height,
-        );
+        // While the chips fit, the row ends immediately after the `+`; when
+        // they overflow it takes the whole section so the `+` can stop 30 pt
+        // short of the trailing controls.
+        let width = if self.overflow {
+            available
+        } else {
+            (self.scroll_size.x + TAB_STRIP_ADD_GAP + add_size.x).min(available)
+        };
+        let size = vec2f(width, height);
         self.size = Some(size);
         size
     }
@@ -1593,20 +1705,23 @@ impl Element for TabStripScroller {
         let size = self.size.unwrap_or(Vector2F::zero());
         let chips_y = origin.y + ((size.y - self.scroll_size.y) / 2.0).max(0.0);
         self.scrollable.paint(vec2f(origin.x, chips_y), ctx, app);
-        if let Some((_, _, target)) = self.drag {
+        // The chips are clipped by the viewport, so the trailing one would end
+        // in a sharp cut. Paint the bar's own material over the last band of
+        // the viewport, ramping to opaque at its edge: the chip's fill and label
+        // dissolve into the bar instead. It is painted after the clipped row
+        // and before the `+`, and its rect stops at the viewport edge, so the
+        // add control and the window controls are untouched.
+        if let Some(fade) = self.trailing_fade_rect(vec2f(origin.x, origin.y), chips_y) {
             if let Some(renderer) = ctx.renderer.as_mut() {
-                let x = origin.x + self.chip_left(target) - TAB_STRIP_GAP / 2.0;
-                renderer.fill_rect(
-                    rectf(x, origin.y + 4.0, 2.0, self.scroll_size.y - 8.0),
-                    app.theme.color(ColorToken::Accent),
-                );
+                renderer.fill_rect_fade_left(fade, app.theme.color(ColorToken::Surface), 0.0);
             }
         }
         let add_size = self.add.size().unwrap_or(Vector2F::zero());
-        // The + sits right beside the visible chips; only when they overflow
-        // the viewport is it pushed to the viewport's fixed trailing edge.
-        let room = (size.x - add_size.x - TAB_STRIP_ADD_GAP).max(0.0);
-        let add_x = origin.x + self.chips_width().min(room) + TAB_STRIP_ADD_GAP;
+        let add_x = if self.overflow {
+            (origin.x + size.x - TAB_STRIP_TRAILING_GAP - add_size.x).max(origin.x)
+        } else {
+            origin.x + self.scroll_size.x + TAB_STRIP_ADD_GAP
+        };
         self.add.paint(
             vec2f(add_x, origin.y + (size.y - add_size.y) / 2.0),
             ctx,
@@ -1628,83 +1743,29 @@ impl Element for TabStripScroller {
         ctx: &mut EventContext,
         app: &AppContext,
     ) -> bool {
-        if let DispatchedEvent::MouseDown { position, button } = event {
-            if *button == 0 {
-                if let Some(origin) = self.origin {
-                    let x = position.x - origin.x();
-                    if x >= 0.0 && x <= self.scroll_size.x {
-                        if let Some(index) = self.chip_at(x) {
-                            self.drag = Some((x, index, index));
-                            let _ = self.scrollable.dispatch_event(event, ctx, app);
-                            return true;
-                        }
-                    }
-                }
-            }
+        if let DispatchedEvent::MouseMove { position } = event {
+            self.pointer = Some(*position);
         }
-        if let Some((start, from, _target)) = self.drag {
-            match event {
-                DispatchedEvent::MouseMove { position } => {
-                    if let Some(origin) = self.origin {
-                        let x = position.x - origin.x();
-                        // A real click carries a little pointer jitter. Keep it
-                        // a click until the pointer is clearly dragging, or a
-                        // chip would reorder instead of switching content.
-                        let mut target = if (x - start).abs() > 4.0 {
-                            self.tabs.saturating_sub(1)
-                        } else {
-                            from
-                        };
-                        if (x - start).abs() > 4.0 {
-                            for index in 0..self.tabs {
-                                if x < self.chip_left(index) + self.widths[index] / 2.0 {
-                                    target = index;
-                                    break;
-                                }
-                            }
-                        }
-                        self.drag = Some((start, from, target));
-                        return true;
-                    }
-                }
-                DispatchedEvent::MouseUp { position, .. } => {
-                    if let Some((_, from, to)) = self.drag.take() {
-                        if from != to {
-                            let from_state = self.indices.get(from).copied();
-                            let to_state = self.indices.get(to).copied();
-                            if let (Some(from_state), Some(to_state)) = (from_state, to_state) {
-                                (self.on_reorder.borrow_mut())(SideTabAction::Reorder(
-                                    from_state, to_state,
-                                ));
-                            }
-                            return true;
-                        }
-                        // A press and release on one chip is a CLICK: select it
-                        // here, not only through the chip's own handler (which
-                        // the strip's press path can swallow). A release in the
-                        // chip's trailing close zone closes it instead.
-                        if let Some(state_index) = self.indices.get(from).copied() {
-                            let x = self
-                                .origin
-                                .map(|origin| position.x - origin.x())
-                                .unwrap_or(0.0);
-                            let right = self.chip_left(from)
-                                + self.widths.get(from).copied().unwrap_or(0.0);
-                            let close_from = right - side_tabs::close_inset_from_right();
-                            if x >= close_from {
-                                (self.on_reorder.borrow_mut())(SideTabAction::Close(state_index));
-                            } else {
-                                (self.on_reorder.borrow_mut())(SideTabAction::Select(state_index));
-                            }
-                            return true;
-                        }
-                    }
-                }
-                _ => {}
+        // A press outside the clipped viewport belongs to the `+`, never to a
+        // chip the strip has scrolled out of sight.
+        let pointer_inside = match event {
+            DispatchedEvent::MouseDown { position, .. }
+            | DispatchedEvent::MouseUp { position, .. } => self.pointer_inside(*position),
+            _ => self
+                .pointer
+                .map(|position| self.pointer_inside(position))
+                .unwrap_or(false),
+        };
+        if pointer_inside
+            || !matches!(event, DispatchedEvent::Scroll { .. })
+                && !matches!(
+                    event,
+                    DispatchedEvent::MouseDown { .. } | DispatchedEvent::MouseUp { .. }
+                )
+        {
+            if self.scrollable.dispatch_event(event, ctx, app) {
+                return true;
             }
-        }
-        if self.scrollable.dispatch_event(event, ctx, app) {
-            return true;
         }
         self.add.dispatch_event(event, ctx, app)
     }
@@ -1826,18 +1887,12 @@ impl OverviewPopover {
         let anchor = *self.anchor.borrow();
         let Some(window) = self.window else {
             return match anchor {
-                Some(anchor) => vec2f(
-                    anchor.max_x() - size.x,
-                    anchor.max_y() + popover::GAP,
-                ),
+                Some(anchor) => vec2f(anchor.max_x() - size.x, anchor.max_y() + popover::GAP),
                 None => vec2f(0.0, CHROME_HEIGHT + popover::GAP),
             };
         };
         let (x, y) = match anchor {
-            Some(anchor) => (
-                anchor.max_x() - size.x,
-                anchor.max_y() + popover::GAP,
-            ),
+            Some(anchor) => (anchor.max_x() - size.x, anchor.max_y() + popover::GAP),
             None => (
                 window.x - size.x - popover::EDGE_MARGIN,
                 CHROME_HEIGHT + popover::GAP,
@@ -1853,7 +1908,7 @@ impl OverviewPopover {
 
     fn close(&self) {
         (self.on_close.borrow_mut())();
-        OVERVIEW_HIGHLIGHT.with(|highlight| highlight.set(0));
+        OVERVIEW_HIGHLIGHT.with(|highlight| highlight.set(None));
         overview_scroll().borrow_mut().reset();
     }
 
@@ -1879,10 +1934,19 @@ impl OverviewPopover {
                 if len == 0 {
                     return true;
                 }
-                let delta = if key == "ArrowDown" { 1 } else { -1 };
-                let current = OVERVIEW_HIGHLIGHT.with(Cell::get).min(len - 1) as isize;
-                let next = (current + delta).rem_euclid(len as isize) as usize;
-                OVERVIEW_HIGHLIGHT.with(|highlight| highlight.set(next));
+                let down = key == "ArrowDown";
+                let next = match OVERVIEW_HIGHLIGHT.with(Cell::get) {
+                    Some(current) => {
+                        let current = current.min(len - 1) as isize;
+                        let delta = if down { 1 } else { -1 };
+                        (current + delta).rem_euclid(len as isize) as usize
+                    }
+                    // No row is highlighted on open: the first Down starts at
+                    // the top, the first Up at the bottom.
+                    None if down => 0,
+                    None => len - 1,
+                };
+                OVERVIEW_HIGHLIGHT.with(|highlight| highlight.set(Some(next)));
                 true
             }
             "Enter" => {
@@ -1890,8 +1954,12 @@ impl OverviewPopover {
                 if len == 0 {
                     return true;
                 }
-                let index = OVERVIEW_HIGHLIGHT.with(Cell::get).min(len - 1);
-                let action = &self.actions[index];
+                // Opening the popover highlights nothing; Enter before the
+                // pointer or a key highlights a row does nothing.
+                let Some(index) = OVERVIEW_HIGHLIGHT.with(Cell::get) else {
+                    return true;
+                };
+                let action = &self.actions[index.min(len - 1)];
                 (action.run.borrow_mut())();
                 if action.closes {
                     self.close();
@@ -1913,7 +1981,7 @@ impl Element for OverviewPopover {
         self.window = constraint.max.x.is_finite().then_some(constraint.max);
         if !*self.open.borrow() {
             self.pointer_inside = false;
-            OVERVIEW_HIGHLIGHT.with(|highlight| highlight.set(0));
+            OVERVIEW_HIGHLIGHT.with(|highlight| highlight.set(None));
             overview_scroll().borrow_mut().reset();
             self.size = None;
             return Vector2F::zero();
@@ -2307,20 +2375,20 @@ struct OverviewSeeAll {
     ink: Box<dyn Element>,
     padding: EdgeInsets,
     on_click: Rc<RefCell<dyn FnMut()>>,
+    focused: bool,
     pressed: bool,
     size: Option<Vector2F>,
     origin: Option<Point>,
 }
 
 impl OverviewSeeAll {
-    fn new(app: &AppContext, expanded: bool, on_click: impl FnMut() + 'static) -> Self {
-        let label = if expanded { "See less" } else { "See all" };
-        let muted = Text::new(label)
+    fn new(app: &AppContext, on_click: impl FnMut() + 'static) -> Self {
+        let muted = Text::new("See all")
             .with_font_size(popover::EMPTY_SIZE)
             .with_theme_color(ColorToken::Muted, app)
             .with_max_lines(1)
             .finish();
-        let ink = Text::new(label)
+        let ink = Text::new("See all")
             .with_font_size(popover::EMPTY_SIZE)
             .with_theme_color(ColorToken::Text, app)
             .with_max_lines(1)
@@ -2332,10 +2400,16 @@ impl OverviewSeeAll {
             // space to its right and below keeps a comfortable target.
             padding: EdgeInsets::new(0.0, 4.0, popover::ROW_PADDING_X, 4.0),
             on_click: Rc::new(RefCell::new(on_click)),
+            focused: false,
             pressed: false,
             size: None,
             origin: None,
         }
+    }
+
+    fn with_focused(mut self, focused: bool) -> Self {
+        self.focused = focused;
+        self
     }
 
     fn finish(self) -> Box<dyn Element> {
@@ -2372,10 +2446,25 @@ impl Element for OverviewSeeAll {
         let bounds = self.bounds();
         let hovered = bounds.is_some_and(|bounds| ctx.hovered(bounds));
         let at = vec2f(origin.x + self.padding.left, origin.y + self.padding.top);
-        if hovered {
+        if hovered || self.focused {
             self.ink.paint(at, ctx, app);
         } else {
             self.muted.paint(at, ctx, app);
+        }
+        if self.focused {
+            if let (Some(renderer), Some(bounds)) = (ctx.renderer.as_mut(), bounds) {
+                renderer.stroke_rect(
+                    rectf(
+                        bounds.min_x() + 1.0,
+                        bounds.min_y() + 1.0,
+                        bounds.width() - 2.0,
+                        bounds.height() - 2.0,
+                    ),
+                    app.theme.color(ColorToken::Focus),
+                    2.0,
+                    SIDEBAR_ROW_RADIUS,
+                );
+            }
         }
     }
 
@@ -2416,6 +2505,14 @@ impl Element for OverviewSeeAll {
                     false
                 }
             }
+            // 1424: the root's Tab cycle focuses this control; Enter/Space is
+            // its keyboard activation, matching the click.
+            DispatchedEvent::KeyDown { key, .. }
+                if self.focused && matches!(key.as_str(), "Enter" | " " | "Space") =>
+            {
+                (self.on_click.borrow_mut())();
+                true
+            }
             _ => false,
         }
     }
@@ -2448,7 +2545,7 @@ fn build_overview_popover_content(
         app,
         "review-file",
         "Review",
-        flat.len() == highlight,
+        Some(flat.len()) == highlight,
         review,
         true,
         Rc::clone(&on_close),
@@ -2462,7 +2559,7 @@ fn build_overview_popover_content(
         app,
         "file",
         "Files",
-        flat.len() == highlight,
+        Some(flat.len()) == highlight,
         files,
         true,
         Rc::clone(&on_close),
@@ -2476,7 +2573,7 @@ fn build_overview_popover_content(
         app,
         "terminal-square",
         "Terminal",
-        flat.len() == highlight,
+        Some(flat.len()) == highlight,
         terminal,
         true,
         Rc::clone(&on_close),
@@ -2502,7 +2599,7 @@ fn build_overview_popover_content(
             "Background Tasks",
             tasks.len(),
             tasks_collapsed,
-            flat.len() == highlight,
+            Some(flat.len()) == highlight,
             OVERVIEW_TASKS_KEY,
             Rc::clone(&on_toggle_section),
         );
@@ -2537,7 +2634,7 @@ fn build_overview_popover_content(
             "Subagents",
             subagents.len(),
             subagents_collapsed,
-            flat.len() == highlight,
+            Some(flat.len()) == highlight,
             OVERVIEW_SUBAGENTS_KEY,
             Rc::clone(&on_toggle_section),
         );
@@ -2555,7 +2652,7 @@ fn build_overview_popover_content(
                 let run: Rc<RefCell<dyn FnMut()>> = Rc::new(RefCell::new(move || {
                     (on_open.borrow_mut())(active, child.clone())
                 }));
-                let selected = flat.len() == highlight;
+                let selected = Some(flat.len()) == highlight;
                 let (row, action) = overview_action_row(
                     app,
                     "message-plus-square",
@@ -2577,7 +2674,7 @@ fn build_overview_popover_content(
         "Workflows",
         state.workflows.len(),
         workflows_collapsed,
-        flat.len() == highlight,
+        Some(flat.len()) == highlight,
         OVERVIEW_WORKFLOWS_KEY,
         Rc::clone(&on_toggle_section),
     );
@@ -2593,7 +2690,7 @@ fn build_overview_popover_content(
                 let on_workflows = actions.on_workflows.clone();
                 let run: Rc<RefCell<dyn FnMut()>> =
                     Rc::new(RefCell::new(move || (on_workflows.borrow_mut())()));
-                let selected = flat.len() == highlight;
+                let selected = Some(flat.len()) == highlight;
                 let (row, action) = overview_action_row(
                     app,
                     "workflow",
@@ -2648,6 +2745,16 @@ pub fn build_side_panel(
     // The panel's starting surface is Overview itself — the launcher with its
     // search input — never a separate static "Start" list.
     let start_surface = add_open || state.side_tabs.is_empty();
+    // 1289: the file surface (its tab and the tree beside the code) sits on
+    // the app's own `Bg` material, not the side panel's `ContentBg` and not
+    // the tree's old `Surface`. The viewer and the tree are one continuous
+    // page, so they use the same background.
+    let file_surface = !start_surface && matches!(kind, SideTabKind::FileTab | SideTabKind::Files);
+    let panel_bg = if file_surface {
+        ColorToken::Bg
+    } else {
+        ColorToken::ContentBg
+    };
     let content: Box<dyn Element> = if start_surface {
         build_overview_content(app, state, actions)
     } else {
@@ -2766,44 +2873,43 @@ pub fn build_side_panel(
     };
     // AF: every tab except Review (which already owns its row) gets its own
     // 1 pt-separated topbar inside the panel content.
-    let content: Box<dyn Element> =
-        if kind == SideTabKind::Review
-            || kind == SideTabKind::Browser
-            || kind == SideTabKind::Overview
-            || start_surface
-        {
-            content
-        } else {
-            let topbar = side_tab_topbar(app, state, actions, kind);
-            // The Agent tab shares the main chat's own pane frame: the outer
-            // area gauge plus the pane card's gutter, and nothing more. The
-            // old `+ 8` was an Agent-only inner inset, which pushed its
-            // composer up and in from the lane the main composer uses: the
-            // two inputs no longer met on the same bottom or side edges.
-            let inner_pad = match kind {
-                SideTabKind::Terminal => EdgeInsets::new(0.0, 0.0, 0.0, 0.0),
-                // The Agent tab is the main chat surface in the panel: the
-                // pane content is flush to the panel edges, exactly like a
-                // main pane, so its composer shares the main composer's
-                // baseline. No second inner frame.
-                SideTabKind::Agent => EdgeInsets::new(0.0, 0.0, 0.0, 0.0),
-                // The file tab owns its own 6 px markdown inset and a flush
-                // tree column; the tab wrapper must not add a second frame.
-                SideTabKind::FileTab => EdgeInsets::new(0.0, 0.0, 0.0, 0.0),
-                _ => EdgeInsets::uniform(
-                    crate::ui::panes::PANE_AREA_INSET + crate::ui::panes::PANE_INSET + 8.0,
-                ),
-            };
-            let mut column = Flex::column()
-                .with_main_axis_size(MainAxisSize::Max)
-                .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-                .with_child(topbar)
-                .with_child(Divider::horizontal().finish());
-            column = column.with_child(
-                Expanded::new(Container::new(content).with_padding(inner_pad).finish()).finish(),
-            );
-            column.finish()
+    let content: Box<dyn Element> = if kind == SideTabKind::Review
+        || kind == SideTabKind::Browser
+        || kind == SideTabKind::Overview
+        || start_surface
+    {
+        content
+    } else {
+        let topbar = side_tab_topbar(app, state, actions, kind);
+        // The Agent tab shares the main chat's own pane frame: the outer
+        // area gauge plus the pane card's gutter, and nothing more. The
+        // old `+ 8` was an Agent-only inner inset, which pushed its
+        // composer up and in from the lane the main composer uses: the
+        // two inputs no longer met on the same bottom or side edges.
+        let inner_pad = match kind {
+            SideTabKind::Terminal => EdgeInsets::new(0.0, 0.0, 0.0, 0.0),
+            // The Agent tab is the main chat surface in the panel: the
+            // pane content is flush to the panel edges, exactly like a
+            // main pane, so its composer shares the main composer's
+            // baseline. No second inner frame.
+            SideTabKind::Agent => EdgeInsets::new(0.0, 0.0, 0.0, 0.0),
+            // The file tab owns its own 6 px markdown inset and a flush
+            // tree column; the tab wrapper must not add a second frame.
+            SideTabKind::FileTab => EdgeInsets::new(0.0, 0.0, 0.0, 0.0),
+            _ => EdgeInsets::uniform(
+                crate::ui::panes::PANE_AREA_INSET + crate::ui::panes::PANE_INSET + 8.0,
+            ),
         };
+        let mut column = Flex::column()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_child(topbar)
+            .with_child(Divider::horizontal().finish());
+        column = column.with_child(
+            Expanded::new(Container::new(content).with_padding(inner_pad).finish()).finish(),
+        );
+        column.finish()
+    };
     // A horizontal swipe on the content steps the strip; vertical travel goes
     // to the mounted surface unchanged.
     // Tab switching is a mouse gesture: the content no longer eats horizontal
@@ -2824,13 +2930,14 @@ pub fn build_side_panel(
     // the main card (which crosses under it by the canceled gutter).
     let inset = crate::ui::panes::PANE_AREA_INSET + crate::ui::panes::PANE_INSET;
     let body = Container::new(body)
-        .with_background(Fill::Solid(app.theme.color(ColorToken::ContentBg)))
+        .with_background(Fill::Solid(app.theme.color(panel_bg)))
         .finish();
     // The side panel is its own black surface (agent, terminal, files and
     // review tabs all sit on `Bg`), so it reads apart from the grey sidebar and
-    // topbar material.
+    // topbar material. The file tab is explicitly `Bg` (1289); every other
+    // surface keeps the panel's `ContentBg`.
     Container::new(body)
-        .with_background(Fill::Solid(app.theme.color(ColorToken::ContentBg)))
+        .with_background(Fill::Solid(app.theme.color(panel_bg)))
         .finish()
 }
 
@@ -2842,6 +2949,11 @@ fn build_overview_content(
     state: &UiSnapshot,
     actions: &UiActions,
 ) -> Box<dyn Element> {
+    // 1424: "See all" opens the section's own full page; Back returns to the
+    // launcher with its folded last-four lists intact.
+    if let Some(key) = state.overview_section_page.as_deref() {
+        return build_overview_section_page(app, state, actions, key);
+    }
     let pane = state.pane_chat.get(&state.active_pane_id);
     let on_search_change = actions.on_global_search_change.clone();
     let on_search_focus = actions.on_global_search_focus_change.clone();
@@ -2889,22 +3001,19 @@ fn build_overview_content(
         })
         .collect();
     let on_toggle_section = actions.on_toggle_overview_section.clone();
-    let customize = PopupMenu::new(
-        button_small(app, "sliders", "Customize Sections"),
-        items,
-    )
-    .with_title("Customize Sections")
-    .with_keep_open()
-    .with_open(side_panel_menu_open())
-    .with_menu_id("chrome.overview-sections")
-    .with_position(PopupMenuPosition::BelowEnd)
-    .with_max_height(popover::max_height(state.window_size.y))
-    .with_on_select(move |index| {
-        if let Some(title) = SECTION_TITLES.get(index) {
-            (on_toggle_section.borrow_mut())((*title).to_string());
-        }
-    })
-    .finish();
+    let customize = PopupMenu::new(button_small(app, "sliders", "Customize Sections"), items)
+        .with_title("Customize Sections")
+        .with_keep_open()
+        .with_open(side_panel_menu_open())
+        .with_menu_id("chrome.overview-sections")
+        .with_position(PopupMenuPosition::BelowEnd)
+        .with_max_height(popover::max_height(state.window_size.y))
+        .with_on_select(move |index| {
+            if let Some(title) = SECTION_TITLES.get(index) {
+                (on_toggle_section.borrow_mut())((*title).to_string());
+            }
+        })
+        .finish();
     let search_row = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
@@ -2966,8 +3075,7 @@ fn build_overview_content(
                     .collect();
                 if !questions.is_empty() {
                     found = true;
-                    results = results
-                        .with_child(section_header(app, side_title, questions.len()));
+                    results = results.with_child(section_header(app, side_title, questions.len()));
                     let on_side = actions.on_side_tab.clone();
                     for question in questions {
                         let title = question.title.clone();
@@ -3061,9 +3169,7 @@ fn build_overview_content(
                                 .with_child(
                                     Expanded::new(
                                         Flex::column()
-                                            .with_cross_axis_alignment(
-                                                CrossAxisAlignment::Stretch,
-                                            )
+                                            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
                                             .with_child(
                                                 Text::new(label)
                                                     .with_font_size(12.0)
@@ -3161,120 +3267,71 @@ fn build_overview_content(
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
         .with_spacing(4.0);
 
-    // 639/640: the side-panel Agent conversation's real questions, newest
-    // last. The newest one is the question the side tab has open, marked
-    // "Open"; the section shows its last four rows until "See all" expands it.
+    // 639/640/1423: the side-panel Agent conversation's real questions. The
+    // section draws the sidebar conversation card's anatomy (same row height,
+    // radius, padding and type), keeps the last four, and its "See all" opens
+    // the section's full, scrollable page.
     if state.overview_section_enabled("Side Questions") && !state.side_questions.is_empty() {
-        let expanded = state
-            .overview_expanded_sections
-            .iter()
-            .any(|key| key == OVERVIEW_SIDE_QUESTIONS_SEE_ALL);
         let total = state.side_questions.len();
-        let first = if expanded || total <= 4 { 0 } else { total - 4 };
-        sections = sections.with_child(
-            Container::new(section_header(app, "Side Questions", total))
-                .with_padding(EdgeInsets::new(0.0, 12.0, 0.0, 0.0))
-                .finish(),
-        );
+        let first = if total <= 4 { 0 } else { total - 4 };
+        let mut rows: Vec<Box<dyn Element>> = Vec::new();
         for question in &state.side_questions[first..] {
             let on_side_tab = on_side_tab.clone();
-            let mut line = Flex::row()
-                .with_main_axis_size(MainAxisSize::Max)
-                .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                .with_spacing(10.0)
-                .with_child(
-                    Icon::new("side-question")
-                        .with_size(15.0)
-                        .with_theme_color(ColorToken::Muted, app)
-                        .finish(),
-                )
-                .with_child(
-                    Expanded::new(
-                        Text::new(question.title.clone())
-                            .with_font_size(13.0)
-                            .with_theme_color(ColorToken::Text, app)
-                            .with_max_lines(1)
-                            .finish(),
-                    )
-                    .finish(),
-                );
-            if question.active {
-                line = line.with_child(
-                    Text::new("Open")
-                        .with_font_size(12.5)
-                        .with_theme_color(ColorToken::Muted, app)
-                        .with_max_lines(1)
-                        .finish(),
-                );
-            }
-            sections = sections.with_child(
-                HoverRow::new(line.finish())
-                    .with_padding(EdgeInsets::new(6.0, 4.0, 6.0, 4.0))
-                    .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
-                    .with_on_click(move || {
-                        (on_side_tab.borrow_mut())(SideTabAction::Add(SideTabKind::Agent))
-                    })
-                    .finish(),
-            );
+            let meta = question.active.then(|| "Open".to_string());
+            rows.push(overview_icon_card(
+                app,
+                "side-question",
+                question.title.clone(),
+                meta,
+                question.active,
+                move || (on_side_tab.borrow_mut())(SideTabAction::Add(SideTabKind::Agent)),
+            ));
         }
         if total > 4 {
-            let on_toggle_see_all = actions.on_toggle_overview_see_all.clone();
-            let key = OVERVIEW_SIDE_QUESTIONS_SEE_ALL.to_string();
-            sections = sections.with_child(
-                OverviewSeeAll::new(app, expanded, move || {
-                    (on_toggle_see_all.borrow_mut())(key.clone())
-                })
-                .finish(),
-            );
+            rows.push(overview_section_see_all(
+                app,
+                state,
+                OVERVIEW_SIDE_QUESTIONS_SEE_ALL,
+                actions.on_open_overview_section_page.clone(),
+            ));
         }
+        sections = sections.with_child(overview_section_block(
+            Container::new(section_header(app, "Side Questions", total))
+                .with_padding(EdgeInsets::new(12.0, 12.0, 0.0, 0.0))
+                .finish(),
+            rows,
+        ));
     }
 
     let subagents: Vec<_> = pane
         .map(|pane| pane.sub_agents.values().cloned().collect())
         .unwrap_or_default();
     if !subagents.is_empty() {
-        sections = sections.with_child(
-            Container::new(section_header(app, "Subagents", subagents.len()))
-                .with_padding(EdgeInsets::new(0.0, 12.0, 0.0, 0.0))
-                .finish(),
-        );
+        let mut rows: Vec<Box<dyn Element>> = Vec::new();
         for row in &subagents {
             let open = actions.on_open_sub_agent.clone();
             let active = state.active_pane_id;
             let child = row.child_id.clone();
             let (mark, token) = row.status_affordance();
-            let line = Flex::row()
-                .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                .with_spacing(8.0)
-                .with_child(
-                    Text::new(mark)
-                        .with_font_size(11.0)
-                        .with_theme_color(token, app)
-                        .finish(),
-                )
-                .with_child(
-                    Text::new(if row.description.trim().is_empty() {
-                        row.subagent_type.clone()
-                    } else {
-                        row.description.clone()
-                    })
-                    .with_font_size(12.0)
-                    .with_theme_color(ColorToken::Text, app)
-                    .finish(),
-                )
-                .finish();
-            sections = sections.with_child(
-                HoverRow::new(line)
-                    .with_padding(EdgeInsets::new(4.0, 4.0, 4.0, 4.0))
-                    .with_corner_radius(6.0)
-                    .with_on_click(move || (open.borrow_mut())(active, child.clone()))
-                    .finish(),
-            );
+            let title = if row.description.trim().is_empty() {
+                row.subagent_type.clone()
+            } else {
+                row.description.clone()
+            };
+            rows.push(overview_mark_card(app, mark, token, title, move || {
+                (open.borrow_mut())(active, child.clone())
+            }));
         }
+        sections = sections.with_child(overview_section_block(
+            Container::new(section_header(app, "Subagents", subagents.len()))
+                .with_padding(EdgeInsets::new(12.0, 12.0, 0.0, 0.0))
+                .finish(),
+            rows,
+        ));
     }
 
-    // 639: the active pane's actual running tasks. The list is live work, not
-    // a placeholder; only the last four rows are drawn until "See all".
+    // 639/1423: the active pane's actual running tasks, on the same card
+    // anatomy and with a "See all" that opens every task in the section page.
     let tasks: Vec<_> = state
         .pane_live_work
         .get(&active)
@@ -3286,80 +3343,82 @@ fn build_overview_content(
         })
         .unwrap_or_default();
     if state.overview_section_enabled("Background Tasks") && !tasks.is_empty() {
-        let expanded = state
-            .overview_expanded_sections
-            .iter()
-            .any(|key| key == OVERVIEW_TASKS_SEE_ALL);
         let total = tasks.len();
-        let first = if expanded || total <= 4 { 0 } else { total - 4 };
-        sections = sections.with_child(
-            Container::new(section_header(app, "Background Tasks", total))
-                .with_padding(EdgeInsets::new(0.0, 12.0, 0.0, 0.0))
-                .finish(),
-        );
+        let first = if total <= 4 { 0 } else { total - 4 };
+        let mut rows: Vec<Box<dyn Element>> = Vec::new();
         for task in &tasks[first..] {
             let text = task.description.to_ascii_lowercase();
             // 615: the running task uses the terminal-2 glyph with a blinking
             // cursor bar; a failed command uses circle-x; an elapsed/timed task
             // shows the timer glyph.
-            let (icon, trailing) = if text.contains("fail") || text.contains("error") {
-                ("circle-x", None)
+            let icon = if text.contains("fail") || text.contains("error") {
+                "circle-x"
             } else if text.contains("elapsed") || text.contains("timed") {
-                ("timer", Some("timer"))
+                "timer"
             } else {
-                ("terminal-2", None)
+                "terminal-2"
             };
             let on_side_tab = on_side_tab.clone();
-            sections = sections.with_child(
-                HoverRow::new(panel_row(app, icon, &task.description, false, trailing))
-                    .with_padding(EdgeInsets::new(6.0, 4.0, 6.0, 4.0))
-                    .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
-                    .with_on_click(move || {
-                        (on_side_tab.borrow_mut())(SideTabAction::Add(SideTabKind::TaskOutput))
-                    })
-                    .finish(),
-            );
+            rows.push(overview_icon_card(
+                app,
+                icon,
+                task.description.clone(),
+                None,
+                false,
+                move || (on_side_tab.borrow_mut())(SideTabAction::Add(SideTabKind::TaskOutput)),
+            ));
         }
         if total > 4 {
-            let on_toggle_see_all = actions.on_toggle_overview_see_all.clone();
-            let key = OVERVIEW_TASKS_SEE_ALL.to_string();
-            sections = sections.with_child(
-                OverviewSeeAll::new(app, expanded, move || {
-                    (on_toggle_see_all.borrow_mut())(key.clone())
-                })
-                .finish(),
-            );
+            rows.push(overview_section_see_all(
+                app,
+                state,
+                OVERVIEW_TASKS_SEE_ALL,
+                actions.on_open_overview_section_page.clone(),
+            ));
         }
+        sections = sections.with_child(overview_section_block(
+            Container::new(section_header(app, "Background Tasks", total))
+                .with_padding(EdgeInsets::new(12.0, 12.0, 0.0, 0.0))
+                .finish(),
+            rows,
+        ));
     }
 
     // The conversation's real Markdown documents. A zero-item section is
     // hidden entirely (909), and Customize Sections can switch it off.
     let total = state.artifacts.len();
-    let expanded = state
-        .overview_expanded_sections
-        .iter()
-        .any(|key| key == OVERVIEW_ARTIFACTS_SEE_ALL);
     if state.overview_section_enabled("Artifacts") && total > 0 {
-        sections = sections.with_child(
-            Container::new(section_header(app, "Artifacts", total))
-                .with_padding(EdgeInsets::new(0.0, 12.0, 0.0, 0.0))
-                .finish(),
-        );
-        let shown = if expanded || total <= 4 { total } else { 4 };
-        for artifact in state.artifacts.iter().take(shown) {
+        let mut rows: Vec<Box<dyn Element>> = Vec::new();
+        for artifact in state.artifacts.iter().take(4.min(total)) {
             let on_open = actions.on_open_artifact.clone();
-            sections = sections.with_child(artifact_row(app, artifact, on_open));
+            let path = artifact.path.clone();
+            let meta = artifact
+                .plan
+                .as_ref()
+                .map(|plan| format!("{}/{}", plan.done_count(), plan.total()));
+            rows.push(overview_icon_card(
+                app,
+                "file",
+                artifact.title.clone(),
+                meta,
+                false,
+                move || (on_open.borrow_mut())(path.clone()),
+            ));
         }
         if total > 4 {
-            let on_toggle_see_all = actions.on_toggle_overview_see_all.clone();
-            let key = OVERVIEW_ARTIFACTS_SEE_ALL.to_string();
-            sections = sections.with_child(
-                OverviewSeeAll::new(app, expanded, move || {
-                    (on_toggle_see_all.borrow_mut())(key.clone())
-                })
-                .finish(),
-            );
+            rows.push(overview_section_see_all(
+                app,
+                state,
+                OVERVIEW_ARTIFACTS_SEE_ALL,
+                actions.on_open_overview_section_page.clone(),
+            ));
         }
+        sections = sections.with_child(overview_section_block(
+            Container::new(section_header(app, "Artifacts", total))
+                .with_padding(EdgeInsets::new(12.0, 12.0, 0.0, 0.0))
+                .finish(),
+            rows,
+        ));
     }
 
     // 641: the search field and kebab are the pinned header; everything below
@@ -3376,14 +3435,18 @@ fn build_overview_content(
     // inset it while keeping the search field and kebab inside the same column.
     // A narrow, centred launcher column (the reference is ~380 px), not a
     // full-panel stretch.
-    const OVERVIEW_MAX_WIDTH: f32 = 530.0;
     let header = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_main_axis_alignment(MainAxisAlignment::Center)
         .with_child(
             ConstrainedBox::new(
                 Container::new(search_row)
-                    .with_padding(EdgeInsets::new(20.0, 20.0, 20.0, 8.0))
+                    .with_padding(EdgeInsets::new(
+                        OVERVIEW_HEADER_PADDING,
+                        OVERVIEW_HEADER_PADDING,
+                        OVERVIEW_HEADER_PADDING,
+                        OVERVIEW_HEADER_BOTTOM,
+                    ))
                     .finish(),
             )
             .with_max_width(OVERVIEW_MAX_WIDTH)
@@ -3396,7 +3459,12 @@ fn build_overview_content(
         .with_child(
             ConstrainedBox::new(
                 Container::new(list)
-                    .with_padding(EdgeInsets::new(20.0, 0.0, 20.0, 12.0))
+                    .with_padding(EdgeInsets::new(
+                        OVERVIEW_HEADER_PADDING,
+                        0.0,
+                        OVERVIEW_HEADER_PADDING,
+                        OVERVIEW_LIST_BOTTOM,
+                    ))
                     .finish(),
             )
             .with_max_width(OVERVIEW_MAX_WIDTH)
@@ -3412,6 +3480,178 @@ fn build_overview_content(
         .with_child(header)
         .with_child(Expanded::new(list).finish())
         .finish()
+}
+
+/// 1424: one section's full list/page. The header (Back + title + count) is
+/// pinned; every item scrolls under it, on the same conversation-card anatomy
+/// the launcher's folded rows use. An empty section still states so honestly.
+fn build_overview_section_page(
+    app: &AppContext,
+    state: &UiSnapshot,
+    actions: &UiActions,
+    key: &str,
+) -> Box<dyn Element> {
+    let mut rows: Vec<Box<dyn Element>> = Vec::new();
+    let mut empty = None;
+    let (title, count) = match key {
+        OVERVIEW_SIDE_QUESTIONS_SEE_ALL => {
+            let on_side = actions.on_side_tab.clone();
+            for question in &state.side_questions {
+                let on_side = on_side.clone();
+                rows.push(overview_icon_card(
+                    app,
+                    "side-question",
+                    question.title.clone(),
+                    question.active.then(|| "Open".to_string()),
+                    question.active,
+                    move || (on_side.borrow_mut())(SideTabAction::Add(SideTabKind::Agent)),
+                ));
+            }
+            if rows.is_empty() {
+                empty = Some("No side questions");
+            }
+            ("Side Questions", state.side_questions.len())
+        }
+        OVERVIEW_TASKS_SEE_ALL => {
+            let tasks: Vec<_> = state
+                .pane_live_work
+                .get(&state.active_pane_id)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter(|item| item.kind == crate::state::PaneWorkKind::Task)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let on_side = actions.on_side_tab.clone();
+            for task in &tasks {
+                let text = task.description.to_ascii_lowercase();
+                let icon = if text.contains("fail") || text.contains("error") {
+                    "circle-x"
+                } else if text.contains("elapsed") || text.contains("timed") {
+                    "timer"
+                } else {
+                    "terminal-2"
+                };
+                let on_side = on_side.clone();
+                rows.push(overview_icon_card(
+                    app,
+                    icon,
+                    task.description.clone(),
+                    None,
+                    false,
+                    move || (on_side.borrow_mut())(SideTabAction::Add(SideTabKind::TaskOutput)),
+                ));
+            }
+            if rows.is_empty() {
+                empty = Some("No background tasks");
+            }
+            ("Background Tasks", tasks.len())
+        }
+        OVERVIEW_ARTIFACTS_SEE_ALL => {
+            let on_open = actions.on_open_artifact.clone();
+            for artifact in &state.artifacts {
+                let on_open = on_open.clone();
+                let path = artifact.path.clone();
+                let meta = artifact
+                    .plan
+                    .as_ref()
+                    .map(|plan| format!("{}/{}", plan.done_count(), plan.total()));
+                rows.push(overview_icon_card(
+                    app,
+                    "file",
+                    artifact.title.clone(),
+                    meta,
+                    false,
+                    move || (on_open.borrow_mut())(path.clone()),
+                ));
+            }
+            if rows.is_empty() {
+                empty = Some("No artifacts");
+            }
+            ("Artifacts", state.artifacts.len())
+        }
+        _ => {
+            empty = Some("Nothing here yet");
+            ("Section", 0)
+        }
+    };
+
+    let on_close = actions.on_close_overview_section_page.clone();
+    let back_focus =
+        state.overview_focus_key.borrow().as_deref() == Some(OVERVIEW_SECTION_BACK_FOCUS);
+    let back = HoverRow::new(
+        Flex::row()
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(SIDEBAR_LABEL_GAP)
+            .with_child(
+                Icon::new("arrow-left")
+                    .with_size(14.0)
+                    .with_theme_color(ColorToken::Text, app)
+                    .finish(),
+            )
+            .with_child(
+                Text::new("Back")
+                    .with_font_size(13.0)
+                    .with_theme_color(ColorToken::Text, app)
+                    .finish(),
+            )
+            .finish(),
+    )
+    .with_padding(EdgeInsets::new(8.0, 4.0, 10.0, 4.0))
+    .with_corner_radius(SIDEBAR_ROW_RADIUS)
+    .with_selected(back_focus)
+    .with_on_click(move || (on_close.borrow_mut())())
+    .finish();
+    let header = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(SIDEBAR_TRAILING_GAP)
+        .with_child(back)
+        .with_child(
+            Text::new(title)
+                .with_font_size(SIDEBAR_TITLE_SIZE)
+                .with_line_height(SIDEBAR_TITLE_LINE / SIDEBAR_TITLE_SIZE)
+                .with_weight(FontWeight::Medium)
+                .with_theme_color(ColorToken::Text, app)
+                .with_max_lines(1)
+                .finish(),
+        )
+        .with_child(overview_card_meta(app, count.to_string()))
+        .with_child(Spacer::new().finish())
+        .finish();
+    let mut list = Flex::column()
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .with_spacing(SIDEBAR_ROW_GAP);
+    for row in rows {
+        list = list.with_child(row);
+    }
+    if let Some(empty) = empty {
+        list = list.with_child(
+            Container::new(muted_line(app, empty))
+                .with_padding(EdgeInsets::new(12.0, 8.0, 12.0, 8.0))
+                .finish(),
+        );
+    }
+    let list = Scrollable::new(list.finish(), Axis::Vertical)
+        .with_state(state.overview_scroll.clone())
+        .finish();
+    Container::new(
+        Flex::column()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_spacing(10.0)
+            .with_child(header)
+            .with_child(Expanded::new(list).finish())
+            .finish(),
+    )
+    .with_padding(EdgeInsets::new(
+        OVERVIEW_HEADER_PADDING,
+        OVERVIEW_HEADER_PADDING,
+        OVERVIEW_HEADER_PADDING,
+        OVERVIEW_LIST_BOTTOM,
+    ))
+    .finish()
 }
 
 /// Frame one side-tab topbar row at the shared height and centre it on the
@@ -3445,6 +3685,7 @@ fn side_tab_topbar(
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(2.0);
+    let mut title: Option<Box<dyn Element>> = None;
     let (label, trailing): (String, Option<Box<dyn Element>>) = match kind {
         SideTabKind::Terminal => {
             let toggle = {
@@ -3632,12 +3873,86 @@ fn side_tab_topbar(
             } else {
                 crate::state::display_path(&path)
             };
+            // 1318: the topbar title is the clickable path breadcrumb row, not
+            // one truncated string.
+            if !path.is_empty() {
+                let breadcrumbs =
+                    super::file_breadcrumbs::build_file_breadcrumbs(app, state, actions, &path);
+                // 1359: the open file's topbar is one of its surfaces: a
+                // secondary press on the path offers Copy file path and the
+                // platform reveal.
+                let on_menu = actions.on_file_menu.clone();
+                let menu_path = path.clone();
+                title = Some(super::file_menu::context_click(
+                    breadcrumbs,
+                    Rc::new(RefCell::new(move |at| {
+                        (on_menu.borrow_mut())(menu_path.clone(), menu_path.clone(), at);
+                    })),
+                ));
+            }
             let on_diff = actions.on_diff_panel.clone();
             let pane_id = state.active_pane_id;
+            // 1299: the magnifier opens the Find band under this topbar. It is
+            // a normal trailing control, so the row's height never changes.
+            let on_find = actions.on_file_find.clone();
+            let find = Tooltip::new(
+                TopbarButton::new(
+                    Icon::new("search")
+                        .with_size(14.0)
+                        .with_color(if state.file_find_open {
+                            app.theme.color(ColorToken::Accent)
+                        } else {
+                            app.theme.color(ColorToken::Text)
+                        })
+                        .finish(),
+                )
+                .with_size(24.0)
+                .with_corner_radius(6.0)
+                .with_active(state.file_find_open)
+                .with_on_click(move || {
+                    (on_find.borrow_mut())(crate::ui::file_find::FileFindAction::Toggle)
+                })
+                .finish(),
+                "Find in file",
+            )
+            .with_position(TooltipPosition::Below)
+            .finish();
+            // 1360: only a Markdown document gets the mode toggle. The glyph
+            // names the mode the tab is in (code for source, eye for the
+            // formatted preview) and the tooltip names what the press does, so
+            // the control never asks the user to guess.
+            let markdown = !path.is_empty() && crate::state::is_markdown_file(&path);
+            let markdown_toggle = markdown.then(|| {
+                let on_markdown = actions.on_toggle_markdown_preview.clone();
+                Tooltip::new(
+                    TopbarButton::new(
+                        Icon::new(if state.side_file_formatted {
+                            "eye"
+                        } else {
+                            "code"
+                        })
+                        .with_size(14.0)
+                        .with_theme_color(ColorToken::Text, app)
+                        .finish(),
+                    )
+                    .with_size(24.0)
+                    .with_corner_radius(6.0)
+                    .with_active(state.side_file_formatted)
+                    .with_on_click(move || (on_markdown.borrow_mut())())
+                    .finish(),
+                    if state.side_file_formatted {
+                        "Show source code"
+                    } else {
+                        "Show formatted preview"
+                    },
+                )
+                .with_position(TooltipPosition::Below)
+                .finish()
+            });
             let kebab = TopbarButton::new(
                 Icon::new("dots-vertical")
                     .with_size(14.0)
-                    .with_theme_color(ColorToken::Muted, app)
+                    .with_theme_color(ColorToken::Text, app)
                     .finish(),
             )
             .with_size(24.0)
@@ -3647,7 +3962,7 @@ fn side_tab_topbar(
                 TopbarButton::new(
                     Icon::new("square-split-horizontal")
                         .with_size(14.0)
-                        .with_theme_color(ColorToken::Muted, app)
+                        .with_theme_color(ColorToken::Text, app)
                         .finish(),
                 )
                 .with_size(24.0)
@@ -3667,7 +3982,7 @@ fn side_tab_topbar(
                 TopbarButton::new(
                     Icon::new("refresh")
                         .with_size(14.0)
-                        .with_theme_color(ColorToken::Muted, app)
+                        .with_theme_color(ColorToken::Text, app)
                         .finish(),
                 )
                 .with_size(24.0)
@@ -3678,56 +3993,70 @@ fn side_tab_topbar(
             )
             .with_position(TooltipPosition::Below)
             .finish();
-            let on_files = actions.on_open_files_tab.clone();
-            let sidebar = Tooltip::new(
+            // 1319: the leftmost of the two panel toggles is gone. The one
+            // remaining control toggles the file sidebar (the tab's tree) and
+            // keeps the normal secondary icon ink, like the rest of the row.
+            let on_tree = actions.on_toggle_side_file_tree.clone();
+            // GP: one lucide `list` control toggles the file sidebar; its
+            // 24 pt box, 14 pt glyph and active fill match the other File
+            // topbar controls (find, markdown, diff, reload).
+            let file_tree = Tooltip::new(
                 TopbarButton::new(
-                    Icon::new("panel-right-outline")
+                    Icon::new("list")
                         .with_size(14.0)
-                        .with_theme_color(ColorToken::Muted, app)
+                        .with_theme_color(ColorToken::Text, app)
                         .finish(),
                 )
                 .with_size(24.0)
                 .with_corner_radius(6.0)
-                .with_on_click(move || (on_files.borrow_mut())())
+                .with_active(state.side_file_tree_open)
+                .with_on_click(move || (on_tree.borrow_mut())())
                 .finish(),
-                "Files",
+                if state.side_file_tree_open {
+                    "Hide file sidebar"
+                } else {
+                    "Show file sidebar"
+                },
             )
             .with_position(TooltipPosition::Below)
             .finish();
-            (
-                label,
-                Some(
-                    Flex::row()
-                        .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                        .with_spacing(2.0)
-                        .with_child(side_file_tree_toggle(app, state, actions))
-                        .with_child(kebab)
-                        .with_child(diff)
-                        .with_child(refresh)
-                        .with_child(sidebar)
-                        .finish(),
-                ),
-            )
+            let mut controls = Flex::row()
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_spacing(2.0)
+                .with_child(find);
+            if let Some(toggle) = markdown_toggle {
+                controls = controls.with_child(toggle);
+            }
+            let controls = controls
+                .with_child(kebab)
+                .with_child(diff)
+                .with_child(refresh)
+                .with_child(file_tree)
+                .finish();
+            (label, Some(controls))
         }
         SideTabKind::Review => ("Review".to_string(), None),
     };
-    row = row.with_child(
-        Expanded::new(
-            Text::new(label)
-                .with_font_size(12.5)
-                .with_weight(FontWeight::Medium)
-                .with_theme_color(ColorToken::Text, app)
-                .with_max_lines(1)
-                .finish(),
-        )
-        .finish(),
-    );
+    let title: Box<dyn Element> = title.unwrap_or_else(|| {
+        Text::new(label)
+            .with_font_size(12.5)
+            .with_weight(FontWeight::Medium)
+            .with_theme_color(ColorToken::Text, app)
+            .with_max_lines(1)
+            .finish()
+    });
+    row = row.with_child(Expanded::new(title).finish());
     if let Some(trailing) = trailing {
         row = row.with_child(trailing);
     }
     side_tab_topbar_frame(
         Container::new(row.finish())
-            .with_padding(EdgeInsets::new(10.0, 2.0, 8.0, 2.0))
+            .with_padding(EdgeInsets::new(
+                SIDE_TAB_TOPBAR_PADDING,
+                2.0,
+                SIDE_TAB_TOPBAR_PADDING,
+                2.0,
+            ))
             .finish(),
     )
 }
@@ -3742,13 +4071,14 @@ fn side_file_tree_toggle(
     let toggle = actions.on_toggle_side_file_tree.clone();
     Tooltip::new(
         TopbarButton::new(
-            Icon::new("panel-left-outline")
+            Icon::new("list")
                 .with_size(14.0)
                 .with_theme_color(ColorToken::Muted, app)
                 .finish(),
         )
         .with_size(24.0)
         .with_corner_radius(6.0)
+        .with_active(state.side_file_tree_open)
         .with_on_click(move || (toggle.borrow_mut())())
         .finish(),
         if state.side_file_tree_open {
@@ -3986,95 +4316,106 @@ fn side_tasks_rail(app: &AppContext, state: &UiSnapshot, actions: &UiActions) ->
         .get(&state.active_pane_id)
         .cloned()
         .unwrap_or_default();
-    // 359: no tasks means no Background Tasks heading at all.
-    if !tasks.is_empty() {
-        column = column.with_child(
-            Container::new(muted_line(app, "Background Tasks"))
-                .with_padding(EdgeInsets::new(12.0, 0.0, 0.0, 0.0))
-                .finish(),
-        );
-    }
-    for task in &tasks {
-        let icon = if task.description.contains("failed") {
-            "x-circle"
-        } else if task.description.contains("finished") || task.description.contains("done") {
-            "check"
+    let artifact_total = state.artifacts.len();
+    if !tasks.is_empty() || artifact_total > 0 {
+        let mut body = Flex::column()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_spacing(SIDEBAR_ROW_GAP);
+        // 359/1423: no tasks means no heading at all; when there are tasks the
+        // rows are the same conversation-card anatomy the Overview uses.
+        if !tasks.is_empty() {
+            body = body.with_child(
+                Container::new(muted_line(app, "Background Tasks"))
+                    .with_padding(EdgeInsets::new(12.0, 8.0, 0.0, 2.0))
+                    .finish(),
+            );
+            let on_side = actions.on_side_tab.clone();
+            for task in &tasks {
+                let icon = if task.description.contains("failed") {
+                    "circle-x"
+                } else if task.description.contains("finished") || task.description.contains("done")
+                {
+                    "check"
+                } else {
+                    "terminal-2"
+                };
+                let on_side = on_side.clone();
+                body = body.with_child(overview_icon_card(
+                    app,
+                    icon,
+                    task.description.clone(),
+                    None,
+                    false,
+                    move || (on_side.borrow_mut())(SideTabAction::Add(SideTabKind::TaskOutput)),
+                ));
+            }
         } else {
-            "terminal-input"
-        };
-        column = column.with_child(
-            HoverRow::new(
-                Flex::row()
-                    .with_main_axis_size(MainAxisSize::Max)
-                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                    .with_spacing(7.0)
-                    .with_child(
-                        Icon::new(icon)
-                            .with_size(12.0)
-                            .with_theme_color(ColorToken::Muted, app)
-                            .finish(),
-                    )
-                    .with_child(
-                        Expanded::new(
-                            Text::new(task.description.clone())
-                                .with_font_size(11.5)
-                                .with_theme_color(ColorToken::Text, app)
-                                .with_max_lines(1)
-                                .finish(),
-                        )
-                        .finish(),
-                    )
+            body = body.with_child(
+                Container::new(muted_line(app, "No background tasks"))
+                    .with_padding(EdgeInsets::new(12.0, 4.0, 8.0, 4.0))
                     .finish(),
-            )
-            .with_padding(EdgeInsets::new(5.0, 8.0, 5.0, 8.0))
-            .finish(),
-        );
-    }
-    if tasks.is_empty() {
-        column = column.with_child(
-            Container::new(muted_line(app, "No background tasks"))
-                .with_padding(EdgeInsets::new(4.0, 8.0, 4.0, 8.0))
-                .finish(),
-        );
-    }
-    // The conversation's real Markdown documents, the rail's third section.
-    // The same count and last-four rule the Overview applies.
-    let artifacts = &state.artifacts;
-    let total = artifacts.len();
-    // The rail only shows Artifacts when there is at least one: no empty
-    // heading/placeholder in the side panel (the Overview keeps its hint).
-    if total > 0 {
-    column = column.with_child(
-        Container::new(section_header(app, "Artifacts", total))
-            .with_padding(EdgeInsets::new(12.0, 8.0, 4.0, 8.0))
-            .finish(),
-    );
-        let expanded = state
-            .overview_expanded_sections
-            .iter()
-            .any(|key| key == OVERVIEW_ARTIFACTS_SEE_ALL);
-        let shown = if expanded || total <= 4 { total } else { 4 };
-        for artifact in artifacts.iter().take(shown) {
-            column = column.with_child(artifact_row(
-                app,
-                artifact,
-                actions.on_open_artifact.clone(),
-            ));
-        }
-        if total > 4 {
-            let on_toggle_see_all = actions.on_toggle_overview_see_all.clone();
-            let key = OVERVIEW_ARTIFACTS_SEE_ALL.to_string();
-            column = column.with_child(
-                Container::new(
-                    OverviewSeeAll::new(app, expanded, move || {
-                        (on_toggle_see_all.borrow_mut())(key.clone())
-                    })
-                    .finish(),
-                )
-                .with_padding(EdgeInsets::new(0.0, 8.0, 0.0, 8.0))
-                .finish(),
             );
         }
+        // The conversation's real Markdown documents, the rail's third section.
+        // The same count and last-four rule the Overview applies; the rail only
+        // shows it when there is at least one document.
+        if artifact_total > 0 {
+            body = body.with_child(
+                Container::new(section_header(app, "Artifacts", artifact_total))
+                    .with_padding(EdgeInsets::new(12.0, 8.0, 4.0, 2.0))
+                    .finish(),
+            );
+            let on_open = actions.on_open_artifact.clone();
+            for artifact in state.artifacts.iter().take(4.min(artifact_total)) {
+                let on_open = on_open.clone();
+                let path = artifact.path.clone();
+                let meta = artifact
+                    .plan
+                    .as_ref()
+                    .map(|plan| format!("{}/{}", plan.done_count(), plan.total()));
+                body = body.with_child(overview_icon_card(
+                    app,
+                    if artifact.plan.is_some() {
+                        "flat-list"
+                    } else {
+                        "file"
+                    },
+                    artifact.title.clone(),
+                    meta,
+                    false,
+                    move || (on_open.borrow_mut())(path.clone()),
+                ));
+            }
+            if artifact_total > 4 {
+                let on_open_page = actions.on_open_overview_section_page.clone();
+                let key = OVERVIEW_ARTIFACTS_SEE_ALL.to_string();
+                body = body.with_child(
+                    Padding::new(
+                        OverviewSeeAll::new(app, move || (on_open_page.borrow_mut())(key.clone()))
+                            .with_focused(
+                                state.overview_focus_key.borrow().as_deref()
+                                    == Some(
+                                        overview_see_all_focus_key(OVERVIEW_ARTIFACTS_SEE_ALL)
+                                            .as_str(),
+                                    ),
+                            )
+                            .finish(),
+                        EdgeInsets::new(
+                            SIDEBAR_PAINT_INSET
+                                + SIDEBAR_ROW_PADDING_START
+                                + SIDEBAR_LEADING_SLOT_W
+                                + SIDEBAR_LABEL_GAP,
+                            0.0,
+                            0.0,
+                            0.0,
+                        ),
+                    )
+                    .finish(),
+                );
+            }
+        }
+        column = column.with_child(body.finish());
     }
     let scroll = Scrollable::new(column.finish(), Axis::Vertical).finish();
     let rail = Flex::column()
@@ -4140,53 +4481,147 @@ fn panel_row(
     row.finish()
 }
 
-/// One artifact row: the same anatomy as a Side Question row — a muted file
-/// mark and the document's title, no path and no timestamp. The whole row is
-/// the open target and follows the same hover rules.
-fn artifact_row(
-    app: &AppContext,
-    artifact: &crate::state::Artifact,
-    on_open: Rc<RefCell<dyn FnMut(String)>>,
+/// 1423: one card row inside an Overview section, on exactly the anatomy of a
+/// sidebar conversation card: a 32 pt row, the card inset 3 pt from the row box
+/// with a 12 pt radius, 9/8 pt inner padding, the 20 pt title line and the
+/// sidebar's own Hover/Selected tokens. It has no geometry of its own.
+pub(crate) fn overview_card_row(
+    content: Box<dyn Element>,
+    selected: bool,
+    on_click: impl FnMut() + 'static,
 ) -> Box<dyn Element> {
-    let path = artifact.path.clone();
-    let is_plan = artifact.plan.is_some();
-    let mut line = Flex::row()
+    let vertical = (SIDEBAR_ROW_HEIGHT - SIDEBAR_LEADING_SLOT_H) / 2.0;
+    Padding::new(
+        HoverRow::new(content)
+            .with_padding(EdgeInsets::new(
+                SIDEBAR_ROW_PADDING_START,
+                vertical,
+                SIDEBAR_ROW_PADDING_END,
+                vertical,
+            ))
+            .with_corner_radius(SIDEBAR_ROW_RADIUS)
+            .with_fill_width()
+            .with_selected(selected)
+            .with_on_click(on_click)
+            .finish(),
+        EdgeInsets::new(SIDEBAR_PAINT_INSET, 0.0, SIDEBAR_PAINT_INSET, 0.0),
+    )
+    .finish()
+}
+
+/// 1423: the text hierarchy every section card shares with a conversation
+/// card: a 14 pt/20 pt title and an optional 10 pt/16 pt trailing meta.
+fn overview_card_title(app: &AppContext, text: String) -> Box<dyn Element> {
+    Expanded::new(
+        Text::new(text)
+            .with_font_size(SIDEBAR_TITLE_SIZE)
+            .with_line_height(SIDEBAR_TITLE_LINE / SIDEBAR_TITLE_SIZE)
+            .with_theme_color(ColorToken::Text, app)
+            .with_max_lines(1)
+            .finish(),
+    )
+    .finish()
+}
+
+fn overview_card_meta(app: &AppContext, text: String) -> Box<dyn Element> {
+    Text::new(text)
+        .with_font_size(SIDEBAR_TIME_SIZE)
+        .with_line_height(16.0 / SIDEBAR_TIME_SIZE)
+        .with_theme_color(ColorToken::Muted, app)
+        .with_max_lines(1)
+        .finish()
+}
+
+/// 1423: the three section-card anatomies, all routed through
+/// [`overview_card_row`] so the eyebrow/icon/title/meta columns line up with
+/// the sidebar's leading slot and label grid.
+fn overview_icon_card(
+    app: &AppContext,
+    icon: &'static str,
+    title: String,
+    meta: Option<String>,
+    selected: bool,
+    on_click: impl FnMut() + 'static,
+) -> Box<dyn Element> {
+    let mut row = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_spacing(10.0)
+        .with_spacing(SIDEBAR_LABEL_GAP)
         .with_child(
-            Icon::new(if is_plan { "flat-list" } else { "file" })
-                .with_size(15.0)
+            Icon::new(icon)
+                .with_size(16.0)
                 .with_theme_color(ColorToken::Muted, app)
                 .finish(),
         )
-        .with_child(
-            Expanded::new(
-                Text::new(artifact.title.clone())
-                    .with_font_size(13.0)
-                    .with_theme_color(ColorToken::Text, app)
-                    .with_max_lines(1)
-                    .finish(),
-            )
-            .finish(),
-        );
-    // A plan row states its progress, not a file path: the steps live in the
-    // artifact record and the chat card, and the row's click focuses that card.
-    if let Some(plan) = &artifact.plan {
-        line = line.with_child(
-            Text::new(format!("{}/{}", plan.done_count(), plan.total()))
-                .with_font_size(11.0)
-                .with_theme_color(ColorToken::Muted, app)
-                .with_max_lines(1)
-                .finish(),
-        );
+        .with_child(overview_card_title(app, title));
+    if let Some(meta) = meta {
+        row = row.with_child(overview_card_meta(app, meta));
     }
-    let line = line.finish();
-    HoverRow::new(line)
-        .with_padding(EdgeInsets::new(6.0, 4.0, 6.0, 4.0))
-        .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
-        .with_on_click(move || (on_open.borrow_mut())(path.clone()))
-        .finish()
+    overview_card_row(row.finish(), selected, on_click)
+}
+
+fn overview_mark_card(
+    app: &AppContext,
+    mark: &str,
+    token: ColorToken,
+    title: String,
+    on_click: impl FnMut() + 'static,
+) -> Box<dyn Element> {
+    let row = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(SIDEBAR_LABEL_GAP)
+        .with_child(
+            Text::new(mark)
+                .with_font_size(11.0)
+                .with_theme_color(token, app)
+                .finish(),
+        )
+        .with_child(overview_card_title(app, title))
+        .finish();
+    overview_card_row(row, false, on_click)
+}
+
+/// 1423: a section block, with the sidebar's row gap between cards and the
+/// group gap above/below the whole block.
+fn overview_section_block(
+    header: Box<dyn Element>,
+    rows: Vec<Box<dyn Element>>,
+) -> Box<dyn Element> {
+    let mut block = Flex::column()
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .with_spacing(SIDEBAR_ROW_GAP)
+        .with_child(header);
+    for row in rows {
+        block = block.with_child(row);
+    }
+    block.finish()
+}
+
+fn overview_section_see_all(
+    app: &AppContext,
+    state: &UiSnapshot,
+    section: &str,
+    on_open: Rc<RefCell<dyn FnMut(String)>>,
+) -> Box<dyn Element> {
+    let key = section.to_string();
+    let focus_key = overview_see_all_focus_key(section);
+    let focused = state.overview_focus_key.borrow().as_deref() == Some(focus_key.as_str());
+    Padding::new(
+        OverviewSeeAll::new(app, move || (on_open.borrow_mut())(key.clone()))
+            .with_focused(focused)
+            .finish(),
+        EdgeInsets::new(
+            SIDEBAR_PAINT_INSET
+                + SIDEBAR_ROW_PADDING_START
+                + SIDEBAR_LEADING_SLOT_W
+                + SIDEBAR_LABEL_GAP,
+            0.0,
+            0.0,
+            0.0,
+        ),
+    )
+    .finish()
 }
 
 fn section_header(app: &AppContext, label: &str, count: usize) -> Box<dyn Element> {

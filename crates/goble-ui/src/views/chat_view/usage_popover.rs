@@ -37,19 +37,104 @@ use crate::elements::{
 use crate::event::{DispatchedEvent, BUTTON_PRIMARY};
 use crate::geometry::{rectf, vec2f, RectF, Vector2F};
 
-/// DSH `stat-dialog.module.css`: the anchored panel keeps 8 px from its
-/// trigger's top edge.
-const PANEL_GAP: f32 = 8.0;
-/// DSH `stat-dialog.module.css`: 12 px between the panel and the window's edge.
-const PANEL_WINDOW_INSET: f32 = 12.0;
-/// The panel's own ceiling while it is measured. The Goble row set is a
-/// handful of lines, so this only guards a pathological value.
-const PANEL_MAX_HEIGHT: f32 = 400.0;
-/// DSH's dialog width band: `min-width: min(300px, 100vw - 24px)` and
-/// `max-width: min(440px, 100vw - 24px)`. The Goble rows measure under the
-/// minimum, so 300 is the width an ordinary pane gets.
-pub(super) const PANEL_MIN_WIDTH: f32 = 300.0;
-const PANEL_MAX_WIDTH: f32 = 440.0;
+/// The app-standard popover gap from the trigger's edge, shared with the model
+/// and approval popovers.
+const PANEL_GAP: f32 = popover::GAP;
+/// The room the panel keeps from the window's edges, the shared popover inset.
+const PANEL_WINDOW_INSET: f32 = popover::EDGE_MARGIN;
+/// The panel's own ceiling while it is measured. The app-standard popover
+/// shares the same cap as every other menu.
+const PANEL_MAX_HEIGHT: f32 = popover::MAX_HEIGHT;
+/// The app-standard popover width: the same card width as the model and
+/// approval popovers, clamped to the pane on a narrow window.
+pub(super) const PANEL_WIDTH: f32 = popover::WIDTH;
+/// The lower bound the card may shrink to before the surface itself is the
+/// limit (the shared `MIN_WIDTH`, so a narrow pane still gets a usable card).
+const PANEL_MIN_WIDTH: f32 = popover::MIN_WIDTH;
+
+/// The soft drop shadow under a floating panel: three expanding, fading rounded
+/// layers, the same three layers every `PopupMenu` casing draws. The renderer
+/// has no blur pass, so the layers rely on the panel's opaque fill covering
+/// their middle.
+fn paint_panel_shadow(renderer: &mut crate::render::Renderer, bounds: RectF, radius: f32) {
+    for (expand, alpha) in [(6.0, 24u8), (3.5, 38), (1.5, 52)] {
+        renderer.fill_rounded_rect(
+            rectf(
+                bounds.min_x() - expand,
+                bounds.min_y() - expand + 2.0,
+                bounds.width() + expand * 2.0,
+                bounds.height() + expand * 2.0 + 2.0,
+            ),
+            crate::color::ColorU::new(0, 0, 0, alpha),
+            radius + expand,
+        );
+    }
+}
+
+/// Wrap the usage panel in the shared soft drop shadow. The panel is queued on
+/// the frame's last layer at its own origin, so the shadow must travel with it
+/// (painting it from the transcript would be clipped to the scrollport).
+struct ShadowedPanel {
+    panel: Box<dyn Element>,
+    size: Option<Vector2F>,
+    origin: Option<Point>,
+}
+
+impl Element for ShadowedPanel {
+    fn layout(
+        &mut self,
+        constraint: SizeConstraint,
+        ctx: &mut LayoutContext,
+        app: &AppContext,
+    ) -> Vector2F {
+        let size = self.panel.layout(constraint, ctx, app);
+        self.size = Some(size);
+        size
+    }
+
+    fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, app: &AppContext) {
+        self.origin = Some(Point::from_vec2f(origin, Default::default()));
+        if let Some(renderer) = ctx.renderer.as_mut() {
+            paint_panel_shadow(
+                renderer,
+                rectf(
+                    origin.x,
+                    origin.y,
+                    self.size.unwrap_or_default().x,
+                    self.size.unwrap_or_default().y,
+                ),
+                popover::RADIUS,
+            );
+        }
+        self.panel.paint(origin, ctx, app);
+    }
+
+    fn dispatch_event(
+        &mut self,
+        event: &DispatchedEvent,
+        ctx: &mut EventContext,
+        app: &AppContext,
+    ) -> bool {
+        self.panel.dispatch_event(event, ctx, app)
+    }
+
+    fn size(&self) -> Option<Vector2F> {
+        self.size
+    }
+
+    fn origin(&self) -> Option<Point> {
+        self.origin
+    }
+}
+
+/// Give the caller's usage panel the standard popover shadow.
+pub(super) fn with_panel_shadow(panel: Box<dyn Element>) -> Box<dyn Element> {
+    Box::new(ShadowedPanel {
+        panel,
+        size: None,
+        origin: None,
+    })
+}
 
 /// The usage panel's label in the window's shared open-menu state. DSH portals
 /// its stat dialog above the page like any menu, so the panel is one here too:
@@ -139,25 +224,28 @@ impl Element for UsagePopover {
         self.panel_size = None;
         self.panel_origin = Vector2F::zero();
         if let Some(panel) = self.panel.as_mut() {
-            // DSH's dialog is `width: max-content` clamped to
-            // `[min(300px, 100vw-24px), min(440px, 100vw-24px)]`. Goble's row
-            // set (a label column and short counts) measures below the minimum,
-            // so the minimum is what every ordinary pane gets; a pane narrower
-            // than that gets the pane's own width rather than spilling past it.
+            // The app-standard popover card is `popover::WIDTH` wide, clamped
+            // to the pane and the window so a narrow surface gets the surface's
+            // own width rather than a card spilling past it.
             let mut available = if constraint.max.x.is_finite() {
                 constraint.max.x
             } else {
-                PANEL_MAX_WIDTH
+                PANEL_WIDTH
             };
             let mut max_height = PANEL_MAX_HEIGHT;
             if let Some(window) = app.window_size() {
-                // The dialog is clamped 12 px inside the window on every side,
-                // so a resize narrows/wraps it and shortens its measured body
-                // instead of leaving it clipped at the edge.
+                // The card is clamped inside the window on every side, so a
+                // resize narrows/wraps it and shortens its measured body instead
+                // of leaving it clipped at the edge.
                 available = available.min((window.x - PANEL_WINDOW_INSET * 2.0).max(0.0));
-                max_height = max_height.min((window.y - PANEL_WINDOW_INSET * 2.0).max(0.0));
+                max_height = max_height
+                    .min(popover::max_height(window.y))
+                    .min((window.y - PANEL_WINDOW_INSET * 2.0).max(0.0));
             }
-            let width = available.min(PANEL_MIN_WIDTH).max(0.0);
+            let width = available
+                .max(PANEL_MIN_WIDTH.min(available))
+                .min(PANEL_WIDTH)
+                .max(0.0);
             let panel_size = panel.layout(
                 SizeConstraint::new(vec2f(width, 0.0), vec2f(width, max_height)),
                 ctx,
@@ -347,7 +435,7 @@ mod tests {
     }
 
     fn panel() -> Box<dyn Element> {
-        Empty::new().with_size(vec2f(300.0, 140.0)).finish()
+        Empty::new().with_size(vec2f(PANEL_WIDTH, 140.0)).finish()
     }
 
     /// Lay a popover out at (0, 300), paint it, and report what it queued and
@@ -392,7 +480,7 @@ mod tests {
         assert_eq!(rect.min_y(), 300.0 - 140.0 - PANEL_GAP);
         assert_eq!(rect.max_y(), 300.0 - PANEL_GAP);
         assert_eq!(rect.min_x(), 0.0);
-        assert_eq!(rect.width(), 300.0);
+        assert_eq!(rect.width(), PANEL_WIDTH);
     }
 
     #[test]

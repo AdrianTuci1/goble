@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::elements::chat_content::{
-    ChatAction, ChatMessage, RunningWorkItem, RunningWorkKind, SubAgentRow, ToolDisplayMode,
+    ChatAction, ChatMessage, SubAgentRow, ToolDisplayMode,
 };
 use crate::elements::{
     AskUserUi, CommandProposalUi, Element, PanelScroll, PopupMenuItem, ScrollState, ShortcutHint,
@@ -411,30 +411,6 @@ impl ChatView {
         self
     }
 
-    /// Set the live tasks and subagents the closing summary counts and its
-    /// popover lists. An empty list draws no summary row at all.
-    pub fn with_running_work(mut self, items: Vec<RunningWorkItem>) -> Self {
-        self.running_work = items;
-        self
-    }
-
-    /// Share the summary popover's open flag with the host, so a hover survives
-    /// the per-frame rebuild.
-    pub fn with_running_work_open(mut self, open: Rc<RefCell<bool>>) -> Self {
-        self.running_work_open = open;
-        self
-    }
-
-    /// Wire the popover's Stop control: it names the item's kind and id, and
-    /// the host stops that work and lets the next frame count what is left.
-    pub fn with_on_stop_running_work(
-        mut self,
-        callback: Rc<RefCell<dyn FnMut(RunningWorkKind, String) + 'static>>,
-    ) -> Self {
-        self.on_stop_running_work = Some(callback);
-        self
-    }
-
     /// Fork this conversation into a new one (the transcript footer's Fork).
     pub fn with_on_fork<F: FnMut() + 'static>(mut self, callback: F) -> Self {
         self.on_fork = Some(Rc::new(RefCell::new(callback)));
@@ -700,19 +676,6 @@ impl ChatView {
     /// draft's command list holds while the draft is a command.
     pub fn with_composer_model_tray(mut self, tray: ComposerModelTray) -> Self {
         self.composer_model_tray = Some(tray);
-        self
-    }
-
-    /// Set the composer footer's Teamwork switch: the app's persisted mode and
-    /// the callback a press reports to. The host flips its state and writes the
-    /// setting; the next frame draws the new state.
-    pub fn with_composer_teamwork<F: FnMut(bool) + 'static>(
-        mut self,
-        enabled: bool,
-        callback: F,
-    ) -> Self {
-        self.composer_teamwork = Some(enabled);
-        self.on_composer_teamwork = Some(Rc::new(RefCell::new(callback)));
         self
     }
 

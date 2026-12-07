@@ -1041,3 +1041,79 @@ fn the_summaries_subagent_stop_leaves_the_parents_task_alone() {
     assert_eq!(items.len(), 1, "the parent task is still live: {items:?}");
     assert_eq!(items[0].kind, goble_ui::RunningWorkKind::Task);
 }
+
+/// 1225/1226: the app marks the turn busy the moment it issues the prompt, so
+/// the transcript draws the live `Working…` row before any tool exists. The
+/// first live tool event replaces that row with the tool row.
+#[test]
+fn a_sent_prompt_draws_working_before_the_first_tool_and_the_tool_replaces_it() {
+    use crate::state::ChatRole;
+    use goble_ui::elements::AppContext;
+    use goble_ui::render::RenderCommand;
+    use goble_ui::test_util::render_element;
+    use goble_ui::{ChatFragment, ChatMessage, ChatView, Element};
+
+    fn texts(messages: Vec<ChatMessage>, status: goble_ui::TurnStatus) -> Vec<String> {
+        let mut view: Box<dyn Element> = ChatView::new()
+            .without_composer()
+            .with_messages(messages)
+            .with_turn_status(status)
+            .finish();
+        render_element(
+            &mut view,
+            goble_ui::vec2f(720.0, 700.0),
+            &AppContext::default(),
+        )
+        .into_iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect()
+    }
+
+    let mut state = UiState::mock();
+    if let Some(rt) = state.pane_runtime.get_mut(&1) {
+        rt.messages = vec![ChatMessage::new(
+            ChatRole::User,
+            vec![ChatFragment::text("Run the suite and tell me what broke.")],
+        )];
+    }
+    state.begin_turn(1);
+
+    let snapshot = state.pane_chat_snapshot().get(&1).unwrap().clone();
+    assert!(
+        matches!(snapshot.turn_status, goble_ui::TurnStatus::Busy { .. }),
+        "issuing the turn marks it busy at once: {:?}",
+        snapshot.turn_status
+    );
+    let before = texts(snapshot.messages, snapshot.turn_status);
+    assert!(
+        before.iter().any(|text| text == "Working…"),
+        "the prompt is acknowledged with a live Working row: {before:?}"
+    );
+    assert!(
+        before.iter().any(|text| text.contains(':')),
+        "the row carries the observed elapsed time: {before:?}"
+    );
+
+    // The first live tool call arrives and overrides the transcript right away.
+    state.apply_tool_event(&goble_desktop_service::ToolCallEvent {
+        chat_id: "c1".into(),
+        id: "t1".into(),
+        name: "run_command".into(),
+        arguments: serde_json::json!({ "command": "cargo test" }),
+        status: ToolCallStatus::Running,
+        result: None,
+    });
+    let snapshot = state.pane_chat_snapshot().get(&1).unwrap().clone();
+    let after = texts(snapshot.messages, snapshot.turn_status);
+    assert!(
+        !after.iter().any(|text| text == "Working…"),
+        "the first tool replaces the placeholder: {after:?}"
+    );
+    assert!(
+        after.iter().any(|text| text.contains("Running 1 command")),
+        "the tool chain replaces the placeholder: {after:?}"
+    );
+}

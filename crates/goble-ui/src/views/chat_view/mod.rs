@@ -11,8 +11,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::elements::chat_content::{
-    ChatAction, ChatMessage, RunningWorkItem, RunningWorkKind, RunningWorkPanelState, SubAgentRow,
-    ToolDisplayMode,
+    ChatAction, ChatMessage, SubAgentRow, ToolDisplayMode,
 };
 use crate::elements::{
     ApprovalMode, AskUserUi, CommandProposalUi, DiffSummary, Element, LaneEdge, PanelScroll, Point,
@@ -48,6 +47,8 @@ mod tests;
 /// The type lives with the tray element, so the composer can hold it without
 /// reaching into a view; this module re-exports it beside the pane that uses it.
 pub use crate::elements::ComposerModelTray;
+pub use artifact_card::build_artifact_card;
+pub use changed_files_card::build_changed_files_card;
 
 /// A request to reveal one transcript message: the host stores it while the
 /// frame reveals the row's painted position, then reads `applied` back so the
@@ -192,16 +193,6 @@ pub struct ChatView {
     /// Fork the conversation into a new one. `None` on a surface that cannot
     /// (a mock/dev transcript with no store behind it).
     on_fork: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
-    /// The live tasks and subagents the closing footer counts and lists, and
-    /// the app-owned flag that keeps the hover popover open across the rebuild.
-    running_work: Vec<RunningWorkItem>,
-    running_work_open: Rc<RefCell<bool>>,
-    /// Stops the work item the popover's card names, carrying its kind and id.
-    on_stop_running_work: Option<Rc<RefCell<dyn FnMut(RunningWorkKind, String) + 'static>>>,
-    /// The panel the summary queued for the frame's last layer and its painted
-    /// rect, shared with this view so a press on a card reaches the card before
-    /// the transcript behind it.
-    running_work_overlay: Rc<RefCell<RunningWorkPanelState>>,
     composer_focused: bool,
     composer_model_label: Option<String>,
     composer_path: Option<String>,
@@ -253,10 +244,6 @@ pub struct ChatView {
     /// and their thinking levels) instead of one flat list. `None` keeps the
     /// flat band.
     composer_model_tray: Option<ComposerModelTray>,
-    /// The app's persisted agent-teamwork mode and the callback a footer press
-    /// reports to. `None` leaves the composer's switch out.
-    composer_teamwork: Option<bool>,
-    on_composer_teamwork: Option<Rc<RefCell<dyn FnMut(bool) + 'static>>>,
     /// The composer's attach (`+`) card: its app-owned open flag and keyboard
     /// highlight. `None` on a view that leaves the cell with the composer's own
     /// (short-lived) session — the app always passes one so the card survives
@@ -454,10 +441,6 @@ impl ChatView {
             usage_context_window: None,
             usage_open: Rc::new(RefCell::new(false)),
             on_fork: None,
-            running_work: Vec::new(),
-            running_work_open: Rc::new(RefCell::new(false)),
-            on_stop_running_work: None,
-            running_work_overlay: Rc::new(RefCell::new(RunningWorkPanelState::default())),
             composer_focused: false,
             composer_model_label: None,
             composer_path: None,
@@ -478,8 +461,6 @@ impl ChatView {
             composer_model_index: Rc::new(RefCell::new(0)),
             on_select_model_item: None,
             composer_model_tray: None,
-            composer_teamwork: None,
-            on_composer_teamwork: None,
             composer_attach_menu_open: None,
             composer_attach_menu_highlight: None,
             composer_harness_label: None,

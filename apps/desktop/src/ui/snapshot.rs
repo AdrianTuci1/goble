@@ -305,6 +305,9 @@ pub struct UiSnapshot {
     pub browser_url: std::rc::Rc<std::cell::RefCell<String>>,
     pub browser_url_draft: std::rc::Rc<std::cell::RefCell<String>>,
     pub browser_url_focused: std::rc::Rc<std::cell::RefCell<bool>>,
+    pub browser_url_caret: std::rc::Rc<std::cell::RefCell<usize>>,
+    pub browser_url_scroll: std::rc::Rc<std::cell::RefCell<f32>>,
+    pub browser_url_select_all: std::rc::Rc<std::cell::RefCell<bool>>,
     /// 1015: the active page's document title. Empty until the WebView reports
     /// one (or after navigation), when the chip falls back to the hostname.
     pub browser_title: String,
@@ -585,11 +588,19 @@ pub struct UiSnapshot {
     /// working directory) and its rows, flattened to what is on screen.
     pub explorer_root: String,
     pub explorer_rows: Vec<ExplorerRow>,
+    /// Whether any folder in the tree is open. The sticky root row's chevron
+    /// and its collapse-all control read this: a tree with an open folder is
+    /// expanded, an empty set is collapsed.
+    pub explorer_root_expanded: bool,
     /// The explorer row the pointer was over on the last frame, by path: the
     /// tree draws that row's chevron, icon and label in the main colour and
     /// every other row in the muted one, and hover is only known while the
     /// previous frame paints (see `HoverRow::with_hover_key`).
     pub explorer_hover: Rc<RefCell<Option<String>>>,
+    /// The Review files-rail row the pointer was over on the last frame, by
+    /// path. The rail brightens that row's name and icon and leaves every other
+    /// row muted; the same one-frame phase lag as `explorer_hover` applies.
+    pub review_hover: Rc<RefCell<Option<String>>>,
     /// The Workspaces row under the pointer on the last frame, by key
     /// (`header:settings`, `header:new`, `action:new-conversation`,
     /// `group:<folder>`, `session:<id>`), shared with the rows.
@@ -608,6 +619,8 @@ pub struct UiSnapshot {
     /// Whether the Customizations page owns the content area. It is its own
     /// full page, exclusive with Automations and Settings.
     pub customizations_open: bool,
+    /// The Customizations -> Plugins page's own app-owned state.
+    pub plugins_page: Rc<RefCell<crate::ui::customizations::PluginsPageState>>,
     pub project_menu_open: Rc<RefCell<bool>>,
     /// The chat changed-files card's fold.
     pub changed_files_open: Rc<RefCell<bool>>,
@@ -636,6 +649,18 @@ pub struct UiSnapshot {
     pub side_file_tree_open: bool,
     pub side_file_tree_width: std::rc::Rc<std::cell::RefCell<f32>>,
     pub side_file_tree_resizing: std::rc::Rc<std::cell::RefCell<bool>>,
+    /// 1299/1300: the side file tab's Find bar.
+    pub file_find_open: bool,
+    pub file_find_query: String,
+    pub file_find_case_sensitive: bool,
+    pub file_find_whole_word: bool,
+    pub file_find_regex: bool,
+    pub file_find_current: usize,
+    pub file_find_focus: bool,
+    pub file_find_caret: usize,
+    pub file_find_scroll: f32,
+    pub file_find_total: std::rc::Rc<std::cell::RefCell<usize>>,
+    pub file_find_scroll_pending: std::rc::Rc<std::cell::RefCell<bool>>,
     /// 849: the "Open File" spotlight's real recent files and its controls.
     pub recent_files: Vec<crate::state::RecentFile>,
     pub file_spotlight_open: bool,
@@ -679,6 +704,11 @@ pub struct UiSnapshot {
     /// 640: the Overview sections expanded with "See all", by key, and the
     /// scroll offset of the section list under the pinned search header.
     pub overview_expanded_sections: Vec<String>,
+    /// 1424: the Overview section whose full list/page is open, by key.
+    pub overview_section_page: Option<String>,
+    /// 1424: the Overview row holding keyboard focus (a See all control or the
+    /// page's Back control), shared with the root's Tab/Enter handling.
+    pub overview_focus_key: Rc<RefCell<Option<String>>>,
     pub overview_hidden_sections: Vec<String>,
     pub overview_scroll: Rc<RefCell<ScrollState>>,
     /// Whether the topbar workspace frame is in inline-rename mode.

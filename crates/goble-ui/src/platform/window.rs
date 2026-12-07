@@ -226,6 +226,15 @@ impl WindowControl {
         );
     }
 
+    /// The platform WebView's history availability changed. The Browser
+    /// topbar reads it from the shared page record, so Back/Forward can be
+    /// disabled exactly when Wry says there is nowhere to go.
+    pub fn note_browser_history(&self, can_go_back: bool, can_go_forward: bool) {
+        let mut meta = self.browser_meta.borrow_mut();
+        meta.can_go_back = can_go_back;
+        meta.can_go_forward = can_go_forward;
+    }
+
     /// Take the frame's request and clear one-shot navigation flags.
     pub fn take_browser_request(&self) -> BrowserRequest {
         let mut request = self.browser.borrow_mut();
@@ -578,6 +587,13 @@ impl NativeBrowser {
         }
         if request.reload {
             let _ = webview.reload();
+        }
+        // 1309: real history availability from the platform WebView. A failed
+        // query leaves the last known state rather than guessing a direction.
+        if let Ok(can_go_back) = webview.can_go_back() {
+            if let Ok(can_go_forward) = webview.can_go_forward() {
+                control.note_browser_history(can_go_back, can_go_forward);
+            }
         }
         let _ = webview.set_visible(true);
         let _ = webview.set_bounds(wry::Rect {

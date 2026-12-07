@@ -157,6 +157,96 @@ impl DesktopState {
         Ok(id)
     }
 
+    /// Create a Side Question's own conversation, tied to the main
+    /// `origin_chat_id` it was asked from.
+    ///
+    /// This is the same durable conversation an ordinary chat is (messages,
+    /// tokens and delete all key off its id), but its row carries the origin
+    /// instead of entering the sidebar/spotlight listing. The origin
+    /// conversation's side panel holds the returned id.
+    pub fn create_side_question_chat(
+        &self,
+        origin_chat_id: &str,
+        title: &str,
+    ) -> anyhow::Result<String> {
+        let id = uuid::Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+        self.store.lock().insert_side_question_chat(
+            &id,
+            title,
+            origin_chat_id,
+            &now,
+            &now,
+        )?;
+        let chat = Chat {
+            id: id.clone(),
+            title: title.to_string(),
+            provider: None,
+            model: None,
+            agent_id: None,
+            worker_id: None,
+            workspace_routing: None,
+            working_dir: None,
+            updated_at: now,
+        };
+        self.chats.lock().push(chat);
+        self.emit("chats:updated", ());
+        Ok(id)
+    }
+
+    /// One conversation by id, including a Side Question row the sidebar
+    /// listing deliberately leaves out. Falls back to the durable row when the
+    /// in-memory cache does not hold it.
+    pub fn get_chat(&self, id: &str) -> Option<Chat> {
+        if let Some(chat) = self.chats.lock().iter().find(|chat| chat.id == id) {
+            return Some(chat.clone());
+        }
+        let (id, title, _parent, _created_at, updated_at) =
+            self.store.lock().get_chat(id).ok().flatten()?;
+        let (provider, model) = self
+            .store
+            .lock()
+            .get_chat_model(&id)
+            .ok()
+            .flatten()
+            .map(|(provider, model)| (provider, model))
+            .unwrap_or_default();
+        let agent_id = self.store.lock().get_chat_agent_id(&id).ok().flatten();
+        let workspace_routing = self
+            .store
+            .lock()
+            .get_chat_workspace_routing(&id)
+            .ok()
+            .flatten();
+        let working_dir = self
+            .store
+            .lock()
+            .get_chat_working_dir(&id)
+            .ok()
+            .flatten();
+        Some(Chat {
+            id,
+            title,
+            provider,
+            model,
+            agent_id,
+            worker_id: None,
+            workspace_routing,
+            working_dir,
+            updated_at,
+        })
+    }
+
+    /// Delete a conversation and its messages, including a Side Question row
+    /// the sidebar listing leaves out. The in-memory cache is dropped in the
+    /// same write so a just-deleted side question cannot be found or restored.
+    pub fn delete_chat(&self, id: &str) -> anyhow::Result<()> {
+        self.store.lock().delete_chat(id)?;
+        self.chats.lock().retain(|chat| chat.id != id);
+        self.emit("chats:updated", ());
+        Ok(())
+    }
+
     /// Retitle a conversation.
     ///
     /// The write reaches the store, the in-memory list the sidebar is built

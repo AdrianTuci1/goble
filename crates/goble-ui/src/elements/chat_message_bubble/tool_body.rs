@@ -3,20 +3,24 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use super::read_excerpt::{read_excerpt, read_excerpt_column, EXPANDED_LINE_CAP};
-use super::tool_call::{argument_str, tool_body_row, tool_body_span_row};
+use super::tool_call::{
+    argument_str, call_diff_totals, clipped_line, tool_body_row, tool_body_span_row,
+};
 use crate::elements::chat_content::{
     ChatAction, SubAgentRow, SubAgentRowStatus, ToolCall, ToolDisplayMode,
 };
 use crate::elements::chat_typography;
 use crate::elements::{
-    parse_unified_diff, Axis, Border, Clipped, ConstrainedBox, Container, CrossAxisAlignment, Diff,
+    parse_unified_diff, Axis, Border, ConstrainedBox, Container, CrossAxisAlignment, Diff,
     DiffLine, DiffLineKind, Divider, EdgeInsets, Element, Flex, Hunk, Icon, InlineText, Padding,
     ScrollState, Scrollable, TerminalData, TerminalLine, TerminalStatus, Text, TextSpan,
     TopbarButton,
 };
 use crate::platform::text_atlas::FontWeight;
 use crate::theme::{ColorToken, FontFamily};
-use goble_core::harness::{one_line, tool_kind_for, web_search_sources, ToolCallStatus, ToolKind};
+use goble_core::harness::{
+    one_line, tool_kind_for, tool_row, web_search_sources, ToolCallStatus, ToolKind,
+};
 
 /// First / last body lines a truncated read draws, and the fewer lines a
 /// truncated command's output draws — grok-build's per-block truncation counts.
@@ -49,6 +53,14 @@ thread_local! {
         RefCell::new(Vec::new());
 }
 
+/// Clear the expanded-detail scroll memo between tests, so one test's wheel
+/// offset cannot move another test's blocks. The app keeps the memo for the
+/// window's lifetime; only the test process resets it.
+#[cfg(test)]
+pub(super) fn clear_body_scrolls() {
+    BODY_SCROLL.with(|cache| cache.borrow_mut().clear());
+}
+
 /// The scroll region of the expanded body drawn under the tool row `key`,
 /// created on first use and kept for the next frame so a wheel over an
 /// expanded body actually moves it.
@@ -67,131 +79,585 @@ fn body_scroll_state(key: &str) -> Rc<RefCell<ScrollState>> {
     })
 }
 
-/// An expanded tool body as one flat card: a 1 px border and the card radius on
-/// the chat background, no raised fill. It starts on the row's own text origin
-/// (only a call inside an opened cluster is indented, by the column that holds
-/// it) and is capped with a nested scroll past
-/// [`chat_typography::CARD_MAX_INNER_HEIGHT`].
-pub(super) fn tool_body_card(
-    key: &str,
+/// The cap on each detail block's own viewport. A block past it scrolls in
+/// place; the ACTION above never grows for it.
+pub(super) const DETAIL_BLOCK_HEIGHT: f32 = 128.0;
+
+/// One block of the expanded detail: a caption, optional controls, and content
+/// with its own scroll region. Each block owns its scroll offset, so a long
+/// command cannot move its output and a long diff cannot move its status.
+struct DetailBlock {
+    title: String,
     rows: Vec<Box<dyn Element>>,
-    app: &crate::elements::AppContext,
-) -> Box<dyn Element> {
-    let mut column = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
-    for row in rows {
-        column = column.with_child(row);
-    }
-    let scroll = Scrollable::new(column.finish(), Axis::Vertical)
-        .with_state(body_scroll_state(key))
-        .with_fit_content(true)
-        .finish();
-    let card = Container::new(
-        ConstrainedBox::new(scroll)
-            .with_max_height(chat_typography::CARD_MAX_INNER_HEIGHT)
-            .finish(),
-    )
-    .with_border(Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)))
-    .with_corner_radius(chat_typography::card_radius(app))
-    .with_padding(chat_typography::CARD_PADDING)
-    .finish();
-    card
+    controls: Vec<Box<dyn Element>>,
 }
 
-/// The command a terminal call ran, when it carries one.
-pub(super) fn command_of(call: &ToolCall) -> Option<String> {
-    if tool_kind_for(&call.name) != ToolKind::Execute {
+impl DetailBlock {
+    fn new(title: impl Into<String>, rows: Vec<Box<dyn Element>>) -> Self {
+        Self {
+            title: title.into(),
+            rows,
+            controls: Vec::new(),
+        }
+    }
+
+    fn with_controls(mut self, controls: Vec<Box<dyn Element>>) -> Self {
+        self.controls = controls;
+        self
+    }
+}
+
+/// The full request the tool was called with, in its own block: the whole path,
+/// command, URL or named arguments, never the ACTION's shortened subject.
+fn request_detail(
+    kind: ToolKind,
+    arguments: &serde_json::Value,
+    app: &crate::elements::AppContext,
+) -> Option<DetailBlock> {
+    let row = |text: &str| tool_body_row(text.to_string(), ColorToken::Text, app);
+    let path = argument_str(arguments, "path").or_else(|| argument_str(arguments, "file_path"));
+    match kind {
+        ToolKind::Execute => argument_str(arguments, "command")
+            .map(|command| DetailBlock::new("Command", vec![row(command)])),
+        ToolKind::Read | ToolKind::Create | ToolKind::Edit | ToolKind::Delete | ToolKind::List => {
+            let mut rows = Vec::new();
+            if let Some(path) = path {
+                rows.push(row(path));
+            }
+            if kind == ToolKind::Skill {
+                if let Some(skill) = argument_str(arguments, "skill") {
+                    rows.push(row(&format!("skill: {skill}")));
+                }
+            }
+            (!rows.is_empty()).then(|| DetailBlock::new("Path", rows))
+        }
+        ToolKind::WebFetch => {
+            argument_str(arguments, "url").map(|url| DetailBlock::new("URL", vec![row(url)]))
+        }
+        ToolKind::Search => {
+            let mut rows = Vec::new();
+            if let Some(pattern) =
+                argument_str(arguments, "pattern").or_else(|| argument_str(arguments, "query"))
+            {
+                rows.push(row(&format!("pattern: {pattern}")));
+            }
+            if let Some(path) = path {
+                rows.push(row(&format!("path: {path}")));
+            }
+            (!rows.is_empty()).then(|| DetailBlock::new("Query", rows))
+        }
+        ToolKind::WebSearch | ToolKind::MemorySearch | ToolKind::SearchTools => {
+            argument_str(arguments, "query")
+                .map(|query| DetailBlock::new("Query", vec![row(query)]))
+        }
+        ToolKind::Ask => argument_str(arguments, "question")
+            .map(|question| DetailBlock::new("Question", vec![row(question)])),
+        ToolKind::Skill => {
+            argument_str(arguments, "path").map(|path| DetailBlock::new("Path", vec![row(path)]))
+        }
+        ToolKind::UseTool | ToolKind::Other => {
+            let rows = argument_rows(arguments, app);
+            (!rows.is_empty()).then(|| DetailBlock::new("Arguments", rows))
+        }
+        ToolKind::SubAgent => {
+            let mut rows = Vec::new();
+            if let Some(description) = argument_str(arguments, "description") {
+                rows.push(row(description));
+            }
+            if let Some(id) =
+                argument_str(arguments, "agent_id").or_else(|| argument_str(arguments, "id"))
+            {
+                rows.push(row(&format!("agent: {id}")));
+            }
+            (!rows.is_empty()).then(|| DetailBlock::new("Agent", rows))
+        }
+    }
+}
+
+/// What the expanded detail says under the ACTION: the output, diff, file
+/// content, matches or answer, in a block named for its family.
+fn content_detail(
+    kind: ToolKind,
+    call: &ToolCall,
+    mode: ToolDisplayMode,
+    sub_agent: Option<&SubAgentRow>,
+    arguments: &serde_json::Value,
+    app: &crate::elements::AppContext,
+) -> Option<DetailBlock> {
+    let structured = structured_result(call);
+    let stdout = structured
+        .as_ref()
+        .and_then(|value| value.get("stdout"))
+        .and_then(|value| value.as_str());
+    let title = match kind {
+        ToolKind::Execute => "Output",
+        ToolKind::Create | ToolKind::Edit | ToolKind::Delete => "Diff",
+        ToolKind::Read | ToolKind::Skill => "File content",
+        ToolKind::Search | ToolKind::WebSearch | ToolKind::MemorySearch | ToolKind::SearchTools => {
+            "Matches"
+        }
+        ToolKind::Ask => "Answer",
+        _ => "Result",
+    };
+    let rows = if let Some(stdout) = stdout {
+        if stdout.trim().is_empty() {
+            vec![tool_body_row("no output", ColorToken::Muted, app)]
+        } else if mode == ToolDisplayMode::Expanded {
+            expanded_text_rows(stdout, app)
+        } else {
+            folded_text_rows(stdout, mode, READ_TRUNCATION, app)
+        }
+    } else if let Some(content) = structured
+        .as_ref()
+        .and_then(|value| value.get("output"))
+        .and_then(|value| value.as_str())
+    {
+        if content.trim().is_empty() {
+            vec![tool_body_row("no output", ColorToken::Muted, app)]
+        } else if mode == ToolDisplayMode::Expanded {
+            expanded_text_rows(content, app)
+        } else {
+            folded_text_rows(content, mode, READ_TRUNCATION, app)
+        }
+    } else if kind == ToolKind::UseTool || kind == ToolKind::Other {
+        result_rows(call, mode, READ_TRUNCATION, app)
+    } else {
+        build_tool_call_body(call, mode, sub_agent, app)
+    };
+    if rows.is_empty() {
+        // A command that has not printed yet still owns its output block; the
+        // status below says it is running.
+        if kind == ToolKind::Execute {
+            return Some(DetailBlock::new(
+                title,
+                vec![tool_body_row("no output", ColorToken::Muted, app)],
+            ));
+        }
+        return None;
+    }
+    Some(DetailBlock::new(title, rows))
+}
+
+/// The result as a JSON object, when the tool returned one. Harnesses that
+/// separate streams hand back `stdout`, `stderr` and an exit code here.
+fn structured_result(call: &ToolCall) -> Option<serde_json::Value> {
+    let value: serde_json::Value = serde_json::from_str(call.result.as_deref()?).ok()?;
+    value.is_object().then_some(value)
+}
+
+/// The exit code a result states: the harness's structured field, or the
+/// runner's `command failed (exit N)` / `exit code N` wording.
+fn exit_code_of(call: &ToolCall) -> Option<String> {
+    if let Some(code) = structured_result(call).and_then(|value| {
+        ["exit_code", "exitCode", "code"]
+            .iter()
+            .find_map(|key| value.get(*key).cloned())
+    }) {
+        return Some(match code {
+            serde_json::Value::Number(number) => number.to_string(),
+            serde_json::Value::String(text) => text,
+            _ => return None,
+        });
+    }
+    let result = call.result.as_deref()?;
+    for needle in ["(exit ", "exit code "] {
+        if let Some(rest) = result.split(needle).nth(1) {
+            let code: String = rest
+                .chars()
+                .take_while(|character| character.is_ascii_digit() || *character == '-')
+                .collect();
+            if !code.is_empty() {
+                return Some(code);
+            }
+        }
+    }
+    None
+}
+
+/// The timing a structured result carries, when it carries one.
+fn timing_of(call: &ToolCall) -> Option<String> {
+    let value = structured_result(call)?;
+    for key in ["duration_ms", "elapsed_ms", "duration", "elapsed"] {
+        if let Some(timing) = value.get(key) {
+            return Some(match timing {
+                serde_json::Value::Number(number) => {
+                    if key.ends_with("_ms") {
+                        format!("{number} ms")
+                    } else {
+                        number.to_string()
+                    }
+                }
+                serde_json::Value::String(text) => text.clone(),
+                _ => continue,
+            });
+        }
+    }
+    None
+}
+
+/// The status block: state, exit code and timing, plus the diffstat for a
+/// mutation. This is the only place the full outcome is stated; the ACTION
+/// above never carries it.
+fn status_detail(
+    call: &ToolCall,
+    kind: ToolKind,
+    app: &crate::elements::AppContext,
+) -> DetailBlock {
+    DetailBlock::new("Status", status_rows(call, kind, app))
+}
+
+/// The outcome row itself, without a caption. A command's expanded detail draws
+/// it as the card's footer; every other family keeps it as its `Status` block.
+fn status_rows(
+    call: &ToolCall,
+    kind: ToolKind,
+    app: &crate::elements::AppContext,
+) -> Vec<Box<dyn Element>> {
+    let label = match call.status {
+        ToolCallStatus::Pending => "pending",
+        ToolCallStatus::Running => "running",
+        ToolCallStatus::Finished => "done",
+        ToolCallStatus::Error => "failed",
+    };
+    let token = match call.status {
+        ToolCallStatus::Pending | ToolCallStatus::Running => ColorToken::Accent,
+        ToolCallStatus::Finished => ColorToken::Success,
+        ToolCallStatus::Error => ColorToken::Error,
+    };
+    let mut spans = vec![
+        TextSpan::plain("status: ")
+            .with_family(FontFamily::Mono)
+            .with_color(app.theme.color(ColorToken::Muted)),
+        TextSpan::plain(label.to_string())
+            .with_family(FontFamily::Mono)
+            .with_color(app.theme.color(token)),
+    ];
+    if let Some(code) = exit_code_of(call) {
+        spans.push(
+            TextSpan::plain(format!("   exit code: {code}"))
+                .with_family(FontFamily::Mono)
+                .with_color(app.theme.color(if code == "0" {
+                    ColorToken::Success
+                } else {
+                    ColorToken::Error
+                })),
+        );
+    }
+    if let Some(timing) = timing_of(call) {
+        spans.push(
+            TextSpan::plain(format!("   time: {timing}"))
+                .with_family(FontFamily::Mono)
+                .with_color(app.theme.color(ColorToken::Muted)),
+        );
+    }
+    if matches!(kind, ToolKind::Create | ToolKind::Edit | ToolKind::Delete) {
+        let (added, removed) = call_diff_totals(call);
+        if added + removed > 0 {
+            spans.push(
+                TextSpan::plain(format!("   +{added}/-{removed}"))
+                    .with_family(FontFamily::Mono)
+                    .with_color(app.theme.color(ColorToken::Muted)),
+            );
+        }
+    }
+    vec![tool_body_span_row(spans, app)]
+}
+
+/// One block of the detail card: its caption row (with controls), then its
+/// content under its own capped scroll region.
+fn detail_block(
+    key: &str,
+    index: usize,
+    block: &mut DetailBlock,
+    app: &crate::elements::AppContext,
+) -> Box<dyn Element> {
+    let caption = Text::new(block.title.clone())
+        .with_font_family(chat_typography::chat_font(app))
+        .with_font_size(10.5)
+        .with_line_height(1.4)
+        .with_theme_color(ColorToken::Muted, app)
+        .with_max_lines(1)
+        .finish();
+    let mut title_row = Flex::row()
+        .with_main_axis_size(crate::elements::MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(8.0)
+        .with_child(
+            crate::elements::Expanded::new(caption)
+                .with_flex(1.0)
+                .finish(),
+        );
+    for control in block.controls.drain(..) {
+        title_row = title_row.with_child(control);
+    }
+    let mut body = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
+    for row in block.rows.drain(..) {
+        body = body.with_child(row);
+    }
+    let scroll = Scrollable::new(body.finish(), Axis::Vertical)
+        .with_state(body_scroll_state(&format!("{key}#{index}")))
+        .with_fit_content(true)
+        .finish();
+    let viewport = ConstrainedBox::new(scroll)
+        .with_max_height(DETAIL_BLOCK_HEIGHT)
+        .finish();
+    Flex::column()
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .with_spacing(4.0)
+        .with_child(title_row.finish())
+        .with_child(viewport)
+        .finish()
+}
+
+/// The EXPANDED detail: separate blocks under the ACTION, one scroll each.
+///
+/// Blocks are the full request (path/command/arguments), the family content
+/// (terminal output, diff/file content, matches, answer), stderr when the
+/// result separates it, and the status/exit code/timing. A long block scrolls
+/// in place and never widens the ACTION chip above it.
+pub(super) fn tool_detail_card(
+    key: &str,
+    call: &ToolCall,
+    mode: ToolDisplayMode,
+    on_action: &Option<Rc<RefCell<dyn FnMut(ChatAction) + 'static>>>,
+    app: &crate::elements::AppContext,
+) -> Option<Box<dyn Element>> {
+    if mode == ToolDisplayMode::Collapsed {
         return None;
     }
     let arguments: serde_json::Value =
         serde_json::from_str(&call.arguments).unwrap_or(serde_json::Value::Null);
-    argument_str(&arguments, "command").map(str::to_string)
+    let kind = tool_row(&call.name, &arguments, call.result.as_deref()).kind;
+    // A run-command's detail is its command header over the output alone. There
+    // are no `Command`/`Output`/`Stderr` captions; the exit code and status stay
+    // as the card's footer.
+    if kind == ToolKind::Execute {
+        return Some(command_detail_card(
+            key, call, mode, on_action, &arguments, app,
+        ));
+    }
+    let mut blocks: Vec<DetailBlock> = Vec::new();
+    if let Some(block) = request_detail(kind, &arguments, app) {
+        blocks.push(block.with_controls(Vec::new()));
+    }
+    if let Some(block) = content_detail(kind, call, mode, None, &arguments, app) {
+        blocks.push(block);
+    }
+    if let Some(stderr) = structured_result(call)
+        .and_then(|value| value.get("stderr").cloned())
+        .and_then(|value| value.as_str().map(str::to_string))
+        .filter(|stderr| !stderr.trim().is_empty())
+    {
+        blocks.push(DetailBlock::new("Stderr", expanded_text_rows(&stderr, app)));
+    }
+    blocks.push(status_detail(call, kind, app));
+
+    let mut column = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
+    let last = blocks.len().saturating_sub(1);
+    for (index, mut block) in blocks.into_iter().enumerate() {
+        if index > 0 {
+            column = column.with_child(Divider::horizontal().finish());
+        }
+        let top = if index == 0 { 0.0 } else { 8.0 };
+        let bottom = if index == last { 0.0 } else { 8.0 };
+        column = column.with_child(
+            Padding::new(
+                detail_block(key, index, &mut block, app),
+                EdgeInsets::new(0.0, top, 0.0, bottom),
+            )
+            .finish(),
+        );
+    }
+    Some(
+        Container::new(column.finish())
+            .with_border(Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)))
+            .with_corner_radius(chat_typography::card_radius(app))
+            .with_padding(chat_typography::CARD_PADDING)
+            .finish(),
+    )
 }
 
-/// The expanded body of a terminal/command call: a sticky header over a nested
-/// output viewport.
-///
-/// The header is a sibling of the scroller, not its first row, so the command
-/// and its controls stay put while the output moves under the wheel. The
-/// viewport is capped at the same body height a tool card uses; a wheel over it
-/// is consumed by the nested [`Scrollable`] and never reaches the transcript
-/// behind it, so scrolling a command's output never jumps the page.
-pub(super) fn command_tool_body_card(
+/// The expanded run-command detail: the command line as the card's one-line
+/// monospace header, its output directly beneath it, and the status/exit-code
+/// footer. The detail draws no section captions: the command *is* the header,
+/// the output *is* the body, and the footer states the outcome.
+fn command_detail_card(
     key: &str,
-    command: &str,
     call: &ToolCall,
-    rows: Vec<Box<dyn Element>>,
+    mode: ToolDisplayMode,
     on_action: &Option<Rc<RefCell<dyn FnMut(ChatAction) + 'static>>>,
+    arguments: &serde_json::Value,
     app: &crate::elements::AppContext,
 ) -> Box<dyn Element> {
-    let muted = ColorToken::Muted;
-    let command_text = Text::new(one_line(command))
-        .with_font_family(FontFamily::Mono)
-        .with_font_size(chat_typography::CODE_SIZE)
-        .with_line_height(chat_typography::CODE_SMALL_LH)
-        .with_theme_color(ColorToken::Text, app)
-        .with_max_lines(1)
-        .finish();
-    let command_text = ConstrainedBox::new(Clipped::new(command_text).finish()).finish();
+    let command = argument_str(arguments, "command")
+        .unwrap_or_default()
+        .to_string();
 
-    let (status_label, status_token) = match command_status(call.status) {
-        TerminalStatus::Running => ("running", ColorToken::Accent),
-        TerminalStatus::Success => ("done", ColorToken::Success),
-        TerminalStatus::Error => ("failed", ColorToken::Error),
-        TerminalStatus::Idle => ("idle", ColorToken::Muted),
-    };
-    // The status is a short chip, not a flexible label: bound it to its own
-    // measured width so a narrow header can never paint it past the card.
-    let family = chat_typography::chat_font(app);
-    let status_width = crate::platform::text_atlas::measure_text_family(
-        status_label,
-        10.5,
-        1.4,
-        f32::INFINITY,
-        FontWeight::Regular,
-        family,
-        false,
-    )
-    .x;
-    let status = Text::new(status_label)
-        .with_font_family(family)
-        .with_font_size(10.5)
-        .with_line_height(1.4)
-        .with_theme_color(status_token, app)
-        .with_max_lines(1)
-        .finish();
-    let status = ConstrainedBox::new(status)
-        .with_max_width(status_width + 0.5)
-        .finish();
-
-    let copy_text = match call.result.as_deref().map(str::trim_end) {
-        Some(output) if !output.is_empty() => format!("{command}\n{output}"),
-        _ => command.to_string(),
-    };
-    let copy = command_control(
-        "copy",
-        muted,
-        ChatAction::CopyText(copy_text),
-        on_action,
-        app,
+    // GB's one-line contract applies to the command header too: mono, one fixed
+    // line, clipped on the right, never wrapped or spilled into the output.
+    let command_text = InlineText::new(vec![TextSpan::plain(command.clone())
+        .with_family(FontFamily::Mono)
+        .with_color(app.theme.color(ColorToken::Text))])
+    .with_font_size(chat_typography::CODE_SIZE)
+    .with_line_height(chat_typography::CODE_SMALL_LH)
+    .with_fit_content(true)
+    .finish();
+    let command_line = clipped_line(
+        command_text,
+        chat_typography::CODE_SIZE * chat_typography::CODE_SMALL_LH,
     );
     let mut header = Flex::row()
         .with_main_axis_size(crate::elements::MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(8.0)
         .with_child(
-            crate::elements::Expanded::new(command_text)
+            crate::elements::Expanded::new(command_line)
                 .with_flex(1.0)
                 .finish(),
+        );
+    for control in command_controls(call, &command, on_action, app) {
+        header = header.with_child(control);
+    }
+
+    // stdout and stderr are one output block, directly under the command, in
+    // its own capped scroll region; long lines wrap inside the card.
+    let mut output = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
+    for row in command_output_rows(call, mode, arguments, app) {
+        output = output.with_child(row);
+    }
+    let scroll = Scrollable::new(output.finish(), Axis::Vertical)
+        .with_state(body_scroll_state(&format!("{key}#command-output")))
+        .with_fit_content(true)
+        .finish();
+    let viewport = ConstrainedBox::new(scroll)
+        .with_max_height(DETAIL_BLOCK_HEIGHT)
+        .finish();
+
+    let mut footer = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
+    for row in status_rows(call, ToolKind::Execute, app) {
+        footer = footer.with_child(row);
+    }
+
+    let mut column = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
+    column = column.with_child(header.finish());
+    column =
+        column.with_child(Padding::new(viewport, EdgeInsets::new(0.0, 6.0, 0.0, 0.0)).finish());
+    column = column.with_child(
+        Padding::new(
+            Divider::horizontal().finish(),
+            EdgeInsets::new(0.0, 8.0, 0.0, 0.0),
         )
-        .with_child(status)
-        .with_child(copy);
+        .finish(),
+    );
+    column = column
+        .with_child(Padding::new(footer.finish(), EdgeInsets::new(0.0, 8.0, 0.0, 0.0)).finish());
+    Container::new(column.finish())
+        .with_border(Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)))
+        .with_corner_radius(chat_typography::card_radius(app))
+        .with_padding(chat_typography::CARD_PADDING)
+        .finish()
+}
+
+/// A command's output rows: its structured stdout plus stderr, or the result's
+/// own stream when the harness hands one back. The block always exists while
+/// the command is open, so it reads as the command's body even before output.
+fn command_output_rows(
+    call: &ToolCall,
+    mode: ToolDisplayMode,
+    arguments: &serde_json::Value,
+    app: &crate::elements::AppContext,
+) -> Vec<Box<dyn Element>> {
+    if let Some(value) = structured_result(call) {
+        let stdout = value
+            .get("stdout")
+            .and_then(|value| value.as_str())
+            .filter(|text| !text.is_empty());
+        let output = value
+            .get("output")
+            .and_then(|value| value.as_str())
+            .filter(|text| !text.is_empty());
+        let stderr = value
+            .get("stderr")
+            .and_then(|value| value.as_str())
+            .filter(|text| !text.trim().is_empty());
+        if stdout.is_some() || output.is_some() || stderr.is_some() {
+            let mut text = stdout.or(output).unwrap_or_default().to_string();
+            if let Some(stderr) = stderr {
+                if !text.is_empty() && !text.ends_with('\n') {
+                    text.push('\n');
+                }
+                text.push_str(stderr);
+            }
+            if text.trim().is_empty() {
+                return vec![tool_body_row("no output", ColorToken::Muted, app)];
+            }
+            return command_stream_rows(&text, app);
+        }
+    }
+    let rows = command_body(arguments, call, mode, app);
+    if rows.is_empty() {
+        vec![tool_body_row("no output", ColorToken::Muted, app)]
+    } else {
+        rows
+    }
+}
+
+/// A plain captured stream as one row per line, so a structured result's
+/// stdout and stderr keep their line breaks. The line and byte caps mirror
+/// [`expanded_text_rows`], but the rows stay separate so `\n` is a real break
+/// rather than whitespace inside one flow.
+fn command_stream_rows(text: &str, app: &crate::elements::AppContext) -> Vec<Box<dyn Element>> {
+    let mut rows: Vec<Box<dyn Element>> = Vec::new();
+    let mut drawn_bytes = 0usize;
+    let mut drawn_lines = 0usize;
+    for line in text.lines() {
+        let cut = elide_line(line);
+        if drawn_lines == EXPANDED_LINE_CAP
+            || (drawn_lines > 0 && drawn_bytes + 1 + cut.len() > MAX_BODY_BYTES)
+        {
+            let rest = text.len().saturating_sub(drawn_bytes);
+            rows.push(tool_body_row(
+                format!("… {rest} more bytes"),
+                ColorToken::Muted,
+                app,
+            ));
+            break;
+        }
+        drawn_bytes += line.len() + 1;
+        drawn_lines += 1;
+        rows.push(tool_body_row(cut.into_owned(), ColorToken::Muted, app));
+    }
+    rows
+}
+
+/// A command header's trailing controls: copy always, stop while it runs.
+fn command_controls(
+    call: &ToolCall,
+    command: &str,
+    on_action: &Option<Rc<RefCell<dyn FnMut(ChatAction) + 'static>>>,
+    app: &crate::elements::AppContext,
+) -> Vec<Box<dyn Element>> {
+    if command.is_empty() {
+        return Vec::new();
+    }
+    let copy_text = match call.result.as_deref().map(str::trim_end) {
+        Some(output) if !output.is_empty() => format!("{command}\n{output}"),
+        _ => command.to_string(),
+    };
+    let mut controls = vec![command_control(
+        "copy",
+        ColorToken::Muted,
+        ChatAction::CopyText(copy_text),
+        on_action,
+        app,
+    )];
     if on_action.is_some()
         && matches!(
             call.status,
             ToolCallStatus::Pending | ToolCallStatus::Running
         )
     {
-        header = header.with_child(command_control(
+        controls.push(command_control(
             "stop",
             ColorToken::Error,
             ChatAction::StopTool(call.id.clone()),
@@ -199,39 +665,7 @@ pub(super) fn command_tool_body_card(
             app,
         ));
     }
-    let header = Container::new(header.finish())
-        .with_padding(EdgeInsets::new(12.0, 8.0, 10.0, 8.0))
-        .finish();
-
-    let mut body = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
-    if rows.is_empty() {
-        body = body.with_child(tool_body_row("no output", ColorToken::Muted, app));
-    } else {
-        for row in rows {
-            body = body.with_child(row);
-        }
-    }
-    let output = Scrollable::new(
-        Padding::new(body.finish(), EdgeInsets::new(12.0, 8.0, 12.0, 10.0)).finish(),
-        Axis::Vertical,
-    )
-    .with_state(body_scroll_state(key))
-    .with_fit_content(true)
-    .finish();
-    let output = ConstrainedBox::new(output)
-        .with_max_height(chat_typography::CARD_MAX_INNER_HEIGHT)
-        .finish();
-
-    let column = Flex::column()
-        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .with_child(header)
-        .with_child(Divider::horizontal().finish())
-        .with_child(output)
-        .finish();
-    Container::new(column)
-        .with_border(Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)))
-        .with_corner_radius(chat_typography::card_radius(app))
-        .finish()
+    controls
 }
 
 /// One icon control in a command's sticky header: a copy, and the stop a

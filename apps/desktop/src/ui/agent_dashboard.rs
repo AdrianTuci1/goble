@@ -68,12 +68,14 @@ impl RowState {
         }
     }
 
-    /// The row's status mark: grok's diamond. The state itself is carried by
-    /// the mark's colour, with a hollow diamond for a row that is at rest.
+    /// The row's status mark: grok's diamond for the live states, with a hollow
+    /// diamond for a row that is at rest. A finished turn is one simple dot in
+    /// the live Appearance accent, never a success icon or a check.
     fn glyph(self) -> &'static str {
         match self {
             Self::Awaiting => "◈",
-            Self::Working | Self::Done | Self::Failed => "◆",
+            Self::Working | Self::Failed => "◆",
+            Self::Done => "●",
             Self::Idle => "◇",
         }
     }
@@ -95,7 +97,9 @@ impl RowState {
             Self::Awaiting => ColorToken::Warning,
             Self::Working => ColorToken::Accent,
             Self::Idle => ColorToken::Muted,
-            Self::Done => ColorToken::Success,
+            // 1388: Done rides the live Appearance accent so the dot follows a
+            // custom accent instead of a fixed success green.
+            Self::Done => ColorToken::Accent,
             Self::Failed => ColorToken::Error,
         }
     }
@@ -1718,7 +1722,7 @@ mod ui_tests {
             "a finished turn is not awaiting: {texts:?}"
         );
         assert!(
-            texts.iter().any(|text| text == "◆ 1 done"),
+            texts.iter().any(|text| text == "● 1 done"),
             "the status decides: {texts:?}"
         );
     }
@@ -1895,7 +1899,7 @@ mod ui_tests {
         // The sidebar still lists both conversations, so the roster's own
         // header count is what the filter is checked on.
         assert!(
-            texts.iter().any(|text| text == "◆ 1 done"),
+            texts.iter().any(|text| text == "● 1 done"),
             "only the matching row is counted on the roster: {texts:?}"
         );
     }

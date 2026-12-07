@@ -631,3 +631,25 @@ impl UiState {
         }
     }
 }
+
+impl UiState {
+    /// The conversation titles of panes that currently have running work, in
+    /// pane order, excluding `exclude` (the pane already in front of the user).
+    /// The macOS menu-bar item lists exactly these.
+    pub fn running_agent_titles(&self, exclude: u64) -> Vec<String> {
+        let mut titles = Vec::new();
+        for space in &self.spaces {
+            let mut ids = Vec::new();
+            collect_leaf_pane_ids(&space.root, &mut ids);
+            for id in ids {
+                if id == exclude {
+                    continue;
+                }
+                if !self.running_work_items(id).is_empty() {
+                    titles.push(self.pane_title(id));
+                }
+            }
+        }
+        titles
+    }
+}

@@ -7,6 +7,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use goble_ui::elements::{
@@ -36,6 +37,11 @@ const ICON_GAP: f32 = 8.0;
 const CHEVRON_SIZE: f32 = 12.0;
 /// The row's own vertical padding, above and below the 16pt icon slot.
 const ITEM_PADDING: f32 = 4.0;
+/// The height every row's content occupies, whatever it carries. The icon slot
+/// and the name are 16pt tall; a file row's trailing control and the root row's
+/// collapse-all control are 20pt. Fixing the content height here is what makes
+/// every row — root, folder and file — the same 28pt row.
+const ROW_CONTENT_HEIGHT: f32 = 20.0;
 /// The highlight's corner radius, the reference tree's own 4pt.
 const ROW_RADIUS: f32 = 4.0;
 
@@ -72,6 +78,52 @@ fn children(dir: &str) -> Vec<Entry> {
             .then_with(|| a.name.cmp(&b.name))
     });
     out
+}
+
+/// The name drawn on the root row: the working directory's own last segment,
+/// never its absolute path. A filesystem root (`/`) has no segment to draw, so
+/// it keeps its path — the one case where the path is the name.
+pub(crate) fn root_display_name(root: &str) -> String {
+    // 1346: the home fallback's root reads `~`, the same label the composer
+    // and breadcrumbs give it; any other directory keeps its own last segment.
+    let shown = crate::state::display_path(root);
+    Path::new(&shown)
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .filter(|name| !name.is_empty())
+        .unwrap_or(shown)
+}
+
+/// Every directory under `root`, recursively, for the root row's "expand all".
+/// Symlinks are not followed: a link back up the tree would otherwise make the
+/// walk endless. A directory that cannot be read is skipped, exactly as the
+/// lazy tree skips it.
+pub(crate) fn all_directories(root: &str) -> HashSet<String> {
+    let mut out = HashSet::new();
+    let mut pending = vec![PathBuf::from(root)];
+    while let Some(dir) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                continue;
+            }
+            out.insert(path.to_string_lossy().to_string());
+            pending.push(path);
+        }
+    }
+    out
+}
+
+/// The shared hover-cell key of the tree's sticky root row. It is prefixed so
+/// it can never collide with a real row's absolute path.
+fn root_hover_key(root: &str) -> String {
+    format!("root:{root}")
 }
 
 /// The entries of every directory the open tree has read, so a frame that opens
@@ -136,6 +188,92 @@ impl ExplorerCache {
     }
 }
 
+/// One row's leading run: the depth spacer, the disclosure slot, the type icon
+/// and the name. Every row — the sticky root included — is built from this, so
+/// the chevron, icon, text size and horizontal alignment are the same at every
+/// depth. `depth` counts the indent only; the root row passes 0 and its direct
+/// children pass 1.
+fn row_line(
+    app: &AppContext,
+    color: ColorToken,
+    depth: usize,
+    is_dir: bool,
+    expanded: bool,
+    name: &str,
+) -> Box<dyn Element> {
+    let mut line = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(0.0)
+        // A zero-width spacer of the row's content height: it makes every row
+        // (a folder with no trailing control, a file row with one) the same
+        // height, and the cross-axis centring puts the name on that centre.
+        .with_child(
+            Empty::new()
+                .with_size(vec2f(0.0, ROW_CONTENT_HEIGHT))
+                .finish(),
+        );
+    // The reference tree's row recipe: a spacer for the depth, the chevron's
+    // 16pt slot, the gap after it, the icon's 16pt slot, the gap after that,
+    // then the name. Every column is a fixed box so the icon and the name line
+    // up at every depth, whether the row is a file or a directory.
+    if depth > 0 {
+        line = line.with_child(fixed(depth as f32 * INDENT));
+    }
+    // The chevron is the row's own control: a directory shows which way it
+    // opens, a file keeps the slot (empty) so every name lines up in one column
+    // at every depth.
+    line = line.with_child(if is_dir {
+        // The glyph inset to the middle of the slot, as the reference tree
+        // draws it inside its own 16x16 box.
+        Container::new(
+            Icon::new(if expanded {
+                "chevron-down"
+            } else {
+                "chevron-right"
+            })
+            .with_size(CHEVRON_SIZE)
+            .with_theme_color(color, app)
+            .finish(),
+        )
+        .with_padding(EdgeInsets::uniform((INDENT - CHEVRON_SIZE) / 2.0))
+        .finish()
+    } else {
+        fixed(INDENT)
+    });
+    line = line.with_child(fixed(CHEVRON_GAP));
+    let file_icon: Box<dyn Element> = if is_dir {
+        // One folder glyph for both states, as the reference tool's tree draws
+        // it: the chevron beside it is what says whether the directory is open.
+        Icon::new("folder")
+            .with_size(16.0)
+            .with_theme_color(color, app)
+            .finish()
+    } else {
+        // 665: file types keep their multi-colour brand marks.
+        crate::ui::reviewer::FileTypeIcon::new(crate::ui::reviewer::file_type_icon(name), 16.0)
+            .finish()
+    };
+    line = line.with_child(
+        ConstrainedBox::new(file_icon)
+            .with_width(INDENT)
+            .with_height(INDENT)
+            .finish(),
+    );
+    line = line.with_child(fixed(ICON_GAP));
+    line = line.with_child(
+        // A directory's name is drawn like a file's: the reference tool gives
+        // folders no colour of their own, so the row's three parts share one
+        // colour and the icons carry the folder/file difference.
+        Text::new(name.to_string())
+            .with_theme_color(color, app)
+            .with_font_size(ITEM_FONT_SIZE)
+            .with_max_lines(1)
+            .finish(),
+    );
+    line.finish()
+}
+
 /// The explorer: which directory the tree shows, then the tree itself.
 ///
 /// A directory row opens and closes it. A file row opens that file in a pane of
@@ -146,8 +284,6 @@ pub(crate) fn build_explorer(
     state: &UiSnapshot,
     actions: &UiActions,
 ) -> Box<dyn Element> {
-    let sm = app.theme.spacing_px(SpacingToken::Sm);
-
     let on_toggle_dir = actions.on_toggle_explorer_dir.clone();
     let on_open_file = actions.on_explorer_file_click.clone();
 
@@ -174,114 +310,41 @@ pub(crate) fn build_explorer(
         } else {
             ColorToken::Muted
         };
-        let mut line = Flex::row()
-            .with_main_axis_size(MainAxisSize::Max)
-            .with_cross_axis_alignment(CrossAxisAlignment::Center)
-            .with_spacing(0.0);
-        // The reference tree's row recipe: a spacer for the depth, the chevron's
-        // 16pt slot, the gap after it, the icon's 16pt slot, the gap after that,
-        // then the name. Every column is a fixed box so the icon and the name
-        // line up at every depth, whether the row is a file or a directory.
-        if row.depth > 0 {
-            line = line.with_child(fixed(row.depth as f32 * INDENT));
-        }
-        // The chevron is the row's own control: a directory shows which way it
-        // opens, a file keeps the slot (empty) so every name lines up in one
-        // column at every depth.
-        line = line.with_child(if row.is_dir {
-            // The glyph inset to the middle of the slot, as the reference tree
-            // draws it inside its own 16x16 box.
-            Container::new(
-                Icon::new(if row.expanded {
-                    "chevron-down"
-                } else {
-                    "chevron-right"
-                })
-                .with_size(CHEVRON_SIZE)
-                .with_theme_color(row_color, app)
-                .finish(),
-            )
-            .with_padding(EdgeInsets::uniform((INDENT - CHEVRON_SIZE) / 2.0))
-            .finish()
-        } else {
-            fixed(INDENT)
-        });
-        line = line.with_child(fixed(CHEVRON_GAP));
-        let file_icon: Box<dyn Element> = if row.is_dir {
-            // One folder glyph for both states, as the reference tool's tree
-            // draws it: the chevron beside it is what says whether the
-            // directory is open.
-            Icon::new("folder")
-                .with_size(16.0)
-                .with_theme_color(row_color, app)
-                .finish()
-        } else {
-            // 665: file types keep their multi-colour brand marks.
-            crate::ui::reviewer::FileTypeIcon::new(
-                crate::ui::reviewer::file_type_icon(&row.name),
-                16.0,
-            )
-            .finish()
-        };
-        line = line.with_child(
-            ConstrainedBox::new(file_icon)
-            .with_width(INDENT)
-            .with_height(INDENT)
-            .finish(),
-        );
-        line = line.with_child(fixed(ICON_GAP));
-        line = line.with_child(
-            // A directory's name is drawn like a file's: the reference tool
-            // gives folders no colour of their own, so the row's three parts
-            // share one colour and the icons carry the folder/file difference.
-            Text::new(row.name.clone())
-                .with_theme_color(row_color, app)
-                .with_font_size(ITEM_FONT_SIZE)
-                .with_max_lines(1)
-                .finish(),
+        // The root row above the list is the tree's own parent, so a top-level
+        // entry sits one indent in under it.
+        let line = row_line(
+            app,
+            row_color,
+            row.depth + 1,
+            row.is_dir,
+            row.expanded,
+            &row.name,
         );
 
         let on_toggle_dir = on_toggle_dir.clone();
         let on_open_file = on_open_file.clone();
-        let on_open_floating = actions.on_open_file_floating.clone();
         let on_file_menu = actions.on_file_menu.clone();
         let is_dir = row.is_dir;
         let menu_path = path.clone();
         let file_hint = crate::state::display_path(&path);
-        // A file row's trailing control opens the same file as a floating
-        // window; the row's own press still opens it docked. HoverRow gives the
-        // control the press first, so the two never fire together.
-        let mut content = Flex::row()
+        // A file row's press opens it docked. Floating is not a row affordance:
+        // that action lives only in the row's right-click menu, so the row keeps
+        // its full width for the name.
+        let content = Flex::row()
             .with_main_axis_size(MainAxisSize::Max)
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
-            .with_child(Expanded::new(line.finish()).finish());
-        if !is_dir {
-            let float_path = path.clone();
-            content = content.with_child(
-                Tooltip::new(
-                    IconButton::new(
-                        Icon::new("fullscreen-enter")
-                            .with_size(12.0)
-                            .with_theme_color(ColorToken::Muted, app)
-                            .finish(),
-                    )
-                    .with_size(vec2f(20.0, 20.0))
-                    .with_on_click(move || (on_open_floating.borrow_mut())(float_path.clone()))
-                    .finish(),
-                    "Open in floating panel",
-                )
-                .with_position(TooltipPosition::Below)
-                .finish(),
-            );
-        }
+            .with_child(Expanded::new(line).finish());
         let mut row = HoverRow::new(content.finish())
             .with_padding(EdgeInsets::new(
-            crate::ui::reviewer::FILE_ROW_INSET,
-            ITEM_PADDING,
-            crate::ui::reviewer::FILE_ROW_INSET,
-            ITEM_PADDING,
-        ))
+                crate::ui::reviewer::FILE_ROW_INSET,
+                ITEM_PADDING,
+                crate::ui::reviewer::FILE_ROW_INSET,
+                ITEM_PADDING,
+            ))
             .with_corner_radius(ROW_RADIUS)
+            // 1384: the tree answers the pointer by brightening its own ink,
+            // never by painting a grey band behind the row.
+            .without_hover_band()
             .with_hover_key(state.explorer_hover.clone(), path.clone())
             .with_on_click(move || {
                 if is_dir {
@@ -298,45 +361,105 @@ pub(crate) fn build_explorer(
             row = Tooltip::new(row, file_hint)
                 .with_position(TooltipPosition::Below)
                 .finish();
-            // A right press on the file row opens the shared context menu at
-            // the pointer; the row's own press still opens the file docked.
-            let menu_path = menu_path.clone();
-            row = file_menu::context_click(
-                row,
-                Rc::new(RefCell::new(move |at| {
-                    (on_file_menu.borrow_mut())(menu_path.clone(), menu_path.clone(), at);
-                })),
-            );
         }
+        // A right press on a file or folder row opens the shared context menu
+        // at the pointer; the row's own press still opens the file or folds the
+        // folder. A folder gets the same wrapper as a file, so Copy folder path
+        // and Show in Finder are reachable from every row of the tree.
+        let menu_path = menu_path.clone();
+        row = file_menu::context_click(
+            row,
+            Rc::new(RefCell::new(move |at| {
+                (on_file_menu.borrow_mut())(menu_path.clone(), menu_path.clone(), at);
+            })),
+        );
         list = list.with_child(row);
     }
 
     let mut column = Flex::column()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .with_spacing(sm);
-    // Which directory is on screen, above the tree: the tree is the active
-    // pane's, and the pane can move under it.
+        // The root row sits flush on the list: no gap, so the first scrolled
+        // row starts directly under the pinned row instead of peeking through.
+        .with_spacing(0.0);
+    // The root row is the tree's own header, drawn outside the scroll region so
+    // it stays pinned while the list under it moves. It is the same row recipe
+    // as every entry — chevron, folder icon and name at the same metrics — with
+    // the folder's *name* only (`tmp`, never `/tmp/...`), and it folds the whole
+    // tree: a press collapses every open folder, or opens them all when none
+    // is open.
     if !state.explorer_root.is_empty() {
-        column = column.with_child(
-            Flex::row()
-                .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                .with_spacing(4.0)
-                .with_child(
-                    Icon::new("folder")
-                        .with_size(12.0)
-                        .with_theme_color(ColorToken::Muted, app)
-                        .finish(),
-                )
-                .with_child(
-                    Text::new(crate::state::display_path(&state.explorer_root))
-                        .with_theme_color(ColorToken::Muted, app)
-                        .with_font_size(11.0)
-                        .with_max_lines(1)
-                        .finish(),
-                )
-                .finish(),
+        let hover_key = root_hover_key(&state.explorer_root);
+        let hovered = state.explorer_hover.borrow().as_deref() == Some(hover_key.as_str());
+        let root_color = if hovered {
+            ColorToken::Text
+        } else {
+            ColorToken::Muted
+        };
+        let line = row_line(
+            app,
+            root_color,
+            0,
+            true,
+            state.explorer_root_expanded,
+            &root_display_name(&state.explorer_root),
         );
+        let mut content = Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_child(Expanded::new(line).finish());
+        // The explicit collapse-all control: the root row is already the
+        // whole-tree disclosure, and this trailing button names the action and
+        // gives it a target that never has to guess the disclosure direction.
+        let on_collapse_all = actions.on_toggle_explorer_all.clone();
+        content = content.with_child(
+            Tooltip::new(
+                IconButton::new(
+                    Icon::new("chevrons-up-down")
+                        .with_size(12.0)
+                        .with_theme_color(root_color, app)
+                        .finish(),
+                )
+                .with_size(vec2f(20.0, 20.0))
+                .with_on_click(move || (on_collapse_all.borrow_mut())())
+                .finish(),
+                if state.explorer_root_expanded {
+                    "Collapse all"
+                } else {
+                    "Expand all"
+                },
+            )
+            .with_position(TooltipPosition::Below)
+            .finish(),
+        );
+        let on_toggle_all = actions.on_toggle_explorer_all.clone();
+        let root_menu_path = state.explorer_root.clone();
+        let on_root_menu = actions.on_file_menu.clone();
+        let root_row = HoverRow::new(content.finish())
+            .with_padding(EdgeInsets::new(
+                crate::ui::reviewer::FILE_ROW_INSET,
+                ITEM_PADDING,
+                crate::ui::reviewer::FILE_ROW_INSET,
+                ITEM_PADDING,
+            ))
+            .with_corner_radius(ROW_RADIUS)
+            // 1384: root row, same text-only hover as the entries below it.
+            .without_hover_band()
+            .with_hover_key(state.explorer_hover.clone(), hover_key)
+            .with_on_click(move || (on_toggle_all.borrow_mut())())
+            .finish();
+        // The root row is a folder too: its context menu copies the root path
+        // and reveals the root in the platform's file manager.
+        column = column.with_child(file_menu::context_click(
+            root_row,
+            Rc::new(RefCell::new(move |at| {
+                (on_root_menu.borrow_mut())(
+                    root_menu_path.clone(),
+                    root_menu_path.clone(),
+                    at,
+                );
+            })),
+        ));
     }
     column = column.with_child(
         Expanded::new(
@@ -373,6 +496,65 @@ fn hint(app: &AppContext, text: &str) -> Box<dyn Element> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 1323: the root row draws the working directory's own name, never its
+    /// absolute path. A filesystem root has no last segment, so it keeps its
+    /// path as the one name it can draw.
+    #[test]
+    fn the_root_row_names_only_the_folder() {
+        // 1346: the home workspace itself is the one root named `~`.
+        if let Some(home) = crate::state::home_directory() {
+            assert_eq!(root_display_name(&home), "~");
+            assert_eq!(root_display_name(&format!("{home}/")), "~");
+        }
+        assert_eq!(root_display_name("/tmp"), "tmp");
+        assert_eq!(root_display_name("/tmp/"), "tmp");
+        assert_eq!(root_display_name("/Users/me/work/goble"), "goble");
+        assert_eq!(root_display_name("/"), "/");
+        for root in ["/tmp", "/tmp/", "/Users/me/work/goble"] {
+            assert!(
+                !root_display_name(root).contains('/'),
+                "{root} keeps its parents"
+            );
+        }
+    }
+
+    /// 1325: the root row's expand-all is every directory under the root,
+    /// recursively. Symlinks are not followed (a link back up the tree would
+    /// otherwise loop), and a directory that cannot be read is skipped.
+    #[test]
+    fn expand_all_collects_every_directory_without_following_symlinks() {
+        let home = tempfile::tempdir().expect("temp home");
+        std::fs::create_dir_all(home.path().join("src").join("ui")).unwrap();
+        std::fs::create_dir_all(home.path().join("docs")).unwrap();
+        std::fs::write(home.path().join("src").join("main.rs"), "fn main() {}").unwrap();
+        let root = home.path().to_string_lossy().to_string();
+        let dirs = all_directories(&root);
+        for wanted in ["src", "src/ui", "docs"] {
+            assert!(
+                dirs.contains(&home.path().join(wanted).to_string_lossy().to_string()),
+                "expand-all includes {wanted}: {dirs:?}"
+            );
+        }
+        assert!(
+            !dirs.contains(&root),
+            "the root itself is not one of its own children"
+        );
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(home.path(), home.path().join("loop")).unwrap();
+            let dirs = all_directories(&root);
+            assert!(
+                !dirs.contains(&home.path().join("loop").to_string_lossy().to_string()),
+                "a symlinked directory is not followed: {dirs:?}"
+            );
+            assert!(
+                dirs.len() <= 3,
+                "the walk did not follow the loop: {dirs:?}"
+            );
+        }
+    }
 
     #[test]
     fn a_closed_explorer_reads_nothing_and_a_root_change_drops_the_listings() {
@@ -520,6 +702,35 @@ mod tests {
         );
     }
 
+    /// 1292: rows carry only the entry's file name. The full path lives on the
+    /// row's `path` for actions, but the tree never draws the parents.
+    #[test]
+    fn nested_rows_draw_only_the_file_name() {
+        let home = tempfile::tempdir().expect("temp home");
+        std::fs::create_dir_all(home.path().join("a").join("b").join("c")).unwrap();
+        std::fs::write(home.path().join("a/b/c/deep.rs"), "fn deep() {}").unwrap();
+        let root = home.path().to_string_lossy().to_string();
+        let mut expanded = HashSet::new();
+        for dir in ["a", "a/b", "a/b/c"] {
+            expanded.insert(home.path().join(dir).to_string_lossy().to_string());
+        }
+        let rows = ExplorerCache::default().rows(&root, &expanded, true);
+        let deep = rows
+            .iter()
+            .find(|row| row.path.ends_with("a/b/c/deep.rs"))
+            .expect("the nested file is a row");
+        assert_eq!(deep.name, "deep.rs", "the drawn name is the basename");
+        assert_eq!(deep.depth, 3);
+        for row in &rows {
+            assert!(
+                !row.name.contains('/') && !row.name.contains(&root),
+                "no row draws a path or parent: {:?}",
+                row.name
+            );
+        }
+    }
+
+    /// Opening a subdirectory draws its children one level in, and closing it
     /// Opening a subdirectory draws its children one level in, and closing it
     /// takes them away again.
     #[test]
@@ -549,5 +760,94 @@ mod tests {
         expanded.clear();
         let rows = cache.rows(&root, &expanded, true);
         assert_eq!(rows.len(), 1, "the closed directory hides its children");
+    }
+
+    /// 1374: a tree row has no trailing "open in floating panel" control. The
+    /// action is reachable from the row's right-click menu, not from a button
+    /// on the row, so the real tree's frame draws no float glyph on the file
+    /// row's line.
+    #[test]
+    fn a_file_row_draws_no_floating_panel_control() {
+        use std::sync::Arc;
+
+        use goble_ui::elements::{LayoutContext, PaintContext, SizeConstraint};
+        use goble_ui::geometry::vec2f;
+        use goble_ui::render::{RenderCommand, Renderer};
+
+        use crate::root_view::RootView;
+        use crate::state::SideTabKind;
+
+        let workspace = tempfile::tempdir().expect("temp workspace");
+        std::fs::write(workspace.path().join("main.rs"), "fn main() {}\n").unwrap();
+        let root_path = workspace.path().to_string_lossy().to_string();
+        let store_dir = tempfile::tempdir().expect("temp thread-store dir");
+        let desktop = Arc::new(goble_desktop_service::DesktopState::new(
+            goble_core::store::Store::open_in_memory().expect("in-memory store"),
+            goble_desktop_service::ThreadStore::new(store_dir.path()).expect("thread store"),
+        ));
+        let app = AppContext::default();
+        app.set_window_size(vec2f(1200.0, 900.0));
+        let view = RootView::new(&app, &desktop, None);
+        {
+            let state = view.state_rc();
+            let mut s = state.borrow_mut();
+            s.show_workspace_choice = false;
+            s.show_llm_key_banner = false;
+            s.show_onboarding_tip = false;
+            s.crons_open = false;
+            s.right_sidebar_open = true;
+            s.side_split_ratio = 0.5;
+            s.set_active_pane_path(root_path.clone());
+            s.open_file_tab(
+                workspace
+                    .path()
+                    .join("main.rs")
+                    .to_string_lossy()
+                    .to_string(),
+            );
+            s.side_file_tree_open = true;
+            *s.side_file_tree_width.borrow_mut() = 260.0;
+            s.active_side_tab = s
+                .side_tabs
+                .iter()
+                .position(|tab| *tab == SideTabKind::FileTab)
+                .unwrap_or(0);
+            s.ensure_pane_controls();
+        }
+        let mut root: Box<dyn Element> = Box::new(view);
+        let _ = root.layout(
+            SizeConstraint::loose(vec2f(1200.0, 900.0)),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        let mut ctx = PaintContext::new(Renderer::new());
+        root.paint(goble_ui::geometry::Vector2F::zero(), &mut ctx, &app);
+        let commands = ctx
+            .renderer
+            .take()
+            .map(|renderer| renderer.commands().to_vec())
+            .unwrap_or_default();
+        let row_y = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText {
+                    text,
+                    origin,
+                    font_size,
+                    ..
+                } if text == "main.rs" && (*font_size - ITEM_FONT_SIZE).abs() < 0.01 => {
+                    Some(origin.y)
+                }
+                _ => None,
+            })
+            .expect("the side file tree draws the main.rs row");
+        assert!(
+            !commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::DrawIcon { name, origin, .. }
+                    if name == "fullscreen-enter" && (origin.y - row_y).abs() < 12.0
+            )),
+            "the file row has no floating-panel control on its line: {commands:?}"
+        );
     }
 }

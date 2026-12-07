@@ -1677,6 +1677,9 @@ mod tests {
         assert!(key(&mut select, &app, "ArrowDown"));
         assert!(*open.borrow(), "Down opens the closed select");
         let _ = render_element(&mut select, vec2f(400.0, 300.0), &app);
+        // Opening highlights no row: the first Down lands on Manual (the
+        // current value) and the second moves on to Plan.
+        assert!(key(&mut select, &app, "ArrowDown"));
         assert!(key(&mut select, &app, "ArrowDown"));
         assert!(key(&mut select, &app, "Enter"));
         assert_eq!(chosen.get(), 1, "Down moved from Manual to Plan");

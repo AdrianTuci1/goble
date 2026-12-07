@@ -141,8 +141,30 @@ fn apply_scenario(name: &str, state: &mut UiState, repo_path: &Path) {
             state.active_side_tab = 0;
             *state.chrome_overview_open.borrow_mut() = true;
         }
-        "model-open" | "model-hover" => {
+        "model-open" => {
+            // The first stage: Model, Reasoning level, and the Teamwork switch.
             setup_model_tray(state, "claude-sonnet-4", "high", "root");
+        }
+        "model-hover" => {
+            // The Model destination: the provider-grouped model list.
+            setup_model_tray(state, "claude-sonnet-4", "high", "model");
+        }
+        "model-levels" => {
+            // The Reasoning level destination: the model's own levels with the
+            // level in force checked.
+            setup_model_tray(state, "claude-sonnet-4", "high", "effort");
+        }
+        "model-teamwork-off" | "model-teamwork-on" | "model-teamwork-toggle" => {
+            // Teamwork is a control on the first stage, not a stage of its own.
+            setup_model_tray(state, "claude-sonnet-4", "high", "root");
+            let on = name != "model-teamwork-off";
+            state.agent_teamwork = on;
+            let pane = state.active_pane_id;
+            state
+                .pane_controls_mut(pane)
+                .model_tray_state
+                .borrow_mut()
+                .teamwork = on;
         }
         "permissions" | "permissions-hover" => {
             let pane = state.active_pane_id;
@@ -230,6 +252,7 @@ fn hover_label(scenario: &str) -> Option<&'static str> {
         "view-options-hover" => Some("Flat list"),
         "permissions-hover" => Some("Auto"),
         "model-hover" => Some("Claude Opus 4"),
+        "model-teamwork-toggle" => Some("Teamwork"),
         _ => None,
     }
 }
@@ -341,6 +364,10 @@ fn main() -> anyhow::Result<()> {
     let scenarios = [
         "model-open",
         "model-hover",
+        "model-levels",
+        "model-teamwork-off",
+        "model-teamwork-on",
+        "model-teamwork-toggle",
         "permissions",
         "permissions-hover",
         "more",

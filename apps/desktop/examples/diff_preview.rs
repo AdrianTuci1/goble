@@ -1,6 +1,6 @@
 //! Headless PNG preview of the DSH-style file review: the 38pt header with a
 //! file selector and comparison tools, the 60pt changed-file card header, and
-//! the 22pt-line unified diff with its two number gutters and add/delete marks.
+//! the 22pt-line unified diff with its one number gutter and add/delete marks.
 //!
 //! The live review pane is built from app state; this example draws its
 //! anatomy over the same `goble-ui` elements (the shared `Diff` row renderer)

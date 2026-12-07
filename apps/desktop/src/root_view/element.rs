@@ -57,6 +57,8 @@ impl Element for RootView {
     }
 
     fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, app: &AppContext) {
+        #[cfg(target_os = "macos")]
+        self.refresh_status_item();
         self.origin = Some(Point::from_vec2f(origin, Default::default()));
         // The menu that was open on the previous frame owns the pointer over its
         // own surface: seed the gate before anything paints, so the rows, pills
@@ -134,6 +136,11 @@ impl Element for RootView {
         // modifier that went down or came up, a window that lost the keyboard —
         // is due a frame now, not at the next idle heartbeat.
         if self.redraw_requested {
+            return true;
+        }
+        // A flyout with a pending hover-grace swap/close needs the frame that
+        // applies it, even if the pointer has come to rest.
+        if goble_ui::elements::popup_menu::hover_grace_pending() {
             return true;
         }
         // 1031: keep the frame clock alive while the background integration
@@ -348,6 +355,115 @@ impl Element for RootView {
                 }
             }
         }
+        // 1424: the side-panel Overview's keyboard path. "See all" is a
+        // mouse-only row element, so the root owns its Tab focus cycle and
+        // Enter/Space activation, and the full section page's Back control.
+        // The keys are only taken when no text field or composer has focus.
+        if let DispatchedEvent::KeyDown { key, modifiers } = event {
+            if !modifiers.ctrl && !modifiers.command && !modifiers.alt {
+                let mut state = self.state.borrow_mut();
+                let overview_active = state.right_sidebar_open
+                    && state.active_side_tab_kind() == crate::state::SideTabKind::Overview;
+                if overview_active {
+                    let page_open = state.overview_section_page.clone();
+                    if let Some(page) = page_open {
+                        let handled = match key.as_str() {
+                            "Escape" | "Backspace" | "ArrowLeft" => {
+                                state.close_overview_section_page();
+                                true
+                            }
+                            "Tab" => {
+                                *state.overview_focus_key.borrow_mut() = Some(
+                                    crate::ui::chrome::OVERVIEW_SECTION_BACK_FOCUS.to_string(),
+                                );
+                                true
+                            }
+                            "Enter" | " " | "Space" => {
+                                let focused = state.overview_focus_key.borrow().clone()
+                                    == Some(
+                                        crate::ui::chrome::OVERVIEW_SECTION_BACK_FOCUS.to_string(),
+                                    );
+                                if focused {
+                                    state.close_overview_section_page();
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            _ => {
+                                let _ = page;
+                                false
+                            }
+                        };
+                        if handled {
+                            drop(state);
+                            self.redraw_requested = true;
+                            return true;
+                        }
+                    } else {
+                        let typing = state.global_search_focused
+                            || state.search_focused
+                            || state.create_focused
+                            || state.composer_focused
+                            || state.side_composer_focused
+                            || state.space_rename_focused;
+                        if !typing {
+                            let keys = state.overview_see_all_keys();
+                            if key == "Tab" && !keys.is_empty() {
+                                let focus = state.overview_focus_key.borrow().clone();
+                                let current = focus.as_deref().and_then(|focus| {
+                                    focus
+                                        .strip_prefix(
+                                            crate::ui::chrome::OVERVIEW_SEE_ALL_FOCUS_PREFIX,
+                                        )
+                                        .and_then(|section| {
+                                            keys.iter().position(|key| key == section)
+                                        })
+                                });
+                                let next = match current {
+                                    Some(index) if modifiers.shift => {
+                                        (index + keys.len() - 1) % keys.len()
+                                    }
+                                    Some(index) => (index + 1) % keys.len(),
+                                    None if modifiers.shift => keys.len() - 1,
+                                    None => 0,
+                                };
+                                *state.overview_focus_key.borrow_mut() = Some(
+                                    crate::ui::chrome::overview_see_all_focus_key(&keys[next]),
+                                );
+                                drop(state);
+                                self.redraw_requested = true;
+                                return true;
+                            }
+                            if matches!(key.as_str(), "Enter" | " " | "Space") {
+                                let focus = state.overview_focus_key.borrow().clone();
+                                let section = focus.as_deref().and_then(|focus| {
+                                    focus
+                                        .strip_prefix(
+                                            crate::ui::chrome::OVERVIEW_SEE_ALL_FOCUS_PREFIX,
+                                        )
+                                        .map(str::to_string)
+                                });
+                                if let Some(section) = section {
+                                    if keys.iter().any(|key| key == &section) {
+                                        state.open_overview_section_page(section);
+                                        drop(state);
+                                        self.redraw_requested = true;
+                                        return true;
+                                    }
+                                }
+                            }
+                            if key == "Escape" && state.overview_focus_key.borrow().is_some() {
+                                *state.overview_focus_key.borrow_mut() = None;
+                                drop(state);
+                                self.redraw_requested = true;
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
         // Global shortcuts (warp-new style pane splitting + pane focus
         // navigation + the command palette). These are handled before the tree
         // so a focused composer cannot swallow the keys.
@@ -392,6 +508,12 @@ impl Element for RootView {
                 }
                 if has_ctrl_cmd && modifiers.shift && key.eq_ignore_ascii_case("t") {
                     (actions.on_new_terminal.borrow_mut())();
+                    return true;
+                }
+                // Cmd/Ctrl+Shift+E folds or unfolds the whole Files tree: every
+                // open folder closes, or every folder under the root opens.
+                if has_ctrl_cmd && modifiers.shift && key.eq_ignore_ascii_case("e") {
+                    (actions.on_toggle_explorer_all.borrow_mut())();
                     return true;
                 }
                 // Cmd/Ctrl+Shift+L cycles the active space's layout through

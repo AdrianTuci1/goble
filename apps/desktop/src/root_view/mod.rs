@@ -97,3 +97,17 @@ pub struct RootView {
     /// heartbeat, and the frame that draws the change clears it.
     redraw_requested: bool,
 }
+
+#[cfg(target_os = "macos")]
+impl RootView {
+    /// Keep the macOS menu-bar item in step with the focused pane: its
+    /// conversation title and whether any work is running.
+    fn refresh_status_item(&self) {
+        let state = self.state.borrow();
+        let pane_id = state.active_pane_id;
+        let running = state.running_agent_titles(pane_id);
+        drop(state);
+        goble_ui::platform::mac::status_item::install();
+        goble_ui::platform::mac::status_item::update(&running);
+    }
+}

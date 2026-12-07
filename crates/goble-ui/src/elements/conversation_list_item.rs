@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use crate::color::ColorU;
 use crate::elements::interactive::{contains, handle_mouse_event, InteractiveState};
 use crate::elements::{
     popover, AppContext, AppMark, Border, Container, CrossAxisAlignment, EdgeInsets, Element,
@@ -194,13 +195,13 @@ pub enum ConversationStatus {
 impl ConversationStatus {
     /// The colour the card's status square carries: gray for the quiet states,
     /// yellow while the agent is waiting on the user, red for a failed turn and
-    /// green for one that finished. The running ring draws muted (DSH's spinner
-    /// uses the tertiary ink).
+    /// the live Appearance accent for one that finished. The running ring draws
+    /// muted (DSH's spinner uses the tertiary ink).
     pub fn color_token(self) -> ColorToken {
         match self {
             Self::Running => ColorToken::Muted,
             Self::Waiting => ColorToken::Warning,
-            Self::Success => ColorToken::Success,
+            Self::Success => ColorToken::Accent,
             Self::Error => ColorToken::Error,
             Self::Stopped | Self::Default => ColorToken::Muted,
         }
@@ -2643,13 +2644,21 @@ fn sidebar_leading_slot(glyph: Box<dyn Element>, size: f32) -> Box<dyn Element> 
 }
 
 /// The 10pt status dot DSH draws for warning/error states: a 6pt core in a
-/// 10pt box.
+/// 10pt box. A finished conversation's dot is the live Appearance accent: the
+/// same value the Update pill and the Teamwork track fill with, so a custom
+/// accent from Settings follows it instead of falling back to the neutral
+/// built-in `Accent` token or the fixed success green.
 fn sidebar_status_dot(color: ColorToken, app: &AppContext) -> Box<dyn Element> {
     let core = SIDEBAR_STATUS_DOT * 0.6;
     let inset = (SIDEBAR_STATUS_DOT - core) / 2.0;
+    let ink = if color == ColorToken::Accent {
+        crate::elements::live_accent(app)
+    } else {
+        app.theme.color(color)
+    };
     Container::new(
         Container::new(Empty::new().with_size(vec2f(core, core)).finish())
-            .with_background(Fill::Solid(app.theme.color(color)))
+            .with_background(Fill::Solid(ink))
             .with_corner_radius(core / 2.0)
             .finish(),
     )
@@ -2666,16 +2675,36 @@ fn sidebar_time_text(text: String, app: &AppContext) -> Box<dyn Element> {
         .finish()
 }
 
-/// The width the resting trailing cluster takes for a measured time label.
-fn resting_cluster_width(time_label: &str, remote: bool, starred: bool) -> f32 {
-    let time = measure_text(
-        time_label,
-        SIDEBAR_TIME_SIZE,
-        SIDEBAR_TIME_LINE,
-        f32::INFINITY,
-    )
-    .x;
-    let mut width = SIDEBAR_HARNESS_MARK + SIDEBAR_TRAILING_GAP + time;
+/// The width the trailing status cell takes. A row with no status falls back to
+/// its elapsed-time label, so the slot is measured the same way in either case.
+fn status_cell_width(status: ConversationStatus, time_label: &str) -> f32 {
+    match status {
+        ConversationStatus::Running => SIDEBAR_RUNNING_RING,
+        ConversationStatus::Waiting | ConversationStatus::Error | ConversationStatus::Success => {
+            SIDEBAR_STATUS_DOT
+        }
+        ConversationStatus::Stopped | ConversationStatus::Default => {
+            measure_text(
+                time_label,
+                SIDEBAR_TIME_SIZE,
+                SIDEBAR_TIME_LINE,
+                f32::INFINITY,
+            )
+            .x
+        }
+    }
+}
+
+/// The width the resting trailing cluster takes for a measured time label or
+/// the status that replaces it.
+fn resting_cluster_width(
+    time_label: &str,
+    status: ConversationStatus,
+    remote: bool,
+    starred: bool,
+) -> f32 {
+    let mut width =
+        SIDEBAR_HARNESS_MARK + SIDEBAR_TRAILING_GAP + status_cell_width(status, time_label);
     if remote {
         width += SIDEBAR_TRAILING_GAP + SIDEBAR_HARNESS_MARK;
     }
@@ -2691,8 +2720,13 @@ fn resting_cluster_width(time_label: &str, remote: bool, starred: bool) -> f32 {
 /// the baked ellipsis never reflows (and the row never changes height). The
 /// resting state renders today's cluster plus a spacer up to this slot, so the
 /// rest layout stays pixel-identical to before.
-fn trailing_slot_width(time_label: &str, remote: bool, starred: bool) -> f32 {
-    resting_cluster_width(time_label, remote, starred).max(SIDEBAR_ACTION_BUTTON)
+fn trailing_slot_width(
+    time_label: &str,
+    status: ConversationStatus,
+    remote: bool,
+    starred: bool,
+) -> f32 {
+    resting_cluster_width(time_label, status, remote, starred).max(SIDEBAR_ACTION_BUTTON)
 }
 
 /// One 28x28 icon button of the section header (or the sidebar toolbelt).
@@ -3071,18 +3105,18 @@ impl SidebarGroupRow {
         self
     }
 
-    /// The glyph the row leads with on this frame.
-    fn glyph(&self) -> (&'static str, f32, ColorToken) {
+    /// The glyph the row leads with on this frame. An active workspace folder
+    /// takes the live Appearance accent (readable on the sidebar surface), so
+    /// a custom accent repaints the folder with the rest of the accent-driven
+    /// UI instead of leaving a fixed blue.
+    fn glyph(&self, app: &AppContext) -> (&'static str, f32, ColorU) {
+        let resting = if self.active {
+            crate::elements::accent::readable_accent(app, app.theme.color(ColorToken::Surface))
+        } else {
+            app.theme.color(ColorToken::Muted)
+        };
         if let Some(icon) = self.leading_icon {
-            return (
-                icon,
-                SIDEBAR_HEADER_ICON,
-                if self.active {
-                    ColorToken::Focus
-                } else {
-                    ColorToken::Muted
-                },
-            );
+            return (icon, SIDEBAR_HEADER_ICON, resting);
         }
         if self.hovered {
             (
@@ -3092,7 +3126,7 @@ impl SidebarGroupRow {
                     SIDEBAR_ICON_TRIANGLE_RIGHT
                 },
                 SIDEBAR_PIN_SIZE,
-                ColorToken::Muted,
+                app.theme.color(ColorToken::Muted),
             )
         } else {
             (
@@ -3102,11 +3136,7 @@ impl SidebarGroupRow {
                     SIDEBAR_ICON_FOLDER_CLOSE
                 },
                 SIDEBAR_HEADER_ICON,
-                if self.active {
-                    ColorToken::Focus
-                } else {
-                    ColorToken::Muted
-                },
+                resting,
             )
         }
     }
@@ -3323,13 +3353,10 @@ impl SidebarGroupRow {
         }
         let menu_open = self.menu_open();
         let highlight = self.ui.borrow().highlight;
-        let (glyph, size, color) = self.glyph();
+        let (glyph, size, color) = self.glyph(app);
         let leading = (!self.hide_leading_icon).then(|| {
             sidebar_leading_slot(
-                Icon::new(glyph)
-                    .with_size(size)
-                    .with_theme_color(color, app)
-                    .finish(),
+                Icon::new(glyph).with_size(size).with_color(color).finish(),
                 size,
             )
         });
@@ -3346,6 +3373,14 @@ impl SidebarGroupRow {
         if let Some(leading) = leading {
             row = row.with_child(leading);
         }
+        // The active workspace's label takes the same live accent as its
+        // folder, made readable on the sidebar surface; the rest keep the
+        // primary label ink.
+        let label_ink = if self.active {
+            crate::elements::accent::readable_accent(app, app.theme.color(ColorToken::Surface))
+        } else {
+            app.theme.color(ColorToken::Text)
+        };
         let mut row = row.with_child(
             Expanded::new(
                 Padding::new(
@@ -3353,7 +3388,7 @@ impl SidebarGroupRow {
                         .with_font_size(SIDEBAR_TITLE_SIZE)
                         .with_line_height(SIDEBAR_TITLE_LINE / SIDEBAR_TITLE_SIZE)
                         .with_max_lines(1)
-                        .with_theme_color(ColorToken::Text, app)
+                        .with_color(label_ink)
                         .finish(),
                     EdgeInsets::new(0.0, 0.0, 0.0, 0.0),
                 )
@@ -4212,7 +4247,7 @@ impl SidebarSessionRow {
         if self.hovered || self.ui.borrow().menu_open {
             sidebar_quick_strip_width(self.quick_kinds().len())
         } else {
-            trailing_slot_width(&self.time_label, self.remote, self.starred)
+            trailing_slot_width(&self.time_label, self.status, self.remote, self.starred)
         }
     }
 
@@ -4416,36 +4451,32 @@ impl SidebarSessionRow {
         }
     }
 
-    fn status_glyph(&self, app: &AppContext) -> Box<dyn Element> {
-        // DSH's leading 16px state seat: a spinner while a turn runs, an amber
-        // dot while the user's attention is needed (approval/question), red for
-        // a failed turn, green for a finished one and neutral grey when idle.
+    /// The live status the row carries in its trailing slot, where the elapsed
+    /// time rests: a spinner while a turn runs, an amber dot while the user's
+    /// attention is needed (approval/question), red for a failed turn and a
+    /// plain dot in the live Appearance accent for one that finished. Idle,
+    /// stopped or already-read rows have no status at all, so their slot keeps
+    /// the elapsed time.
+    fn status_cell(&self, app: &AppContext) -> Option<Box<dyn Element>> {
         if self.archived {
-            return Empty::new()
-                .with_size(vec2f(SIDEBAR_LEADING_SLOT_W, SIDEBAR_LEADING_SLOT_H))
-                .finish();
+            return None;
         }
-        let dot = |token: ColorToken| icon_leading_slot(sidebar_status_dot(token, app), SIDEBAR_STATUS_DOT);
         match self.status {
-            ConversationStatus::Running => icon_leading_slot(
+            ConversationStatus::Running => Some(
                 crate::elements::RunningIndicator::new()
-                    .with_size(14.0)
+                    .with_size(SIDEBAR_RUNNING_RING)
                     .with_phase(self.phase)
                     .with_color_token(ColorToken::Muted)
                     .finish(),
-                14.0,
             ),
-            ConversationStatus::Waiting => dot(ColorToken::Warning),
-            ConversationStatus::Error => dot(ColorToken::Error),
-            ConversationStatus::Success => dot(ColorToken::Success),
-            // Idle, stopped or already read: no dot at all, so the leading
-            // seat is truly empty whatever the sidebar material is.
-            ConversationStatus::Stopped | ConversationStatus::Default => Empty::new()
-                .with_size(vec2f(SIDEBAR_LEADING_SLOT_W, SIDEBAR_LEADING_SLOT_H))
-                .finish(),
+            ConversationStatus::Waiting => Some(sidebar_status_dot(ColorToken::Warning, app)),
+            ConversationStatus::Error => Some(sidebar_status_dot(ColorToken::Error, app)),
+            // 1388: Done is one simple dot in the live Appearance accent, not
+            // a success icon or a check.
+            ConversationStatus::Success => Some(sidebar_status_dot(ColorToken::Accent, app)),
+            ConversationStatus::Stopped | ConversationStatus::Default => None,
         }
     }
-
 
     fn ensure_root(&mut self, app: &AppContext, title_width: Option<f32>) {
         if self.child.is_some() {
@@ -4481,7 +4512,12 @@ impl SidebarSessionRow {
                         .finish(),
                 );
             }
-            cluster = cluster.with_child(sidebar_time_text(self.time_label.clone(), app));
+            // 1387: the status owns the far-right slot the elapsed time used to
+            // hold; a row with nothing to report keeps the time there.
+            cluster = match self.status_cell(app) {
+                Some(status) => cluster.with_child(status),
+                None => cluster.with_child(sidebar_time_text(self.time_label.clone(), app)),
+            };
             if self.starred && !self.archived {
                 cluster = cluster.with_child(
                     Icon::new(SIDEBAR_ICON_PIN_FILL)
@@ -4491,8 +4527,9 @@ impl SidebarSessionRow {
                 );
             }
             let cluster = cluster.finish();
-            let gap = (slot - resting_cluster_width(&self.time_label, self.remote, self.starred))
-                .max(0.0);
+            let gap = (slot
+                - resting_cluster_width(&self.time_label, self.status, self.remote, self.starred))
+            .max(0.0);
             if gap > 0.0 {
                 Flex::row()
                     .with_cross_axis_alignment(CrossAxisAlignment::Center)
@@ -4550,12 +4587,33 @@ impl SidebarSessionRow {
             .with_main_axis_size(MainAxisSize::Max)
             .with_cross_axis_alignment(CrossAxisAlignment::Center);
         if self.leading_mark {
-            row = row.with_child(self.status_glyph(app));
+            // A project's conversation keeps the leading slot's indent so its
+            // title lines up under the project's mark; the status itself now
+            // lives in the trailing slot. A loose (no-project) conversation
+            // drops the slot entirely and reads flush.
+            row = row.with_child(
+                Empty::new()
+                    .with_size(vec2f(SIDEBAR_LEADING_SLOT_W, SIDEBAR_LEADING_SLOT_H))
+                    .finish(),
+            );
         }
         let row = row
             .with_child(
                 Expanded::new(
-                    Padding::new(title, EdgeInsets::new(if self.leading_mark { SIDEBAR_LABEL_GAP } else { 0.0 }, 0.0, 6.0, 0.0)).finish(),
+                    Padding::new(
+                        title,
+                        EdgeInsets::new(
+                            if self.leading_mark {
+                                SIDEBAR_LABEL_GAP
+                            } else {
+                                0.0
+                            },
+                            0.0,
+                            6.0,
+                            0.0,
+                        ),
+                    )
+                    .finish(),
                 )
                 .finish(),
             )
@@ -4611,15 +4669,6 @@ impl SidebarSessionRow {
     }
 }
 
-/// Box a glyph into the leading slot at its own size.
-fn icon_leading_slot(glyph: Box<dyn Element>, size: f32) -> Box<dyn Element> {
-    let horizontal = ((SIDEBAR_LEADING_SLOT_W - size) / 2.0).max(0.0);
-    let vertical = ((SIDEBAR_LEADING_SLOT_H - size) / 2.0).max(0.0);
-    Container::new(glyph)
-        .with_padding(EdgeInsets::new(horizontal, vertical, horizontal, vertical))
-        .finish()
-}
-
 impl SidebarSessionRow {
     /// Box the row for a parent's child list.
     pub fn finish(self) -> Box<dyn Element> {
@@ -4644,8 +4693,11 @@ impl Element for SidebarSessionRow {
                     - 2.0 * SIDEBAR_PAINT_INSET
                     - SIDEBAR_ROW_PADDING_START
                     - SIDEBAR_ROW_PADDING_END
-                    - SIDEBAR_LEADING_SLOT_W
-                    - SIDEBAR_LABEL_GAP
+                    - if self.leading_mark {
+                        SIDEBAR_LEADING_SLOT_W + SIDEBAR_LABEL_GAP
+                    } else {
+                        0.0
+                    }
                     - 6.0
                     - trailing_width)
                     .max(0.0),
@@ -5190,9 +5242,9 @@ fn sidebar_hover_card(
     let status_label = match status {
         ConversationStatus::Running => Some(("Running", ColorToken::Muted)),
         ConversationStatus::Waiting => Some(("Waiting for you", ColorToken::Warning)),
-        // The web's hover card reads the finished state as muted, not as a
-        // success badge: the card is context, not a status pill.
-        ConversationStatus::Success => Some(("Done", ColorToken::Muted)),
+        // 1388: the finished state is one simple dot in the live Appearance
+        // accent — the card is context, not a success badge or a check icon.
+        ConversationStatus::Success => Some(("Done", ColorToken::Accent)),
         ConversationStatus::Error => Some(("The last turn failed", ColorToken::Error)),
         _ => None,
     };
@@ -5506,6 +5558,76 @@ mod sidebar_workspaces_tests {
         assert!((band.min_x() - SIDEBAR_PAINT_INSET).abs() < 0.01);
     }
 
+    /// GN: the active workspace's folder icon and label take the live
+    /// Appearance accent (not the fixed Focus blue) and stay readable on both
+    /// the dark and the light sidebar. A custom accent repaints both.
+    #[test]
+    fn an_active_workspace_folder_and_label_follow_the_live_accent() {
+        use crate::theme::Theme;
+
+        for theme in [Theme::dark(), Theme::light()] {
+            for accent in [None, Some(ColorU::hex(0x8b5cf6))] {
+                let mut theme = theme.clone();
+                theme.custom_accent = accent;
+                let app = AppContext {
+                    theme,
+                    ..AppContext::default()
+                };
+                let expected = crate::elements::accent::readable_accent(
+                    &app,
+                    app.theme.color(ColorToken::Surface),
+                );
+                let mut row: Box<dyn Element> = SidebarGroupRow::new("goble", false)
+                    .with_active(true)
+                    .finish();
+                let commands = render_element(&mut row, vec2f(240.0, 32.0), &app);
+
+                let folder = commands
+                    .iter()
+                    .find_map(|command| match command {
+                        RenderCommand::DrawIcon { name, color, .. }
+                            if name == SIDEBAR_ICON_FOLDER_CLOSE =>
+                        {
+                            Some(*color)
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("the active folder is drawn: {commands:?}"));
+                assert_eq!(
+                    folder, expected,
+                    "{}: the folder icon is the live accent",
+                    app.theme.name
+                );
+                let label = commands
+                    .iter()
+                    .find_map(|command| match command {
+                        RenderCommand::DrawText { text, color, .. } if text == "goble" => {
+                            Some(*color)
+                        }
+                        _ => None,
+                    })
+                    .expect("the group label is drawn");
+                assert_eq!(
+                    label, expected,
+                    "{}: the active label is the live accent",
+                    app.theme.name
+                );
+                assert!(
+                    label.contrast_ratio(&app.theme.color(ColorToken::Surface))
+                        >= crate::elements::accent::MIN_ACCENT_CONTRAST,
+                    "{}: the folder accent is readable on the sidebar",
+                    app.theme.name
+                );
+                assert_ne!(
+                    folder,
+                    app.theme.color(ColorToken::Focus),
+                    "{}: the folder does not use the fixed Focus blue",
+                    app.theme.name
+                );
+            }
+        }
+    }
+
     /// A resting session row draws the 10pt relative time and no action button;
     /// hovering swaps the time for the 24pt ellipsis button and paints the Hover
     /// band; the selected row paints the Selected band.
@@ -5547,30 +5669,168 @@ mod sidebar_workspaces_tests {
         )));
     }
 
-    /// The leading slot reports the live status: the running ring for a turn in
-    /// flight and the amber dot while the agent waits on the user.
+    /// 1387/1388: the live status lives in the trailing slot where the elapsed
+    /// time rests; it replaces the label. Done is one plain dot in the live
+    /// Appearance accent, with no success colour or check icon.
     #[test]
-    fn the_leading_slot_reports_the_live_status() {
+    fn the_far_right_slot_shows_status_instead_of_the_elapsed_time() {
         let app = app();
-        let mut running: Box<dyn Element> = SidebarSessionRow::new("c1", "Work", "now")
+        let time = "4min";
+        let mut rest: Box<dyn Element> = SidebarSessionRow::new("c1", "Work", time).finish();
+        let resting = render_element(&mut rest, vec2f(284.0, 32.0), &app);
+        assert!(texts(&resting).iter().any(|(text, _)| text == time));
+
+        let mut running: Box<dyn Element> = SidebarSessionRow::new("c1", "Work", time)
             .with_status(ConversationStatus::Running)
             .finish();
-        let drawn = render_element(&mut running, vec2f(240.0, 32.0), &app);
-        assert!(icons(&drawn)
-            .iter()
-            .any(|name| name == SIDEBAR_ICON_STATUS_RUNNING));
+        let drawn = render_element(&mut running, vec2f(284.0, 32.0), &app);
+        assert!(
+            drawn.iter().any(|command| matches!(
+                command,
+                RenderCommand::FillRect { color, .. }
+                    if *color == app.theme.color(ColorToken::Muted)
+            )),
+            "the running spinner paints its muted arc"
+        );
+        assert!(
+            !texts(&drawn).iter().any(|(text, _)| text == time),
+            "the status replaces the elapsed time: {:?}",
+            texts(&drawn)
+        );
 
-        let mut waiting: Box<dyn Element> = SidebarSessionRow::new("c1", "Work", "now")
+        let mut waiting: Box<dyn Element> = SidebarSessionRow::new("c1", "Work", time)
             .with_status(ConversationStatus::Waiting)
             .finish();
-        let drawn = render_element(&mut waiting, vec2f(240.0, 32.0), &app);
+        let drawn = render_element(&mut waiting, vec2f(284.0, 32.0), &app);
         assert!(!icons(&drawn)
             .iter()
             .any(|name| name == SIDEBAR_ICON_STATUS_RUNNING));
+        assert!(
+            !texts(&drawn).iter().any(|(text, _)| text == time),
+            "the waiting dot replaces the elapsed time"
+        );
         assert!(drawn.iter().any(|command| matches!(
             command,
             RenderCommand::FillRect { color, .. } if *color == app.theme.color(ColorToken::Warning)
         )));
+
+        // Done: a simple accent dot, far to the right, and no green fill.
+        let mut done: Box<dyn Element> = SidebarSessionRow::new("c1", "Work", time)
+            .with_status(ConversationStatus::Success)
+            .finish();
+        let drawn = render_element(&mut done, vec2f(284.0, 32.0), &app);
+        assert!(
+            !texts(&drawn).iter().any(|(text, _)| text == time),
+            "the done dot replaces the elapsed time"
+        );
+        let accent = crate::elements::live_accent(&app);
+        assert_eq!(
+            accent,
+            crate::ColorU::hex(crate::elements::DEFAULT_SWITCH_ACCENT),
+            "the default done dot is the Appearance accent, not the neutral built-in token"
+        );
+        let dot = drawn
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::FillRect { rect, color, .. } if *color == accent => Some(*rect),
+                _ => None,
+            })
+            .find(|rect| (rect.width() - SIDEBAR_STATUS_DOT * 0.6).abs() < 0.01)
+            .expect("the done row paints one accent dot");
+        assert!(
+            dot.min_x() > 200.0,
+            "the status sits in the far-right slot: {dot:?}"
+        );
+        assert!(
+            !drawn.iter().any(|command| matches!(
+                command,
+                RenderCommand::FillRect { color, .. }
+                    if *color == app.theme.color(ColorToken::Success)
+            )),
+            "Done no longer paints the success colour"
+        );
+    }
+
+    /// 1455: a custom Appearance accent (red/purple) is the colour the done
+    /// dot's pixels take, exactly like the Update pill and the Teamwork track.
+    /// The neutral built-in `Accent` token and the success green must not leak
+    /// into the dot.
+    #[test]
+    fn the_done_dot_pixels_take_a_custom_appearance_accent() {
+        for (name, hex) in [("red", 0xe11d48u32), ("purple", 0x8b5cf6)] {
+            let mut app = app();
+            app.theme.custom_accent = Some(crate::ColorU::hex(hex));
+            let mut row: Box<dyn Element> = SidebarSessionRow::new("c1", "Work", "4min")
+                .with_status(ConversationStatus::Success)
+                .finish();
+            let drawn = render_element(&mut row, vec2f(284.0, 32.0), &app);
+            let expected = crate::ColorU::hex(hex);
+            let dot = drawn
+                .iter()
+                .filter_map(|command| match command {
+                    RenderCommand::FillRect { rect, color, .. } if *color == expected => {
+                        Some(*rect)
+                    }
+                    _ => None,
+                })
+                .find(|rect| (rect.width() - SIDEBAR_STATUS_DOT * 0.6).abs() < 0.01)
+                .unwrap_or_else(|| panic!("the {name} custom accent dot is painted: {drawn:?}"));
+            assert!(
+                dot.min_x() > 200.0,
+                "the custom {name} dot keeps the far-right status slot: {dot:?}"
+            );
+            for forbidden in [
+                app.theme.color(ColorToken::Accent),
+                app.theme.color(ColorToken::Success),
+                app.theme.color(ColorToken::Muted),
+            ]
+            .into_iter()
+            .filter(|forbidden| *forbidden != expected)
+            {
+                assert!(
+                    !drawn.iter().any(|command| matches!(
+                        command,
+                        RenderCommand::FillRect { rect, color, .. }
+                            if *color == forbidden
+                                && (rect.width() - SIDEBAR_STATUS_DOT * 0.6).abs() < 0.01
+                    )),
+                    "the {name} dot is not neutral/green/other ink: {drawn:?}"
+                );
+            }
+        }
+    }
+
+    /// 1387: a conversation with no project drops the leading indent and starts
+    /// flush with the row's content edge, while a project row keeps it.
+    #[test]
+    fn a_no_project_row_is_flush_while_a_project_row_keeps_its_indent() {
+        let app = app();
+        let title_x = |row: &mut Box<dyn Element>| -> f32 {
+            let drawn = render_element(row, vec2f(240.0, 32.0), &app);
+            drawn
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText { origin, text, .. } if text == "Work" => {
+                        Some(origin.x)
+                    }
+                    _ => None,
+                })
+                .expect("the row draws its title")
+        };
+        let mut project: Box<dyn Element> = SidebarSessionRow::new("c1", "Work", "4min").finish();
+        let mut loose: Box<dyn Element> = SidebarSessionRow::new("c2", "Work", "4min")
+            .without_leading_mark()
+            .finish();
+        let project_x = title_x(&mut project);
+        let loose_x = title_x(&mut loose);
+        assert!(
+            (loose_x - (SIDEBAR_PAINT_INSET + SIDEBAR_ROW_PADDING_START)).abs() < 0.5,
+            "the no-project row starts at the content edge: {loose_x}"
+        );
+        assert!(
+            project_x > loose_x + SIDEBAR_LEADING_SLOT_W,
+            "the project row keeps the leading slot: {project_x} vs {loose_x}"
+        );
     }
 
     /// The drag insert marker: a 2pt accent rule plus the DSH arrow head.
@@ -5887,15 +6147,25 @@ mod sidebar_workspaces_tests {
     }
 
     /// The title cell width the spec's formula pins for a row.
-    fn expected_title_width(time: &str, remote: bool, starred: bool, row_w: f32) -> f32 {
+    fn expected_title_width(
+        time: &str,
+        status: ConversationStatus,
+        remote: bool,
+        starred: bool,
+        row_w: f32,
+        leading_mark: bool,
+    ) -> f32 {
         (row_w
             - 2.0 * SIDEBAR_PAINT_INSET
             - SIDEBAR_ROW_PADDING_START
             - SIDEBAR_ROW_PADDING_END
-            - SIDEBAR_LEADING_SLOT_W
-            - SIDEBAR_LABEL_GAP
+            - if leading_mark {
+                SIDEBAR_LEADING_SLOT_W + SIDEBAR_LABEL_GAP
+            } else {
+                0.0
+            }
             - 6.0
-            - trailing_slot_width(time, remote, starred))
+            - trailing_slot_width(time, status, remote, starred))
         .max(0.0)
     }
 
@@ -6010,8 +6280,16 @@ mod sidebar_workspaces_tests {
                     "the row takes the sidebar's width: {rest_size:?}"
                 );
                 assert!(
-                    (rest.title_width - expected_title_width(time, remote, starred, 284.0))
-                        .abs()
+                    (rest.title_width
+                        - expected_title_width(
+                            time,
+                            ConversationStatus::Default,
+                            remote,
+                            starred,
+                            284.0,
+                            true,
+                        ))
+                    .abs()
                         < 0.01,
                     "[{time} remote={remote} starred={starred}] the resting slot in the formula: {}",
                     rest.title_width
@@ -6024,11 +6302,8 @@ mod sidebar_workspaces_tests {
                     - 2.0 * SIDEBAR_PAINT_INSET
                     - SIDEBAR_ROW_PADDING_START
                     - SIDEBAR_ROW_PADDING_END
-                    - if false {
-                        0.0
-                    } else {
-                        SIDEBAR_LEADING_SLOT_W + SIDEBAR_LABEL_GAP
-                    }
+                    - SIDEBAR_LEADING_SLOT_W
+                    - SIDEBAR_LABEL_GAP
                     - 6.0
                     - strip)
                     .max(0.0);

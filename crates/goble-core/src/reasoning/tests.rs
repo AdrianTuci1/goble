@@ -1,4 +1,4 @@
-use super::history::build_history;
+use super::history::{build_history, stored_history};
 use super::*;
 use crate::harness::Harness;
 use crate::llm::{CompletionResponse, MockProvider};
@@ -37,6 +37,39 @@ fn llm_with_reasoning_tools(
             usage: None,
         },
     ))
+}
+
+/// A Side Question's hidden `context` row is request material, not a user
+/// turn: the harness reads it as a system message ahead of the question, which
+/// is what makes the answer use the main conversation's recent turns.
+#[tokio::test]
+async fn a_side_questions_hidden_context_is_system_material_before_the_question() {
+    let store = Store::open_in_memory().unwrap();
+    let chat_id = chat(&store);
+    let now = Utc::now().to_rfc3339();
+    store
+        .insert_chat_message(
+            "ctx",
+            &chat_id,
+            "context",
+            "[user]\nWhat changed in the parser?\n\n[assistant]\nThe runs are stable.",
+            None,
+            &now,
+        )
+        .unwrap();
+    store
+        .insert_chat_message("q", &chat_id, "user", "Why did that matter?", None, &now)
+        .unwrap();
+
+    let history = stored_history(&store, &chat_id).await;
+    assert_eq!(history.len(), 2, "the hidden row and the question: {history:?}");
+    assert_eq!(history[0].role, Role::System);
+    assert!(
+        history[0].content.contains("What changed in the parser?"),
+        "the main context reaches the model: {history:?}"
+    );
+    assert_eq!(history[1].role, Role::User);
+    assert_eq!(history[1].content, "Why did that matter?");
 }
 
 #[tokio::test]

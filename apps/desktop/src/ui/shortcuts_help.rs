@@ -55,6 +55,7 @@ pub(crate) fn sections() -> Vec<(&'static str, Vec<ShortcutHint>)> {
             vec![
                 ShortcutHint::new(&["⌘", "K"], "keyboard shortcuts"),
                 ShortcutHint::new(&["⌘", "⇧", "T"], "new terminal"),
+                ShortcutHint::new(&["⌘", "⇧", "E"], "expand / collapse file tree"),
                 ShortcutHint::new(&["⌘", "Space"], "split right"),
                 ShortcutHint::new(&["⌘", "⇧", "D"], "split down"),
                 ShortcutHint::new(&["⌘", "W"], "close pane"),
@@ -714,6 +715,17 @@ mod tests {
                     );
                     assert_eq!(pane_count(&state), before + 1, "{label} adds a pane");
                 }
+                "expand / collapse file tree" => {
+                    state
+                        .borrow_mut()
+                        .explorer_expanded
+                        .insert("/tmp/example".to_string());
+                    assert!(chord(&mut root, &app, &keys[0], modifiers), "⌘⇧E answers");
+                    assert!(
+                        state.borrow().explorer_expanded.is_empty(),
+                        "⌘⇧E collapses every open folder"
+                    );
+                }
                 "close pane" => {
                     // Two panes, so closing one leaves a workspace behind.
                     chord(
@@ -850,6 +862,10 @@ mod tests {
             vec![
                 ("⌘ K".to_string(), "keyboard shortcuts".to_string()),
                 ("⌘ ⇧ T".to_string(), "new terminal".to_string()),
+                (
+                    "⌘ ⇧ E".to_string(),
+                    "expand / collapse file tree".to_string()
+                ),
                 ("⌘ Space".to_string(), "split right".to_string()),
                 ("⌘ ⇧ D".to_string(), "split down".to_string()),
                 ("⌘ W".to_string(), "close pane".to_string()),
@@ -1152,7 +1168,7 @@ mod tests {
         let (mut root, state, _dir, app) = open_panel();
 
         // Walk to the end of the table: the list has to scroll to follow.
-        for _ in 0..12 {
+        for _ in 0..13 {
             assert!(chord(&mut root, &app, "ArrowDown", ModifiersState::none()));
         }
         let commands = frame(&mut root, &app);
@@ -1186,7 +1202,7 @@ mod tests {
         clear_filter(&mut root, &app);
         let commands = frame(&mut root, &app);
         let visible = visible_row_count("");
-        assert_eq!(visible, 13, "the whole table is back");
+        assert_eq!(visible, 14, "the whole table is back");
         assert!(state.borrow().shortcuts_help_index < visible);
         let (top, bottom) = the_highlighted_band(&commands, &app);
         let y = label_y(&commands, "keyboard shortcuts");

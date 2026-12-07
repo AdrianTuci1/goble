@@ -5,19 +5,19 @@ use std::rc::Rc;
 use super::image::{decoded_image, resolve_image_target, ChatImage, ImageFigure};
 use super::plan_card::build_plan_card;
 use super::quote_rail::{QuoteRail, QUOTE_RAIL_WIDTH};
-use super::tool_call::{build_tool_call_rows, to_text_span};
+use super::tool_call::{build_tool_call_rows, clipped_line, to_text_span};
 use crate::color::ColorU;
 use crate::elements::chat_content::{
     group_fragments_into_blocks, ChatAction, ChatBlock, ChatFragment, ChatPlan, ChatRole,
-    InlineStyle, ListItem, QuestionsCard, SubAgentRow, TerminalCommandCard, ToolCall, ToolDisplayMode, WorkStep,
-    WorkStepStatus, WorkThread,
+    InlineStyle, ListItem, QuestionsCard, SubAgentRow, TerminalCommandCard, ToolCall,
+    ToolDisplayMode, WorkStep, WorkStepStatus, WorkThread,
 };
 use crate::elements::chat_typography;
 use crate::elements::conversation_list_item::truncate_with_ellipsis;
 use crate::elements::table_grid::{TableCell, TableGrid};
 use crate::elements::terminal_block::TerminalBlockPlumbing;
 use crate::elements::{
-    Axis, Border, Chip, Code, ConstrainedBox, Container, CrossAxisAlignment, Divider, EdgeInsets,
+    Axis, Border, Chip, ConstrainedBox, Container, CrossAxisAlignment, Divider, EdgeInsets,
     Element, Empty, Expanded, Fill, Flex, HoverRow, Icon, InlineText, LayoutContext,
     MainAxisAlignment, MainAxisSize, Padding, PaintContext, Point, ScrollState, Scrollable,
     SizeConstraint, TerminalFilter, Text, TextSpan, TopbarButton,
@@ -376,13 +376,6 @@ impl ChatMessageBubble {
         }
     }
 
-    fn recorded_code(&self, element: Code) -> Code {
-        match &self.text_selection {
-            Some(selection) => element.with_text_selection(Rc::clone(selection)),
-            None => element,
-        }
-    }
-
     pub fn with_on_action<F: FnMut(ChatAction) + 'static>(mut self, callback: F) -> Self {
         self.on_action = Some(Rc::new(RefCell::new(callback)));
         self
@@ -593,6 +586,35 @@ impl ChatMessageBubble {
             previous = Some(flow);
         }
 
+        // A live turn keeps the plan card visible while it runs; once the turn
+        // completes the transcript's closing stack owns it, so it stays after
+        // the final answer and before the files-changed card.
+        if self.turn_running {
+            if let Some(plan) = self.plan.clone() {
+                let gap = match previous {
+                    Some(BlockFlow::Prose) => prose_gap,
+                    Some(BlockFlow::Process) => process_gap,
+                    None => 0.0,
+                };
+                if gap > 0.0 {
+                    column = column.with_child(Empty::new().with_size(vec2f(0.0, gap)).finish());
+                }
+                let on_open = self.on_open_plan.clone().unwrap_or_else(|| {
+                    Rc::new(RefCell::new(|_: String| {})) as Rc<RefCell<dyn FnMut(String)>>
+                });
+                let card = build_plan_card(app, &plan, on_open);
+                let card = if user && content_max.is_finite() {
+                    ConstrainedBox::new(card)
+                        .with_max_width(content_max)
+                        .finish()
+                } else {
+                    card
+                };
+                column = column.with_child(card);
+                previous = Some(BlockFlow::Process);
+            }
+        }
+
         if self
             .tool_calls
             .iter()
@@ -630,32 +652,6 @@ impl ChatMessageBubble {
                     .finish();
             }
             column = column.with_child(calls);
-        }
-
-        // A live turn keeps the plan card visible while it runs; once the turn
-        // completes the transcript's closing stack owns it, so it stays after
-        // the final answer and before the files-changed card.
-        if self.turn_running {
-            if let Some(plan) = self.plan.clone() {
-                let gap = match previous {
-                    Some(BlockFlow::Prose) => prose_gap,
-                    Some(BlockFlow::Process) => process_gap,
-                    None => 0.0,
-                };
-                if gap > 0.0 {
-                    column = column.with_child(Empty::new().with_size(vec2f(0.0, gap)).finish());
-                }
-                let on_open = self.on_open_plan.clone().unwrap_or_else(|| {
-                    Rc::new(RefCell::new(|_: String| {})) as Rc<RefCell<dyn FnMut(String)>>
-                });
-                let card = build_plan_card(app, &plan, on_open);
-                let card = if user && content_max.is_finite() {
-                    ConstrainedBox::new(card).with_max_width(content_max).finish()
-                } else {
-                    card
-                };
-                column = column.with_child(card);
-            }
         }
 
         // DSH's user message is a right-aligned bubble, not a pane-wide band:
@@ -788,12 +784,8 @@ impl ChatMessageBubble {
                 let text_spans = spans
                     .iter()
                     .map(|s| {
-                        let span = to_text_span(
-                            s,
-                            app,
-                            &self.on_action,
-                            code_chip_background_color,
-                        );
+                        let span =
+                            to_text_span(s, app, &self.on_action, code_chip_background_color);
                         if matches!(s.style, InlineStyle::Code) {
                             span
                         } else {
@@ -842,42 +834,13 @@ impl ChatMessageBubble {
                 )
                 .finish()
             }
-            ChatBlock::CodeBlock { lang, code } => {
-                // Mono, pre-formatted, not word-wrapped; the fence's language
-                // label rides along with the body, and the body is coloured by
-                // that language when it resolves (otherwise it stays plain).
-                let mut code_element = Code::new(code.clone())
-                    // DSH's fenced body: 11 / 19 in the code stack, with an
-                    // 11 px language banner.
-                    .with_font_size(chat_typography::CODE_SIZE)
-                    .with_language_font_size(chat_typography::CODE_LANGUAGE_SIZE)
-                    .with_language_line_height(chat_typography::CODE_LANGUAGE_LH)
-                    .with_line_height(chat_typography::CODE_LH)
-                    .with_theme_color(ColorToken::Text, app)
-                    // The transcript has one width and no horizontal scroll, so
-                    // a fence wraps at the pane's edge instead of running off
-                    // it where nobody can read the rest of the line.
-                    .with_wrap(true);
-                if let Some(lang) = lang {
-                    code_element = code_element
-                        .with_language(lang.clone())
-                        .with_language_theme_color(ColorToken::Muted, app)
-                        .with_highlight(lang);
-                }
-                // DSH's code card: radius 16, a 0.5px hairline and the quiet
-                // code-block surface, inset by the block gap.
-                Container::new(
-                    Flex::column()
-                        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-                        .with_child(self.recorded_code(code_element).finish())
-                        .finish(),
-                )
-                .with_background(chat_typography::card_surface(app))
-                .with_border(chat_typography::card_border(app))
-                .with_corner_radius(chat_typography::card_radius(app))
-                .with_padding(EdgeInsets::uniform(app.theme.spacing_px(SpacingToken::Lg)))
-                .finish()
-            }
+            ChatBlock::CodeBlock { lang, code } => super::code_card::build_code_card(
+                app,
+                lang.as_deref(),
+                code,
+                &self.on_action,
+                self.text_selection.as_ref(),
+            ),
             ChatBlock::Ansi { text } => {
                 // Coloured output is prose. The escapes pick the glyph colours
                 // and the transcript's own surface stays behind them, so the
@@ -1180,22 +1143,21 @@ impl ChatMessageBubble {
         let grid = TableGrid::new(spacing);
         let mut column = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
         // 944: the header row carries its own raised fill; the body rows keep
-        // the normal background.
-        column = column.with_child(
-            Container::new(grid.row(
-                self.render_table_row(header, true, &widths, &grid, app),
-                !rows.is_empty(),
-            ))
-            .with_background(Fill::Solid(app.theme.color(ColorToken::SurfaceRaised)))
-            .finish(),
-        );
+        // the normal background. The fill is painted by the card behind the
+        // scrolling header, so its top corners stay inside the card radius
+        // even when the columns are scrolled sideways.
+        let (header_row, header_height) = grid.measured_header(grid.row(
+            self.render_table_row(header, true, &widths, &grid, app),
+            !rows.is_empty(),
+        ));
+        column = column.with_child(header_row);
         for (index, row) in rows.iter().enumerate() {
             column = column.with_child(grid.row(
                 self.render_table_row(row, false, &widths, &grid, app),
                 index + 1 < rows.len(),
             ));
         }
-        let table = grid.outline(column.finish(), app);
+        let table = column.finish();
         let table_width: f32 = widths.iter().sum();
 
         // One horizontal viewport inside the table. The grid is laid out at
@@ -1212,6 +1174,11 @@ impl ChatMessageBubble {
         .with_scrollbar(true)
         .with_edge_fades(true)
         .finish();
+        let card = grid.card(
+            scroll,
+            Some((header_height, app.theme.color(ColorToken::SurfaceRaised))),
+            app,
+        );
 
         // The table's footer: one copy control at the trailing edge, under the
         // grid, holding the rows as CSV. A paste into a spreadsheet wants the
@@ -1240,7 +1207,7 @@ impl ChatMessageBubble {
         Flex::column()
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
             .with_spacing(2.0)
-            .with_child(scroll)
+            .with_child(card)
             .with_child(footer)
             .finish()
     }
@@ -1296,10 +1263,12 @@ impl ChatMessageBubble {
         // plus the one muted answer line: it has no body to open, so the old
         // prompt, the recommended description and the unchosen options are never
         // drawn again.
-        let answered = card
-            .questions
-            .iter()
-            .any(|question| question.answer.as_deref().is_some_and(|a| !a.trim().is_empty()));
+        let answered = card.questions.iter().any(|question| {
+            question
+                .answer
+                .as_deref()
+                .is_some_and(|a| !a.trim().is_empty())
+        });
         let open = !answered && self.card_open(&card.key, true);
         let count = card.len();
         let title = if count == 1 {
@@ -1336,11 +1305,8 @@ impl ChatMessageBubble {
         let mut header = HoverRow::new(header_row.finish())
             .with_padding(EdgeInsets::new(CARD_PAD_X, 10.0, CARD_PAD_X, 10.0));
         if !answered {
-            header = header.with_on_click(card_toggle(
-                self.card_fold.clone(),
-                card.key.clone(),
-                true,
-            ));
+            header =
+                header.with_on_click(card_toggle(self.card_fold.clone(), card.key.clone(), true));
         }
         let header = header.finish();
 
@@ -1385,29 +1351,25 @@ impl ChatMessageBubble {
         app: &crate::elements::AppContext,
     ) -> Box<dyn Element> {
         let open = self.card_open(&card.key, false);
+        // The command line is the card's header: one clipped mono line, no
+        // tool-type glyph and no section caption. Its output follows directly
+        // beneath the header rule.
+        let command_line = clipped_line(
+            Text::new(card.command.clone())
+                .with_font_family(FontFamily::Mono)
+                .with_font_size(12.0)
+                .with_line_height(18.0 / 12.0)
+                .with_theme_color(ColorToken::Text, app)
+                .with_max_lines(1)
+                .finish(),
+            18.0,
+        );
         let header = HoverRow::new(
             Flex::row()
                 .with_main_axis_size(MainAxisSize::Max)
                 .with_cross_axis_alignment(CrossAxisAlignment::Center)
                 .with_spacing(8.0)
-                .with_child(
-                    Icon::new("terminal")
-                        .with_size(14.0)
-                        .with_theme_color(ColorToken::Muted, app)
-                        .finish(),
-                )
-                .with_child(
-                    Expanded::new(
-                        Text::new(card.command.clone())
-                            .with_font_family(FontFamily::Mono)
-                            .with_font_size(12.0)
-                            .with_line_height(18.0 / 12.0)
-                            .with_theme_color(ColorToken::Text, app)
-                            .with_max_lines(1)
-                            .finish(),
-                    )
-                    .finish(),
-                )
+                .with_child(Expanded::new(command_line).finish())
                 .with_child(chevron(open, 13.0, app))
                 .finish(),
         )

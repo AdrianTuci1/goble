@@ -8,11 +8,13 @@
 //! should paint. The measurements come from [`DiffSpec`], the same numbers the
 //! changed-files card uses.
 //!
-//! The unified layout draws DSH's four columns (`old gutter | new gutter |
-//! sign | text`); the split layout draws two equal cells, each with its own
-//! gutter. A changed line paints the theme's insert/delete band across the row,
-//! a 3 px marker at the left of its gutter, and the gutter fill behind its
-//! line number. A split cell with no line on that side paints the empty fill.
+//! The unified layout draws three columns (`number | sign | text`): one
+//! line-number gutter numbered from the new file, with a removed line carrying
+//! its old-file number in that same gutter rather than a second column. The
+//! split layout draws two equal cells, each with its own gutter.
+//! A changed line paints the theme's insert/delete band across the row, a 3 px
+//! marker at the left of its gutter, and the gutter fill behind its line
+//! number. A split cell with no line on that side paints the empty fill.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -36,7 +38,7 @@ use crate::theme::{ColorToken, FontFamily};
 /// Which of DSH's two comparison layouts to draw.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DiffLayout {
-    /// Two line-number columns, a sign column and the text.
+    /// One line-number column, a sign column and the text.
     #[default]
     Unified,
     /// Two equal cells, the old version on the left and the new on the right.
@@ -350,7 +352,7 @@ impl FileDiffView {
             return f32::INFINITY;
         }
         let columns = if self.show_line_numbers {
-            GUTTER_W * 2.0 + SIGN_W
+            GUTTER_W + SIGN_W
         } else {
             0.0
         };
@@ -412,7 +414,7 @@ impl FileDiffView {
                     })
                     .fold(0.0_f32, f32::max);
                 let columns = if self.show_line_numbers {
-                    GUTTER_W * 2.0 + SIGN_W
+                    GUTTER_W + SIGN_W
                 } else {
                     0.0
                 };
@@ -599,21 +601,14 @@ impl FileDiffView {
         if self.show_line_numbers {
             let gutter = Self::gutter_fill(kind, app);
             renderer.fill_rect(rectf(origin.x, origin.y, GUTTER_W, row_height), gutter);
-            renderer.fill_rect(
-                rectf(origin.x + GUTTER_W, origin.y, GUTTER_W, row_height),
-                gutter,
-            );
             if kind != DiffLineKind::Context {
                 renderer.fill_rect(
                     rectf(origin.x, origin.y, DiffSpec::DIFF_MARKER_WIDTH, row_height),
                     marker,
                 );
             }
-            if let Some(number) = row.old_line {
+            if let Some(number) = unified_line_number(row) {
                 Self::draw_number(renderer, origin.x, origin.y, number, marker);
-            }
-            if let Some(number) = row.new_line {
-                Self::draw_number(renderer, origin.x + GUTTER_W, origin.y, number, marker);
             }
         } else if kind != DiffLineKind::Context {
             renderer.fill_rect(
@@ -623,7 +618,7 @@ impl FileDiffView {
         }
         let sign_x = origin.x
             + if self.show_line_numbers {
-                GUTTER_W * 2.0
+                GUTTER_W
             } else {
                 0.0
             };
@@ -648,7 +643,7 @@ impl FileDiffView {
         }
         let text_x = origin.x
             + if self.show_line_numbers {
-                GUTTER_W * 2.0 + SIGN_W
+                GUTTER_W + SIGN_W
             } else {
                 0.0
             };
@@ -922,6 +917,19 @@ impl Element for FileDiffView {
 
     fn origin(&self) -> Option<Point> {
         self.origin
+    }
+}
+
+/// The one number a unified row shows in the shared gutter.
+///
+/// Context and added lines are numbered by the new file; a removed line has no
+/// new-file number, so it keeps its old-file number in the same column instead
+/// of opening a second one. The column is therefore always populated, and its
+/// width and right edge do not depend on the change kind.
+fn unified_line_number(row: &DiffLine) -> Option<u32> {
+    match row.kind {
+        DiffLineKind::Context | DiffLineKind::Added => row.new_line,
+        DiffLineKind::Removed => row.old_line,
     }
 }
 

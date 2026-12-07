@@ -7,13 +7,14 @@ use super::*;
 use crate::color::ColorU;
 use crate::elements::chat_content::ChatMessage;
 use crate::elements::chat_content::{ChatFragment, ChatRole};
+use crate::elements::chat_typography;
 use crate::elements::SizeConstraint;
 use crate::elements::{AppContext, LayoutContext, PaintContext};
 use crate::event::DispatchedEvent;
 use crate::geometry::vec2f;
 use crate::platform::text_atlas::FontWeight;
 use crate::render::{RenderCommand, Renderer};
-use crate::theme::ColorToken;
+use crate::theme::{ColorToken, FontFamily};
 
 #[test]
 fn italic_is_not_bold_and_bold_italic_is_both() {
@@ -43,48 +44,68 @@ fn a_coloured_run_is_painted_in_its_colour() {
     );
 }
 
-/// Inline code is a chip: mono glyphs in the accent ink on an accent tint
-/// pulled heavily toward the content background, so a path reads as a chip
-/// instead of as a plain link.
+/// Inline code is a chip: mono glyphs in the live accent's readable ink on an
+/// accent tint pulled heavily toward the content background, so a path reads
+/// as a chip instead of as a plain link. Default and custom accents both work.
 #[test]
 fn inline_code_is_a_raised_chip() {
-    use crate::theme::FontFamily;
+    use crate::theme::{FontFamily, Theme};
 
-    let app = AppContext::default();
-    let message = ChatMessage::from_markdown(
-        ChatRole::Assistant,
-        "Directories: `crates/`, `app/`, `docs/`",
-    );
-    let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, message.fragments);
-    let commands = paint_bubble(&mut bubble, &app);
+    for base in [Theme::dark(), Theme::light()] {
+        for accent in [None, Some(ColorU::hex(0x8b5cf6))] {
+            let mut theme = base.clone();
+            theme.custom_accent = accent;
+            let app = AppContext {
+                theme,
+                ..AppContext::default()
+            };
+            let message = ChatMessage::from_markdown(
+                ChatRole::Assistant,
+                "Directories: `crates/`, `app/`, `docs/`",
+            );
+            let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, message.fragments);
+            let commands = paint_bubble(&mut bubble, &app);
 
-    for word in ["crates/", "app/", "docs/"] {
-        let run = text_runs(&commands)
-            .into_iter()
-            .find(|(text, ..)| text == word)
-            .unwrap_or_else(|| panic!("{word:?} is drawn, got {commands:?}"));
-        assert_eq!(
-            run.1,
-            app.theme.color(ColorToken::Accent),
-            "{word:?} takes the accent ink"
-        );
-        assert_eq!(run.2, FontFamily::Mono, "{word:?} stays code-shaped");
-        assert_eq!(run.3, 14.0, "{word:?} sits at the message's size");
+            let chip =
+                crate::elements::code_chip_background(&app, app.theme.color(ColorToken::ContentBg));
+            let ink = crate::elements::inline_text::code_chip_ink(
+                &app,
+                app.theme.color(ColorToken::ContentBg),
+            );
+            assert!(
+                ink.contrast_ratio(&chip) >= crate::elements::accent::MIN_ACCENT_CONTRAST,
+                "{}: the chip ink is readable on its fill",
+                app.theme.name
+            );
+            for word in ["crates/", "app/", "docs/"] {
+                let run = text_runs(&commands)
+                    .into_iter()
+                    .find(|(text, ..)| text == word)
+                    .unwrap_or_else(|| panic!("{word:?} is drawn, got {commands:?}"));
+                assert_eq!(
+                    run.1, ink,
+                    "{}: {word:?} takes the readable live-accent ink",
+                    app.theme.name
+                );
+                assert_eq!(run.2, FontFamily::Mono, "{word:?} stays code-shaped");
+                assert_eq!(run.3, 14.0, "{word:?} sits at the message's size");
+            }
+            assert_ne!(
+                chip,
+                app.theme.color(ColorToken::Hover),
+                "the chip is an accent tint, not the grey hover band"
+            );
+            assert!(
+                commands.iter().any(|command| matches!(
+                    command,
+                    RenderCommand::FillRect { color, corner_radius, .. }
+                        if *color == chip && *corner_radius > 0.0
+                )),
+                "{}: inline code draws an accent-tinted chip, got {commands:?}",
+                app.theme.name
+            );
+        }
     }
-    let chip = crate::elements::code_chip_background(&app, app.theme.color(ColorToken::ContentBg));
-    assert_ne!(
-        chip,
-        app.theme.color(ColorToken::Hover),
-        "the chip is an accent tint, not the grey hover band"
-    );
-    assert!(
-        commands.iter().any(|command| matches!(
-            command,
-            RenderCommand::FillRect { color, corner_radius, .. }
-                if *color == chip && *corner_radius > 0.0
-        )),
-        "inline code draws an accent-tinted chip, got {commands:?}"
-    );
 }
 
 #[test]
@@ -342,65 +363,169 @@ fn fenced_code_block_paints_in_the_mono_family() {
     );
 }
 
-/// DSH's fenced block is a quiet code card: the code-block surface behind a
-/// 0.5 px hairline at the card radius, with the fence label and the
-/// highlighted body surviving the change.
+/// A chat fenced block goes through the same highlighter as the review: the
+/// function's own name takes the theme Function Definition colour, while the
+/// surrounding keywords and punctuation keep theirs.
 #[test]
-fn fenced_code_block_is_a_hairline_card() {
+fn fenced_code_block_colours_function_names() {
     let app = AppContext::default();
-    let message = ChatMessage::from_markdown(ChatRole::Assistant, "```rust\nlet x = 1;\n```");
-    let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, message.fragments);
-    bubble.layout(
-        SizeConstraint::loose(vec2f(600.0, 400.0)),
-        &mut LayoutContext::default(),
-        &app,
-    );
-    let mut paint_ctx = PaintContext::new(Renderer::new());
-    bubble.paint(vec2f(0.0, 0.0), &mut paint_ctx, &app);
-    let commands = paint_ctx.renderer.take().unwrap().commands().to_vec();
+    for (language, source, name) in [
+        (
+            "rust",
+            "pub fn build_panes(state: &State) -> Vec<Pane> {\n    draw(state);\n}",
+            "build_panes",
+        ),
+        (
+            "ts",
+            "export function buildPanes(state: State): Pane[] {\n  return draw(state);\n}",
+            "buildPanes",
+        ),
+        (
+            "python",
+            "def build_panes(state):\n    return draw(state)",
+            "build_panes",
+        ),
+    ] {
+        let message = ChatMessage::from_markdown(
+            ChatRole::Assistant,
+            &format!("```{language}\n{source}\n```"),
+        );
+        let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, message.fragments);
+        let commands = paint_bubble_at(&mut bubble, &app, 620.0);
+        let function = text_runs(&commands)
+            .into_iter()
+            .find(|(text, ..)| text == name)
+            .unwrap_or_else(|| {
+                panic!("the {language} fenced block names the function, got {commands:?}")
+            });
+        assert_eq!(
+            function.1,
+            ColorU::new(0x7a, 0xa2, 0xf7, 0xff),
+            "the {language} chat code block's function name takes the Function Definition colour"
+        );
+    }
+}
 
-    let band = app.theme.color(ColorToken::SurfaceRaised);
-    let card_radius = crate::elements::chat_typography::card_radius(&app);
-    let card = commands.iter().find_map(|c| match c {
-        RenderCommand::FillRect {
-            rect,
-            color,
-            corner_radius,
-        } if *color == band && (*corner_radius - card_radius).abs() < 0.01 => Some(*rect),
-        _ => None,
-    });
-    assert!(
-        card.is_some(),
-        "the fence is DSH's rounded code card at radius {card_radius}, got {commands:?}"
+/// Every fenced block is one framed card: a header row with the language on
+/// the left and the mention/copy controls on the right, a 1 px seam under that
+/// row, then the highlighter's body. The header is part of the card's own
+/// frame, not a floating chip above it.
+#[test]
+fn fenced_code_block_has_a_header_with_language_and_controls() {
+    let app = AppContext::default();
+    let message = ChatMessage::from_markdown(
+        ChatRole::Assistant,
+        "```rust\npub fn build_panes() {}\n```\n\n```bash\ncargo test -p goble-ui\n```\n\n```\nplain text\n```",
     );
+    let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, message.fragments);
+    let commands = paint_bubble_at(&mut bubble, &app, 640.0);
+
+    // Three headers, each naming its own fence. A bare fence reads "text"; a
+    // declared fence keeps its own label. The label is the muted mono caption.
+    let muted = app.theme.color(ColorToken::Muted);
+    for label in ["rust", "bash", "text"] {
+        let run = text_runs(&commands)
+            .into_iter()
+            .find(|(text, ..)| text == label)
+            .unwrap_or_else(|| panic!("the {label} header is drawn, got {commands:?}"));
+        assert_eq!(run.1, muted, "the language label is the muted ink");
+        assert_eq!(run.2, FontFamily::Mono, "the label uses the code stack");
+        assert_eq!(run.3, 11.0, "the label is DSH's 11 px caption");
+    }
+
+    // The two controls ride on the same header, once per block. Both are the
+    // standard atlas glyphs, so hover and tooltip are the shared button's.
+    let icons: Vec<&str> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawIcon { name, .. } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        icons.iter().filter(|name| **name == "at-sign").count(),
+        3,
+        "each block draws its mention/insert control, got {icons:?}"
+    );
+    assert_eq!(
+        icons.iter().filter(|name| **name == "copy").count(),
+        3,
+        "each block draws its copy control, got {icons:?}"
+    );
+
+    // The card's own frame: a 1 px stroke at the card radius, unlike the tool
+    // rows' hairline seam.
+    let card_radius = chat_typography::card_radius(&app);
     assert!(
         commands.iter().any(|c| matches!(
             c,
             RenderCommand::StrokeRect { color, width, corner_radius, .. }
                 if *color == app.theme.color(ColorToken::Border)
-                    && (*width - 0.5).abs() < 1e-5
+                    && (*width - 1.0).abs() < 1e-5
                     && (*corner_radius - card_radius).abs() < 0.01
         )),
-        "the card carries DSH's 0.5 px hairline, got {commands:?}"
+        "the fence is a 1 px framed card at radius {card_radius}, got {commands:?}"
     );
-
-    let texts = text_runs(&commands);
     assert!(
-        texts.iter().any(|(text, ..)| text == "rust"),
-        "the fence's language label must survive, got {texts:?}"
+        commands.iter().any(|c| matches!(
+            c,
+            RenderCommand::FillRect { color, corner_radius, .. }
+                if *color == app.theme.color(ColorToken::SurfaceRaised)
+                    && (*corner_radius - card_radius).abs() < 0.01
+        )),
+        "the card carries its own raised surface, got {commands:?}"
     );
+    // A 1 px rule under every header, spanning the card.
+    let separators: Vec<_> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::FillRect { rect, color, .. }
+                if *color == app.theme.color(ColorToken::Border)
+                    && (rect.size.height - 1.0).abs() < 1e-5
+                    && rect.size.width > 500.0 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(separators.len(), 3, "one 1 px seam under every header");
+
+    // The label sits above the body it names, and the body is still highlighted.
+    let label_y = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { origin, text, .. } if text == "rust" => Some(origin.y),
+            _ => None,
+        })
+        .expect("the rust label");
     let body_colours: std::collections::HashSet<ColorU> = commands
         .iter()
         .filter_map(|c| match c {
-            RenderCommand::DrawText { text, color, .. } if text != "rust" => Some(*color),
+            RenderCommand::DrawText { text, color, .. }
+                if text != "rust" && text != "bash" && text != "text" =>
+            {
+                Some(*color)
+            }
             _ => None,
         })
         .collect();
     assert!(
         body_colours.len() > 1,
-        "the fenced body must stay highlighted, got {body_colours:?}"
+        "the fenced bodies stay highlighted, got {body_colours:?}"
     );
-    // DSH's fenced body is 11 / 19; the banner is 11 px too.
+    let body_y = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { origin, text, .. } if text.contains("build_panes") => {
+                Some(origin.y)
+            }
+            _ => None,
+        })
+        .expect("the rust body draws its function");
+    assert!(label_y < body_y, "the language label heads the body");
+
+    // DSH's fenced body is 11 / 19; the header caption is 11 px too.
     let sizes: std::collections::HashSet<u32> = commands
         .iter()
         .filter_map(|c| match c {
@@ -412,6 +537,65 @@ fn fenced_code_block_is_a_hairline_card() {
         sizes,
         [11].into_iter().collect(),
         "the fence draws at 11 px"
+    );
+}
+
+/// The header's two controls are live: copy sends the exact body to the
+/// clipboard sink, and `@` asks the app to put the same fence in the composer.
+#[test]
+fn fenced_code_block_controls_copy_and_mention() {
+    let app = AppContext::default();
+    let code = "pub fn build_panes() -> Vec<Pane> {\n    layout()\n}";
+    let message = ChatMessage::from_markdown(ChatRole::Assistant, &format!("```rust\n{code}\n```"));
+    let fired = Rc::new(RefCell::new(Vec::<ChatAction>::new()));
+    let recorder = fired.clone();
+    let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, message.fragments)
+        .with_on_action(move |action| recorder.borrow_mut().push(action));
+    let commands = paint_bubble_at(&mut bubble, &app, 640.0);
+
+    let control = |name: &str| {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawIcon {
+                    origin,
+                    name: drawn,
+                    size,
+                    ..
+                } if drawn == name => Some((*origin, *size)),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the header draws {name}, got {commands:?}"))
+    };
+
+    let (copy, copy_size) = control("copy");
+    click_at(
+        &mut bubble,
+        &app,
+        copy + vec2f(copy_size / 2.0, copy_size / 2.0),
+    );
+    assert_eq!(
+        fired.borrow().as_slice(),
+        &[ChatAction::CopyText(code.to_string())],
+        "copy hands the app the exact code body"
+    );
+
+    let (mention, mention_size) = control("at-sign");
+    click_at(
+        &mut bubble,
+        &app,
+        mention + vec2f(mention_size / 2.0, mention_size / 2.0),
+    );
+    assert_eq!(
+        fired.borrow().as_slice(),
+        &[
+            ChatAction::CopyText(code.to_string()),
+            ChatAction::InsertCodeBlock {
+                language: Some("rust".to_string()),
+                code: code.to_string(),
+            },
+        ],
+        "the @ control asks for the same fence to be inserted"
     );
 }
 

@@ -50,7 +50,7 @@ pub use elements::{ModelTrayHarness, ModelTrayModel, ModelTrayState};
 pub use geometry::{rectf, size2f, vec2f, PointF, RectF, Size2F, Vector2F};
 pub use syntax::highlight;
 pub use views::chat_view::ComposerModelTray;
-pub use views::chat_view::{ChatView, MessageReveal};
+pub use views::chat_view::{build_artifact_card, build_changed_files_card, ChatView, MessageReveal};
 pub use views::settings_view::{SettingsPage, SettingsView};
 pub use views::thread_list_view::{ThreadKind, ThreadListEntry, ThreadListView};
 pub use views::thread_view::ThreadView;

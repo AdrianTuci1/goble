@@ -22,7 +22,7 @@ use crate::theme::ColorToken;
 
 /// The Appearance page's default Accent channel. The theme's built-in neutral
 /// accent (`#9a9a9a`) is not what that page shows for an unset accent.
-pub const DEFAULT_SWITCH_ACCENT: u32 = 0x2f71e3;
+pub const DEFAULT_SWITCH_ACCENT: u32 = crate::theme::DEFAULT_APPEARANCE_ACCENT;
 /// The knob's inset from the track's edge.
 pub const KNOB_INSET: f32 = 2.0;
 /// How long the knob takes to cross the track.
@@ -32,14 +32,7 @@ const TRAVEL_SECS: f32 = 0.14;
 /// set, otherwise the preset accent (and the default Appearance accent instead
 /// of the neutral built-in grey).
 pub fn live_accent(app: &AppContext) -> ColorU {
-    app.theme.custom_accent.unwrap_or_else(|| {
-        let base = app.theme.accent.color();
-        if base == ColorU::hex(0x9a9a9a) {
-            ColorU::hex(DEFAULT_SWITCH_ACCENT)
-        } else {
-            base
-        }
-    })
+    app.theme.live_accent()
 }
 
 #[derive(Clone, Copy)]

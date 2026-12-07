@@ -226,10 +226,10 @@ fn every_chat_surface_draws_dsh_type() {
         commands.iter().any(|command| matches!(
             command,
             RenderCommand::StrokeRect { width, corner_radius, .. }
-                if (*width - chat_typography::HAIRLINE).abs() < 1e-5
+                if (*width - 1.0).abs() < 1e-5
                     && (*corner_radius - card_radius).abs() < 0.01
         )),
-        "the fence draws DSH's hairline card at radius {card_radius}"
+        "the fence draws its 1 px framed card at radius {card_radius}"
     );
 }
 
@@ -652,10 +652,11 @@ fn run_containing(commands: &[RenderCommand], needle: &str) -> (Vector2F, f32, f
         .unwrap_or_else(|| panic!("the run {needle:?} is drawn, got {commands:?}"))
 }
 
-/// A tool row is DSH's 24 px high and its words begin in the prose column:
-/// no leading mark, cell or gap shifts them.
+/// A tool row is DSH's 24 px high. A non-file family draws no tool glyph, so
+/// its words start at the band's text origin and neither the words nor the row
+/// grow for the action.
 #[test]
-fn a_tool_row_is_twenty_four_high_with_no_leading_mark() {
+fn a_tool_row_is_twenty_four_high_without_a_tool_glyph() {
     let app = AppContext::default();
     let call = call(
         "credentials",
@@ -686,6 +687,13 @@ fn a_tool_row_is_twenty_four_high_with_no_leading_mark() {
         "the words' line box is DSH's 24 px",
         words_size * words_lh,
         24.0,
+    );
+    assert!(
+        !commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawIcon { name, .. } if name == "tools"
+        )),
+        "an unclaimed tool draws no tool-type glyph: {commands:?}"
     );
     approx(
         "the words start at the band's text origin",
@@ -766,7 +774,7 @@ fn the_tool_body_card_sits_four_px_under_its_row() {
         fold,
         600.0,
     );
-    let words_y = run_containing(&commands, "Run").0.y;
+    let words_y = run_containing(&commands, "Ran command").0.y;
     let card_radius = chat_typography::card_radius(&app);
     let card = commands
         .iter()

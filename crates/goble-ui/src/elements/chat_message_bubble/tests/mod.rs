@@ -32,44 +32,100 @@ mod tool_body;
 mod tool_call;
 mod typography;
 
-/// A fence draws no horizontal scroll, so a line longer than the pane must
-/// fold inside it: nothing it paints may end past the row's right edge where
-/// the user could not read it.
+/// A fenced block keeps its columns: a line wider than the pane is drawn
+/// unwrapped, inside a clipped horizontal viewport, and the wheel scrolls that
+/// viewport sideways instead of folding the line.
 #[test]
-fn a_long_code_fence_wraps_inside_the_pane() {
+fn a_long_code_fence_scrolls_sideways_inside_its_card() {
     let app = AppContext::default();
     let width = 420.0;
     let code = "let some_really_long_identifier = compute_something(one, two, three, four, five);";
-    let mut element: Box<dyn Element> = Box::new(ChatMessageBubble::new(
+    let mut bubble = ChatMessageBubble::new(
         ChatRole::Assistant,
-        vec![ChatFragment::code_block(Some("rust".to_string()), code)],
-    ));
-    let commands = render_element(&mut element, vec2f(width, 600.0), &app);
-    for command in &commands {
-        if let RenderCommand::DrawText {
-            origin,
-            text,
-            font_size,
-            font_weight,
-            font_family,
-            font_italic,
-            ..
-        } = command
-        {
-            let drawn = crate::platform::text_atlas::advance_width(
+        vec![ChatFragment::code_block(None, code.to_string())],
+    );
+    let commands = paint_bubble_at(&mut bubble, &app, width);
+
+    let (body_origin, body_width, body_max_width) = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText {
+                origin,
                 text,
-                *font_size,
-                *font_weight,
-                *font_family,
-                *font_italic,
-            );
-            assert!(
-                origin.x + drawn <= width + 0.5,
-                "{text:?} ends at {} past the {width}-wide row",
-                origin.x + drawn
-            );
-        }
-    }
+                font_size,
+                font_weight,
+                font_family,
+                font_italic,
+                max_width,
+                ..
+            } if text == code => Some((
+                *origin,
+                crate::platform::text_atlas::advance_width(
+                    text,
+                    *font_size,
+                    *font_weight,
+                    *font_family,
+                    *font_italic,
+                ),
+                *max_width,
+            )),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("the long line is drawn as one run, got {commands:?}"));
+
+    assert!(
+        body_max_width.is_infinite(),
+        "the body is laid out unwrapped: {body_max_width}"
+    );
+    assert!(
+        body_origin.x + body_width > width,
+        "the long line overflows the {width}-wide card, so the viewport must clip"
+    );
+    // The horizontal viewport clips the body, which is what makes the overflow
+    // scrollable instead of lost past the card edge.
+    let clip = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::ClipRect(rect) => Some(*rect),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("the body is a clipped viewport, got {commands:?}"));
+    assert!(
+        clip.size.width <= width,
+        "the clip stays inside the pane: {clip:?}"
+    );
+
+    // Wheel right: the text records the offset and the next frame paints the
+    // same unwrapped line shifted left.
+    let mut event_ctx = crate::elements::EventContext::default();
+    let at = body_origin + vec2f(20.0, 4.0);
+    bubble.dispatch_event(
+        &DispatchedEvent::MouseMove { position: at },
+        &mut event_ctx,
+        &app,
+    );
+    assert!(
+        bubble.dispatch_event(
+            &DispatchedEvent::scroll(vec2f(-80.0, 0.0)),
+            &mut event_ctx,
+            &app,
+        ),
+        "the pointer is over the body viewport, so the wheel is consumed"
+    );
+    let scrolled = paint_bubble_at(&mut bubble, &app, width);
+    let scrolled_origin = scrolled
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { origin, text, .. } if text == code => Some(*origin),
+            _ => None,
+        })
+        .expect("the long line is still one run after scrolling");
+    assert!(
+        scrolled_origin.x < body_origin.x - 40.0,
+        "the wheel moves the code sideways: {} -> {}",
+        body_origin.x,
+        scrolled_origin.x
+    );
 }
 
 /// A table is drawn as a full grid: an outline around the whole table, a rule
@@ -673,6 +729,11 @@ fn assert_runs_fit(commands: &[RenderCommand], width: f32) {
             ..
         } = command
         {
+            // An infinite wrap width marks a run the ACTION paints under its
+            // own right-side clip: it is deliberately one line, not wrapped.
+            if !max_width.is_finite() {
+                continue;
+            }
             assert!(
                 origin.x + max_width <= width + 0.5,
                 "{text:?} is drawn past the {width}-wide pane (origin {origin:?}, max width {max_width})"

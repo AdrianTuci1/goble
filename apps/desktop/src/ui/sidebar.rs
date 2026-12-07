@@ -613,7 +613,9 @@ fn card_directory(state: &UiSnapshot, entry: &ConversationEntry) -> String {
         .map(|pane| pane.composer_path.trim())
         .filter(|path| !path.is_empty());
     match pane_path.unwrap_or_else(|| state.composer_path.trim()) {
-        "" => crate::state::current_dir_display(),
+        // 1346: a card with no directory yet would run in the home workspace,
+        // so its hover card names that instead of the process cwd.
+        "" => crate::state::home_workspace_path(),
         path => path.to_string(),
     }
 }
@@ -684,6 +686,10 @@ fn session_row(
 
     SidebarSessionRow::new(entry.id.clone(), entry.name.clone(), time_label)
         .with_group(section.to_string())
+        // 1387: a project's conversation keeps the leading indent; the loose
+        // "Conversations" group has no project mark to line up under, so its
+        // rows read flush with the row's content edge.
+        .with_leading_mark(section != "conversations")
         .with_status(entry.status)
         .with_phase(state.live_work_phase)
         .with_directory(card_directory(state, entry))
@@ -856,11 +862,7 @@ fn workspace_menu_items(actions: &UiActions, workspace: &WorkspaceSection) -> Ve
 /// (`menu.finder` "Show in Finder" on macOS, `menu.reveal` "Show in folder"
 /// elsewhere), so the row reads the platform's own file manager.
 fn show_in_file_manager_label() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "Show in Finder"
-    } else {
-        "Show in folder"
-    }
+    super::file_menu::show_in_file_manager_label()
 }
 
 /// A group row plus its expanded rows, as one block.

@@ -377,6 +377,11 @@ pub struct UiState {
     pub reveal_request: Option<PaneMessageReveal>,
     pub composer_draft: String,
     pub composer_focused: bool,
+    /// Whether the composer keeps its environment/project/branch row after the
+    /// first message. Off by default: the row introduces a new conversation
+    /// and retires once the transcript starts. A presentation fixture can pin
+    /// it on to show the composer's full context beside an existing thread.
+    pub composer_context_pinned: bool,
     /// AF: the Side Question composer's own focus, independent of the active
     /// pane's composer.
     pub side_composer_focused: bool,

@@ -76,6 +76,14 @@ impl ChatView {
         self
     }
 
+    /// Keep the composer's environment/project/branch row above a transcript
+    /// that already has messages. Off by default: the row introduces a new
+    /// conversation and retires with its first message.
+    pub fn with_composer_context_pinned(mut self, pinned: bool) -> Self {
+        self.composer_context_pinned = pinned;
+        self
+    }
+
     pub fn with_content_lane(
         mut self,
         preference: Option<f32>,

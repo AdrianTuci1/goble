@@ -406,6 +406,7 @@ impl UiState {
             reveal_request: None,
             composer_draft: String::new(),
             composer_focused: false,
+            composer_context_pinned: false,
             side_composer_focused: false,
             models: Vec::new(),
             model_groups: Vec::new(),

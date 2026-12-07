@@ -291,6 +291,9 @@ pub struct UiSnapshot {
     pub queued_prompt: Option<String>,
     pub composer_draft: String,
     pub composer_focused: bool,
+    /// Keep the composer's environment/project/branch row above a transcript
+    /// that already has messages (see `UiState::composer_context_pinned`).
+    pub composer_context_pinned: bool,
     /// Model choices shown in the composer's model dropdown.
     pub models: Vec<String>,
     /// The same models grouped for the composer's model tray: one column per

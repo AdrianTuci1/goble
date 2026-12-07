@@ -637,6 +637,7 @@ pub fn build_agent_chat(
             Some(on_stop_tool),
         ))
         .with_composer_value(session.composer_draft.clone())
+        .with_composer_context_pinned(state.composer_context_pinned)
         // Only the active pane's composer is focused, so a background chat pane
         // never swallows keys before the active pane (e.g. a terminal) sees them.
         .with_composer_focused(active && session.composer_focused)

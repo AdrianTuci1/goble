@@ -2433,7 +2433,9 @@ impl ChatView {
             // the first message exists. Everything else about the composer —
             // editor, attach, model, effort, footer and hints — is
             // the same rich card in both states.
-            .with_context_above_editor(self.context_row && self.messages.is_empty())
+            .with_context_above_editor(
+                self.context_row && (self.messages.is_empty() || self.composer_context_pinned),
+            )
             // The agent bar is the pane's bottom surface, like the shell bar:
             // it spans the pane instead of carrying a gutter of its own, so
             // both surfaces space the input the same way.

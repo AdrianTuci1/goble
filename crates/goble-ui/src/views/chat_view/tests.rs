@@ -5917,6 +5917,39 @@ fn the_context_row_is_only_drawn_while_the_conversation_is_empty() {
     }
 }
 
+/// The pinned variant keeps the shipped context row above an existing
+/// transcript, which is how the hero presentation frame shows the composer's
+/// project context beside a live conversation.
+#[test]
+fn a_pinned_context_row_survives_the_first_message() {
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+
+    let app = AppContext::default();
+    let message = ChatMessage::new(ChatRole::User, vec![ChatFragment::text("first prompt")]);
+    let mut view = ChatView::new()
+        .with_messages(vec![message])
+        .with_composer_context_pinned(true)
+        .with_composer_harness_label("This Computer")
+        .with_composer_dir_label("Acme Storefront")
+        .with_composer_branch_label("fix/checkout-totals")
+        .finish();
+    let commands = render_element(&mut view, vec2f(600.0, 520.0), &app);
+    let texts: Vec<&str> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    for chip in ["This Computer", "Acme Storefront", "fix/checkout-totals"] {
+        assert!(
+            texts.iter().any(|text| *text == chip),
+            "a pinned context row keeps {chip:?}: {texts:?}"
+        );
+    }
+}
+
 /// 1164/1165: while a turn runs its tool run parent stays expanded and live —
 /// each new call is drawn under it and the Working tail is last. Compression
 /// applies on completion only: the same calls then collapse to one

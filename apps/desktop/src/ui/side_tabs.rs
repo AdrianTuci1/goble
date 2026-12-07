@@ -100,6 +100,21 @@ pub fn build_tab_strip(
                     .map(|path| path.rsplit('/').next().unwrap_or(path).to_string()),
                 None,
             )
+        } else if let Some(id) = kind.preview_id() {
+            (
+                state
+                    .preview_tabs
+                    .iter()
+                    .find(|tab| tab.id == id)
+                    .map(|tab| {
+                        tab.path
+                            .rsplit('/')
+                            .next()
+                            .unwrap_or(&tab.path)
+                            .to_string()
+                    }),
+                None,
+            )
         } else {
             (None, None)
         };
@@ -117,21 +132,30 @@ pub fn build_tab_strip(
         // 1359: the File tab itself is one of the open file's surfaces, so a
         // secondary press on its chip offers the same path actions as the
         // topbar and the tree.
-        let chip = if *kind == SideTabKind::FileTab {
-            match state.side_file_tab.clone() {
-                Some(path) => {
-                    let on_menu = actions.on_file_menu.clone();
-                    crate::ui::file_menu::context_click(
-                        chip,
-                        Rc::new(RefCell::new(move |at| {
-                            (on_menu.borrow_mut())(path.clone(), path.clone(), at);
-                        })),
-                    )
-                }
-                None => chip,
-            }
+        let context_path = if *kind == SideTabKind::FileTab {
+            state.side_file_tab.clone()
+        } else if let Some(id) = kind.preview_id() {
+            state
+                .preview_tabs
+                .iter()
+                .find(|tab| tab.id == id)
+                .map(|tab| tab.path.clone())
         } else {
-            chip
+            None
+        };
+        // 1359: every file-like chip (the FileTab and the native photo/video
+        // previews) offers the same path actions on a secondary press.
+        let chip = match context_path {
+            Some(path) => {
+                let on_menu = actions.on_file_menu.clone();
+                crate::ui::file_menu::context_click(
+                    chip,
+                    Rc::new(RefCell::new(move |at| {
+                        (on_menu.borrow_mut())(path.clone(), path.clone(), at);
+                    })),
+                )
+            }
+            None => chip,
         };
         row = row.with_child(chip);
     }
@@ -235,6 +259,13 @@ impl SideTabChip {
                 TAB_ICON_SIZE,
             )
             .finish()
+        } else if kind.is_preview() {
+            // A preview wears its typed glyph (photo / film), not the generic
+            // file document: the chip says at a glance what the tab is.
+            Icon::new(kind.icon())
+                .with_size(TAB_ICON_SIZE)
+                .with_theme_color(token, app)
+                .finish()
         } else {
             Icon::new(kind.icon())
                 .with_size(TAB_ICON_SIZE)

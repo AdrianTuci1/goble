@@ -265,6 +265,8 @@ pub fn make_actions(
     let on_file_menu = Rc::clone(&state);
     let on_file_menu_action = Rc::clone(&state);
     let on_file_menu_close = Rc::clone(&state);
+    let on_media_preview = Rc::clone(&state);
+    let media_preview_window = window_control.clone();
     let desktop_file_menu = desktop.clone();
     let on_toggle_conversations_expanded = Rc::clone(&state);
     let on_select_sidebar_view = Rc::clone(&state);
@@ -2744,6 +2746,16 @@ pub fn make_actions(
         on_file_menu_close: Rc::new(RefCell::new(move || {
             on_file_menu_close.borrow_mut().dismiss_file_menu();
         })),
+        on_media_preview: Rc::new(RefCell::new(move |action: crate::state::MediaPreviewAction| {
+            match action {
+                crate::state::MediaPreviewAction::ToggleFullscreen => {
+                    let mut state = on_media_preview.borrow_mut();
+                    state.fullscreen = !state.fullscreen;
+                    media_preview_window.set_fullscreen(state.fullscreen);
+                }
+                other => on_media_preview.borrow_mut().apply_media_preview_action(other),
+            }
+        })),
         on_file_menu_action: Rc::new(RefCell::new(move |action: FileMenuAction| {
             let mut state = on_file_menu_action.borrow_mut();
             let Some(target) = state.file_menu.borrow().clone() else {
@@ -2752,7 +2764,14 @@ pub fn make_actions(
             state.dismiss_file_menu();
             match action {
                 FileMenuAction::Open => {
-                    open_file_pane(&mut state, target.path, desktop_file_menu.as_ref());
+                    // A photo/video "Open" is its native preview tab, exactly
+                    // like clicking the row; everything else keeps the code
+                    // pane it has always opened.
+                    if crate::state::PreviewKind::from_path(&target.path).is_some() {
+                        state.open_media_preview(target.path);
+                    } else {
+                        open_file_pane(&mut state, target.path, desktop_file_menu.as_ref());
+                    }
                 }
                 FileMenuAction::OpenFloating => {
                     state.open_file_in_floating(target.path, desktop_file_menu.as_deref());

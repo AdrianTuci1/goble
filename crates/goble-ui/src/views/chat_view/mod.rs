@@ -194,6 +194,11 @@ pub struct ChatView {
     /// (a mock/dev transcript with no store behind it).
     on_fork: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
     composer_focused: bool,
+    /// Whether this pane belongs to the floating mini composer state: the host
+    /// sets it while the side panel is at full width and this pane is the
+    /// narrow half. The view hands it to the composer, which still draws the
+    /// normal card while focused or while the pane is wide enough for one.
+    mini_composer: bool,
     composer_model_label: Option<String>,
     composer_path: Option<String>,
     /// The SSH session the pane's shell is bound to, when a submitted `ssh` line
@@ -442,6 +447,7 @@ impl ChatView {
             usage_open: Rc::new(RefCell::new(false)),
             on_fork: None,
             composer_focused: false,
+            mini_composer: false,
             composer_model_label: None,
             composer_path: None,
             composer_ssh_session: None,

@@ -642,6 +642,10 @@ pub struct UiSnapshot {
     /// pane's kind.
     pub side_file: Option<String>,
     pub side_file_tab: Option<String>,
+    /// The native photo/video preview tabs open in the side panel. Each shares
+    /// its view state with the tab record, so a zoom or a decoded frame reaches
+    /// the next rebuild.
+    pub preview_tabs: Vec<crate::state::PreviewTabSnapshot>,
     /// Whether the side panel's file tab draws its file as formatted Markdown.
     pub side_file_formatted: bool,
     pub side_files_show_explorer: bool,

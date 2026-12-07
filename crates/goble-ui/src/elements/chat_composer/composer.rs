@@ -8,10 +8,11 @@ use crate::elements::conversation_list_item::truncate_with_ellipsis;
 use crate::elements::{
     harness_bar_mark, popover, AppContext, ApprovalMode, Border, ComposerButton, ComposerModelTray,
     ConstrainedBox, Container, ContextPill, CrossAxisAlignment, DiffSummary, EdgeInsets, Element,
-    Empty, EventContext, Expanded, Fill, Flex, Icon, LayoutContext, MainAxisSize, Padding,
-    PaintContext, PanelScroll, PillTraySide, Point, PopupMenu, PopupMenuItem, PopupMenuPosition,
-    PopupMenuStyle, ShortcutHint, SizeConstraint, SlashMenuItem, Spacer, Text, TextArea, Tooltip,
-    TooltipPosition, Wrap, COMPOSER_CONTROL_RADIUS, CONTEXT_PILL_HEIGHT, CONTEXT_PILL_LABEL_SIZE,
+    Empty, EventContext, Expanded, Fill, Flex, Icon, LayoutContext, MainAxisAlignment,
+    MainAxisSize, Padding, PaintContext, PanelScroll, PillTraySide, Point, PopupMenu,
+    PopupMenuItem, PopupMenuPosition, PopupMenuStyle, ShortcutHint, SizeConstraint, SlashMenuItem,
+    Spacer, Text, TextArea, Tooltip, TooltipPosition, Wrap, COMPOSER_CONTROL_RADIUS,
+    CONTEXT_PILL_HEIGHT, CONTEXT_PILL_LABEL_SIZE,
 };
 use crate::event::{DispatchedEvent, ModifiersState};
 use crate::geometry::{vec2f, PointF, Vector2F};
@@ -64,6 +65,25 @@ pub const COMPOSER_CARD_RADIUS: f32 = 26.0;
 /// minus the 6pt casing inset), so the two curves read as one rounded panel
 /// holding a field.
 pub const COMPOSER_INPUT_RADIUS: f32 = 20.0;
+
+/// The widest pane whose composer rests as the floating mini pill. A pane at
+/// least this wide draws the normal card even when the host says the side panel
+/// is at full width; a narrower pane (the main pane under a full-width side
+/// panel) rests in the mini state until it is focused.
+pub const MINI_COMPOSER_MAX_WIDTH: f32 = 560.0;
+/// The mini pill's own width cap. The pill is centred in the pane instead of
+/// spanning it, and keeps this width in both the rest and the extended state so
+/// only its height changes when a sent turn adds the context strip.
+pub const MINI_COMPOSER_MAX_PILL_WIDTH: f32 = 420.0;
+/// The mini card's radius: a capsule that still reads as the normal card's
+/// smaller sibling.
+pub const MINI_COMPOSER_CARD_RADIUS: f32 = 22.0;
+/// The air between the mini editor and the context strip under it.
+pub const MINI_COMPOSER_CHIP_GAP: f32 = 4.0;
+/// How far the mini editor's text sits from the pill's sides and its one line
+/// above and below. Kept small so the rest state is one compact pill.
+pub const MINI_COMPOSER_PAD_X: f32 = 14.0;
+pub const MINI_COMPOSER_PAD_Y: f32 = 9.0;
 /// How far the input segment is inset from the card's sides and bottom.
 pub const COMPOSER_CARD_INSET: f32 = 6.0;
 /// The card's horizontal gutter from the surface it is drawn on, and the margin
@@ -390,6 +410,21 @@ pub struct ChatComposer {
     /// element is rebuilt inside `layout`, so the current pass's width is the
     /// one the chip is built with.
     layout_width: Option<f32>,
+    /// Whether this pane is eligible for the floating mini composer: the host
+    /// sets it while the side panel is at full width and the main pane is the
+    /// narrow half. The composer still draws the normal card while it is
+    /// focused or while its pane is wide enough for one; the flag only says the
+    /// pane belongs to the mini state.
+    mini_composer: bool,
+    /// Whether the resting mini shows its compact extended strip. The view sets
+    /// it once the conversation has a message: a sent turn leaves the not-
+    /// focused mini expanded with the context/tool chips visible.
+    mini_extended: bool,
+    /// Whether the mini's extended strip may draw the host's context chips
+    /// (environment / project / branch). They are the same values the normal
+    /// context row uses; the extended mini brings them back after the first
+    /// message has retired that row.
+    mini_context: bool,
     /// The row the model band has chosen, host-owned like the open flag: the
     /// composer is rebuilt every frame, so an index kept inside it would reset
     /// on every one of them. Shared with the model menu when the host wires
@@ -527,6 +562,9 @@ impl ChatComposer {
             band_bottom_radius: None,
             bottom_gutter: COMPOSER_CARD_GUTTER,
             layout_width: None,
+            mini_composer: false,
+            mini_extended: false,
+            mini_context: false,
             model_index: Rc::new(RefCell::new(0)),
             vim: None,
             clipboard: None,
@@ -976,6 +1014,47 @@ impl ChatComposer {
     pub fn with_focused(mut self, focused: bool) -> Self {
         self.focused = focused;
         self
+    }
+
+    /// Make this composer eligible for the floating mini state: while the pane
+    /// is narrower than [`MINI_COMPOSER_MAX_WIDTH`] and the input is not
+    /// focused, it rests as the compact "Ask anything" pill instead of the
+    /// normal card. Focusing it (or blurring it back) is the only transition:
+    /// the host owns the focus flag, as it does for every other composer state.
+    pub fn with_mini_composer(mut self, enabled: bool) -> Self {
+        self.mini_composer = enabled;
+        self
+    }
+
+    /// Show the compact extended strip under the mini editor. The chat view
+    /// sets it once the conversation has a message, so a sent turn leaves the
+    /// not-focused mini expanded with its context/tool chips visible.
+    pub fn with_mini_extended(mut self, extended: bool) -> Self {
+        self.mini_extended = extended;
+        self
+    }
+
+    /// Let the extended mini draw the host's context chips even after the
+    /// transcript's first message retired the normal context row.
+    pub fn with_mini_context(mut self, enabled: bool) -> Self {
+        self.mini_context = enabled;
+        self
+    }
+
+    /// Whether this frame draws the mini rather than the normal card.
+    pub fn mini_active(&self) -> bool {
+        self.mini_eligible() && !self.focused
+    }
+
+    /// Whether this pane belongs to the mini state at all, focused or not. The
+    /// focused composer expands to the normal card, but a submit still knows it
+    /// is the narrow pane's mini and drops focus for the next frame.
+    fn mini_eligible(&self) -> bool {
+        self.mini_composer
+            && !self.disabled
+            && self
+                .layout_width
+                .is_none_or(|width| width < MINI_COMPOSER_MAX_WIDTH)
     }
 
     /// Wait on a decision taken outside the input: the editor is not focused,
@@ -1439,14 +1518,48 @@ impl ChatComposer {
     /// The host owns every value and every tray; an empty folder or branch
     /// simply leaves that chip out, so a no-git folder shows two chips and a
     /// pane with no host context shows none.
-    fn context_row(&self, app: &AppContext) -> Option<Box<dyn Element>> {
-        // The host decides whether this surface introduces a conversation with
-        // the row at all; a host that turned it off keeps every label and menu
-        // wired but draws none of them. (The chat view retires the row once the
-        // transcript has its first message, so the same rich composer stays.)
-        if !self.context_row {
+    /// The files the attach control picked, one quiet chip each. The same row
+    /// rides over the normal editor and over the extended mini's strip, so an
+    /// attachment stays visible in both states.
+    fn attachment_row(&self, app: &AppContext) -> Option<Box<dyn Element>> {
+        if self.attachments.is_empty() {
             return None;
         }
+        let mut attachment_row = Wrap::row()
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(6.0)
+            .with_run_spacing(6.0);
+        for attachment in &self.attachments {
+            // A chip is one more rounded control: 24pt tall, its own 1px
+            // outline, the raised fill, so it reads as part of the field it
+            // belongs to rather than as a loose label.
+            let chip = Container::new(
+                Text::new(attachment.clone())
+                    .with_theme_color(ColorToken::Text, app)
+                    .with_font_size(CONTROL_TEXT_SIZE)
+                    .with_max_lines(1)
+                    .finish(),
+            )
+            .with_background(Fill::Solid(app.theme.color(ColorToken::Hover)))
+            .with_border(Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)))
+            .with_corner_radius(COMPOSER_CONTROL_RADIUS)
+            .with_padding(EdgeInsets::new(8.0, 3.0, 8.0, 3.0))
+            .finish();
+            attachment_row = attachment_row.with_child(chip);
+        }
+        Some(attachment_row.finish())
+    }
+
+    /// The quiet project/branch chips (and, for the normal row, the
+    /// environment chip), built from the host's labels and trays. Both the
+    /// normal context row and the extended mini's strip use this one list, so
+    /// the two surfaces can never show different context.
+    fn context_chips(
+        &self,
+        app: &AppContext,
+        include_harness: bool,
+        compact: bool,
+    ) -> Vec<Box<dyn Element>> {
         // The row is the card's inner width less the row's own 12pt inset on
         // each side. A single label may use all of it; three chips that no
         // longer fit wrap onto another line, and a name too long even for a
@@ -1458,7 +1571,16 @@ impl ChatComposer {
                 (width - COMPOSER_CARD_INSET * 2.0 - COMPOSER_CONTEXT_ROW_INSET * 2.0).max(0.0)
             })
             .filter(|width| width.is_finite());
-        let label_cap = available.map(|width| (width - 52.0).max(36.0));
+        let label_cap = available.map(|width| {
+            let cap = (width - 52.0).max(36.0);
+            // The extended mini has to hold its context chips on one 420pt
+            // strip; a tighter label cap keeps them to one compact run.
+            if compact {
+                cap.min(110.0)
+            } else {
+                cap
+            }
+        });
         let mut chips: Vec<Box<dyn Element>> = Vec::new();
         // The Pie popovers' own measured scale: 14pt labels, 12pt descriptions,
         // a darker `Surface` casing and the reference's `SurfaceRaised` hover
@@ -1467,33 +1589,35 @@ impl ChatComposer {
             submenu_width: Some(SSH_MENU_WIDTH),
             ..PopupMenuStyle::popover()
         };
-        if let Some(label) = self
-            .harness_label
-            .clone()
-            .filter(|label| !label.trim().is_empty())
-        {
-            let mut chip = ContextPill::new(self.harness_icon, label)
-                .with_tooltip("Where this turn runs")
-                .with_max_label_width(label_cap.unwrap_or(CONTEXT_ENVIRONMENT_LABEL_MAX));
-            if let Some(cb) = self.on_select_harness_item.clone() {
-                chip = chip
-                    .with_menu(
-                        self.harness_menu_items.clone(),
-                        self.harness_menu_open.clone(),
-                        move |idx| (cb.borrow_mut())(idx),
-                    )
-                    .with_tray_side(PillTraySide::Above)
-                    .with_menu_style(menu_style)
-                    .with_menu_max_width(ENVIRONMENT_MENU_WIDTH);
-                if let (Some(index), Some(highlight), Some(keyboard)) = (
-                    self.harness_submenu_index.clone(),
-                    self.harness_submenu_highlight.clone(),
-                    self.harness_submenu_keyboard.clone(),
-                ) {
-                    chip = chip.with_submenu_state(index, highlight, keyboard);
+        if include_harness {
+            if let Some(label) = self
+                .harness_label
+                .clone()
+                .filter(|label| !label.trim().is_empty())
+            {
+                let mut chip = ContextPill::new(self.harness_icon, label)
+                    .with_tooltip("Where this turn runs")
+                    .with_max_label_width(label_cap.unwrap_or(CONTEXT_ENVIRONMENT_LABEL_MAX));
+                if let Some(cb) = self.on_select_harness_item.clone() {
+                    chip = chip
+                        .with_menu(
+                            self.harness_menu_items.clone(),
+                            self.harness_menu_open.clone(),
+                            move |idx| (cb.borrow_mut())(idx),
+                        )
+                        .with_tray_side(PillTraySide::Above)
+                        .with_menu_style(menu_style)
+                        .with_menu_max_width(ENVIRONMENT_MENU_WIDTH);
+                    if let (Some(index), Some(highlight), Some(keyboard)) = (
+                        self.harness_submenu_index.clone(),
+                        self.harness_submenu_highlight.clone(),
+                        self.harness_submenu_keyboard.clone(),
+                    ) {
+                        chip = chip.with_submenu_state(index, highlight, keyboard);
+                    }
                 }
+                chips.push(chip.finish(app));
             }
-            chips.push(chip.finish(app));
         }
         // The project chip is always one of the three: when no project is
         // bound it says "No Project" rather than inviting a folder choice.
@@ -1542,6 +1666,25 @@ impl ChatComposer {
             }
             chips.push(chip.finish(app));
         }
+        chips
+    }
+
+    /// The normal context row over the editor, when the host opted into it.
+    fn context_row(&self, app: &AppContext) -> Option<Box<dyn Element>> {
+        // The host decides whether this surface introduces a conversation with
+        // the row at all; a host that turned it off keeps every label and menu
+        // wired but draws none of them. (The chat view retires the row once the
+        // transcript has its first message, so the same rich composer stays.)
+        if !self.context_row {
+            return None;
+        }
+        self.context_row_from_chips(self.context_chips(app, true, false))
+    }
+
+    /// Wrap a set of context/tool chips in the row the composer already uses:
+    /// tight spacing, a 12pt inset a side, wrapping when the pane is narrow,
+    /// and the frame's last layer while one of the chips' trays is open.
+    fn context_row_from_chips(&self, chips: Vec<Box<dyn Element>>) -> Option<Box<dyn Element>> {
         if chips.is_empty() {
             return None;
         }
@@ -1572,10 +1715,22 @@ impl ChatComposer {
                     self.harness_menu_open.clone(),
                     self.dir_menu_open.clone(),
                     self.branch_menu_open.clone(),
+                    self.attach_menu_open.clone(),
+                    self.model_menu_open.clone(),
+                    self.approval_menu_open.clone(),
                 ],
             )
             .finish(),
         )
+    }
+
+    /// The extended mini's compact tool strip: the same attach/model/approval
+    /// controls the normal footer carries, on one 24pt row. It is deliberately
+    /// **not** the normal footer: it sits under the mini editor and never adds
+    /// the editor or the 32pt footer height, so the extended mini still reads
+    /// as a small strip rather than the full composer.
+    fn mini_tools_row(&self, app: &AppContext) -> Option<Box<dyn Element>> {
+        self.context_row_from_chips(self.action_children(app))
     }
 
     /// The model control: the model the draft runs on, which opens the
@@ -2116,6 +2271,47 @@ impl ChatComposer {
             .finish()
     }
 
+    /// The submit closure the editor's Enter path calls. The submit carries the
+    /// Enter key's modifiers so the host can route a plain Enter (a terminal
+    /// command) vs Cmd/Ctrl+Enter (a NEW agent conversation). The rich input
+    /// draws no send control — the keyboard is the whole send gesture — so this
+    /// closure is reached from the editor alone.
+    fn submit_callback(&self) -> Rc<RefCell<dyn FnMut(ModifiersState)>> {
+        let value_for_send = self.value.clone();
+        let on_send = self.on_send.clone();
+        let on_cmd_enter = self.on_cmd_enter.clone();
+        // A narrow pane's mini composer has no send control either: Enter is
+        // still the gesture, and while the mini is eligible the submit also
+        // drops the composer's focus so the sent turn lands on the not-focused
+        // extended strip instead of leaving a full card over a narrow pane.
+        let blur_after_send = self.mini_eligible().then(|| self.on_focus_change.clone());
+        Rc::new(RefCell::new(move |modifiers: ModifiersState| {
+            let text = value_for_send.borrow().clone();
+            let agent_submit = (modifiers.command || modifiers.ctrl) && !modifiers.shift;
+            if agent_submit {
+                // Cmd/Ctrl+Enter is the way into the agent, not only a submit:
+                // the host opens the pane's agent view even with an empty draft
+                // (warp-new's gesture), so the callback fires either way. An
+                // empty draft is the host's own no-op.
+                if let Some(cb) = on_cmd_enter.as_ref() {
+                    (cb.borrow_mut())(text.clone());
+                }
+                *value_for_send.borrow_mut() = String::new();
+            } else {
+                // An empty submit is the host's own gesture: while a prompt is
+                // queued it is the second Enter that sends it now, and every
+                // other host treats it as a no-op.
+                if let Some(cb) = on_send.as_ref() {
+                    (cb.borrow_mut())(text.clone());
+                }
+                *value_for_send.borrow_mut() = String::new();
+            }
+            if let Some(Some(cb)) = blur_after_send.as_ref() {
+                (cb.borrow_mut())(false);
+            }
+        }))
+    }
+
     /// Rebuild the rich-input tree.
     ///
     /// One card, two segments, whichever surface this is: the **context band**
@@ -2128,39 +2324,21 @@ impl ChatComposer {
     /// differs — so switching a pane between its shell and its agent view moves
     /// nothing but the text in the editor.
     fn rebuild(&mut self, app: &AppContext) {
-        // The submit closure the editor's Enter path calls: the submit carries
-        // the Enter key's modifiers so the host can route a plain Enter (a
-        // terminal command) vs Cmd/Ctrl+Enter (a NEW agent conversation). The
-        // rich input draws no send control — the keyboard is the whole send
-        // gesture — so this closure is reached from the editor alone.
-        let value_for_send = self.value.clone();
-        let on_send = self.on_send.clone();
-        let on_cmd_enter = self.on_cmd_enter.clone();
-        let send: Rc<RefCell<dyn FnMut(ModifiersState)>> =
-            Rc::new(RefCell::new(move |modifiers: ModifiersState| {
-                let text = value_for_send.borrow().clone();
-                let agent_submit = (modifiers.command || modifiers.ctrl) && !modifiers.shift;
-                if agent_submit {
-                    // Cmd/Ctrl+Enter is the way into the agent, not only a
-                    // submit: the host opens the pane's agent view even with an
-                    // empty draft (warp-new's gesture), so the callback fires
-                    // either way. An empty draft is the host's own no-op.
-                    if let Some(cb) = on_cmd_enter.as_ref() {
-                        (cb.borrow_mut())(text.clone());
-                    }
-                    *value_for_send.borrow_mut() = String::new();
-                } else {
-                    // An empty submit is the host's own gesture: while a prompt
-                    // is queued it is the second Enter that sends it now, and
-                    // every other host treats it as a no-op.
-                    if let Some(cb) = on_send.as_ref() {
-                        (cb.borrow_mut())(text.clone());
-                    }
-                    *value_for_send.borrow_mut() = String::new();
-                }
-            }));
-
+        let send = self.submit_callback();
         let slash_open = self.slash_band_open();
+
+        if self.mini_active() {
+            // The not-focused mini is no typing surface: every host band it
+            // could have opened belongs to the normal card.
+            *self.model_menu_open.borrow_mut() = false;
+            *self.approval_menu_open.borrow_mut() = false;
+            *self.attach_menu_open.borrow_mut() = false;
+            if let Some(tray) = self.model_tray.as_ref() {
+                *tray.open.borrow_mut() = false;
+            }
+            self.rebuild_mini(app, send);
+            return;
+        }
 
         // The input segment's own column: the draft's attachments, the editor
         // and the footer row. The instruction row is **not** in here any more:
@@ -2173,32 +2351,8 @@ impl ChatComposer {
         if let Some(chip) = &self.queued_insert {
             input = input.with_child(self.queued_insert_row(chip, app));
         }
-        if !self.attachments.is_empty() {
-            let mut attachment_row = Wrap::row()
-                .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                .with_spacing(6.0)
-                .with_run_spacing(6.0);
-            for attachment in &self.attachments {
-                // A chip is one more rounded control: 24pt tall, its own 1px
-                // outline, the raised fill, so it reads as part of the field it
-                // belongs to rather than as a loose label.
-                let chip = Container::new(
-                    Text::new(attachment.clone())
-                        .with_theme_color(ColorToken::Text, app)
-                        .with_font_size(CONTROL_TEXT_SIZE)
-                        .with_max_lines(1)
-                        .finish(),
-                )
-                .with_background(Fill::Solid(app.theme.color(ColorToken::Hover)))
-                .with_border(
-                    Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)),
-                )
-                .with_corner_radius(COMPOSER_CONTROL_RADIUS)
-                .with_padding(EdgeInsets::new(8.0, 3.0, 8.0, 3.0))
-                .finish();
-                attachment_row = attachment_row.with_child(chip);
-            }
-            input = input.with_child(attachment_row.finish());
+        if let Some(attachments) = self.attachment_row(app) {
+            input = input.with_child(attachments);
         }
 
         // Neither host band is drawn here: the slash-command list and the model
@@ -2367,6 +2521,110 @@ impl ChatComposer {
             }
         }
         self.root = Some(card);
+    }
+
+    /// The not-focused floating mini: one centred capsule carrying the same
+    /// editor (so a press focuses it and the host expands the normal card) and,
+    /// once a turn has been sent, a compact strip under it with the conversation
+    /// context and the composer's tool controls. It floats above the pane's
+    /// bottom gutter, never spans the pane like the normal card, and draws no
+    /// microphone.
+    fn rebuild_mini(&mut self, app: &AppContext, send: Rc<RefCell<dyn FnMut(ModifiersState)>>) {
+        let value = self.value.clone();
+        let on_change = self.on_change.clone();
+        let on_focus_change = self.on_focus_change.clone();
+        let send_for_submit = send;
+        let editor = TextArea::new()
+            .with_value(self.value.borrow().clone())
+            .with_placeholder(self.placeholder.clone())
+            .with_min_height(COMPOSER_EDITOR_MIN_HEIGHT)
+            .with_font_size(15.0)
+            .with_line_height(1.4)
+            // The mini only exists while the pane is not focused; pressing it
+            // focuses the editor and the host hands back the normal card.
+            .with_focused(false)
+            .with_blur_on_outside_click(self.blur_on_outside_click)
+            .with_full_width(true)
+            .with_wrapping(true)
+            .with_caret(self.caret.clone())
+            .with_vim_opt(self.vim.clone())
+            .with_clipboard_opt(self.clipboard.clone())
+            .with_anchor_opt(self.anchor.clone())
+            .with_on_change(move |text| {
+                *value.borrow_mut() = text.clone();
+                if let Some(cb) = on_change.as_ref() {
+                    (cb.borrow_mut())(text);
+                }
+            })
+            .with_on_focus_change(move |focused| {
+                if let Some(cb) = on_focus_change.as_ref() {
+                    (cb.borrow_mut())(focused);
+                }
+            })
+            .with_on_submit(move |mods| (send_for_submit.borrow_mut())(mods))
+            .finish();
+        let editor = ConstrainedBox::new(editor)
+            .with_min_height(COMPOSER_EDITOR_MIN_HEIGHT)
+            .with_max_height(COMPOSER_EDITOR_MAX_HEIGHT)
+            .finish();
+        let mut row = Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(8.0)
+            .with_child(Expanded::new(editor).finish());
+        // The only trailing control the mini can carry is the same stop circle
+        // the normal footer shows while a turn streams; it never adds a mic or
+        // a send button of its own.
+        if let Some(stop) = self.stop_control(app) {
+            row = row.with_child(stop);
+        }
+        let mut body = Flex::column()
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_main_axis_size(MainAxisSize::Min);
+        body = body.with_child(row.finish());
+        if self.mini_extended {
+            if let Some(attachments) = self.attachment_row(app) {
+                body = body
+                    .with_spacing(MINI_COMPOSER_CHIP_GAP)
+                    .with_child(attachments);
+            }
+            if self.mini_context {
+                if let Some(chips) =
+                    self.context_row_from_chips(self.context_chips(app, false, true))
+                {
+                    body = body.with_spacing(MINI_COMPOSER_CHIP_GAP).with_child(chips);
+                }
+            }
+            if let Some(tools) = self.mini_tools_row(app) {
+                body = body.with_spacing(MINI_COMPOSER_CHIP_GAP).with_child(tools);
+            }
+        }
+        let card = Container::new(body.finish())
+            .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
+            .with_corner_radius(MINI_COMPOSER_CARD_RADIUS)
+            .with_padding(EdgeInsets::new(
+                MINI_COMPOSER_PAD_X,
+                MINI_COMPOSER_PAD_Y,
+                MINI_COMPOSER_PAD_X,
+                MINI_COMPOSER_PAD_Y,
+            ))
+            .finish();
+        // One width for both the rest and the extended state: sending a turn
+        // changes only the pill's height, never its horizontal geometry.
+        let width = self
+            .layout_width
+            .unwrap_or(MINI_COMPOSER_MAX_PILL_WIDTH)
+            .min(MINI_COMPOSER_MAX_PILL_WIDTH)
+            .max(0.0);
+        let card = ConstrainedBox::new(card).with_width(width).finish();
+        let centered = Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_main_axis_alignment(MainAxisAlignment::Center)
+            .with_child(card)
+            .finish();
+        self.root = Some(
+            Padding::new(centered, EdgeInsets::new(0.0, 0.0, 0.0, self.bottom_gutter)).finish(),
+        );
     }
 
     /// Wrap the input segment in the composer's card: radius 26, the `Surface`

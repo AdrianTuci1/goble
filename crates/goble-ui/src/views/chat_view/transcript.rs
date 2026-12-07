@@ -2456,6 +2456,15 @@ impl ChatView {
             // A waiting command hides the input below, so this focus state
             // only describes the composer while the pane is free to type.
             .with_focused(self.composer_focused)
+            // The narrow half of a full-width side panel rests as the floating
+            // mini until it is focused. A sent turn leaves the not-focused mini
+            // extended with its context/tool chips, which is why the extended
+            // strip follows the transcript's own emptiness rather than the
+            // host's context-row arbitration (that row retires after the first
+            // message).
+            .with_mini_composer(self.mini_composer)
+            .with_mini_extended(!self.messages.is_empty())
+            .with_mini_context(self.context_row && !self.messages.is_empty())
             .with_queued_prompt_present(self.queued_prompt.is_some())
             .with_caret(self.composer_caret.clone())
             .with_anchor(self.composer_anchor.clone())

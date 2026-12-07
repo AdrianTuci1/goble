@@ -21,7 +21,10 @@ mod tool_call;
 
 pub use bubble::ChatMessageBubble;
 pub use plan_card::build_plan_card;
-pub use image::FileImageView;
+pub use image::{
+    decode_image_path, image_extension_supported, image_format_label, DecodedImage,
+    FileImageView, ImageDecodeError, ImageFitMode, ImagePreview, ImagePreviewState,
+};
 pub(crate) use quote_rail::QuoteRail;
 pub(crate) use tool_call::{tool_fold_targets, ToolFoldTarget};
 

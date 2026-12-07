@@ -150,6 +150,11 @@ impl Element for RootView {
             return true;
         }
         let state = self.state.borrow();
+        // A preview's background decode landing, or a playing video's next
+        // frame, is only seen on a frame: keep the clock live until it settles.
+        if state.previews_pending() {
+            return true;
+        }
         // The side panel's opening/closing transition is a short width
         // animation; it needs the active frame rate until it lands.
         if state.side_panel_animating() || state.sidebar_animating() {

@@ -387,6 +387,8 @@ impl UiState {
             markdown_preview_modes: HashMap::new(),
             conversation_artifacts: HashMap::new(),
             side_file_tab: None,
+            preview_tabs: Vec::new(),
+            preview_next_id: 1,
             last_opened_file: None,
             side_files_show_explorer: false,
             side_file_tree_open: true,

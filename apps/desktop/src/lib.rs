@@ -16,6 +16,7 @@ pub mod emulator;
 pub mod features;
 pub mod logging;
 pub mod media;
+pub mod preview;
 pub mod projects;
 pub mod root_view;
 pub mod runtime;

@@ -146,6 +146,50 @@ pub(crate) fn resolved_side_split_ratio(ratio: f32, content_width: f32) -> f32 {
     }
 }
 
+/// The side panel share at which it counts as **full width** for the main
+/// pane's mini composer. The split's own ceiling is
+/// [`SIDE_SPLIT_MAX_RATIO`] (0.75); 0.70 is the last stretch a user can drag
+/// the boundary through on a broad sheet. On a narrower sheet the per-card
+/// minimum clamps the side share below 0.70, but that clamped value is still
+/// the panel's widest state, so it counts too. The composer itself still checks
+/// the pane's measured width, so a very wide window that leaves the main pane
+/// broad keeps the normal card.
+pub(crate) const SIDE_PANEL_FULL_WIDTH_RATIO: f32 = 0.70;
+
+/// The widest side share the split can resolve to at `sheet_width`: the same
+/// value [`resolved_side_split_ratio`] clamps a dragged ratio into. On a sheet
+/// too narrow for two minimum cards this is the ratio ceiling itself.
+fn max_side_split_ratio(sheet_width: f32) -> f32 {
+    if sheet_width.is_finite() && sheet_width >= 2.0 * SIDE_SPLIT_MIN_CARD_WIDTH {
+        1.0 - SIDE_SPLIT_MIN_CARD_WIDTH / sheet_width
+    } else {
+        SIDE_SPLIT_MAX_RATIO
+    }
+}
+
+/// Whether the side panel is open at (or dragged to) its full width. A
+/// maximized panel is not this state: it replaces the main pane instead of
+/// sitting beside it, so there is no narrow main card to turn into a mini.
+pub(crate) fn side_panel_is_full_width(
+    open: bool,
+    maximized: bool,
+    fraction: f32,
+    ratio: f32,
+    sheet_width: f32,
+) -> bool {
+    if !open || maximized || fraction < 0.999 {
+        return false;
+    }
+    let target = if ratio.is_finite() {
+        ratio.clamp(SIDE_SPLIT_MIN_RATIO, SIDE_SPLIT_MAX_RATIO)
+    } else {
+        0.5
+    };
+    let resolved = resolved_side_split_ratio(ratio, sheet_width);
+    let at_max = (resolved - max_side_split_ratio(sheet_width)).abs() < 0.001;
+    target >= SIDE_PANEL_FULL_WIDTH_RATIO || at_max
+}
+
 type SideSplitMoveHandler = Option<Rc<RefCell<dyn FnMut(f32)>>>;
 type SideSplitEndHandler = Option<Rc<RefCell<dyn FnMut()>>>;
 
@@ -1093,6 +1137,33 @@ mod tests {
 
     fn window() -> Vector2F {
         vec2f(1024.0, 768.0)
+    }
+    /// The mini composer's app-side condition: only a settled, unmaximized
+    /// side panel dragged to (or restored at) its widest split counts as full
+    /// width. The split clamps to 0.75, so a 0.75 panel beside a 1024pt sheet
+    /// leaves the main pane narrow; a 0.5 split does not, and neither does a
+    /// maximized panel (it replaces the main pane, so there is no card to
+    /// mini).
+    #[test]
+    fn the_mini_composer_condition_needs_a_settled_full_width_side_panel() {
+        let sheet = 1024.0;
+        // At 1024 the 320pt main minimum clamps the split to 0.6875; that is
+        // still the panel's widest state.
+        assert!(side_panel_is_full_width(true, false, 1.0, 0.75, sheet));
+        assert!(side_panel_is_full_width(true, false, 1.0, 0.70, sheet));
+        assert!(!side_panel_is_full_width(true, false, 1.0, 0.5, sheet));
+        assert!(!side_panel_is_full_width(true, false, 0.5, 0.75, sheet));
+        assert!(!side_panel_is_full_width(false, false, 1.0, 0.75, sheet));
+        assert!(!side_panel_is_full_width(true, true, 1.0, 0.75, sheet));
+
+        // A broad sheet reaches the 0.75 ceiling; a 0.5 split there is still
+        // the equal split, not the full-width panel. A narrow sheet's clamped
+        // 0.60 is its own maximum, so it also counts.
+        assert!(side_panel_is_full_width(true, false, 1.0, 0.75, 1440.0));
+        assert!(side_panel_is_full_width(true, false, 1.0, 0.70, 1440.0));
+        assert!(!side_panel_is_full_width(true, false, 1.0, 0.5, 1440.0));
+        assert!(side_panel_is_full_width(true, false, 1.0, 0.75, 800.0));
+        assert!(!side_panel_is_full_width(true, false, 1.0, 0.5, 800.0));
     }
 
     /// The whole app over a real store, with the first-run overlays out of the

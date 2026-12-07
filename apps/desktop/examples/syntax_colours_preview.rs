@@ -4,11 +4,12 @@
 //! The three comparison scenes are the product's [`FileDiffView`], each with a
 //! function declaration on a context, a removed and an added row, so the
 //! function name is visibly coloured while the change tint stays behind the
-//! line. The chat scene is the real transcript bubble (`ChatMessageBubble`) with Rust,
-//! TypeScript and Python fences.
+//! line. The chat scene mounts the same `ChatView` the transcript uses, with the
+//! production fenced-code card builder, so the language label, mention/copy
+//! controls and horizontally scrolling body are the shipped components.
 //!
 //! Usage: cargo run -p goble-app --example syntax_colours_preview
-//! Output: /tmp/goble-work/out/syntax/*.png (dark + light)
+//! Output: docs/design/previews/syntax-{diff-*,chat-code}-{dark,light}.png
 
 #[path = "../../../crates/goble-ui/examples/composer_preview/raster.rs"]
 mod raster;
@@ -18,9 +19,7 @@ use std::path::{Path, PathBuf};
 use goble_ui::elements::diff::{DiffLine, DiffLineKind, FileDiffView, Hunk};
 use goble_ui::elements::{AppContext, Element};
 use goble_ui::theme::Theme;
-use goble_ui::{ChatMessage, ChatMessageBubble, ChatRole};
-
-const OUT_DIR: &str = "/tmp/goble-work/out/syntax";
+use goble_ui::{ChatMessage, ChatRole, ChatView};
 
 fn line(kind: DiffLineKind, old: Option<u32>, new: Option<u32>, text: &str) -> DiffLine {
     DiffLine {
@@ -118,11 +117,14 @@ fn chat_scene() -> Box<dyn Element> {
         ```\nplain text stays plain; a bare fence is labelled text.\n```\n\n\
         ```rust\npub fn build_panes(state: &State) -> Vec<Pane> { let panes = collect_panes(state); mark_visible(&panes); layout_panes(&panes) }\n```";
     let message = ChatMessage::from_markdown(ChatRole::Assistant, markdown);
-    ChatMessageBubble::new(ChatRole::Assistant, message.fragments).finish()
+    ChatView::new()
+        .without_composer()
+        .with_messages(vec![message])
+        .finish()
 }
 
 fn main() -> anyhow::Result<()> {
-    let dir = PathBuf::from(OUT_DIR);
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/design/previews");
     std::fs::create_dir_all(&dir)?;
     let assets_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../crates/goble-ui/assets")

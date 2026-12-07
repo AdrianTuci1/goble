@@ -13,6 +13,10 @@
 //!   docs/design/previews/plugins-hover-skill-{dark,light}.png
 //!   docs/design/previews/plugins-hover-agent-{dark,light}.png
 //!   docs/design/previews/plugins-hover-mcp-{dark,light}.png
+//!   docs/design/previews/plugins-mcp-expanded-{dark,light}.png
+//!   docs/design/previews/plugins-mcp-kebab-{dark,light}.png
+//!   docs/design/previews/plugins-mcp-menu-{dark,light}.png
+//!   docs/design/previews/plugins-collapsed-{dark,light}.png
 //!   docs/design/previews/plugins-narrow-{dark,light}.png
 //!   docs/design/previews/plugins-icon-map-{dark,light}.png
 
@@ -38,7 +42,7 @@ use goble_ui::theme::{ColorToken, Theme};
 use goble_ui::ConversationEntry;
 
 const PAGE_W: f32 = 1400.0;
-const PAGE_H: f32 = 1050.0;
+const PAGE_H: f32 = 1240.0;
 const NARROW_W: f32 = 840.0;
 const NARROW_H: f32 = 1200.0;
 const TITLE_H: f32 = 130.0;
@@ -245,6 +249,7 @@ fn main() -> anyhow::Result<()> {
         let view = RootView::new(&app, &desktop, None);
         let state = view.state_rc();
         seed(&mut state.borrow_mut(), workspace.path());
+        let plugins = state.borrow().plugins_page.clone();
         let mut root: Box<dyn Element> = Box::new(view);
 
         // Settle the page at the wide size, then take the clean full-page shot.
@@ -281,7 +286,86 @@ fn main() -> anyhow::Result<()> {
             )?;
         }
 
-        // Narrow: the grid stacks to one column.
+        // MCP expanded: the Browser server lists enabled and disabled tools as
+        // chips/rows inside the row; the disabled ones are muted and struck
+        // through, and the long list scrolls inside its cap.
+        {
+            let model = plugins.borrow_mut();
+            if !model.is_mcp_expanded("mcp-browser") {
+                model.toggle_mcp_expanded("mcp-browser");
+            }
+        }
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        let expanded = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        page_shot(
+            &assets,
+            &app,
+            &mut root,
+            vec2f(PAGE_W, PAGE_H),
+            None,
+            "mcp-expanded",
+            &out,
+        )?;
+
+        // The kebab is hover-only: the pointer sits on the Browser row.
+        let browser = text_at(&expanded, "Browser").expect("the Browser row");
+        let browser_point = browser + vec2f(24.0, 8.0);
+        page_shot(
+            &assets,
+            &app,
+            &mut root,
+            vec2f(PAGE_W, PAGE_H),
+            Some(browser_point),
+            "mcp-kebab",
+            &out,
+        )?;
+
+        // Its standard popover: Restart, Enable/Disable, Delete.
+        {
+            let flag = plugins.borrow().flag("mcp-menu:mcp-browser".to_string());
+            *flag.borrow_mut() = true;
+        }
+        page_shot(
+            &assets,
+            &app,
+            &mut root,
+            vec2f(PAGE_W, PAGE_H),
+            Some(browser_point),
+            "mcp-menu",
+            &out,
+        )?;
+        {
+            let flag = plugins.borrow().flag("mcp-menu:mcp-browser".to_string());
+            *flag.borrow_mut() = false;
+        }
+
+        // Plugins is a collapsible list section, like the groups below it.
+        {
+            let model = plugins.borrow_mut();
+            model.toggle_mcp_expanded("mcp-browser");
+            if !model.is_collapsed("plugins") {
+                model.toggle_section("plugins");
+            }
+        }
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        page_shot(
+            &assets,
+            &app,
+            &mut root,
+            vec2f(PAGE_W, PAGE_H),
+            None,
+            "collapsed",
+            &out,
+        )?;
+        {
+            let model = plugins.borrow_mut();
+            if model.is_collapsed("plugins") {
+                model.toggle_section("plugins");
+            }
+        }
+
+        // Narrow: every list is still a single full-width row column.
         let _ = frame(&mut root, &app, vec2f(NARROW_W, NARROW_H));
         let _ = frame(&mut root, &app, vec2f(NARROW_W, NARROW_H));
         page_shot(

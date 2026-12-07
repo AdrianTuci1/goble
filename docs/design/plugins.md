@@ -135,7 +135,6 @@ All sheets are dark + light and rendered at 2× from the real tree.
 | Hover-only MCP kebab on the Browser row | [`plugins-mcp-kebab-dark.png`](previews/plugins-mcp-kebab-dark.png) | [`plugins-mcp-kebab-light.png`](previews/plugins-mcp-kebab-light.png) |
 | MCP kebab popover: Restart, Disable, Delete | [`plugins-mcp-menu-dark.png`](previews/plugins-mcp-menu-dark.png) | [`plugins-mcp-menu-light.png`](previews/plugins-mcp-menu-light.png) |
 | Narrow width: the same single-column lists | [`plugins-narrow-dark.png`](previews/plugins-narrow-dark.png) | [`plugins-narrow-light.png`](previews/plugins-narrow-light.png) |
-| Icon mapping sheet | [`plugins-icon-map-dark.png`](previews/plugins-icon-map-dark.png) | [`plugins-icon-map-light.png`](previews/plugins-icon-map-light.png) |
 
 The full-page and narrow shots show the long Subagent/Web Search descriptions
 clipped to one line inside their row; the row's measured height is unchanged by

@@ -77,11 +77,15 @@ impl Scene {
     }
 }
 
-fn write_workspace() -> anyhow::Result<(tempfile::TempDir, PathBuf)> {
-    let dir = tempfile::tempdir()?;
-    // A named project folder (the temp root is only the scratch parent), so the
-    // sidebar and the side panel's file tree read a real workspace name.
-    let root = dir.path().join("goble");
+fn write_workspace() -> anyhow::Result<PathBuf> {
+    // A fixed scratch parent, so re-running the preview writes the same path
+    // into the breadcrumb and the PNGs stay reproducible. The project folder
+    // itself is named "goble", the name the sidebar and file tree draw.
+    let base = std::env::temp_dir().join("goble-mini-composer-preview");
+    if base.exists() {
+        std::fs::remove_dir_all(&base)?;
+    }
+    let root = base.join("goble");
     std::fs::create_dir_all(&root)?;
     std::fs::create_dir_all(root.join("src").join("ui"))?;
     std::fs::create_dir_all(root.join("docs"))?;
@@ -100,7 +104,7 @@ fn write_workspace() -> anyhow::Result<(tempfile::TempDir, PathBuf)> {
     )?;
     std::fs::write(root.join("README.md"), "# Goble\n\nA real project root.\n")?;
     std::fs::write(root.join("docs").join("notes.md"), "# Notes\n")?;
-    Ok((dir, root))
+    Ok(root)
 }
 
 fn messages() -> Vec<ChatMessage> {
@@ -219,7 +223,7 @@ fn main() -> anyhow::Result<()> {
         .canonicalize()?;
     let assets = raster::PreviewAssets::load(&assets_dir)?;
     let store_dir = tempfile::tempdir()?;
-    let (_workspace_dir, workspace) = write_workspace()?;
+    let workspace = write_workspace()?;
     let canvas = vec2f(WINDOW_W, WINDOW_H);
 
     for (label, theme) in [("dark", Theme::dark()), ("light", Theme::light())] {

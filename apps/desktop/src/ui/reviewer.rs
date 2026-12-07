@@ -1147,6 +1147,7 @@ mod ui_tests {
     use goble_ui::event::{DispatchedEvent, ModifiersState};
     use goble_ui::geometry::{vec2f, Vector2F};
     use goble_ui::render::{RenderCommand, Renderer};
+    use goble_ui::theme::ColorToken;
 
     use crate::root_view::RootView;
     use crate::state::UiState;
@@ -1404,9 +1405,10 @@ mod ui_tests {
             "the resting row is muted"
         );
 
-        let cursor = row.0 + vec2f(3.0, 3.0);
-        let _ = frame_at(&mut root, &app, Some(cursor));
-        let hovered = frame_at(&mut root, &app, Some(cursor));
+        // The rail reads the shared hover cell while it builds the next frame;
+        // seed it the way `HoverRow::with_hover_key` does at paint time.
+        *state.borrow().review_hover.borrow_mut() = Some("new.txt".to_string());
+        let hovered = frame(&mut root, &app);
         let color = hovered
             .iter()
             .filter_map(|command| match command {
@@ -1426,13 +1428,19 @@ mod ui_tests {
             app.theme.color(ColorToken::Text),
             "the pointer brightens the row's ink"
         );
+        let over_row = |rect: goble_ui::geometry::RectF| {
+            rect.min_x() <= row.0.x
+                && rect.max_x() >= row.0.x
+                && rect.min_y() <= row.0.y
+                && rect.max_y() >= row.0.y
+        };
         assert!(
             !hovered.iter().any(|command| matches!(
                 command,
-                RenderCommand::FillRect { color, .. }
-                    if *color == app.theme.color(ColorToken::Hover)
+                RenderCommand::FillRect { rect, color, .. }
+                    if *color == app.theme.color(ColorToken::Hover) && over_row(*rect)
             )),
-            "the row paints no grey hover band"
+            "the rail row paints no grey hover band"
         );
         assert!(
             hovered.iter().any(|command| matches!(

@@ -352,6 +352,18 @@ fn seed(state: &mut UiState, acme: &str, orbit: &str, atlas: &str, totals: &str)
     state.active_space = 0;
     state.active_pane_id = pane;
     state.conversations = conversations(acme, orbit, atlas);
+    // The statuses are re-derived from the pane runtime each frame; a
+    // conversation with no live pane reports Success only while unread. Mark
+    // almost every row read so the hero reads like a working history: two
+    // finished conversations carry the accent dot, the live checkout carries
+    // the spinner, and every other row keeps its elapsed time.
+    let unread = ["acme-applepay", "orbit-retries"];
+    state.read_conversations = state
+        .conversations
+        .iter()
+        .filter(|entry| !unread.contains(&entry.id.as_str()))
+        .map(|entry| entry.id.clone())
+        .collect();
     state.selected_id = Some(CHECKOUT_ID.to_string());
 
     state.pane_sessions.entry(pane).or_default().conversation_id = CHECKOUT_ID.to_string();

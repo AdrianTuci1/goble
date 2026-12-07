@@ -35,7 +35,7 @@ fn line(kind: DiffLineKind, old: Option<u32>, new: Option<u32>, text: &str) -> D
 /// keeps ordinary statements around them. Each language gets its own syntax so
 /// the scene is a real file, not a common snippet with one word swapped.
 fn language_hunk(path: &str) -> Hunk {
-    let (declaration, context, removed, added, more, footer_removed, footer_added) =
+    let (declaration, context, removed, added, more, middle, footer_removed, footer_added) =
         match path.rsplit('.').next().unwrap_or("") {
             "ts" => (
                 "export function buildPanes(state: State): Pane[] {",
@@ -43,6 +43,7 @@ fn language_hunk(path: &str) -> Hunk {
                 "  return legacyLayout(panes);",
                 "  return layoutPanes(panes);",
                 "  markVisible(panes);",
+                "  // keep the panes order",
                 "  legacyFooter();",
                 "  drawReviewer(panes);",
             ),
@@ -52,6 +53,7 @@ fn language_hunk(path: &str) -> Hunk {
                 "    return legacy_layout(panes)",
                 "    return layout_panes(panes)",
                 "    mark_visible(panes)",
+                "    # keep the panes order",
                 "    legacy_footer()",
                 "    draw_reviewer(panes)",
             ),
@@ -61,6 +63,7 @@ fn language_hunk(path: &str) -> Hunk {
                 "    legacy_layout(&panes);",
                 "    layout_panes(&panes);",
                 "    mark_visible(&panes);",
+                "    // keep the panes order",
                 "    legacy_footer();",
                 "    draw_reviewer(&panes);",
             ),
@@ -71,7 +74,7 @@ fn language_hunk(path: &str) -> Hunk {
         line(DiffLineKind::Removed, Some(42), None, removed),
         line(DiffLineKind::Added, None, Some(42), added),
         line(DiffLineKind::Added, None, Some(43), more),
-        line(DiffLineKind::Context, Some(43), Some(44), "    panes"),
+        line(DiffLineKind::Context, Some(43), Some(44), middle),
         line(DiffLineKind::Removed, Some(44), None, footer_removed),
         line(DiffLineKind::Added, None, Some(45), footer_added),
         line(DiffLineKind::Context, Some(45), Some(46), "}"),
@@ -131,19 +134,19 @@ fn main() -> anyhow::Result<()> {
                 "syntax-diff-rust",
                 "crates/goble-ui/src/elements/diff/paint.rs",
                 1100.0,
-                300.0,
+                260.0,
             ),
             (
                 "syntax-diff-typescript",
                 "apps/desktop/src/ui/reviewer.ts",
                 1100.0,
-                300.0,
+                260.0,
             ),
             (
                 "syntax-diff-python",
                 "scripts/review_diff.py",
                 1100.0,
-                300.0,
+                260.0,
             ),
         ] {
             let mut root = diff_scene(path);

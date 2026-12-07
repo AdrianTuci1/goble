@@ -926,6 +926,76 @@ fn phase_label(calls: &[ToolCall], running: bool) -> String {
 
 /// The L1 row's words. A completed run states the observed span; a running one
 /// follows the newest live action and keeps the clock in the same line.
+/// A short, natural-language name for the current activity. The compact header
+/// never shows a command line, path or arguments: three or four words at most.
+fn natural_action(action: &ToolAction, running: bool) -> String {
+    let present = |verb: &str, noun: &str| format!("{verb} {noun}");
+    match action.kind {
+        ToolKind::Execute => {
+            let command = action.subject.to_lowercase();
+            let words = if command.contains("test") {
+                ("Running", "tests")
+            } else if command.contains("build")
+                || command.contains("cargo check")
+                || command.contains("compile")
+            {
+                ("Checking", "the build")
+            } else if command.contains("diff")
+                || command.contains("review")
+                || command.contains("status")
+            {
+                ("Reviewing", "changes")
+            } else if command.contains("install")
+                || command.contains("npm i")
+                || command.contains("pnpm i")
+            {
+                ("Installing", "dependencies")
+            } else {
+                ("Running", "commands")
+            };
+            if running {
+                present(words.0, words.1)
+            } else {
+                let past = match words.0 {
+                    "Running" => "Ran",
+                    "Checking" => "Checked",
+                    "Reviewing" => "Reviewed",
+                    "Installing" => "Installed",
+                    other => other,
+                };
+                present(past, words.1)
+            }
+        }
+        ToolKind::Read | ToolKind::Skill => {
+            if running { "Reading files" } else { "Read files" }.to_string()
+        }
+        ToolKind::Create | ToolKind::Edit | ToolKind::Delete => {
+            if running { "Editing files" } else { "Edited files" }.to_string()
+        }
+        ToolKind::Search
+        | ToolKind::WebSearch
+        | ToolKind::MemorySearch
+        | ToolKind::SearchTools => {
+            if running { "Searching files" } else { "Searched files" }.to_string()
+        }
+        ToolKind::WebFetch => {
+            if running { "Fetching pages" } else { "Fetched pages" }.to_string()
+        }
+        ToolKind::List => {
+            if running { "Listing files" } else { "Listed files" }.to_string()
+        }
+        ToolKind::UseTool => "Using tools".to_string(),
+        ToolKind::Ask => {
+            if running { "Asking a question" } else { "Asked a question" }.to_string()
+        }
+        ToolKind::SubAgent => "Coordinating agents".to_string(),
+        ToolKind::Other if action.verb == "Plan" => "Planning".to_string(),
+        ToolKind::Other => {
+            if running { "Using a tool" } else { "Used a tool" }.to_string()
+        }
+    }
+}
+
 fn work_run_label(
     started_at: Option<&str>,
     finished_at: Option<&str>,
@@ -938,14 +1008,10 @@ fn work_run_label(
         .find(|call| !running || member_running(call))
         .or_else(|| calls.last())
         .map(|call| {
-            let action = tool_action(call, running && member_running(call));
-            if action.kind == ToolKind::Execute {
-                action.subject
-            } else if action.subject.is_empty() {
-                action.verb
-            } else {
-                format!("{} {}", action.verb, action.subject)
-            }
+            natural_action(
+                &tool_action(call, running && member_running(call)),
+                running && member_running(call),
+            )
         })
         .unwrap_or_default();
     let duration = if running {

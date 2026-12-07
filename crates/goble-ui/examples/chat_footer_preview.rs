@@ -1,7 +1,7 @@
-//! Headless PNG previews of the conversation footer: the icon-only branch row,
-//! the icon-only usage value (`35.4K tok`), the muted local finish time, the
-//! open usage popover with a hovered row, and the narrow-window layout, in the
-//! dark and light themes.
+//! Headless PNG previews of the conversation footer: the icon-only branch row
+//! (the glyph alone, no GitHub branch name), the icon-only usage value
+//! (`35.4K tok`), the muted local finish time, the open usage popover with a
+//! hovered row, and the narrow-window layout, in the dark and light themes.
 //!
 //! ```text
 //! cargo run -p goble-ui --example chat_footer_preview -- --out /tmp/goble-work/out
@@ -156,8 +156,8 @@ fn main() -> anyhow::Result<()> {
             ..AppContext::default()
         };
 
-        // The closed footer: branch glyph + branch name, usage glyph + value,
-        // and the muted finish time trailing the row, on one baseline.
+        // The closed footer: branch glyph alone, usage glyph + value, and the
+        // muted finish time trailing the row, on one baseline.
         let mut closed = scene(false, &finished_at);
         raster::render_element_to_png(
             &assets,

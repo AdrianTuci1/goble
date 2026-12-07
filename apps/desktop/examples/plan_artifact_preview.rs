@@ -2,9 +2,8 @@
 //!
 //! Renders the real transcript tree in dark and light:
 //!
-//! * `plan-live-{dark,light}.png` — a running turn: the plan card plus the
-//!   expanded, live "Working for …" chain, every tool row visible and the
-//!   Working tail last.
+//! * `plan-live-{dark,light}.png` — a running turn: the plan card above the
+//!   compact, collapsed live work header that follows the current action.
 //! * `plan-complete-{dark,light}.png` — the same turn completed: the tool run
 //!   compressed to one "Worked for …" row, the final answer after it, and the
 //!   plan card still visible outside the run.
@@ -22,9 +21,7 @@ use std::rc::Rc;
 
 use goble_core::harness::ToolCallStatus;
 use goble_ui::elements::chat_content::{ChatFragment, ChatMessage, ChatRole, ToolCall};
-use goble_ui::elements::{
-    AppContext, Element, TurnActivity, TurnStatus,
-};
+use goble_ui::elements::{AppContext, Element, TurnActivity, TurnStatus};
 use goble_ui::theme::Theme;
 use goble_ui::ChatView;
 
@@ -51,7 +48,7 @@ fn plan_call(id: &str, steps: &str, status: ToolCallStatus) -> ToolCall {
         id,
         "update_plan",
         &format!(
-            r#"{{"explanation":"Ship the plan artifact","plan":[{steps}]}}"#
+            r#"{{"explanation":"Ship the plan artifact","summary":"Record the plan, draw it in the conversation and keep it after the run.","plan":[{steps}]}}"#
         ),
         status,
         Some("plan recorded"),
@@ -206,14 +203,7 @@ fn main() -> anyhow::Result<()> {
                 .finish();
             let path = out.join(format!("{name}-{label}.png"));
             raster::render_element_to_png(
-                &assets,
-                &app,
-                &mut view,
-                920.0,
-                height,
-                2.0,
-                None,
-                &path,
+                &assets, &app, &mut view, 920.0, height, 2.0, None, &path,
             )?;
             println!("wrote {}", path.display());
             Ok(())

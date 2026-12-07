@@ -27,7 +27,7 @@ The installer puts `Goble.app` in `~/Applications` on macOS and the AppImage in
 `GobleSetup.exe` on [the releases page](https://github.com/AdrianTuci1/goble/releases).
 
 <p align="center">
-  <img src="assets/header.jpg" alt="The Goble app: the conversation sidebar beside a running agent transcript and its command row" width="1200">
+  <img src="docs/design/previews/hero-dark.png" alt="The Goble app: projects and conversations in the sidebar, a focused agent conversation, and Review diffs in the side panel" width="1200">
 </p>
 
 ## What it does

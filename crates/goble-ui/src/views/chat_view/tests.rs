@@ -5917,19 +5917,20 @@ fn the_context_row_is_only_drawn_while_the_conversation_is_empty() {
     }
 }
 
-/// The pinned variant keeps the shipped context row above an existing
-/// transcript, which is how the hero presentation frame shows the composer's
-/// project context beside a live conversation.
+/// 1386: neither a user message nor a finished answer brings the context row
+/// back. Once the conversation has any message the composer is the compact
+/// footer, and a side question suppresses the row through its own
+/// `with_context_row(false)`.
 #[test]
-fn a_pinned_context_row_survives_the_first_message() {
+fn a_reply_never_brings_the_context_row_back() {
     use crate::render::RenderCommand;
     use crate::test_util::render_element;
 
     let app = AppContext::default();
-    let message = ChatMessage::new(ChatRole::User, vec![ChatFragment::text("first prompt")]);
+    let user = ChatMessage::new(ChatRole::User, vec![ChatFragment::text("first prompt")]);
+    let answer = ChatMessage::new(ChatRole::Assistant, vec![ChatFragment::text("the reply")]);
     let mut view = ChatView::new()
-        .with_messages(vec![message])
-        .with_composer_context_pinned(true)
+        .with_messages(vec![user, answer])
         .with_composer_harness_label("This Computer")
         .with_composer_dir_label("Acme Storefront")
         .with_composer_branch_label("fix/checkout-totals")
@@ -5944,8 +5945,31 @@ fn a_pinned_context_row_survives_the_first_message() {
         .collect();
     for chip in ["This Computer", "Acme Storefront", "fix/checkout-totals"] {
         assert!(
-            texts.iter().any(|text| *text == chip),
-            "a pinned context row keeps {chip:?}: {texts:?}"
+            !texts.iter().any(|text| *text == chip),
+            "an answered conversation keeps the {chip:?} row retired: {texts:?}"
+        );
+    }
+
+    // A side question passes `with_context_row(false)`: even an empty
+    // transcript draws no environment/project/branch row.
+    let mut aside = ChatView::new()
+        .with_context_row(false)
+        .with_composer_harness_label("This Computer")
+        .with_composer_dir_label("Acme Storefront")
+        .with_composer_branch_label("fix/checkout-totals")
+        .finish();
+    let commands = render_element(&mut aside, vec2f(600.0, 520.0), &app);
+    let texts: Vec<&str> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    for chip in ["This Computer", "Acme Storefront", "fix/checkout-totals"] {
+        assert!(
+            !texts.iter().any(|text| *text == chip),
+            "a side question suppresses the {chip:?} row: {texts:?}"
         );
     }
 }

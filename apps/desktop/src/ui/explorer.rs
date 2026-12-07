@@ -342,6 +342,9 @@ pub(crate) fn build_explorer(
                 ITEM_PADDING,
             ))
             .with_corner_radius(ROW_RADIUS)
+            // 1384: the tree answers the pointer by brightening its own ink,
+            // never by painting a grey band behind the row.
+            .without_hover_band()
             .with_hover_key(state.explorer_hover.clone(), path.clone())
             .with_on_click(move || {
                 if is_dir {
@@ -440,6 +443,8 @@ pub(crate) fn build_explorer(
                 ITEM_PADDING,
             ))
             .with_corner_radius(ROW_RADIUS)
+            // 1384: root row, same text-only hover as the entries below it.
+            .without_hover_band()
             .with_hover_key(state.explorer_hover.clone(), hover_key)
             .with_on_click(move || (on_toggle_all.borrow_mut())())
             .finish();

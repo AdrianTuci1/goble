@@ -1219,8 +1219,20 @@ mod ui_tests {
     }
 
     fn frame(root: &mut RootView, app: &AppContext) -> Vec<RenderCommand> {
+        frame_at(root, app, None)
+    }
+
+    fn frame_at(
+        root: &mut RootView,
+        app: &AppContext,
+        cursor: Option<Vector2F>,
+    ) -> Vec<RenderCommand> {
         let _ = root.layout(SizeConstraint::loose(window()), &mut LayoutContext, app);
         let mut paint_ctx = PaintContext::new(Renderer::new());
+        if let Some(cursor) = cursor {
+            paint_ctx.cursor_inside = true;
+            paint_ctx.cursor_position = cursor;
+        }
         root.paint(vec2f(0.0, 0.0), &mut paint_ctx, app);
         paint_ctx
             .renderer
@@ -1355,6 +1367,83 @@ mod ui_tests {
         );
     }
 
+    /// 1384: the Review files rail answers the pointer by brightening the
+    /// row's name/icon ink; it paints no grey hover band. The selected row
+    /// keeps its `Selected` background.
+    #[test]
+    fn the_review_rail_hover_is_text_only_and_keeps_the_selected_fill() {
+        if !git_available() {
+            return;
+        }
+        let repo = repository();
+        std::fs::write(repo.path().join("tracked.txt"), "alpha\nbeta\n").unwrap();
+        std::fs::write(repo.path().join("new.txt"), "gamma\n").unwrap();
+        let cwd = repo.path().to_string_lossy().to_string();
+        let (mut root, state, _desktop, _dir, app) = root_with(PaneKind::Diff { cwd });
+        state
+            .borrow_mut()
+            .select_diff_file(7, Some("new.txt".to_string()));
+
+        let rest = frame(&mut root, &app);
+        let row = rest
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText {
+                    origin,
+                    text,
+                    color,
+                    ..
+                } if text == "new.txt" => Some((*origin, *color)),
+                _ => None,
+            })
+            .max_by(|a, b| a.0.x.total_cmp(&b.0.x))
+            .expect("the rail draws the changed file's name");
+        assert_eq!(
+            row.1,
+            app.theme.color(ColorToken::Muted),
+            "the resting row is muted"
+        );
+
+        let cursor = row.0 + vec2f(3.0, 3.0);
+        let _ = frame_at(&mut root, &app, Some(cursor));
+        let hovered = frame_at(&mut root, &app, Some(cursor));
+        let color = hovered
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText {
+                    origin,
+                    text,
+                    color,
+                    ..
+                } if text == "new.txt" => Some((*origin, *color)),
+                _ => None,
+            })
+            .max_by(|a, b| a.0.x.total_cmp(&b.0.x))
+            .expect("the rail still draws the name")
+            .1;
+        assert_eq!(
+            color,
+            app.theme.color(ColorToken::Text),
+            "the pointer brightens the row's ink"
+        );
+        assert!(
+            !hovered.iter().any(|command| matches!(
+                command,
+                RenderCommand::FillRect { color, .. }
+                    if *color == app.theme.color(ColorToken::Hover)
+            )),
+            "the row paints no grey hover band"
+        );
+        assert!(
+            hovered.iter().any(|command| matches!(
+                command,
+                RenderCommand::FillRect { color, .. }
+                    if *color == app.theme.color(ColorToken::Selected)
+            )),
+            "the selected row keeps its background"
+        );
+    }
+
     /// 268: changed files resolve to the real per-extension icon assets.
     #[test]
     fn file_rows_use_real_per_extension_icons() {
@@ -1472,6 +1561,7 @@ pub(crate) fn files_changed_rail(
     selected: Option<&str>,
     width: f32,
     scroll: Rc<RefCell<ScrollState>>,
+    hover: Rc<RefCell<Option<String>>>,
 ) -> Box<dyn Element> {
     let staged: Vec<&DiffFileDetail> = detail.files.iter().filter(|file| file.staged).collect();
     let unstaged: Vec<&DiffFileDetail> = detail.files.iter().filter(|file| file.unstaged).collect();
@@ -1486,6 +1576,7 @@ pub(crate) fn files_changed_rail(
             "Staged changes",
             &staged,
             selected,
+            hover.clone(),
         ))
         .with_child(rail_section(
             app,
@@ -1494,6 +1585,7 @@ pub(crate) fn files_changed_rail(
             "Changes",
             &unstaged,
             selected,
+            hover,
         ));
     // FO: no horizontal rules here. The section title's spacing marks the
     // blocks, the way the other sidebars separate their groups.
@@ -1520,6 +1612,7 @@ fn rail_section(
     title: &str,
     files: &[&DiffFileDetail],
     selected: Option<&str>,
+    hover: Rc<RefCell<Option<String>>>,
 ) -> Box<dyn Element> {
     let mut section = Flex::column()
         .with_main_axis_size(MainAxisSize::Min)
@@ -1551,7 +1644,14 @@ fn rail_section(
         );
     } else {
         for file in files {
-            section = section.with_child(rail_row(app, actions, pane_id, file, selected));
+            section = section.with_child(rail_row(
+                app,
+                actions,
+                pane_id,
+                file,
+                selected,
+                hover.clone(),
+            ));
         }
     }
     section.finish()
@@ -1563,10 +1663,20 @@ fn rail_row(
     pane_id: u64,
     file: &DiffFileDetail,
     selected: Option<&str>,
+    hover: Rc<RefCell<Option<String>>>,
 ) -> Box<dyn Element> {
     let path = file.path.clone();
     let open_absolute = file.absolute_path.clone();
     let on_diff = actions.on_diff_panel.clone();
+    // 1384: the pointer brightens this row's name and icon from muted to the
+    // primary ink; the row paints no band of its own. The selected row keeps
+    // its background, so selection is the only filled state.
+    let hovered = hover.borrow().as_deref() == Some(file.path.as_str());
+    let row_color = if hovered {
+        ColorToken::Text
+    } else {
+        ColorToken::Muted
+    };
     let row = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
@@ -1584,7 +1694,7 @@ fn rail_row(
                 .with_font_family(FontFamily::System)
                 .with_font_size(13.0)
                 .with_weight(FontWeight::SemiBold)
-                .with_theme_color(ColorToken::Text, app)
+                .with_theme_color(row_color, app)
                 .with_max_lines(1)
                 .finish(),
         )
@@ -1593,7 +1703,7 @@ fn rail_row(
                 Text::new(short_dir(&file.path))
                     .with_font_family(FontFamily::System)
                     .with_font_size(13.0)
-                    .with_theme_color(ColorToken::Muted, app)
+                    .with_theme_color(row_color, app)
                     .with_max_lines(1)
                     .finish(),
             )
@@ -1608,6 +1718,8 @@ fn rail_row(
             .finish(),
     )
     .with_selected(selected == Some(file.path.as_str()))
+    .without_hover_band()
+    .with_hover_key(hover, file.path.clone())
     .with_on_click(move || {
         (on_diff.borrow_mut())(pane_id, DiffPanelAction::Select(Some(path.clone())));
         // The file tab reads the real file, so the action carries the path

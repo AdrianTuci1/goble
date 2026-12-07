@@ -285,7 +285,7 @@ fn conversations(acme: &str, orbit: &str, atlas: &str) -> Vec<ConversationEntry>
             "Atlas Mobile",
             atlas,
             24 * 60,
-            ConversationStatus::Success,
+            ConversationStatus::Default,
         ),
         entry(
             "atlas-sheet",
@@ -305,6 +305,18 @@ fn conversations(acme: &str, orbit: &str, atlas: &str) -> Vec<ConversationEntry>
             "Atlas Mobile",
             atlas,
             5 * 24 * 60,
+            ConversationStatus::Default,
+        ),
+        // A no-project conversation sits in the loose "Conversations" group;
+        // its row starts flush because it has no project mark to align under.
+        entry(
+            "loose-release-notes",
+            "Tidy release notes",
+            "Pulled the changelog into shape.",
+            "6d",
+            "Conversations",
+            "",
+            6 * 24 * 60,
             ConversationStatus::Default,
         ),
     ]
@@ -347,9 +359,6 @@ fn seed(state: &mut UiState, acme: &str, orbit: &str, atlas: &str, totals: &str)
     state.set_active_pane_path(acme.to_string());
     state.composer_branch = "fix/checkout-totals".to_string();
 
-    // Keep the composer's environment/project/branch row in this presentation
-    // frame: it is the shipped row, still reading the real pane context.
-    state.composer_context_pinned = true;
     let messages = messages();
     state.chat_messages = messages.clone();
     let runtime = state.pane_runtime.entry(pane).or_default();

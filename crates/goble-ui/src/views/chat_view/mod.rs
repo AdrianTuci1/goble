@@ -11,8 +11,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::elements::chat_content::{
-    ChatAction, ChatMessage, RunningWorkItem, RunningWorkKind, RunningWorkPanelState, SubAgentRow,
-    ToolDisplayMode,
+    ChatAction, ChatMessage, SubAgentRow, ToolDisplayMode,
 };
 use crate::elements::{
     ApprovalMode, AskUserUi, CommandProposalUi, DiffSummary, Element, LaneEdge, PanelScroll, Point,
@@ -194,16 +193,6 @@ pub struct ChatView {
     /// Fork the conversation into a new one. `None` on a surface that cannot
     /// (a mock/dev transcript with no store behind it).
     on_fork: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
-    /// The live tasks and subagents the closing footer counts and lists, and
-    /// the app-owned flag that keeps the hover popover open across the rebuild.
-    running_work: Vec<RunningWorkItem>,
-    running_work_open: Rc<RefCell<bool>>,
-    /// Stops the work item the popover's card names, carrying its kind and id.
-    on_stop_running_work: Option<Rc<RefCell<dyn FnMut(RunningWorkKind, String) + 'static>>>,
-    /// The panel the summary queued for the frame's last layer and its painted
-    /// rect, shared with this view so a press on a card reaches the card before
-    /// the transcript behind it.
-    running_work_overlay: Rc<RefCell<RunningWorkPanelState>>,
     composer_focused: bool,
     composer_model_label: Option<String>,
     composer_path: Option<String>,
@@ -381,10 +370,6 @@ pub struct ChatView {
     /// Draw the composer's context row (environment/project/branch) while the
     /// conversation is empty. A side question keeps it off.
     context_row: bool,
-    /// Keep that context row above a transcript that already has messages.
-    /// Off by default (the row retires with the first message); a presentation
-    /// fixture can pin it on.
-    composer_context_pinned: bool,
     /// The committed content width for this view's pane, if the user dragged
     /// the lane's invisible edge there. `None` leaves the view on the lane's
     /// aspect-ratio width (the host owns this per pane).
@@ -456,10 +441,6 @@ impl ChatView {
             usage_context_window: None,
             usage_open: Rc::new(RefCell::new(false)),
             on_fork: None,
-            running_work: Vec::new(),
-            running_work_open: Rc::new(RefCell::new(false)),
-            on_stop_running_work: None,
-            running_work_overlay: Rc::new(RefCell::new(RunningWorkPanelState::default())),
             composer_focused: false,
             composer_model_label: None,
             composer_path: None,
@@ -545,7 +526,6 @@ impl ChatView {
             on_escape: None,
             content_lane: false,
             context_row: true,
-            composer_context_pinned: false,
             content_lane_pref: None,
             content_lane_dragging: false,
             content_lane_drag_edge: None,

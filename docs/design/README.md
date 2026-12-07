@@ -304,6 +304,11 @@ and the round panel menu, and a 1 px rule separates panel 1 from panel 2; tabs
 and title centre on the 44 pt bar. `review-compare-*` is the same-scale
 side-by-side; `filediff-card-collapsed-*` and `filediff-card-expanded-*` show
 the flush list and the one gutter surviving the file row's collapse and expand.
+The syntax previews (`syntax-diff-{rust,typescript,python}-{dark,light}` and
+`syntax-chat-code-{dark,light}`) pin the one highlighter path: function names
+keep the theme's Function Definition colour on context, added and removed rows
+while the add/del bands stay behind the text, and a chat fenced block wears the
+same runs. They are rendered by `apps/desktop/examples/syntax_colours_preview.rs`.
 The side panel
 launcher follows
 `side_panel_launcher_target.webp`: capsule search with a blue focus ring,

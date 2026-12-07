@@ -677,30 +677,48 @@ impl RootView {
             // Every review pane on screen reads its repository's changes here,
             // under the pickers' short cache: the panel is rebuilt every frame,
             // and one `git diff` per frame would make the app wait on the disk.
-            let pane_diffs: HashMap<u64, Option<Rc<crate::ui::pickers::DiffDetail>>> = {
-                let mut wanted = Vec::new();
+            // The panes that draw the review this frame. A diff leaf owns its
+            // own comparison; the side-panel Review tab draws the ACTIVE pane's
+            // review (and keeps the pane it was opened from), and neither is
+            // necessarily a diff leaf. Both the read and the highlight-job pass
+            // walk this one list, so a card in the side panel gets its colour
+            // exactly like a card in a split diff pane.
+            let review_panes: Vec<(u64, String)> = {
+                let mut panes: Vec<(u64, String)> = Vec::new();
                 if let Some(space) = s.spaces.get(s.active_space) {
                     let mut leaves = Vec::new();
                     space.root.diff_leaves(&mut leaves);
-                    for (id, cwd) in leaves {
-                        let generation = *s.pane_controls(id).diff_refresh.borrow();
-                        wanted.push((id, cwd, generation));
+                    panes.extend(leaves);
+                }
+                if s.active_side_tab_kind() == crate::state::SideTabKind::Review {
+                    if let Some((pane, cwd)) = s.side_review.clone() {
+                        if !panes.iter().any(|(id, _)| *id == pane) {
+                            panes.push((pane, cwd));
+                        }
                     }
-                    // Q: the side-panel Review tab reads its source pane's
-                    // directory without adding a diff pane to the layout.
-                    if s.active_side_tab_kind() == crate::state::SideTabKind::Review {
-                        if let Some((pane, cwd)) = s.side_review.clone() {
-                            if !wanted.iter().any(|(id, _, _)| *id == pane) {
-                                let generation = *s.pane_controls(pane).diff_refresh.borrow();
-                                wanted.push((pane, cwd, generation));
-                            }
+                    let active = s.active_pane_id;
+                    if !panes.iter().any(|(id, _)| *id == active) {
+                        let cwd = s
+                            .pane_sessions
+                            .get(&active)
+                            .map(|session| session.path.clone())
+                            .filter(|path| !path.trim().is_empty())
+                            .unwrap_or_else(|| s.composer_path.clone());
+                        if !cwd.trim().is_empty() {
+                            panes.push((active, cwd));
                         }
                     }
                 }
+                panes
+            };
+            let pane_diffs: HashMap<u64, Option<Rc<crate::ui::pickers::DiffDetail>>> = {
                 let mut pickers = self.pickers.borrow_mut();
-                wanted
-                    .into_iter()
-                    .map(|(id, cwd, generation)| (id, pickers.diff_detail(&cwd, generation)))
+                review_panes
+                    .iter()
+                    .map(|(id, cwd)| {
+                        let generation = *s.pane_controls(*id).diff_refresh.borrow();
+                        (*id, pickers.diff_detail(cwd, generation))
+                    })
                     .collect()
             };
             // The changed files the review panes last laid out. Only those are
@@ -710,45 +728,42 @@ impl RootView {
             let pane_diff_editors = {
                 let mut editors_wanted: Vec<(u64, String)> = Vec::new();
                 let mut cards_wanted: Vec<(u64, String)> = Vec::new();
-                if let Some(space) = s.spaces.get(s.active_space) {
-                    let mut leaves = Vec::new();
-                    space.root.diff_leaves(&mut leaves);
-                    for (id, _cwd) in leaves {
-                        let Some(Some(detail)) = pane_diffs.get(&id) else {
-                            continue;
-                        };
-                        let visible = s.pane_controls(id).diff_visible.borrow().clone();
-                        let editing = s.pane_controls(id).diff_editing.borrow().clone();
-                        let mut paths = visible;
-                        if paths.is_empty() {
-                            // The first frame has no measured boxes yet: take
-                            // the first few files so the list opens with their
-                            // text instead of a row of placeholders.
-                            paths = detail
-                                .files
-                                .iter()
-                                .filter(|file| !file.binary && !file.truncated)
-                                .take(4)
-                                .map(|file| file.absolute_path.clone())
-                                .collect();
-                        }
-                        for path in paths {
-                            // A file showing its whole text needs the read; a
-                            // card needs only its changed lines coloured. Both
-                            // sides ask the pane which body it draws, so the
-                            // read and the paint agree on one answer.
-                            let shows_editor = detail
-                                .files
-                                .iter()
-                                .find(|file| file.absolute_path == path)
-                                .is_some_and(|file| {
-                                    crate::ui::diff_panel::file_shows_editor(file, &editing)
-                                });
-                            if shows_editor {
-                                editors_wanted.push((id, path));
-                            } else {
-                                cards_wanted.push((id, path));
-                            }
+                for (id, _cwd) in &review_panes {
+                    let id = *id;
+                    let Some(Some(detail)) = pane_diffs.get(&id) else {
+                        continue;
+                    };
+                    let visible = s.pane_controls(id).diff_visible.borrow().clone();
+                    let editing = s.pane_controls(id).diff_editing.borrow().clone();
+                    let mut paths = visible;
+                    if paths.is_empty() {
+                        // The first frame has no measured boxes yet: take
+                        // the first few files so the list opens with their
+                        // text instead of a row of placeholders.
+                        paths = detail
+                            .files
+                            .iter()
+                            .filter(|file| !file.binary && !file.truncated)
+                            .take(4)
+                            .map(|file| file.absolute_path.clone())
+                            .collect();
+                    }
+                    for path in paths {
+                        // A file showing its whole text needs the read; a
+                        // card needs only its changed lines coloured. Both
+                        // sides ask the pane which body it draws, so the
+                        // read and the paint agree on one answer.
+                        let shows_editor = detail
+                            .files
+                            .iter()
+                            .find(|file| file.absolute_path == path)
+                            .is_some_and(|file| {
+                                crate::ui::diff_panel::file_shows_editor(file, &editing)
+                            });
+                        if shows_editor {
+                            editors_wanted.push((id, path));
+                        } else {
+                            cards_wanted.push((id, path));
                         }
                     }
                 }

@@ -17,6 +17,7 @@ use goble_ui::event::DispatchedEvent;
 use goble_ui::geometry::Vector2F;
 use goble_ui::render::RenderCommand;
 use goble_ui::test_util::render_element;
+use goble_ui::theme::ColorToken;
 use goble_ui::vec2f;
 
 fn window() -> Vector2F {
@@ -200,6 +201,25 @@ fn the_new_conversation_composer_shows_the_three_context_chips_and_menus() {
             "the project menu shows {row:?}: {texts:?}"
         );
     }
+    // 1571: the tray marks the bound project with its check and hover band;
+    // the project's NAME is normal label ink, never the popup's default accent.
+    let project_name_inks: Vec<_> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, color, .. } if text == "fsd-carla" => Some(*color),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        project_name_inks.len() >= 2,
+        "the project chip and its selected tray row both draw: {texts:?}"
+    );
+    assert!(
+        project_name_inks
+            .iter()
+            .all(|ink| *ink == app.theme.color(ColorToken::Text)),
+        "a bound project's name is normal Text ink in the tray: {project_name_inks:?}"
+    );
     click(&mut root, &app, folder + vec2f(8.0, 6.0));
 
     // Branch dropdown: the repository's branches.

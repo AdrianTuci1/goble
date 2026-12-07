@@ -1643,6 +1643,10 @@ impl ChatComposer {
                     .with_highlight_index(self.dir_menu_highlight.clone())
                     .with_tray_side(PillTraySide::Above)
                     .with_menu_style(menu_style)
+                    // 1571: the bound project is marked by the tick and the
+                    // hover band; its name stays normal label ink instead of
+                    // turning accent blue in the project tray.
+                    .with_menu_selected_color(ColorToken::Text)
                     .with_menu_max_width(PROJECT_MENU_WIDTH);
             }
             chips.push(chip.finish(app));

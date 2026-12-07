@@ -178,11 +178,8 @@ fn main() -> anyhow::Result<()> {
                 app.theme.color(ColorToken::ContentBg),
             )
             .to_hex_string();
-            let folder_ink = goble_ui::elements::accent::readable_accent(
-                &app,
-                app.theme.color(ColorToken::Surface),
-            )
-            .to_hex_string();
+            let folder_glyph = app.theme.color(ColorToken::Focus).to_hex_string();
+            let folder_label = app.theme.color(ColorToken::Text).to_hex_string();
 
             // --- Chat highlight over a paragraph carrying an inline chip.
             let selection = Rc::new(RefCell::new(TranscriptSelection::default()));
@@ -225,14 +222,18 @@ fn main() -> anyhow::Result<()> {
             )?;
 
             // --- Sidebar project folder (active and inactive for contrast).
-            let caption = format!("Sidebar folder · accent {live} · readable ink {folder_ink}");
+            // The glyph keeps the previous Focus blue; the project NAME is the
+            // normal Text label, independent of the live Appearance accent.
+            let caption = format!(
+                "Sidebar project · accent {live} · folder glyph {folder_glyph} · label {folder_label}"
+            );
             let mut scene = folder_scene(&app, caption);
             let path = out_dir.join(format!("accent-folder-{variant}-{theme_name}.png"));
             raster::render_element_to_png(
                 &assets, &app, &mut scene, 360.0, 130.0, 3.0, None, &path,
             )?;
             println!(
-                "accent family · {variant} · {theme_name}: accent {live}, band {band}, chip {fill}/{ink}, folder {folder_ink}"
+                "accent family · {variant} · {theme_name}: accent {live}, band {band}, chip {fill}/{ink}, folder glyph {folder_glyph}, label {folder_label}"
             );
         }
     }

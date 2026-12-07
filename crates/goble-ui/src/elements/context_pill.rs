@@ -72,6 +72,10 @@ pub struct ContextPill {
     menu_max_width: Option<f32>,
     /// The app's type/casing scale for the tray.
     menu_style: Option<PopupMenuStyle>,
+    /// The tray's selected-row label ink. `None` keeps [`PopupMenu`]'s default
+    /// theme accent; the project tray asks for normal `Text`, so a bound
+    /// project's name never reads as an accent label.
+    menu_selected_color: Option<ColorToken>,
     /// The open flyout's parent row, its keyboard row and whether it was opened
     /// from the keyboard. App-owned like the open flag, because the tree is
     /// rebuilt every frame.
@@ -98,6 +102,7 @@ impl ContextPill {
             hover_fill: ColorToken::Hover,
             menu_max_width: None,
             menu_style: None,
+            menu_selected_color: None,
             submenu_state: None,
         }
     }
@@ -166,6 +171,14 @@ impl ContextPill {
     /// Use the app's type/casing scale for the tray.
     pub fn with_menu_style(mut self, style: PopupMenuStyle) -> Self {
         self.menu_style = Some(style);
+        self
+    }
+
+    /// The ink of the tray's selected row. The project tray asks for `Text`:
+    /// a bound project's name is a normal label, marked by the row's check and
+    /// hover band, not by accent-blue type.
+    pub fn with_menu_selected_color(mut self, token: ColorToken) -> Self {
+        self.menu_selected_color = Some(token);
         self
     }
 
@@ -262,6 +275,9 @@ impl ContextPill {
         }
         if let Some(style) = self.menu_style {
             menu = menu.with_style(style);
+        }
+        if let Some(token) = self.menu_selected_color {
+            menu = menu.with_selected_color(token);
         }
         if let Some((index, highlight, keyboard)) = self.submenu_state {
             menu = menu.with_submenu_state(index, highlight, keyboard);
@@ -464,6 +480,42 @@ mod tests {
         assert!(press(&mut element, "Enter"), "and Enter");
         assert_eq!(*picked.borrow(), Some(1), "Enter takes the highlighted row");
         assert!(!*open.borrow(), "and closes the tray");
+    }
+
+    /// 1571: the project tray marks the bound project with its check and the
+    /// hover band; the selected row's NAME stays the normal label ink, not the
+    /// accent blue the shared popup casing defaults to.
+    #[test]
+    fn a_project_tray_keeps_the_selected_name_in_normal_ink() {
+        let app = AppContext::default();
+        let mut pill = ContextPill::new("folder", "goble")
+            .with_menu(
+                vec![
+                    PopupMenuItem::new("goble").selected(),
+                    PopupMenuItem::new("No Project"),
+                ],
+                Rc::new(RefCell::new(true)),
+                |_| {},
+            )
+            .with_menu_selected_color(ColorToken::Text)
+            .finish(&app);
+        let commands = render_element(&mut pill, vec2f(400.0, 300.0), &app);
+        let inks: Vec<_> = commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, color, .. } if text == "goble" => Some(*color),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            inks.len() >= 2,
+            "the pill label and the open tray's selected row both draw: {commands:?}"
+        );
+        assert!(
+            inks.iter()
+                .all(|ink| *ink == app.theme.color(ColorToken::Text)),
+            "the bound project's name is normal Text ink in the tray: {inks:?}"
+        );
     }
 
     /// A menu-backed pill draws the trailing chevron and no outline; a plain

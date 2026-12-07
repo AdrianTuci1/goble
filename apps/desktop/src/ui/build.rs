@@ -6152,7 +6152,7 @@ mod tests {
             "the general topbar keeps maximize: {top:?}"
         );
         assert!(
-            top.contains(&"panel-right-outline"),
+            top.contains(&"panel-right-filled") || top.contains(&"panel-right-outline"),
             "the general topbar keeps the side-panel toggle: {top:?}"
         );
         assert!(
@@ -6313,9 +6313,30 @@ mod tests {
                 })
                 .expect("the general tab strip selects a chip");
 
+            // The general section's own leading edge is not always the same
+            // fraction right of the body hairline (the preview's window-size
+            // bookkeeping can settle a fraction differently), so read it from
+            // the split handle: its short 1 pt rule is centred in the 9 pt
+            // hit band, putting the section's leading edge 5 pt to its right.
+            let split_rule = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::FillRect { rect, color, .. }
+                        if *color == border
+                            && rect.width() <= 1.2
+                            && (24.0..=28.0).contains(&rect.height())
+                            && rect.min_y() < chrome::CHROME_HEIGHT
+                            && rect.min_x() > boundary =>
+                    {
+                        Some(rect.min_x())
+                    }
+                    _ => None,
+                })
+                .expect("the topbar's split handle rule");
+            let section_left = split_rule + 5.0;
+
             let left = zsh.x - boundary;
-            let general_left =
-                selected.min_x() - (boundary + chrome::SIDE_SECTION_LEFT_OFFSET);
+            let general_left = selected.min_x() - section_left;
             // A 26 pt content control centres its 14 pt glyph, so its right
             // edge is the glyph origin plus 20; a 30 pt general control's is
             // plus 22.

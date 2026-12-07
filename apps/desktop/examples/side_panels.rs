@@ -439,6 +439,7 @@ fn dispatch(root: &mut Box<dyn Element>, app: &AppContext, events: &[DispatchedE
 #[derive(Clone, Default)]
 struct Metrics {
     boundary_x: f32,
+    general_section_left: f32,
     panel_top: f32,
     panel_right: f32,
     panel_bottom: f32,
@@ -491,6 +492,25 @@ fn detect_metrics(commands: &[RenderCommand], app: &AppContext, scene: Scene) ->
         })
         .min_by(|a, b| a.total_cmp(b))
         .unwrap_or(811.5);
+    // The topbar's split handle paints a short 1 pt rule centred in its 9 pt
+    // hit band; the general side-panel section starts 5 pt after that rule.
+    // Read the frame's own rule instead of re-deriving the body split, so the
+    // guide lands on the section edge the chips were really laid out from.
+    let general_section_left = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::FillRect { rect, color, .. }
+                if *color == border
+                    && rect.width() <= 1.2
+                    && (24.0..=28.0).contains(&rect.height())
+                    && rect.min_y() < CHROME_HEIGHT
+                    && rect.min_x() > boundary_x =>
+            {
+                Some(rect.min_x() + 5.0)
+            }
+            _ => None,
+        })
+        .unwrap_or(boundary_x + SIDE_SECTION_LEFT_OFFSET);
     let panel_right = size.x - goble_app::ui::shell::WORKSPACE_MARGIN;
     let panel_bottom = size.y - goble_app::ui::shell::WORKSPACE_MARGIN;
     let panel_top = CHROME_HEIGHT;
@@ -627,6 +647,7 @@ fn detect_metrics(commands: &[RenderCommand], app: &AppContext, scene: Scene) ->
     let _ = (surface_raised, contains_color);
     Metrics {
         boundary_x,
+        general_section_left,
         panel_top,
         panel_right,
         panel_bottom,
@@ -836,7 +857,7 @@ fn paint_guides(
     // edge (`panel.max_x() + WORKSPACE_MARGIN`), so these two dashed lines are
     // the real 10 pt margins the chips and window controls are laid out in.
     let window_right = panel.max_x() + goble_app::ui::shell::WORKSPACE_MARGIN;
-    let general_left_x = panel.min_x() + SIDE_SECTION_LEFT_OFFSET + SIDE_SECTION_PADDING;
+    let general_left_x = metrics.general_section_left + SIDE_SECTION_PADDING;
     let general_right_x = window_right - SIDE_SECTION_PADDING;
     dashed_v(&mut r, app, general_left_x, panel.min_y(), CHROME_HEIGHT);
     dashed_v(&mut r, app, general_right_x, panel.min_y(), CHROME_HEIGHT);
@@ -1271,6 +1292,7 @@ fn save_shot(
     if measured {
         let mut shifted = shot.metrics.clone();
         shifted.boundary_x += dx;
+        shifted.general_section_left += dx;
         shifted.panel_right += dx;
         shifted.panel_bottom += dy;
         shifted.panel_top += dy;

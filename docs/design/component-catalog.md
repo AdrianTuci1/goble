@@ -183,3 +183,45 @@ pane's work clock, and reduced motion draws one static run with no highlight.
 Generators: `apps/desktop/examples/sidebar_accent_preview.rs`,
 `crates/goble-ui/examples/compact_chain_preview.rs`, and
 `apps/desktop/examples/hero_preview.rs`.
+
+## GN (TODO 1482–1485): accent-family chat highlight, chip and sidebar folder
+
+The chat highlight, the inline chip and the sidebar's active project folder are
+one hue family with three treatments, and every one reads the **live Appearance
+accent**: `Theme::live_accent()` resolves the custom accent from Settings →
+Appearance when set, otherwise the page's default **`#2f71e3`** (not the neutral
+built-in `Accent` `#9a9a9a`).
+
+- **Chat highlight** — the accent mixed toward the background at **0.55**
+  (`HIGHLIGHT_BG_MIX`). The selected glyphs are repainted in the theme side
+  (text or background) that stays further from the band, so a custom accent
+  never leaves the selection unreadable.
+- **Inline chip** — the same accent mixed heavily toward the message surface at
+  **0.86** (`CODE_CHIP_BG_MIX`): low-chroma fill, hue kept. The chip's ink starts
+  at the live accent and is mixed toward `Text` only as far as needed to reach
+  WCAG AA **4.5:1** on that fill (`readable_accent`).
+- **Sidebar folder** — the active project's folder icon *and* label use the
+  same readable accent on the sidebar `Surface`; inactive projects keep the
+  muted folder and primary label. The old fixed `Focus` blue is gone.
+
+Resolved values from the default and custom scenes:
+
+| Scene | Accent | Highlight band | Chip fill | Chip ink | Folder ink |
+| --- | --- | --- | --- | --- | --- |
+| Dark · default | `#2f71e3` | `#1d3b6e` | `#131c2c` | `#4b83e4` | `#427de4` |
+| Light · default | `#2f71e3` | `#a1bff2` | `#e2ebfb` | `#2d65c6` | `#2d69cf` |
+| Dark · custom | `#8b5cf6` | `#463176` | `#20192e` | `#946af5` | `#9063f5` |
+| Light · custom | `#8b5cf6` | `#cbb6fb` | `#efe8fe` | `#7550cb` | `#7b53d6` |
+
+| Scene | Dark | Light |
+| --- | --- | --- |
+| Chat highlight over a paragraph carrying a chip · default | [`accent-highlight-default-dark.png`](previews/accent-highlight-default-dark.png) | [`accent-highlight-default-light.png`](previews/accent-highlight-default-light.png) |
+| Chat highlight over a paragraph carrying a chip · custom | [`accent-highlight-custom-dark.png`](previews/accent-highlight-custom-dark.png) | [`accent-highlight-custom-light.png`](previews/accent-highlight-custom-light.png) |
+| Inline chip close-up · default | [`accent-chip-default-dark.png`](previews/accent-chip-default-dark.png) | [`accent-chip-default-light.png`](previews/accent-chip-default-light.png) |
+| Inline chip close-up · custom | [`accent-chip-custom-dark.png`](previews/accent-chip-custom-dark.png) | [`accent-chip-custom-light.png`](previews/accent-chip-custom-light.png) |
+| Sidebar folder (active + inactive) · default | [`accent-folder-default-dark.png`](previews/accent-folder-default-dark.png) | [`accent-folder-default-light.png`](previews/accent-folder-default-light.png) |
+| Sidebar folder (active + inactive) · custom | [`accent-folder-custom-dark.png`](previews/accent-folder-custom-dark.png) | [`accent-folder-custom-light.png`](previews/accent-folder-custom-light.png) |
+
+Generator: `apps/desktop/examples/accent_family_preview.rs` (run
+`cargo run -p goble-app --example accent_family_preview`). The scenes use the
+real `ChatView` drag-selection path and the real `SidebarGroupRow`, not copies.

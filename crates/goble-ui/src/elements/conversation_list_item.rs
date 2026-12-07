@@ -274,10 +274,6 @@ pub struct ConversationListItem {
     /// (or empty) draws no row, so a conversation that has not run anywhere yet
     /// keeps the single-line card.
     directory: Option<String>,
-    /// Where the conversation runs: `"remote"` for one on a worker, which the
-    /// directory row marks with the cloud. A local conversation draws nothing
-    /// extra — the machine it runs on is this one.
-    workspace_routing: String,
     selected: bool,
     /// Whether the conversation is starred, which the card marks and the
     /// sidebar's Starred section lists.
@@ -340,7 +336,6 @@ impl ConversationListItem {
             name: name.into(),
             timestamp: timestamp.into(),
             directory: None,
-            workspace_routing: "local".to_string(),
             selected,
             starred: false,
             status: ConversationStatus::Default,
@@ -408,15 +403,6 @@ impl ConversationListItem {
     /// native Goble mark.
     pub fn with_harness(mut self, harness: impl Into<String>) -> Self {
         self.harness = harness.into();
-        self
-    }
-
-    /// Set the conversation's work environment. The topbar chooses it and the
-    /// list filters by it; the card's own use is the cloud after the directory,
-    /// so a run on a worker reads as one wherever its card is listed (the
-    /// Starred section included).
-    pub fn with_workspace_routing(mut self, routing: impl Into<String>) -> Self {
-        self.workspace_routing = routing.into();
         self
     }
 
@@ -561,18 +547,6 @@ impl ConversationListItem {
                         .with_max_lines(1)
                         .finish(),
                 );
-            // A conversation that runs on a worker says so right after the
-            // directory it works in: the path is the worker's, and the cloud
-            // is what makes that readable at a glance. A local one adds
-            // nothing.
-            if self.workspace_routing == "remote" {
-                row = row.with_child(
-                    Icon::new("cloud")
-                        .with_size(11.0)
-                        .with_theme_color(ColorToken::Muted, app)
-                        .finish(),
-                );
-            }
             text_column = text_column.with_child(beside_square(row.finish()));
         }
         let text_column = text_column.finish();
@@ -2277,46 +2251,29 @@ mod tests {
         );
     }
 
-    /// A conversation that runs on a worker says where it runs right after the
-    /// directory it works in: the path belongs to the worker, and the cloud is
-    /// what tells a card in the Starred section the same thing the environment
-    /// filter told the folders.
+    /// 1554: the legacy card no longer marks the directory row with a cloud.
+    /// A remote conversation's single mark belongs beside its title (the
+    /// sidebar row); the path is plain text on this card.
     #[test]
-    fn a_remote_card_marks_its_directory_with_the_cloud() {
+    fn the_legacy_card_does_not_mark_the_directory_with_a_cloud() {
         let app = AppContext::default();
-        let render = |routing: &str| {
-            let item = ConversationListItem::new(
-                "c1",
-                "Ada",
-                "40 min ago",
-                Rc::new(RefCell::new(AgentCardUi::default())),
-                false,
-            )
-            .with_directory("~/workspaces/goble")
-            .with_workspace_routing(routing);
-            let mut element: Box<dyn Element> = Box::new(item);
-            let commands =
-                crate::test_util::render_element(&mut element, vec2f(260.0, 200.0), &app);
-            (
-                icon_box(&commands, "cloud"),
-                run_box(&commands, "~/workspaces/goble").expect("the card draws its path"),
-            )
-        };
-
-        let (cloud, path) = render("remote");
-        let cloud = cloud.expect("the remote card draws the cloud");
+        let item = ConversationListItem::new(
+            "c1",
+            "Ada",
+            "40 min ago",
+            Rc::new(RefCell::new(AgentCardUi::default())),
+            false,
+        )
+        .with_directory("~/workspaces/goble");
+        let mut element: Box<dyn Element> = Box::new(item);
+        let commands = crate::test_util::render_element(&mut element, vec2f(260.0, 200.0), &app);
         assert!(
-            cloud.min_x() >= path.max_x(),
-            "the cloud follows the path: cloud {cloud:?} path {path:?}"
+            run_box(&commands, "~/workspaces/goble").is_some(),
+            "the card still draws its path"
         );
         assert!(
-            cloud.min_x() - path.max_x() <= 6.0,
-            "and sits right after it: cloud {cloud:?} path {path:?}"
-        );
-        assert_eq!(cloud.width(), 11.0, "the glyph is the path row's size");
-        assert!(
-            render("local").0.is_none(),
-            "a local card adds nothing: the machine it runs on is this one"
+            icon_box(&commands, "cloud").is_none(),
+            "the directory row carries no cloud: {commands:?}"
         );
     }
 
@@ -2501,8 +2458,8 @@ pub const SIDEBAR_ICON_SLIDERS: &str = "sliders-two";
 pub const SIDEBAR_ICON_PROJECT_ADD: &str = "project-add";
 pub const SIDEBAR_ICON_NEW_CHAT: &str = "new-chat";
 pub const SIDEBAR_ICON_CLOUD: &str = "cloud";
-/// The cloud mark a remote conversation draws beside its title and before its
-/// elapsed time.
+/// The cloud mark a remote conversation draws beside its title. The elapsed
+/// timer never carries a second one.
 pub const SIDEBAR_CLOUD_SIZE: f32 = 12.0;
 /// The gap between a remote conversation's title and its title cloud.
 pub const SIDEBAR_TITLE_CLOUD_GAP: f32 = 4.0;
@@ -2704,16 +2661,8 @@ fn status_cell_width(status: ConversationStatus, time_label: &str) -> f32 {
 
 /// The width the resting trailing cluster takes for a measured time label or
 /// the status that replaces it.
-fn resting_cluster_width(
-    time_label: &str,
-    status: ConversationStatus,
-    remote: bool,
-    starred: bool,
-) -> f32 {
+fn resting_cluster_width(time_label: &str, status: ConversationStatus, starred: bool) -> f32 {
     let mut width = status_cell_width(status, time_label);
-    if remote {
-        width += SIDEBAR_TRAILING_GAP + SIDEBAR_CLOUD_SIZE;
-    }
     if starred {
         width += SIDEBAR_TRAILING_GAP + SIDEBAR_PIN_SIZE;
     }
@@ -2726,13 +2675,8 @@ fn resting_cluster_width(
 /// the baked ellipsis never reflows (and the row never changes height). The
 /// resting state renders today's cluster plus a spacer up to this slot, so the
 /// rest layout stays pixel-identical to before.
-fn trailing_slot_width(
-    time_label: &str,
-    status: ConversationStatus,
-    remote: bool,
-    starred: bool,
-) -> f32 {
-    resting_cluster_width(time_label, status, remote, starred).max(SIDEBAR_ACTION_BUTTON)
+fn trailing_slot_width(time_label: &str, status: ConversationStatus, starred: bool) -> f32 {
+    resting_cluster_width(time_label, status, starred).max(SIDEBAR_ACTION_BUTTON)
 }
 
 /// One 28x28 icon button of the section header (or the sidebar toolbelt).
@@ -3111,13 +3055,12 @@ impl SidebarGroupRow {
         self
     }
 
-    /// The glyph the row leads with on this frame. An active workspace folder
-    /// takes the live Appearance accent (readable on the sidebar surface), so
-    /// a custom accent repaints the folder with the rest of the accent-driven
-    /// UI instead of leaving a fixed blue.
+    /// The glyph the row leads with on this frame. The active workspace's
+    /// folder keeps the previous Focus blue; the row's label stays the normal
+    /// text colour (see `ensure_root`).
     fn glyph(&self, app: &AppContext) -> (&'static str, f32, ColorU) {
         let resting = if self.active {
-            crate::elements::accent::readable_accent(app, app.theme.color(ColorToken::Surface))
+            app.theme.color(ColorToken::Focus)
         } else {
             app.theme.color(ColorToken::Muted)
         };
@@ -3379,14 +3322,10 @@ impl SidebarGroupRow {
         if let Some(leading) = leading {
             row = row.with_child(leading);
         }
-        // The active workspace's label takes the same live accent as its
-        // folder, made readable on the sidebar surface; the rest keep the
-        // primary label ink.
-        let label_ink = if self.active {
-            crate::elements::accent::readable_accent(app, app.theme.color(ColorToken::Surface))
-        } else {
-            app.theme.color(ColorToken::Text)
-        };
+        // 1555: the project/folder NAME is a normal label, never the accent
+        // ink the accent experiment gave it. Selected/hover state is the row's
+        // band, not the text colour.
+        let label_ink = app.theme.color(ColorToken::Text);
         let mut row = row.with_child(
             Expanded::new(
                 Padding::new(
@@ -4109,9 +4048,8 @@ impl SidebarSessionRow {
         self
     }
 
-    /// Mark the conversation as routed to a worker. The row then draws the
-    /// cloud twice: immediately after the title and immediately before the
-    /// elapsed-time label in the trailing cluster.
+    /// Mark the conversation as routed to a worker. The row then draws exactly
+    /// one cloud, immediately after the title; the elapsed timer is unchanged.
     pub fn with_remote(mut self, remote: bool) -> Self {
         self.remote = remote;
         self
@@ -4266,7 +4204,7 @@ impl SidebarSessionRow {
         if self.hovered || self.ui.borrow().menu_open {
             sidebar_quick_strip_width(self.quick_kinds().len())
         } else {
-            trailing_slot_width(&self.time_label, self.status, self.remote, self.starred)
+            trailing_slot_width(&self.time_label, self.status, self.starred)
         }
     }
 
@@ -4523,14 +4461,6 @@ impl SidebarSessionRow {
             let mut cluster = Flex::row()
                 .with_cross_axis_alignment(CrossAxisAlignment::Center)
                 .with_spacing(SIDEBAR_TRAILING_GAP);
-            if self.remote {
-                cluster = cluster.with_child(
-                    Icon::new(SIDEBAR_ICON_CLOUD)
-                        .with_size(SIDEBAR_CLOUD_SIZE)
-                        .with_theme_color(ColorToken::Muted, app)
-                        .finish(),
-                );
-            }
             // 1387: the status owns the far-right slot the elapsed time used to
             // hold; a row with nothing to report keeps the time there.
             cluster = match self.status_cell(app) {
@@ -4546,9 +4476,8 @@ impl SidebarSessionRow {
                 );
             }
             let cluster = cluster.finish();
-            let gap = (slot
-                - resting_cluster_width(&self.time_label, self.status, self.remote, self.starred))
-            .max(0.0);
+            let gap = (slot - resting_cluster_width(&self.time_label, self.status, self.starred))
+                .max(0.0);
             if gap > 0.0 {
                 Flex::row()
                     .with_cross_axis_alignment(CrossAxisAlignment::Center)
@@ -5596,12 +5525,12 @@ mod sidebar_workspaces_tests {
         assert!(cut.chars().count() < "Redesign the sidebar".chars().count());
     }
 
-    /// A remote conversation draws the cloud in both places: immediately to the
-    /// right of the title, and immediately to the left of the elapsed time. The
-    /// timer keeps its right-aligned position, while a local row draws no cloud
-    /// at all and the same timer.
+    /// 1554/1556: a remote conversation draws EXACTLY ONE cloud, immediately to
+    /// the right of the title. The elapsed timer carries no cloud and keeps the
+    /// same right-aligned slot a local row's timer uses; a local row draws no
+    /// cloud at all.
     #[test]
-    fn a_remote_session_row_clouds_both_the_title_and_the_time() {
+    fn a_remote_session_row_clouds_only_the_title() {
         use crate::theme::Theme;
 
         let long_title =
@@ -5618,7 +5547,7 @@ mod sidebar_workspaces_tests {
                 render_element(&mut row, vec2f(300.0, 1000.0), &app)
             };
 
-            // The short remote row: title cloud, timer, trailing cloud.
+            // The short remote row: one title cloud, then the timer.
             let remote = render("Redesign the sidebar", true);
             let title =
                 drawn_text_box(&remote, "Redesign the sidebar").expect("the row draws its title");
@@ -5626,14 +5555,11 @@ mod sidebar_workspaces_tests {
             let clouds = icon_boxes(&remote, SIDEBAR_ICON_CLOUD);
             assert_eq!(
                 clouds.len(),
-                2,
-                "a remote row draws the cloud beside the title and before the timer: {:?}",
+                1,
+                "a remote row draws exactly one cloud, beside the title: {:?}",
                 icons(&remote)
             );
-            // `icon_boxes` sorts left to right, so the first cloud is the
-            // title's and the second rests before the elapsed time.
             let title_cloud = clouds[0];
-            let time_cloud = clouds[1];
             assert!(
                 title_cloud.min_x() >= title.max_x() - 0.01,
                 "the title cloud follows the title: title {title:?} cloud {title_cloud:?}"
@@ -5643,15 +5569,11 @@ mod sidebar_workspaces_tests {
                 "and sits immediately after it: title {title:?} cloud {title_cloud:?}"
             );
             assert!(
-                time_cloud.max_x() <= time.min_x() + 0.01,
-                "the trailing cloud precedes the timer: cloud {time_cloud:?} time {time:?}"
-            );
-            assert!(
-                (time.min_x() - time_cloud.max_x() - SIDEBAR_TRAILING_GAP).abs() <= 1.0,
-                "and sits immediately before it: cloud {time_cloud:?} time {time:?}"
+                title_cloud.max_x() < time.min_x() - SIDEBAR_TRAILING_GAP,
+                "the only cloud is the title's, not the timer's: cloud {title_cloud:?} time {time:?}"
             );
 
-            // A local row draws neither cloud, and its timer sits at the same
+            // A local row draws no cloud, and its timer sits at the same
             // right-aligned x as the remote row's.
             let local = render("Redesign the sidebar", false);
             assert!(
@@ -5740,11 +5662,12 @@ mod sidebar_workspaces_tests {
         assert!((band.min_x() - SIDEBAR_PAINT_INSET).abs() < 0.01);
     }
 
-    /// GN: the active workspace's folder icon and label take the live
-    /// Appearance accent (not the fixed Focus blue) and stay readable on both
-    /// the dark and the light sidebar. A custom accent repaints both.
+    /// 1555: the active project/folder NAME keeps the previous normal label
+    /// colour (not the live accent / blue) in both dark and light, while the
+    /// folder glyph keeps its previous Focus blue. A custom accent does not
+    /// repaint the name either. Selection/hover remain the row's own band.
     #[test]
-    fn an_active_workspace_folder_and_label_follow_the_live_accent() {
+    fn an_active_workspace_folder_keeps_the_previous_label_colour() {
         use crate::theme::Theme;
 
         for theme in [Theme::dark(), Theme::light()] {
@@ -5755,10 +5678,6 @@ mod sidebar_workspaces_tests {
                     theme,
                     ..AppContext::default()
                 };
-                let expected = crate::elements::accent::readable_accent(
-                    &app,
-                    app.theme.color(ColorToken::Surface),
-                );
                 let mut row: Box<dyn Element> = SidebarGroupRow::new("goble", false)
                     .with_active(true)
                     .finish();
@@ -5776,8 +5695,9 @@ mod sidebar_workspaces_tests {
                     })
                     .unwrap_or_else(|| panic!("the active folder is drawn: {commands:?}"));
                 assert_eq!(
-                    folder, expected,
-                    "{}: the folder icon is the live accent",
+                    folder,
+                    app.theme.color(ColorToken::Focus),
+                    "{}: the folder glyph keeps the previous Focus blue",
                     app.theme.name
                 );
                 let label = commands
@@ -5790,20 +5710,58 @@ mod sidebar_workspaces_tests {
                     })
                     .expect("the group label is drawn");
                 assert_eq!(
-                    label, expected,
-                    "{}: the active label is the live accent",
+                    label,
+                    app.theme.color(ColorToken::Text),
+                    "{}: the folder name is the normal label ink, never the accent",
                     app.theme.name
                 );
+            }
+        }
+    }
+
+    /// 1555: the restored name colour is per theme, and the row still paints
+    /// the same hover and open-menu (selected) bands it did before the colour
+    /// change, with the name staying the normal label ink in each.
+    #[test]
+    fn the_normal_folder_name_keeps_the_selection_and_hover_bands() {
+        use crate::theme::Theme;
+
+        for theme in [Theme::dark(), Theme::light()] {
+            let app = AppContext {
+                theme,
+                ..AppContext::default()
+            };
+            for (menu_open, token) in [(false, ColorToken::Hover), (true, ColorToken::Selected)] {
+                let mut ui = SidebarGroupUi::default();
+                ui.menu_open = menu_open;
+                let mut row: Box<dyn Element> = SidebarGroupRow::new("goble", false)
+                    .with_active(true)
+                    .with_hovered(true)
+                    .with_ui(Rc::new(RefCell::new(ui)))
+                    .finish();
+                let commands = render_element(&mut row, vec2f(240.0, 32.0), &app);
                 assert!(
-                    label.contrast_ratio(&app.theme.color(ColorToken::Surface))
-                        >= crate::elements::accent::MIN_ACCENT_CONTRAST,
-                    "{}: the folder accent is readable on the sidebar",
+                    commands.iter().any(|command| matches!(
+                        command,
+                        RenderCommand::FillRect { color, .. }
+                            if *color == app.theme.color(token)
+                    )),
+                    "{}: the row keeps its {token:?} band",
                     app.theme.name
                 );
-                assert_ne!(
-                    folder,
-                    app.theme.color(ColorToken::Focus),
-                    "{}: the folder does not use the fixed Focus blue",
+                let label = commands
+                    .iter()
+                    .find_map(|command| match command {
+                        RenderCommand::DrawText { text, color, .. } if text == "goble" => {
+                            Some(*color)
+                        }
+                        _ => None,
+                    })
+                    .expect("the group label is drawn");
+                assert_eq!(
+                    label,
+                    app.theme.color(ColorToken::Text),
+                    "{}: the selected/hovered name stays the normal label ink",
                     app.theme.name
                 );
             }
@@ -6347,7 +6305,7 @@ mod sidebar_workspaces_tests {
                 0.0
             }
             - 6.0
-            - trailing_slot_width(time, status, remote, starred)
+            - trailing_slot_width(time, status, starred)
             // A remote title shares its cell with the cloud after the text.
             - if remote {
                 SIDEBAR_CLOUD_SIZE + SIDEBAR_TITLE_CLOUD_GAP

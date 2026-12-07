@@ -18,8 +18,12 @@ use objc2_foundation::{NSData, NSObject, NSSize, NSString};
 
 static STATUS_ITEM: AtomicPtr<NSStatusItem> = AtomicPtr::new(null_mut());
 static MENU: AtomicPtr<NSMenu> = AtomicPtr::new(null_mut());
-static TITLE_ITEM: AtomicPtr<NSMenuItem> = AtomicPtr::new(null_mut());
-static RUN_ITEM: AtomicPtr<NSMenuItem> = AtomicPtr::new(null_mut());
+/// One menu row per running conversation. The active pane is not listed (it is
+/// the tab already in front of the user); only other running tabs appear.
+const RUN_SLOTS: usize = 5;
+static RUN_ITEMS: [AtomicPtr<NSMenuItem>; RUN_SLOTS] =
+    [const { AtomicPtr::new(null_mut()) }; RUN_SLOTS];
+static EMPTY_ITEM: AtomicPtr<NSMenuItem> = AtomicPtr::new(null_mut());
 
 /// A monochrome template glyph (black + alpha), not the gradient dock art:
 /// the menu bar tints templates for light/dark and the item highlight.
@@ -74,13 +78,18 @@ pub fn install() {
     let menu = NSMenu::new(mtm);
     menu.setAutoenablesItems(false);
 
-    let title = NSMenuItem::new(mtm);
-    title.setEnabled(false);
-    menu.addItem(&title);
+    let empty = NSMenuItem::new(mtm);
+    empty.setTitle(&NSString::from_str("No agents running"));
+    empty.setEnabled(false);
+    menu.addItem(&empty);
 
-    let run = NSMenuItem::new(mtm);
-    run.setEnabled(false);
-    menu.addItem(&run);
+    for slot in 0..RUN_SLOTS {
+        let row = NSMenuItem::new(mtm);
+        row.setEnabled(false);
+        row.setHidden(true);
+        menu.addItem(&row);
+        RUN_ITEMS[slot].store(objc2::rc::Retained::into_raw(row), Ordering::SeqCst);
+    }
 
     menu.addItem(&NSMenuItem::separatorItem(mtm));
 
@@ -100,36 +109,33 @@ pub fn install() {
 
     STATUS_ITEM.store(objc2::rc::Retained::into_raw(item), Ordering::SeqCst);
     MENU.store(objc2::rc::Retained::into_raw(menu), Ordering::SeqCst);
-    TITLE_ITEM.store(
-        objc2::rc::Retained::into_raw(title),
+    EMPTY_ITEM.store(
+        objc2::rc::Retained::into_raw(empty),
         Ordering::SeqCst,
     );
-    RUN_ITEM.store(objc2::rc::Retained::into_raw(run), Ordering::SeqCst);
 }
 
 /// Refresh the two labels from the current frame. Cheap and idempotent; AppKit
 /// only reads them when the menu opens.
-pub fn update(conversation_title: &str, running: bool) {
-    let Some(mtm) = MainThreadMarker::new() else { return };
-    let _ = mtm;
-    let title = STATUS_ITEM.load(Ordering::SeqCst);
-    if title.is_null() {
+pub fn update(running_titles: &[String]) {
+    if MainThreadMarker::new().is_none() {
+        return;
+    }
+    if STATUS_ITEM.load(Ordering::SeqCst).is_null() {
         return;
     }
     unsafe {
-        let title_item = &*TITLE_ITEM.load(Ordering::SeqCst);
-        let name = if conversation_title.trim().is_empty() {
-            "Goble"
-        } else {
-            conversation_title.trim()
-        };
-        title_item.setTitle(&NSString::from_str(name));
-        let run_item = &*RUN_ITEM.load(Ordering::SeqCst);
-        run_item.setTitle(&NSString::from_str(if running {
-            "Agent running"
-        } else {
-            "No agents running"
-        }));
-        run_item.setEnabled(running);
+        let empty = &*EMPTY_ITEM.load(Ordering::SeqCst);
+        empty.setHidden(!running_titles.is_empty());
+        for slot in 0..RUN_SLOTS {
+            let row = &*RUN_ITEMS[slot].load(Ordering::SeqCst);
+            match running_titles.get(slot) {
+                Some(title) => {
+                    row.setTitle(&NSString::from_str(title.trim()));
+                    row.setHidden(false);
+                }
+                None => row.setHidden(true),
+            }
+        }
     }
 }

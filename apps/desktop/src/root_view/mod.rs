@@ -105,10 +105,9 @@ impl RootView {
     fn refresh_status_item(&self) {
         let state = self.state.borrow();
         let pane_id = state.active_pane_id;
-        let title = state.pane_title(pane_id);
-        let running = !state.running_work_items(pane_id).is_empty();
+        let running = state.running_agent_titles(pane_id);
         drop(state);
         goble_ui::platform::mac::status_item::install();
-        goble_ui::platform::mac::status_item::update(&title, running);
+        goble_ui::platform::mac::status_item::update(&running);
     }
 }

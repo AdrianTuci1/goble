@@ -686,6 +686,10 @@ fn session_row(
 
     SidebarSessionRow::new(entry.id.clone(), entry.name.clone(), time_label)
         .with_group(section.to_string())
+        // 1387: a project's conversation keeps the leading indent; the loose
+        // "Conversations" group has no project mark to line up under, so its
+        // rows read flush with the row's content edge.
+        .with_leading_mark(section != "conversations")
         .with_status(entry.status)
         .with_phase(state.live_work_phase)
         .with_directory(card_directory(state, entry))

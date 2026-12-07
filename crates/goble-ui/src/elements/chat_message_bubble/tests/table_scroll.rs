@@ -9,6 +9,7 @@ use crate::elements::AppContext;
 use crate::event::DispatchedEvent;
 use crate::geometry::vec2f;
 use crate::render::RenderCommand;
+use crate::theme::ColorToken;
 
 const BAND: f32 = 32.0;
 
@@ -25,13 +26,58 @@ fn table_bubble(header: &[&str], rows: &[&[&str]]) -> ChatMessageBubble {
 }
 
 fn table_outline(commands: &[RenderCommand]) -> crate::geometry::RectF {
+    table_outline_and_radius(commands).0
+}
+
+/// The table card's border and the radius it is stroked with.
+fn table_outline_and_radius(commands: &[RenderCommand]) -> (crate::geometry::RectF, f32) {
     commands
         .iter()
         .find_map(|command| match command {
-            RenderCommand::StrokeRect { rect, .. } => Some(*rect),
+            RenderCommand::StrokeRect {
+                rect,
+                corner_radius,
+                ..
+            } => Some((*rect, *corner_radius)),
             _ => None,
         })
         .expect("the table is outlined")
+}
+
+fn header_fill_commands(
+    commands: &[RenderCommand],
+    app: &AppContext,
+) -> Vec<(crate::geometry::RectF, f32)> {
+    let surface = app.theme.color(ColorToken::SurfaceRaised);
+    commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::FillRect {
+                rect,
+                color,
+                corner_radius,
+            } if *color == surface => Some((*rect, *corner_radius)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn background_fill_commands(
+    commands: &[RenderCommand],
+    app: &AppContext,
+) -> Vec<(crate::geometry::RectF, f32)> {
+    let bg = app.theme.color(ColorToken::Bg);
+    commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::FillRect {
+                rect,
+                color,
+                corner_radius,
+            } if *color == bg => Some((*rect, *corner_radius)),
+            _ => None,
+        })
+        .collect()
 }
 
 fn has_right_fade(commands: &[RenderCommand]) -> bool {
@@ -117,11 +163,15 @@ fn four_columns_overflow_with_a_track_and_a_right_fade() {
         ],
     );
     let commands = paint_bubble_at(&mut bubble, &app, width);
-    let outline = table_outline(&commands);
+    let (outline, radius) = table_outline_and_radius(&commands);
     assert!(
-        outline.width() > lane + 40.0,
-        "4 columns overflow the {lane}-wide lane, got {}",
+        (outline.width() - lane).abs() < 1.0,
+        "the card holds the {lane}-wide lane while its columns scroll, got {}",
         outline.width()
+    );
+    assert!(
+        (radius - crate::elements::chat_typography::card_radius(&app)).abs() < 0.01,
+        "the card keeps the standard radius while wide, got {radius}"
     );
     assert!(
         bubble.size().expect("laid out").x == width,
@@ -208,8 +258,8 @@ fn a_narrow_three_column_table_scrolls_and_fades_both_edges() {
     let commands = paint_bubble_at(&mut bubble, &app, width);
     let outline = table_outline(&commands);
     assert!(
-        outline.width() > lane,
-        "3 columns overflow a narrow lane: {} vs {lane}",
+        (outline.width() - lane).abs() < 1.0,
+        "the card holds the narrow {lane}-wide lane while its columns scroll: {}",
         outline.width()
     );
     assert!(
@@ -258,6 +308,136 @@ fn a_narrow_three_column_table_scrolls_and_fades_both_edges() {
     assert!(
         (before_header - after_header - (before_body - after_body)).abs() < 0.5,
         "header and body move by the same distance"
+    );
+}
+
+/// The chat CSV card is one rounded card: the border, the header fill, the
+/// body and the scroll viewport all share the standard card radius, and no
+/// square header fill peeks out at the top corners.
+#[test]
+fn the_csv_card_rounds_its_header_and_every_corner() {
+    let app = AppContext::default();
+    let radius = crate::elements::chat_typography::card_radius(&app);
+    let mut bubble = table_bubble(
+        &["Name", "Value", "Status"],
+        &[&["alpha", "1", "ready"], &["beta", "2", "running"]],
+    );
+    let commands = paint_bubble_at(&mut bubble, &app, 900.0);
+    let (outline, border_radius) = table_outline_and_radius(&commands);
+    assert!(
+        (border_radius - radius).abs() < 0.01,
+        "the table border uses the standard card radius: {border_radius} vs {radius}"
+    );
+
+    let header = header_fill_commands(&commands, &app);
+    let top = header
+        .iter()
+        .find(|(rect, corner_radius)| {
+            (rect.min_y() - outline.min_y()).abs() < 0.01
+                && (rect.width() - outline.width()).abs() < 0.5
+                && (*corner_radius - radius).abs() < 0.01
+        })
+        .unwrap_or_else(|| panic!("the header fill starts rounded at the card top: {header:?}"));
+    assert!(top.0.height() > 0.0);
+    assert!(
+        !header.iter().any(|(rect, corner_radius)| {
+            *corner_radius == 0.0
+                && (rect.min_y() - outline.min_y()).abs() < 0.01
+                && rect.width() > 2.0
+        }),
+        "a square header fill at the top would show square corners: {header:?}"
+    );
+
+    let background = background_fill_commands(&commands, &app);
+    for (x, y, label) in [
+        (outline.min_x(), outline.min_y(), "top-left"),
+        (outline.max_x(), outline.min_y(), "top-right"),
+        (outline.min_x(), outline.max_y(), "bottom-left"),
+        (outline.max_x(), outline.max_y(), "bottom-right"),
+    ] {
+        assert!(
+            background.iter().any(|(rect, corner_radius)| {
+                let near_x = if x == outline.min_x() {
+                    (rect.min_x() - x).abs() < 0.01
+                } else {
+                    (rect.max_x() - x).abs() < 0.01
+                };
+                let near_y = if y == outline.min_y() {
+                    (rect.min_y() - y).abs() < 1.0
+                } else {
+                    (rect.max_y() - y).abs() < 1.0
+                };
+                near_x
+                    && near_y
+                    && *corner_radius == 0.0
+                    && rect.width() < radius
+                    && rect.height() < radius
+            }),
+            "the {label} corner is clipped back to the card background: {background:?}"
+        );
+    }
+}
+
+/// The Markdown preview renders its GFM table through the same card, so the
+/// preview table gets the same rounded header and border as the chat CSV.
+#[test]
+fn the_markdown_preview_table_uses_the_rounded_card() {
+    let app = AppContext::default();
+    let message = crate::elements::chat_content::ChatMessage::from_markdown(
+        ChatRole::Assistant,
+        "| File | Summary |\n| --- | --- |\n| a.rs | entry point |\n",
+    );
+    let mut bubble = ChatMessageBubble::new(message.role, message.fragments);
+    let commands = paint_bubble_at(&mut bubble, &app, 700.0);
+    let (_outline, radius) = table_outline_and_radius(&commands);
+    assert!(
+        (radius - crate::elements::chat_typography::card_radius(&app)).abs() < 0.01,
+        "the preview table is a standard rounded card: {radius}"
+    );
+    let header = header_fill_commands(&commands, &app);
+    assert!(
+        header
+            .iter()
+            .any(|(_, corner_radius)| (*corner_radius - radius).abs() < 0.01),
+        "the preview header fill is rounded with the card: {header:?}"
+    );
+}
+
+/// A tall table keeps the card radius at all four corners too (the corner
+/// clip is computed from the final card height, not from a one-row guess).
+#[test]
+fn a_tall_table_keeps_its_rounded_corners() {
+    let app = AppContext::default();
+    let rows: Vec<[&str; 2]> = (0..24)
+        .map(|index| {
+            [
+                Box::leak(format!("file_{index:02}.rs").into_boxed_str()) as &str,
+                Box::leak(format!("summary {index}").into_boxed_str()) as &str,
+            ]
+        })
+        .collect();
+    let row_refs: Vec<&[&str]> = rows.iter().map(|row| &row[..]).collect();
+    let mut bubble = table_bubble(&["File", "Summary"], &row_refs);
+    let commands = paint_bubble_at(&mut bubble, &app, 900.0);
+    let (outline, radius) = table_outline_and_radius(&commands);
+    let expected = crate::elements::chat_typography::card_radius(&app);
+    assert!((radius - expected).abs() < 0.01);
+    assert!(
+        outline.height() > 300.0,
+        "the tall table keeps its real height: {outline:?}"
+    );
+    let background = background_fill_commands(&commands, &app);
+    assert!(
+        background.iter().any(|(rect, corner_radius)| {
+            *corner_radius == 0.0
+                && (rect.min_x() - outline.min_x()).abs() < 0.01
+                && (rect.max_y() - outline.max_y()).abs() < 1.0
+        }) && background.iter().any(|(rect, corner_radius)| {
+            *corner_radius == 0.0
+                && (rect.max_x() - outline.max_x()).abs() < 0.01
+                && (rect.max_y() - outline.max_y()).abs() < 1.0
+        }),
+        "the tall table's bottom corners are clipped: {background:?}"
     );
 }
 

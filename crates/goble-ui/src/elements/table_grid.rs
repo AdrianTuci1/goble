@@ -1,12 +1,13 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use crate::color::ColorU;
 use crate::elements::{
     AppContext, Border, Container, EdgeInsets, Element, EventContext, LayoutContext, PaintContext,
     Point, SizeConstraint,
 };
 use crate::event::DispatchedEvent;
-use crate::geometry::{rectf, vec2f, Vector2F};
+use crate::geometry::{rectf, vec2f, RectF, Vector2F};
 use crate::theme::ColorToken;
 
 /// Hairline of a table's rules, the same weight as
@@ -89,15 +90,240 @@ impl TableGrid {
     }
 
     /// The table's outline, drawn around the column of rows.
+    ///
+    /// The outline is a card: its border is rounded with the app's standard
+    /// card radius, and the card paints its own background so the body and
+    /// the scroll viewport are clipped to the same rounded shape. A caller
+    /// that draws a raised header (the chat table) passes the header's
+    /// measured height and fill through [`Self::card`]; this plain outline is
+    /// the header-less form the thread view uses.
     pub(crate) fn outline(&self, content: Box<dyn Element>, app: &AppContext) -> Box<dyn Element> {
         let table = TableGridBody {
             child: content,
             size: None,
             origin: None,
         };
-        Container::new(table.finish())
-            .with_border(Border::all(RULE).with_border_color(app.theme.color(ColorToken::Border)))
-            .finish()
+        self.card(table.finish(), None, app)
+    }
+
+    /// Wrap `content` in the table's rounded card casing.
+    ///
+    /// `header` is the chat table's raised header: the height an element
+    /// measured during layout (so it can be painted behind the scrolled
+    /// header cells) and the fill it uses. The header fill is painted by the
+    /// card itself, not by a scrolling row, so its top corners stay rounded
+    /// even when the table is wider than the card and scrolled sideways.
+    pub(crate) fn card(
+        &self,
+        content: Box<dyn Element>,
+        header: Option<(Rc<Cell<f32>>, ColorU)>,
+        app: &AppContext,
+    ) -> Box<dyn Element> {
+        Box::new(TableCard {
+            child: content,
+            header,
+            background: app.theme.color(ColorToken::Bg),
+            border: app.theme.color(ColorToken::Border),
+            radius: crate::elements::chat_typography::card_radius(app),
+            size: None,
+            origin: None,
+        })
+    }
+
+    /// Wrap the header row so the card learns its laid-out height.
+    pub(crate) fn measured_header(
+        &self,
+        content: Box<dyn Element>,
+    ) -> (Box<dyn Element>, Rc<Cell<f32>>) {
+        let height = Rc::new(Cell::new(0.0));
+        (
+            Box::new(MeasuredHeight {
+                child: content,
+                height: Rc::clone(&height),
+                size: None,
+                origin: None,
+            }),
+            height,
+        )
+    }
+}
+
+/// A header row that records its laid-out height for [`TableCard`].
+struct MeasuredHeight {
+    child: Box<dyn Element>,
+    height: Rc<Cell<f32>>,
+    size: Option<Vector2F>,
+    origin: Option<Point>,
+}
+
+impl Element for MeasuredHeight {
+    fn layout(
+        &mut self,
+        constraint: SizeConstraint,
+        ctx: &mut LayoutContext,
+        app: &AppContext,
+    ) -> Vector2F {
+        let size = self.child.layout(constraint, ctx, app);
+        self.height.set(size.y);
+        self.size = Some(size);
+        size
+    }
+
+    fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, app: &AppContext) {
+        self.origin = Some(Point::from_vec2f(origin, Default::default()));
+        self.child.paint(origin, ctx, app);
+    }
+
+    fn size(&self) -> Option<Vector2F> {
+        self.size
+    }
+
+    fn origin(&self) -> Option<Point> {
+        self.origin
+    }
+}
+
+/// The table's rounded card casing.
+///
+/// Everything the table paints — the header fill, the body, the rules and the
+/// horizontal scroll viewport — belongs to one rounded card. The card paints
+/// its background first, then a fixed raised band behind the header cells
+/// (so their fill never moves away from the rounded top corners while the
+/// columns scroll), then the scrolling rows, and finally clips the four
+/// corners back to the card's radius before drawing the border on top. The
+/// corner clip is what removes the square edge a scrolling viewport or a
+/// row's vertical rule would otherwise leave in a corner.
+struct TableCard {
+    child: Box<dyn Element>,
+    /// The header's measured height and raised fill.
+    header: Option<(Rc<Cell<f32>>, ColorU)>,
+    background: ColorU,
+    border: ColorU,
+    radius: f32,
+    size: Option<Vector2F>,
+    origin: Option<Point>,
+}
+
+impl TableCard {
+    /// Paint the raised header band with a rounded top edge. A rounded fill
+    /// of twice the radius already provides both top corners; the square
+    /// fill under it extends the same band down to the header's full height
+    /// without rounding the bottom edge, which is the header/body seam.
+    fn paint_header_band(
+        &self,
+        rect: RectF,
+        height: f32,
+        fill: ColorU,
+        renderer: &mut crate::render::Renderer,
+    ) {
+        if height <= 0.0 {
+            return;
+        }
+        let band = rectf(
+            rect.min_x(),
+            rect.min_y(),
+            rect.width(),
+            height.min(rect.height()),
+        );
+        let round_height = (self.radius * 2.0).min(band.height());
+        renderer.fill_rounded_rect(
+            rectf(band.min_x(), band.min_y(), band.width(), round_height),
+            fill,
+            self.radius,
+        );
+        if band.height() > self.radius {
+            renderer.fill_rect(
+                rectf(
+                    band.min_x(),
+                    band.min_y() + self.radius,
+                    band.width(),
+                    band.height() - self.radius,
+                ),
+                fill,
+            );
+        }
+    }
+
+    /// Cover the four rounded corners' outside wedges with the card's own
+    /// background. The renderer clips to rectangles, so a scrolling viewport
+    /// is square; these half-point strips restore the radius on top of any
+    /// content that crossed it (a header rule, the scrollbar's ends).
+    fn paint_corner_clip(&self, rect: RectF, renderer: &mut crate::render::Renderer) {
+        let radius = self.radius.min(rect.width() * 0.5).min(rect.height() * 0.5);
+        if radius <= 0.0 {
+            return;
+        }
+        let steps = (radius / 0.5).ceil().max(1.0) as u32;
+        let step = radius / steps as f32;
+        let overlap = 0.25;
+        for index in 0..steps {
+            let centre = (index as f32 + 0.5) * step;
+            let dy = (radius - centre).max(0.0);
+            let inset = radius - (radius * radius - dy * dy).max(0.0).sqrt();
+            if inset <= 0.0 {
+                continue;
+            }
+            let top = rect.min_y() + index as f32 * step;
+            let bottom = rect.max_y() - (index as f32 + 1.0) * step;
+            let height = step + overlap;
+            renderer.fill_rect(rectf(rect.min_x(), top, inset, height), self.background);
+            renderer.fill_rect(
+                rectf(rect.max_x() - inset, top, inset, height),
+                self.background,
+            );
+            renderer.fill_rect(rectf(rect.min_x(), bottom, inset, height), self.background);
+            renderer.fill_rect(
+                rectf(rect.max_x() - inset, bottom, inset, height),
+                self.background,
+            );
+        }
+    }
+}
+
+impl Element for TableCard {
+    fn layout(
+        &mut self,
+        constraint: SizeConstraint,
+        ctx: &mut LayoutContext,
+        app: &AppContext,
+    ) -> Vector2F {
+        let size = self.child.layout(constraint, ctx, app);
+        self.size = Some(size);
+        size
+    }
+
+    fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, app: &AppContext) {
+        self.origin = Some(Point::from_vec2f(origin, Default::default()));
+        let Some(size) = self.size else { return };
+        let rect = rectf(origin.x, origin.y, size.x, size.y);
+        if let Some(renderer) = ctx.renderer.as_mut() {
+            renderer.fill_rounded_rect(rect, self.background, self.radius);
+            if let Some((height, fill)) = self.header.as_ref() {
+                self.paint_header_band(rect, height.get(), *fill, renderer);
+            }
+        }
+        self.child.paint(origin, ctx, app);
+        if let Some(renderer) = ctx.renderer.as_mut() {
+            self.paint_corner_clip(rect, renderer);
+            renderer.stroke_rect(rect, self.border, RULE, self.radius);
+        }
+    }
+
+    fn size(&self) -> Option<Vector2F> {
+        self.size
+    }
+
+    fn origin(&self) -> Option<Point> {
+        self.origin
+    }
+
+    fn dispatch_event(
+        &mut self,
+        event: &DispatchedEvent,
+        ctx: &mut EventContext,
+        app: &AppContext,
+    ) -> bool {
+        self.child.dispatch_event(event, ctx, app)
     }
 }
 

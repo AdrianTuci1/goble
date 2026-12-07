@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::elements::chat_content::{
-    ChatAction, ChatMessage, RunningWorkItem, RunningWorkKind, SubAgentRow, ToolDisplayMode,
+    ChatAction, ChatMessage, SubAgentRow, ToolDisplayMode,
 };
 use crate::elements::{
     AskUserUi, CommandProposalUi, Element, PanelScroll, PopupMenuItem, ScrollState, ShortcutHint,
@@ -73,14 +73,6 @@ impl ChatView {
     /// Allow or suppress the composer context row for this view.
     pub fn with_context_row(mut self, enabled: bool) -> Self {
         self.context_row = enabled;
-        self
-    }
-
-    /// Keep the composer's environment/project/branch row above a transcript
-    /// that already has messages. Off by default: the row introduces a new
-    /// conversation and retires with its first message.
-    pub fn with_composer_context_pinned(mut self, pinned: bool) -> Self {
-        self.composer_context_pinned = pinned;
         self
     }
 
@@ -416,30 +408,6 @@ impl ChatView {
     /// per-frame rebuild.
     pub fn with_usage_open(mut self, open: Rc<RefCell<bool>>) -> Self {
         self.usage_open = open;
-        self
-    }
-
-    /// Set the live tasks and subagents the closing summary counts and its
-    /// popover lists. An empty list draws no summary row at all.
-    pub fn with_running_work(mut self, items: Vec<RunningWorkItem>) -> Self {
-        self.running_work = items;
-        self
-    }
-
-    /// Share the summary popover's open flag with the host, so a hover survives
-    /// the per-frame rebuild.
-    pub fn with_running_work_open(mut self, open: Rc<RefCell<bool>>) -> Self {
-        self.running_work_open = open;
-        self
-    }
-
-    /// Wire the popover's Stop control: it names the item's kind and id, and
-    /// the host stops that work and lets the next frame count what is left.
-    pub fn with_on_stop_running_work(
-        mut self,
-        callback: Rc<RefCell<dyn FnMut(RunningWorkKind, String) + 'static>>,
-    ) -> Self {
-        self.on_stop_running_work = Some(callback);
         self
     }
 

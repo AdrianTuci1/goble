@@ -377,11 +377,6 @@ pub struct UiState {
     pub reveal_request: Option<PaneMessageReveal>,
     pub composer_draft: String,
     pub composer_focused: bool,
-    /// Whether the composer keeps its environment/project/branch row after the
-    /// first message. Off by default: the row introduces a new conversation
-    /// and retires once the transcript starts. A presentation fixture can pin
-    /// it on to show the composer's full context beside an existing thread.
-    pub composer_context_pinned: bool,
     /// AF: the Side Question composer's own focus, independent of the active
     /// pane's composer.
     pub side_composer_focused: bool,
@@ -729,6 +724,9 @@ pub struct UiState {
     /// itself is read at paint time, so the row styles one frame after the
     /// pointer reaches it.
     pub explorer_hover: Rc<RefCell<Option<String>>>,
+    /// The Review files-rail row under the pointer, by path, shared with the
+    /// rail so its hover ink survives the per-frame element rebuild (1384).
+    pub review_hover: Rc<RefCell<Option<String>>>,
     /// The Workspaces row under the pointer on the last frame, by key:
     /// `header:settings`, `header:new`, `action:new-conversation`,
     /// `group:<folder>` or `session:<id>`. The rows swap their trailing cluster

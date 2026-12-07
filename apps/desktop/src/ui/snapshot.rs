@@ -291,9 +291,6 @@ pub struct UiSnapshot {
     pub queued_prompt: Option<String>,
     pub composer_draft: String,
     pub composer_focused: bool,
-    /// Keep the composer's environment/project/branch row above a transcript
-    /// that already has messages (see `UiState::composer_context_pinned`).
-    pub composer_context_pinned: bool,
     /// Model choices shown in the composer's model dropdown.
     pub models: Vec<String>,
     /// The same models grouped for the composer's model tray: one column per
@@ -600,6 +597,10 @@ pub struct UiSnapshot {
     /// every other row in the muted one, and hover is only known while the
     /// previous frame paints (see `HoverRow::with_hover_key`).
     pub explorer_hover: Rc<RefCell<Option<String>>>,
+    /// The Review files-rail row the pointer was over on the last frame, by
+    /// path. The rail brightens that row's name and icon and leaves every other
+    /// row muted; the same one-frame phase lag as `explorer_hover` applies.
+    pub review_hover: Rc<RefCell<Option<String>>>,
     /// The Workspaces row under the pointer on the last frame, by key
     /// (`header:settings`, `header:new`, `action:new-conversation`,
     /// `group:<folder>`, `session:<id>`), shared with the rows.

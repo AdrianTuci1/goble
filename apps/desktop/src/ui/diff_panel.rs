@@ -270,6 +270,7 @@ pub(crate) fn build_diff_pane(
                     controls.diff_commit_focus.clone(),
                     content_width,
                     rail_width,
+                    state.review_hover.clone(),
                 ))
                 .finish(),
             )
@@ -404,6 +405,7 @@ pub(crate) fn build_review_tab(
                     controls.diff_commit_focus.clone(),
                     (panel_width - rail_width - if show_rail { 1.0 } else { 0.0 }).max(200.0),
                     rail_width,
+                    state.review_hover.clone(),
                 ))
                 .finish(),
             )
@@ -1332,6 +1334,7 @@ fn body(
     commit_focus: Rc<RefCell<bool>>,
     content_width: f32,
     rail_width: f32,
+    review_hover: Rc<RefCell<Option<String>>>,
 ) -> Box<dyn Element> {
     // A selected file the working tree no longer has leaves every file in the
     // view rather than an empty pane.
@@ -1389,6 +1392,7 @@ fn body(
                 selected_path.as_deref(),
                 rail_width,
                 list_scroll,
+                review_hover,
             ));
     }
     let row = row.finish();

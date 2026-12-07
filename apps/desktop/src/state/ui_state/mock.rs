@@ -82,7 +82,6 @@ impl UiState {
             reveal_request: None,
             composer_draft: String::new(),
             composer_focused: false,
-            composer_context_pinned: false,
             side_composer_focused: false,
             models: vec![
                 "goble-agent".to_string(),
@@ -248,6 +247,7 @@ impl UiState {
             global_search_worker: Rc::new(SearchWorker::new()),
             sidebar_scroll: Rc::new(RefCell::new(ScrollState::default())),
             explorer_hover: Rc::new(RefCell::new(None)),
+            review_hover: Rc::new(RefCell::new(None)),
             sidebar_hover_row: Rc::new(RefCell::new(None)),
             sidebar_focus_row: Rc::new(RefCell::new(None)),
             sidebar_menu_open: Rc::new(RefCell::new(false)),

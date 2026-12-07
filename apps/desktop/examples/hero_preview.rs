@@ -285,7 +285,7 @@ fn conversations(acme: &str, orbit: &str, atlas: &str) -> Vec<ConversationEntry>
             "Atlas Mobile",
             atlas,
             24 * 60,
-            ConversationStatus::Success,
+            ConversationStatus::Default,
         ),
         entry(
             "atlas-sheet",
@@ -305,6 +305,18 @@ fn conversations(acme: &str, orbit: &str, atlas: &str) -> Vec<ConversationEntry>
             "Atlas Mobile",
             atlas,
             5 * 24 * 60,
+            ConversationStatus::Default,
+        ),
+        // A no-project conversation sits in the loose "Conversations" group;
+        // its row starts flush because it has no project mark to align under.
+        entry(
+            "loose-release-notes",
+            "Tidy release notes",
+            "Pulled the changelog into shape.",
+            "6d",
+            "Conversations",
+            "",
+            6 * 24 * 60,
             ConversationStatus::Default,
         ),
     ]
@@ -340,6 +352,18 @@ fn seed(state: &mut UiState, acme: &str, orbit: &str, atlas: &str, totals: &str)
     state.active_space = 0;
     state.active_pane_id = pane;
     state.conversations = conversations(acme, orbit, atlas);
+    // The statuses are re-derived from the pane runtime each frame; a
+    // conversation with no live pane reports Success only while unread. Mark
+    // almost every row read so the hero reads like a working history: two
+    // finished conversations carry the accent dot, the live checkout carries
+    // the spinner, and every other row keeps its elapsed time.
+    let unread = ["acme-applepay", "orbit-retries"];
+    state.read_conversations = state
+        .conversations
+        .iter()
+        .filter(|entry| !unread.contains(&entry.id.as_str()))
+        .map(|entry| entry.id.clone())
+        .collect();
     state.selected_id = Some(CHECKOUT_ID.to_string());
 
     state.pane_sessions.entry(pane).or_default().conversation_id = CHECKOUT_ID.to_string();
@@ -347,9 +371,6 @@ fn seed(state: &mut UiState, acme: &str, orbit: &str, atlas: &str, totals: &str)
     state.set_active_pane_path(acme.to_string());
     state.composer_branch = "fix/checkout-totals".to_string();
 
-    // Keep the composer's environment/project/branch row in this presentation
-    // frame: it is the shipped row, still reading the real pane context.
-    state.composer_context_pinned = true;
     let messages = messages();
     state.chat_messages = messages.clone();
     let runtime = state.pane_runtime.entry(pane).or_default();

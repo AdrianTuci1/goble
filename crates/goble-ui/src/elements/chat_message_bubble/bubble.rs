@@ -9,8 +9,8 @@ use super::tool_call::{build_tool_call_rows, to_text_span};
 use crate::color::ColorU;
 use crate::elements::chat_content::{
     group_fragments_into_blocks, ChatAction, ChatBlock, ChatFragment, ChatPlan, ChatRole,
-    InlineStyle, ListItem, QuestionsCard, SubAgentRow, TerminalCommandCard, ToolCall, ToolDisplayMode, WorkStep,
-    WorkStepStatus, WorkThread,
+    InlineStyle, ListItem, QuestionsCard, SubAgentRow, TerminalCommandCard, ToolCall,
+    ToolDisplayMode, WorkStep, WorkStepStatus, WorkThread,
 };
 use crate::elements::chat_typography;
 use crate::elements::conversation_list_item::truncate_with_ellipsis;
@@ -650,7 +650,9 @@ impl ChatMessageBubble {
                 });
                 let card = build_plan_card(app, &plan, on_open);
                 let card = if user && content_max.is_finite() {
-                    ConstrainedBox::new(card).with_max_width(content_max).finish()
+                    ConstrainedBox::new(card)
+                        .with_max_width(content_max)
+                        .finish()
                 } else {
                     card
                 };
@@ -788,12 +790,8 @@ impl ChatMessageBubble {
                 let text_spans = spans
                     .iter()
                     .map(|s| {
-                        let span = to_text_span(
-                            s,
-                            app,
-                            &self.on_action,
-                            code_chip_background_color,
-                        );
+                        let span =
+                            to_text_span(s, app, &self.on_action, code_chip_background_color);
                         if matches!(s.style, InlineStyle::Code) {
                             span
                         } else {
@@ -1180,22 +1178,21 @@ impl ChatMessageBubble {
         let grid = TableGrid::new(spacing);
         let mut column = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
         // 944: the header row carries its own raised fill; the body rows keep
-        // the normal background.
-        column = column.with_child(
-            Container::new(grid.row(
-                self.render_table_row(header, true, &widths, &grid, app),
-                !rows.is_empty(),
-            ))
-            .with_background(Fill::Solid(app.theme.color(ColorToken::SurfaceRaised)))
-            .finish(),
-        );
+        // the normal background. The fill is painted by the card behind the
+        // scrolling header, so its top corners stay inside the card radius
+        // even when the columns are scrolled sideways.
+        let (header_row, header_height) = grid.measured_header(grid.row(
+            self.render_table_row(header, true, &widths, &grid, app),
+            !rows.is_empty(),
+        ));
+        column = column.with_child(header_row);
         for (index, row) in rows.iter().enumerate() {
             column = column.with_child(grid.row(
                 self.render_table_row(row, false, &widths, &grid, app),
                 index + 1 < rows.len(),
             ));
         }
-        let table = grid.outline(column.finish(), app);
+        let table = column.finish();
         let table_width: f32 = widths.iter().sum();
 
         // One horizontal viewport inside the table. The grid is laid out at
@@ -1212,6 +1209,11 @@ impl ChatMessageBubble {
         .with_scrollbar(true)
         .with_edge_fades(true)
         .finish();
+        let card = grid.card(
+            scroll,
+            Some((header_height, app.theme.color(ColorToken::SurfaceRaised))),
+            app,
+        );
 
         // The table's footer: one copy control at the trailing edge, under the
         // grid, holding the rows as CSV. A paste into a spreadsheet wants the
@@ -1240,7 +1242,7 @@ impl ChatMessageBubble {
         Flex::column()
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
             .with_spacing(2.0)
-            .with_child(scroll)
+            .with_child(card)
             .with_child(footer)
             .finish()
     }
@@ -1296,10 +1298,12 @@ impl ChatMessageBubble {
         // plus the one muted answer line: it has no body to open, so the old
         // prompt, the recommended description and the unchosen options are never
         // drawn again.
-        let answered = card
-            .questions
-            .iter()
-            .any(|question| question.answer.as_deref().is_some_and(|a| !a.trim().is_empty()));
+        let answered = card.questions.iter().any(|question| {
+            question
+                .answer
+                .as_deref()
+                .is_some_and(|a| !a.trim().is_empty())
+        });
         let open = !answered && self.card_open(&card.key, true);
         let count = card.len();
         let title = if count == 1 {
@@ -1336,11 +1340,8 @@ impl ChatMessageBubble {
         let mut header = HoverRow::new(header_row.finish())
             .with_padding(EdgeInsets::new(CARD_PAD_X, 10.0, CARD_PAD_X, 10.0));
         if !answered {
-            header = header.with_on_click(card_toggle(
-                self.card_fold.clone(),
-                card.key.clone(),
-                true,
-            ));
+            header =
+                header.with_on_click(card_toggle(self.card_fold.clone(), card.key.clone(), true));
         }
         let header = header.finish();
 

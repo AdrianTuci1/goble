@@ -10,9 +10,10 @@ use std::rc::Rc;
 
 use goble_ui::color::ColorU;
 use goble_ui::elements::conversation_list_item::{
-    SIDEBAR_LABEL_GAP, SIDEBAR_LEADING_SLOT_H, SIDEBAR_PAINT_INSET, SIDEBAR_ROW_GAP,
-    SIDEBAR_ROW_HEIGHT, SIDEBAR_ROW_PADDING_END, SIDEBAR_ROW_PADDING_START, SIDEBAR_ROW_RADIUS,
-    SIDEBAR_TIME_SIZE, SIDEBAR_TITLE_LINE, SIDEBAR_TITLE_SIZE, SIDEBAR_TRAILING_GAP,
+    SIDEBAR_LABEL_GAP, SIDEBAR_LEADING_SLOT_H, SIDEBAR_LEADING_SLOT_W, SIDEBAR_PAINT_INSET,
+    SIDEBAR_ROW_GAP, SIDEBAR_ROW_HEIGHT, SIDEBAR_ROW_PADDING_END, SIDEBAR_ROW_PADDING_START,
+    SIDEBAR_ROW_RADIUS, SIDEBAR_TIME_SIZE, SIDEBAR_TITLE_LINE, SIDEBAR_TITLE_SIZE,
+    SIDEBAR_TRAILING_GAP,
 };
 use goble_ui::elements::interactive::contains;
 use goble_ui::elements::{
@@ -4385,7 +4386,15 @@ fn side_tasks_rail(app: &AppContext, state: &UiSnapshot, actions: &UiActions) ->
                                     ),
                             )
                             .finish(),
-                        EdgeInsets::new(12.0, 0.0, 0.0, 0.0),
+                        EdgeInsets::new(
+                            SIDEBAR_PAINT_INSET
+                                + SIDEBAR_ROW_PADDING_START
+                                + SIDEBAR_LEADING_SLOT_W
+                                + SIDEBAR_LABEL_GAP,
+                            0.0,
+                            0.0,
+                            0.0,
+                        ),
                     )
                     .finish(),
                 );
@@ -4587,7 +4596,15 @@ fn overview_section_see_all(
         OverviewSeeAll::new(app, move || (on_open.borrow_mut())(key.clone()))
             .with_focused(focused)
             .finish(),
-        EdgeInsets::new(12.0, 0.0, 0.0, 0.0),
+        EdgeInsets::new(
+            SIDEBAR_PAINT_INSET
+                + SIDEBAR_ROW_PADDING_START
+                + SIDEBAR_LEADING_SLOT_W
+                + SIDEBAR_LABEL_GAP,
+            0.0,
+            0.0,
+            0.0,
+        ),
     )
     .finish()
 }

@@ -30,6 +30,17 @@ use; the measured variants print the frame bounds those constants produced.
 | General topbar | [`topbar-dark.png`](side-panels/topbar-dark.png) | [`topbar-light.png`](side-panels/topbar-light.png) | [`topbar-measured-dark.png`](side-panels/topbar-measured-dark.png) | [`topbar-measured-light.png`](side-panels/topbar-measured-light.png) |
 | General topbar · full strip (`+` at 30 pt) | [`tabs-full-dark.png`](side-panels/tabs-full-dark.png) | [`tabs-full-light.png`](side-panels/tabs-full-light.png) | [`tabs-full-measured-dark.png`](side-panels/tabs-full-measured-dark.png) | [`tabs-full-measured-light.png`](side-panels/tabs-full-measured-light.png) |
 
+## 1423/1424: section cards and their full page
+
+The Overview section rows use the sidebar conversation card's geometry, not a
+local one. The shots below put them beside the real conversation list, then open
+the same rows' full page (See all → Back returns to the launcher).
+
+| State | Dark | Light |
+| --- | --- | --- |
+| Section cards beside sidebar conversations | [`overview-cards-dark.png`](previews/overview-cards-dark.png) | [`overview-cards-light.png`](previews/overview-cards-light.png) |
+| See all → full section page | [`overview-cards-see-all-dark.png`](previews/overview-cards-see-all-dark.png) | [`overview-cards-see-all-light.png`](previews/overview-cards-see-all-light.png) |
+
 ## 1317–1319: aligned chips, File breadcrumbs and the File topbar
 
 Generator: `apps/desktop/examples/breadcrumbs_preview.rs`

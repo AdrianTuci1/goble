@@ -402,6 +402,8 @@ impl Element for RootView {
                         }
                     } else {
                         let typing = state.global_search_focused
+                            || state.search_focused
+                            || state.create_focused
                             || state.composer_focused
                             || state.side_composer_focused
                             || state.space_rename_focused;

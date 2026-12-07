@@ -3409,6 +3409,19 @@ mod tests {
                 !texts.iter().any(|text| text == "No artifacts yet"),
                 "the empty tasks rail has no Artifacts placeholder: {texts:?}"
             );
+            // 1424: the full page is honest about an empty section too.
+            state.borrow_mut().open_overview_section_page("artifacts");
+            let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+            let texts = drawn_texts(&commands);
+            assert!(
+                texts.iter().any(|text| text == "Back"),
+                "the empty page still has its Back control: {texts:?}"
+            );
+            assert!(
+                texts.iter().any(|text| text == "No artifacts"),
+                "the empty page states it has no artifacts: {texts:?}"
+            );
+            state.borrow_mut().close_overview_section_page();
         }
     }
 

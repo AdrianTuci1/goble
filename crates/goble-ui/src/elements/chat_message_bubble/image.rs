@@ -923,6 +923,10 @@ impl Element for ImagePreview {
         if image.width() <= 0.0 || image.height() <= 0.0 {
             return;
         }
+        // A zoomed picture is larger than the panel: clip it to the viewport so
+        // the canvas never paints over the topbar, the tab strip or the pane
+        // beside the side panel.
+        renderer.clip_rect(rectf(origin.x, origin.y, size.x, size.y));
         renderer.draw_image(
             rectf(
                 origin.x + image.min_x(),
@@ -936,6 +940,7 @@ impl Element for ImagePreview {
             self.decoded.frame_seq,
             Arc::clone(&self.decoded.data),
         );
+        renderer.pop_clip();
         let _ = app;
     }
 

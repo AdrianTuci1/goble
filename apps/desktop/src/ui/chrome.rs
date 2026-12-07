@@ -1523,6 +1523,22 @@ impl TabStripScroller {
                     .unwrap_or_else(|| "File".to_string())
             } else if *kind == SideTabKind::Browser {
                 browser_tab_label(state)
+            } else if let Some(id) = kind.preview_id() {
+                // The chip draws the file name, so the measuring pass must use
+                // the same name; `Image`/`Video` would under-measure the chip
+                // and clip the trailing characters.
+                state
+                    .preview_tabs
+                    .iter()
+                    .find(|tab| tab.id == id)
+                    .map(|tab| {
+                        tab.path
+                            .rsplit('/')
+                            .next()
+                            .unwrap_or(&tab.path)
+                            .to_string()
+                    })
+                    .unwrap_or_else(|| kind.title().to_string())
             } else {
                 kind.title().to_string()
             };

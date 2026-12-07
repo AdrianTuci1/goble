@@ -1166,6 +1166,203 @@ mod tests {
         assert!(!side_panel_is_full_width(true, false, 1.0, 0.5, 800.0));
     }
 
+    /// Seed the real app state for production-window evidence: the side panel
+    /// at its widest split, the real Overview surface, and the active pane's
+    /// own transcript on the narrow main card.
+    fn seed_full_width_mini(
+        state: &Rc<RefCell<UiState>>,
+        messages: Vec<ChatMessage>,
+        focused: bool,
+    ) {
+        let mut s = state.borrow_mut();
+        s.right_sidebar_open = true;
+        s.side_panel_maximized = false;
+        s.side_panel_anim = None;
+        s.side_split_ratio = 0.75;
+        s.side_tabs = vec![SideTabKind::Overview];
+        s.active_side_tab = 0;
+        s.sidebar_visible = true;
+        s.sidebar_width = crate::ui::SIDEBAR_WIDTH;
+        s.composer_focused = focused;
+        let pane = s.active_pane_id;
+        s.pane_sessions.entry(pane).or_default();
+        s.chat_messages = messages.clone();
+        s.pane_runtime.entry(pane).or_default().messages = messages;
+        let controls = s.pane_controls_mut(pane);
+        controls.branch = "feature/desktop-redesign".to_string();
+        controls.model = "Claude Sonnet 4.5".to_string();
+    }
+
+    fn mini_capsule(commands: &[RenderCommand], app: &AppContext) -> Option<RectF> {
+        use goble_ui::elements::chat_composer::MINI_COMPOSER_CARD_RADIUS;
+        commands.iter().find_map(|command| match command {
+            RenderCommand::FillRect {
+                rect,
+                color,
+                corner_radius,
+            } if *color == app.theme.color(ColorToken::Surface)
+                && (*corner_radius - MINI_COMPOSER_CARD_RADIUS).abs() < 0.01 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+    }
+
+    fn normal_composer(commands: &[RenderCommand], app: &AppContext) -> Option<RectF> {
+        use goble_ui::elements::COMPOSER_CARD_RADIUS;
+        commands.iter().find_map(|command| match command {
+            RenderCommand::FillRect {
+                rect,
+                color,
+                corner_radius,
+            } if *color == app.theme.color(ColorToken::Surface)
+                && (*corner_radius - COMPOSER_CARD_RADIUS).abs() < 0.01 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+    }
+
+    /// HA 1565-1567: the mini-composer evidence is the real app at the
+    /// production 1280x800 window, with the side panel genuinely expanded to
+    /// its widest split. The resting mini is a floating capsule inside the
+    /// narrow main card (not clipped by the sidebar/topbar), and the panel's
+    /// own content is drawn to the right of the shared boundary.
+    #[test]
+    fn the_full_width_side_panel_mini_composer_uses_real_window_geometry() {
+        let app = AppContext::default();
+        let (mut root, state, _dir) = app_root();
+        seed_full_width_mini(&state, Vec::new(), false);
+        let size = vec2f(1280.0, 800.0);
+        let _ = render_element(&mut root, size, &app);
+        let commands = render_element(&mut root, size, &app);
+
+        let frames = pane_frames(&state);
+        assert_eq!(frames.len(), 1, "one main pane besides the side panel");
+        let main = frames[0];
+        let sidebar = state.borrow().sidebar_width;
+        assert!(
+            (main.min_x() - sidebar).abs() < 1.0,
+            "the main card starts at the real sidebar edge: {main:?} vs {sidebar}"
+        );
+        assert!(
+            main.min_y() >= crate::ui::chrome::CHROME_HEIGHT - 1.0,
+            "the main card is below the real topbar: {main:?}"
+        );
+        assert!(
+            main.width() < 340.0,
+            "the full-width panel leaves the main card narrow: {main:?}"
+        );
+        assert!(
+            size.x - main.max_x() > main.width() * 1.5,
+            "the side panel owns the larger share of the window: {main:?} in {size:?}"
+        );
+
+        let mini = mini_capsule(&commands, &app).expect("the resting mini capsule is painted");
+        assert!(
+            mini.height() < 60.0,
+            "the resting mini is one compact pill: {mini:?}"
+        );
+        assert!(
+            mini.min_x() >= main.min_x() - 0.5
+                && mini.max_x() <= main.max_x() + 0.5
+                && mini.min_y() >= main.min_y() - 0.5
+                && mini.max_y() <= main.max_y() + 0.5,
+            "the mini stays inside the main card, clear of the sidebar and topbar: {mini:?} vs {main:?}"
+        );
+        assert!(
+            !commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::DrawIcon { name, .. } if name == "mic"
+            )),
+            "the mini has no microphone"
+        );
+
+        let texts: Vec<(&str, Vector2F)> = commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } => Some((text.as_str(), *origin)),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts
+                .iter()
+                .any(|(text, origin)| *text == "Open File" && origin.x > main.max_x()),
+            "the side panel's real Overview surface is drawn beside the main card"
+        );
+    }
+
+    /// The extended mini after a sent turn keeps the same floating geometry and
+    /// shows the context strip; focusing it expands the normal card, still
+    /// inside the real narrow main pane.
+    #[test]
+    fn the_full_width_side_panel_mini_extends_and_expands_in_the_real_window() {
+        let app = AppContext::default();
+        let (mut root, state, _dir) = app_root();
+        let turn = vec![
+            ChatMessage::new(
+                ChatRole::User,
+                vec![ChatFragment::text("Keep the receipt totals exact.")],
+            ),
+            ChatMessage::new(
+                ChatRole::Assistant,
+                vec![ChatFragment::text(
+                    "Fixed the cent rounding in checkout totals.",
+                )],
+            ),
+        ];
+        seed_full_width_mini(&state, turn.clone(), false);
+        let size = vec2f(1280.0, 800.0);
+        let _ = render_element(&mut root, size, &app);
+        let commands = render_element(&mut root, size, &app);
+        let main = pane_frames(&state)[0];
+        let extended = mini_capsule(&commands, &app).expect("the extended mini is painted");
+        assert!(
+            extended.height() > 50.0,
+            "the sent turn extends the mini with its context strip: {extended:?}"
+        );
+        assert!(
+            extended.min_x() >= main.min_x() - 0.5 && extended.max_x() <= main.max_x() + 0.5,
+            "the extended mini floats inside the main card: {extended:?} vs {main:?}"
+        );
+        let texts: Vec<&str> = commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.iter().any(|text| text.contains("feature/desk")),
+            "the extended strip shows the pane's real branch context: {texts:?}"
+        );
+        assert!(
+            !commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::DrawIcon { name, .. } if name == "mic"
+            )),
+            "the extended mini still has no microphone"
+        );
+
+        let (mut focused_root, focused_state, _dir) = app_root();
+        seed_full_width_mini(&focused_state, turn, true);
+        let _ = render_element(&mut focused_root, size, &app);
+        let focused_commands = render_element(&mut focused_root, size, &app);
+        let normal = normal_composer(&focused_commands, &app)
+            .expect("focusing the mini paints the normal composer card");
+        assert!(
+            normal.height() > extended.height(),
+            "the focused normal card is taller than the extended mini: {normal:?} vs {extended:?}"
+        );
+        assert!(
+            mini_capsule(&focused_commands, &app).is_none(),
+            "the focused card is not the mini capsule"
+        );
+    }
+
     /// The whole app over a real store, with the first-run overlays out of the
     /// way — the tree [`build_ui`] is asked for every frame.
     fn app_root() -> (Box<dyn Element>, Rc<RefCell<UiState>>, tempfile::TempDir) {

@@ -5,7 +5,7 @@ use std::rc::Rc;
 use super::image::{decoded_image, resolve_image_target, ChatImage, ImageFigure};
 use super::plan_card::build_plan_card;
 use super::quote_rail::{QuoteRail, QUOTE_RAIL_WIDTH};
-use super::tool_call::{build_tool_call_rows, to_text_span};
+use super::tool_call::{build_tool_call_rows, clipped_line, to_text_span};
 use crate::color::ColorU;
 use crate::elements::chat_content::{
     group_fragments_into_blocks, ChatAction, ChatBlock, ChatFragment, ChatPlan, ChatRole,
@@ -1387,29 +1387,25 @@ impl ChatMessageBubble {
         app: &crate::elements::AppContext,
     ) -> Box<dyn Element> {
         let open = self.card_open(&card.key, false);
+        // The command line is the card's header: one clipped mono line, no
+        // tool-type glyph and no section caption. Its output follows directly
+        // beneath the header rule.
+        let command_line = clipped_line(
+            Text::new(card.command.clone())
+                .with_font_family(FontFamily::Mono)
+                .with_font_size(12.0)
+                .with_line_height(18.0 / 12.0)
+                .with_theme_color(ColorToken::Text, app)
+                .with_max_lines(1)
+                .finish(),
+            18.0,
+        );
         let header = HoverRow::new(
             Flex::row()
                 .with_main_axis_size(MainAxisSize::Max)
                 .with_cross_axis_alignment(CrossAxisAlignment::Center)
                 .with_spacing(8.0)
-                .with_child(
-                    Icon::new("terminal")
-                        .with_size(14.0)
-                        .with_theme_color(ColorToken::Muted, app)
-                        .finish(),
-                )
-                .with_child(
-                    Expanded::new(
-                        Text::new(card.command.clone())
-                            .with_font_family(FontFamily::Mono)
-                            .with_font_size(12.0)
-                            .with_line_height(18.0 / 12.0)
-                            .with_theme_color(ColorToken::Text, app)
-                            .with_max_lines(1)
-                            .finish(),
-                    )
-                    .finish(),
-                )
+                .with_child(Expanded::new(command_line).finish())
                 .with_child(chevron(open, 13.0, app))
                 .finish(),
         )

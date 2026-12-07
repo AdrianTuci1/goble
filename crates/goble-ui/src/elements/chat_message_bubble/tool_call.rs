@@ -117,34 +117,31 @@ fn tool_row_hover_inset() -> EdgeInsets {
     EdgeInsets::new(6.0, 4.0, 6.0, 0.0)
 }
 
-/// The tool ACTION's one line: icon + short verb + at most one short subject.
-/// The line is measured once and painted at a fixed height; when it cannot fit
-/// the chip's width it is clipped on the RIGHT, never wrapped or spilled.
+/// The tool ACTION's one line: short verb + at most one short subject, with a
+/// file's own type icon drawn immediately before its name. The line is measured
+/// once and painted at a fixed height; when it cannot fit the chip's width it is
+/// clipped on the RIGHT, never wrapped or spilled.
 ///
 /// The contract every row keeps (documented in `docs/design/chat-components.md`):
-/// - the ACTION names what happened, not the payload: `Read file · panel.rs`,
-///   `Ran command · cargo test`, `Searched · TODO`, `Fetched · example.com`,
-///   `Plan`;
+/// - the ACTION names what happened, not the payload: `Read file panel.rs`,
+///   `Ran command cargo test`, `Searched TODO`, `Fetched example.com`, `Plan`;
+/// - a file family draws its coloured file-type icon between the verb and the
+///   basename; every other family draws no icon at all;
 /// - the subject is one basename, host or first token — never a full path,
 ///   argument object, command or result;
 /// - the EXPANDED detail below the row owns the full path/arguments/command,
 ///   the output/diff/content, stderr, exit code and status.
 pub(super) const TOOL_ACTION_HEIGHT: f32 = TOOL_ROW_FONT_SIZE * TOOL_ROW_LINE_HEIGHT;
 
-/// The leading glyph of an ACTION row: a coloured file-type icon for a file
-/// family, a themed chrome glyph for every other family.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ActionIcon {
-    File(&'static str),
-    Glyph(&'static str),
-}
-
-/// One tool call parsed for the ACTION line. `line()` is the only string the
-/// row draws, so a long argument can never reach the layout twice.
+/// One tool call parsed for the ACTION line. `line()` is the string the
+/// render tests and the mapping table share; the row draws a file family's verb
+/// and name as two runs with the file's icon between them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ToolAction {
     kind: ToolKind,
-    icon: ActionIcon,
+    /// The file-type icon a file family draws immediately before its basename.
+    /// Every non-file family leaves this `None`, so no tool glyph leads a row.
+    file_icon: Option<&'static str>,
     verb: String,
     subject: String,
 }
@@ -154,7 +151,7 @@ impl ToolAction {
         if self.subject.is_empty() {
             self.verb.clone()
         } else {
-            format!("{} · {}", self.verb, self.subject)
+            format!("{} {}", self.verb, self.subject)
         }
     }
 }
@@ -162,12 +159,20 @@ impl ToolAction {
 /// A one-line, right-clipped text box.
 ///
 /// The child is laid out with an unbounded width so [`InlineText`] stays on one
-/// line (it never wraps), then painted under a clip that is exactly the width
-/// the row allocated. The box reports [`TOOL_ACTION_HEIGHT`] whatever the child
-/// measured, so a long action cannot grow its row; hover and the expanded body
-/// are separate states that never change this height.
+/// line (it never wraps), then painted under a clip. The box reports the
+/// smaller of the child's measured width and the width the row allocated, so a
+/// following chevron sits immediately after the visible text instead of at the
+/// far edge; when the text is longer than the slice, the reported width is the
+/// slice and the chevron follows the clipped text. It reports a fixed height
+/// whatever the child measured, so a long action cannot grow its row; hover and
+/// the expanded body are separate states that never change this height.
 struct ActionClip {
     child: Option<Box<dyn Element>>,
+    height: f32,
+    /// Whether the box shrinks to its content's measured width. A `.fill()` box
+    /// keeps the row's whole slice, which a command header uses to hold its
+    /// controls at the trailing edge.
+    fit_content: bool,
     width: f32,
     size: Option<Vector2F>,
     origin: Option<Point>,
@@ -175,8 +180,21 @@ struct ActionClip {
 
 impl ActionClip {
     fn new(child: Box<dyn Element>) -> Self {
+        Self::sized(child, TOOL_ACTION_HEIGHT, true)
+    }
+
+    /// A one-line clip that fills the width it is given; the child is clipped
+    /// on the right at the row's edge. The caller reserves any trailing control
+    /// through the flex layout.
+    fn fill(child: Box<dyn Element>, height: f32) -> Self {
+        Self::sized(child, height, false)
+    }
+
+    fn sized(child: Box<dyn Element>, height: f32, fit_content: bool) -> Self {
         Self {
             child: Some(child),
+            height,
+            fit_content,
             width: 0.0,
             size: None,
             origin: None,
@@ -197,22 +215,31 @@ impl Element for ActionClip {
         ctx: &mut LayoutContext,
         app: &crate::elements::AppContext,
     ) -> Vector2F {
-        let width = if constraint.max.x.is_finite() {
+        let available = if constraint.max.x.is_finite() {
             constraint.max.x.max(0.0)
         } else {
             0.0
         };
-        self.width = width;
         // Unbounded width: the action must never wrap. The clip does the
-        // fitting, so the child's own measured width is irrelevant to the row.
-        if let Some(child) = self.child.as_mut() {
-            child.layout(
-                SizeConstraint::loose(vec2f(f32::INFINITY, TOOL_ACTION_HEIGHT)),
-                ctx,
-                app,
-            );
-        }
-        let size = vec2f(width, TOOL_ACTION_HEIGHT);
+        // fitting, so the child's own measured width is what a following
+        // chevron follows.
+        let child_width = if let Some(child) = self.child.as_mut() {
+            child
+                .layout(
+                    SizeConstraint::loose(vec2f(f32::INFINITY, self.height)),
+                    ctx,
+                    app,
+                )
+                .x
+        } else {
+            0.0
+        };
+        self.width = if self.fit_content {
+            available.min(child_width)
+        } else {
+            available
+        };
+        let size = vec2f(self.width, self.height);
         self.size = Some(size);
         size
     }
@@ -326,7 +353,7 @@ fn tool_action(call: &ToolCall, running: bool) -> ToolAction {
     if ChatPlan::is_plan_tool(&call.name) {
         return ToolAction {
             kind: ToolKind::Other,
-            icon: ActionIcon::Glyph("timeline"),
+            file_icon: None,
             verb: "Plan".to_string(),
             subject: String::new(),
         };
@@ -336,23 +363,14 @@ fn tool_action(call: &ToolCall, running: bool) -> ToolAction {
     let parsed = tool_row(&call.name, &arguments, call.result.as_deref());
     let kind = parsed.kind;
     let path = argument_str(&arguments, "path").unwrap_or_default();
-    let icon = match kind {
-        ToolKind::Read | ToolKind::Create | ToolKind::Edit => {
-            ActionIcon::File(file_icon_name(path))
-        }
-        ToolKind::Delete => ActionIcon::Glyph("trash-02"),
-        ToolKind::Execute => ActionIcon::Glyph("terminal"),
-        ToolKind::Search => ActionIcon::Glyph("search"),
-        ToolKind::WebSearch | ToolKind::WebFetch => ActionIcon::Glyph("globe"),
-        ToolKind::List => ActionIcon::Glyph("folder"),
-        ToolKind::Skill => ActionIcon::Glyph("sparkle"),
-        ToolKind::MemorySearch => ActionIcon::Glyph("database"),
-        ToolKind::SearchTools => ActionIcon::Glyph("tools"),
-        ToolKind::UseTool => ActionIcon::Glyph("plug"),
-        ToolKind::Ask => ActionIcon::Glyph("message-chat-square"),
-        ToolKind::SubAgent => ActionIcon::Glyph("robot"),
-        ToolKind::Other => ActionIcon::Glyph("tools"),
-    };
+    // A file family draws the file's own type icon next to the basename. Every
+    // other family draws no icon at all: the row no longer leads with a
+    // tool-type glyph.
+    let file_icon = matches!(
+        kind,
+        ToolKind::Read | ToolKind::Create | ToolKind::Edit | ToolKind::Delete
+    )
+    .then(|| file_icon_name(path));
     let verb = match kind {
         ToolKind::Read if running => "Reading file",
         ToolKind::Read => "Read file",
@@ -425,7 +443,7 @@ fn tool_action(call: &ToolCall, running: bool) -> ToolAction {
     };
     ToolAction {
         kind,
-        icon,
+        file_icon,
         verb,
         subject,
     }
@@ -1306,11 +1324,10 @@ fn verb_group_header(
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(6.0)
-        .with_child(
-            Expanded::new(ActionClip::new(words).finish())
-                .with_flex(1.0)
-                .finish(),
-        )
+        // Not `Expanded`: the clip must report the text's own width so the
+        // chevron can sit immediately after it, while the row itself still
+        // fills the available width through `MainAxisSize::Max`.
+        .with_child(ActionClip::new(words).finish())
         .with_child(chevron)
         .finish();
     let row = ConstrainedBox::new(row)
@@ -1578,11 +1595,10 @@ fn phase_group_header(
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(6.0)
-        .with_child(
-            Expanded::new(ActionClip::new(words).finish())
-                .with_flex(1.0)
-                .finish(),
-        )
+        // Not `Expanded`: the clip must report the text's own width so the
+        // chevron can sit immediately after it, while the row itself still
+        // fills the available width through `MainAxisSize::Max`.
+        .with_child(ActionClip::new(words).finish())
         .with_child(chevron)
         .finish();
     let row = ConstrainedBox::new(row)
@@ -1652,11 +1668,10 @@ fn work_run_header(
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(6.0)
-        .with_child(
-            Expanded::new(ActionClip::new(words).finish())
-                .with_flex(1.0)
-                .finish(),
-        );
+        // Not `Expanded`: the clip must report the text's own width so the
+        // chevron can sit immediately after it, while the row itself still
+        // fills the available width through `MainAxisSize::Max`.
+        .with_child(ActionClip::new(words).finish());
     if !knowledge_work {
         row = row.with_child(
             crate::elements::Container::new(disclosure_chevron(
@@ -1957,31 +1972,16 @@ fn sub_agent_detail(record: &SubAgentRow, model: &str) -> String {
     format!("· {doing}")
 }
 
-/// The ACTION row's leading glyph: the file's own coloured type icon for a
-/// file family, or a themed chrome glyph for every other family. The glyph is
-/// 13 pt and sits on the row's one 24 pt line, so it never changes the height.
-fn action_icon(
-    icon: ActionIcon,
-    running: bool,
-    failed: bool,
-    app: &crate::elements::AppContext,
-) -> Box<dyn Element> {
-    match icon {
-        ActionIcon::File(name) => FileTypeIcon::new(name).with_size(14.0).finish(),
-        ActionIcon::Glyph(name) => {
-            let token = if failed {
-                ColorToken::Error
-            } else if running {
-                ColorToken::Text
-            } else {
-                ColorToken::Muted
-            };
-            Icon::new(name)
-                .with_size(13.0)
-                .with_theme_color(token, app)
-                .finish()
-        }
-    }
+/// The file's own coloured type icon, drawn immediately before its basename.
+/// It is the only glyph a file ACTION carries; no tool-type glyph leads a row.
+fn file_action_icon(name: &'static str) -> Box<dyn Element> {
+    FileTypeIcon::new(name).with_size(14.0).finish()
+}
+
+/// A one-line, right-clipped mono line at a fixed height. The expanded command
+/// header uses it so a long command never wraps or spills into its output.
+pub(super) fn clipped_line(child: Box<dyn Element>, height: f32) -> Box<dyn Element> {
+    ActionClip::fill(child, height).finish()
 }
 
 /// The call's fold toggle, shared by the row and its disclosure chevron.
@@ -2027,16 +2027,27 @@ fn tool_action_header(
         chat_typography::chat_ink_quiet(app)
     };
     let failed = call.status == ToolCallStatus::Error;
-    let words = shimmer_if(
-        InlineText::new(vec![row_span(action.line(), ink, app)])
+    let text_run = |text: String| {
+        InlineText::new(vec![row_span(text, ink, app)])
             .with_font_size(TOOL_ROW_FONT_SIZE)
             .with_line_height(TOOL_ROW_LINE_HEIGHT)
             .with_fit_content(true)
+            .finish()
+    };
+    // A file family draws the file's own icon between its verb and basename;
+    // every other family is one text run with no glyph before it. The file icon
+    // is never at the row start.
+    let words: Box<dyn Element> = match action.file_icon {
+        Some(icon) if !action.subject.is_empty() => Flex::row()
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(6.0)
+            .with_child(text_run(action.verb.clone()))
+            .with_child(file_action_icon(icon))
+            .with_child(text_run(action.subject.clone()))
             .finish(),
-        running,
-        spinner_phase,
-        animations,
-    );
+        _ => text_run(action.line()),
+    };
+    let words = shimmer_if(words, running, spinner_phase, animations);
     let chevron = Chip::flat(disclosure_chevron(
         mode != ToolDisplayMode::Collapsed,
         running,
@@ -2050,12 +2061,10 @@ fn tool_action_header(
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(6.0)
-        .with_child(action_icon(action.icon, running, failed, app))
-        .with_child(
-            Expanded::new(ActionClip::new(words).finish())
-                .with_flex(1.0)
-                .finish(),
-        )
+        // Not `Expanded`: the clip must report the text's own width so the
+        // chevron can sit immediately after it, while the row itself still
+        // fills the available width through `MainAxisSize::Max`.
+        .with_child(ActionClip::new(words).finish())
         .with_child(chevron)
         .finish();
     // The fixed 24 pt box is what keeps the row from growing for a long
@@ -2097,9 +2106,10 @@ fn tool_action_header(
     }
 }
 
-/// The row a call draws: its ACTION contract in one fixed line (icon, short
-/// verb, at most one short subject), with the full detail left to the expanded
-/// body underneath. A spawn still draws the child's own card.
+/// The row a call draws: its ACTION contract in one fixed line (short verb, at
+/// most one short subject, and a file icon only before a filename), with the
+/// full detail left to the expanded body underneath. A spawn still draws the
+/// child's own card.
 pub(super) fn tool_call_header(
     call: &ToolCall,
     key: &str,

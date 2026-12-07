@@ -3,7 +3,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use super::read_excerpt::{read_excerpt, read_excerpt_column, EXPANDED_LINE_CAP};
-use super::tool_call::{argument_str, call_diff_totals, tool_body_row, tool_body_span_row};
+use super::tool_call::{
+    argument_str, call_diff_totals, clipped_line, tool_body_row, tool_body_span_row,
+};
 use crate::elements::chat_content::{
     ChatAction, SubAgentRow, SubAgentRowStatus, ToolCall, ToolDisplayMode,
 };
@@ -301,6 +303,16 @@ fn status_detail(
     kind: ToolKind,
     app: &crate::elements::AppContext,
 ) -> DetailBlock {
+    DetailBlock::new("Status", status_rows(call, kind, app))
+}
+
+/// The outcome row itself, without a caption. A command's expanded detail draws
+/// it as the card's footer; every other family keeps it as its `Status` block.
+fn status_rows(
+    call: &ToolCall,
+    kind: ToolKind,
+    app: &crate::elements::AppContext,
+) -> Vec<Box<dyn Element>> {
     let label = match call.status {
         ToolCallStatus::Pending => "pending",
         ToolCallStatus::Running => "running",
@@ -348,7 +360,7 @@ fn status_detail(
             );
         }
     }
-    DetailBlock::new("Status", vec![tool_body_span_row(spans, app)])
+    vec![tool_body_span_row(spans, app)]
 }
 
 /// One block of the detail card: its caption row (with controls), then its
@@ -416,42 +428,17 @@ pub(super) fn tool_detail_card(
     let arguments: serde_json::Value =
         serde_json::from_str(&call.arguments).unwrap_or(serde_json::Value::Null);
     let kind = tool_row(&call.name, &arguments, call.result.as_deref()).kind;
+    // A run-command's detail is its command header over the output alone. There
+    // are no `Command`/`Output`/`Stderr` captions; the exit code and status stay
+    // as the card's footer.
+    if kind == ToolKind::Execute {
+        return Some(command_detail_card(
+            key, call, mode, on_action, &arguments, app,
+        ));
+    }
     let mut blocks: Vec<DetailBlock> = Vec::new();
     if let Some(block) = request_detail(kind, &arguments, app) {
-        let controls = if kind == ToolKind::Execute {
-            let mut controls = Vec::new();
-            if let Some(command) = command_of(call) {
-                let copy_text = match call.result.as_deref().map(str::trim_end) {
-                    Some(output) if !output.is_empty() => format!("{command}\n{output}"),
-                    _ => command,
-                };
-                controls.push(command_control(
-                    "copy",
-                    ColorToken::Muted,
-                    ChatAction::CopyText(copy_text),
-                    on_action,
-                    app,
-                ));
-                if on_action.is_some()
-                    && matches!(
-                        call.status,
-                        ToolCallStatus::Pending | ToolCallStatus::Running
-                    )
-                {
-                    controls.push(command_control(
-                        "stop",
-                        ColorToken::Error,
-                        ChatAction::StopTool(call.id.clone()),
-                        on_action,
-                        app,
-                    ));
-                }
-            }
-            controls
-        } else {
-            Vec::new()
-        };
-        blocks.push(block.with_controls(controls));
+        blocks.push(block.with_controls(Vec::new()));
     }
     if let Some(block) = content_detail(kind, call, mode, None, &arguments, app) {
         blocks.push(block);
@@ -490,14 +477,167 @@ pub(super) fn tool_detail_card(
     )
 }
 
-/// The command a terminal call ran, when it carries one.
-pub(super) fn command_of(call: &ToolCall) -> Option<String> {
-    if tool_kind_for(&call.name) != ToolKind::Execute {
-        return None;
+/// The expanded run-command detail: the command line as the card's one-line
+/// monospace header, its output directly beneath it, and the status/exit-code
+/// footer. The detail draws no section captions: the command *is* the header,
+/// the output *is* the body, and the footer states the outcome.
+fn command_detail_card(
+    key: &str,
+    call: &ToolCall,
+    mode: ToolDisplayMode,
+    on_action: &Option<Rc<RefCell<dyn FnMut(ChatAction) + 'static>>>,
+    arguments: &serde_json::Value,
+    app: &crate::elements::AppContext,
+) -> Box<dyn Element> {
+    let command = argument_str(arguments, "command")
+        .unwrap_or_default()
+        .to_string();
+
+    // GB's one-line contract applies to the command header too: mono, one fixed
+    // line, clipped on the right, never wrapped or spilled into the output.
+    let command_text = InlineText::new(vec![TextSpan::plain(command.clone())
+        .with_family(FontFamily::Mono)
+        .with_color(app.theme.color(ColorToken::Text))])
+    .with_font_size(chat_typography::CODE_SIZE)
+    .with_line_height(chat_typography::CODE_SMALL_LH)
+    .with_fit_content(true)
+    .finish();
+    let command_line = clipped_line(
+        command_text,
+        chat_typography::CODE_SIZE * chat_typography::CODE_SMALL_LH,
+    );
+    let mut header = Flex::row()
+        .with_main_axis_size(crate::elements::MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(8.0)
+        .with_child(
+            crate::elements::Expanded::new(command_line)
+                .with_flex(1.0)
+                .finish(),
+        );
+    for control in command_controls(call, &command, on_action, app) {
+        header = header.with_child(control);
     }
-    let arguments: serde_json::Value =
-        serde_json::from_str(&call.arguments).unwrap_or(serde_json::Value::Null);
-    argument_str(&arguments, "command").map(str::to_string)
+
+    // stdout and stderr are one output block, directly under the command, in
+    // its own capped scroll region; long lines wrap inside the card.
+    let mut output = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
+    for row in command_output_rows(call, mode, arguments, app) {
+        output = output.with_child(row);
+    }
+    let scroll = Scrollable::new(output.finish(), Axis::Vertical)
+        .with_state(body_scroll_state(&format!("{key}#command-output")))
+        .with_fit_content(true)
+        .finish();
+    let viewport = ConstrainedBox::new(scroll)
+        .with_max_height(DETAIL_BLOCK_HEIGHT)
+        .finish();
+
+    let mut footer = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
+    for row in status_rows(call, ToolKind::Execute, app) {
+        footer = footer.with_child(row);
+    }
+
+    let mut column = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
+    column = column.with_child(header.finish());
+    column =
+        column.with_child(Padding::new(viewport, EdgeInsets::new(0.0, 6.0, 0.0, 0.0)).finish());
+    column = column.with_child(
+        Padding::new(
+            Divider::horizontal().finish(),
+            EdgeInsets::new(0.0, 8.0, 0.0, 0.0),
+        )
+        .finish(),
+    );
+    column = column
+        .with_child(Padding::new(footer.finish(), EdgeInsets::new(0.0, 8.0, 0.0, 0.0)).finish());
+    Container::new(column.finish())
+        .with_border(Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)))
+        .with_corner_radius(chat_typography::card_radius(app))
+        .with_padding(chat_typography::CARD_PADDING)
+        .finish()
+}
+
+/// A command's output rows: its structured stdout plus stderr, or the result's
+/// own stream when the harness hands one back. The block always exists while
+/// the command is open, so it reads as the command's body even before output.
+fn command_output_rows(
+    call: &ToolCall,
+    mode: ToolDisplayMode,
+    arguments: &serde_json::Value,
+    app: &crate::elements::AppContext,
+) -> Vec<Box<dyn Element>> {
+    if let Some(value) = structured_result(call) {
+        let stdout = value
+            .get("stdout")
+            .and_then(|value| value.as_str())
+            .filter(|text| !text.is_empty());
+        let output = value
+            .get("output")
+            .and_then(|value| value.as_str())
+            .filter(|text| !text.is_empty());
+        let stderr = value
+            .get("stderr")
+            .and_then(|value| value.as_str())
+            .filter(|text| !text.trim().is_empty());
+        if stdout.is_some() || output.is_some() || stderr.is_some() {
+            let mut text = stdout.or(output).unwrap_or_default().to_string();
+            if let Some(stderr) = stderr {
+                if !text.is_empty() && !text.ends_with('\n') {
+                    text.push('\n');
+                }
+                text.push_str(stderr);
+            }
+            if text.trim().is_empty() {
+                return vec![tool_body_row("no output", ColorToken::Muted, app)];
+            }
+            return expanded_text_rows(&text, app);
+        }
+    }
+    let rows = command_body(arguments, call, mode, app);
+    if rows.is_empty() {
+        vec![tool_body_row("no output", ColorToken::Muted, app)]
+    } else {
+        rows
+    }
+}
+
+/// A command header's trailing controls: copy always, stop while it runs.
+fn command_controls(
+    call: &ToolCall,
+    command: &str,
+    on_action: &Option<Rc<RefCell<dyn FnMut(ChatAction) + 'static>>>,
+    app: &crate::elements::AppContext,
+) -> Vec<Box<dyn Element>> {
+    if command.is_empty() {
+        return Vec::new();
+    }
+    let copy_text = match call.result.as_deref().map(str::trim_end) {
+        Some(output) if !output.is_empty() => format!("{command}\n{output}"),
+        _ => command.to_string(),
+    };
+    let mut controls = vec![command_control(
+        "copy",
+        ColorToken::Muted,
+        ChatAction::CopyText(copy_text),
+        on_action,
+        app,
+    )];
+    if on_action.is_some()
+        && matches!(
+            call.status,
+            ToolCallStatus::Pending | ToolCallStatus::Running
+        )
+    {
+        controls.push(command_control(
+            "stop",
+            ColorToken::Error,
+            ChatAction::StopTool(call.id.clone()),
+            on_action,
+            app,
+        ));
+    }
+    controls
 }
 
 /// One icon control in a command's sticky header: a copy, and the stop a

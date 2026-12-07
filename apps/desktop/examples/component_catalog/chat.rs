@@ -571,7 +571,7 @@ fn build_tool_pages(app: &AppContext, pages: &mut Vec<CatalogPage>) {
                 bounds_metric("Measured lane band"),
                 metric("Type", "14 pt / 400 · line 24"),
                 metric("Verb", if matches!(status, ToolCallStatus::Pending | ToolCallStatus::Running) { "Running N commands" } else { "Ran N commands" }),
-                metric("Chevron", "12 pt · 6 pt gap"),
+                metric("Chevron", "12 pt · follows the text"),
                 metric("Failed suffix", "Error token, appended after ·"),
                 metric("Band inset", "16 pt horizontal · 10 pt vertical"),
             ],
@@ -604,7 +604,7 @@ fn build_tool_pages(app: &AppContext, pages: &mut Vec<CatalogPage>) {
             metric("Parent type", "14 pt / 400 · line 24"),
             metric("Member gap", "2 pt between run blocks"),
             metric("Member indent", "chat_typography::BODY_INDENT 22 pt"),
-            metric("Chevron", "12 pt · 6 pt gap"),
+            metric("Chevron", "12 pt · follows the text"),
             metric("Status ink", "Muted parent and member"),
         ],
         expanded,
@@ -633,9 +633,9 @@ fn build_tool_pages(app: &AppContext, pages: &mut Vec<CatalogPage>) {
             .with_edge(),
         vec![
             bounds_metric("Measured lane band"),
-            metric("Verb", "Create agent · 14 pt / 400"),
+            metric("Verb", "Create agent 14 pt / 400"),
             metric("Subject", "catalog-auditor · same 14 pt run"),
-            metric("Chevron", "12 pt · 6 pt gap"),
+            metric("Chevron", "12 pt · follows the text"),
             metric("Row line", "24 pt (BODY_SIZE 14 × BODY_LH 24/14)"),
             metric("Hover band", "inset 6/4 · radius 6"),
         ],
@@ -693,7 +693,7 @@ fn build_tool_pages(app: &AppContext, pages: &mut Vec<CatalogPage>) {
         "tool-call-file",
         "Tool call · file row",
         "Static file row · edit",
-        "A file row is the one tool shape with a leading glyph: the file's colour type icon, the filename and its recorded +added/−removed counts. It is static: no chevron, no fold and no body; a click opens the file.",
+        "A file row draws the file's colour type icon immediately before its filename, between the verb and the basename — never at the row start. The recorded +added/−removed counts follow. It is static: no chevron, no fold and no body; a click opens the file.",
         TOOL_SOURCES,
         app.theme.name,
         GuideSpec::full("14 / 400")
@@ -701,7 +701,7 @@ fn build_tool_pages(app: &AppContext, pages: &mut Vec<CatalogPage>) {
             .with_edge(),
         vec![
             bounds_metric("Measured lane band"),
-            metric("Icon", "14 pt file_icon_name() · 6 pt gap"),
+            metric("Icon", "14 pt file_icon_name(), between verb and name"),
             metric("Name", "14 pt / 400 Text"),
             metric("Counts", "+Success / −Error · 14 pt"),
             metric("Row line", "24 pt"),
@@ -839,12 +839,30 @@ fn build_terminal_pages(app: &AppContext, pages: &mut Vec<CatalogPage>) {
 
 const BASH_SOURCES: &str = "crates/goble-ui/src/elements/chat_message_bubble/{tool_body,tool_call}.rs · terminal_block/{data,line}.rs · chat_typography.rs";
 
-fn bash_call(output: &str, status: ToolCallStatus) -> ToolCall {
+fn bash_call(output: &str, exit_code: i64, status: ToolCallStatus) -> ToolCall {
+    bash_call_streams(output, "", exit_code, status)
+}
+
+/// A command whose harness result separates stdout from stderr and states the
+/// exit code, exactly as the expanded card reads it (stdout + stderr in one
+/// output block, exit code in the footer).
+fn bash_call_streams(
+    stdout: &str,
+    stderr: &str,
+    exit_code: i64,
+    status: ToolCallStatus,
+) -> ToolCall {
+    let result = serde_json::json!({
+        "stdout": stdout,
+        "stderr": stderr,
+        "exit_code": exit_code,
+    })
+    .to_string();
     tool_call(
         "run_command",
         r#"{"command":"cargo test -p goble-ui --lib 2>&1"}"#,
         status,
-        Some(output),
+        Some(&result),
     )
 }
 
@@ -856,34 +874,34 @@ fn bash_guide() -> GuideSpec {
 
 fn build_bash_pages(app: &AppContext, pages: &mut Vec<CatalogPage>) {
     let multi = || {
-        let output = "running 214 tests\ntest pane::row_001 ... ok\ntest pane::row_002 ... ok\ntest pane::row_003 ... ok\ntest result: ok. 214 passed; 0 failed; 0 ignored\n\nFinished `test` profile [unoptimized + debuginfo] in 4.21s\nexit code: 0";
-        let call = bash_call(output, ToolCallStatus::Finished);
+        let output = "running 214 tests\ntest pane::row_001 ... ok\ntest pane::row_002 ... ok\ntest pane::row_003 ... ok\ntest result: ok. 214 passed; 0 failed; 0 ignored\n\nFinished `test` profile [unoptimized + debuginfo] in 4.21s";
+        let call = bash_call(output, 0, ToolCallStatus::Finished);
         bubble_for(app, call, ToolDisplayMode::Expanded, false, false, SPEC_WIDTH)
     };
     pages.push(make_page(
         "bash-output-multiline",
         "Bash output",
         "Multi-line stdout · done",
-        "The expanded execute call: the command stays in the sticky card header with its done chip and copy control, and the captured stdout flows in the 11 pt mono viewport under the 1 pt divider.",
+        "The expanded execute call: the command is the one-line mono header (copy control at the trailing edge), and the captured stdout sits directly beneath it in the 11 pt mono viewport. No Command/Output caption is drawn; the status/exit footer closes the card.",
         BASH_SOURCES,
         app.theme.name,
         bash_guide(),
         vec![
             bounds_metric("Measured lane band"),
             metric("Content width", "728 pt (760 − 2 × 16 band)"),
-            metric("Header padding", "12 / 8 / 10 / 8 pt"),
-            metric("Command type", "11 pt mono · line 16"),
-            metric("Status chip", "10.5 pt · Success = done"),
-            metric("Divider", "1 pt Border"),
-            metric("Output padding", "12 / 8 / 12 / 10 pt"),
-            metric("Viewport cap", "236 pt inner height, then scroll"),
+            metric("Command header", "one line · 11 pt mono · right-clipped"),
+            metric("Command → output", "6 pt · no section caption"),
+            metric("Footer", "status: done · exit code: 0"),
+            metric("Divider above footer", "1 pt · 8 pt above"),
+            metric("Card padding", "12 / 12 / 16 / 12 pt"),
+            metric("Viewport cap", "128 pt inner height, then scroll"),
         ],
         multi,
     ));
 
     let long = || {
         let output = "{\"id\":\"chat.completion\",\"object\":\"chat.completion\",\"created\":1767225600,\"model\":\"deepseek-chat\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"The long line below is one captured stdout line; the card wraps it at the transcript width instead of clipping it at the card edge.\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":18432,\"completion_tokens\":512,\"total_tokens\":18944}}";
-        let call = bash_call(output, ToolCallStatus::Finished);
+        let call = bash_call(output, 0, ToolCallStatus::Finished);
         bubble_for(app, call, ToolDisplayMode::Expanded, false, false, SPEC_WIDTH)
     };
     pages.push(make_page(
@@ -900,33 +918,31 @@ fn build_bash_pages(app: &AppContext, pages: &mut Vec<CatalogPage>) {
             metric("Wrap", "InlineText at card content width"),
             metric("Body type", "11 pt mono · line 16"),
             metric("Card content", "700 pt (728 − 12 − 16 padding)"),
-            metric("Viewport", "236 pt max · Scrollable::Vertical"),
-            metric("Status chip", "done · Success"),
+            metric("Viewport", "128 pt max · Scrollable::Vertical"),
+            metric("Footer", "status: done · exit code: 0"),
         ],
         long,
     ));
 
     let stderr = || {
-        let output = "test pane::row_007 ... FAILED\n\n---- pane::row_007 stdout ----\nthread 'pane::row_007' panicked at crates/goble-ui/src/elements/chat_content/tool_body.rs:214:\nassertion `left == right` failed\n  left: 236.0\n right: 240.0\nerror: test failed, to rerun pass `-p goble-ui --lib`\nexit code: 101";
-        let call = bash_call(output, ToolCallStatus::Error);
+        let call = bash_call_streams("test pane::row_007 ... FAILED", "thread 'pane::row_007' panicked at crates/goble-ui/src/elements/chat_content/tool_body.rs:214:\nassertion `left == right` failed\n  left: 236.0\n right: 240.0\nerror: test failed, to rerun pass `-p goble-ui --lib`", 101, ToolCallStatus::Error);
         bubble_for(app, call, ToolDisplayMode::Expanded, false, false, SPEC_WIDTH)
     };
     pages.push(make_page(
         "bash-output-stderr",
         "Bash output",
         "stderr + exit code · error",
-        "The same command card after a failure: the chip reads failed in the Error token and the captured stderr keeps its lines. Goble has no separate exit-code footer; the exit code is the final captured output line.",
+        "The same command card after a failure: the command header stays one clipped line, stdout and stderr share the output block directly beneath it, and the footer states the failed status and exit code. No Command/Output/Stderr caption is drawn.",
         BASH_SOURCES,
         app.theme.name,
         bash_guide(),
         vec![
             bounds_metric("Measured lane band"),
             metric("Content width", "728 pt (760 − 2 × 16 band)"),
-            metric("Status chip", "10.5 pt · Error = failed"),
-            metric("Output", "11 pt mono · ANSI lines"),
-            metric("Exit code", "last captured line (exit code: 101)"),
+            metric("Status footer", "failed · Error token · exit code: 101"),
+            metric("Output", "stdout + stderr · 11 pt mono"),
             metric("Header", "command clipped to one line"),
-            metric("Viewport cap", "236 pt then scroll"),
+            metric("Viewport cap", "128 pt then scroll"),
         ],
         stderr,
     ));

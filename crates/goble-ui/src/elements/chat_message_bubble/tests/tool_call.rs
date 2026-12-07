@@ -279,7 +279,7 @@ fn command_call_shows_the_command_and_its_output() {
             color,
             font_weight,
             ..
-        } if text == "Ran command · cargo test" => Some((*color, *font_weight)),
+        } if text == "Ran command cargo test" => Some((*color, *font_weight)),
         _ => None,
     });
     assert_eq!(
@@ -310,7 +310,7 @@ fn an_expanded_command_draws_its_sticky_header_and_output() {
     let runs = text_runs(&commands);
     assert!(
         runs.iter()
-            .any(|(text, _, _, _)| text.contains("Ran command · cargo test")),
+            .any(|(text, _, _, _)| text.contains("Ran command cargo test")),
         "the tool row names the command it ran, got {runs:?}"
     );
     assert!(
@@ -388,7 +388,7 @@ fn a_users_command_is_still_the_terminal_block() {
     assert!(
         transcript_rows
             .iter()
-            .any(|row| row == "Ran command · cargo test"),
+            .any(|row| row == "Ran command cargo test"),
         "an agent's call draws its own tool row, got {transcript_rows:?}"
     );
     assert_eq!(
@@ -428,7 +428,7 @@ fn read_call_shows_the_filename_not_the_arguments() {
     let (commands, _) = paint_tool_calls_with_run_open(calls, 0);
     let texts = drawn_texts(&commands);
     assert!(
-        texts.iter().any(|t| t == "Read file · lib.rs"),
+        texts.iter().any(|t| t == "Read file") && texts.iter().any(|t| t == "lib.rs"),
         "the opened run's ACTION names the file, got {texts:?}"
     );
     assert!(
@@ -471,7 +471,7 @@ fn folded_read_draws_one_line_then_its_action_row() {
     let (commands, _) = paint_tool_calls_with_run_open(calls, 0);
     let texts = drawn_texts(&commands);
     assert!(
-        texts.iter().any(|t| t == "Read file · lib.rs"),
+        texts.iter().any(|t| t == "Read file") && texts.iter().any(|t| t == "lib.rs"),
         "the opened run's ACTION names the filename, got {texts:?}"
     );
     assert!(
@@ -507,9 +507,14 @@ fn folded_read_draws_one_line_then_its_action_row() {
         })
     };
     assert_eq!(
-        run("Read file · lib.rs"),
+        run("Read file"),
         Some((app.theme.color(ColorToken::Text), FontWeight::Regular)),
         "a file row's ACTION reads primary while its cluster is open"
+    );
+    assert_eq!(
+        run("lib.rs"),
+        Some((app.theme.color(ColorToken::Text), FontWeight::Regular)),
+        "the file's name shares the ACTION's ink"
     );
 }
 
@@ -744,7 +749,7 @@ fn file_actions_state_the_diffstat_in_their_detail() {
     let texts = drawn_texts(&commands);
     let rows = drawn_row_texts(&commands);
     assert!(
-        texts.iter().any(|text| text == "Edited file · new.rs"),
+        texts.iter().any(|text| text == "Edited file") && texts.iter().any(|text| text == "new.rs"),
         "the ACTION names the file's basename, got {texts:?}"
     );
     assert!(
@@ -762,9 +767,13 @@ fn file_actions_state_the_diffstat_in_their_detail() {
     let texts = drawn_texts(&commands);
     let action = texts
         .iter()
-        .find(|text| text.starts_with("Edited file · edit.rs"))
+        .find(|text| text.starts_with("Edited file"))
         .unwrap_or_else(|| panic!("the edit ACTION is drawn, got {commands:?}"));
-    assert_eq!(action, "Edited file · edit.rs");
+    assert_eq!(action, "Edited file");
+    assert!(
+        texts.iter().any(|text| text == "edit.rs"),
+        "the edit ACTION carries the basename next to its type icon, got {texts:?}"
+    );
     assert!(
         texts.iter().any(|text| text.contains("+1/-1")),
         "the status block carries the replacement's +N/-M, got {texts:?}"
@@ -861,7 +870,7 @@ fn clicking_a_command_header_cycles_its_fold() {
     assert!(
         drawn_row_texts(&paint_bubble(&mut bubble, &app))
             .iter()
-            .any(|row| row.contains("Ran command · cargo test")),
+            .any(|row| row.contains("Ran command cargo test")),
         "the opened run draws its command row"
     );
 
@@ -869,7 +878,7 @@ fn clicking_a_command_header_cycles_its_fold() {
     // click reads the row's position from the frame it lands on.
     let click_member = |bubble: &mut ChatMessageBubble| {
         let commands = paint_bubble(bubble, &app);
-        let header = run_origin(&commands, "Ran command · cargo test");
+        let header = run_origin(&commands, "Ran command cargo test");
         click_at(bubble, &app, header + vec2f(2.0, 4.0));
     };
     click_member(&mut bubble);
@@ -970,9 +979,7 @@ fn hovering_a_file_row_shows_its_path_chip() {
                 .commands()
                 .iter()
                 .find_map(|command| match command {
-                    RenderCommand::DrawText { text, origin, .. }
-                        if text == "Read file · lib.rs" =>
-                    {
+                    RenderCommand::DrawText { text, origin, .. } if text == "Read file" => {
                         Some(*origin)
                     }
                     _ => None,
@@ -1544,7 +1551,7 @@ fn an_opened_member_keeps_its_body_inside_the_folded_run() {
     );
     let member = rows
         .iter()
-        .find(|row| row.contains("Ran command · cmd-b"))
+        .find(|row| row.contains("Ran command cmd-b"))
         .unwrap_or_else(|| panic!("the opened member draws its row, got {rows:?}"));
     assert!(
         member.starts_with("Ran command"),
@@ -1675,8 +1682,8 @@ fn two_collapsed_tool_rows_touch_and_an_open_one_keeps_its_gap() {
     // its own detail below; it never reflows the row above it.
     let modes = [ToolDisplayMode::Collapsed, ToolDisplayMode::Expanded];
     let (open, open_height) = paint_tool_calls_with_modes(pending_calls(), Some(&modes));
-    let first = run_origin(&open, "Asking · first");
-    let second = run_origin(&open, "Asking · second");
+    let first = run_origin(&open, "Asking first");
+    let second = run_origin(&open, "Asking second");
     assert!(
         (second.y - first.y - row_height - sm).abs() < 0.5,
         "an open neighbour keeps the collapsed row's gap: {} apart against {} + {}",
@@ -1776,8 +1783,8 @@ fn an_opened_member_inside_an_open_run_draws_no_rail() {
     // The run's header, the folded member beside it, the opened member's row and
     // the body it opened read top to bottom, in that order.
     let header = run_origin(&commands, "Ran 1 command");
-    let folded_row = run_origin(&commands, "Ran command · cmd-a");
-    let member_row = run_origin(&commands, "Ran command · cmd-b");
+    let folded_row = run_origin(&commands, "Ran command cmd-a");
+    let member_row = run_origin(&commands, "Ran command cmd-b");
     // The opened member's body is the one card under the rows.
     let member_body = commands
         .iter()
@@ -1995,11 +2002,11 @@ fn a_double_click_inside_an_opened_member_closes_that_member() {
     );
 }
 
-/// A command row is words and a disclosure arrow, never a glyph or a chrome
-/// icon of its own; the only icons a command body carries are the header's copy
-/// and, while it runs, its stop.
+/// A command row is words and a disclosure arrow, never a tool glyph or a
+/// chrome icon of its own; the only icons a command body carries are the
+/// header's copy and, while it runs, its stop.
 #[test]
-fn command_rows_carry_the_family_glyph_and_body_controls() {
+fn command_rows_carry_no_tool_glyph_and_only_header_controls() {
     let app = AppContext::default();
     for mode in [
         ToolDisplayMode::Collapsed,
@@ -2041,8 +2048,8 @@ fn command_rows_carry_the_family_glyph_and_body_controls() {
         } else {
             assert_eq!(
                 icons,
-                vec!["terminal".to_string(), "copy".to_string()],
-                "the detail adds its copy control under the ACTION glyph"
+                vec!["copy".to_string()],
+                "the detail adds its copy control, not a tool glyph"
             );
         }
     }
@@ -2066,10 +2073,12 @@ fn an_expanded_tool_body_is_a_flat_bordered_card_on_the_rows_origin() {
     let row_x = commands
         .iter()
         .find_map(|command| match command {
-            RenderCommand::DrawIcon { name, origin, .. } if name == "terminal" => Some(origin.x),
+            RenderCommand::DrawText { text, origin, .. } if text.starts_with("Ran command") => {
+                Some(origin.x)
+            }
             _ => None,
         })
-        .expect("the ACTION's family glyph is drawn");
+        .expect("the ACTION's words are drawn");
     let card = commands
         .iter()
         .find_map(|command| match command {
@@ -2150,18 +2159,15 @@ fn a_cluster_member_and_its_body_indent_under_the_cluster_row() {
             .unwrap_or_else(|| panic!("{needle:?} is drawn"))
     };
     let header = x_of("Ran 2 commands");
-    let member = x_of("Ran command · cmd-b");
-    // The ACTION's text starts after its 13 pt family glyph and its 6 pt gap.
-    const ICON_ADVANCE: f32 = 13.0 + 6.0;
+    let member = x_of("Ran command cmd-b");
+    // The ACTION starts at the member's indent; no tool glyph leads it.
     assert!(
-        (member - header - crate::elements::chat_typography::BODY_INDENT - ICON_ADVANCE).abs()
-            < 0.5,
+        (member - header - crate::elements::chat_typography::BODY_INDENT).abs() < 0.5,
         "the cluster member's ACTION indents under its header, got {member} against {header}"
     );
-    let folded = x_of("Ran command · cmd-c");
+    let folded = x_of("Ran command cmd-c");
     assert!(
-        (folded - header - crate::elements::chat_typography::BODY_INDENT - ICON_ADVANCE).abs()
-            < 0.5,
+        (folded - header - crate::elements::chat_typography::BODY_INDENT).abs() < 0.5,
         "an opened member's following folded member stays in the cluster, got {folded} against {header}"
     );
     let card = commands
@@ -2174,7 +2180,7 @@ fn a_cluster_member_and_its_body_indent_under_the_cluster_row() {
         })
         .expect("the opened member's body card is drawn");
     assert!(
-        (card.min_x() - (member - ICON_ADVANCE)).abs() < 0.5,
+        (card.min_x() - member).abs() < 0.5,
         "the member's body card starts on its own row, got {} against {member}",
         card.min_x()
     );
@@ -2210,11 +2216,7 @@ fn a_hovered_tool_row_paints_a_rounded_card_hover() {
     let text_x = commands
         .iter()
         .find_map(|command| match command {
-            RenderCommand::DrawText { text, origin, .. }
-                if text.starts_with("Read file · lib.rs") =>
-            {
-                Some(origin.x)
-            }
+            RenderCommand::DrawText { text, origin, .. } if text == "Read file" => Some(origin.x),
             _ => None,
         })
         .expect("the row is drawn");
@@ -2444,7 +2446,7 @@ fn a_command_body_scrolls_under_its_sticky_header() {
         .layout(constraint, &mut LayoutContext::default(), &app)
         .y;
     let before = paint_bubble_at(&mut bubble, &app, 400.0);
-    let header_before = run_origin(&before, "Command");
+    let header_before = run_origin(&before, "cargo test -p goble-ui");
     let line_before = run_origin(&before, "output line 5");
     let card_before = before
         .iter()
@@ -2456,7 +2458,7 @@ fn a_command_body_scrolls_under_its_sticky_header() {
         })
         .expect("the command card is drawn");
     assert!(
-        card_before.height() >= crate::elements::chat_typography::CARD_MAX_INNER_HEIGHT,
+        card_before.height() >= super::super::tool_body::DETAIL_BLOCK_HEIGHT,
         "the output viewport keeps its own capped scroll, got {card_before:?}"
     );
 
@@ -2479,7 +2481,7 @@ fn a_command_body_scrolls_under_its_sticky_header() {
 
     bubble.layout(constraint, &mut LayoutContext::default(), &app);
     let after = paint_bubble_at(&mut bubble, &app, 400.0);
-    let header_after = run_origin(&after, "Command");
+    let header_after = run_origin(&after, "cargo test -p goble-ui");
     let line_after = run_origin(&after, "output line 5");
     assert!(
         (header_after.y - header_before.y).abs() < 0.5,
@@ -2605,7 +2607,7 @@ fn a_command_body_keeps_the_wheel_out_of_the_transcript() {
         .finish();
 
     let before = render_element(&mut page, vec2f(400.0, 300.0), &app);
-    let header_before = run_origin(&before, "Command");
+    let header_before = run_origin(&before, "cargo test -p goble-ui");
     let line_before = run_origin(&before, "output line 5");
     let mut event_ctx = crate::elements::EventContext::default();
     page.dispatch_event(
@@ -2630,7 +2632,7 @@ fn a_command_body_keeps_the_wheel_out_of_the_transcript() {
     );
 
     let after = render_element(&mut page, vec2f(400.0, 300.0), &app);
-    let header_after = run_origin(&after, "Command");
+    let header_after = run_origin(&after, "cargo test -p goble-ui");
     let line_after = run_origin(&after, "output line 5");
     assert!(
         (header_after.y - header_before.y).abs() < 0.5,
@@ -2679,7 +2681,7 @@ fn a_finished_tool_run_reads_as_worked_for_then_phases_then_calls() {
     let header = run_origin(&commands, "Worked for 38s");
     let explore = run_origin(&commands, "Explored 1 file");
     let command = run_origin(&commands, "Ran 1 command");
-    let child = run_origin(&commands, "Ran command · cargo test");
+    let child = run_origin(&commands, "Ran command cargo test");
     let indent = crate::elements::chat_typography::BODY_INDENT;
     assert!(
         (explore.x - header.x - indent).abs() < 0.5,
@@ -2690,7 +2692,7 @@ fn a_finished_tool_run_reads_as_worked_for_then_phases_then_calls() {
         "every L2 phase shares the same indent, got {command:?}"
     );
     assert!(
-        (child.x - header.x - indent * 2.0 - (13.0 + 6.0)).abs() < 0.5,
+        (child.x - header.x - indent * 2.0).abs() < 0.5,
         "L3 calls indent under their phase, got {child:?} against {header:?}"
     );
     assert!(
@@ -2759,7 +2761,7 @@ fn the_three_levels_expand_and_collapse_independently() {
     let opened = paint_bubble(&mut bubble, &app);
     assert!(drawn(&opened, "Ran 1 command"), "L1 reveals L2: {opened:?}");
     assert!(
-        !drawn(&opened, "Ran command · cargo test"),
+        !drawn(&opened, "Ran command cargo test"),
         "L1 must not open L2's calls: {opened:?}"
     );
 
@@ -2768,7 +2770,7 @@ fn the_three_levels_expand_and_collapse_independently() {
     click(&mut bubble, phase + vec2f(8.0, 4.0));
     let expanded = paint_bubble(&mut bubble, &app);
     assert!(
-        drawn(&expanded, "Ran command · cargo test"),
+        drawn(&expanded, "Ran command cargo test"),
         "L2 reveals its L3 calls: {expanded:?}"
     );
     assert!(drawn(&expanded, "Worked for 5s") && drawn(&expanded, "Ran 1 command"));
@@ -2777,7 +2779,7 @@ fn the_three_levels_expand_and_collapse_independently() {
     click(&mut bubble, phase + vec2f(8.0, 4.0));
     let phase_closed = paint_bubble(&mut bubble, &app);
     assert!(
-        drawn(&phase_closed, "Ran 1 command") && !drawn(&phase_closed, "Ran command · cargo test"),
+        drawn(&phase_closed, "Ran 1 command") && !drawn(&phase_closed, "Ran command cargo test"),
         "closing L2 leaves L1 open: {phase_closed:?}"
     );
 
@@ -2785,7 +2787,7 @@ fn the_three_levels_expand_and_collapse_independently() {
     click(&mut bubble, header + vec2f(8.0, 4.0));
     let closed = paint_bubble(&mut bubble, &app);
     assert!(
-        !drawn(&closed, "Ran 1 command") && !drawn(&closed, "Ran command · cargo test"),
+        !drawn(&closed, "Ran 1 command") && !drawn(&closed, "Ran command cargo test"),
         "closing L1 hides every level below it: {closed:?}"
     );
 }
@@ -2888,7 +2890,9 @@ fn a_running_run_stays_compact_and_follows_the_live_action() {
             match command {
                 // The ACTION row's own right-clip is full-width and is not the
                 // sweep; the shimmer's soft/core windows are narrower.
-                RenderCommand::ClipRect(rect) if rect.width() < 300.0 => {
+                RenderCommand::ClipRect(rect)
+                    if rect.width() < 200.0 && (rect.height() - 24.0).abs() < 0.01 =>
+                {
                     window = Some(rect.min_x())
                 }
                 RenderCommand::PopClip => window = None,
@@ -2914,7 +2918,8 @@ fn a_running_run_stays_compact_and_follows_the_live_action() {
     assert!(
         !still.iter().any(|command| matches!(
             command,
-            RenderCommand::ClipRect(rect) if rect.width() < 300.0
+            RenderCommand::ClipRect(rect)
+                if rect.width() < 200.0 && (rect.height() - 24.0).abs() < 0.01
         )),
         "reduced motion draws no sweep window"
     );
@@ -2995,7 +3000,8 @@ fn reduced_motion_keeps_running_glyphs_still_in_dark_and_light() {
         assert!(
             !still.iter().any(|command| matches!(
                 command,
-                RenderCommand::ClipRect(rect) if rect.width() < 300.0
+                RenderCommand::ClipRect(rect)
+                if rect.width() < 200.0 && (rect.height() - 24.0).abs() < 0.01
             )),
             "reduced motion draws no highlight window"
         );
@@ -3148,19 +3154,21 @@ fn a_combined_phase_line_groups_reads_and_searches() {
         })
         .collect();
     assert!(
-        opened_texts.iter().any(|text| *text == "Read file · a.rs")
+        opened_texts.iter().any(|text| *text == "Read file")
+            && opened_texts.iter().any(|text| *text == "a.rs")
             && opened_texts
                 .iter()
-                .any(|text| text.starts_with("Searched · fn")),
+                .any(|text| text.starts_with("Searched fn")),
         "opening the phase reveals its L3 calls: {opened_texts:?}"
     );
     // Keep the key binding compiled as the app-owned phase identity.
     let _ = phase_key;
 }
 
-/// The ACTION contract, one row per tool family: icon + short verb + at most
-/// one short subject. The subject is a basename, host or first token — never
-/// the full path, command or argument payload.
+/// The ACTION contract, one row per tool family: a short verb plus at most one
+/// short subject, with a file-type icon only immediately before a filename. The
+/// subject is a basename, host or first token — never the full path, command or
+/// argument payload.
 #[test]
 fn every_tool_family_maps_to_its_short_action_line() {
     use super::super::tool_call::action_line_for;
@@ -3169,98 +3177,98 @@ fn every_tool_family_maps_to_its_short_action_line() {
         (
             "read_file",
             serde_json::json!({ "path": "/home/u/project/src/panel.rs" }),
-            "Reading file · panel.rs",
-            "Read file · panel.rs",
+            "Reading file panel.rs",
+            "Read file panel.rs",
         ),
         (
             "write_file",
             serde_json::json!({ "path": "crates/goble-ui/src/theme.rs", "content": "x" }),
-            "Editing file · theme.rs",
-            "Edited file · theme.rs",
+            "Editing file theme.rs",
+            "Edited file theme.rs",
         ),
         (
             "edit_file",
             serde_json::json!({ "path": "theme.rs", "old_text": "a", "new_text": "b" }),
-            "Editing file · theme.rs",
-            "Edited file · theme.rs",
+            "Editing file theme.rs",
+            "Edited file theme.rs",
         ),
         (
             "delete_file",
             serde_json::json!({ "path": "src/old.rs" }),
-            "Deleting file · old.rs",
-            "Deleted file · old.rs",
+            "Deleting file old.rs",
+            "Deleted file old.rs",
         ),
         (
             "run_command",
             serde_json::json!({ "command": "cargo test -p goble-ui --lib" }),
-            "Running command · cargo test",
-            "Ran command · cargo test",
+            "Running command cargo test",
+            "Ran command cargo test",
         ),
         (
             "grep",
             serde_json::json!({ "pattern": "TODO", "path": "crates" }),
-            "Searching · TODO",
-            "Searched · TODO",
+            "Searching TODO",
+            "Searched TODO",
         ),
         (
             "web_search",
             serde_json::json!({ "query": "async rust" }),
-            "Searching web · async",
-            "Searched web · async",
+            "Searching web async",
+            "Searched web async",
         ),
         (
             "web_fetch",
             serde_json::json!({ "url": "https://example.com/docs/page?q=1" }),
-            "Fetching · example.com",
-            "Fetched · example.com",
+            "Fetching example.com",
+            "Fetched example.com",
         ),
         (
             "list_dir",
             serde_json::json!({ "path": "/home/u/project/src" }),
-            "Listing · src",
-            "Listed · src",
+            "Listing src",
+            "Listed src",
         ),
         (
             "read_file",
             serde_json::json!({ "path": "/home/u/.grok/skills/deploy/SKILL.md" }),
-            "Reading skill · deploy",
-            "Read skill · deploy",
+            "Reading skill deploy",
+            "Read skill deploy",
         ),
         (
             "memory_search",
             serde_json::json!({ "query": "release notes" }),
-            "Searching memory · release",
-            "Searched memory · release",
+            "Searching memory release",
+            "Searched memory release",
         ),
         (
             "search_tool",
             serde_json::json!({ "query": "postgres server" }),
-            "Searching tools · postgres",
-            "Searched tools · postgres",
+            "Searching tools postgres",
+            "Searched tools postgres",
         ),
         (
             "use_tool",
             serde_json::json!({ "name": "save_issue", "input": { "title": "Bug" } }),
-            "Calling tool · save_issue",
-            "Called tool · save_issue",
+            "Calling tool save_issue",
+            "Called tool save_issue",
         ),
         (
             "ask_user",
             serde_json::json!({ "question": "Which environment?" }),
-            "Asking · Which",
-            "Asked · Which",
+            "Asking Which",
+            "Asked Which",
         ),
         (
             "run_agent",
             serde_json::json!({ "description": "map the call sites" }),
-            "Agent · map",
-            "Agent · map",
+            "Agent map",
+            "Agent map",
         ),
         (
             "list_entities",
             serde_json::json!({ "kind": "agent" }),
-            "List Entities · agent",
-            "List Entities · agent",
+            "List Entities agent",
+            "List Entities agent",
         ),
         (
             "update_plan",
@@ -3285,6 +3293,171 @@ fn every_tool_family_maps_to_its_short_action_line() {
         );
         assert_eq!(action_line_for(&call, false), finished, "{name} finished");
     }
+}
+
+/// GD: the ACTION row has no leading tool-type glyph and no `·` between verb
+/// and subject. A file family draws its own type icon between the verb and the
+/// basename, and the chevron follows the text instead of the row's far edge.
+#[test]
+fn action_rows_drop_the_tool_glyph_and_dot_and_place_the_chevron_after_the_text() {
+    let app = AppContext::default();
+
+    // A non-file family: one run of words, no glyph at all.
+    let (commands, _) = paint_tool_calls_with_run_open(
+        vec![call(
+            "run_command",
+            r#"{"command":"cargo test"}"#,
+            ToolCallStatus::Finished,
+            Some("ok"),
+        )],
+        0,
+    );
+    let texts = drawn_texts(&commands);
+    assert!(
+        texts.iter().any(|text| text == "Ran command cargo test"),
+        "the command action reads verb + subject with no dot, got {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|text| text.contains('·')),
+        "the command action draws no separator dot, got {texts:?}"
+    );
+    let tool_icons: Vec<String> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawIcon { name, .. } if !name.starts_with("chevron-") => {
+                Some(name.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        tool_icons.is_empty(),
+        "a non-file action draws no tool-type glyph, got {tool_icons:?}"
+    );
+
+    let text_run = |commands: &[RenderCommand], needle: &str| {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText {
+                    text,
+                    origin,
+                    font_size,
+                    font_weight,
+                    font_family,
+                    font_italic,
+                    ..
+                } if text == needle => Some((
+                    *origin,
+                    *font_size,
+                    *font_weight,
+                    *font_family,
+                    *font_italic,
+                )),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the {needle:?} run is drawn"))
+    };
+    let chevron_x = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawIcon { name, origin, .. } if name == "chevron-right" => {
+                Some(origin.x)
+            }
+            _ => None,
+        })
+        .expect("the action's chevron is drawn");
+    let (origin, size, weight, family, italic) = text_run(&commands, "Ran command cargo test");
+    let width = crate::platform::text_atlas::advance_width(
+        "Ran command cargo test",
+        size,
+        weight,
+        family,
+        italic,
+    );
+    let gap = chevron_x - (origin.x + width);
+    assert!(
+        (0.0..=8.0).contains(&gap),
+        "the chevron sits immediately after the text, got a {gap} pt gap"
+    );
+    assert!(
+        chevron_x < 300.0,
+        "a short action's chevron is not pinned to the far right, got x {chevron_x}"
+    );
+
+    // A file family: the type icon is between the verb and the name, never at
+    // the row start.
+    let (commands, _) = paint_tool_calls_with_run_open(
+        vec![call(
+            "read_file",
+            r#"{"path":"src/lib.rs"}"#,
+            ToolCallStatus::Finished,
+            Some("fn main() {}"),
+        )],
+        0,
+    );
+    let verb = text_run(&commands, "Read file").0;
+    let name = text_run(&commands, "lib.rs").0;
+    let icon = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawImage { source, rect, .. } if source == "file-type:file-rust" => {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .expect("the file's own type icon is drawn");
+    assert!(
+        icon.min_x() > verb.x,
+        "the file icon follows the verb, got icon {} against verb {}",
+        icon.min_x(),
+        verb.x
+    );
+    assert!(
+        icon.max_x() <= name.x + 0.5,
+        "the file icon is immediately before the name, got icon end {} against name {}",
+        icon.max_x(),
+        name.x
+    );
+}
+
+/// A very long action that is clipped still keeps its chevron right after the
+/// visible clipped text, inside the row's right edge.
+#[test]
+fn a_clipped_action_keeps_its_chevron_at_the_clip_edge() {
+    let long = "a".repeat(512);
+    let call = call(
+        "list_entities",
+        &format!(r#"{{"kind":"{long}"}}"#),
+        ToolCallStatus::Finished,
+        Some("1 entity"),
+    );
+    let (commands, _) = paint_tool_calls_in_width(vec![call], ToolDisplayMode::Collapsed, 260.0);
+    let clip = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::ClipRect(rect) if (rect.height() - 24.0).abs() < 0.01 => Some(*rect),
+            _ => None,
+        })
+        .expect("the action paints under its one-line clip");
+    let chevron_x = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawIcon { name, origin, .. } if name == "chevron-right" => {
+                Some(origin.x)
+            }
+            _ => None,
+        })
+        .expect("the clipped action still draws its chevron");
+    assert!(
+        chevron_x >= clip.max_x() && chevron_x <= clip.max_x() + 8.0,
+        "the chevron follows the visible clipped text at {:?}, got x {chevron_x}",
+        clip
+    );
+    assert!(
+        chevron_x < 260.0,
+        "the chevron stays inside the row, got x {chevron_x}"
+    );
 }
 
 /// A very long ACTION stays one fixed 24 pt line and is clipped on the right:
@@ -3340,14 +3513,14 @@ fn a_very_long_action_is_one_fixed_clipped_line() {
     // The line is painted once, however long the subject is.
     let action_rows = drawn_row_texts(&expanded)
         .into_iter()
-        .filter(|row| row.starts_with("List Entities · "))
+        .filter(|row| row.starts_with("List Entities "))
         .count();
     assert_eq!(action_rows, 1, "the long ACTION is one run, not wrapped");
 }
 
-/// The expanded detail owns the full request and result: the whole command,
-/// stdout, stderr, exit code and status each in their own block. A narrow pane
-/// never widens the ACTION above it.
+/// The expanded detail owns the full command and result: the command header,
+/// stdout, stderr, exit code and status, with no `Command`/`Output`/`Stderr`
+/// captions between them. A narrow pane never widens the ACTION above it.
 #[test]
 fn expanded_detail_keeps_the_full_command_output_stderr_and_status() {
     let command = "cargo test -p goble-ui --lib -- --nocapture --test-threads=1";
@@ -3378,17 +3551,23 @@ fn expanded_detail_keeps_the_full_command_output_stderr_and_status() {
         "the whole stdout is present, got {rows:?}"
     );
     assert!(
-        rows.iter().any(|row| row.contains("unused variable")),
-        "the stderr block is drawn separately, got {rows:?}"
+        rows.join(" ").contains("unused variable"),
+        "the stderr content is drawn in the output block, got {rows:?}"
     );
     assert!(
         rows.iter().any(|row| row.contains("exit code: 0")),
-        "the status block states the exit code, got {rows:?}"
+        "the footer states the exit code, got {rows:?}"
     );
     assert!(
         rows.iter().any(|row| row.contains("status: done")),
-        "the status block states the outcome, got {rows:?}"
+        "the footer states the outcome, got {rows:?}"
     );
+    for caption in ["Command", "Output", "Stderr", "Status"] {
+        assert!(
+            !rows.iter().any(|row| row == caption),
+            "the command detail draws no {caption:?} section caption, got {rows:?}"
+        );
+    }
 }
 
 /// The three-level compact chain keeps every line to one row in both themes:

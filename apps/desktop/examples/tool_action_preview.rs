@@ -1,7 +1,8 @@
 //! Headless previews of the tool ACTION contract and its expanded detail:
-//! a very long action clipped to one fixed row, the per-tool action mapping,
-//! the full request/output/stderr/status blocks, and the three-level compact
-//! chain staying one line.
+//! a very long action clipped to one fixed row, the per-tool action mapping
+//! (file icon by the filename, no tool glyph elsewhere), the command header and
+//! output without section captions, and the three-level compact chain staying
+//! one line.
 //!
 //! Usage: cargo run -p goble-app --example tool_action_preview
 //! Output: docs/design/previews/tool-action-*-{dark,light}.png
@@ -141,8 +142,9 @@ fn mapping_calls(root: &Path) -> Vec<ToolCall> {
     ]
 }
 
-/// A command's expanded detail: the whole command, stdout, stderr, exit code
-/// and status each in their own block with its own scroll.
+/// A command's expanded detail: the one-line command header, stdout and stderr
+/// in the output block directly beneath it, and the exit-code/status footer —
+/// no `Command`/`Output`/`Stderr` captions.
 fn detail_calls() -> Vec<ToolCall> {
     let result = serde_json::json!({
         "stdout": (1..=18)
@@ -317,8 +319,8 @@ fn main() -> anyhow::Result<()> {
         )?;
         println!("wrote {}", mapping_path.display());
 
-        // 1418: the expanded detail under a command ACTION: request, output,
-        // stderr, exit code and status, each block scrolling on its own.
+        // 1418/1434: the expanded detail under a command ACTION: the command
+        // header, its output directly beneath, and the status/exit footer.
         let calls = detail_calls();
         let detail_key = tool_fold_key(&calls[0], 0);
         let mut detail = seeded_view(
@@ -327,7 +329,10 @@ fn main() -> anyhow::Result<()> {
             &root,
             vec![
                 user("Run the pane tests and show me what failed."),
-                assistant(calls, "The run failed; the detail keeps every block."),
+                assistant(
+                    calls,
+                    "The run failed; the detail keeps the command, output and exit status.",
+                ),
             ],
             HashMap::from([(detail_key, ToolDisplayMode::Expanded)]),
         );

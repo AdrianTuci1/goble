@@ -58,14 +58,14 @@ work-thread casing **10**, hover band **6**, Review pill **7**.
 | 06 / 27 | **Tool run — expanded** | Parent opened to the real member row at the 22 pt indent. | [dark](chat-components/tool-run-expanded-dark.png) · [light](chat-components/tool-run-expanded-light.png) | 1000 × 704 |
 | 07 / 28 | **Tool call — standalone** | Spawn row that ends a run: verb, name, chevron. | [dark](chat-components/tool-call-generic-dark.png) · [light](chat-components/tool-call-generic-light.png) | 1000 × 652 |
 | 08 / 29 | **Tool call — expanded body** | Standalone row over the bordered result card. | [dark](chat-components/tool-call-expanded-dark.png) · [light](chat-components/tool-call-expanded-light.png) | 1000 × 772 |
-| 09 / 30 | **Tool call — file row** | File-type icon, filename and recorded +/− counts. | [dark](chat-components/tool-call-file-dark.png) · [light](chat-components/tool-call-file-light.png) | 1000 × 652 |
+| 09 / 30 | **Tool call — file row** | File-type icon between verb and filename, plus recorded +/− counts. | [dark](chat-components/tool-call-file-dark.png) · [light](chat-components/tool-call-file-light.png) | 1000 × 652 |
 | 10 / 31 | **Terminal command — running** | Prompt + cwd, `❯` command, output, hover copy/filter. | [dark](chat-components/terminal-command-running-dark.png) · [light](chat-components/terminal-command-running-light.png) | 1000 × 871 |
 | 11 / 32 | **Terminal command — done** | Same block after success; the running pole is gone. | [dark](chat-components/terminal-command-done-dark.png) · [light](chat-components/terminal-command-done-light.png) | 1000 × 851 |
 | 12 / 33 | **Terminal command — error** | Error wash at alpha 22 and the 3 pt Error pole. | [dark](chat-components/terminal-command-failed-dark.png) · [light](chat-components/terminal-command-failed-light.png) | 1000 × 831 |
 | 13 / 34 | **Terminal command — prompt** | A shell prompt replaces the plain working-directory label. | [dark](chat-components/terminal-command-prompt-dark.png) · [light](chat-components/terminal-command-prompt-light.png) | 1000 × 831 |
-| 14 / 35 | **Bash output — multi-line** | Captured stdout in the command card with done chip and copy. | [dark](chat-components/bash-output-multiline-dark.png) · [light](chat-components/bash-output-multiline-light.png) | 1000 × 1066 |
-| 15 / 36 | **Bash output — wrapping** | One over-wide stdout line wraps at the card content width. | [dark](chat-components/bash-output-wrapping-dark.png) · [light](chat-components/bash-output-wrapping-light.png) | 1000 × 982 |
-| 16 / 37 | **Bash output — stderr** | Captured stderr, failed chip and the exit-code line. | [dark](chat-components/bash-output-stderr-dark.png) · [light](chat-components/bash-output-stderr-light.png) | 1000 × 1078 |
+| 14 / 35 | **Bash output — multi-line** | One-line command header, stdout below it, done/exit footer. | [dark](chat-components/bash-output-multiline-dark.png) · [light](chat-components/bash-output-multiline-light.png) | 1000 × 1066 |
+| 15 / 36 | **Bash output — wrapping** | One over-wide stdout line wraps in the output block. | [dark](chat-components/bash-output-wrapping-dark.png) · [light](chat-components/bash-output-wrapping-light.png) | 1000 × 982 |
+| 16 / 37 | **Bash output — stderr** | stdout + stderr in one block, failed/exit footer. | [dark](chat-components/bash-output-stderr-dark.png) · [light](chat-components/bash-output-stderr-light.png) | 1000 × 1078 |
 | 17 / 38 | **Plan — artifact card** | Real plan card: glyph, title and description text column. | [dark](chat-components/plan-card-dark.png) · [light](chat-components/plan-card-light.png) | 1000 × 790 |
 | 18 / 39 | **Plan — checklist folded** | Elapsed, status mark and `done / total steps`. | [dark](chat-components/plan-checklist-collapsed-dark.png) · [light](chat-components/plan-checklist-collapsed-light.png) | 1000 × 684 |
 | 19 / 40 | **Plan — checklist expanded** | Real step rows with done / active / pending marks. | [dark](chat-components/plan-checklist-expanded-dark.png) · [light](chat-components/plan-checklist-expanded-light.png) | 1000 × 946 |
@@ -87,13 +87,13 @@ no fifth status value, so there is no separate stopped glyph or colour.
 | Measurement | Value | Source |
 | --- | --- | --- |
 | Row type | **14 pt / 400**, line **24** | `chat_typography::BODY_SIZE 14`, `BODY_LH 24/14` |
-| Disclosure chevron | **12 pt**, **6 pt** gap | `verb_group_header` / `tool_call_header` |
+| Disclosure chevron | **12 pt**, **6 pt** after the visible text | `verb_group_header` / `tool_call_header` |
 | Parent ↔ member gap | **2 pt** | run block spacing |
 | Member indent | **22 pt** | `chat_typography::BODY_INDENT` |
 | Transcript band inset | **16 pt** horizontal, **10 pt** vertical | `BAND_PADDING_X/Y` |
 | Row / lane width | **728 pt** inside a **760 pt** lane | `760 − 2 × 16` |
 | Hover band | inset **6 / 4**, radius **6** | `tool_row_hover_inset`, `HoverRow` |
-| File row icon | **14 pt**, **6 pt** gap | `file_tool_header` |
+| File row icon | **14 pt**, between the verb and the basename | `file_action_icon` |
 | Body gap | **4 pt** | `single_call_column` spacing |
 | Body card | border **1 pt**, radius **16 pt** | `tool_body_card`, `chat_typography::card_radius` |
 | Body padding | **12 / 12 / 16 / 12** | `chat_typography::CARD_PADDING` |
@@ -116,14 +116,16 @@ same slugs with `-light`.
 
 Every tool call draws one **ACTION** line with a fixed **24 pt** row height:
 
-- icon (the family glyph at **13 pt**, or the file's own coloured type icon at
-  **14 pt**) + **6 pt** gap;
 - a short verb — present tense while running, past tense once settled;
-- at most one short subject, separated by ` ·`;
+- at most one short subject, separated from the verb by a space (no `·` dot);
+- a **file family** draws the file's own coloured type icon at **14 pt** between
+  the verb and the basename, immediately before the name. No other family draws
+  a tool-type glyph, so nothing leads the row;
 - the line is laid out on one line and **clipped on the right** inside the
   hover chip. There is no wrap, no second line, no ellipsis at the clip edge and
   no spill past the chip. Hover and the expanded state never change the ACTION's
-  height; the chevron stays pinned at the trailing edge.
+  height; the **12 pt chevron sits immediately after the visible text**, not at
+  the far right of the row, and stays 2 pt above the text's optical centre.
 - the subject is a **basename, host or first token**, never a full path, command
   line, JSON payload or result. A command keeps its program and first plain
   argument (`cargo test`); everything else is measured/scrollable detail.
@@ -133,50 +135,61 @@ Every tool call draws one **ACTION** line with a fixed **24 pt** row height:
 `crates/goble-ui/src/elements/chat_message_bubble/tool_call.rs` is the single
 implementation (`tool_action`, `ActionClip`, `TOOL_ACTION_HEIGHT`).
 
-| Family | Icon | Running verb | Settled verb | Subject | Expanded detail blocks |
+| Family | File icon | Running verb | Settled verb | Subject | Expanded detail blocks |
 | --- | --- | --- | --- | --- | --- |
 | `read_file` / `read` | file-type icon | `Reading file` | `Read file` | basename | Path · File content · Status |
 | `write_file` / `write` | file-type icon | `Editing file` | `Edited file` | basename | Path · Diff/result · Status |
 | `edit_file` / `edit` | file-type icon | `Editing file` | `Edited file` | basename | Path · Diff · Status (+A/−D) |
-| `delete_file` | `trash-02` | `Deleting file` | `Deleted file` | basename | Path · Diff/result · Status |
-| `run_command` / `bash` | `terminal` | `Running command` | `Ran command` | program + first token | Command · Output · Stderr · Status/exit |
-| `grep` / `search` | `search` | `Searching` | `Searched` | first token of the pattern | Query · Matches · Status |
-| `web_search` | `globe` | `Searching web` | `Searched web` | first query token | Query · Matches · Status |
-| `web_fetch` / `fetch` | `globe` | `Fetching` | `Fetched` | URL host | URL · Result · Status |
-| `list_dir` / `ls` | `folder` | `Listing` | `Listed` | basename | Path · Result · Status |
-| `skill` (a `SKILL.md` read) | `sparkle` | `Reading skill` | `Read skill` | skill name | Path · File content · Status |
-| `memory_search` | `database` | `Searching memory` | `Searched memory` | first query token | Query · Matches · Status |
-| `search_tool` | `tools` | `Searching tools` | `Searched tools` | first query token | Query · Result · Status |
-| `use_tool` | `plug` | `Calling tool` | `Called tool` | tool name | Arguments · Result · Status |
-| `ask_user` | `message-chat-square` | `Asking` | `Asked` | first question token | Question · Answer · Status |
-| `create_agent` / `run_agent` | `robot` | `Agent` | `Agent` | first description token | Agent/result · Status |
-| unclaimed tool (`list_entities`, …) | `tools` | display name | display name | first string argument token | Arguments · Result · Status |
-| plan tool (`update_plan`, `todo_write`, …) | `timeline` | `Plan` | `Plan` | — | the plan card is the detail |
+| `delete_file` | file-type icon | `Deleting file` | `Deleted file` | basename | Path · Diff/result · Status |
+| `run_command` / `bash` | — | `Running command` | `Ran command` | program + first token | command header · output · status/exit footer |
+| `grep` / `search` | — | `Searching` | `Searched` | first token of the pattern | Query · Matches · Status |
+| `web_search` | — | `Searching web` | `Searched web` | first query token | Query · Matches · Status |
+| `web_fetch` / `fetch` | — | `Fetching` | `Fetched` | URL host | URL · Result · Status |
+| `list_dir` / `ls` | — | `Listing` | `Listed` | basename | Path · Result · Status |
+| `skill` (a `SKILL.md` read) | — | `Reading skill` | `Read skill` | skill name | Path · File content · Status |
+| `memory_search` | — | `Searching memory` | `Searched memory` | first query token | Query · Matches · Status |
+| `search_tool` | — | `Searching tools` | `Searched tools` | first query token | Query · Result · Status |
+| `use_tool` | — | `Calling tool` | `Called tool` | tool name | Arguments · Result · Status |
+| `ask_user` | — | `Asking` | `Asked` | first question token | Question · Answer · Status |
+| `create_agent` / `run_agent` | — | `Agent` | `Agent` | first description token | Agent/result · Status |
+| unclaimed tool (`list_entities`, …) | — | display name | display name | first string argument token | Arguments · Result · Status |
+| plan tool (`update_plan`, `todo_write`, …) | — | `Plan` | `Plan` | — | the plan card is the detail |
 
 ### EXPANDED detail contract
 
 The detail is a **separate card under the ACTION**, never part of the action
-chip. It is composed of blocks, each with its own caption and its own capped
-scroll region (`DETAIL_BLOCK_HEIGHT = 128 pt`):
+chip. Most families compose blocks with their own caption and capped scroll
+region (`DETAIL_BLOCK_HEIGHT = 128 pt`):
 
-1. **Request** — the full path, arguments, URL, query or command, wrapped inside
-   the card. Never the shortened ACTION subject.
-2. **Content** — the family's own block: `Command`/`Output` for a command,
-   `Diff` for a mutation, `File content` for a read, `Matches`/`Result`/`Answer`
-   for the others. A structured result's `stdout` is used when present.
+1. **Request** — the full path, arguments, URL or query, wrapped inside the
+   card. Never the shortened ACTION subject.
+2. **Content** — `Diff` for a mutation, `File content` for a read,
+   `Matches`/`Result`/`Answer` for the others. A structured result's `stdout`
+   is used when present.
 3. **Stderr** — only when the result carries a separate stderr field.
 4. **Status** — `status: running|done|failed`, the exit code when the result
    states one, the timing when present, and the `+A/−D` diffstat for a mutation.
 
+**Run-command is the exception and draws no captions.** Its card is the command
+line as a **one-line mono header** (GB clipping: fixed height, right-clipped,
+never wrapped; the copy control and, while running, stop sit at the trailing
+edge), then the **output block directly beneath it** — stdout and any stderr in
+one scrollable, wrapping body — and finally the **status/exit-code footer**. The
+`Command`, `Output` and `Stderr` section labels are not drawn. The same
+command-over-output shape is used by the in-chat terminal command card.
+
 Long blocks scroll vertically; long lines wrap inside the card. Neither ever
 widens or grows the ACTION row above. Command copy/stop controls live in the
-Request block's caption row.
+command header.
 
 **Preview evidence:** `docs/design/previews/tool-action-long-{dark,light}.png`
-(a very long action clipped, full path/content detail),
-`tool-action-detail-{dark,light}.png` (command/output/stderr/exit/status),
-`tool-action-mapping-{dark,light}.png` (per-family ACTION rows) and
-`tool-action-chain-{dark,light}.png` (L1 + three L2 groups one line each).
+(a very long action clipped, the full file path/content detail),
+`tool-action-detail-{dark,light}.png` (command header, output, exit code and
+status footer with no section captions),
+`tool-action-mapping-{dark,light}.png` (per-family ACTION rows: file icon by the
+filename, no tool glyph elsewhere) and
+`tool-action-chain-{dark,light}.png` (L1 + three L2 groups one line each, the
+chevron following each label).
 
 ## 2. Terminal command
 
@@ -185,10 +198,13 @@ composed in the transcript through `ChatMessageBubble::terminal_plumbing`.
 
 The chat's terminal section carries one mono prompt row (working directory or
 the shell's own prompt, branch, duration), then the real `❯` command line and
-its output. Copy and filter are hover-only controls; the catalog specimens
-paint the real hover state so the controls are visible. A running block stands
-a 3 pt accent pole on the left edge; a failed block washes the whole section in
-`Error` at alpha 22 and stands the pole in the Error token.
+its output. The section is command-plus-output only: no `Command`/`Output`
+caption is drawn between them. The in-chat terminal command card follows the
+same rule, with its command header clipped to one mono line. Copy and filter are
+hover-only controls; the catalog specimens paint the real hover state so the
+controls are visible. A running block stands a 3 pt accent pole on the left
+edge; a failed block washes the whole section in `Error` at alpha 22 and stands
+the pole in the Error token.
 
 | Measurement | Value | Source |
 | --- | --- | --- |
@@ -211,25 +227,25 @@ States: [running](chat-components/terminal-command-running-dark.png),
 Source: `crates/goble-ui/src/elements/chat_message_bubble/{tool_body,tool_call}.rs`
 (the expanded execute card), with output lines from `terminal_block/{data,line}.rs`.
 
-The command stays in the card's sticky header with its status chip and copy
-control; captured stdout/stderr flows in the 11 pt mono viewport below a 1 pt
-divider. One over-wide line wraps inside the card's content width (the card
-uses an inline text flow, not a clip), and the viewport scrolls after 236 pt.
-There is no separate exit-code footer: a harness result's exit code is the
-final captured output line (`exit code: 0` / `exit code: 101`).
+The card draws the command line as a **one-line, right-clipped mono header**
+(GB: fixed height, copy and, while running, stop controls at the trailing edge),
+then the captured **stdout and stderr in one 11 pt mono viewport directly
+beneath it**, then the **status/exit-code footer**. It draws no `Command`,
+`Output` or `Stderr` captions. Output lines wrap inside the card's content width
+and the viewport scrolls after 128 pt; the header itself never wraps or spills.
 
 | Measurement | Value | Source |
 | --- | --- | --- |
-| Header padding | **12 / 8 / 10 / 8 pt** | `command_tool_body_card` |
-| Header spacing | **8 pt** | `command_tool_body_card` |
-| Status chip | **10.5 pt** regular | command header |
+| Header spacing | **8 pt** between command and controls | `command_detail_card` |
 | Copy/stop control | **20 pt** button, **13 pt** icon | `command_control` |
 | Command type | **11 pt mono**, line **16** | `CODE_SIZE` / `CODE_SMALL_LH` |
-| Divider | **1 pt** | `Divider::horizontal` |
-| Output padding | **12 / 8 / 12 / 10 pt** | command card |
+| Command → output | **6 pt** | `command_detail_card` |
+| Divider above footer | **1 pt**, **8 pt** above | `Divider::horizontal` |
+| Footer top padding | **8 pt** | `command_detail_card` |
 | Body type | **11 pt mono**, line **16** | `tool_body_span_row` |
-| Card border / radius | **1 pt** / **16 pt** | `command_tool_body_card` |
-| Viewport cap | **236 pt** | `CARD_MAX_INNER_HEIGHT` |
+| Card border / radius | **1 pt** / **16 pt** | `chat_typography::card_radius` |
+| Viewport cap | **128 pt** | `DETAIL_BLOCK_HEIGHT` |
+| Card padding | **12 / 12 / 16 / 12 pt** | `chat_typography::CARD_PADDING` |
 | Card content | **700 pt** | 728 − 12 − 16 padding |
 
 States: [multi-line stdout](chat-components/bash-output-multiline-dark.png),

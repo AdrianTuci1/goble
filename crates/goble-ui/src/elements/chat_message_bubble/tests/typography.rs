@@ -652,10 +652,11 @@ fn run_containing(commands: &[RenderCommand], needle: &str) -> (Vector2F, f32, f
         .unwrap_or_else(|| panic!("the run {needle:?} is drawn, got {commands:?}"))
 }
 
-/// A tool row is DSH's 24 px high; its family glyph leads the words by the
-/// ACTION's fixed 13 pt glyph + 6 pt gap, and neither grows the row.
+/// A tool row is DSH's 24 px high. A non-file family draws no tool glyph, so
+/// its words start at the band's text origin and neither the words nor the row
+/// grow for the action.
 #[test]
-fn a_tool_row_is_twenty_four_high_with_its_leading_glyph() {
+fn a_tool_row_is_twenty_four_high_without_a_tool_glyph() {
     let app = AppContext::default();
     let call = call(
         "credentials",
@@ -687,25 +688,17 @@ fn a_tool_row_is_twenty_four_high_with_its_leading_glyph() {
         words_size * words_lh,
         24.0,
     );
-    let glyph_origin = commands
-        .iter()
-        .find_map(|command| match command {
-            RenderCommand::DrawIcon {
-                name, origin, size, ..
-            } if name == "tools" => Some((*origin, *size)),
-            _ => None,
-        })
-        .expect("the ACTION's family glyph is drawn");
-    approx("the glyph size", glyph_origin.1, 13.0);
-    approx(
-        "the words start after the 13 pt glyph and its 6 pt gap",
-        words_origin.x - glyph_origin.0.x,
-        13.0 + 6.0,
+    assert!(
+        !commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawIcon { name, .. } if name == "tools"
+        )),
+        "an unclaimed tool draws no tool-type glyph: {commands:?}"
     );
     approx(
-        "the words start after the ACTION's glyph and gap from the band's text origin",
+        "the words start at the band's text origin",
         words_origin.x,
-        chat_typography::BAND_PADDING_X + 13.0 + 6.0,
+        chat_typography::BAND_PADDING_X,
     );
 }
 

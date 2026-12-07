@@ -9,7 +9,7 @@ use crate::elements::chat_content::{
 use crate::elements::chat_content::{tool_fold_key, ToolDisplayMode};
 use crate::elements::chat_message_bubble::{tool_fold_targets, ToolFoldTarget};
 use crate::elements::chat_typography;
-use crate::elements::popup_menu::POPUP_PANEL_RADIUS;
+use crate::elements::popover;
 use crate::elements::terminal_block::{terminal_filter_bar, TerminalFilter};
 use crate::elements::{
     command_approval_card, slash_menu_open, AppContext, AppMark, AskUserCard, Axis, Border, Button,
@@ -28,7 +28,7 @@ use super::artifact_card::build_artifact_card;
 use super::changed_files_card::build_changed_files_card;
 use super::composer_overlay::ComposerOverlay;
 use super::sticky::StickyTurn;
-use super::usage_popover::UsagePopover;
+use super::usage_popover::{with_panel_shadow, UsagePopover};
 use super::ChatView;
 
 /// What the whole-transcript filter bar's field says when it is empty.
@@ -114,16 +114,17 @@ pub(super) fn cache_hit_percent(cached: u64, input: u64) -> Option<String> {
     }
 }
 
-/// One label/value row of the usage panel: DSH's two-column detail grid, the
-/// label in the muted tier at the leading edge and the exact count in the text
-/// tier at the trailing one.
+/// One label/value row of the usage popover: the app's standard two-column
+/// detail grid, with a hover band like every other popover row. The label sits
+/// at the leading edge and the exact count, in the mono face, at the trailing
+/// one, so every value lines up in the same column.
 fn usage_row_mono(
     app: &AppContext,
     label: &str,
     value: String,
     emphasis: bool,
 ) -> Box<dyn Element> {
-    Flex::row()
+    let row = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_main_axis_alignment(MainAxisAlignment::SpaceBetween)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
@@ -156,11 +157,20 @@ fn usage_row_mono(
                 })
                 .finish(),
         )
+        .finish();
+    HoverRow::new(row)
+        .with_padding(EdgeInsets::new(
+            popover::ROW_PADDING_X,
+            popover::ROW_PADDING_Y,
+            popover::ROW_PADDING_X,
+            popover::ROW_PADDING_Y,
+        ))
+        .with_corner_radius(popover::ROW_RADIUS)
         .finish()
 }
 
-/// A section heading inside the usage card ("Last call"), with DSH's small
-/// rule above it.
+/// A section heading inside the usage card ("Last call"), with the shared
+/// popover's quiet rule above it and its section-label type.
 fn usage_section_heading(app: &AppContext, title: &str) -> Box<dyn Element> {
     Flex::column()
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
@@ -174,7 +184,7 @@ fn usage_section_heading(app: &AppContext, title: &str) -> Box<dyn Element> {
         .with_child(
             Padding::new(
                 Text::new(title)
-                    .with_theme_color(ColorToken::Text, app)
+                    .with_theme_color(ColorToken::Muted, app)
                     .with_font_family(chat_typography::chat_font(app))
                     .with_font_size(12.0)
                     .with_line_height(18.0 / 12.0)
@@ -185,6 +195,15 @@ fn usage_section_heading(app: &AppContext, title: &str) -> Box<dyn Element> {
             .finish(),
         )
         .finish()
+}
+
+/// A turn's finish time as the OS-local hour and minute (`14:32`). The store
+/// writes RFC3339 UTC; the footer shows it in the reader's own clock, the same
+/// clock the sidebar and the welcome greeting use. `None` when the row carries
+/// no parseable timestamp, so the footer never invents a time.
+pub(super) fn local_clock(raw: &str) -> Option<String> {
+    let at = chrono::DateTime::parse_from_rfc3339(raw).ok()?;
+    Some(at.with_timezone(&chrono::Local).format("%H:%M").to_string())
 }
 
 /// The short form of a failed turn's reason: the first non-empty line, with a
@@ -1374,22 +1393,25 @@ impl ChatView {
         }
     }
 
-    /// The conversation's own footer, at the end of its transcript: fork it
-    /// into a new one, and the tokens it has spent behind a disclosure.
+    /// The conversation's own footer, at the end of its transcript: the branch
+    /// the turn ran on (the branch glyph, its name, no "Fork"/"Branch" word),
+    /// the tokens the conversation has spent (the usage glyph and its value, no
+    /// "Usage" word), and the local hour the turn finished.
     ///
-    /// The two affordances are DeepSeek Harness' completed-turn footer, rebuilt
-    /// on Goble's accounting. The usage pill reads the conversation's billed
-    /// tokens (`spend()`: prompt tokens that missed the cache plus generated
-    /// tokens) in DSH's `Usage {count} tok` idiom; a press opens the details
-    /// panel above it. That panel is a floating layer, not a row: the footer
-    /// stays exactly as tall while it is open, and the transcript's scroll and
-    /// selection are untouched.
+    /// The branch and usage rows are DeepSeek Harness' completed-turn footer,
+    /// rebuilt on Goble's accounting. The usage pill reads the conversation's
+    /// billed tokens (`spend()`: prompt tokens that missed the cache plus
+    /// generated tokens) in DSH's `{count} tok` idiom; a press opens the shared
+    /// details popover above it. That panel is a floating layer, not a row: the
+    /// footer stays exactly as tall while it is open, and the transcript's
+    /// scroll and selection are untouched.
     ///
-    /// Both rows rest without a band and band under the pointer, the shape the
-    /// reference tool's footer gives them. The counts are the provider's own,
-    /// summed over the conversation's model calls; nothing here is a price. A
-    /// conversation whose provider has reported nothing yet says so rather than
-    /// drawing a zero, and its slot has no disclosure to open.
+    /// Every item sits on one 28 pt baseline with one gap, under the app's
+    /// standard footer hover. The finish time is muted and trails the row. The
+    /// counts are the provider's own, summed over the conversation's model
+    /// calls; nothing here is a price. A conversation whose provider has
+    /// reported nothing yet says so rather than drawing a zero, and its slot
+    /// has no disclosure to open.
     fn build_conversation_footer(&self, app: &AppContext) -> Option<Box<dyn Element>> {
         if self.messages.is_empty() {
             self.forget_usage_open();
@@ -1410,30 +1432,47 @@ impl ChatView {
         if !has_usage {
             self.forget_usage_open();
         }
-        let has_fork = !in_flight && self.on_fork.is_some();
+        // 1402: the closing row names the branch, not the Fork action. The
+        // branch label is the pane's own composer branch, so the footer reads
+        // the context the turn ran in; without one there is no branch row (and
+        // nothing invented to stand in for it).
+        let branch_label = self
+            .composer_branch_label
+            .as_deref()
+            .map(str::trim)
+            .filter(|label| !label.is_empty())
+            .map(str::to_string);
+        let has_branch = !in_flight && self.on_fork.is_some() && branch_label.is_some();
         let has_insert = self.on_insert_into_main.is_some();
-        // 1385: the transcript's closing footer is fork/usage only. The old
-        // "◆ 1 task running" summary row was a legacy artifact; live work is
-        // already named by the "Working for …" row and the tool chain above.
-        if !has_fork && !has_usage && !has_insert {
+        if !has_branch && !has_usage && !has_insert {
             return None;
         }
         let sm = app.theme.spacing_px(SpacingToken::Sm);
         let md = app.theme.spacing_px(SpacingToken::Md);
-        // DSH's pill is 28 px tall with 8 px side padding; the row box carries
-        // the height (a 20 px line + 4 px top and bottom), so both affordances
-        // sit on one baseline.
-        let pill_padding = EdgeInsets::new(8.0, 4.0, 8.0, 4.0);
-        let pill_radius = app.theme.radius_px();
+        // One row rhythm for every item: DSH's 28 px pill (a 20 px line with
+        // 4 px above and below), the same 14 px glyph and the same 12 pt label.
+        // Sharing the padding, line and glyph size is what keeps the branch,
+        // usage and finish-time inks on one baseline.
+        let item_padding = EdgeInsets::new(8.0, 4.0, 8.0, 4.0);
+        let item_radius = app.theme.radius_px();
+        let item_text = |label: String| {
+            Text::new(label)
+                .with_theme_color(ColorToken::Muted, app)
+                .with_font_family(chat_typography::chat_font(app))
+                .with_font_size(chat_typography::SMALL_SIZE)
+                .with_line_height(chat_typography::PILL_LH)
+                .with_max_lines(1)
+                .finish()
+        };
         let mut row = Flex::row()
-            .with_main_axis_size(MainAxisSize::Min)
+            .with_main_axis_size(MainAxisSize::Max)
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
             .with_spacing(sm);
 
         if let Some(cb) = self.on_insert_into_main.clone() {
             // The side question's way into the main thread: a footer action in
-            // the same muted pill family as Fork, at the end of the side
-            // transcript.
+            // the same muted pill family as the branch row, at the end of the
+            // side transcript.
             let insert = HoverRow::new(
                 Flex::row()
                     .with_spacing(4.0)
@@ -1444,18 +1483,11 @@ impl ChatView {
                             .with_theme_color(ColorToken::Muted, app)
                             .finish(),
                     )
-                    .with_child(
-                        Text::new("Insert into main conversation")
-                            .with_theme_color(ColorToken::Muted, app)
-                            .with_font_family(chat_typography::chat_font(app))
-                            .with_font_size(chat_typography::ROW_SIZE)
-                            .with_line_height(chat_typography::ROW_TIGHT_LH)
-                            .finish(),
-                    )
+                    .with_child(item_text("Insert into main conversation".to_string()))
                     .finish(),
             )
-            .with_padding(pill_padding)
-            .with_corner_radius(pill_radius)
+            .with_padding(item_padding)
+            .with_corner_radius(item_radius)
             .with_on_click(move || (cb.borrow_mut())())
             .finish();
             row = row.with_child(
@@ -1468,8 +1500,14 @@ impl ChatView {
             );
         }
 
-        if let Some(cb) = self.on_fork.clone().filter(|_| has_fork) {
-            let fork = HoverRow::new(
+        if let (Some(cb), Some(label)) = (
+            self.on_fork.clone().filter(|_| has_branch),
+            branch_label.clone(),
+        ) {
+            // 1402: the branch row is icon + name only. The glyph is the branch
+            // mark; the press still forks the conversation, which the tooltip
+            // spells out so the row needs no word of its own.
+            let branch = HoverRow::new(
                 Flex::row()
                     .with_spacing(4.0)
                     .with_cross_axis_alignment(CrossAxisAlignment::Center)
@@ -1479,24 +1517,15 @@ impl ChatView {
                             .with_theme_color(ColorToken::Muted, app)
                             .finish(),
                     )
-                    .with_child(
-                        Text::new("Fork")
-                            .with_theme_color(ColorToken::Muted, app)
-                            .with_font_family(chat_typography::chat_font(app))
-                            .with_font_size(chat_typography::ROW_SIZE)
-                            // DSH's 13 / 20 fork label; the 20 px line is what
-                            // keeps it on the usage pill's baseline.
-                            .with_line_height(chat_typography::ROW_TIGHT_LH)
-                            .finish(),
-                    )
+                    .with_child(item_text(label))
                     .finish(),
             )
-            .with_padding(pill_padding)
-            .with_corner_radius(pill_radius)
+            .with_padding(item_padding)
+            .with_corner_radius(item_radius)
             .with_on_click(move || (cb.borrow_mut())())
             .finish();
             row = row.with_child(
-                Tooltip::new(fork, "Fork this conversation into a new one")
+                Tooltip::new(branch, "Fork this conversation into a new one")
                     .with_position(TooltipPosition::Above)
                     .finish(),
             );
@@ -1504,8 +1533,10 @@ impl ChatView {
 
         if has_usage {
             let open = self.usage_open.clone();
-            let label = format!("Usage {} tok", compact_tokens(self.usage.spend()));
-            // The pill is DSH's information tier: muted glyph and label, no
+            // 1402: value only, in DSH's "35.4K tok" idiom. The glyph names
+            // what the value is, so the old "Usage" word is gone.
+            let label = format!("{} tok", compact_tokens(self.usage.spend()));
+            // The pill is the information tier: muted glyph and value, no
             // chevron, and no tooltip (the click is self-explaining; the panel
             // carries every number).
             let pill = HoverRow::new(
@@ -1518,25 +1549,17 @@ impl ChatView {
                             .with_theme_color(ColorToken::Muted, app)
                             .finish(),
                     )
-                    .with_child(
-                        Text::new(label)
-                            .with_theme_color(ColorToken::Muted, app)
-                            .with_font_family(chat_typography::chat_font(app))
-                            .with_font_size(chat_typography::SMALL_SIZE)
-                            .with_line_height(chat_typography::PILL_LH)
-                            .with_max_lines(1)
-                            .finish(),
-                    )
+                    .with_child(item_text(label))
                     .finish(),
             )
-            .with_padding(pill_padding)
-            .with_corner_radius(pill_radius)
+            .with_padding(item_padding)
+            .with_corner_radius(item_radius)
             .finish();
             // The panel is built only while it is open: a closed footer pays
             // nothing for the details surface.
             let panel = (*open.borrow()).then(|| self.build_usage_panel(app));
             row = row.with_child(UsagePopover::new(pill, open, panel).finish());
-        } else if has_fork {
+        } else if has_branch {
             // Nothing reported yet: the slot stays, saying so, so the footer of
             // a conversation that has run turns reads the same as one that has
             // not — with no number invented to fill it. It is a reading, not a
@@ -1551,18 +1574,11 @@ impl ChatView {
                             .with_theme_color(ColorToken::Muted, app)
                             .finish(),
                     )
-                    .with_child(
-                        Text::new("no usage yet")
-                            .with_theme_color(ColorToken::Muted, app)
-                            .with_font_family(chat_typography::chat_font(app))
-                            .with_font_size(chat_typography::SMALL_SIZE)
-                            .with_line_height(chat_typography::PILL_LH)
-                            .finish(),
-                    )
+                    .with_child(item_text("no usage yet".to_string()))
                     .finish(),
             )
-            .with_padding(pill_padding)
-            .with_corner_radius(pill_radius)
+            .with_padding(item_padding)
+            .with_corner_radius(item_radius)
             .with_quiet_hover()
             .finish();
             row = row.with_child(
@@ -1576,25 +1592,46 @@ impl ChatView {
             );
         }
 
+        // 1402/1404: the finish time trails the row on the same 28 pt baseline.
+        // It is a muted reading, not a control, so it takes no hover band. The
+        // time is the last stored turn row's own local hour; no row, no time.
+        if let Some(finished) = self
+            .messages
+            .iter()
+            .rev()
+            .find_map(|message| {
+                message
+                    .timestamp
+                    .as_deref()
+                    .or(message.work_finished_at.as_deref())
+            })
+            .and_then(local_clock)
+        {
+            row = row.with_child(Spacer::new().with_flex(1.0).finish());
+            row = row.with_child(
+                Text::new(finished)
+                    .with_theme_color(ColorToken::Muted, app)
+                    .with_font_family(chat_typography::chat_font(app))
+                    .with_font_size(chat_typography::SMALL_SIZE)
+                    .with_line_height(chat_typography::PILL_LH)
+                    .with_max_lines(1)
+                    .finish(),
+            );
+        }
+
         // The room the transcript keeps under its own last row belongs to this
         // row, since it is what the anchored content ends on: without it the
         // affordances are pressed onto the input card, which reads as
         // the input's chrome rather than as the tail of the message above them.
         let mut footer = Flex::column()
             .with_main_axis_size(MainAxisSize::Min)
-            // Stretch gives the affordance row the transcript's full width;
-            // its own main-axis End puts Fork/usage on the right text edge.
+            // Stretch gives the affordance row the transcript's full width, so
+            // the finish time can trail it; the items themselves keep the
+            // transcript's LEFT text edge (inside the 15 px gutter).
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
             .with_spacing(2.0);
-        if has_fork || has_usage || has_insert {
-            // Fork/usage sit on the transcript's LEFT text edge (inside the
-            // 15 px gutter), never past the text's right limit.
-            let row = Flex::row()
-                .with_main_axis_size(MainAxisSize::Max)
-                .with_main_axis_alignment(MainAxisAlignment::Start)
-                .with_child(row.finish())
-                .finish();
-            footer = footer.with_child(row);
+        if has_branch || has_usage || has_insert {
+            footer = footer.with_child(row.finish());
         }
         Some(Padding::new(footer.finish(), EdgeInsets::new(0.0, 0.0, 0.0, md)).finish())
     }
@@ -1633,8 +1670,8 @@ impl ChatView {
                         Text::new("Session usage")
                             .with_theme_color(ColorToken::Text, app)
                             .with_font_family(chat_typography::chat_font(app))
-                            .with_font_size(12.0)
-                            .with_line_height(18.0 / 12.0)
+                            .with_font_size(14.0)
+                            .with_line_height(20.0 / 14.0)
                             .with_weight(FontWeight::Medium)
                             .finish(),
                     )
@@ -1644,8 +1681,8 @@ impl ChatView {
                 Text::new(group_digits(total))
                     .with_theme_color(ColorToken::Text, app)
                     .with_font_family(FontFamily::Mono)
-                    .with_font_size(12.0)
-                    .with_line_height(18.0 / 12.0)
+                    .with_font_size(14.0)
+                    .with_line_height(20.0 / 14.0)
                     .with_weight(FontWeight::Medium)
                     .finish(),
             )
@@ -1786,11 +1823,16 @@ impl ChatView {
         let note = Text::new(note)
             .with_theme_color(ColorToken::Muted, app)
             .with_font_family(chat_typography::chat_font(app))
-            .with_font_size(11.0)
-            .with_line_height(16.0 / 11.0)
+            .with_font_size(12.0)
+            .with_line_height(18.0 / 12.0)
             .finish();
 
-        Container::new(
+        // 1403: the app-standard popover casing, the same one the model and
+        // approval popovers draw: the raised `Surface` fill, the 1 px border,
+        // the shared 12 pt radius and padding, and the soft drop shadow. The
+        // rows are the standard popover rows, so hovering one bands exactly as
+        // it does in those menus.
+        let panel = Container::new(
             Flex::column()
                 .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
                 .with_child(title)
@@ -1799,11 +1841,14 @@ impl ChatView {
                 .with_child(Padding::new(note, EdgeInsets::new(0.0, 12.0, 0.0, 0.0)).finish())
                 .finish(),
         )
-        .with_background(Fill::Solid(app.theme.color(ColorToken::SurfaceRaised)))
-        .with_border(Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)))
-        .with_corner_radius(POPUP_PANEL_RADIUS)
-        .with_padding(EdgeInsets::uniform(16.0))
-        .finish()
+        .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
+        .with_border(
+            Border::all(popover::BORDER).with_border_color(app.theme.color(ColorToken::Border)),
+        )
+        .with_corner_radius(popover::RADIUS)
+        .with_padding(EdgeInsets::uniform(popover::PADDING))
+        .finish();
+        with_panel_shadow(panel)
     }
 
     /// Whether the transcript contains at least one terminal output block (so

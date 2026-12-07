@@ -1374,19 +1374,18 @@ fn mcp_tool_row(
                 .finish(),
         )
         .with_child(
-            StrikeText {
-                text: tool.name.clone(),
-                font_size: 12.0,
-                line_height: 1.5,
-                color: app.theme.color(ink),
-                strike: !tool.enabled,
-                weight: FontWeight::Regular,
-                size: None,
-                origin: None,
-            }
+            StrikeLabel::new(
+                Text::new(tool.name.clone())
+                    .with_font_size(12.0)
+                    .with_line_height(1.5)
+                    .with_color(app.theme.color(ink))
+                    .with_weight(FontWeight::Regular)
+                    .finish(),
+                !tool.enabled,
+                app.theme.color(ink),
+            )
             .finish(),
         )
-        .with_child(Spacer::new().finish())
         .finish();
 
     let state = Rc::clone(page);
@@ -1462,6 +1461,62 @@ impl Element for SingleLineText {
             renderer.pop_clip();
         }
         let _ = app;
+    }
+
+    fn size(&self) -> Option<Vector2F> {
+        self.size
+    }
+
+    fn origin(&self) -> Option<Point> {
+        self.origin
+    }
+}
+
+/// A child label with an optional one-point strike painted across its measured
+/// width. Laying the standard `Text` element keeps the row's measurement honest;
+/// the wrapper only adds the disabled-state line after the glyphs.
+struct StrikeLabel {
+    child: Box<dyn Element>,
+    strike: bool,
+    color: goble_ui::ColorU,
+    size: Option<Vector2F>,
+    origin: Option<Point>,
+}
+
+impl StrikeLabel {
+    fn new(child: Box<dyn Element>, strike: bool, color: goble_ui::ColorU) -> Self {
+        Self {
+            child,
+            strike,
+            color,
+            size: None,
+            origin: None,
+        }
+    }
+}
+
+impl Element for StrikeLabel {
+    fn layout(
+        &mut self,
+        constraint: SizeConstraint,
+        ctx: &mut LayoutContext,
+        app: &AppContext,
+    ) -> Vector2F {
+        let size = self.child.layout(constraint, ctx, app);
+        self.size = Some(size);
+        size
+    }
+
+    fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, app: &AppContext) {
+        self.origin = Some(Point::from_vec2f(origin, Default::default()));
+        self.child.paint(origin, ctx, app);
+        if self.strike {
+            let Some(size) = self.size else { return };
+            if let Some(renderer) = ctx.renderer.as_mut() {
+                let y = origin.y + size.y * 0.5;
+                renderer.fill_rect(rectf(origin.x, y, size.x, 1.0), self.color);
+            }
+        }
     }
 
     fn size(&self) -> Option<Vector2F> {

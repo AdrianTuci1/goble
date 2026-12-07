@@ -1,0 +1,254 @@
+//! Full-window dark+light evidence for the full-width side panel's floating
+//! mini composer.
+//!
+//! Every frame is the REAL app tree: `RootView`'s shell, topbar, sidebar, the
+//! production side panel split and the production `ChatView`/composer. The side
+//! panel is genuinely expanded to its widest split (the main pane is the narrow
+//! card); it is not a cropped panel, a separate preview frame or a mock layout.
+//! The window is the production 1280x800 launch size and the sidebar keeps her
+//! real 300 pt column.
+//!
+//! States, in both themes:
+//! - `mini-composer-rest`     — no turn yet: the compact "Ask anything" capsule,
+//!   no mic, floating above the main pane's bottom gutter.
+//! - `mini-composer-extended` — after a sent turn: the same capsule plus the
+//!   context/tool strip (environment, project, branch, model).
+//! - `mini-composer-focused`  — focusing the capsule expands the normal card
+//!   with the editor and its full footer.
+//! - `mini-composer-wide`     — the side panel back at the equal split: the
+//!   normal card again, proving the mini is a full-width-panel state.
+//!
+//! Usage: cargo run -p goble-app --example mini_composer_preview
+//! Output: docs/design/previews/mini-composer-*.png (2x device pixels).
+
+#[path = "../../../crates/goble-ui/examples/composer_preview/raster.rs"]
+mod raster;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use goble_app::root_view::RootView;
+use goble_app::state::{SideTabKind, UiState};
+use goble_app::ui::SIDEBAR_WIDTH;
+use goble_core::store::Store;
+use goble_desktop_service::{DesktopState, ThreadStore};
+use goble_ui::elements::{AppContext, Element};
+use goble_ui::geometry::vec2f;
+use goble_ui::theme::Theme;
+use goble_ui::{ChatFragment, ChatMessage, ChatRole, ConversationEntry};
+
+/// The window the app opens at on the production launch path.
+const WINDOW_W: f32 = 1280.0;
+const WINDOW_H: f32 = 800.0;
+const SCALE: f32 = 2.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Scene {
+    Rest,
+    Extended,
+    Focused,
+    Wide,
+}
+
+impl Scene {
+    fn file(self, theme: &str) -> String {
+        let stem = match self {
+            Self::Rest => "mini-composer-rest",
+            Self::Extended => "mini-composer-extended",
+            Self::Focused => "mini-composer-focused",
+            Self::Wide => "mini-composer-wide",
+        };
+        format!("{stem}-{theme}.png")
+    }
+
+    fn has_messages(self) -> bool {
+        !matches!(self, Self::Rest)
+    }
+
+    fn focused(self) -> bool {
+        matches!(self, Self::Focused)
+    }
+
+    fn side_split_ratio(self) -> f32 {
+        match self {
+            Self::Wide => 0.5,
+            _ => 0.75,
+        }
+    }
+}
+
+fn write_workspace() -> anyhow::Result<(tempfile::TempDir, PathBuf)> {
+    let dir = tempfile::tempdir()?;
+    // A named project folder (the temp root is only the scratch parent), so the
+    // sidebar and the side panel's file tree read a real workspace name.
+    let root = dir.path().join("goble");
+    std::fs::create_dir_all(&root)?;
+    std::fs::create_dir_all(root.join("src").join("ui"))?;
+    std::fs::create_dir_all(root.join("docs"))?;
+    let mut source = String::from(
+        "//! Checkout totals: the exact-cent rounding fix.\n//!\n//! The side panel shows this real file while the main pane keeps the\n//! conversation and its floating mini composer.\n\n",
+    );
+    for i in 0..36 {
+        source.push_str(&format!(
+            "pub fn line_total_{i:02}(cents: u64, quantity: u32) -> u64 {{\n    let unit = cents * u64::from(quantity);\n    unit + {i}\n}}\n\n"
+        ));
+    }
+    std::fs::write(root.join("src").join("checkout.rs"), source)?;
+    std::fs::write(
+        root.join("src").join("ui").join("receipt.rs"),
+        "pub fn receipt_total(lines: &[u64]) -> u64 {\n    lines.iter().sum()\n}\n",
+    )?;
+    std::fs::write(root.join("README.md"), "# Goble\n\nA real project root.\n")?;
+    std::fs::write(root.join("docs").join("notes.md"), "# Notes\n")?;
+    Ok((dir, root))
+}
+
+fn messages() -> Vec<ChatMessage> {
+    vec![
+        ChatMessage::new(
+            ChatRole::User,
+            vec![ChatFragment::text(
+                "Keep the checkout receipt totals exact while rounding the line items.",
+            )],
+        ),
+        ChatMessage::from_markdown(
+            ChatRole::Assistant,
+            "Fixed the cent rounding in checkout totals. The receipt total now matches the \
+             line items, and the suite passes.\n\n- `checkout::line_total` sums exact cents\n- \
+             the receipt matches its lines\n- the full test suite is green",
+        ),
+    ]
+}
+
+fn seed(state: &mut UiState, desktop: &DesktopState, scene: Scene, workspace: &Path) {
+    let root_path = workspace.to_string_lossy().to_string();
+    state.show_workspace_choice = false;
+    state.show_llm_key_banner = false;
+    state.show_onboarding_tip = false;
+    state.crons_open = false;
+    state.customizations_open = false;
+    state.automations_open = false;
+    state.onboarding_open = false;
+    state.sidebar_visible = true;
+    state.sidebar_width = SIDEBAR_WIDTH;
+    state.sidebar_dragging = false;
+    state.sidebar_anim = None;
+    state.conversations_expanded = true;
+    *state.sidebar_flat_list.borrow_mut() = false;
+    state.right_sidebar_open = true;
+    state.side_panel_maximized = false;
+    state.side_panel_anim = None;
+    state.side_split_ratio = scene.side_split_ratio();
+    state.active_side_tab = 0;
+    state.side_file_tree_open = true;
+    state.side_files_show_explorer = false;
+    *state.side_file_tree_width.borrow_mut() = 224.0;
+
+    state.add_workspace(&root_path, Some(desktop));
+    state.set_active_pane_path(root_path.clone());
+    state.composer_branch = "feature/desktop-redesign".to_string();
+    state.selected_model = "Claude Sonnet 4.5".to_string();
+
+    state.conversations = vec![
+        ConversationEntry::new(
+            "preview-mini",
+            "Exact checkout receipt totals",
+            "Rounding the line items without losing a cent.",
+            "now",
+        )
+        .with_folder("goble")
+        .with_directory(&root_path)
+        .with_workspace_routing("local")
+        .with_harness("goble"),
+        ConversationEntry::new(
+            "preview-sidebar",
+            "A real sidebar row behind the sheet",
+            "The shell stays the production one.",
+            "12m",
+        )
+        .with_folder("goble")
+        .with_directory(&root_path)
+        .with_workspace_routing("local")
+        .with_harness("goble"),
+    ];
+    state.selected_id = Some("preview-mini".to_string());
+    state.read_conversations.insert("preview-mini".to_string());
+    state
+        .read_conversations
+        .insert("preview-sidebar".to_string());
+    state.composer_draft.clear();
+
+    let turn = if scene.has_messages() {
+        messages()
+    } else {
+        Vec::new()
+    };
+    state.chat_messages = turn.clone();
+    let pane = state.active_pane_id;
+    {
+        let runtime = state.pane_runtime.entry(pane).or_default();
+        runtime.messages = turn;
+        runtime.busy = false;
+        runtime.turn_error = None;
+    }
+    state.ensure_pane_controls();
+    let controls = state.pane_controls_mut(pane);
+    controls.branch = "feature/desktop-redesign".to_string();
+    controls.model = "Claude Sonnet 4.5".to_string();
+    controls.harness_mode = true;
+    state.composer_focused = scene.focused();
+
+    // A real source file in the side panel's Files tab: the panel is genuinely
+    // expanded with product content, not an empty preview surface.
+    let path = workspace.join("src").join("checkout.rs");
+    state.open_file_side(path.to_string_lossy().to_string());
+    state.active_side_tab = state
+        .side_tabs
+        .iter()
+        .position(|tab| *tab == SideTabKind::Files)
+        .unwrap_or(state.active_side_tab);
+    state.ensure_pane_controls();
+    state.ensure_side_tabs();
+}
+
+fn main() -> anyhow::Result<()> {
+    let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/design/previews");
+    std::fs::create_dir_all(&out)?;
+    let assets_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../crates/goble-ui/assets")
+        .canonicalize()?;
+    let assets = raster::PreviewAssets::load(&assets_dir)?;
+    let store_dir = tempfile::tempdir()?;
+    let (_workspace_dir, workspace) = write_workspace()?;
+    let canvas = vec2f(WINDOW_W, WINDOW_H);
+
+    for (label, theme) in [("dark", Theme::dark()), ("light", Theme::light())] {
+        for scene in [Scene::Rest, Scene::Extended, Scene::Focused, Scene::Wide] {
+            let app = AppContext {
+                theme: theme.clone(),
+                ..AppContext::default()
+            };
+            app.set_window_size(canvas);
+            let desktop = Arc::new(DesktopState::new(
+                Store::open_in_memory()?,
+                ThreadStore::new(store_dir.path())?,
+            ));
+            let view = RootView::new(&app, &desktop, None);
+            seed(
+                &mut view.state_rc().borrow_mut(),
+                &desktop,
+                scene,
+                &workspace,
+            );
+            let mut root: Box<dyn Element> = Box::new(view);
+            // The first pass publishes the measured window into the snapshot
+            // the next pass builds; the second is the shot.
+            let _ = raster::render_commands(&mut root, canvas, &app);
+            let commands = raster::render_commands(&mut root, canvas, &app);
+            let path = out.join(scene.file(label));
+            raster::rasterize_to_png(&assets, &app, &commands, canvas, SCALE, None, &path)?;
+            println!("wrote {}", path.display());
+        }
+    }
+    Ok(())
+}

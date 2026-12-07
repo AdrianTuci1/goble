@@ -2471,7 +2471,9 @@ pub const SIDEBAR_TITLE_LINE: f32 = 20.0;
 /// The relative time's font size and line height.
 pub const SIDEBAR_TIME_SIZE: f32 = 10.0;
 pub const SIDEBAR_TIME_LINE: f32 = 16.0;
-/// The harness mark in the resting trailing cluster.
+/// The older card's harness-mark box. The Workspaces session row no longer
+/// draws a harness mark in its trailing cluster; the cloud slot uses
+/// [`SIDEBAR_CLOUD_SIZE`].
 pub const SIDEBAR_HARNESS_MARK: f32 = 12.0;
 /// The pin glyph in the resting trailing cluster.
 pub const SIDEBAR_PIN_SIZE: f32 = 14.0;
@@ -2499,6 +2501,11 @@ pub const SIDEBAR_ICON_SLIDERS: &str = "sliders-two";
 pub const SIDEBAR_ICON_PROJECT_ADD: &str = "project-add";
 pub const SIDEBAR_ICON_NEW_CHAT: &str = "new-chat";
 pub const SIDEBAR_ICON_CLOUD: &str = "cloud";
+/// The cloud mark a remote conversation draws beside its title and before its
+/// elapsed time.
+pub const SIDEBAR_CLOUD_SIZE: f32 = 12.0;
+/// The gap between a remote conversation's title and its title cloud.
+pub const SIDEBAR_TITLE_CLOUD_GAP: f32 = 4.0;
 
 /// A compact, DSH-style relative time: `now`, `4min`, `17h`, `22h`, `2d`,
 /// `3mo`, `1y`. Falls back to the raw string when it cannot be read.
@@ -2703,10 +2710,9 @@ fn resting_cluster_width(
     remote: bool,
     starred: bool,
 ) -> f32 {
-    let mut width =
-        SIDEBAR_HARNESS_MARK + SIDEBAR_TRAILING_GAP + status_cell_width(status, time_label);
+    let mut width = status_cell_width(status, time_label);
     if remote {
-        width += SIDEBAR_TRAILING_GAP + SIDEBAR_HARNESS_MARK;
+        width += SIDEBAR_TRAILING_GAP + SIDEBAR_CLOUD_SIZE;
     }
     if starred {
         width += SIDEBAR_TRAILING_GAP + SIDEBAR_PIN_SIZE;
@@ -4103,6 +4109,9 @@ impl SidebarSessionRow {
         self
     }
 
+    /// Mark the conversation as routed to a worker. The row then draws the
+    /// cloud twice: immediately after the title and immediately before the
+    /// elapsed-time label in the trailing cluster.
     pub fn with_remote(mut self, remote: bool) -> Self {
         self.remote = remote;
         self
@@ -4236,6 +4245,16 @@ impl SidebarSessionRow {
             kinds.push(SessionQuick::Pin);
         }
         kinds
+    }
+
+    /// The room the cloud beside a remote title keeps: the glyph and the gap
+    /// after the text. A local title gets none, so its clipping is unchanged.
+    fn title_cloud_slot(&self) -> f32 {
+        if self.remote {
+            SIDEBAR_CLOUD_SIZE + SIDEBAR_TITLE_CLOUD_GAP
+        } else {
+            0.0
+        }
     }
 
     /// The trailing cell's width this frame: the resting cluster at rest, the
@@ -4507,7 +4526,7 @@ impl SidebarSessionRow {
             if self.remote {
                 cluster = cluster.with_child(
                     Icon::new(SIDEBAR_ICON_CLOUD)
-                        .with_size(12.0)
+                        .with_size(SIDEBAR_CLOUD_SIZE)
                         .with_theme_color(ColorToken::Muted, app)
                         .finish(),
                 );
@@ -4549,7 +4568,7 @@ impl SidebarSessionRow {
             let ui = self.ui.borrow();
             self.hovered && ui.marquee_offset > 0.0
         };
-        let title: Box<dyn Element> = if marquee {
+        let title_text: Box<dyn Element> = if marquee {
             SidebarMarqueeTitle {
                 text: self.title.clone(),
                 offset: self.ui.borrow().marquee_offset,
@@ -4582,6 +4601,24 @@ impl SidebarSessionRow {
                 app,
             )
             .finish()
+        };
+        // A remote conversation carries the cloud immediately after its title,
+        // in the room the text cell reserved for it. A local title has no icon
+        // and no slot, so the cell keeps its old width and clipping point.
+        let title: Box<dyn Element> = if self.remote {
+            Flex::row()
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_spacing(SIDEBAR_TITLE_CLOUD_GAP)
+                .with_child(title_text)
+                .with_child(
+                    Icon::new(SIDEBAR_ICON_CLOUD)
+                        .with_size(SIDEBAR_CLOUD_SIZE)
+                        .with_theme_color(ColorToken::Muted, app)
+                        .finish(),
+                )
+                .finish()
+        } else {
+            title_text
         };
         let mut row = Flex::row()
             .with_main_axis_size(MainAxisSize::Max)
@@ -4699,8 +4736,11 @@ impl Element for SidebarSessionRow {
                         0.0
                     }
                     - 6.0
-                    - trailing_width)
-                    .max(0.0),
+                    - trailing_width
+                    // A remote title shares its cell with the cloud after it,
+                    // so the text clips before the icon instead of under it.
+                    - self.title_cloud_slot())
+                .max(0.0),
             )
         } else {
             None
@@ -5492,6 +5532,43 @@ mod sidebar_workspaces_tests {
             .collect()
     }
 
+    /// The boxes of every drawn instance of one atlas glyph, left to right.
+    fn icon_boxes(commands: &[RenderCommand], name: &str) -> Vec<RectF> {
+        let mut boxes: Vec<RectF> = commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawIcon {
+                    name: icon,
+                    origin,
+                    size,
+                    ..
+                } if icon == name => Some(rectf(origin.x, origin.y, *size, *size)),
+                _ => None,
+            })
+            .collect();
+        boxes.sort_by(|a, b| a.min_x().total_cmp(&b.min_x()));
+        boxes
+    }
+
+    /// The box one drawn run occupies, measured the way the renderer will draw
+    /// it. `None` when the run is not painted.
+    fn drawn_text_box(commands: &[RenderCommand], run: &str) -> Option<RectF> {
+        commands.iter().find_map(|command| match command {
+            RenderCommand::DrawText {
+                text,
+                origin,
+                font_size,
+                line_height,
+                max_width,
+                ..
+            } if text == run => {
+                let size = measure_text(text, *font_size, *line_height, *max_width);
+                Some(rectf(origin.x, origin.y, size.x, size.y))
+            }
+            _ => None,
+        })
+    }
+
     /// DSH's compact buckets: now / 4min / 17h / 2d / 3mo / 1y.
     #[test]
     fn the_compact_relative_time_uses_dsh_buckets() {
@@ -5517,6 +5594,111 @@ mod sidebar_workspaces_tests {
             "the cut title ends in an ellipsis: {cut:?}"
         );
         assert!(cut.chars().count() < "Redesign the sidebar".chars().count());
+    }
+
+    /// A remote conversation draws the cloud in both places: immediately to the
+    /// right of the title, and immediately to the left of the elapsed time. The
+    /// timer keeps its right-aligned position, while a local row draws no cloud
+    /// at all and the same timer.
+    #[test]
+    fn a_remote_session_row_clouds_both_the_title_and_the_time() {
+        use crate::theme::Theme;
+
+        let long_title =
+            "Open-source project for a self-hosted virtual private server with a very long name";
+        for theme in [Theme::dark(), Theme::light()] {
+            let app = AppContext {
+                theme,
+                ..AppContext::default()
+            };
+            let render = |title: &str, remote: bool| {
+                let mut row: Box<dyn Element> = SidebarSessionRow::new("c1", title, "4min")
+                    .with_remote(remote)
+                    .finish();
+                render_element(&mut row, vec2f(300.0, 1000.0), &app)
+            };
+
+            // The short remote row: title cloud, timer, trailing cloud.
+            let remote = render("Redesign the sidebar", true);
+            let title =
+                drawn_text_box(&remote, "Redesign the sidebar").expect("the row draws its title");
+            let time = drawn_text_box(&remote, "4min").expect("the row draws its timer");
+            let clouds = icon_boxes(&remote, SIDEBAR_ICON_CLOUD);
+            assert_eq!(
+                clouds.len(),
+                2,
+                "a remote row draws the cloud beside the title and before the timer: {:?}",
+                icons(&remote)
+            );
+            // `icon_boxes` sorts left to right, so the first cloud is the
+            // title's and the second rests before the elapsed time.
+            let title_cloud = clouds[0];
+            let time_cloud = clouds[1];
+            assert!(
+                title_cloud.min_x() >= title.max_x() - 0.01,
+                "the title cloud follows the title: title {title:?} cloud {title_cloud:?}"
+            );
+            assert!(
+                (title_cloud.min_x() - title.max_x() - SIDEBAR_TITLE_CLOUD_GAP).abs() <= 1.0,
+                "and sits immediately after it: title {title:?} cloud {title_cloud:?}"
+            );
+            assert!(
+                time_cloud.max_x() <= time.min_x() + 0.01,
+                "the trailing cloud precedes the timer: cloud {time_cloud:?} time {time:?}"
+            );
+            assert!(
+                (time.min_x() - time_cloud.max_x() - SIDEBAR_TRAILING_GAP).abs() <= 1.0,
+                "and sits immediately before it: cloud {time_cloud:?} time {time:?}"
+            );
+
+            // A local row draws neither cloud, and its timer sits at the same
+            // right-aligned x as the remote row's.
+            let local = render("Redesign the sidebar", false);
+            assert!(
+                icon_boxes(&local, SIDEBAR_ICON_CLOUD).is_empty(),
+                "a local row draws no cloud: {:?}",
+                icons(&local)
+            );
+            let local_time = drawn_text_box(&local, "4min").expect("the local row draws its timer");
+            assert!(
+                (local_time.max_x() - time.max_x()).abs() <= 0.01,
+                "the timer keeps its right-aligned slot: local {local_time:?} remote {time:?}"
+            );
+
+            // A title too long for the cell clips before the title cloud, never
+            // under it: the ellipsized run ends at the icon's lead edge.
+            let clipped = render(long_title, true);
+            let (drawn, boxed) = clipped
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText {
+                        text,
+                        origin,
+                        font_size,
+                        line_height,
+                        max_width,
+                        ..
+                    } if (*font_size - SIDEBAR_TITLE_SIZE).abs() < 0.01 => {
+                        let size = measure_text(text, *font_size, *line_height, *max_width);
+                        Some((text.clone(), rectf(origin.x, origin.y, size.x, size.y)))
+                    }
+                    _ => None,
+                })
+                .expect("the clipped row draws its title");
+            assert!(
+                drawn.ends_with('…'),
+                "the long title is truncated with an ellipsis: {drawn:?}"
+            );
+            let clipped_cloud = icon_boxes(&clipped, SIDEBAR_ICON_CLOUD)[0];
+            assert!(
+                boxed.max_x() <= clipped_cloud.min_x() + 0.01,
+                "the clipped title ends before the cloud: title {boxed:?} cloud {clipped_cloud:?}"
+            );
+            assert!(
+                (clipped_cloud.min_x() - boxed.max_x() - SIDEBAR_TITLE_CLOUD_GAP).abs() <= 1.0,
+                "and the cloud follows the clipped title: title {boxed:?} cloud {clipped_cloud:?}"
+            );
+        }
     }
 
     /// The group row is 32pt, leads with the stroke folder and swaps it for the
@@ -6165,7 +6347,13 @@ mod sidebar_workspaces_tests {
                 0.0
             }
             - 6.0
-            - trailing_slot_width(time, status, remote, starred))
+            - trailing_slot_width(time, status, remote, starred)
+            // A remote title shares its cell with the cloud after the text.
+            - if remote {
+                SIDEBAR_CLOUD_SIZE + SIDEBAR_TITLE_CLOUD_GAP
+            } else {
+                0.0
+            })
         .max(0.0)
     }
 
@@ -6305,8 +6493,13 @@ mod sidebar_workspaces_tests {
                     - SIDEBAR_LEADING_SLOT_W
                     - SIDEBAR_LABEL_GAP
                     - 6.0
-                    - strip)
-                    .max(0.0);
+                    - strip
+                    - if remote {
+                        SIDEBAR_CLOUD_SIZE + SIDEBAR_TITLE_CLOUD_GAP
+                    } else {
+                        0.0
+                    })
+                .max(0.0);
                 assert!(
                     (hover.title_width - hover_expected).abs() < 0.01,
                     "[{time} remote={remote} starred={starred}] the hover strip owns the trailing room: {}",

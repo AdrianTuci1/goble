@@ -82,14 +82,19 @@ fn theme_styles_function_scope(theme: &Theme) -> bool {
 }
 
 /// Fill a theme that has no Function Definition scope from the vendored theme
-/// data. The rule is copied as a real `ThemeItem`, so syntect applies it through
-/// the same selector engine as every other scope; no parser or scope list is
-/// invented here.
+/// data. Every rule that names a function scope — `entity.name.function` and
+/// `support.function` included — is copied as a real `ThemeItem`, so syntect
+/// applies it through the same selector engine as every other scope; no parser
+/// or scope list is invented here.
 fn with_function_scope_fallback(mut theme: Theme, fallback: &Theme) -> Theme {
     if !theme_styles_function_scope(&theme) {
-        if let Some(item) = function_theme_item(fallback) {
-            theme.scopes.push(item.clone());
-        }
+        theme.scopes.extend(
+            fallback
+                .scopes
+                .iter()
+                .filter(|item| item_styles_function(item))
+                .cloned(),
+        );
     }
     theme
 }
@@ -410,5 +415,20 @@ mod function_scope_tests {
             actual, expected,
             "the missing scope is filled with Grok Night's Function Definition colour"
         );
+        for scope in ["entity.name.function", "support.function"] {
+            assert!(
+                filled.scopes.iter().any(|item| {
+                    item.style.foreground.is_some()
+                        && item.scope.selectors.iter().any(|selector| {
+                            selector
+                                .path
+                                .scopes
+                                .iter()
+                                .any(|path| path.to_string() == scope)
+                        })
+                }),
+                "the vendored fallback fills {scope}"
+            );
+        }
     }
 }

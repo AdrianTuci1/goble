@@ -265,6 +265,93 @@ fn changed_lines_are_highlighted_inside_the_band() {
     );
 }
 
+/// Function names are syntax runs, not the change colour: context, removed and
+/// added rows all keep the theme's Function Definition foreground even though
+/// the changed rows carry their own insert/delete band.
+#[test]
+fn function_names_keep_the_function_colour_on_mixed_rows() {
+    let function = ColorU::new(0x7a, 0xa2, 0xf7, 0xff);
+    let cases = [
+        (
+            "src/panes.rs",
+            "pub fn build_panes(state: &State) -> Vec<Pane> {",
+            "build_panes",
+        ),
+        (
+            "src/panes.ts",
+            "export function buildPanes(state: State): Pane[] {",
+            "buildPanes",
+        ),
+        ("src/panes.py", "def build_panes(state):", "build_panes"),
+    ];
+    for (path, declaration, name) in cases {
+        let hunks = vec![Hunk {
+            old_start: 10,
+            old_count: 3,
+            new_start: 10,
+            new_count: 3,
+            section: declaration.to_string(),
+            lines: vec![
+                DiffLine {
+                    kind: DiffLineKind::Context,
+                    old_line: Some(10),
+                    new_line: Some(10),
+                    text: declaration.to_string(),
+                },
+                DiffLine {
+                    kind: DiffLineKind::Removed,
+                    old_line: Some(11),
+                    new_line: None,
+                    text: declaration.to_string(),
+                },
+                DiffLine {
+                    kind: DiffLineKind::Added,
+                    old_line: None,
+                    new_line: Some(11),
+                    text: declaration.to_string(),
+                },
+            ],
+        }];
+        let app = AppContext::default();
+        let mut element: Box<dyn Element> = FileDiffView::new(hunks)
+            .with_language(path)
+            .with_line_numbers(false)
+            .with_hunk_headers(false)
+            .finish();
+        let commands = render_element(&mut element, vec2f(900.0, 240.0), &app);
+
+        let name_runs: Vec<ColorU> = commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, color, .. } if text == name => Some(*color),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            name_runs,
+            vec![function; 3],
+            "{path}: the function name is the theme's Function Definition colour on the context, \
+             removed and added rows, got {name_runs:?}"
+        );
+
+        // The change tint is behind the row, not over its foregrounds.
+        let insert = app.theme.color(ColorToken::DiffInsertBg);
+        let delete = app.theme.color(ColorToken::DiffDeleteBg);
+        assert!(
+            commands
+                .iter()
+                .any(|command| matches!(command, RenderCommand::FillRect { color, .. } if *color == insert)),
+            "{path}: the added row paints its insert band"
+        );
+        assert!(
+            commands
+                .iter()
+                .any(|command| matches!(command, RenderCommand::FillRect { color, .. } if *color == delete)),
+            "{path}: the removed row paints its delete band"
+        );
+    }
+}
+
 #[test]
 fn an_unknown_language_keeps_the_flat_change_colour() {
     let app = AppContext::default();

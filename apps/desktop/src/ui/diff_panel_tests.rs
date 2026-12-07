@@ -1095,6 +1095,58 @@ fn a_diff_card_is_coloured_beside_the_frame() {
     );
 }
 
+/// The side-panel Review tab draws the active pane's review without adding a
+/// diff leaf to the layout. Its cards must still ask the highlighter for their
+/// runs: the job list follows the review panes, not only the split diff panes.
+#[test]
+fn a_side_review_card_is_coloured_beside_the_frame() {
+    if !git_available() {
+        return;
+    }
+    let repo = repository();
+    std::fs::write(
+        repo.path().join("main.rs"),
+        "fn main() {\n    let x = 1;\n}\n",
+    )
+    .unwrap();
+    let cwd = repo.path().to_string_lossy().to_string();
+    let (mut root, state, _desktop, _dir, app) = review_root(&cwd);
+    {
+        let mut s = state.borrow_mut();
+        // Review lives in the side panel now; the active pane is a chat, so it
+        // is not one of the layout's diff leaves.
+        s.spaces = vec![Space::unnamed(Pane::Leaf {
+            id: 7,
+            kind: PaneKind::Chat,
+        })];
+        s.active_pane_id = 7;
+        s.side_review = Some((7, cwd));
+        s.right_sidebar_open = true;
+        s.side_panel_maximized = true;
+        s.side_tabs = vec![crate::state::SideTabKind::Review];
+        s.active_side_tab = 0;
+        s.select_diff_file(7, None);
+    }
+
+    let highlighted = goble_ui::syntax::highlight("fn main() {", "main.rs")
+        .expect("Rust resolves through the internal highlighter");
+    let keyword = highlighted[0]
+        .iter()
+        .find(|span| span.text == "fn")
+        .map(|span| span.color)
+        .expect("the highlighter styles the keyword");
+    let commands = frame_until(&mut root, &app, |commands| {
+        commands.iter().any(|command| {
+            matches!(command, RenderCommand::DrawText { text, color, .. } if text == "fn" && *color == keyword)
+        })
+    });
+    assert!(
+        texts(&commands).iter().any(|text| text == "fn"),
+        "the side-panel card draws the keyword as its own syntax run: {:?}",
+        texts(&commands)
+    );
+}
+
 #[test]
 fn scrolling_through_an_editor_continues_into_the_next_file() {
     if !git_available() {

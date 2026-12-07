@@ -342,6 +342,29 @@ fn fenced_code_block_paints_in_the_mono_family() {
     );
 }
 
+/// A chat fenced block goes through the same highlighter as the review: the
+/// function's own name takes the theme Function Definition colour, while the
+/// surrounding keywords and punctuation keep theirs.
+#[test]
+fn fenced_code_block_colours_function_names() {
+    let app = AppContext::default();
+    let message = ChatMessage::from_markdown(
+        ChatRole::Assistant,
+        "```rust\npub fn build_panes(state: &State) -> Vec<Pane> {\n    draw(state);\n}\n```",
+    );
+    let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, message.fragments);
+    let commands = paint_bubble_at(&mut bubble, &app, 620.0);
+    let function = text_runs(&commands)
+        .into_iter()
+        .find(|(text, ..)| text == "build_panes")
+        .unwrap_or_else(|| panic!("the fenced block names the function, got {commands:?}"));
+    assert_eq!(
+        function.1,
+        ColorU::new(0x7a, 0xa2, 0xf7, 0xff),
+        "the chat code block's function name takes the Function Definition colour"
+    );
+}
+
 /// DSH's fenced block is a quiet code card: the code-block surface behind a
 /// 0.5 px hairline at the card radius, with the fence label and the
 /// highlighted body surviving the change.

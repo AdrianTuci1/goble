@@ -22,8 +22,11 @@ eyebrow, tagline or subtitle.
 | Row gap (`PLUGINS_ROW_GAP`) | **2** between the independent flat rows |
 | Row content inset (`PLUGINS_ROW_PADDING_X` / `_Y`) | **12 × 10** |
 | Description type | **12 pt**, one line, clipped (no wrap, no row growth) |
-| Expanded MCP tools cap (`PLUGINS_MCP_TOOLS_MAX_HEIGHT`) | **196**; a longer list scrolls inside the row |
-| MCP tool row inset (`PLUGINS_MCP_TOOL_PADDING_X` / `_Y`) | **8 × 5** |
+| MCP chip height (`PLUGINS_MCP_CHIP_HEIGHT`) | **26**, fully rounded (radius = height / 2) |
+| MCP chip horizontal inset (`PLUGINS_MCP_CHIP_PADDING_X`) | **10** |
+| MCP chip gap (`PLUGINS_MCP_CHIP_GAP`) | **8**, both horizontal and vertical |
+| MCP chip width cap (`PLUGINS_MCP_CHIP_MAX_WIDTH`) | **280**; longer names ellipsize inside the pill |
+| MCP flow left inset (`PLUGINS_MCP_TOOLS_INSET_LEFT`) | **28**, aligning the chips under the server name |
 
 A section header is an **16 pt semibold** title, a muted count pill, and a
 trailing **`+ Create`** menu. **Every** section — Plugins included — carries a
@@ -73,12 +76,18 @@ custom row and the count follows.
 
 ### MCP tools and kebab
 
-An expanded server lists its tools as indented rows. Each row has a state glyph
-and the tool name: enabled tools are normal ink with a check; disabled tools are
-muted and drawn with a horizontal strike-through. Clicking a tool toggles it and
-the header's count follows the live state. A list longer than
-`PLUGINS_MCP_TOOLS_MAX_HEIGHT` scrolls inside the row instead of stretching the
-page.
+An expanded server draws its tools as **rounded pill chips in a wrapping flow**
+across the card's full width: multiple chips per run, never a vertical list and
+never a checkmark/status column. Each chip is a dark `SurfaceRaised` pill with a
+1 pt `Border` outline and the tool name in **mono**; the flow uses one 8 pt gap
+horizontally and vertically. Long names are ellipsized inside the pill (the chip
+also clips its label), so they never break the pill shape or grow the row. Click
+a chip to toggle it: enabled chips keep the primary ink; disabled chips are
+muted and carry a horizontal strike through the label. A chip under the pointer
+gets a distinct `Selected` fill and a brighter border. The expanded card grows
+with as many chip runs as the server needs — there is no inner scroll cap, so a
+26-tool server (the Blender fixture in the preview generator) shows all of its
+pills and the page scrolls instead.
 
 The three-vertical-dots kebab at the row's trailing end is built only while the
 row is hovered (an open menu keeps its trigger). It opens the standard popover:
@@ -119,7 +128,10 @@ All sheets are dark + light and rendered at 2× from the real tree.
 | Hover on the `/commit` Skills & Rules row (no leading icon) | [`plugins-hover-skill-dark.png`](previews/plugins-hover-skill-dark.png) | [`plugins-hover-skill-light.png`](previews/plugins-hover-skill-light.png) |
 | Hover on the Explore Custom Agents row (no leading icon) | [`plugins-hover-agent-dark.png`](previews/plugins-hover-agent-dark.png) | [`plugins-hover-agent-light.png`](previews/plugins-hover-agent-light.png) |
 | Hover on the Browser MCP Servers row | [`plugins-hover-mcp-dark.png`](previews/plugins-hover-mcp-dark.png) | [`plugins-hover-mcp-light.png`](previews/plugins-hover-mcp-light.png) |
-| Browser MCP expanded: enabled + disabled (struck) tools | [`plugins-mcp-expanded-dark.png`](previews/plugins-mcp-expanded-dark.png) | [`plugins-mcp-expanded-light.png`](previews/plugins-mcp-expanded-light.png) |
+| Browser MCP expanded: enabled + disabled (struck) tool pills | [`plugins-mcp-expanded-dark.png`](previews/plugins-mcp-expanded-dark.png) | [`plugins-mcp-expanded-light.png`](previews/plugins-mcp-expanded-light.png) |
+| 26-tool Blender server: wrapping chips, enabled/disabled mix | [`plugins-mcp-chips-dark.png`](previews/plugins-mcp-chips-dark.png) | [`plugins-mcp-chips-light.png`](previews/plugins-mcp-chips-light.png) |
+| A tool chip under the pointer | [`plugins-mcp-chip-hover-dark.png`](previews/plugins-mcp-chip-hover-dark.png) | [`plugins-mcp-chip-hover-light.png`](previews/plugins-mcp-chip-hover-light.png) |
+| 26-tool chip flow at a narrow width | [`plugins-mcp-chips-narrow-dark.png`](previews/plugins-mcp-chips-narrow-dark.png) | [`plugins-mcp-chips-narrow-light.png`](previews/plugins-mcp-chips-narrow-light.png) |
 | Hover-only MCP kebab on the Browser row | [`plugins-mcp-kebab-dark.png`](previews/plugins-mcp-kebab-dark.png) | [`plugins-mcp-kebab-light.png`](previews/plugins-mcp-kebab-light.png) |
 | MCP kebab popover: Restart, Disable, Delete | [`plugins-mcp-menu-dark.png`](previews/plugins-mcp-menu-dark.png) | [`plugins-mcp-menu-light.png`](previews/plugins-mcp-menu-light.png) |
 | Narrow width: the same single-column lists | [`plugins-narrow-dark.png`](previews/plugins-narrow-dark.png) | [`plugins-narrow-light.png`](previews/plugins-narrow-light.png) |
@@ -129,7 +141,9 @@ The full-page and narrow shots show the long Subagent/Web Search descriptions
 clipped to one line inside their row; the row's measured height is unchanged by
 description length. Each hover sheet is the same page with the pointer over one
 row, so the single independent band and brightened meta line can be compared
-with the conversation rows in the same frame's sidebar. The expanded MCP sheet
-shows both enabled tools and muted, struck-through disabled tools inside the
-scroll cap; the menu sheet shows the Restart / Enable-Disable / Delete popover
-and the hover-only kebab that opened it.
+with the conversation rows in the same frame's sidebar. The expanded MCP sheets
+show mono pills wrapping across the card: the Browser sheet shows both enabled
+and muted, struck-through disabled tools, while the Blender sheets exercise a
+26-tool flow with the enabled/disabled mix at wide and narrow widths and a
+pointer over one chip. The menu sheet shows the Restart / Enable-Disable /
+Delete popover and the hover-only kebab that opened it.

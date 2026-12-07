@@ -1506,8 +1506,8 @@ impl ChatView {
             branch_label.clone(),
         ) {
             // 1402: the branch row is icon + name only. The glyph is the branch
-            // mark; the press still forks the conversation, which the tooltip
-            // spells out so the row needs no word of its own.
+            // mark; the press starts a new conversation from it, which the
+            // tooltip spells out so the row needs no word of its own.
             let branch = HoverRow::new(
                 Flex::row()
                     .with_spacing(4.0)
@@ -1526,7 +1526,7 @@ impl ChatView {
             .with_on_click(move || (cb.borrow_mut())())
             .finish();
             row = row.with_child(
-                Tooltip::new(branch, "Fork this conversation into a new one")
+                Tooltip::new(branch, "Start a new conversation from this branch")
                     .with_position(TooltipPosition::Above)
                     .finish(),
             );

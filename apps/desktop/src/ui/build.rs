@@ -10588,4 +10588,75 @@ mod tests {
         }
         assert!(!state.borrow().side_file_formatted);
     }
+
+    /// 1455: the rendered sidebar's done dot takes the custom Appearance accent
+    /// (red and purple), read off the actual rasterized pixels rather than only
+    /// the command colour. The centre of the 6 pt core must be the custom hex.
+    #[test]
+    fn sidebar_done_dot_pixels_take_the_custom_appearance_accent() {
+        use goble_ui::elements::{ConversationEntry, ConversationStatus};
+
+        for (name, hex) in [("red", 0xe11d48u32), ("purple", 0x8b5cf6)] {
+            let mut app = AppContext::default();
+            app.theme.custom_accent = Some(goble_ui::ColorU::hex(hex));
+            let (mut root, state, dir) = app_root_for(&app);
+            {
+                let mut s = state.borrow_mut();
+                s.conversations = vec![
+                    ConversationEntry::new("c1", "Fix checkout totals", "both fixes in", "4min")
+                        .with_status(ConversationStatus::Success)
+                        .with_folder("Acme Storefront"),
+                    ConversationEntry::new("c2", "Apple Pay checkout", "tested", "3h")
+                        .with_status(ConversationStatus::Success)
+                        .with_folder("Acme Storefront"),
+                ];
+                s.conversations_expanded = true;
+            }
+
+            let size = window();
+            let commands = render_element(&mut root, size, &app);
+            let expected = goble_ui::ColorU::hex(hex);
+            let core = goble_ui::elements::conversation_list_item::SIDEBAR_STATUS_DOT * 0.6;
+            let dot = commands
+                .iter()
+                .filter_map(|command| match command {
+                    RenderCommand::FillRect { rect, color, .. }
+                        if *color == expected
+                            && (rect.width() - core).abs() < 0.01
+                            && (rect.height() - core).abs() < 0.01
+                            && rect.min_x() < crate::ui::SIDEBAR_WIDTH =>
+                    {
+                        Some(*rect)
+                    }
+                    _ => None,
+                })
+                .next()
+                .unwrap_or_else(|| panic!("the {name} done dot is painted in the sidebar"));
+
+            let assets = raster::PreviewAssets::load(
+                &Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../crates/goble-ui/assets")
+                    .canonicalize()
+                    .expect("the bundled icon and font assets"),
+            )
+            .expect("the preview assets load");
+            let out = dir.path().join(format!("sidebar-accent-{name}.png"));
+            raster::render_element_to_png(
+                &assets, &app, &mut root, size.x, size.y, 1.0, None, &out,
+            )
+            .expect("the sidebar rasterizes");
+            let pixels = image::open(&out)
+                .expect("the rendered sidebar reads back")
+                .to_rgba8();
+            let sampled = pixel_at(
+                &pixels,
+                dot.min_x() + dot.width() / 2.0,
+                dot.min_y() + dot.height() / 2.0,
+            );
+            assert!(
+                near_color(sampled, expected),
+                "the {name} dot's pixel is {sampled:?}, not the custom accent {expected:?}"
+            );
+        }
+    }
 }

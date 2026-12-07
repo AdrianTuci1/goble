@@ -2643,13 +2643,21 @@ fn sidebar_leading_slot(glyph: Box<dyn Element>, size: f32) -> Box<dyn Element> 
 }
 
 /// The 10pt status dot DSH draws for warning/error states: a 6pt core in a
-/// 10pt box.
+/// 10pt box. A finished conversation's dot is the live Appearance accent: the
+/// same value the Update pill and the Teamwork track fill with, so a custom
+/// accent from Settings follows it instead of falling back to the neutral
+/// built-in `Accent` token or the fixed success green.
 fn sidebar_status_dot(color: ColorToken, app: &AppContext) -> Box<dyn Element> {
     let core = SIDEBAR_STATUS_DOT * 0.6;
     let inset = (SIDEBAR_STATUS_DOT - core) / 2.0;
+    let ink = if color == ColorToken::Accent {
+        crate::elements::live_accent(app)
+    } else {
+        app.theme.color(color)
+    };
     Container::new(
         Container::new(Empty::new().with_size(vec2f(core, core)).finish())
-            .with_background(Fill::Solid(app.theme.color(color)))
+            .with_background(Fill::Solid(ink))
             .with_corner_radius(core / 2.0)
             .finish(),
     )
@@ -5634,7 +5642,12 @@ mod sidebar_workspaces_tests {
             !texts(&drawn).iter().any(|(text, _)| text == time),
             "the done dot replaces the elapsed time"
         );
-        let accent = app.theme.color(ColorToken::Accent);
+        let accent = crate::elements::live_accent(&app);
+        assert_eq!(
+            accent,
+            crate::ColorU::hex(crate::elements::DEFAULT_SWITCH_ACCENT),
+            "the default done dot is the Appearance accent, not the neutral built-in token"
+        );
         let dot = drawn
             .iter()
             .filter_map(|command| match command {
@@ -5655,6 +5668,53 @@ mod sidebar_workspaces_tests {
             )),
             "Done no longer paints the success colour"
         );
+    }
+
+    /// 1455: a custom Appearance accent (red/purple) is the colour the done
+    /// dot's pixels take, exactly like the Update pill and the Teamwork track.
+    /// The neutral built-in `Accent` token and the success green must not leak
+    /// into the dot.
+    #[test]
+    fn the_done_dot_pixels_take_a_custom_appearance_accent() {
+        for (name, hex) in [("red", 0xe11d48u32), ("purple", 0x8b5cf6)] {
+            let mut app = app();
+            app.theme.custom_accent = Some(crate::ColorU::hex(hex));
+            let mut row: Box<dyn Element> = SidebarSessionRow::new("c1", "Work", "4min")
+                .with_status(ConversationStatus::Success)
+                .finish();
+            let drawn = render_element(&mut row, vec2f(284.0, 32.0), &app);
+            let expected = crate::ColorU::hex(hex);
+            let dot = drawn
+                .iter()
+                .filter_map(|command| match command {
+                    RenderCommand::FillRect { rect, color, .. } if *color == expected => Some(*rect),
+                    _ => None,
+                })
+                .find(|rect| (rect.width() - SIDEBAR_STATUS_DOT * 0.6).abs() < 0.01)
+                .unwrap_or_else(|| panic!("the {name} custom accent dot is painted: {drawn:?}"));
+            assert!(
+                dot.min_x() > 200.0,
+                "the custom {name} dot keeps the far-right status slot: {dot:?}"
+            );
+            for forbidden in [
+                app.theme.color(ColorToken::Accent),
+                app.theme.color(ColorToken::Success),
+                app.theme.color(ColorToken::Muted),
+            ]
+            .into_iter()
+            .filter(|forbidden| *forbidden != expected)
+            {
+                assert!(
+                    !drawn.iter().any(|command| matches!(
+                        command,
+                        RenderCommand::FillRect { rect, color, .. }
+                            if *color == forbidden
+                                && (rect.width() - SIDEBAR_STATUS_DOT * 0.6).abs() < 0.01
+                    )),
+                    "the {name} dot is not neutral/green/other ink: {drawn:?}"
+                );
+            }
+        }
     }
 
     /// 1387: a conversation with no project drops the leading indent and starts

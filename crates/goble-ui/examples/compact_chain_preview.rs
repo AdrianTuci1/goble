@@ -225,6 +225,11 @@ fn view(
         .with_tool_fold(fold)
         .with_tool_hover(Rc::new(RefCell::new(None)))
         .with_turn_status(status)
+        // A still frame has no clock to advance the sweep: freeze it mid-run
+        // so the highlight lands on the header's letters instead of off-canvas
+        // at phase 0 (where the soft/core windows sit left of the text).
+        .with_animations(true)
+        .with_spinner_phase(0.38)
         .with_on_open_artifact(|_| {})
         .finish()
 }
@@ -272,6 +277,24 @@ fn main() -> anyhow::Result<()> {
                 520.0,
             )?;
         }
+
+        // GJ/1462: a tight shot of the live header so the glyph sweep is
+        // readable on the letters (no band), still at the same mid-run phase.
+        let mut closeup = view(
+            vec![live_turn("commands")],
+            fold(&[]),
+            TurnStatus::busy(TurnActivity::Responding, None, 1),
+        );
+        raster::render_element_to_png(
+            &assets,
+            &app,
+            &mut closeup,
+            620.0,
+            150.0,
+            3.0,
+            None,
+            &out.join(format!("compact-chain-running-shimmer-{label}.png")),
+        )?;
 
         let visible = settled_visible();
         let phases = fold(&[(work_key(&visible), ToolDisplayMode::Expanded)]);

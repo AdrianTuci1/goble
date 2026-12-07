@@ -137,9 +137,9 @@ lg 16 / xl 24`.
    shows the real component height (25) and this note records the 30 grid.
 3. **Settings primary button ink**: `SettingsButton::primary` draws its label in
    `Bg` (black in dark, white in light), while the built-in `Accent` is neutral
-   grey. The live `#2f71e3` Appearance accent is used by switches, Update and
-   Review Commit, not by every primary Settings button. Sheets show both real
-   behaviours.
+   grey. The live `#2f71e3` Appearance accent is used by switches, Update,
+   Review Commit and the sidebar done dot, not by every primary Settings
+   button. Sheets show both real behaviours.
 4. **`SettingsTextField` error**: no error border state exists; the error sheet
    uses the real `SettingsNotice` validation surface.
 5. **Empty state**: no shared `EmptyState` primitive; the sheet composes the
@@ -156,3 +156,30 @@ open flags. No app behaviour is changed by this catalog; the only library
 change is exporting the existing plan/artifact/changed-files preview builders
 and the side-tab chip preview constructor so the sheets draw the production
 widgets instead of copies.
+
+## 1455–1462: sidebar accent dot and running-command shimmer
+
+The sidebar conversation's done state is one 6 pt dot in the **live Appearance
+accent** — the same value the Update pill and the Teamwork track fill with, not
+the neutral built-in `Accent` (`#9a9a9a`) and not the success green. With no
+custom accent the dot resolves to the Appearance default **`#2f71e3`**; a
+Settings → Appearance accent overrides it (the custom preview below uses
+**`#8b5cf6`**). The row's elapsed time is replaced by the dot, and rows with no
+status keep their time.
+
+| Scene | Dark | Light |
+| --- | --- | --- |
+| Sidebar rows · default accent (`#2f71e3`) | [`sidebar-accent-dot-default-dark.png`](previews/sidebar-accent-dot-default-dark.png) | [`sidebar-accent-dot-default-light.png`](previews/sidebar-accent-dot-default-light.png) |
+| Sidebar rows · custom accent (`#8b5cf6`) | [`sidebar-accent-dot-custom-dark.png`](previews/sidebar-accent-dot-custom-dark.png) | [`sidebar-accent-dot-custom-light.png`](previews/sidebar-accent-dot-custom-light.png) |
+| Running command close-up (glyph sweep frozen at phase 0.38) | [`compact-chain-running-shimmer-dark.png`](previews/compact-chain-running-shimmer-dark.png) | [`compact-chain-running-shimmer-light.png`](previews/compact-chain-running-shimmer-light.png) |
+| Hero's live command close-up | [`hero-running-shimmer-dark.png`](previews/hero-running-shimmer-dark.png) | [`hero-running-shimmer-light.png`](previews/hero-running-shimmer-light.png) |
+
+The running command keeps the glyph-only sweep: the child's text runs are
+re-drawn under a moving clip, so no translucent band or rectangle is painted
+over the row. The still previews seed the phase mid-sweep (`0.38`) because a
+headless frame has no clock; the live app advances the same phase from the
+pane's work clock, and reduced motion draws one static run with no highlight.
+
+Generators: `apps/desktop/examples/sidebar_accent_preview.rs`,
+`crates/goble-ui/examples/compact_chain_preview.rs`, and
+`apps/desktop/examples/hero_preview.rs`.

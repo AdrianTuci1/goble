@@ -380,7 +380,15 @@ pub const SIDEBAR_LIST_BOTTOM_PAD: f32 = 16.0;
 /// The session title's font size and line height.
 pub const SIDEBAR_TITLE_SIZE: f32 = 14.0;
 pub const SIDEBAR_TITLE_LINE: f32 = 20.0;
-/// The relative time's font size and line height.
+/// The sidebar's muted description/hint type: empty-row hints, hover-card
+/// details and other secondary copy beside a 14 pt label. The right side
+/// panel's Overview/list reuses this pair so its muted text is never a smaller
+/// caption than the surface it sits next to.
+pub const SIDEBAR_MUTED_SIZE: f32 = 12.0;
+pub const SIDEBAR_MUTED_LINE: f32 = 16.0;
+/// The relative time's font size and line height. The compact trailing time is
+/// deliberately smaller than the muted description type above; it is a
+/// trailing cell, not a row description.
 pub const SIDEBAR_TIME_SIZE: f32 = 10.0;
 pub const SIDEBAR_TIME_LINE: f32 = 16.0;
 /// The older card's harness-mark box. The Workspaces session row no longer

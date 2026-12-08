@@ -775,8 +775,8 @@ fn overview_count_chip(app: &AppContext, count: usize) -> Option<Box<dyn Element
     (count > 0).then(|| {
         Container::new(
             Text::new(count.to_string())
-                .with_font_size(popover::META_SIZE)
-                .with_weight(FontWeight::Medium)
+                .with_font_size(SIDEBAR_MUTED_SIZE)
+                .with_line_height(SIDEBAR_MUTED_LINE / SIDEBAR_MUTED_SIZE)
                 .with_theme_color(ColorToken::Muted, app)
                 .with_max_lines(1)
                 .finish(),
@@ -829,12 +829,14 @@ pub(super) struct OverviewSeeAll {
 impl OverviewSeeAll {
     pub(super) fn new(app: &AppContext, on_click: impl FnMut() + 'static) -> Self {
         let muted = Text::new("See all")
-            .with_font_size(popover::EMPTY_SIZE)
+            .with_font_size(SIDEBAR_MUTED_SIZE)
+            .with_line_height(SIDEBAR_MUTED_LINE / SIDEBAR_MUTED_SIZE)
             .with_theme_color(ColorToken::Muted, app)
             .with_max_lines(1)
             .finish();
         let ink = Text::new("See all")
-            .with_font_size(popover::EMPTY_SIZE)
+            .with_font_size(SIDEBAR_MUTED_SIZE)
+            .with_line_height(SIDEBAR_MUTED_LINE / SIDEBAR_MUTED_SIZE)
             .with_theme_color(ColorToken::Text, app)
             .with_max_lines(1)
             .finish();

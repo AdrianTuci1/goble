@@ -60,18 +60,32 @@ fn overview_see_all_opens_the_full_page_and_back_returns() {
     let (mut root, state, _dir) = app_root();
     seed_overview_live(&state);
     let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+    let section_y = |title: &str| {
+        commands.iter().find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. } if text == title => Some(origin.y),
+            _ => None,
+        })
+    };
+    let side_questions_y = section_y("Side Questions").expect("the Side Questions header");
+    let background_tasks_y = section_y("Background Tasks").unwrap_or(f32::INFINITY);
+    // Target the Side Questions section's See all explicitly: the first
+    // See all can belong to another populated section (Artifacts).
     let see_all = commands
         .iter()
         .find_map(|command| match command {
-            RenderCommand::DrawText { text, origin, .. } if text == "See all" => {
+            RenderCommand::DrawText { text, origin, .. }
+                if text == "See all"
+                    && origin.y > side_questions_y
+                    && origin.y < background_tasks_y =>
+            {
                 Some((*origin, *origin + vec2f(10.0, 5.0)))
             }
             _ => None,
         })
-        .expect("the side-questions See all");
-    // Click the first See all (the side questions) to prove the click
-    // opens the full list; then open the 50-task section for the scroll
-    // assertion, since six questions fit in the panel without scrolling.
+        .expect("the Side Questions See all");
+    // Click the Side Questions See all to prove the click opens that full
+    // list; then open the 50-task section for the scroll assertion, since six
+    // questions fit in the panel without scrolling.
     click(&mut root, &app, see_all.1);
     let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
     let texts = drawn_texts(&commands);
@@ -699,10 +713,11 @@ fn overview_see_all_turns_to_ink_without_a_background() {
     );
 }
 
-/// 641: the search field is the pinned header: scrolling the rows below it
-/// leaves the search where it was and only moves the list.
+/// HO: the side-panel search header is not pinned. The wheel scrolls the
+/// whole launcher, so the search row travels with the list instead of
+/// staying fixed at the top of the panel.
 #[test]
-fn overview_search_header_stays_pinned_while_the_list_scrolls() {
+fn overview_search_header_scrolls_with_the_list() {
     let app = AppContext::default();
     let (mut root, state, _dir) = app_root();
     seed_overview_live(&state);
@@ -713,8 +728,8 @@ fn overview_search_header_stays_pinned_while_the_list_scrolls() {
         s.overview_expanded_sections
             .insert("background-tasks".to_string());
     }
-    // A short window makes the folded launcher taller than the panel, so
-    // the pinned-header behaviour is observable with the last-four lists.
+    // A short window makes the launcher taller than the panel, so the
+    // scrolling header is observable with the last-four lists.
     let list_size = vec2f(1200.0, 560.0);
     let commands = render_element(&mut root, list_size, &app);
     let search_y = commands
@@ -725,7 +740,7 @@ fn overview_search_header_stays_pinned_while_the_list_scrolls() {
             }
             _ => None,
         })
-        .expect("the pinned search field");
+        .expect("the search field");
     let question_y = commands
         .iter()
         .find_map(|command| match command {
@@ -760,18 +775,15 @@ fn overview_search_header_stays_pinned_while_the_list_scrolls() {
         "the list really scrolled"
     );
     let commands = render_element(&mut root, list_size, &app);
-    let search_after = commands
-        .iter()
-        .find_map(|command| match command {
-            RenderCommand::DrawText { text, origin, .. } if text == "Search or enter a URL" => {
-                Some(origin.y)
-            }
-            _ => None,
-        })
-        .expect("the pinned search field after the scroll");
+    let search_after = commands.iter().find_map(|command| match command {
+        RenderCommand::DrawText { text, origin, .. } if text == "Search or enter a URL" => {
+            Some(origin.y)
+        }
+        _ => None,
+    });
     assert!(
-        (search_after - search_y).abs() < 0.01,
-        "the search header stays at {search_y}, was {search_after}"
+        search_after.is_none_or(|after| after < search_y - 10.0),
+        "the search header scrolls with the list instead of staying at {search_y}: {search_after:?}"
     );
     let question_after = commands
         .iter()
@@ -784,7 +796,7 @@ fn overview_search_header_stays_pinned_while_the_list_scrolls() {
         .expect("the same row after the scroll");
     assert!(
         question_after < question_y - 10.0,
-        "the list moved under the fixed header ({question_y} -> {question_after})"
+        "the list moved with the wheel ({question_y} -> {question_after})"
     );
 }
 
@@ -793,14 +805,19 @@ fn overview_search_header_stays_pinned_while_the_list_scrolls() {
 #[test]
 fn the_overview_popover_lists_its_sections_and_paints_above_the_body() {
     let app = AppContext::default();
-    let (mut root, state, _dir) = app_root();
-    {
-        let mut s = state.borrow_mut();
-        s.right_sidebar_open = true;
-        *s.chrome_overview_open.borrow_mut() = true;
-    }
-    state.borrow_mut().side_tabs = vec![SideTabKind::Overview];
-    state.borrow_mut().active_side_tab = 0;
+    let (mut root, state, dir, desktop) = app_root_for_with_desktop(&app);
+    // The fixture now has a real artifact; only the sections with nothing to
+    // show are omitted, while the populated Artifacts section renders.
+    seed_artifact_conversation(
+        &state,
+        &desktop,
+        dir.path(),
+        &[(
+            "populated.md",
+            "# Populated overview artifact\n\nThe document body.\n",
+        )],
+    );
+    *state.borrow_mut().chrome_overview_open.borrow_mut() = true;
     let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
     let texts: Vec<&str> = commands
         .iter()
@@ -809,21 +826,35 @@ fn the_overview_popover_lists_its_sections_and_paints_above_the_body() {
             _ => None,
         })
         .collect();
-    for expected in ["Overview", "Review", "Files", "Terminal"] {
+    for expected in [
+        "Overview",
+        "Review",
+        "Files",
+        "Terminal",
+        "Artifacts",
+        "Populated overview artifact",
+    ] {
         assert!(
             texts.iter().any(|text| *text == expected),
             "the Overview popover draws {expected:?}: {texts:?}"
         );
     }
-    assert!(
-        !texts.iter().any(|text| *text == "Workflows"
-            || *text == "Background Tasks"
-            || *text == "Subagents"
-            || *text == "Artifacts"
-            || *text == "Side Questions"
-            || *text == "No workflows"),
-        "empty sections are omitted entirely: {texts:?}"
-    );
+    for absent in [
+        "Workflows",
+        "Subagents",
+        "Background Tasks",
+        "Side Questions",
+        "No workflows",
+        "No subagents",
+        "No background tasks",
+        "No side questions",
+        "No artifacts",
+    ] {
+        assert!(
+            !texts.iter().any(|text| *text == absent),
+            "the genuinely empty section/placeholder {absent:?} is omitted: {texts:?}"
+        );
+    }
     let review = commands
         .iter()
         .position(
@@ -1632,7 +1663,7 @@ fn overview_card_at(commands: &[RenderCommand], origin: Vector2F) -> Option<Rect
 #[test]
 fn side_panel_overview_and_popover_share_one_section_component() {
     use goble_ui::elements::conversation_list_item::{
-        SIDEBAR_ROW_HEIGHT, SIDEBAR_ROW_RADIUS, SIDEBAR_TITLE_SIZE,
+        SIDEBAR_MUTED_SIZE, SIDEBAR_ROW_HEIGHT, SIDEBAR_ROW_RADIUS, SIDEBAR_TITLE_SIZE,
     };
     use goble_ui::elements::popover;
     use goble_ui::platform::text_atlas::FontWeight;
@@ -1761,7 +1792,7 @@ fn side_panel_overview_and_popover_share_one_section_component() {
             }
         }
 
-        // The heading's count is the same 10.5pt meta line in both surfaces.
+        // The heading's count is the same sidebar muted line in both surfaces.
         for (surface, (origin, _, _)) in surfaces.into_iter().zip({
             let (popover, side) = pair("Workflows");
             [popover, side]
@@ -1782,9 +1813,8 @@ fn side_panel_overview_and_popover_share_one_section_component() {
                 .min_by(|left, right| left.total_cmp(right))
                 .unwrap_or_else(|| panic!("the {surface} Workflows count: light={light}"));
             assert!(
-                (count - popover::META_SIZE).abs() < 0.01,
-                "the {surface} section count uses the popover's {}pt meta: {count}",
-                popover::META_SIZE
+                (count - SIDEBAR_MUTED_SIZE).abs() < 0.01,
+                "the {surface} section count uses the sidebar's {SIDEBAR_MUTED_SIZE}pt muted type: {count}"
             );
         }
 
@@ -1896,6 +1926,7 @@ fn side_panel_overview_and_popover_share_one_section_component() {
 /// header line, and both the popover and the side panel draw the same order.
 #[test]
 fn overview_section_headers_put_text_then_chevron_then_count_chip() {
+    use goble_ui::elements::conversation_list_item::SIDEBAR_MUTED_SIZE;
     use goble_ui::elements::popover;
     use goble_ui::platform::text_atlas::advance_width;
 
@@ -2030,8 +2061,8 @@ fn overview_section_headers_put_text_then_chevron_then_count_chip() {
                         )
                     });
                 assert!(
-                    (count_size - popover::META_SIZE).abs() < 0.01,
-                    "the {surface} {title:?} count keeps the compact meta size: {count_size}"
+                    (count_size - SIDEBAR_MUTED_SIZE).abs() < 0.01,
+                    "the {surface} {title:?} count keeps the sidebar's {SIDEBAR_MUTED_SIZE}pt muted size: {count_size}"
                 );
 
                 let chip = commands
@@ -2155,9 +2186,7 @@ fn overview_popover_caps_to_the_window_and_pins_its_header() {
     };
     let find = |commands: &[RenderCommand], needle: &str| {
         commands.iter().find_map(|command| match command {
-            RenderCommand::DrawText { text, origin, .. }
-                if text == needle && in_panel(*origin) =>
-            {
+            RenderCommand::DrawText { text, origin, .. } if text == needle && in_panel(*origin) => {
                 Some(*origin)
             }
             _ => None,
@@ -2205,4 +2234,207 @@ fn overview_popover_caps_to_the_window_and_pins_its_header() {
         terminal.y,
         terminal_after.y
     );
+}
+
+/// HP: the right side-panel Overview/list is on the sidebar conversation row's
+/// type scale, not a bespoke one. Its row labels and section titles are the
+/// sidebar's 14 pt/20 pt label, and every muted cell (row meta, section count,
+/// See all, empty hint) is the sidebar's muted 12 pt/16 pt description type.
+/// The sidebar and the side panel are rendered together, so the comparison is
+/// between the two live surfaces in the same frame, in dark and light.
+#[test]
+fn side_panel_overview_type_matches_the_sidebar_label_and_muted_scale() {
+    use goble_ui::elements::conversation_list_item::{
+        SIDEBAR_MUTED_LINE, SIDEBAR_MUTED_SIZE, SIDEBAR_TITLE_LINE, SIDEBAR_TITLE_SIZE,
+    };
+    use goble_ui::platform::text_atlas::FontWeight;
+
+    type Label = (Vector2F, f32, FontWeight, f32);
+    let size = vec2f(1200.0, 1400.0);
+    let sidebar_width = crate::ui::SIDEBAR_WIDTH;
+    for light in [false, true] {
+        let mut app = AppContext::default();
+        if light {
+            app.theme = goble_ui::theme::Theme::light();
+        }
+        let (mut root, state, _dir) = app_root_for(&app);
+        seed_overview_sections(&state);
+        {
+            let mut s = state.borrow_mut();
+            // A real sidebar conversation row plus a stored workspace with no
+            // sessions: the frame carries the row label and the muted hint the
+            // side panel must match.
+            s.conversations = vec![goble_ui::elements::ConversationEntry::new(
+                "type-parity-1",
+                "Fix checkout totals",
+                "both fixes in",
+                "4min",
+            )
+            .with_folder("Conversations")];
+            s.conversations_expanded = true;
+            s.sidebar_workspaces = vec![crate::state::SidebarWorkspace::new(
+                "/tmp/sideoverviewtype-empty-workspace",
+            )];
+            // More than four side questions so the section draws its See all
+            // line, the last muted cell in the launcher.
+            let side = s
+                .pane_runtime
+                .entry(crate::state::SIDE_AGENT_PANE_ID)
+                .or_default();
+            for question in ["Fifth question", "Sixth question"] {
+                side.messages.push(goble_ui::ChatMessage::new(
+                    goble_ui::ChatRole::User,
+                    vec![goble_ui::ChatFragment::text(question)],
+                ));
+            }
+        }
+        let commands = render_element(&mut root, size, &app);
+        let labels = |text: &str| -> Vec<Label> {
+            commands
+                .iter()
+                .filter_map(|command| match command {
+                    RenderCommand::DrawText {
+                        text: drawn,
+                        origin,
+                        font_size,
+                        line_height,
+                        font_weight,
+                        ..
+                    } if drawn == text => Some((*origin, *font_size, *font_weight, *line_height)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let in_sidebar = |label: &Label| label.0.x < sidebar_width;
+        let in_side_panel = |label: &Label| label.0.x > sidebar_width;
+        let one = |text: &str, region: &dyn Fn(&Label) -> bool| -> Label {
+            let mut found: Vec<Label> = labels(text).into_iter().filter(|l| region(l)).collect();
+            assert_eq!(
+                found.len(),
+                1,
+                "one {text:?} label: {found:?} (light={light})"
+            );
+            found.remove(0)
+        };
+
+        // The sidebar conversation row's label: 14/20 regular. The sidebar's
+        // section header is the same type.
+        let sidebar_row = one("Fix checkout totals", &in_sidebar);
+        let sidebar_section = one("Projects", &in_sidebar);
+        for (what, label) in [("row", sidebar_row), ("section", sidebar_section)] {
+            assert!(
+                (label.1 - SIDEBAR_TITLE_SIZE).abs() < 0.01,
+                "the sidebar {what} label is {SIDEBAR_TITLE_SIZE}pt: {} (light={light})",
+                label.1
+            );
+            assert!(
+                (label.3 - SIDEBAR_TITLE_LINE / SIDEBAR_TITLE_SIZE).abs() < 0.001,
+                "the sidebar {what} label keeps the {SIDEBAR_TITLE_LINE}pt line: {} (light={light})",
+                label.3
+            );
+            assert_eq!(label.2, FontWeight::Regular, "the sidebar {what} weight");
+        }
+
+        // Sidebar muted description/hint: the stored workspace's empty row.
+        let sidebar_muted = one("No conversations yet", &in_sidebar);
+        assert!(
+            (sidebar_muted.1 - SIDEBAR_MUTED_SIZE).abs() < 0.01,
+            "the sidebar hint is {SIDEBAR_MUTED_SIZE}pt: {} (light={light})",
+            sidebar_muted.1
+        );
+        assert!(
+            (sidebar_muted.3 - SIDEBAR_MUTED_LINE / SIDEBAR_MUTED_SIZE).abs() < 0.001,
+            "the sidebar hint keeps the {SIDEBAR_MUTED_LINE}pt line: {} (light={light})",
+            sidebar_muted.3
+        );
+
+        // Every side-panel label/section title uses the sidebar row's label
+        // type; no smaller section caption remains.
+        let workflows = one("Workflows", &in_side_panel);
+        let side_row = one("Nightly reliability digest", &in_side_panel);
+        for (what, label) in [("section title", workflows), ("row label", side_row)] {
+            assert!(
+                (label.1 - sidebar_row.1).abs() < 0.01,
+                "the side-panel {what} is the sidebar row's {}pt: {} (light={light})",
+                sidebar_row.1,
+                label.1
+            );
+            assert!(
+                (label.3 - sidebar_row.3).abs() < 0.001,
+                "the side-panel {what} keeps the sidebar's {}pt line: {} (light={light})",
+                sidebar_row.3,
+                label.3
+            );
+            assert_eq!(
+                label.2, sidebar_row.2,
+                "the side-panel {what} keeps the sidebar row's weight (light={light})"
+            );
+        }
+
+        // The muted cells are the sidebar's muted type, not a smaller caption:
+        // the card's "Open" meta, the section count and See all.
+        let open = one("Open", &in_side_panel);
+        let count = labels("2")
+            .into_iter()
+            .filter(|label| label.0.x > workflows.0.x && (label.0.y - workflows.0.y).abs() < 4.0)
+            .min_by(|left, right| left.0.x.total_cmp(&right.0.x))
+            .unwrap_or_else(|| panic!("the Workflows count: light={light}"));
+        let see_all = one("See all", &in_side_panel);
+        for (what, label) in [
+            ("card meta", open),
+            ("section count", count),
+            ("See all", see_all),
+        ] {
+            assert!(
+                (label.1 - sidebar_muted.1).abs() < 0.01,
+                "the side-panel {what} is the sidebar muted {}pt: {} (light={light})",
+                sidebar_muted.1,
+                label.1
+            );
+            assert!(
+                (label.3 - sidebar_muted.3).abs() < 0.001,
+                "the side-panel {what} keeps the sidebar muted {}pt line: {} (light={light})",
+                sidebar_muted.3,
+                label.3
+            );
+            assert_eq!(
+                label.2, sidebar_muted.2,
+                "the side-panel {what} keeps the sidebar muted weight (light={light})"
+            );
+        }
+
+        // The empty-hint line on a section's full page is the same muted type
+        // as the sidebar hint, never a caption.
+        {
+            let mut s = state.borrow_mut();
+            s.conversation_artifacts.clear();
+            s.open_overview_section_page("artifacts");
+        }
+        let commands = render_element(&mut root, size, &app);
+        let empty = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText {
+                    text,
+                    origin,
+                    font_size,
+                    line_height,
+                    font_weight,
+                    ..
+                } if text == "No artifacts" && origin.x > sidebar_width => {
+                    Some((*font_size, *font_weight, *line_height))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the empty Artifacts hint: light={light}"));
+        assert!(
+            (empty.0 - sidebar_muted.1).abs() < 0.01 && (empty.2 - sidebar_muted.3).abs() < 0.001,
+            "the side-panel empty hint is the sidebar muted type: {empty:?} vs {sidebar_muted:?} \
+             (light={light})"
+        );
+        assert_eq!(
+            empty.1, sidebar_muted.2,
+            "the side-panel empty hint keeps the sidebar muted weight (light={light})"
+        );
+    }
 }

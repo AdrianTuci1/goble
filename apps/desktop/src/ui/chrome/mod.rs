@@ -11,9 +11,9 @@ use std::rc::Rc;
 use goble_ui::color::ColorU;
 use goble_ui::elements::conversation_list_item::{
     truncate_with_ellipsis, SIDEBAR_LABEL_GAP, SIDEBAR_LEADING_SLOT_H, SIDEBAR_LEADING_SLOT_W,
-    SIDEBAR_PAINT_INSET, SIDEBAR_ROW_GAP, SIDEBAR_ROW_HEIGHT, SIDEBAR_ROW_PADDING_END,
-    SIDEBAR_ROW_PADDING_START, SIDEBAR_ROW_RADIUS, SIDEBAR_TIME_SIZE, SIDEBAR_TITLE_LINE,
-    SIDEBAR_TITLE_SIZE, SIDEBAR_TRAILING_GAP,
+    SIDEBAR_MUTED_LINE, SIDEBAR_MUTED_SIZE, SIDEBAR_PAINT_INSET, SIDEBAR_ROW_GAP,
+    SIDEBAR_ROW_HEIGHT, SIDEBAR_ROW_PADDING_END, SIDEBAR_ROW_PADDING_START, SIDEBAR_ROW_RADIUS,
+    SIDEBAR_TITLE_LINE, SIDEBAR_TITLE_SIZE, SIDEBAR_TRAILING_GAP,
 };
 use goble_ui::elements::interactive::contains;
 use goble_ui::elements::{
@@ -622,7 +622,8 @@ fn build_overview_content(
                     results = results.with_child(
                         HoverRow::new(
                             Text::new(entry.name.clone())
-                                .with_font_size(12.0)
+                                .with_font_size(SIDEBAR_TITLE_SIZE)
+                                .with_line_height(SIDEBAR_TITLE_LINE / SIDEBAR_TITLE_SIZE)
                                 .with_theme_color(ColorToken::Text, app)
                                 .with_max_lines(1)
                                 .finish(),
@@ -669,7 +670,10 @@ fn build_overview_content(
                                     .with_child(
                                         Expanded::new(
                                             Text::new(title)
-                                                .with_font_size(12.0)
+                                                .with_font_size(SIDEBAR_TITLE_SIZE)
+                                                .with_line_height(
+                                                    SIDEBAR_TITLE_LINE / SIDEBAR_TITLE_SIZE,
+                                                )
                                                 .with_theme_color(ColorToken::Text, app)
                                                 .with_max_lines(1)
                                                 .finish(),
@@ -746,14 +750,20 @@ fn build_overview_content(
                                             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
                                             .with_child(
                                                 Text::new(label)
-                                                    .with_font_size(12.0)
+                                                    .with_font_size(SIDEBAR_TITLE_SIZE)
+                                                    .with_line_height(
+                                                        SIDEBAR_TITLE_LINE / SIDEBAR_TITLE_SIZE,
+                                                    )
                                                     .with_theme_color(ColorToken::Text, app)
                                                     .with_max_lines(1)
                                                     .finish(),
                                             )
                                             .with_child(
                                                 Text::new(secondary)
-                                                    .with_font_size(10.5)
+                                                    .with_font_size(SIDEBAR_MUTED_SIZE)
+                                                    .with_line_height(
+                                                        SIDEBAR_MUTED_LINE / SIDEBAR_MUTED_SIZE,
+                                                    )
                                                     .with_theme_color(ColorToken::Muted, app)
                                                     .with_max_lines(1)
                                                     .finish(),
@@ -1065,9 +1075,10 @@ fn build_overview_content(
         sections = sections.with_child(block);
     }
 
-    // 641: the search field and kebab are the pinned header; everything below
-    // them is the one scrolling list. The header keeps its top gap and its
-    // small gap to the rows, and never travels with the wheel.
+    // HO: the owner does not want the side-panel search header pinned. The
+    // search row, actions and sections are one scrolling column, so the wheel
+    // moves the header with the list. (The Overview popover keeps its own
+    // pinned title; this is the side-panel launcher only.)
     let list = Flex::column()
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
         .with_spacing(10.0)
@@ -1115,14 +1126,19 @@ fn build_overview_content(
             .finish(),
         )
         .finish();
-    let list = Scrollable::new(list, goble_ui::elements::Axis::Vertical)
+    let content = Flex::column()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .with_child(header)
+        .with_child(list)
+        .finish();
+    let scroll = Scrollable::new(content, goble_ui::elements::Axis::Vertical)
         .with_state(state.overview_scroll.clone())
         .finish();
     Flex::column()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .with_child(header)
-        .with_child(Expanded::new(list).finish())
+        .with_child(Expanded::new(scroll).finish())
         .finish()
 }
 
@@ -1236,7 +1252,8 @@ fn build_overview_section_page(
             )
             .with_child(
                 Text::new("Back")
-                    .with_font_size(13.0)
+                    .with_font_size(SIDEBAR_TITLE_SIZE)
+                    .with_line_height(SIDEBAR_TITLE_LINE / SIDEBAR_TITLE_SIZE)
                     .with_theme_color(ColorToken::Text, app)
                     .finish(),
             )
@@ -1256,7 +1273,6 @@ fn build_overview_section_page(
             Text::new(title)
                 .with_font_size(SIDEBAR_TITLE_SIZE)
                 .with_line_height(SIDEBAR_TITLE_LINE / SIDEBAR_TITLE_SIZE)
-                .with_weight(FontWeight::Medium)
                 .with_theme_color(ColorToken::Text, app)
                 .with_max_lines(1)
                 .finish(),

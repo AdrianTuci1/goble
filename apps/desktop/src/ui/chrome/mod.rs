@@ -759,14 +759,16 @@ fn build_overview_content(
                                                     .finish(),
                                             )
                                             .with_child(
-                                                Text::new(secondary)
-                                                    .with_font_size(SIDEBAR_MUTED_SIZE)
-                                                    .with_line_height(
-                                                        SIDEBAR_MUTED_LINE / SIDEBAR_MUTED_SIZE,
-                                                    )
-                                                    .with_theme_color(ColorToken::Muted, app)
-                                                    .with_max_lines(1)
-                                                    .finish(),
+                                                // 1680: a result's path is one
+                                                // line that clips on the RIGHT,
+                                                // never a wrapped second row.
+                                                crate::ui::path_text::right_clipped(
+                                                    secondary,
+                                                    SIDEBAR_MUTED_SIZE,
+                                                    SIDEBAR_MUTED_LINE / SIDEBAR_MUTED_SIZE,
+                                                    ColorToken::Muted,
+                                                    app,
+                                                ),
                                             )
                                             .finish(),
                                     )

@@ -57,6 +57,7 @@ mod actions;
 mod browser;
 mod build;
 mod pane;
+mod path_text;
 pub mod settings;
 mod shortcut_hints;
 mod split_segment;

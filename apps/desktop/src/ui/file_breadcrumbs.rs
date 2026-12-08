@@ -13,8 +13,10 @@ use std::rc::Rc;
 
 use goble_ui::elements::{
     popover, AppContext, CrossAxisAlignment, EdgeInsets, Element, Flex, HoverRow, Icon,
-    MainAxisSize, PopupMenu, PopupMenuItem, PopupMenuPosition, Text,
+    LayoutContext, MainAxisSize, PaintContext, Point, PopupMenu, PopupMenuItem, PopupMenuPosition,
+    SizeConstraint, Text,
 };
+use goble_ui::geometry::{vec2f, Vector2F};
 use goble_ui::platform::text_atlas::FontWeight;
 use goble_ui::theme::ColorToken;
 
@@ -314,6 +316,129 @@ fn crumb_menu(
     TopLayer::new(menu).finish()
 }
 
+/// The breadcrumb slot's one-line fallback: when the full segment row does not
+/// fit, the row is replaced by a single path run that keeps the file name on
+/// the right and gets a leading ellipsis. The full row is measured unbounded so
+/// its natural width is known before deciding; the fallback is then bounded by
+/// the slot, so it can never paint over the trailing controls.
+struct BreadcrumbTitle {
+    full: Box<dyn Element>,
+    fallback: Box<dyn Element>,
+    fits: bool,
+    full_size: Vector2F,
+    fallback_size: Vector2F,
+    size: Option<Vector2F>,
+    origin: Option<Point>,
+}
+
+impl BreadcrumbTitle {
+    fn new(full: Box<dyn Element>, path: String, app: &AppContext) -> Self {
+        Self {
+            full,
+            fallback: crate::ui::path_text::left_clipped(
+                path,
+                CRUMB_FONT_SIZE,
+                1.2,
+                ColorToken::Text,
+                app,
+            ),
+            fits: true,
+            full_size: Vector2F::zero(),
+            fallback_size: Vector2F::zero(),
+            size: None,
+            origin: None,
+        }
+    }
+}
+
+impl Element for BreadcrumbTitle {
+    fn layout(
+        &mut self,
+        constraint: SizeConstraint,
+        ctx: &mut LayoutContext,
+        app: &AppContext,
+    ) -> Vector2F {
+        // Measure the real segment row at its natural width. The topbar gives
+        // it a finite slice, but the row itself is laid out unbounded so a long
+        // path does not wrap or squeeze the popover triggers.
+        self.full_size = self.full.layout(
+            SizeConstraint::new(
+                Vector2F::zero(),
+                vec2f(f32::INFINITY, constraint.max.y.max(0.0)),
+            ),
+            ctx,
+            app,
+        );
+        let available = constraint.max.x;
+        self.fits = !available.is_finite() || self.full_size.x <= available + 0.01;
+        if self.fits {
+            self.size = Some(self.full_size);
+            return self.full_size;
+        }
+        let width = available.max(0.0);
+        self.fallback_size = self.fallback.layout(
+            SizeConstraint::new(
+                vec2f(width, 0.0),
+                vec2f(width, constraint.max.y.max(0.0)),
+            ),
+            ctx,
+            app,
+        );
+        let size = vec2f(width, self.full_size.y.max(self.fallback_size.y));
+        self.size = Some(size);
+        size
+    }
+
+    fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, app: &AppContext) {
+        self.origin = Some(Point::from_vec2f(origin, Default::default()));
+        let size = self.size.unwrap_or(Vector2F::zero());
+        if self.fits {
+            self.full.paint(origin, ctx, app);
+        } else {
+            let y = origin.y + ((size.y - self.fallback_size.y) / 2.0).max(0.0);
+            self.fallback.paint(vec2f(origin.x, y), ctx, app);
+        }
+    }
+
+    fn size(&self) -> Option<Vector2F> {
+        self.size
+    }
+
+    fn origin(&self) -> Option<Point> {
+        self.origin
+    }
+
+    fn dispatch_event(
+        &mut self,
+        event: &goble_ui::event::DispatchedEvent,
+        ctx: &mut goble_ui::elements::EventContext,
+        app: &AppContext,
+    ) -> bool {
+        if self.fits {
+            self.full.dispatch_event(event, ctx, app)
+        } else {
+            false
+        }
+    }
+}
+
+/// The path the fallback draws: the same labels the segment row shows, joined
+/// as one path (`~/src/main.rs`), not the raw absolute path.
+fn path_of(crumbs: &[Crumb]) -> String {
+    let mut out = String::new();
+    for (index, crumb) in crumbs.iter().enumerate() {
+        if index == 0 {
+            out.push_str(&crumb.label);
+        } else if out.ends_with('/') {
+            out.push_str(&crumb.label);
+        } else {
+            out.push('/');
+            out.push_str(&crumb.label);
+        }
+    }
+    out
+}
+
 /// Build the breadcrumb row for `path`. The File tab's topbar puts this in its
 /// expanding title slot, so the trailing action icons stay at the panel edge.
 pub(crate) fn build_file_breadcrumbs(
@@ -345,7 +470,7 @@ pub(crate) fn build_file_breadcrumbs(
             menu_open(path, index),
         ));
     }
-    row.finish()
+    Box::new(BreadcrumbTitle::new(row.finish(), path_of(&crumbs), app))
 }
 
 #[cfg(test)]
@@ -369,6 +494,111 @@ mod tests {
             crumbs.last().map(|crumb| crumb.label.as_str()),
             Some("notes.md")
         );
+    }
+
+    /// 1680: a breadcrumb row that does not fit the topbar slot is replaced by
+    /// one left-clipped path run. The file name stays at the right and the run
+    /// never extends past the slot the trailing controls leave.
+    #[test]
+    fn a_long_breadcrumb_title_clips_from_the_left_and_keeps_the_file_name() {
+        use goble_ui::elements::{LayoutContext, PaintContext, SizeConstraint};
+        use goble_ui::geometry::vec2f;
+        use goble_ui::render::{RenderCommand, Renderer};
+
+        let app = AppContext::default();
+        let full = Flex::row()
+            .with_child(
+                Text::new("~")
+                    .with_font_size(CRUMB_FONT_SIZE)
+                    .finish(),
+            )
+            .with_child(
+                Text::new("src")
+                    .with_font_size(CRUMB_FONT_SIZE)
+                    .finish(),
+            )
+            .with_child(
+                Text::new("file_breadcrumbs.rs")
+                    .with_font_size(CRUMB_FONT_SIZE)
+                    .finish(),
+            )
+            .finish();
+        let path =
+            "~/Projects/goble/apps/desktop/src/ui/file_breadcrumbs.rs".to_string();
+        let mut title: Box<dyn Element> =
+            Box::new(BreadcrumbTitle::new(full, path.clone(), &app));
+        let size = title.layout(
+            SizeConstraint::loose(vec2f(180.0, 40.0)),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        assert_eq!(size.x, 180.0, "the fallback fills the topbar slot");
+        let mut ctx = PaintContext::new(Renderer::new());
+        title.paint(vec2f(0.0, 0.0), &mut ctx, &app);
+        let commands = ctx
+            .renderer
+            .take()
+            .map(|renderer| renderer.commands().to_vec())
+            .unwrap_or_default();
+        let labels: Vec<String> = commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(labels.len(), 1, "one fallback run, not the segments: {labels:?}");
+        let label = &labels[0];
+        assert!(label.starts_with('…'), "leading ellipsis: {label:?}");
+        assert!(
+            label.ends_with("file_breadcrumbs.rs"),
+            "the file name stays visible: {label:?}"
+        );
+        assert_ne!(label, &path);
+    }
+
+    /// The short path keeps the interactive segment row.
+    #[test]
+    fn a_short_breadcrumb_title_keeps_its_segments() {
+        use goble_ui::elements::{LayoutContext, PaintContext, SizeConstraint};
+        use goble_ui::geometry::vec2f;
+        use goble_ui::render::{RenderCommand, Renderer};
+
+        let app = AppContext::default();
+        let full = Flex::row()
+            .with_child(Text::new("src").with_font_size(CRUMB_FONT_SIZE).finish())
+            .with_child(
+                Text::new("main.rs")
+                    .with_font_size(CRUMB_FONT_SIZE)
+                    .finish(),
+            )
+            .finish();
+        let mut title: Box<dyn Element> = Box::new(BreadcrumbTitle::new(
+            full,
+            "~/src/main.rs".to_string(),
+            &app,
+        ));
+        let _ = title.layout(
+            SizeConstraint::loose(vec2f(400.0, 40.0)),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        let mut ctx = PaintContext::new(Renderer::new());
+        title.paint(vec2f(0.0, 0.0), &mut ctx, &app);
+        let commands = ctx
+            .renderer
+            .take()
+            .map(|renderer| renderer.commands().to_vec())
+            .unwrap_or_default();
+        for expected in ["src", "main.rs"] {
+            assert!(
+                commands.iter().any(|command| matches!(
+                    command,
+                    RenderCommand::DrawText { text, .. } if text == expected
+                )),
+                "the short path keeps its {expected:?} segment: {commands:?}"
+            );
+        }
     }
 
     #[test]

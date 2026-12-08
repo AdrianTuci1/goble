@@ -7,7 +7,7 @@
 //! controls.
 //!
 //! Usage: cargo run -p goble-app --example side_panel_polish_preview
-//! Output: docs/design/previews/side-polish-{file,tabs-full}-{dark,light}.png
+//! Output: docs/design/previews/side-polish-{file,tabs-full,tabs-narrow,search-path-right-clip,breadcrumb-left-clip}-{dark,light}.png
 
 #[path = "../../../crates/goble-ui/examples/composer_preview/raster.rs"]
 mod raster;
@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 use goble_app::root_view::RootView;
 use goble_app::state::{SideTabKind, UiState};
+use goble_app::ui::SearchRow;
 use goble_core::store::Store;
 use goble_desktop_service::{DesktopState, ThreadStore};
 use goble_ui::elements::{AppContext, Element};
@@ -30,15 +31,46 @@ const HEIGHT: f32 = 920.0;
 enum Scene {
     File,
     TabsFull,
+    TabsNarrow,
+    SearchPath,
+    BreadcrumbLeft,
 }
 
 impl Scene {
+    fn all() -> [Self; 5] {
+        [
+            Self::File,
+            Self::TabsFull,
+            Self::TabsNarrow,
+            Self::SearchPath,
+            Self::BreadcrumbLeft,
+        ]
+    }
+
     fn name(self) -> &'static str {
         match self {
             Self::File => "file",
             Self::TabsFull => "tabs-full",
+            Self::TabsNarrow => "tabs-narrow",
+            Self::SearchPath => "search-path-right-clip",
+            Self::BreadcrumbLeft => "breadcrumb-left-clip",
         }
     }
+}
+
+const DEEP_FILE: &str = "extremely_long_breadcrumb_file_name.rs";
+
+fn deep_file(workspace: &Path) -> std::path::PathBuf {
+    workspace
+        .join("projects")
+        .join("goble")
+        .join("apps")
+        .join("desktop")
+        .join("src")
+        .join("ui")
+        .join("components")
+        .join("reviewer")
+        .join(DEEP_FILE)
 }
 
 fn write_workspace() -> anyhow::Result<tempfile::TempDir> {
@@ -56,6 +88,17 @@ fn write_workspace() -> anyhow::Result<tempfile::TempDir> {
     }
     std::fs::write(root.join("src").join("side_panel.rs"), source)?;
     std::fs::write(root.join("src").join("ui").join("chrome.rs"), "fn chrome() {}\n")?;
+    let deep = root
+        .join("projects")
+        .join("goble")
+        .join("apps")
+        .join("desktop")
+        .join("src")
+        .join("ui")
+        .join("components")
+        .join("reviewer");
+    std::fs::create_dir_all(&deep)?;
+    std::fs::write(deep.join(DEEP_FILE), "//! A path long enough to clip.\nfn breadcrumb() {}\n")?;
     std::fs::write(root.join("README.md"), "# Side-panel polish\n")?;
     std::fs::write(root.join("docs").join("notes.md"), "# Notes\n")?;
     Ok(dir)
@@ -123,6 +166,50 @@ fn seed(state: &mut UiState, scene: Scene, workspace: &Path) {
             state.side_file_tab = None;
             state.active_side_tab = 2;
         }
+        // 1679: a narrow strip whose long file tab is capped and ellipsized;
+        // the other chips keep their own widths and the `+` stays clear of the
+        // trailing window controls.
+        Scene::TabsNarrow => {
+            state.side_split_ratio = 0.30;
+            state.open_file_tab(deep_file(workspace).to_string_lossy().to_string());
+            state.side_tabs.push(SideTabKind::Terminal);
+            state.side_tabs.push(SideTabKind::Files);
+            state.side_tabs.push(SideTabKind::Agent);
+            state.side_file_tree_open = false;
+        }
+        // 1680: a search result's long path in the side panel is one line,
+        // clipped on the right.
+        Scene::SearchPath => {
+            state.side_split_ratio = 0.34;
+            state.side_tabs = vec![SideTabKind::Overview];
+            state.active_side_tab = 0;
+            state.global_search_query = "report".to_string();
+            state.global_search_focused = false;
+            state.global_search_searched = true;
+            state.global_search_rows = vec![
+                SearchRow {
+                    path: "/Users/adrian/Projects/goble/apps/desktop/src/ui/reviewer/report_generation.rs"
+                        .to_string(),
+                    name: "report_generation.rs".to_string(),
+                    line: None,
+                    text: "report_generation.rs".to_string(),
+                },
+                SearchRow {
+                    path: "/Users/adrian/Projects/goble/apps/desktop/src/ui/reviewer/report_generation.rs"
+                        .to_string(),
+                    name: "report_generation.rs".to_string(),
+                    line: Some(42),
+                    text: "fn build_report_summary() -> ReportSummary {".to_string(),
+                },
+            ];
+        }
+        // 1680: the File tab's long breadcrumb is one line, clipped from the
+        // left with the file name still at the right edge.
+        Scene::BreadcrumbLeft => {
+            state.side_split_ratio = 0.32;
+            state.open_file_tab(deep_file(workspace).to_string_lossy().to_string());
+            state.side_file_tree_open = false;
+        }
     }
     state.ensure_pane_controls();
 }
@@ -138,7 +225,7 @@ fn main() -> anyhow::Result<()> {
     let workspace = write_workspace()?;
 
     for (label, theme) in [("dark", Theme::dark()), ("light", Theme::light())] {
-        for scene in [Scene::File, Scene::TabsFull] {
+        for scene in Scene::all() {
             let app = AppContext {
                 theme: theme.clone(),
                 ..AppContext::default()

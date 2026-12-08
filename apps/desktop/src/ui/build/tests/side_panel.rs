@@ -1179,3 +1179,142 @@ fn the_trailing_fade_disappears_at_the_end_of_the_scrolled_strip() {
         );
     }
 }
+
+/// 1680: the Overview's Documents result draws its path on ONE line and clips
+/// it on the RIGHT, so the row can never wrap a long workspace path under the
+/// file name.
+#[test]
+fn a_long_overview_search_path_clips_on_the_right_in_the_side_panel() {
+    let app = AppContext::default();
+    let (mut root, state, _dir) = app_root();
+    let long = "/Users/adrian/Projects/goble/apps/desktop/src/ui/global_search.rs";
+    {
+        let mut s = state.borrow_mut();
+        s.right_sidebar_open = true;
+        s.side_split_ratio = 0.34;
+        s.side_tabs = vec![SideTabKind::Overview];
+        s.active_side_tab = 0;
+        s.global_search_query = "search".to_string();
+        s.global_search_searched = true;
+        s.global_search_rows = vec![crate::ui::SearchRow {
+            path: long.to_string(),
+            name: "global_search.rs".to_string(),
+            line: None,
+            text: "global_search.rs".to_string(),
+        }];
+    }
+    let commands = render_element(&mut root, vec2f(1024.0, 768.0), &app);
+    let runs: Vec<(String, Vector2F)> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. } if text.starts_with("/Users/adrian") => {
+                Some((text.clone(), *origin))
+            }
+            _ => None,
+        })
+        .collect();
+    let (label, _) = runs
+        .first()
+        .unwrap_or_else(|| panic!("the result path is drawn: {runs:?}"));
+    assert!(
+        label.ends_with('…'),
+        "the sidebar-style path clips on the right: {label:?}"
+    );
+    assert_ne!(label, long);
+    assert_eq!(runs.len(), 1, "the path draws once, never wrapped: {runs:?}");
+}
+
+/// 1680: the File tab's breadcrumb keeps the FILE NAME visible on the right and
+/// gets a leading ellipsis when the path is too long for its topbar slot. The
+/// fallback run stops before the trailing controls.
+#[test]
+fn a_long_file_breadcrumb_clips_from_the_left_and_stops_before_the_controls() {
+    use goble_ui::platform::text_atlas::{measure_text_family, FontWeight};
+    use goble_ui::theme::FontFamily;
+
+    let app = AppContext::default();
+    let (mut root, state, _dir) = app_root();
+    let workspace = tempfile::tempdir().expect("workspace");
+    let deep = workspace
+        .path()
+        .join("projects")
+        .join("goble")
+        .join("apps")
+        .join("desktop")
+        .join("src")
+        .join("ui")
+        .join("components")
+        .join("reviewer");
+    std::fs::create_dir_all(&deep).expect("deep folder");
+    let file_name = "extremely_long_breadcrumb_file_name.rs";
+    let file = deep.join(file_name);
+    std::fs::write(&file, "fn breadcrumb() {}\n").expect("file");
+    {
+        let mut s = state.borrow_mut();
+        s.set_active_pane_path(workspace.path().to_string_lossy().to_string());
+        s.open_file_tab(file.to_string_lossy().to_string());
+        s.side_file_tree_open = false;
+        s.right_sidebar_open = true;
+        s.side_split_ratio = 0.32;
+        s.side_panel_maximized = false;
+    }
+    let commands = render_element(&mut root, vec2f(1024.0, 768.0), &app);
+    let (label, origin) = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. }
+                if text.ends_with(file_name) && (44.0..=82.0).contains(&origin.y) =>
+            {
+                Some((text.clone(), *origin))
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| {
+            let texts: Vec<(String, f32)> = commands
+                .iter()
+                .filter_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. } => {
+                        Some((text.clone(), origin.y))
+                    }
+                    _ => None,
+                })
+                .collect();
+            panic!("the breadcrumb fallback is drawn: {texts:?}");
+        });
+    assert!(
+        label.starts_with('…'),
+        "the breadcrumb clips from the left: {label:?}"
+    );
+    assert_ne!(label, file_name, "the path is more than the bare file name");
+    let run_width = measure_text_family(
+        &label,
+        12.5,
+        1.2,
+        f32::INFINITY,
+        FontWeight::Regular,
+        FontFamily::System,
+        false,
+    )
+    .x;
+    let controls = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawIcon {
+                name, origin, ..
+            } if name == "search" && origin.y >= 44.0 && origin.y <= 82.0 && origin.x > 500.0 => {
+                Some(origin.x)
+            }
+            _ => None,
+        })
+        .fold(f32::INFINITY, f32::min);
+    assert!(
+        controls.is_finite(),
+        "the File topbar draws its find control"
+    );
+    assert!(
+        origin.x + run_width <= controls - 1.0,
+        "the path ends before the trailing controls: path {:?}..{:?}, controls at {controls}",
+        origin.x,
+        origin.x + run_width
+    );
+}

@@ -131,6 +131,9 @@ fn render_scene(
         s.settings_dark_mode = dark;
         s.theme_preset = Some(if dark { "goble-night" } else { "goble-day" }.to_string());
         mutate(&mut s);
+        // The context row is part of the rich focused card; an unfocused,
+        // empty main input rests as the compact pill (HE) and draws no row.
+        s.composer_focused = true;
     }
     app_context.borrow().set_window_size(size);
     let mut root: Box<dyn Element> = Box::new(view);
@@ -321,7 +324,7 @@ fn main() -> anyhow::Result<()> {
             dark,
             None,
             |s| {
-                s.set_active_pane_path(String::new());
+                s.set_active_pane_path(goble_app::state::home_workspace_path());
                 s.add_workspace(&cli_project, None);
             },
         )?;
@@ -353,9 +356,10 @@ fn main() -> anyhow::Result<()> {
             &assets,
             &desktop,
             &preview_dir,
-            size,
+            wide,
             "existing",
             dark,
+            None,
             |s| {
                 s.set_active_pane_path(repo.clone());
                 let pane = s.active_pane_id;

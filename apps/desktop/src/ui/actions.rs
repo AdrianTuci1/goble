@@ -476,6 +476,9 @@ pub struct UiActions {
     pub on_explorer_file_click: Rc<RefCell<dyn FnMut(String)>>,
     /// Y: open a file in the side panel's Files tab (no pane split).
     pub on_open_file_side: Rc<RefCell<dyn FnMut(String)>>,
+    /// 1611: open a file the transcript links to in its own File tab, closing
+    /// the generic Files tab for this navigation.
+    pub on_open_file_from_chat: Rc<RefCell<dyn FnMut(String)>>,
     /// 1318: navigate the File-tab breadcrumb popover to a folder, revealing it
     /// in the tab's tree.
     pub on_reveal_side_folder: Rc<RefCell<dyn FnMut(String)>>,

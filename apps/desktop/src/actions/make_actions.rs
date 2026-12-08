@@ -321,6 +321,7 @@ pub fn make_actions(
     let on_toggle_explorer_all = Rc::clone(&state);
     let on_explorer_file_click = Rc::clone(&state);
     let on_open_file_side = Rc::clone(&state);
+    let on_open_file_from_chat = Rc::clone(&state);
     let on_reveal_side_folder = Rc::clone(&state);
     let on_open_artifact = Rc::clone(&state);
     let on_open_files_tab = Rc::clone(&state);
@@ -3222,6 +3223,9 @@ pub fn make_actions(
         })),
         on_open_file_side: Rc::new(RefCell::new(move |path: String| {
             on_open_file_side.borrow_mut().open_file_side(path);
+        })),
+        on_open_file_from_chat: Rc::new(RefCell::new(move |path: String| {
+            on_open_file_from_chat.borrow_mut().open_file_from_chat(path);
         })),
         on_reveal_side_folder: Rc::new(RefCell::new(move |path: String| {
             on_reveal_side_folder.borrow_mut().reveal_side_folder(path);

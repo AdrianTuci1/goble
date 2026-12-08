@@ -425,11 +425,14 @@ impl RootView {
                         ctx.dir_menu_open = controls.dir_menu_open.clone();
                         ctx.dir_menu_highlight = controls.dir_menu_highlight.clone();
                         ctx.dir_menu_scroll = controls.dir_menu_scroll.clone();
-                        // The home workspace reads `~` (1346), exactly like
-                        // the terminal header and breadcrumb root: the chip
-                        // must not spell the user's absolute home path. Every
-                        // other directory keeps its own last segment.
-                        ctx.dir_label = if cwd.trim().is_empty() {
+                        // 1611: no project is still the home workspace for
+                        // the Files tree, search, the shell and the terminal,
+                        // but the rich composer names the absence explicitly.
+                        // An empty label is what `ChatComposer` draws as the
+                        // iconless "No Project" chip; the `~` home label stays
+                        // on the surfaces that name a directory.
+                        let no_project = crate::state::is_no_project_workspace(&cwd);
+                        ctx.dir_label = if no_project {
                             String::new()
                         } else {
                             let shown = crate::state::display_path(&cwd);
@@ -457,9 +460,7 @@ impl RootView {
                             }
                             project_paths.push((workspace.path.clone(), workspace.display_title()));
                         }
-                        if !cwd.trim().is_empty()
-                            && !project_paths.iter().any(|(path, _)| path == &cwd)
-                        {
+                        if !no_project && !project_paths.iter().any(|(path, _)| path == &cwd) {
                             project_paths.insert(0, (cwd.clone(), ctx.dir_label.clone()));
                         }
                         ctx.dir_ids = project_paths.iter().map(|(path, _)| path.clone()).collect();
@@ -493,8 +494,11 @@ impl RootView {
                         );
                         ctx.dir_ids
                             .push(crate::ui::pickers::NO_PROJECT_ROW.to_string());
-                        ctx.dir_items
-                            .push(PopupMenuItem::new("No Project").with_icon("file"));
+                        ctx.dir_items.push(
+                            PopupMenuItem::new("No Project")
+                                .with_icon("file")
+                                .selected_if(no_project),
+                        );
                         // The native chooser is the last row: the same
                         // bind-project gesture the old composer pill used, so
                         // the chosen directory is persisted on the conversation
@@ -1016,7 +1020,11 @@ impl RootView {
                 side_rail_open: s.side_rail_open,
                 side_file: s.side_file.clone(),
                 side_file_tab: s.side_file_tab.clone(),
-                preview_tabs: s.preview_tabs.iter().map(|entry| entry.snapshot()).collect(),
+                preview_tabs: s
+                    .preview_tabs
+                    .iter()
+                    .map(|entry| entry.snapshot())
+                    .collect(),
                 side_file_formatted: s.side_file_formatted,
                 side_files_show_explorer: s.side_files_show_explorer,
                 side_file_tree_open: s.side_file_tree_open,

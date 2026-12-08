@@ -98,6 +98,25 @@ impl UiState {
         self.right_sidebar_open = true;
     }
 
+    /// 1611: open a file the transcript links to in its own File tab.
+    ///
+    /// The generic Files tab belongs to the explicit Open File/Overview
+    /// navigation, so a click in chat closes it for this navigation instead
+    /// of leaving a "Files" chip beside the file. The tab that opens is the
+    /// ordinary file tab — its own name, typed icon, path row, close control,
+    /// context menu and viewer — so the second file from chat updates that
+    /// same tab with the new file.
+    pub fn open_file_from_chat(&mut self, path: String) {
+        if let Some(index) = self
+            .side_tabs
+            .iter()
+            .position(|tab| *tab == super::SideTabKind::Files)
+        {
+            self.close_side_tab(index);
+        }
+        self.open_file_tab(path);
+    }
+
     /// Open a Markdown artifact in the side panel's file tab, rendered as
     /// formatted Markdown rather than the ordinary text editor. The tab still
     /// names the real file, so every other file control keeps working.
@@ -1683,6 +1702,54 @@ fn sessions_for_chats(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 1611: a file opened from the transcript replaces the generic Files tab
+    /// with the file's own tab; a second file from chat updates that tab and
+    /// never brings Files back. The explicit Files navigation is untouched.
+    #[test]
+    fn a_file_opened_from_chat_closes_files_and_uses_a_file_tab() {
+        let mut state = UiState::mock();
+        state.right_sidebar_open = false;
+        state.side_tabs = vec![SideTabKind::Agent, SideTabKind::Files];
+        state.active_side_tab = 1;
+        state.side_files_show_explorer = true;
+
+        state.open_file_from_chat("/tmp/chat/first.rs".to_string());
+        assert!(
+            !state.side_tabs.contains(&SideTabKind::Files),
+            "the generic Files tab is gone: {:?}",
+            state.side_tabs
+        );
+        assert_eq!(
+            state
+                .side_tabs
+                .iter()
+                .filter(|tab| **tab == SideTabKind::FileTab)
+                .count(),
+            1,
+            "one file tab: {:?}",
+            state.side_tabs
+        );
+        assert_eq!(state.active_side_tab_kind(), SideTabKind::FileTab);
+        assert_eq!(state.side_file_tab.as_deref(), Some("/tmp/chat/first.rs"));
+        assert!(state.right_sidebar_open);
+        assert!(!state.side_files_show_explorer);
+
+        state.open_file_from_chat("/tmp/chat/second.rs".to_string());
+        assert!(!state.side_tabs.contains(&SideTabKind::Files));
+        assert_eq!(
+            state
+                .side_tabs
+                .iter()
+                .filter(|tab| **tab == SideTabKind::FileTab)
+                .count(),
+            1,
+            "the second file reuses the single file tab: {:?}",
+            state.side_tabs
+        );
+        assert_eq!(state.active_side_tab_kind(), SideTabKind::FileTab);
+        assert_eq!(state.side_file_tab.as_deref(), Some("/tmp/chat/second.rs"));
+    }
 
     /// 832: collapsing the sidebar starts one app-owned transition and the
     /// sheet inset is derived from the same eased fraction, while the side

@@ -563,7 +563,9 @@ pub fn build_agent_chat(
         // diff stores repository-relative paths, so resolve them against the
         // pane's working directory; an absolute path is used as it is.
         .with_on_open_changed_file({
-            let open = actions.on_open_file_side.clone();
+            // 1611: a file row in the transcript is chat navigation: it opens
+            // its own File tab instead of the generic Files surface.
+            let open = actions.on_open_file_from_chat.clone();
             let cwd = session.composer_path.clone();
             move |path: String| {
                 let resolved = if std::path::Path::new(&path).is_absolute() {
@@ -609,7 +611,9 @@ pub fn build_agent_chat(
             actions.on_copy_terminal.clone(),
             actions.on_composer_insert_block.clone(),
             {
-                let open = actions.on_open_file_side.clone();
+                // 1611: a file link in the transcript opens its own File tab,
+                // never the generic Files tab.
+                let open = actions.on_open_file_from_chat.clone();
                 let cwd = session.composer_path.clone();
                 Rc::new(std::cell::RefCell::new(move |path: String| {
                     let resolved = if std::path::Path::new(&path).is_absolute() {

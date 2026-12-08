@@ -452,6 +452,42 @@ fn the_environment_popover_lists_the_three_places_and_a_searchable_ssh_flyout() 
     );
 }
 
+/// 1611: a brand-new conversation has no project, so its rich composer names
+/// that explicitly. The pane still keeps the home workspace as its real
+/// directory — the chip is the only surface that says "No Project".
+#[test]
+fn a_new_conversation_without_a_project_names_no_project() {
+    let (desktop, _dir) = common::desktop_state();
+    let home = goble_app::state::home_workspace_path();
+    let (mut root, state, app) = mount(&desktop);
+    {
+        let mut s = state.borrow_mut();
+        let pane = s.active_pane_id;
+        s.pane_sessions.entry(pane).or_default().path = home.clone();
+        s.composer_path = home.clone();
+        // The rich composer is the focused card; the unfocused main input
+        // rests as the compact pill (HE) and draws no context row.
+        s.composer_focused = true;
+        s.sync_active_view();
+    }
+    let commands = frame(&mut root, &app);
+    assert!(
+        composer_text(&commands, "No Project").is_some(),
+        "a new conversation names No Project: {:?}",
+        drawn_texts(&commands)
+    );
+    assert!(
+        composer_text(&commands, "~").is_none(),
+        "the home fallback is not drawn as the project name: {:?}",
+        drawn_texts(&commands)
+    );
+    assert_eq!(
+        state.borrow().active_working_directory(),
+        home,
+        "No Project still keeps the real home workspace"
+    );
+}
+
 /// EH + 1346: No Project returns the pane to the home workspace — not an
 /// empty directory — hides the branch it left behind, and a project chosen
 /// afterwards overrides home again. Switching back to No Project returns home.
@@ -470,6 +506,9 @@ fn no_project_falls_back_to_home_and_a_project_overrides_it() {
         // be chosen back from the same menu.
         s.add_workspace(repo.to_str().expect("utf8 path"), None);
         s.set_active_pane_path(repo.to_string_lossy().to_string());
+        // The context row belongs to the rich focused card, not the unfocused
+        // compact pill.
+        s.composer_focused = true;
         assert_eq!(s.pane_controls(s.active_pane_id).branch, "main");
     }
     let commands = frame(&mut root, &app);
@@ -505,9 +544,15 @@ fn no_project_falls_back_to_home_and_a_project_overrides_it() {
             "the composer context resolves home too"
         );
     }
+    // 1611: the absence of a project is named explicitly. Home is still the
+    // real workspace, but the chip must not draw the directory label `~`.
     assert!(
-        composer_text(&commands, "~").is_some(),
-        "the project chip names home as ~: {texts:?}"
+        composer_text(&commands, "No Project").is_some(),
+        "the project chip names No Project: {texts:?}"
+    );
+    assert!(
+        composer_text(&commands, "~").is_none(),
+        "the no-project chip does not name home as ~: {texts:?}"
     );
     assert!(
         composer_text(&commands, "This Computer").is_some(),
@@ -528,7 +573,7 @@ fn no_project_falls_back_to_home_and_a_project_overrides_it() {
     );
 
     // Choosing the repository again overrides the home fallback.
-    let home_chip = composer_text(&commands, "~").expect("home chip");
+    let home_chip = composer_text(&commands, "No Project").expect("no-project chip");
     click(&mut root, &app, home_chip + vec2f(8.0, 6.0));
     let commands = frame(&mut root, &app);
     // The tray is painted last; the sidebar may also carry the workspace row

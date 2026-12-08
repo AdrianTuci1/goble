@@ -215,7 +215,9 @@ reordered strip, the tight-width overflow strip, the split mid-resize state
 with the 1 pt inter-panel hairline, a stacked split's gutter band and close X,
 the file explorer opened from Files, the terminal shell (an interactive
 `user@host ~ %` prompt), the composer's Pie-style context row (environment, folder and
-branch chips over the editor, plus the branch dropdown; dark and light), the Conversations
+branch chips over the editor, plus the branch dropdown; dark and light; a pane
+with no project reads **No Project** rather than `~` while keeping home as its
+real workspace), the Conversations
 heading with its new-chat "+" and shared project menu, the Automations panel
 (tasks and empty, switch on/off), the no-model announcement and the turn-driven
 scroll rail hover, the terminal rail with prev/next and per-window close, the
@@ -300,7 +302,11 @@ query field, sort/filter menu and real conversation rows. `spotlight-compare-*`
 puts the supplied reference and the Goble render side by side at the same full
 window scale. Files open in the right panel's file tab (`side-files-*`), not a
 main pane; the left sidebar carries Projects/Conversations only and no file
-tree (`sidebar-no-files-*`). A file tab draws the workspace tree beside the
+tree (`sidebar-no-files-*`). Opening a file from the chat transcript replaces
+any generic Files tab with that file's own tab and names the chip after the
+file (`chat-file-tab-*`); a second file from chat updates that file tab
+(`chat-file-tab-second-*`). The generic Files/Open File surface still opens
+explicitly from Overview. A file tab draws the workspace tree beside the
 file under the tab's one topbar (`side-file-tree-*`): the tree is opened from
 the Review rail/diff, from the tree itself and from a link, its divider is
 dragged to resize the column, and the topbar's panel control folds it away.

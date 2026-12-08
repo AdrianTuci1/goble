@@ -22,8 +22,10 @@ pub const WIDTH: f32 = 344.0;
 /// The narrowest a popover shrinks to before it starts clipping its rows. A
 /// surface narrower than this still clamps the card to its own width.
 pub const MIN_WIDTH: f32 = 220.0;
-/// The share of the window's height a popover's body may take.
-pub const MAX_HEIGHT_FRACTION: f32 = 0.6;
+/// The share of the window's height a popover's body may take. A menu never
+/// grows past this share of the window, and the placement rule may shrink it
+/// further to the room left on the side it opens towards.
+pub const MAX_HEIGHT_FRACTION: f32 = 0.7;
 /// The floor under [`MAX_HEIGHT_FRACTION`] for a short window.
 pub const MIN_MAX_HEIGHT: f32 = 160.0;
 /// The room a floating panel keeps from the window's edges.
@@ -69,10 +71,10 @@ pub const CLOSE_ICON_SIZE: f32 = 12.0;
 /// The close control's box.
 pub const CLOSE_BOX_SIZE: f32 = 22.0;
 /// The largest body a popover draws at the reference window height (768 pt),
-/// where [`max_height`] is 460.8. The fixed value keeps a host that has no
+/// where [`max_height`] is 537.6. The fixed value keeps a host that has no
 /// window height from drawing an unbounded menu; a host that knows the window
 /// passes [`max_height`] instead.
-pub const MAX_HEIGHT: f32 = 460.0;
+pub const MAX_HEIGHT: f32 = 537.6;
 
 use crate::geometry::Vector2F;
 
@@ -102,6 +104,49 @@ pub fn row_content_height(height: f32) -> f32 {
     (height - ROW_PADDING_Y * 2.0).max(0.0)
 }
 
+/// The room a floating panel has on `side` of `anchor`, inside `window`, keeping
+/// `margin` from the window's edge and `gap` from the anchor.
+///
+/// A caller that wants a panel never to cover its anchor measures this before
+/// it lays the panel out: the panel's body is capped to the roomier side, which
+/// is the side [`place`] will choose once the panel is that short.
+pub fn room_for_side(
+    anchor: crate::geometry::RectF,
+    window: crate::geometry::RectF,
+    side: PlacementSide,
+    gap: f32,
+    margin: f32,
+) -> f32 {
+    let margin = margin.max(0.0);
+    let top = window.min_y() + margin;
+    let bottom = (window.max_y() - margin).max(top);
+    match side {
+        PlacementSide::Below => (bottom - (anchor.max_y() + gap)).max(0.0),
+        PlacementSide::Above => (anchor.min_y() - gap - top).max(0.0),
+    }
+}
+
+/// The side of `anchor` with the most room, preferring `preferred` when the two
+/// are equal, and that side's room. The pair is what a caller caps a panel to
+/// before [`place`] runs, so a panel taller than both sides is shortened to the
+/// roomier one instead of being pushed over the anchor.
+pub fn roomier_side(
+    anchor: crate::geometry::RectF,
+    window: crate::geometry::RectF,
+    preferred: PlacementSide,
+    gap: f32,
+    margin: f32,
+) -> (PlacementSide, f32) {
+    let below = room_for_side(anchor, window, PlacementSide::Below, gap, margin);
+    let above = room_for_side(anchor, window, PlacementSide::Above, gap, margin);
+    match preferred {
+        PlacementSide::Below if below >= above => (PlacementSide::Below, below),
+        PlacementSide::Above if above >= below => (PlacementSide::Above, above),
+        PlacementSide::Below => (PlacementSide::Above, above),
+        PlacementSide::Above => (PlacementSide::Below, below),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -117,7 +162,7 @@ mod tests {
 
     #[test]
     fn the_height_is_the_overview_share_with_a_floor() {
-        assert!((max_height(768.0) - 460.8).abs() < 0.01);
+        assert!((max_height(768.0) - 537.6).abs() < 0.01);
         assert_eq!(max_height(100.0), MIN_MAX_HEIGHT);
         assert_eq!(max_height(f32::INFINITY), MAX_HEIGHT);
     }

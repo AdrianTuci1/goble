@@ -15,7 +15,10 @@
 //! on the right.
 //!
 //! Usage: cargo run -p goble-app --example side_panel_polish_preview
-//! Output: docs/design/previews/side-polish-{file,tabs-full,tabs-narrow,search-path-right-clip,breadcrumb-wide,breadcrumb-popover,breadcrumb-left-clip}-{dark,light}.png
+//! Output: docs/design/previews/side-polish-{file,tabs-full,tabs-narrow,
+//! search-path-right-clip,search-path-narrow-340,search-path-narrow-420,
+//! search-results-many-top,search-results-many-scrolled,breadcrumb-wide,
+//! breadcrumb-popover,breadcrumb-left-clip}-{dark,light}.png
 
 #[path = "../../../crates/goble-ui/examples/composer_preview/raster.rs"]
 mod raster;
@@ -44,18 +47,26 @@ enum Scene {
     TabsFull,
     TabsNarrow,
     SearchPath,
+    SearchPathNarrow340,
+    SearchPathNarrow420,
+    SearchManyTop,
+    SearchManyScrolled,
     BreadcrumbWide,
     BreadcrumbPopover,
     BreadcrumbLeft,
 }
 
 impl Scene {
-    fn all() -> [Self; 7] {
+    fn all() -> [Self; 11] {
         [
             Self::File,
             Self::TabsFull,
             Self::TabsNarrow,
             Self::SearchPath,
+            Self::SearchPathNarrow340,
+            Self::SearchPathNarrow420,
+            Self::SearchManyTop,
+            Self::SearchManyScrolled,
             Self::BreadcrumbWide,
             Self::BreadcrumbPopover,
             Self::BreadcrumbLeft,
@@ -68,6 +79,10 @@ impl Scene {
             Self::TabsFull => "tabs-full",
             Self::TabsNarrow => "tabs-narrow",
             Self::SearchPath => "search-path-right-clip",
+            Self::SearchPathNarrow340 => "search-path-narrow-340",
+            Self::SearchPathNarrow420 => "search-path-narrow-420",
+            Self::SearchManyTop => "search-results-many-top",
+            Self::SearchManyScrolled => "search-results-many-scrolled",
             Self::BreadcrumbWide => "breadcrumb-wide",
             Self::BreadcrumbPopover => "breadcrumb-popover",
             Self::BreadcrumbLeft => "breadcrumb-left-clip",
@@ -85,8 +100,29 @@ impl Scene {
             Self::BreadcrumbLeft => Some(
                 "RootView + open_file_tab -> build_file_breadcrumbs (BreadcrumbTitle left-clipped fallback)",
             ),
+            Self::SearchPath
+            | Self::SearchPathNarrow340
+            | Self::SearchPathNarrow420
+            | Self::SearchManyTop
+            | Self::SearchManyScrolled => Some(
+                "RootView -> build_overview_content (real Overview search results; one-line row, path_text right-clipped)",
+            ),
             _ => None,
         }
+    }
+
+    /// The many-result scenes are a shorter window so the result list really
+    /// overflows and the wheel has something to reveal; every other scene is
+    /// the full 1380x920 product window.
+    fn size(self) -> Vector2F {
+        match self {
+            Self::SearchManyTop | Self::SearchManyScrolled => vec2f(WIDTH, 580.0),
+            _ => vec2f(WIDTH, HEIGHT),
+        }
+    }
+
+    fn scrolls(self) -> bool {
+        matches!(self, Self::SearchManyScrolled)
     }
 }
 
@@ -185,6 +221,58 @@ fn write_workspace() -> anyhow::Result<(tempfile::TempDir, PathBuf)> {
     Ok((dir, root))
 }
 
+/// The two long-path result rows the wide/narrow previews share. Both names
+/// match the `report` query so both are real rows in the Overview search list.
+fn long_search_rows() -> Vec<SearchRow> {
+    [
+        (
+            "report_generation.rs",
+            "/Users/adrian/Projects/goble/apps/desktop/src/ui/reviewer/report_generation.rs",
+        ),
+        (
+            "quarterly_report.md",
+            "/Users/adrian/Projects/goble/workspaces/team-notes/2026/q2/quarterly_report.md",
+        ),
+    ]
+    .into_iter()
+    .map(|(name, path)| SearchRow {
+        path: path.to_string(),
+        name: name.to_string(),
+        line: None,
+        text: name.to_string(),
+    })
+    .collect()
+}
+
+fn many_search_rows() -> Vec<SearchRow> {
+    (0..30)
+        .map(|index| {
+            let name = format!("report_{index:02}.rs");
+            SearchRow {
+                path: format!(
+                    "/Users/adrian/Projects/goble/workspaces/team-notes/2026/q2/src/{name}"
+                ),
+                name: name.clone(),
+                line: None,
+                text: name,
+            }
+        })
+        .collect()
+}
+
+/// Put the real Overview launcher into a Documents result scene. `ratio` is
+/// the split share that produces the requested side-panel width; the panel
+/// width is printed with each shot.
+fn seed_search(state: &mut UiState, ratio: f32, rows: Vec<SearchRow>) {
+    state.side_split_ratio = ratio;
+    state.side_tabs = vec![SideTabKind::Overview];
+    state.active_side_tab = 0;
+    state.global_search_query = "report".to_string();
+    state.global_search_focused = false;
+    state.global_search_searched = true;
+    state.global_search_rows = rows;
+}
+
 fn seed(state: &mut UiState, scene: Scene, workspace: &Path) {
     let root_path = workspace.to_string_lossy().to_string();
     state.show_workspace_choice = false;
@@ -260,24 +348,18 @@ fn seed(state: &mut UiState, scene: Scene, workspace: &Path) {
             state.side_tabs.push(SideTabKind::Agent);
             state.side_file_tree_open = false;
         }
-        // 1680: a search result's long path in the side panel is one line,
-        // clipped on the right.
-        Scene::SearchPath => {
-            state.side_split_ratio = 0.34;
-            state.side_tabs = vec![SideTabKind::Overview];
-            state.active_side_tab = 0;
-            state.global_search_query = "report".to_string();
-            state.global_search_focused = false;
-            state.global_search_searched = true;
-            state.global_search_rows = vec![SearchRow {
-                path:
-                    "/Users/adrian/Projects/goble/apps/desktop/src/ui/reviewer/report_generation.rs"
-                        .to_string(),
-                name: "report_generation.rs".to_string(),
-                line: None,
-                text: "report_generation.rs".to_string(),
-            }];
-        }
+        // 1689-1692: the same real Overview search result row at a wide panel.
+        // The row is one line: the name stays visible and the long workspace
+        // path right-clips before the panel edge.
+        Scene::SearchPath => seed_search(state, 0.55, long_search_rows()),
+        // The owner's narrow 340-420 pt panel widths. At 1380x920 a 0.32 split
+        // share is ~343 pt and 0.39 is ~418 pt (the sheet is 1072 pt wide).
+        Scene::SearchPathNarrow340 => seed_search(state, 0.32, long_search_rows()),
+        Scene::SearchPathNarrow420 => seed_search(state, 0.39, long_search_rows()),
+        // A query with many long-path results: the top shot and the same list
+        // after the wheel has scrolled it (the later rows come into view).
+        Scene::SearchManyTop => seed_search(state, 0.32, many_search_rows()),
+        Scene::SearchManyScrolled => seed_search(state, 0.32, many_search_rows()),
         // 1684-1686: the same real File-tab breadcrumb builder, wide enough
         // for the workspace-relative folder segments to stay visible. The
         // popover scene clicks the real `src` segment so its sibling menu is
@@ -347,7 +429,8 @@ fn main() -> anyhow::Result<()> {
                 theme: theme.clone(),
                 ..AppContext::default()
             };
-            app.set_window_size(vec2f(WIDTH, HEIGHT));
+            let size = scene.size();
+            app.set_window_size(size);
             let desktop = Arc::new(DesktopState::new(
                 Store::open_in_memory()?,
                 ThreadStore::new(store_dir.path())?,
@@ -361,7 +444,7 @@ fn main() -> anyhow::Result<()> {
             // path, exactly like a click in the app; every other scene is the
             // plain first frame.
             let cursor = if matches!(scene, Scene::BreadcrumbPopover) {
-                let first = raster::render_commands(&mut root, vec2f(WIDTH, HEIGHT), &app);
+                let first = raster::render_commands(&mut root, size, &app);
                 let at = topbar_label_origin(&first, "src")
                     .map(|origin| vec2f(origin.x + 8.0, origin.y + 6.0))
                     .unwrap_or_else(|| vec2f(WIDTH - 80.0, 70.0));
@@ -371,13 +454,37 @@ fn main() -> anyhow::Result<()> {
                 None
             };
 
+            // The many-result shot scrolls the real Overview list after its
+            // first layout, exactly like a wheel over the panel. The second
+            // frame is the scrolled result list.
+            if scene.scrolls() {
+                let _ = raster::render_commands(&mut root, size, &app);
+                let mut ctx = EventContext::default();
+                let over_panel = vec2f(WIDTH - 120.0, 260.0);
+                let _ = root.dispatch_event(
+                    &DispatchedEvent::MouseMove {
+                        position: over_panel,
+                    },
+                    &mut ctx,
+                    &app,
+                );
+                let _ = root.dispatch_event(
+                    &DispatchedEvent::Scroll {
+                        delta: vec2f(0.0, -260.0),
+                        precise: false,
+                    },
+                    &mut ctx,
+                    &app,
+                );
+            }
+
             if let Some(cursor) = cursor {
                 raster::render_element_to_png_at(
-                    &assets, &app, &mut root, WIDTH, HEIGHT, 2.0, cursor, None, &path,
+                    &assets, &app, &mut root, size.x, size.y, 2.0, cursor, None, &path,
                 )?;
             } else {
                 raster::render_element_to_png(
-                    &assets, &app, &mut root, WIDTH, HEIGHT, 2.0, None, &path,
+                    &assets, &app, &mut root, size.x, size.y, 2.0, None, &path,
                 )?;
             }
             match scene.builder() {

@@ -508,7 +508,7 @@ fn file_and_folder_context_menus_open_from_the_tree_and_the_file_topbar() {
     }
     let commands = render_element(&mut root, size, &app);
     let texts = drawn_texts(&commands);
-    for expected in ["Open", "Copy file path", reveal, "Open in editor"] {
+    for expected in ["Open in side panel", "Copy file path", reveal, "Open in editor"] {
         assert!(
             texts.iter().any(|text| text == expected),
             "the file menu draws {expected:?}: {texts:?}"
@@ -567,5 +567,94 @@ fn file_and_folder_context_menus_open_from_the_tree_and_the_file_topbar() {
             .map(|menu| menu.path.clone()),
         Some(file_path),
         "the File tab chip opens the same menu for its file"
+    );
+}
+
+/// HQ 1677: the file row's context menu opens the file as a tab in the same
+/// right side panel (not a pane split beside the chat and not a floating
+/// window). The row menu is the tree row's navigation by another gesture.
+#[test]
+fn the_file_context_menu_open_row_opens_the_side_panel_tab() {
+    let app = AppContext::default();
+    let (mut root, state, _dir, _desktop) = app_root_with_desktop();
+    let workspace = tempfile::tempdir().expect("workspace");
+    std::fs::create_dir_all(workspace.path().join("src")).unwrap();
+    let opened = workspace.path().join("notes.txt");
+    let target = workspace.path().join("src/main.rs");
+    std::fs::write(&opened, "already open\n").unwrap();
+    std::fs::write(&target, "fn main() {}\n").unwrap();
+    let opened_path = opened.to_string_lossy().to_string();
+    let target_path = target.to_string_lossy().to_string();
+    {
+        let mut s = state.borrow_mut();
+        s.set_active_pane_path(workspace.path().to_string_lossy().to_string());
+        // The menu is raised from the Files tree, so the Files tab is the
+        // surface the file must replace in place.
+        s.open_file_side(opened_path);
+        s.side_file_tree_open = true;
+        s.explorer_expanded
+            .insert(workspace.path().join("src").to_string_lossy().to_string());
+        assert_eq!(
+            s.active_side_tab_kind(),
+            SideTabKind::Files,
+            "the fixture starts on the Files side tab"
+        );
+    }
+    let panes_before = state.borrow().spaces[0].root.leaf_count();
+    let size = vec2f(1200.0, 900.0);
+    let commands = render_element(&mut root, size, &app);
+    let left = size.x * 0.5;
+    let row = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. }
+                if text == "main.rs" && origin.x > left && origin.y > 90.0 =>
+            {
+                Some(*origin)
+            }
+            _ => None,
+        })
+        .expect("the Files tree draws src/main.rs");
+    right_click(&mut root, &app, row + vec2f(8.0, 6.0));
+
+    let commands = render_element(&mut root, size, &app);
+    let open = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. } if text == "Open in side panel" => {
+                Some(*origin)
+            }
+            _ => None,
+        })
+        .expect("the file menu draws its side-panel row");
+    click(&mut root, &app, open + vec2f(12.0, 6.0));
+
+    let state = state.borrow();
+    assert_eq!(
+        state.side_file.as_deref(),
+        Some(target_path.as_str()),
+        "the menu's Open row shows the file in the side panel"
+    );
+    assert_eq!(
+        state.active_side_tab_kind(),
+        SideTabKind::Files,
+        "the file replaces the Files tab in the same side-panel strip"
+    );
+    assert!(
+        state.right_sidebar_open,
+        "the side panel is revealed, not a pane beside the chat"
+    );
+    assert!(
+        state.file_menu.borrow().is_none(),
+        "taking the row dismisses the menu"
+    );
+    assert_eq!(
+        state.spaces[0].root.leaf_count(),
+        panes_before,
+        "opening from the menu does not split the main layout"
+    );
+    assert!(
+        state.spaces[0].floating.is_empty(),
+        "opening from the menu does not float a window over the chat"
     );
 }

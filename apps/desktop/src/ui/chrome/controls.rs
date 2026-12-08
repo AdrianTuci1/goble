@@ -765,6 +765,17 @@ pub(super) fn overview_section_header(
         header = header.with_child(chip);
     }
     let header = header.with_child(Spacer::new().finish()).finish();
+    // HQ: the whole header row is the fold target, not only the text+chevron
+    // pair. The title keeps its own HoverInk click (it consumes the press
+    // first); this quiet row answers taps on the count chip and the empty
+    // space to its right, so every pixel of the header toggles the section.
+    // It paints no band: the reference's only hover response is the title ink.
+    let row_run = Rc::clone(&run);
+    let header = HoverRow::new(header)
+        .with_quiet_hover()
+        .with_fill_width()
+        .with_on_click(move || (row_run.borrow_mut())())
+        .finish();
     (header, OverviewAction::new(run, false))
 }
 

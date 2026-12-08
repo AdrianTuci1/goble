@@ -2438,3 +2438,154 @@ fn side_panel_overview_type_matches_the_sidebar_label_and_muted_scale() {
         );
     }
 }
+
+/// HQ: every side-panel Overview header folds and unfolds from a click on the
+/// header row itself, not only from the tiny title/chevron target. The count
+/// chip sits on the same row and is one of the clicks exercised here.
+#[test]
+fn side_panel_overview_section_headers_toggle_on_click() {
+    // The header label, a distinctive fragment of its first live row, and the
+    // shared fold key.
+    const SECTIONS: [(&str, &str, &str); 5] = [
+        (
+            "Workflows",
+            "Nightly reliability digest",
+            "chrome.overview.workflows",
+        ),
+        (
+            "Subagents",
+            "Audit the desktop overview card geometry",
+            "chrome.overview.subagents",
+        ),
+        (
+            "Artifacts",
+            "Q4 reliability review",
+            "chrome.overview.artifacts",
+        ),
+        (
+            "Side Questions",
+            "How do I reconcile the desktop workspace state",
+            "chrome.overview.side-questions",
+        ),
+        (
+            "Background Tasks",
+            "Render the overview with every live section",
+            "chrome.overview.background-tasks",
+        ),
+    ];
+    for light in [false, true] {
+        let mut app = AppContext::default();
+        if light {
+            app.theme = goble_ui::theme::Theme::light();
+        }
+        let (mut root, state, _dir) = app_root_for(&app);
+        seed_overview_sections(&state);
+        for (header, row, key) in SECTIONS {
+            let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+            let texts = drawn_texts(&commands);
+            assert!(
+                texts.iter().any(|text| text.contains(row)),
+                "the expanded {header} section draws {row:?}: {texts:?} (light={light})"
+            );
+            // The count chip is the first text cell to the right of the header
+            // label on the same line: clicking it is a click on the header row.
+            let header_x = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. } if text == header => Some(*origin),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("the {header} header (light={light})"));
+            let count = commands
+                .iter()
+                .filter_map(|command| match command {
+                    RenderCommand::DrawText { origin, .. }
+                        if origin.x > header_x.x && (origin.y - header_x.y).abs() < 8.0 =>
+                    {
+                        Some(*origin)
+                    }
+                    _ => None,
+                })
+                .min_by(|left, right| left.x.total_cmp(&right.x))
+                .unwrap_or_else(|| panic!("the {header} count chip (light={light})"));
+
+            click(&mut root, &app, count + vec2f(1.0, 1.0));
+            assert!(
+                state.borrow().collapsed_sections.contains(key),
+                "clicking the {header} header row folds it (light={light})"
+            );
+            let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+            let texts = drawn_texts(&commands);
+            assert!(
+                texts.iter().any(|text| text == header),
+                "the folded {header} keeps its header: {texts:?} (light={light})"
+            );
+            assert!(
+                !texts.iter().any(|text| text.contains(row)),
+                "the folded {header} hides {row:?}: {texts:?} (light={light})"
+            );
+
+            // The same row click expands it again.
+            let count = commands
+                .iter()
+                .filter_map(|command| match command {
+                    RenderCommand::DrawText { origin, .. }
+                        if origin.x > header_x.x && (origin.y - header_x.y).abs() < 8.0 =>
+                    {
+                        Some(*origin)
+                    }
+                    _ => None,
+                })
+                .min_by(|left, right| left.x.total_cmp(&right.x))
+                .unwrap_or_else(|| panic!("the folded {header} count chip (light={light})"));
+            click(&mut root, &app, count + vec2f(1.0, 1.0));
+            assert!(
+                !state.borrow().collapsed_sections.contains(key),
+                "the second {header} header-row click expands it (light={light})"
+            );
+            let texts = drawn_texts(&render_element(&mut root, vec2f(1200.0, 1400.0), &app));
+            assert!(
+                texts.iter().any(|text| text.contains(row)),
+                "the expanded {header} draws {row:?} again: {texts:?} (light={light})"
+            );
+        }
+    }
+}
+
+/// HQ: a section with no items is omitted from the side-panel Overview too;
+/// Workflows must not render its header or rule when there is no workflow.
+#[test]
+fn side_panel_overview_omits_empty_workflows() {
+    for light in [false, true] {
+        let mut app = AppContext::default();
+        if light {
+            app.theme = goble_ui::theme::Theme::light();
+        }
+        let (mut root, state, _dir) = app_root_for(&app);
+        seed_overview_sections(&state);
+        state.borrow_mut().workflows.clear();
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+        let texts = drawn_texts(&commands);
+        assert!(
+            !texts.iter().any(|text| text == "Workflows"),
+            "the empty Workflows header is omitted: {texts:?} (light={light})"
+        );
+        assert!(
+            !texts
+                .iter()
+                .any(|text| text.contains("Nightly reliability digest")),
+            "the empty Workflows body is omitted: {texts:?} (light={light})"
+        );
+        for present in [
+            "Subagents",
+            "Artifacts",
+            "Side Questions",
+            "Background Tasks",
+        ] {
+            assert!(
+                texts.iter().any(|text| text == present),
+                "{present} still draws while Workflows is empty: {texts:?} (light={light})"
+            );
+        }
+    }
+}

@@ -355,6 +355,12 @@ fn main() -> anyhow::Result<()> {
                 SettingsCategory::General,
             ),
             (
+                "overview-headers",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
                 "side-panel",
                 vec2f(1600.0, 1000.0),
                 false,
@@ -1828,10 +1834,11 @@ fn main() -> anyhow::Result<()> {
                 if name == "overview-side-panel-rich" {
                     seed_overview_showcase(&mut s, true, true);
                 }
-                if name == "overview-parity" {
-                    // HM: the same five sections in BOTH surfaces at once, so
-                    // the frame shows the popover and the side panel side by
-                    // side on one type/spacing rhythm.
+                if name == "overview-parity" || name == "overview-headers" {
+                    // HM/HN: the same five sections in BOTH surfaces at once,
+                    // so the frame shows the popover and the side panel side by
+                    // side on one type/spacing rhythm and the same header order
+                    // (text, chevron, count chip).
                     seed_overview_showcase(&mut s, true, true);
                     *s.chrome_overview_open.borrow_mut() = true;
                 }

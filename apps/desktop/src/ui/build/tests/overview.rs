@@ -1703,6 +1703,28 @@ fn side_panel_overview_and_popover_share_one_section_component() {
             (found[popover].clone(), found[other].clone())
         };
 
+        // HN: the Overview title is the header size/weight reference. Every
+        // collapsible section title must be that same type, not the old small
+        // 11 pt caption.
+        let overview_title = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText {
+                    text,
+                    origin,
+                    font_size,
+                    font_weight,
+                    ..
+                } if text == "Overview" && in_panel(*origin) => Some((*font_size, *font_weight)),
+                _ => None,
+            })
+            .expect("the Overview title");
+        assert!(
+            (overview_title.0 - SIDEBAR_TITLE_SIZE).abs() < 0.01,
+            "the Overview title keeps the sidebar title size: {}",
+            overview_title.0
+        );
+
         let surfaces = ["popover", "side panel"];
         for title in [
             "Workflows",
@@ -1715,14 +1737,13 @@ fn side_panel_overview_and_popover_share_one_section_component() {
             for (surface, (origin, font_size, weight)) in surfaces.into_iter().zip([popover, side])
             {
                 assert!(
-                    (font_size - popover::SECTION_SIZE).abs() < 0.01,
-                    "the {surface} section title is the popover's {}pt: {font_size} (light={light})",
-                    popover::SECTION_SIZE
+                    (font_size - overview_title.0).abs() < 0.01,
+                    "the {surface} section title has the Overview title's {}pt: {font_size} (light={light})",
+                    overview_title.0
                 );
                 assert_eq!(
-                    weight,
-                    FontWeight::Medium,
-                    "the {surface} section title keeps the popover's medium weight"
+                    weight, overview_title.1,
+                    "the {surface} section title keeps the Overview title's weight (light={light})"
                 );
                 let rule = overview_rule_above(&commands, origin);
                 let inset = origin.x - rule.min_x();
@@ -1866,6 +1887,195 @@ fn side_panel_overview_and_popover_share_one_section_component() {
                 Some(SIDEBAR_ROW_RADIUS),
                 "the {surface} long-name card keeps the sidebar's radius"
             );
+        }
+    }
+}
+
+/// HN: every collapsible Overview section header reads left to right as
+/// TEXT -> CHEVRON -> COUNT CHIP, the chip is compact and centred on the
+/// header line, and both the popover and the side panel draw the same order.
+#[test]
+fn overview_section_headers_put_text_then_chevron_then_count_chip() {
+    use goble_ui::elements::popover;
+    use goble_ui::platform::text_atlas::advance_width;
+
+    let size = vec2f(1200.0, 1400.0);
+    for light in [false, true] {
+        let mut app = AppContext::default();
+        if light {
+            app.theme = goble_ui::theme::Theme::light();
+        }
+        let (mut root, state, _dir) = app_root_for(&app);
+        seed_overview_sections(&state);
+        *state.borrow().chrome_overview_open.borrow_mut() = true;
+        let commands = render_element(&mut root, size, &app);
+        let panel = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::FillRect {
+                    rect,
+                    corner_radius,
+                    ..
+                } if (*corner_radius - popover::RADIUS).abs() < 0.01
+                    && rect.width() > 300.0
+                    && rect.width() <= popover::WIDTH + 0.5 =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .expect("the Overview popover casing");
+        let in_panel = |origin: Vector2F| {
+            origin.x >= panel.min_x()
+                && origin.x <= panel.max_x()
+                && origin.y >= panel.min_y()
+                && origin.y <= panel.max_y()
+        };
+
+        for (title, expected_count) in [
+            ("Workflows", "2"),
+            ("Subagents", "1"),
+            ("Artifacts", "2"),
+            ("Side Questions", "3"),
+            ("Background Tasks", "2"),
+        ] {
+            let headers: Vec<_> = commands
+                .iter()
+                .filter_map(|command| match command {
+                    RenderCommand::DrawText {
+                        text,
+                        origin,
+                        font_size,
+                        font_weight,
+                        font_family,
+                        font_italic,
+                        line_height,
+                        ..
+                    } if text == title => Some((
+                        *origin,
+                        *font_size,
+                        *font_weight,
+                        *font_family,
+                        *font_italic,
+                        *line_height,
+                    )),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                headers.len(),
+                2,
+                "the popover and the side panel both draw {title:?}: light={light}"
+            );
+            for (origin, font_size, weight, family, italic, line_height) in headers {
+                let surface = if in_panel(origin) {
+                    "popover"
+                } else {
+                    "side panel"
+                };
+                let text_advance = advance_width(title, font_size, weight, family, italic);
+                let chevrons: Vec<_> = commands
+                    .iter()
+                    .filter_map(|command| match command {
+                        RenderCommand::DrawIcon {
+                            origin: at,
+                            name,
+                            size,
+                            ..
+                        } if matches!(name.as_str(), "chevron-down" | "chevron-right")
+                            && (at.y - origin.y).abs() <= 10.0
+                            && (at.x - (origin.x + text_advance)).abs() <= 14.0 =>
+                        {
+                            Some((*at, *size))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(
+                    chevrons.len(),
+                    1,
+                    "one disclosure chevron sits immediately after the {surface} {title:?} text: {chevrons:?} (light={light})"
+                );
+                let (chevron, chevron_size) = chevrons[0];
+                assert!(
+                    chevron.x >= origin.x + text_advance - 0.5,
+                    "the {surface} {title:?} chevron follows the text: text ends at {}, chevron at {} (light={light})",
+                    origin.x + text_advance,
+                    chevron.x
+                );
+
+                let counts: Vec<_> = commands
+                    .iter()
+                    .filter_map(|command| match command {
+                        RenderCommand::DrawText {
+                            text,
+                            origin: at,
+                            font_size: count_size,
+                            ..
+                        } if text == expected_count
+                            && (at.y - origin.y).abs() <= 10.0
+                            && at.x >= chevron.x + chevron_size =>
+                        {
+                            Some((*at, *count_size))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                let (count_origin, count_size) = counts
+                    .into_iter()
+                    .min_by(|left, right| left.0.x.total_cmp(&right.0.x))
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "the {surface} {title:?} count chip follows its chevron: light={light}"
+                        )
+                    });
+                assert!(
+                    (count_size - popover::META_SIZE).abs() < 0.01,
+                    "the {surface} {title:?} count keeps the compact meta size: {count_size}"
+                );
+
+                let chip = commands
+                    .iter()
+                    .find_map(|command| match command {
+                        RenderCommand::FillRect {
+                            rect,
+                            color,
+                            corner_radius,
+                        } if *color == app.theme.color(ColorToken::Hover)
+                            && (*corner_radius - 6.0).abs() < 0.01
+                            && rect.height() <= 20.0
+                            && rect.width() <= 48.0
+                            && rect.min_x() <= count_origin.x
+                            && rect.max_x() >= count_origin.x
+                            && rect.min_y() <= count_origin.y
+                            && rect.max_y() >= count_origin.y =>
+                        {
+                            Some(*rect)
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "the compact chip behind the {surface} {title:?} count: light={light}"
+                        )
+                    });
+                assert!(
+                    chip.min_x() >= chevron.x + chevron_size,
+                    "the {surface} {title:?} chip is immediately after the chevron: {chip:?} vs {chevron:?} (light={light})"
+                );
+                assert!(
+                    chip.min_x() - (chevron.x + chevron_size) <= 10.0,
+                    "no gap opens between the {surface} {title:?} chevron and its chip: {chip:?} vs {chevron:?} (light={light})"
+                );
+                // `line_height` is the Text element's multiplier, so the
+                // header line is `font_size * line_height` tall.
+                let text_centre = origin.y + (line_height * font_size) / 2.0;
+                let chip_centre = chip.min_y() + chip.height() / 2.0;
+                assert!(
+                    (text_centre - chip_centre).abs() <= 1.0,
+                    "the {surface} {title:?} chip is centred on the header line: {chip_centre} vs {text_centre} (light={light})"
+                );
+            }
         }
     }
 }

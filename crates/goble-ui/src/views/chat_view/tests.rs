@@ -6593,7 +6593,7 @@ fn a_running_turn_stays_compact_and_compresses_on_completion() {
     assert!(
         live_texts
             .iter()
-            .any(|text| text.starts_with("Running commands… · Working for")),
+            .any(|text| text.starts_with("Running tests")),
         "the compact header follows the newest live action: {live_texts:?}"
     );
     assert!(
@@ -6624,8 +6624,8 @@ fn a_running_turn_stays_compact_and_compresses_on_completion() {
     assert!(
         between_texts
             .iter()
-            .any(|text| text.starts_with("Working for")),
-        "the run stays live between calls: {between_texts:?}"
+            .any(|text| text.starts_with("Responding")),
+        "between calls the chain states the live phase: {between_texts:?}"
     );
     assert!(
         !between_texts.iter().any(|text| text == "a.rs"),
@@ -6856,7 +6856,7 @@ fn a_real_running_turn_shows_the_plan_above_the_compact_chain() {
         .iter()
         .find_map(|command| match command {
             RenderCommand::DrawText { text, origin, .. }
-                if text.starts_with("Exploring files… · Working for") =>
+                if text.starts_with("Reading files") =>
             {
                 Some(origin.y)
             }
@@ -6901,12 +6901,13 @@ fn a_real_running_turn_shows_the_plan_above_the_compact_chain() {
     );
 }
 
-/// 1225: a sent prompt is acknowledged at once even before any tool call. The
-/// live `Working…` row sits under the user's message with the real elapsed
-/// time; the first tool replaces it with the chain, and the first answer
-/// fragment replaces it with the reply.
+/// 1594: a sent prompt is acknowledged at once by the tool chain's first row,
+/// which states the live phase (`Thinking`) and the observed time in place.
+/// The first tool updates that same row to its action, and the first answer
+/// fragment replaces it with the reply. No separate thinking block or pinned
+/// Working row is drawn.
 #[test]
-fn a_sent_prompt_shows_working_until_the_first_tool_or_answer() {
+fn a_sent_prompt_starts_the_chain_with_thinking_until_the_first_tool_or_answer() {
     use std::time::Duration;
 
     use crate::elements::chat_content::ToolCall;
@@ -6936,7 +6937,8 @@ fn a_sent_prompt_shows_working_until_the_first_tool_or_answer() {
     };
 
     // The prompt is sent and the model has not streamed anything yet: no tool
-    // call exists, but the row states Working and the observed elapsed time.
+    // call exists, so the chain's first row names the phase and the observed
+    // elapsed time. There is no second thinking/Working surface.
     let waiting = texts(
         vec![user.clone()],
         TurnStatus::busy(
@@ -6946,12 +6948,14 @@ fn a_sent_prompt_shows_working_until_the_first_tool_or_answer() {
         ),
     );
     assert!(
-        waiting.iter().any(|text| text == "Working…"),
-        "the sent prompt draws the live Working row: {waiting:?}"
+        waiting.iter().any(|text| text.starts_with("Thinking 5s")),
+        "the sent prompt draws the chain's first row: {waiting:?}"
     );
     assert!(
-        waiting.iter().any(|text| text == "0:05"),
-        "the row carries the turn's real elapsed time: {waiting:?}"
+        !waiting
+            .iter()
+            .any(|text| text == "Working…" || text == "Thinking…"),
+        "there is no old thinking block or pinned Working row: {waiting:?}"
     );
 
     // The first tool call replaces the placeholder: the chain states its own
@@ -6989,8 +6993,8 @@ fn a_sent_prompt_shows_working_until_the_first_tool_or_answer() {
     assert!(
         chained
             .iter()
-            .any(|text| text.contains("Working for") && text.starts_with("Running commands…")),
-        "the tool joins the live compact header with its action: {chained:?}"
+            .any(|text| text.starts_with("Running tests")),
+        "the chain's first row updates to the current tool: {chained:?}"
     );
 
     // The final answer starts streaming: the placeholder is gone and the
@@ -7001,7 +7005,9 @@ fn a_sent_prompt_shows_working_until_the_first_tool_or_answer() {
         TurnStatus::busy(TurnActivity::Responding, Some(Duration::from_secs(7)), 0),
     );
     assert!(
-        !answered.iter().any(|text| text == "Working…"),
+        !answered
+            .iter()
+            .any(|text| text == "Working…" || text.starts_with("Thinking")),
         "the first answer fragment replaces the placeholder: {answered:?}"
     );
     assert!(

@@ -7,7 +7,9 @@ use crate::elements::chat_content::{
     changed_files_for_message, ChatFragmentKind, ChatMessage, ChatRole,
 };
 use crate::elements::chat_content::{tool_fold_key, ToolDisplayMode};
-use crate::elements::chat_message_bubble::{tool_fold_targets, ToolFoldTarget};
+use crate::elements::chat_message_bubble::{
+    live_activity_label, tool_fold_targets, ToolFoldTarget,
+};
 use crate::elements::chat_typography;
 use crate::elements::popover;
 use crate::elements::terminal_block::{terminal_filter_bar, TerminalFilter};
@@ -897,7 +899,12 @@ fn fold_signature(
 
 /// The row cache signature for one message: its parsed revision plus the fold
 /// maps. Streaming appends one delta, which changes only that row's revision.
-fn row_signature(message: &ChatMessage, fold: u64, live_turn: bool) -> u64 {
+fn row_signature(
+    message: &ChatMessage,
+    fold: u64,
+    live_turn: bool,
+    live_label: Option<&str>,
+) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     message.role.hash(&mut hasher);
     message.revision.hash(&mut hasher);
@@ -906,9 +913,11 @@ fn row_signature(message: &ChatMessage, fold: u64, live_turn: bool) -> u64 {
     }
     message.timestamp.hash(&mut hasher);
     live_turn.hash(&mut hasher);
-    // The live work row owns a clock: its header states `Working for 12s`.
-    // Re-minting the live row's signature once a second keeps that reading
-    // current between tool events without rebuilding any settled row.
+    // The live chain's first row owns both its phase words and its clock:
+    // re-minting the signature once a second keeps the timer current between
+    // tool events, and the label keeps a phase change in the same second
+    // visible without rebuilding any settled row.
+    live_label.hash(&mut hasher);
     if live_turn {
         chrono::Utc::now().timestamp().hash(&mut hasher);
     }
@@ -1057,10 +1066,10 @@ fn folded_turn_row(
 }
 
 /// Whether the pane's turn has produced anything the transcript can see after
-/// the newest user prompt. The live "Working…" row is the placeholder for a
-/// turn that has not: its first tool call (which joins the chain) or its first
-/// answer fragment (the final reply) replaces it, so the row never waits for a
-/// tool event that may never come.
+/// the newest user prompt. The chain's first row is the placeholder for a turn
+/// that has not: its first tool call joins the same chain and its first answer
+/// fragment (the final reply) replaces the empty turn, so the row never waits
+/// for a tool event that may never come.
 fn turn_has_visible_output(messages: &[ChatMessage]) -> bool {
     let Some(prompt) = messages
         .iter()
@@ -1079,99 +1088,39 @@ fn turn_has_visible_output(messages: &[ChatMessage]) -> bool {
     })
 }
 
-/// The elapsed time a live "Working…" row should state, when one belongs under
-/// the newest user prompt: the turn is busy and has not drawn a tool call or an
-/// answer yet. A wait on the user (approval or question) clears it — the card
-/// that asks is the surface then, not a busy row — and so does a wait on a
-/// sub-agent child, which has its own row.
-pub(super) fn working_turn_elapsed(
-    messages: &[ChatMessage],
-    status: &TurnStatus,
-) -> Option<Option<std::time::Duration>> {
+/// The busy turn's live phase words and observed age (`Thinking`,
+/// `Reading files`, `Running tests`, `Responding`). A wait on the user
+/// (approval or question) or on a sub-agent child has its own surface, so it
+/// names no chain phase.
+fn live_phase_state(status: &TurnStatus) -> Option<(String, Option<std::time::Duration>)> {
     let TurnStatus::Busy {
         activity, elapsed, ..
     } = status
     else {
         return None;
     };
-    if matches!(
-        activity,
-        TurnActivity::WaitingOnApproval
-            | TurnActivity::WaitingOnQuestion
-            | TurnActivity::WaitingOnSubAgent { .. }
-    ) {
-        return None;
-    }
+    live_activity_label(activity).map(|label| (label, *elapsed))
+}
+
+/// The chain's first-row state, when the busy turn has not drawn a tool call or
+/// an answer yet. Once a call or answer exists the chain's own row carries the
+/// live state; the first-row placeholder is no longer drawn.
+fn live_chain_state(
+    messages: &[ChatMessage],
+    status: &TurnStatus,
+) -> Option<(String, Option<std::time::Duration>)> {
+    let phase = live_phase_state(status)?;
     if turn_has_visible_output(messages) {
         return None;
     }
-    Some(*elapsed)
-}
-
-/// The live row under the prompt: a spinner, `Working…`, and the turn's real
-/// elapsed time. Reduced motion keeps the row but holds the spinner still.
-fn build_working_row(
-    elapsed: Option<std::time::Duration>,
-    shared_phase: f32,
-    animations: bool,
-    app: &AppContext,
-) -> Box<dyn Element> {
-    let phase = if animations {
-        elapsed
-            .map(crate::elements::turn_status::phase_from_elapsed)
-            .unwrap_or(shared_phase)
-    } else {
-        0.0
-    };
-    let family = chat_typography::chat_font(app);
-    let mut row = Flex::row()
-        .with_main_axis_size(MainAxisSize::Max)
-        .with_main_axis_alignment(MainAxisAlignment::Start)
-        .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_spacing(8.0)
-        .with_child(
-            RunningIndicator::new()
-                .with_size(12.0)
-                .with_phase(phase)
-                .finish(),
-        )
-        .with_child(
-            Text::new("Working…")
-                .with_theme_color(ColorToken::Text, app)
-                .with_font_family(family)
-                .with_font_size(chat_typography::ROW_SIZE)
-                .with_line_height(chat_typography::ROW_LH)
-                .with_max_lines(1)
-                .finish(),
-        );
-    if let Some(elapsed) = elapsed {
-        row = row.with_child(
-            Text::new(crate::elements::turn_status::format_elapsed(elapsed))
-                .with_theme_color(ColorToken::Muted, app)
-                .with_font_family(family)
-                .with_font_size(chat_typography::ROW_SIZE)
-                .with_line_height(chat_typography::ROW_LH)
-                .with_max_lines(1)
-                .finish(),
-        );
-    }
-    Padding::new(
-        row.finish(),
-        EdgeInsets::new(
-            chat_typography::BAND_PADDING_X,
-            0.0,
-            chat_typography::BAND_PADDING_X,
-            0.0,
-        ),
-    )
-    .finish()
+    Some(phase)
 }
 
 impl ChatView {
-    /// Whether this transcript is drawing the live "Working…" row, which keeps
-    /// the spinner turning until the first tool or answer replaces it.
-    pub(super) fn shows_working_row(&self) -> bool {
-        working_turn_elapsed(&self.messages, &self.turn_status).is_some()
+    /// Whether this transcript is drawing a live chain surface, which keeps
+    /// the shimmer turning until the answer settles.
+    pub(super) fn has_live_chain_row(&self) -> bool {
+        live_phase_state(&self.turn_status).is_some()
     }
 
     /// The slash-command list, when the draft the composer holds is a command:
@@ -2016,7 +1965,21 @@ impl ChatView {
                 &self.card_fold.borrow(),
                 &self.reasoning_expanded.borrow(),
             );
-            let build_bubble = |message: &ChatMessage, live_turn: bool| -> Box<dyn Element> {
+            // The live chain's first row: the busy turn's current phase and
+            // observed age. It is drawn inside the running assistant bubble
+            // (or a placeholder bubble when no assistant row exists yet), so
+            // starting the chain never moves the transcript.
+            let live_phase = live_phase_state(&self.turn_status);
+            let live_chain = live_chain_state(&self.messages, &self.turn_status);
+            let last_assistant = self
+                .messages
+                .iter()
+                .rposition(|message| message.role == ChatRole::Assistant);
+            let mut live_chain_drawn = false;
+            let build_bubble = |message: &ChatMessage,
+                                live_turn: bool,
+                                live: Option<(&str, Option<std::time::Duration>)>|
+             -> Box<dyn Element> {
                 let on_action = self.on_action.clone();
                 let fragments = message.fragments.clone();
                 let mut bubble = ChatMessageBubble::new(message.role, fragments)
@@ -2038,6 +2001,7 @@ impl ChatView {
                         message.work_started_at.clone(),
                         message.work_finished_at.clone(),
                     )
+                    .with_live_chain(live.map(|(label, _)| label.to_string()), live.and_then(|(_, elapsed)| elapsed))
                     .with_global_terminal_filter(self.global_terminal_filter.clone())
                     .with_on_copy_terminal(self.on_copy_terminal.clone())
                     .with_on_action(move |action| {
@@ -2093,15 +2057,35 @@ impl ChatView {
                     retained_keys.insert(row_key.clone());
                     let live_turn = batch_index == last_batch
                         && matches!(self.turn_status, TurnStatus::Busy { .. });
-                    let signature = row_signature(message, forward, live_turn);
+                    let live = if batch_index == last_batch
+                        && Some(index) == last_assistant
+                        && live_phase.is_some()
+                    {
+                        live_phase.as_ref().map(|(label, elapsed)| {
+                            (label.as_str(), *elapsed)
+                        })
+                    } else {
+                        None
+                    };
+                    if live.is_some() {
+                        live_chain_drawn = true;
+                    }
+                    let signature = row_signature(
+                        message,
+                        forward,
+                        live_turn,
+                        live.map(|(label, _)| label),
+                    );
                     let bubble: Box<dyn Element> = match &self.row_cache {
                         Some(cache) => {
-                            let element = cache
-                                .borrow_mut()
-                                .element(&row_key, signature, || build_bubble(message, live_turn));
+                            let element = cache.borrow_mut().element(
+                                &row_key,
+                                signature,
+                                || build_bubble(message, live_turn, live),
+                            );
                             MemoizedElement::new(element).finish()
                         }
-                        None => build_bubble(message, live_turn),
+                        None => build_bubble(message, live_turn, live),
                     };
                     let mut bubble = bubble;
                     // The reveal sits outside the row cache: the target can
@@ -2124,17 +2108,20 @@ impl ChatView {
             if let Some(cache) = &self.row_cache {
                 cache.borrow_mut().retain(&retained_keys);
             }
-            // A prompt whose turn has produced no tool call and no answer yet
-            // gets the live Working row under it, so the send is acknowledged
-            // immediately instead of waiting for the first tool event. The row
-            // is not cached: it is the placeholder the next event replaces.
-            if let Some(elapsed) = working_turn_elapsed(&self.messages, &self.turn_status) {
-                message_column = message_column.with_child(build_working_row(
-                    elapsed,
-                    self.spinner_phase,
-                    self.animations,
-                    app,
-                ));
+            // A prompt whose turn has not drawn an assistant row yet still
+            // gets the chain's first row: a placeholder assistant bubble with
+            // the live phase and clock, drawn in the same place the tools will
+            // appear. It is not cached; the next event replaces it, and the
+            // chain never waits for a tool to acknowledge the send.
+            if let Some((label, elapsed)) = live_chain.as_ref() {
+                if !live_chain_drawn {
+                    let placeholder = ChatMessage::new(ChatRole::Assistant, Vec::new());
+                    message_column = message_column.with_child(build_bubble(
+                        &placeholder,
+                        true,
+                        Some((label.as_str(), *elapsed)),
+                    ));
+                }
             }
             // DSH closes a completed assistant turn with its artifact card
             // (when this turn wrote a `.goble` document) directly above its
@@ -2463,6 +2450,10 @@ impl ChatView {
             // host's context-row arbitration (that row retires after the first
             // message).
             .with_mini_composer(self.mini_composer)
+            // The MAIN chat composer's own not-focused resting pill. It is
+            // independent of the side panel's mini: only the main view sets
+            // this flag, and it never draws while the input is focused.
+            .with_compact_rest(self.composer_compact_rest)
             .with_mini_extended(!self.messages.is_empty())
             .with_mini_context(self.context_row && !self.messages.is_empty())
             .with_queued_prompt_present(self.queued_prompt.is_some())

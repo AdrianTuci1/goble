@@ -356,6 +356,15 @@ impl ChatView {
         self
     }
 
+    /// Let the MAIN chat input rest as a compact unfocused pill with just its
+    /// placeholder. This is the normal chat composer's own state, separate
+    /// from the fullscreen side panel's floating mini; focus or a non-empty
+    /// draft draws the normal card.
+    pub fn with_composer_compact_rest(mut self, enabled: bool) -> Self {
+        self.composer_compact_rest = enabled;
+        self
+    }
+
     /// Share the composer's insertion point with the host, so the beam survives
     /// the per-frame rebuild.
     pub fn with_composer_caret(mut self, caret: Rc<RefCell<usize>>) -> Self {

@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::Duration;
 
 use super::shimmer::shimmer_if;
 use super::tool_block_gesture::ToolBlockGesture;
@@ -14,6 +15,7 @@ use crate::elements::{
     file_icon_name, resolve_inline_span, Chip, ConstrainedBox, CrossAxisAlignment, EdgeInsets,
     Element, Empty, EventContext, Expanded, FileTypeIcon, Flex, HoverRow, Icon, InlineText,
     LayoutContext, MainAxisSize, Padding, PaintContext, Point, SizeConstraint, TextSpan, Tooltip,
+    TurnActivity,
 };
 use crate::event::DispatchedEvent;
 use crate::geometry::{rectf, vec2f, RectF, Vector2F};
@@ -932,6 +934,41 @@ fn phase_label(calls: &[ToolCall], running: bool) -> String {
 
 /// The L1 row's words. A completed run states the observed span; a running one
 /// follows the newest live action and keeps the clock in the same line.
+/// The short, natural-language label the live tool chain shows for a turn
+/// activity. It is the same vocabulary the call rows use (`Thinking`,
+/// `Reading files`, `Running tests`), never a raw command line or path, so the
+/// chain's first row can update in place as the agent moves between tools.
+///
+/// A wait on the user or a child is not the pane's own work: those phases draw
+/// their own card/row, so they return `None` and the chain keeps the last
+/// observed action.
+pub(crate) fn live_activity_label(activity: &TurnActivity) -> Option<String> {
+    match activity {
+        TurnActivity::Thinking | TurnActivity::WaitingForResponse => Some("Thinking".to_string()),
+        TurnActivity::Responding => Some("Responding".to_string()),
+        TurnActivity::Tool { name, arguments } => {
+            let call = ToolCall {
+                id: String::new(),
+                name: name.clone(),
+                arguments: arguments.clone(),
+                status: ToolCallStatus::Running,
+                result: None,
+                diff: None,
+            };
+            Some(natural_action(&tool_action(&call, true), true))
+        }
+        TurnActivity::WaitingOnApproval
+        | TurnActivity::WaitingOnQuestion
+        | TurnActivity::WaitingOnSubAgent { .. } => None,
+    }
+}
+
+/// The live chain's clock in the same words as a settled run (`12s`, `1m 04s`),
+/// used when the host observed an elapsed time but not a stored start stamp.
+fn live_duration_label(elapsed: Option<Duration>) -> Option<String> {
+    elapsed.map(|elapsed| format_work_duration(elapsed.as_secs() as i64))
+}
+
 /// A short, natural-language name for the current activity. The compact header
 /// never shows a command line, path or arguments: three or four words at most.
 fn natural_action(action: &ToolAction, running: bool) -> String {
@@ -1027,41 +1064,57 @@ fn work_run_label(
     finished_at: Option<&str>,
     running: bool,
     calls: &[ToolCall],
+    live_label: Option<&str>,
+    live_elapsed: Option<Duration>,
 ) -> String {
-    let action = calls
-        .iter()
-        .rev()
-        .find(|call| !running || member_running(call))
-        .or_else(|| calls.last())
-        .map(|call| {
-            natural_action(
-                &tool_action(call, running && member_running(call)),
-                running && member_running(call),
-            )
-        })
-        .unwrap_or_default();
+    // The row follows the newest call that is actually executing. Between
+    // calls the pane's live phase (`Thinking`, `Responding`) owns the words,
+    // so the same first row changes from `Thinking` to `Reading files` to
+    // `Running tests` instead of waiting for a tool or pinning a status row.
+    // Without a host-supplied phase, a live run falls back to its last call's
+    // action (the standalone-bubble contract).
+    let running_call = calls.iter().rev().find(|call| member_running(call));
+    let action = if running {
+        running_call
+            .map(|call| natural_action(&tool_action(call, true), true))
+            .filter(|action| !action.is_empty())
+            .or_else(|| live_label.map(str::to_string))
+            .or_else(|| {
+                if live_label.is_none() {
+                    calls
+                        .last()
+                        .map(|call| natural_action(&tool_action(call, false), false))
+                } else {
+                    None
+                }
+            })
+    } else {
+        calls
+            .last()
+            .map(|call| natural_action(&tool_action(call, false), false))
+            .filter(|action| !action.is_empty())
+    };
+    let action = action.unwrap_or_default();
     let duration = if running {
-        started_at.and_then(parse_timestamp).map(|started| {
-            let elapsed = Utc::now().signed_duration_since(started);
-            format_work_duration(elapsed.num_seconds())
-        })
+        started_at
+            .and_then(parse_timestamp)
+            .map(|started| {
+                let elapsed = Utc::now().signed_duration_since(started);
+                format_work_duration(elapsed.num_seconds())
+            })
+            .or_else(|| live_duration_label(live_elapsed))
     } else {
         started_at.and_then(parse_timestamp).map(|started| {
             let finished = finished_at.and_then(parse_timestamp).unwrap_or(started);
             format_work_duration(finished.signed_duration_since(started).num_seconds().max(0))
         })
     };
-    let duration = duration.unwrap_or_else(|| {
-        if running {
-            "Working…".to_string()
-        } else {
-            String::new()
-        }
-    });
+    let duration = duration.unwrap_or_default();
     match (action.is_empty(), duration.is_empty()) {
         (false, false) => format!("{action} {duration}"),
         (false, true) => action,
         (true, false) => duration,
+        (true, true) if running => "Thinking".to_string(),
         (true, true) => "Worked".to_string(),
     }
 }
@@ -1585,6 +1638,8 @@ fn build_work_run_rows(
     work_started_at: Option<&str>,
     work_finished_at: Option<&str>,
     turn_running: bool,
+    live_label: Option<&str>,
+    live_elapsed: Option<Duration>,
     on_action: &Option<Rc<RefCell<dyn FnMut(ChatAction) + 'static>>>,
     app: &crate::elements::AppContext,
 ) -> Box<dyn Element> {
@@ -1599,7 +1654,14 @@ fn build_work_run_rows(
             .map(str::to_string)
             .unwrap_or_else(|| work_parent_label(work_started_at, work_finished_at, running))
     } else {
-        work_run_label(work_started_at, work_finished_at, running, tool_calls)
+        work_run_label(
+            work_started_at,
+            work_finished_at,
+            running,
+            tool_calls,
+            live_label,
+            live_elapsed,
+        )
     };
     let failed = tool_calls.iter().filter(|call| member_failed(call)).count();
     let header = work_run_header(
@@ -1833,6 +1895,47 @@ fn work_run_header(
         .finish()
 }
 
+/// The first, still-empty row of a live tool chain: one compact header with
+/// the current phase (or the executing tool) and the turn's elapsed time.
+///
+/// It is the same row the run keeps once its first call lands, so starting the
+/// chain does not jump the transcript: the words change in place from
+/// `Thinking` to `Reading files` to `Running tests`, the clock stays in the
+/// same line, and the row stays where the tools will appear instead of being
+/// pinned to the chat's bottom.
+pub(super) fn build_live_chain_row(
+    label: &str,
+    elapsed: Option<Duration>,
+    spinner_phase: f32,
+    animations: bool,
+    app: &crate::elements::AppContext,
+) -> Box<dyn Element> {
+    let label = match live_duration_label(elapsed) {
+        Some(duration) => format!("{label} {duration}"),
+        None => label.to_string(),
+    };
+    let ink = app.theme.color(ColorToken::Muted);
+    let words = shimmer_if(
+        InlineText::new(vec![row_span(label, ink, app)])
+            .with_font_size(TOOL_ROW_FONT_SIZE)
+            .with_line_height(TOOL_ROW_LINE_HEIGHT)
+            .with_fit_content(true)
+            .finish(),
+        true,
+        spinner_phase,
+        animations,
+    );
+    let row = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(6.0)
+        .with_child(ActionClip::new(words).finish())
+        .finish();
+    ConstrainedBox::new(row)
+        .with_height(TOOL_ACTION_HEIGHT)
+        .finish()
+}
+
 /// Tool invocations drawn as inline rows in the pager idiom: a status mark and
 /// the tool on the first row, then the body its own definition calls for.
 /// Nothing is wrapped in a border, a box or a card, and a call never carries a
@@ -1862,6 +1965,8 @@ pub(super) fn build_tool_call_rows(
     work_started_at: Option<&str>,
     work_finished_at: Option<&str>,
     turn_running: bool,
+    live_label: Option<&str>,
+    live_elapsed: Option<Duration>,
     on_action: &Option<Rc<RefCell<dyn FnMut(ChatAction) + 'static>>>,
     app: &crate::elements::AppContext,
 ) -> Box<dyn Element> {
@@ -1893,6 +1998,8 @@ pub(super) fn build_tool_call_rows(
             work_started_at,
             work_finished_at,
             turn_running,
+            live_label,
+            live_elapsed,
             on_action,
             app,
         );

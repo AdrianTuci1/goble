@@ -1,11 +1,12 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::Duration;
 
 use super::image::{decoded_image, resolve_image_target, ChatImage, ImageFigure};
 use super::plan_card::build_plan_card;
 use super::quote_rail::{QuoteRail, QUOTE_RAIL_WIDTH};
-use super::tool_call::{build_tool_call_rows, clipped_line, to_text_span};
+use super::tool_call::{build_live_chain_row, build_tool_call_rows, clipped_line, to_text_span};
 use crate::color::ColorU;
 use crate::elements::chat_content::{
     group_fragments_into_blocks, ChatAction, ChatBlock, ChatFragment, ChatPlan, ChatRole,
@@ -240,9 +241,15 @@ pub struct ChatMessageBubble {
     /// The app-stored summary of this turn's tool run, drawn in Knowledge Work.
     work_summary: Option<String>,
     /// The run's RFC3339 start/finish. `finished` is `None` while running, so
-    /// the parent row can state a live "Working for …".
+    /// the parent row can state the live clock.
     work_started_at: Option<String>,
     work_finished_at: Option<String>,
+    /// The turn's current live phase, and the age the host observed for it.
+    /// While a running message has no call yet the bubble draws this as its
+    /// first chain row; once a call lands the row keeps the call's own label.
+    /// `None` on a settled message.
+    live_chain_label: Option<String>,
+    live_chain_elapsed: Option<Duration>,
     /// The whole-transcript filter, applied to every terminal block.
     global_terminal_filter: Option<TerminalFilter>,
     on_copy_terminal: Option<Rc<RefCell<dyn FnMut(String) + 'static>>>,
@@ -281,6 +288,8 @@ impl ChatMessageBubble {
             work_summary: None,
             work_started_at: None,
             work_finished_at: None,
+            live_chain_label: None,
+            live_chain_elapsed: None,
             global_terminal_filter: None,
             on_copy_terminal: None,
             origin_header: None,
@@ -450,6 +459,20 @@ impl ChatMessageBubble {
         self
     }
 
+    /// The turn's live phase (and observed age) for a running message that has
+    /// no tool call yet. The bubble draws it as the first row of the tool
+    /// chain, so the chain's header is the one live surface and no separate
+    /// thinking/Working block is needed.
+    pub fn with_live_chain(
+        mut self,
+        label: Option<String>,
+        elapsed: Option<Duration>,
+    ) -> Self {
+        self.live_chain_label = label;
+        self.live_chain_elapsed = elapsed;
+        self
+    }
+
     /// The run's span, used by the parent row's duration and live label.
     pub fn with_work_span(
         mut self,
@@ -562,6 +585,13 @@ impl ChatMessageBubble {
             if gap > 0.0 {
                 column = column.with_child(Empty::new().with_size(vec2f(0.0, gap)).finish());
             }
+            // A reasoning step that is still streaming is no longer a block of
+            // its own: the live tool chain's first row carries the phase, so
+            // the old `Thinking…` surface is not drawn. A settled step keeps
+            // its one-line `Thought` disclosure.
+            if matches!(block, ChatBlock::Reasoning { done: false, .. }) {
+                continue;
+            }
             let mut element = self.render_block(block, app, content_lane);
             // DSH's heading margins: h1–h3 keep 32 px above and 16 below, h4
             // 16 either side. The pair gap already supplies 16 below; the top
@@ -615,11 +645,42 @@ impl ChatMessageBubble {
             }
         }
 
-        if self
+        // A running message with no call yet still owns the chain's first row:
+        // the phase (`Thinking`, `Reading files`, `Running tests`) and the
+        // observed clock. It sits exactly where the calls will be drawn, so the
+        // chain starts in place instead of being pinned to the chat's bottom.
+        let has_chain_call = self
             .tool_calls
             .iter()
-            .any(|call| !ChatPlan::is_plan_tool(&call.name))
-        {
+            .any(|call| !ChatPlan::is_plan_tool(&call.name));
+        if self.turn_running && !has_chain_call {
+            if let Some(label) = self.live_chain_label.as_deref() {
+                let gap = match previous {
+                    Some(BlockFlow::Prose) => prose_gap,
+                    Some(BlockFlow::Process) => process_gap,
+                    None => 0.0,
+                };
+                if gap > 0.0 {
+                    column = column.with_child(Empty::new().with_size(vec2f(0.0, gap)).finish());
+                }
+                let mut row = build_live_chain_row(
+                    label,
+                    self.live_chain_elapsed,
+                    self.spinner_phase,
+                    self.animations,
+                    app,
+                );
+                if user && content_max.is_finite() {
+                    row = ConstrainedBox::new(row)
+                        .with_max_width(content_max)
+                        .finish();
+                }
+                column = column.with_child(row);
+                previous = Some(BlockFlow::Process);
+            }
+        }
+
+        if has_chain_call {
             // The reply's own prose hands the calls the same gap it gives the
             // next paragraph; a process row keeps the tight step rhythm.
             let gap = match previous {
@@ -643,6 +704,8 @@ impl ChatMessageBubble {
                 self.work_started_at.as_deref(),
                 self.work_finished_at.as_deref(),
                 self.turn_running,
+                self.live_chain_label.as_deref(),
+                self.live_chain_elapsed,
                 &self.on_action,
                 app,
             );

@@ -377,10 +377,7 @@ impl Element for BreadcrumbTitle {
         }
         let width = available.max(0.0);
         self.fallback_size = self.fallback.layout(
-            SizeConstraint::new(
-                vec2f(width, 0.0),
-                vec2f(width, constraint.max.y.max(0.0)),
-            ),
+            SizeConstraint::new(vec2f(width, 0.0), vec2f(width, constraint.max.y.max(0.0))),
             ctx,
             app,
         );
@@ -419,6 +416,10 @@ impl Element for BreadcrumbTitle {
         } else {
             false
         }
+    }
+
+    fn wants_animation(&self) -> bool {
+        self.fits && self.full.wants_animation()
     }
 }
 
@@ -507,32 +508,22 @@ mod tests {
 
         let app = AppContext::default();
         let full = Flex::row()
-            .with_child(
-                Text::new("~")
-                    .with_font_size(CRUMB_FONT_SIZE)
-                    .finish(),
-            )
-            .with_child(
-                Text::new("src")
-                    .with_font_size(CRUMB_FONT_SIZE)
-                    .finish(),
-            )
+            .with_child(Text::new("~").with_font_size(CRUMB_FONT_SIZE).finish())
+            .with_child(Text::new("src").with_font_size(CRUMB_FONT_SIZE).finish())
             .with_child(
                 Text::new("file_breadcrumbs.rs")
                     .with_font_size(CRUMB_FONT_SIZE)
                     .finish(),
             )
             .finish();
-        let path =
-            "~/Projects/goble/apps/desktop/src/ui/file_breadcrumbs.rs".to_string();
-        let mut title: Box<dyn Element> =
-            Box::new(BreadcrumbTitle::new(full, path.clone(), &app));
+        let path = "~/Projects/goble/apps/desktop/src/ui/file_breadcrumbs.rs".to_string();
+        let mut title: Box<dyn Element> = Box::new(BreadcrumbTitle::new(full, path.clone(), &app));
         let size = title.layout(
-            SizeConstraint::loose(vec2f(180.0, 40.0)),
+            SizeConstraint::loose(vec2f(140.0, 40.0)),
             &mut LayoutContext::default(),
             &app,
         );
-        assert_eq!(size.x, 180.0, "the fallback fills the topbar slot");
+        assert_eq!(size.x, 140.0, "the fallback fills the topbar slot");
         let mut ctx = PaintContext::new(Renderer::new());
         title.paint(vec2f(0.0, 0.0), &mut ctx, &app);
         let commands = ctx
@@ -547,7 +538,11 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(labels.len(), 1, "one fallback run, not the segments: {labels:?}");
+        assert_eq!(
+            labels.len(),
+            1,
+            "one fallback run, not the segments: {labels:?}"
+        );
         let label = &labels[0];
         assert!(label.starts_with('…'), "leading ellipsis: {label:?}");
         assert!(

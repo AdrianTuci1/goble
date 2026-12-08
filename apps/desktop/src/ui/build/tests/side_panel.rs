@@ -1221,7 +1221,11 @@ fn a_long_overview_search_path_clips_on_the_right_in_the_side_panel() {
         "the sidebar-style path clips on the right: {label:?}"
     );
     assert_ne!(label, long);
-    assert_eq!(runs.len(), 1, "the path draws once, never wrapped: {runs:?}");
+    assert_eq!(
+        runs.len(),
+        1,
+        "the path draws once, never wrapped: {runs:?}"
+    );
 }
 
 /// 1680: the File tab's breadcrumb keeps the FILE NAME visible on the right and
@@ -1246,7 +1250,7 @@ fn a_long_file_breadcrumb_clips_from_the_left_and_stops_before_the_controls() {
         .join("components")
         .join("reviewer");
     std::fs::create_dir_all(&deep).expect("deep folder");
-    let file_name = "extremely_long_breadcrumb_file_name.rs";
+    let file_name = "breadcrumb_target.rs";
     let file = deep.join(file_name);
     std::fs::write(&file, "fn breadcrumb() {}\n").expect("file");
     {
@@ -1255,7 +1259,9 @@ fn a_long_file_breadcrumb_clips_from_the_left_and_stops_before_the_controls() {
         s.open_file_tab(file.to_string_lossy().to_string());
         s.side_file_tree_open = false;
         s.right_sidebar_open = true;
-        s.side_split_ratio = 0.32;
+        // A normal-width panel with a deeply nested path: the path overflows
+        // while the file name still fits, so the fallback can keep it whole.
+        s.side_split_ratio = 0.5;
         s.side_panel_maximized = false;
     }
     let commands = render_element(&mut root, vec2f(1024.0, 768.0), &app);
@@ -1273,9 +1279,7 @@ fn a_long_file_breadcrumb_clips_from_the_left_and_stops_before_the_controls() {
             let texts: Vec<(String, f32)> = commands
                 .iter()
                 .filter_map(|command| match command {
-                    RenderCommand::DrawText { text, origin, .. } => {
-                        Some((text.clone(), origin.y))
-                    }
+                    RenderCommand::DrawText { text, origin, .. } => Some((text.clone(), origin.y)),
                     _ => None,
                 })
                 .collect();
@@ -1299,9 +1303,9 @@ fn a_long_file_breadcrumb_clips_from_the_left_and_stops_before_the_controls() {
     let controls = commands
         .iter()
         .filter_map(|command| match command {
-            RenderCommand::DrawIcon {
-                name, origin, ..
-            } if name == "search" && origin.y >= 44.0 && origin.y <= 82.0 && origin.x > 500.0 => {
+            RenderCommand::DrawIcon { name, origin, .. }
+                if name == "search" && origin.y >= 44.0 && origin.y <= 82.0 && origin.x > 500.0 =>
+            {
                 Some(origin.x)
             }
             _ => None,

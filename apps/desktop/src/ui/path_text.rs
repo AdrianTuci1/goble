@@ -236,7 +236,11 @@ mod tests {
     use goble_ui::elements::{LayoutContext, PaintContext, SizeConstraint};
     use goble_ui::render::{RenderCommand, Renderer};
 
-    fn draw(mut element: Box<dyn Element>, app: &AppContext, width: f32) -> (Vector2F, Vec<RenderCommand>) {
+    fn draw(
+        mut element: Box<dyn Element>,
+        app: &AppContext,
+        width: f32,
+    ) -> (Vector2F, Vec<RenderCommand>) {
         let size = element.layout(
             SizeConstraint::loose(vec2f(width, 40.0)),
             &mut LayoutContext::default(),
@@ -281,7 +285,10 @@ mod tests {
         );
         let label = drawn_text(&commands);
         assert!(label.starts_with("/Users/adrian"), "{label:?}");
-        assert!(label.ends_with('…'), "the right end is ellipsized: {label:?}");
+        assert!(
+            label.ends_with('…'),
+            "the right end is ellipsized: {label:?}"
+        );
         assert_ne!(label, path);
         assert!(
             commands

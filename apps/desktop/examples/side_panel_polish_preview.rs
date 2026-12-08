@@ -59,8 +59,9 @@ impl Scene {
 }
 
 const DEEP_FILE: &str = "extremely_long_breadcrumb_file_name.rs";
+const BREADCRUMB_FILE: &str = "breadcrumb_target.rs";
 
-fn deep_file(workspace: &Path) -> std::path::PathBuf {
+fn deep_file(workspace: &Path, name: &str) -> std::path::PathBuf {
     workspace
         .join("projects")
         .join("goble")
@@ -70,7 +71,7 @@ fn deep_file(workspace: &Path) -> std::path::PathBuf {
         .join("ui")
         .join("components")
         .join("reviewer")
-        .join(DEEP_FILE)
+        .join(name)
 }
 
 fn write_workspace() -> anyhow::Result<tempfile::TempDir> {
@@ -87,7 +88,10 @@ fn write_workspace() -> anyhow::Result<tempfile::TempDir> {
         ));
     }
     std::fs::write(root.join("src").join("side_panel.rs"), source)?;
-    std::fs::write(root.join("src").join("ui").join("chrome.rs"), "fn chrome() {}\n")?;
+    std::fs::write(
+        root.join("src").join("ui").join("chrome.rs"),
+        "fn chrome() {}\n",
+    )?;
     let deep = root
         .join("projects")
         .join("goble")
@@ -98,7 +102,14 @@ fn write_workspace() -> anyhow::Result<tempfile::TempDir> {
         .join("components")
         .join("reviewer");
     std::fs::create_dir_all(&deep)?;
-    std::fs::write(deep.join(DEEP_FILE), "//! A path long enough to clip.\nfn breadcrumb() {}\n")?;
+    std::fs::write(
+        deep.join(DEEP_FILE),
+        "//! A path long enough to clip.\nfn breadcrumb() {}\n",
+    )?;
+    std::fs::write(
+        deep.join(BREADCRUMB_FILE),
+        "//! A deep breadcrumb with a readable file name.\nfn target() {}\n",
+    )?;
     std::fs::write(root.join("README.md"), "# Side-panel polish\n")?;
     std::fs::write(root.join("docs").join("notes.md"), "# Notes\n")?;
     Ok(dir)
@@ -117,13 +128,11 @@ fn seed(state: &mut UiState, scene: Scene, workspace: &Path) {
     state.set_active_pane_path(root_path.clone());
     state.side_panel_anim = None;
     state.ensure_pane_controls();
-    state.conversations = vec![ConversationEntry::new(
-        "side-polish",
-        "Side-panel polish",
-        "FH 1287–1292.",
-        "now",
-    )
-    .with_folder("Goble")];
+    state.conversations =
+        vec![
+            ConversationEntry::new("side-polish", "Side-panel polish", "FH 1287–1292.", "now")
+                .with_folder("Goble"),
+        ];
     state.selected_id = Some("side-polish".to_string());
     let messages = vec![
         ChatMessage::new(
@@ -171,7 +180,11 @@ fn seed(state: &mut UiState, scene: Scene, workspace: &Path) {
         // trailing window controls.
         Scene::TabsNarrow => {
             state.side_split_ratio = 0.30;
-            state.open_file_tab(deep_file(workspace).to_string_lossy().to_string());
+            state.open_file_tab(
+                deep_file(workspace, DEEP_FILE)
+                    .to_string_lossy()
+                    .to_string(),
+            );
             state.side_tabs.push(SideTabKind::Terminal);
             state.side_tabs.push(SideTabKind::Files);
             state.side_tabs.push(SideTabKind::Agent);
@@ -186,28 +199,24 @@ fn seed(state: &mut UiState, scene: Scene, workspace: &Path) {
             state.global_search_query = "report".to_string();
             state.global_search_focused = false;
             state.global_search_searched = true;
-            state.global_search_rows = vec![
-                SearchRow {
-                    path: "/Users/adrian/Projects/goble/apps/desktop/src/ui/reviewer/report_generation.rs"
+            state.global_search_rows = vec![SearchRow {
+                path:
+                    "/Users/adrian/Projects/goble/apps/desktop/src/ui/reviewer/report_generation.rs"
                         .to_string(),
-                    name: "report_generation.rs".to_string(),
-                    line: None,
-                    text: "report_generation.rs".to_string(),
-                },
-                SearchRow {
-                    path: "/Users/adrian/Projects/goble/apps/desktop/src/ui/reviewer/report_generation.rs"
-                        .to_string(),
-                    name: "report_generation.rs".to_string(),
-                    line: Some(42),
-                    text: "fn build_report_summary() -> ReportSummary {".to_string(),
-                },
-            ];
+                name: "report_generation.rs".to_string(),
+                line: None,
+                text: "report_generation.rs".to_string(),
+            }];
         }
         // 1680: the File tab's long breadcrumb is one line, clipped from the
         // left with the file name still at the right edge.
         Scene::BreadcrumbLeft => {
-            state.side_split_ratio = 0.32;
-            state.open_file_tab(deep_file(workspace).to_string_lossy().to_string());
+            state.side_split_ratio = 0.5;
+            state.open_file_tab(
+                deep_file(workspace, BREADCRUMB_FILE)
+                    .to_string_lossy()
+                    .to_string(),
+            );
             state.side_file_tree_open = false;
         }
     }
@@ -242,14 +251,7 @@ fn main() -> anyhow::Result<()> {
             // Two frames settle the measured window and the file read; the
             // third is the shot.
             raster::render_element_to_png(
-                &assets,
-                &app,
-                &mut root,
-                WIDTH,
-                HEIGHT,
-                2.0,
-                None,
-                &path,
+                &assets, &app, &mut root, WIDTH, HEIGHT, 2.0, None, &path,
             )?;
             println!("wrote {}", path.display());
         }

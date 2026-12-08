@@ -97,19 +97,23 @@ pub(crate) fn build_fullscreen_panel_composer(
         .filter(|label| !label.trim().is_empty())
         .or_else(|| controls.map(|controls| controls.branch.clone()))
         .unwrap_or_default();
-    let approval_mode: ApprovalMode = controls
+    // The approval/attach controls belong to the side conversation the draft is
+    // actually sent to; the model label and project/branch context describe the
+    // main conversation on screen.
+    let side_controls = state.pane_controls.get(&SIDE_AGENT_PANE_ID).or(controls);
+    let approval_mode: ApprovalMode = side_controls
         .map(|controls| controls.approval_mode)
         .unwrap_or_default();
-    let approval_open = controls
+    let approval_open = side_controls
         .map(|controls| controls.approval_menu_open.clone())
         .unwrap_or_default();
-    let approval_highlight = controls
+    let approval_highlight = side_controls
         .map(|controls| controls.approval_menu_highlight.clone())
         .unwrap_or_default();
-    let attach_open = controls
+    let attach_open = side_controls
         .map(|controls| controls.attach_menu_open.clone())
         .unwrap_or_default();
-    let attach_highlight = controls
+    let attach_highlight = side_controls
         .map(|controls| controls.attach_menu_highlight.clone())
         .unwrap_or_default();
 

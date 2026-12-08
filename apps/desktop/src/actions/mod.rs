@@ -8,14 +8,18 @@
 //!
 //! One module per surface: the composer's two input paths ([`prompt`]), the
 //! pane-tree helpers the wiring calls ([`pane_ops`]) and the closure wiring
-//! itself (`make_actions`).
+//! itself ([`make`]), split into one binding group per surface.
 
-mod make_actions;
+pub(crate) mod make;
 pub(crate) mod pane_ops;
 pub(crate) mod prompt;
 pub mod settings_actions;
 
-pub use make_actions::make_actions;
+/// Kept so `crate::actions::make_actions::…` still resolves to the wiring
+/// module after the split into [`make`].
+pub(crate) use make as make_actions;
+
+pub use make::make_actions;
 
 #[cfg(test)]
 mod pane_independence_tests;

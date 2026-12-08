@@ -15,7 +15,7 @@ use super::types::{
 };
 use super::NewProjectAction;
 use crate::state::DiffReviewState;
-use crate::state::SideTabAction;
+use crate::state::{MediaPreviewAction, SideTabAction};
 
 /// Start a floating pane drag: the pane, the mode, the pointer where the press
 /// landed, and the space's pane area in pixels.
@@ -371,6 +371,9 @@ pub struct UiActions {
     pub on_file_menu_action: Rc<RefCell<dyn FnMut(FileMenuAction)>>,
     /// The file context menu closed itself (outside press, Escape or a row).
     pub on_file_menu_close: Rc<RefCell<dyn FnMut()>>,
+    /// The native photo/video preview transport: play/pause, seek, volume,
+    /// loop, fit/1:1/zoom, expand/fullscreen and close.
+    pub on_media_preview: Rc<RefCell<dyn FnMut(MediaPreviewAction)>>,
     /// 1360: switch the File tab's Markdown document between its formatted
     /// preview and the source editor.
     pub on_toggle_markdown_preview: Rc<RefCell<dyn FnMut()>>,

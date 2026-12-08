@@ -498,6 +498,10 @@ pub fn build_agent_chat(
         (state.window_size.x - sidebar_w - panel_w).max(0.0),
         (pane_height - 160.0).max(0.0),
     );
+    // The main composer is ALWAYS the normal card: the floating mini lives
+    // over the fullscreen side panel (see `ui::panel_composer`), never in the
+    // narrow main pane. No `with_mini_composer` wiring here, and no state flag
+    // that could turn the main chat's input into a pill.
     let mut chat = ChatView::new()
         .with_empty_available(available)
         .with_header(header)

@@ -132,6 +132,10 @@ impl RootView {
         // The side panel always has a tab surface to draw: the strip is never
         // empty and its selected index is always one of its tabs.
         self.state.borrow_mut().ensure_side_tabs();
+        // Native preview decoders run on their own threads: fold their decoded
+        // pixels, metadata and playback events into the tab state before the
+        // snapshot is taken, so the frame draws the newest result.
+        self.state.borrow_mut().poll_previews();
         // A TUI agent's own terminal reports whether it is running a command or
         // sitting at a prompt; fold that into the pane's agent state before the
         // snapshot draws it.
@@ -824,6 +828,7 @@ impl RootView {
                 queued_prompt: s.queued_prompt.clone(),
                 composer_draft: s.composer_draft.clone(),
                 composer_focused: s.composer_focused,
+                side_composer_focused: s.side_composer_focused,
                 models: s.models.clone(),
                 model_groups: s.model_groups.clone(),
                 integrations: s.integrations.clone(),
@@ -1011,6 +1016,7 @@ impl RootView {
                 side_rail_open: s.side_rail_open,
                 side_file: s.side_file.clone(),
                 side_file_tab: s.side_file_tab.clone(),
+                preview_tabs: s.preview_tabs.iter().map(|entry| entry.snapshot()).collect(),
                 side_file_formatted: s.side_file_formatted,
                 side_files_show_explorer: s.side_files_show_explorer,
                 side_file_tree_open: s.side_file_tree_open,

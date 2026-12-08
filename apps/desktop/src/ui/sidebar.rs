@@ -299,12 +299,10 @@ fn agents_view(
     let _ = search;
     // A small gap between the three top actions keeps their chip casings from
     // touching (and their hover bands from overlapping).
-    column = column.with_child(
-        Padding::new(new_conversation, EdgeInsets::new(0.0, 0.0, 0.0, 2.0)).finish(),
-    );
-    column = column.with_child(
-        Padding::new(automations, EdgeInsets::new(0.0, 0.0, 0.0, 2.0)).finish(),
-    );
+    column = column
+        .with_child(Padding::new(new_conversation, EdgeInsets::new(0.0, 0.0, 0.0, 2.0)).finish());
+    column =
+        column.with_child(Padding::new(automations, EdgeInsets::new(0.0, 0.0, 0.0, 2.0)).finish());
     column = column.with_child(customizations);
     column = column.with_child(Expanded::new(list).finish());
     // Settings sits a little above the window's bottom edge (owner request),
@@ -389,6 +387,10 @@ fn conversations_header(
         ),
     )
     .with_open(state.conversations_add_menu_open.clone())
+    // 1571: the project picker's labels are normal ink. The checked "No
+    // Project" row marks itself with the tick, never by turning the project
+    // name accent blue; the hover band is the menu's selection cue.
+    .with_selected_color(ColorToken::Text)
     .with_position(PopupMenuPosition::BelowEnd)
     .with_menu_id("sidebar.add-conversation")
     .with_on_select(move |index| {
@@ -562,6 +564,9 @@ fn workspaces_header(
         ),
     )
     .with_open(state.sidebar_add_menu_open.clone())
+    // 1571: same project picker, same normal label ink; no row name is accent
+    // blue.
+    .with_selected_color(ColorToken::Text)
     .with_position(PopupMenuPosition::BelowEnd)
     .with_menu_id("sidebar.add-workspace")
     .with_on_select(move |index| {
@@ -699,8 +704,7 @@ fn session_row(
         .with_starred(state.starred.iter().any(|id| id == &entry.id))
         // While Automations owns the page, no conversation reads as selected.
         .with_selected(
-            !state.automations_open
-                && state.selected_id.as_deref() == Some(entry.id.as_str()),
+            !state.automations_open && state.selected_id.as_deref() == Some(entry.id.as_str()),
         )
         .with_hovered(is_hovered(state, &key))
         .with_focus(is_focused(state, &key))
@@ -2567,7 +2571,10 @@ mod sidebar_action_tests {
 
         (actions.on_open_files_tab.borrow_mut())();
         let s = state.borrow();
-        assert!(s.file_spotlight_open, "the spotlight is the launcher surface");
+        assert!(
+            s.file_spotlight_open,
+            "the spotlight is the launcher surface"
+        );
         assert_eq!(s.side_tabs, tabs, "the side tab list is untouched");
         assert_eq!(s.active_pane_id, pane);
         assert_eq!(s.spaces[0].root.max_id(), max);
@@ -2757,6 +2764,79 @@ mod workspace_row_tests {
 
     fn hovered_row(commands: &[RenderCommand], text: &str) -> Vector2F {
         sidebar_text(commands, text)
+    }
+
+    /// 1571: every project group header and every sidebar project menu keeps
+    /// its labels in the normal Text ink. The selected workspace is marked by
+    /// the row band and the folder glyph, never by accent-blue type; the same
+    /// holds for the picker's checked "No Project" row.
+    #[test]
+    fn project_headers_and_menus_never_paint_their_labels_in_the_accent() {
+        let app = AppContext::default();
+        let (mut root, state, _desktop, _dir) = seeded();
+        // The Conversations header only exists while it has a loose row to
+        // list; seed one so its "+" project picker is part of the evidence.
+        state.borrow_mut().conversations.push(
+            ConversationEntry::new("loose", "Loose conversation", "A loose row", "10:42")
+                .with_folder("Conversations"),
+        );
+        let text_ink = app.theme.color(ColorToken::Text);
+
+        let label_inks = |commands: &[RenderCommand], label: &str| -> Vec<ColorU> {
+            commands
+                .iter()
+                .filter_map(|command| match command {
+                    RenderCommand::DrawText {
+                        text,
+                        color,
+                        origin,
+                        ..
+                    } if text == label && origin.x < crate::ui::SIDEBAR_WIDTH => Some(*color),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        // The expanded group headers themselves: both project rows are normal
+        // Text, even though one holds the selected conversation.
+        let commands = render(&mut root, &app);
+        for label in ["alpha", "beta"] {
+            let inks = label_inks(&commands, label);
+            assert_eq!(inks.len(), 1, "the {label:?} group header draws once");
+            assert_eq!(
+                inks[0], text_ink,
+                "the {label:?} project name is normal label ink, never accent"
+            );
+        }
+
+        // The Conversations "+" picker: its checked row is "No Project".
+        *state.borrow().conversations_add_menu_open.borrow_mut() = true;
+        let commands = render(&mut root, &app);
+        for label in ["Remote", "SSH Host", "New Project", "No Project"] {
+            let inks = label_inks(&commands, label);
+            assert!(!inks.is_empty(), "the project menu draws the {label:?} row");
+            assert!(
+                inks.iter().all(|ink| *ink == text_ink),
+                "the project menu's {label:?} label is normal ink, never accent: {inks:?}"
+            );
+        }
+        *state.borrow().conversations_add_menu_open.borrow_mut() = false;
+
+        // The Workspaces header "+" uses the same picker, without the checked
+        // "No Project" row.
+        *state.borrow().sidebar_add_menu_open.borrow_mut() = true;
+        let commands = render(&mut root, &app);
+        for label in ["Remote", "SSH Host", "New Project"] {
+            let inks = label_inks(&commands, label);
+            assert!(
+                !inks.is_empty(),
+                "the add-workspace menu draws the {label:?} row"
+            );
+            assert!(
+                inks.iter().all(|ink| *ink == text_ink),
+                "the add-workspace menu's {label:?} label is normal ink: {inks:?}"
+            );
+        }
     }
 
     /// The header's "+" opens the two-row add menu: New Project (the local
@@ -3025,5 +3105,144 @@ mod workspace_row_tests {
             "the restore clears the archive stamp"
         );
         let _ = name;
+    }
+
+    /// 1560: the production sidebar path — the real `RootView` and the real
+    /// `SidebarSessionRow` built by `session_row` — carries the single title
+    /// cloud for a REMOTE conversation and the restored normal folder-name
+    /// colour. The local environment shows the same row with no cloud and the
+    /// same right-aligned timer.
+    #[test]
+    fn the_production_sidebar_row_has_one_cloud_and_a_normal_folder_name() {
+        use goble_ui::theme::ColorToken;
+
+        let dir = tempfile::tempdir().expect("temp thread-store dir");
+        let desktop = Arc::new(DesktopState::new(
+            Store::open_in_memory().expect("in-memory store"),
+            ThreadStore::new(dir.path()).expect("thread store"),
+        ));
+        let make_chat = |title: &str, routing: &str| {
+            let id = desktop
+                .create_chat(title, None, None)
+                .expect("create a conversation");
+            desktop
+                .add_chat_message(&id, "assistant", "done")
+                .expect("the agent's reply");
+            desktop
+                .set_chat_working_dir(&id, "/tmp/goble-work/goble")
+                .expect("the conversation's directory");
+            desktop
+                .set_chat_workspace_routing(&id, Some(routing))
+                .expect("the conversation's routing");
+            id
+        };
+        let remote = make_chat("Remote sidebar row", "remote");
+        let local = make_chat("Local sidebar row", "local");
+
+        let app = AppContext::default();
+        let view = RootView::new(&app, &desktop, None);
+        // The sidebar filters by the selected environment; the remote shot is
+        // the production remote environment, not a synthetic mixed list.
+        view.media_state_rc().borrow_mut().select_medium("remote");
+        {
+            let state = view.state_rc();
+            let mut s = state.borrow_mut();
+            s.show_workspace_choice = false;
+            s.show_llm_key_banner = false;
+            s.show_onboarding_tip = false;
+            s.right_sidebar_open = false;
+            s.crons_open = false;
+            s.conversations_expanded = true;
+            s.refresh_conversations(&desktop);
+        }
+        let state = view.state_rc();
+        assert!(
+            state
+                .borrow()
+                .conversations
+                .iter()
+                .any(|entry| entry.id == remote && entry.workspace_routing == "remote"),
+            "the production snapshot carries the remote routing"
+        );
+
+        let mut root: Box<dyn Element> = Box::new(view);
+        let commands = render(&mut root, &app);
+        let clouds: Vec<_> = commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawIcon { name, origin, .. }
+                    if name == "cloud"
+                        && origin.x < crate::ui::SIDEBAR_WIDTH
+                        && origin.y > crate::ui::shell::TOPBAR_HEIGHT =>
+                {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            clouds.len(),
+            1,
+            "the remote production row draws exactly one cloud: {clouds:?}"
+        );
+        let title = sidebar_text(&commands, "Remote sidebar row");
+        assert!(
+            clouds[0].x > title.x,
+            "the cloud follows the title: cloud {:?} title {title:?}",
+            clouds[0]
+        );
+
+        let folder = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText {
+                    text,
+                    color,
+                    origin,
+                    ..
+                } if text == "goble"
+                    && origin.x < crate::ui::SIDEBAR_WIDTH
+                    && origin.y > crate::ui::shell::TOPBAR_HEIGHT =>
+                {
+                    Some(*color)
+                }
+                _ => None,
+            })
+            .expect("the project/folder name is drawn");
+        assert_eq!(
+            folder,
+            app.theme.color(ColorToken::Text),
+            "the folder name is the previous normal label ink, not the accent"
+        );
+
+        // The same root, switched to the local environment: the local
+        // conversation draws no cloud and its timer stays right-aligned in the
+        // same slot.
+        let view = RootView::new(&app, &desktop, None);
+        view.media_state_rc().borrow_mut().select_medium("local");
+        {
+            let state = view.state_rc();
+            let mut s = state.borrow_mut();
+            s.show_workspace_choice = false;
+            s.show_llm_key_banner = false;
+            s.show_onboarding_tip = false;
+            s.right_sidebar_open = false;
+            s.crons_open = false;
+            s.conversations_expanded = true;
+            s.refresh_conversations(&desktop);
+        }
+        let mut root: Box<dyn Element> = Box::new(view);
+        let local_commands = render(&mut root, &app);
+        assert!(
+            local_commands.iter().all(|command| !matches!(
+                command,
+                RenderCommand::DrawIcon { name, origin, .. }
+                    if name == "cloud"
+                        && origin.x < crate::ui::SIDEBAR_WIDTH
+                        && origin.y > crate::ui::shell::TOPBAR_HEIGHT
+            )),
+            "the local production row draws no cloud"
+        );
+        let _ = local;
     }
 }

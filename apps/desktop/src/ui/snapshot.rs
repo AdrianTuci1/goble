@@ -291,6 +291,11 @@ pub struct UiSnapshot {
     pub queued_prompt: Option<String>,
     pub composer_draft: String,
     pub composer_focused: bool,
+    /// Whether the side panel's floating quick-ask composer owns the keyboard.
+    /// It is a separate surface from the main pane's composer (the reserved
+    /// side-conversation pane is always "focused" for its Agent tab, so that
+    /// field cannot carry this state).
+    pub side_composer_focused: bool,
     /// Model choices shown in the composer's model dropdown.
     pub models: Vec<String>,
     /// The same models grouped for the composer's model tray: one column per
@@ -642,6 +647,10 @@ pub struct UiSnapshot {
     /// pane's kind.
     pub side_file: Option<String>,
     pub side_file_tab: Option<String>,
+    /// The native photo/video preview tabs open in the side panel. Each shares
+    /// its view state with the tab record, so a zoom or a decoded frame reaches
+    /// the next rebuild.
+    pub preview_tabs: Vec<crate::state::PreviewTabSnapshot>,
     /// Whether the side panel's file tab draws its file as formatted Markdown.
     pub side_file_formatted: bool,
     pub side_files_show_explorer: bool,

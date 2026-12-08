@@ -1,18 +1,19 @@
 //! The sidebar's Customizations page: the Plugins surface.
 //!
 //! Customizations is its own full content page (not a Settings category), and
-//! it hosts the Plugins inventory in the reference's layout: section headers
-//! with count badges and a trailing `+ Create`, the two-column plugin card
-//! grid, then the grouped Skills & Rules, Custom Agents and MCP Servers lists.
+//! it hosts the Plugins inventory in the reference's layout: collapsible
+//! section headers with count badges and a trailing `+ Create`, then the
+//! Plugins, Skills & Rules, Custom Agents and MCP Servers lists. Every entry is
+//! a list row with the same height, inset and spacing; there is no plugin grid.
 //!
-//! The page uses the app's own sheet/card/row geometry and colour tokens. In
-//! particular, a plugin card or a grouped row answers the pointer with the same
-//! band, selected fill and text brightening as a sidebar conversation row; no
-//! hover treatment is invented here.
+//! The page uses the app's own sheet/row geometry and colour tokens. In
+//! particular, a plugin, skill, agent or MCP row is flat at rest and answers
+//! the pointer with the same band and text brightening as a sidebar
+//! conversation row; no group casing or persistent card is invented here.
 //!
-//! There is no plugin-management backend yet. The five built-in plugin cards
-//! are the product's own entries, the grouped rows are built-in reference
-//! data, and the local page state (create/duplicate/remove, collapse, hover,
+//! There is no plugin-management backend yet. The five built-in plugin entries
+//! are the product's own set, the grouped rows are built-in reference data, and
+//! the local page state (create/remove, collapse/expand, tool toggles, hover,
 //! selection) is real and survives the per-frame element rebuild because the
 //! app owns it in [`UiState`](crate::state::UiState). A future host seam can
 //! replace the builders' data source without redesigning the page.
@@ -24,14 +25,15 @@ use std::rc::Rc;
 use goble_ui::elements::interactive::{handle_mouse_event, InteractiveState};
 use goble_ui::elements::text::measure_text;
 use goble_ui::elements::{
-    AppContext, Border, ConstrainedBox, Container, CrossAxisAlignment, EdgeInsets, Element,
-    EventContext, Fill, Flex, HoverRow, Icon, LayoutContext, MainAxisAlignment, MainAxisSize,
-    PaintContext, Point, PopupMenu, PopupMenuItem, PopupMenuPosition, PopupMenuStyle, Rect,
-    ScrollState, Scrollable, SizeConstraint, Spacer, Text, TopbarButton,
+    AppContext, Border, Button, ButtonVariant, ConstrainedBox, Container, CrossAxisAlignment,
+    EdgeInsets, Element, EventContext, Fill, Flex, HoverRow, Icon, LayoutContext,
+    MainAxisAlignment, MainAxisSize, PaintContext, Point, PopupMenu, PopupMenuItem,
+    PopupMenuPosition, PopupMenuStyle, Rect, ScrollState, Scrollable, SizeConstraint, Spacer, Text,
+    TopbarButton, Wrap,
 };
 use goble_ui::event::DispatchedEvent;
 use goble_ui::geometry::{rectf, vec2f, Vector2F};
-use goble_ui::platform::text_atlas::FontWeight;
+use goble_ui::platform::text_atlas::{measure_text_family, FontWeight};
 use goble_ui::theme::{ColorToken, FontFamily};
 
 use super::shell::{WORKSPACE_MARGIN, WORKSPACE_RADIUS};
@@ -47,38 +49,44 @@ pub const PLUGINS_PAGE_MAX_WIDTH: f32 = 1040.0;
 pub const PLUGINS_PAGE_MIN_WIDTH: f32 = 360.0;
 /// The vertical gap between two page sections.
 pub const PLUGINS_SECTION_GAP: f32 = 30.0;
-/// The gap between the two card columns / the stacked cards.
-pub const PLUGINS_CARD_GAP: f32 = 12.0;
-/// The card and group-card corner radius: the app's standard 12.
+/// The row and hover-card corner radius: the app's standard 12.
 pub const PLUGINS_RADIUS: f32 = 12.0;
-/// The plugin card's content inset.
-pub const PLUGINS_CARD_PADDING: f32 = 14.0;
-/// A grouped row's content inset.
+/// A row's content inset.
 pub const PLUGINS_ROW_PADDING_X: f32 = 12.0;
 pub const PLUGINS_ROW_PADDING_Y: f32 = 10.0;
-/// The grouped card's inner gutter around its rows, so a row's rounded hover
-/// band stays inside the card's own radius.
-pub const PLUGINS_GROUP_PADDING: f32 = 4.0;
-/// The icon tile on a plugin card.
-pub const PLUGINS_ICON_TILE: f32 = 34.0;
+/// The grouped rows' gutter around their independent hover cards. The rows are
+/// flat at rest, so this is the only space between them.
+pub const PLUGINS_ROW_GAP: f32 = 2.0;
 /// The single-line description size and line box.
 pub const PLUGINS_META_SIZE: f32 = 12.0;
 pub const PLUGINS_META_LINE: f32 = 1.5;
-/// The width below which the grid drops to one column.
-pub const PLUGINS_TWO_COLUMN_MIN: f32 = 800.0;
+/// The expanded server's chip flow: a rounded pill per tool, wrapped across the
+/// card's full width. The height is fixed so every pill in the flow matches;
+/// the radius is half the height, which is what makes it a pill rather than a
+/// rounded row.
+pub const PLUGINS_MCP_CHIP_HEIGHT: f32 = 26.0;
+pub const PLUGINS_MCP_CHIP_PADDING_X: f32 = 10.0;
+pub const PLUGINS_MCP_CHIP_GAP: f32 = 8.0;
+/// A pill never grows wider than this, however long the tool name is: past the
+/// cap the mono label is ellipsized inside the pill.
+pub const PLUGINS_MCP_CHIP_MAX_WIDTH: f32 = 280.0;
+/// The expanded flow's left inset: the chips line up under the server name,
+/// then use the card's full remaining width.
+pub const PLUGINS_MCP_TOOLS_INSET_LEFT: f32 = 28.0;
+pub const PLUGINS_MCP_TOOLS_INSET_TOP: f32 = 4.0;
+pub const PLUGINS_MCP_TOOLS_INSET_BOTTOM: f32 = 8.0;
+/// The chip label: mono, the same 12pt body size as the other rows.
+const PLUGINS_MCP_CHIP_FONT_SIZE: f32 = 12.0;
+const PLUGINS_MCP_CHIP_LINE_HEIGHT: f32 = 1.4;
 
-/// The muted subtitle under the page title.
-pub const PLUGINS_SUBTITLE: &str =
-    "Manage the plugins, skills, agents and MCP servers available to your workspaces.";
-
-/// One plugin card.
+/// One plugin list row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PluginCardEntry {
     pub id: String,
     pub name: String,
     pub description: String,
-    /// The DSH icon name this card draws. The icon mapping table lives in
-    /// `docs/design/plugins.md`; every entry has one, so no card is iconless.
+    /// The DSH icon name this row draws. The icon mapping table lives in
+    /// `docs/design/plugins.md`; every entry has one, so no row is iconless.
     pub icon: &'static str,
     pub built_in: bool,
 }
@@ -91,8 +99,15 @@ pub struct PluginListEntry {
     /// agent name for Custom Agents.
     pub name: String,
     pub badge: Option<String>,
-    pub icon: &'static str,
     pub description: String,
+}
+
+/// One tool exposed by an MCP server. The expanded server lists these and a
+/// click flips one between enabled and disabled without removing it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginMcpTool {
+    pub name: String,
+    pub enabled: bool,
 }
 
 /// One MCP server row.
@@ -101,7 +116,38 @@ pub struct PluginMcpEntry {
     pub id: String,
     pub name: String,
     pub enabled: bool,
-    pub tools_enabled: usize,
+    pub tools: Vec<PluginMcpTool>,
+}
+
+impl PluginMcpEntry {
+    pub fn tools_enabled(&self) -> usize {
+        self.tools.iter().filter(|tool| tool.enabled).count()
+    }
+
+    pub fn tools_disabled(&self) -> usize {
+        self.tools.iter().filter(|tool| !tool.enabled).count()
+    }
+
+    /// The one-line count drawn immediately after the server name. A server
+    /// that is off reports every tool as disabled; an on server counts the
+    /// tools still enabled.
+    pub fn summary(&self) -> String {
+        if self.enabled {
+            let n = self.tools_enabled();
+            format!("{n} {} enabled", tool_word(n))
+        } else {
+            let n = self.tools.len();
+            format!("{n} {} disabled", tool_word(n))
+        }
+    }
+}
+
+fn tool_word(n: usize) -> &'static str {
+    if n == 1 {
+        "tool"
+    } else {
+        "tools"
+    }
 }
 
 /// App-owned state for the Plugins page, shared by the per-frame builder.
@@ -110,7 +156,7 @@ pub struct PluginMcpEntry {
 /// state the tree cannot own because it is rebuilt every frame: the menu open
 /// flags (keyed by trigger), the hover cell (the row styling lags paint by one
 /// frame exactly like the sidebar's rows), the selected row, the collapsed
-/// sections and the scroll offset.
+/// sections and the page's scroll offset.
 #[derive(Clone, Debug)]
 pub struct PluginsPageState {
     pub cards: Vec<PluginCardEntry>,
@@ -120,7 +166,11 @@ pub struct PluginsPageState {
     pub selected: Rc<RefCell<Option<String>>>,
     pub hover: Rc<RefCell<Option<String>>>,
     pub collapsed: Rc<RefCell<HashSet<String>>>,
+    /// The servers whose tool lists are expanded. Collapsed by default.
+    pub expanded: Rc<RefCell<HashSet<String>>>,
     pub scroll: Rc<RefCell<ScrollState>>,
+    /// The server whose Delete is waiting for its confirmation.
+    pub delete_confirm: Rc<RefCell<Option<String>>>,
     status: Rc<RefCell<Option<String>>>,
     flags: Rc<RefCell<HashMap<String, Rc<RefCell<bool>>>>>,
     next_id: u64,
@@ -136,7 +186,9 @@ impl Default for PluginsPageState {
             selected: Rc::new(RefCell::new(None)),
             hover: Rc::new(RefCell::new(None)),
             collapsed: Rc::new(RefCell::new(HashSet::new())),
+            expanded: Rc::new(RefCell::new(HashSet::new())),
             scroll: Rc::new(RefCell::new(ScrollState::default())),
+            delete_confirm: Rc::new(RefCell::new(None)),
             status: Rc::new(RefCell::new(None)),
             flags: Rc::new(RefCell::new(HashMap::new())),
             next_id: 1,
@@ -223,7 +275,6 @@ impl PluginsPageState {
             id: format!("custom-skill-{n}"),
             name,
             badge: Some("Custom".into()),
-            icon: if rule { "shield-lock" } else { "sparkle" },
             description: if rule {
                 "A custom rule that always applies to the agent's work.".into()
             } else {
@@ -244,7 +295,6 @@ impl PluginsPageState {
             id: format!("custom-agent-{n}"),
             name: format!("Custom agent {n}"),
             badge: Some("Custom".into()),
-            icon: "robot",
             description: "A custom agent you can route work to from the composer.".into(),
         });
         *self.status.borrow_mut() = Some("Created a custom agent.".into());
@@ -257,9 +307,76 @@ impl PluginsPageState {
             id: format!("custom-mcp-{n}"),
             name: format!("MCP server {n}"),
             enabled: false,
-            tools_enabled: 0,
+            tools: Vec::new(),
         });
         *self.status.borrow_mut() = Some("Created an MCP server entry.".into());
+    }
+
+    /// Expand or collapse one server's tool list.
+    pub fn toggle_mcp_expanded(&self, id: &str) {
+        let mut expanded = self.expanded.borrow_mut();
+        if !expanded.remove(id) {
+            expanded.insert(id.to_string());
+        }
+    }
+
+    pub fn is_mcp_expanded(&self, id: &str) -> bool {
+        self.expanded.borrow().contains(id)
+    }
+
+    /// Flip one tool between enabled and disabled. The server row's summary
+    /// follows the tools' live state.
+    pub fn toggle_mcp_tool(&mut self, mcp_id: &str, tool_name: &str) {
+        let Some(server) = self.mcps.iter_mut().find(|server| server.id == mcp_id) else {
+            return;
+        };
+        let Some(tool) = server.tools.iter_mut().find(|tool| tool.name == tool_name) else {
+            return;
+        };
+        tool.enabled = !tool.enabled;
+        let state = if tool.enabled { "Enabled" } else { "Disabled" };
+        *self.status.borrow_mut() = Some(format!("{state} {} on {}.", tool.name, server.name));
+    }
+
+    /// Turn a whole server on or off without touching its individual tools.
+    pub fn set_mcp_enabled(&mut self, id: &str, enabled: bool) {
+        let Some(server) = self.mcps.iter_mut().find(|server| server.id == id) else {
+            return;
+        };
+        server.enabled = enabled;
+        let state = if enabled { "Enabled" } else { "Disabled" };
+        *self.status.borrow_mut() = Some(format!("{state} {}.", server.name));
+    }
+
+    /// Ask for the confirmation before removing a server.
+    pub fn request_delete_mcp(&self, id: &str) {
+        *self.delete_confirm.borrow_mut() = Some(id.to_string());
+    }
+
+    pub fn cancel_delete_mcp(&self) {
+        *self.delete_confirm.borrow_mut() = None;
+    }
+
+    /// Remove the server the confirmation was for. The row and its tools leave
+    /// the page together.
+    pub fn confirm_delete_mcp(&mut self) {
+        let Some(id) = self.delete_confirm.borrow_mut().take() else {
+            return;
+        };
+        let Some(server) = self.mcps.iter().find(|server| server.id == id).cloned() else {
+            return;
+        };
+        self.mcps.retain(|server| server.id != id);
+        self.expanded.borrow_mut().remove(&id);
+        *self.status.borrow_mut() = Some(format!("Deleted {}.", server.name));
+    }
+
+    /// Restart is a status acknowledgement until a host process seam exists.
+    pub fn restart_mcp(&self, id: &str) {
+        let Some(server) = self.mcps.iter().find(|server| server.id == id) else {
+            return;
+        };
+        *self.status.borrow_mut() = Some(format!("Restarted {}.", server.name));
     }
 
     pub fn toggle_section(&self, key: &str) {
@@ -332,21 +449,18 @@ fn built_in_skills() -> Vec<PluginListEntry> {
             id: "skill-commit".into(),
             name: "/commit".into(),
             badge: Some("Built In".into()),
-            icon: "sparkle",
             description: "Create a clean commit from the current changes.".into(),
         },
         PluginListEntry {
             id: "skill-review".into(),
             name: "/review".into(),
             badge: Some("Built In".into()),
-            icon: "review-file",
             description: "Review the working tree for correctness and regressions.".into(),
         },
         PluginListEntry {
             id: "skill-simplify".into(),
             name: "/simplify".into(),
             badge: Some("Built In".into()),
-            icon: "edit",
             description: "Simplify changed code without changing its behaviour.".into(),
         },
     ]
@@ -358,7 +472,6 @@ fn built_in_agents() -> Vec<PluginListEntry> {
             id: "agent-explore".into(),
             name: "Explore".into(),
             badge: Some("Built In".into()),
-            icon: "search",
             description: "Read-only agent that searches the workspace and reports what it finds."
                 .into(),
         },
@@ -366,7 +479,6 @@ fn built_in_agents() -> Vec<PluginListEntry> {
             id: "agent-review".into(),
             name: "Review".into(),
             badge: Some("Built In".into()),
-            icon: "shield-lock",
             description: "Independent reviewer focused on bugs, regressions and missing tests."
                 .into(),
         },
@@ -379,15 +491,44 @@ fn built_in_mcps() -> Vec<PluginMcpEntry> {
             id: "mcp-browser".into(),
             name: "Browser".into(),
             enabled: true,
-            tools_enabled: 12,
+            tools: vec![
+                mcp_tool("navigate", true),
+                mcp_tool("click", true),
+                mcp_tool("type", true),
+                mcp_tool("evaluate", false),
+                mcp_tool("screenshot", true),
+                mcp_tool("scroll", true),
+                mcp_tool("hover", true),
+                mcp_tool("select-option", true),
+                mcp_tool("press-key", true),
+                mcp_tool("wait-for", true),
+                mcp_tool("new-tab", false),
+                mcp_tool("close-tab", false),
+            ],
         },
         PluginMcpEntry {
             id: "mcp-filesystem".into(),
             name: "Filesystem".into(),
             enabled: true,
-            tools_enabled: 8,
+            tools: vec![
+                mcp_tool("read-file", true),
+                mcp_tool("write-file", true),
+                mcp_tool("delete", false),
+                mcp_tool("list-directory", true),
+                mcp_tool("create-directory", true),
+                mcp_tool("move", true),
+                mcp_tool("copy", true),
+                mcp_tool("search", false),
+            ],
         },
     ]
+}
+
+fn mcp_tool(name: &str, enabled: bool) -> PluginMcpTool {
+    PluginMcpTool {
+        name: name.into(),
+        enabled,
+    }
 }
 
 /// Build the Customizations page with the Plugins surface.
@@ -401,8 +542,7 @@ pub fn build_customizations_page(
     let sheet_fill = app.theme.color(ColorToken::ContentBg);
 
     // The available content width follows the window and the sidebar exactly
-    // like the Automations page; the grid collapses to one column before the
-    // cards would have to squeeze their descriptions.
+    // like the Automations page. Every section is one list column at any width.
     let sidebar_width = if state.responsive.sidebar_shown(state.sidebar_visible) {
         state.sidebar_width * state.sidebar_fraction
     } else {
@@ -412,45 +552,20 @@ pub fn build_customizations_page(
         (state.window_size.x - sidebar_width - 2.0 * PLUGINS_PAGE_PADDING - WORKSPACE_MARGIN)
             .max(0.0);
     let content_width = available.clamp(PLUGINS_PAGE_MIN_WIDTH, PLUGINS_PAGE_MAX_WIDTH);
-    let two_columns = content_width >= PLUGINS_TWO_COLUMN_MIN;
 
     let mut section = Flex::column()
         .with_main_axis_size(MainAxisSize::Min)
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
         .with_spacing(PLUGINS_SECTION_GAP);
 
-    // The eyebrow names the surface the sidebar row opened; the title names
-    // the inventory inside it.
+    // The page has one large heading and no subtitle: the sidebar row already
+    // names the surface, and the inventory sections follow immediately below.
     section = section.with_child(
-        Flex::column()
-            .with_main_axis_size(MainAxisSize::Min)
-            .with_cross_axis_alignment(CrossAxisAlignment::Start)
-            .with_spacing(5.0)
-            .with_child(
-                Text::new("Customizations")
-                    .with_font_size(11.0)
-                    .with_weight(FontWeight::Medium)
-                    .with_theme_color(ColorToken::Muted, app)
-                    .finish(),
-            )
-            .with_child(
-                Text::new("Plugins")
-                    .with_font_size(24.0)
-                    .with_weight(FontWeight::Bold)
-                    .with_theme_color(ColorToken::Text, app)
-                    .finish(),
-            )
-            .with_child(
-                ConstrainedBox::new(
-                    Text::new(PLUGINS_SUBTITLE)
-                        .with_font_size(13.0)
-                        .with_line_height(1.5)
-                        .with_theme_color(ColorToken::Muted, app)
-                        .finish(),
-                )
-                .with_max_width(620.0)
-                .finish(),
-            )
+        Text::new("Customizations")
+            .with_font_size(24.0)
+            .with_line_height(1.25)
+            .with_weight(FontWeight::Bold)
+            .with_theme_color(ColorToken::Text, app)
             .finish(),
     );
 
@@ -476,19 +591,25 @@ pub fn build_customizations_page(
     }
 
     // ---- Plugins ---------------------------------------------------------
-    let plugin_create = create_menu(
+    section = section.with_child(group_section(
         app,
         &page,
+        &view,
+        GroupKind::Plugins,
+        "Plugins",
         "plugins",
-        vec![PopupMenuItem::new("New plugin")
-            .with_icon("plus")
-            .with_description("Add a custom plugin to this page")],
-    );
-    section = section.with_child(section_header(
-        section_title(app, "Plugins", view.cards.len()),
-        Some(plugin_create),
+        view.cards.len(),
+        "No plugins yet. Use + Create to add one.",
+        content_width,
+        create_menu(
+            app,
+            &page,
+            "plugins",
+            vec![PopupMenuItem::new("New plugin")
+                .with_icon("plus")
+                .with_description("Add a custom plugin to this page")],
+        ),
     ));
-    section = section.with_child(plugin_grid(app, &page, &view, two_columns));
 
     // ---- Skills & Rules --------------------------------------------------
     section = section.with_child(group_section(
@@ -500,6 +621,7 @@ pub fn build_customizations_page(
         "skills",
         view.skills.len(),
         "No skills or rules yet.",
+        content_width,
         create_menu(
             app,
             &page,
@@ -525,6 +647,7 @@ pub fn build_customizations_page(
         "agents",
         view.agents.len(),
         "No custom agents yet.",
+        content_width,
         create_menu(
             app,
             &page,
@@ -545,6 +668,7 @@ pub fn build_customizations_page(
         "mcps",
         view.mcps.len(),
         "No MCP servers yet.",
+        content_width,
         create_menu(
             app,
             &page,
@@ -563,8 +687,8 @@ pub fn build_customizations_page(
             PLUGINS_PAGE_PADDING + 12.0,
         ))
         .finish();
-    // The content column is the grid's budget: the padding is outside the
-    // ConstrainedBox, so the two-column decision above and the layout agree.
+    // The content column is the list's budget: the padding is outside the
+    // ConstrainedBox, so the measured width above and the layout agree.
     let sized = ConstrainedBox::new(body)
         .with_width(content_width + 2.0 * PLUGINS_PAGE_PADDING)
         .finish();
@@ -704,51 +828,11 @@ fn create_menu(
         .finish()
 }
 
-/// The two-column plugin card grid. A narrow column stacks the cards.
-fn plugin_grid(
-    app: &AppContext,
-    page: &Rc<RefCell<PluginsPageState>>,
-    view: &PluginsPageState,
-    two_columns: bool,
-) -> Box<dyn Element> {
-    if view.cards.is_empty() {
-        return empty_panel(app, "No plugins yet. Use + Create to add one.");
-    }
-
-    let mut rows = Flex::column()
-        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .with_spacing(PLUGINS_CARD_GAP);
-    if two_columns {
-        for pair in view.cards.chunks(2) {
-            let mut row = Flex::row()
-                .with_main_axis_size(MainAxisSize::Max)
-                .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-                .with_spacing(PLUGINS_CARD_GAP);
-            for card in pair {
-                row = row.with_child(
-                    goble_ui::elements::Expanded::new(plugin_card(app, page, view, card)).finish(),
-                );
-            }
-            if pair.len() == 1 {
-                row = row.with_child(
-                    goble_ui::elements::Expanded::new(goble_ui::elements::Empty::new().finish())
-                        .finish(),
-                );
-            }
-            rows = rows.with_child(row.finish());
-        }
-    } else {
-        for card in &view.cards {
-            rows = rows.with_child(plugin_card(app, page, view, card));
-        }
-    }
-    rows.finish()
-}
-
-/// One plugin card: icon tile, name + badge, one clipped muted description and
-/// a kebab menu. The card paints its own fill/border so hover and selection can
-/// use the app's two band tokens without a second casing.
-fn plugin_card(
+/// One plugin list row: its icon, name + Built In badge and the one-line muted
+/// description. Plugins use the same row geometry as every other section and
+/// carry no kebab; clicking the row selects it and the pointer paints the same
+/// independent sidebar-style card.
+fn plugin_list_row(
     app: &AppContext,
     page: &Rc<RefCell<PluginsPageState>>,
     view: &PluginsPageState,
@@ -758,153 +842,90 @@ fn plugin_card(
     let selected = view.is_selected(&key);
     let hovered = view.is_hovered(&key);
     let bright = selected || hovered;
-    let menu_flag = page.borrow().flag(format!("card-menu:{}", card.id));
-    let menu_open = *menu_flag.borrow();
 
-    let icon = Container::new(
-        Icon::new(card.icon)
-            .with_size(18.0)
-            .with_theme_color(
-                if bright {
+    let mut row = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(10.0)
+        .with_child(
+            Icon::new(card.icon)
+                .with_size(16.0)
+                .with_theme_color(
+                    if bright {
+                        ColorToken::Text
+                    } else {
+                        ColorToken::Muted
+                    },
+                    app,
+                )
+                .finish(),
+        )
+        .with_child(
+            Text::new(card.name.clone())
+                .with_font_size(13.0)
+                .with_weight(FontWeight::Medium)
+                .with_theme_color(ColorToken::Text, app)
+                .finish(),
+        );
+    if card.built_in {
+        row = row.with_child(name_badge(app, "Built In"));
+    }
+    row = row.with_child(
+        goble_ui::elements::Expanded::new(
+            SingleLineText {
+                text: card.description.clone(),
+                font_size: PLUGINS_META_SIZE,
+                line_height: PLUGINS_META_LINE,
+                color: app.theme.color(if bright {
                     ColorToken::Text
                 } else {
                     ColorToken::Muted
-                },
-                app,
-            )
+                }),
+                weight: FontWeight::Regular,
+                size: None,
+                origin: None,
+            }
             .finish(),
-    )
-    .with_background(Fill::Solid(app.theme.color(ColorToken::SurfaceRaised)))
-    .with_corner_radius(10.0)
-    .with_padding(EdgeInsets::uniform(8.0))
-    .finish();
-
-    let name = Text::new(card.name.clone())
-        .with_font_size(14.0)
-        .with_weight(FontWeight::Medium)
-        .with_theme_color(ColorToken::Text, app)
-        .with_max_lines(1)
-        .finish();
-    let mut name_row = Flex::row()
-        .with_main_axis_size(MainAxisSize::Min)
-        .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_spacing(8.0)
-        .with_child(name);
-    if card.built_in {
-        name_row = name_row.with_child(name_badge(app, "Built In"));
-    }
-
-    // The description is one line by contract: it is measured against infinity
-    // and clipped to the text column, so a long sentence never wraps or grows
-    // the card.
-    let description = SingleLineText {
-        text: card.description.clone(),
-        font_size: PLUGINS_META_SIZE,
-        line_height: PLUGINS_META_LINE,
-        color: app.theme.color(if bright {
-            ColorToken::Text
-        } else {
-            ColorToken::Muted
-        }),
-        weight: FontWeight::Regular,
-        size: None,
-        origin: None,
-    }
-    .finish();
-
-    let text = Flex::column()
-        .with_main_axis_size(MainAxisSize::Min)
-        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .with_spacing(3.0)
-        .with_child(name_row.finish())
-        .with_child(description)
-        .finish();
-
-    let dots = TopbarButton::new(
-        Icon::new("dots-horizontal")
-            .with_size(16.0)
-            .with_theme_color(ColorToken::Muted, app)
-            .finish(),
-    )
-    .with_size(24.0)
-    .with_corner_radius(6.0)
-    .finish();
-
-    let duplicate = {
-        let page = Rc::clone(page);
-        let id = card.id.clone();
-        PopupMenuItem::new("Duplicate")
-            .with_icon("copy")
-            .with_description("Create an editable copy")
-            .with_on_select(move || page.borrow_mut().duplicate_plugin(&id))
-    };
-    let remove = if card.built_in {
-        PopupMenuItem::new("Remove")
-            .with_icon("trash-02")
-            .disabled()
-            .with_description("Built In plugins cannot be removed")
-    } else {
-        let page = Rc::clone(page);
-        let id = card.id.clone();
-        PopupMenuItem::new("Remove")
-            .with_icon("trash-02")
-            .with_on_select(move || page.borrow_mut().remove_plugin(&id))
-    };
-    let menu = PopupMenu::new(dots, vec![duplicate, remove])
-        .with_open(menu_flag)
-        .with_position(PopupMenuPosition::BelowEnd)
-        .with_style(PopupMenuStyle::popover())
-        .finish();
-
-    let content = Container::new(
-        Flex::row()
-            .with_main_axis_size(MainAxisSize::Max)
-            .with_cross_axis_alignment(CrossAxisAlignment::Center)
-            .with_spacing(12.0)
-            .with_child(icon)
-            .with_child(goble_ui::elements::Expanded::new(text).finish())
-            .with_child(menu)
-            .finish(),
-    )
-    .with_padding(EdgeInsets::uniform(PLUGINS_CARD_PADDING))
-    .finish();
+        )
+        .finish(),
+    );
 
     let state = Rc::clone(page);
     let id = key.clone();
-    PluginCard {
-        hover_key: Some((view.hover.clone(), key)),
-        content,
-        selected,
-        menu_open,
-        on_click: Rc::new(RefCell::new(move || state.borrow().select(&id))),
-        state: InteractiveState::default(),
-        size: None,
-        origin: None,
-    }
-    .finish()
+    HoverRow::new(row.finish())
+        .with_padding(EdgeInsets::new(
+            PLUGINS_ROW_PADDING_X,
+            PLUGINS_ROW_PADDING_Y,
+            PLUGINS_ROW_PADDING_X,
+            PLUGINS_ROW_PADDING_Y,
+        ))
+        .with_corner_radius(PLUGINS_RADIUS)
+        .with_fill_width()
+        .with_selected(selected)
+        .with_hover_key(view.hover.clone(), key)
+        .with_on_click(move || state.borrow().select(&id))
+        .finish()
 }
 
+#[derive(Clone, Copy)]
 enum GroupKind {
+    Plugins,
     Skills,
     Agents,
     Mcp,
 }
 
-/// One grouped list section. The header carries the chevron, title, count and
-/// `+ Create`; the rows sit in a standard bordered group card.
-#[allow(clippy::too_many_arguments)]
-fn group_section(
+/// The disclosure header shared by every section: chevron, title, count and the
+/// trailing `+ Create`. Clicking the chevron/title/count folds the section.
+fn collapsible_header(
     app: &AppContext,
     page: &Rc<RefCell<PluginsPageState>>,
-    view: &PluginsPageState,
-    kind: GroupKind,
-    title: &str,
     key: &str,
+    title: &str,
     count: usize,
-    empty_text: &str,
     create: Box<dyn Element>,
 ) -> Box<dyn Element> {
-    let collapsed = view.is_collapsed(key);
+    let collapsed = page.borrow().is_collapsed(key);
     let toggle_page = Rc::clone(page);
     let toggle_key = key.to_string();
     let inner = Flex::row()
@@ -927,46 +948,62 @@ fn group_section(
         .with_quiet_hover()
         .with_on_click(move || toggle_page.borrow().toggle_section(&toggle_key))
         .finish();
-    let header = section_header(leading, Some(create));
+    section_header(leading, Some(create))
+}
 
+/// One grouped list section. The header carries the chevron, title, count and
+/// `+ Create`; every row below it is its own flat, hover-only card.
+#[allow(clippy::too_many_arguments)]
+fn group_section(
+    app: &AppContext,
+    page: &Rc<RefCell<PluginsPageState>>,
+    view: &PluginsPageState,
+    kind: GroupKind,
+    title: &str,
+    key: &str,
+    count: usize,
+    empty_text: &str,
+    content_width: f32,
+    create: Box<dyn Element>,
+) -> Box<dyn Element> {
+    let header = collapsible_header(app, page, key, title, count, create);
     let mut column = Flex::column()
         .with_main_axis_size(MainAxisSize::Min)
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
         .with_spacing(10.0)
         .with_child(header);
-    if collapsed {
+    if view.is_collapsed(key) {
         return column.finish();
     }
 
+    // Each row is its own card: there is no group casing, border, divider or
+    // shared background, only the small gutter between the independent rows.
     let mut rows = Flex::column()
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .with_spacing(0.0);
+        .with_spacing(PLUGINS_ROW_GAP);
     let mut painted = 0usize;
     match kind {
+        GroupKind::Plugins => {
+            for card in &view.cards {
+                rows = rows.with_child(plugin_list_row(app, page, view, card));
+                painted += 1;
+            }
+        }
         GroupKind::Skills => {
             for entry in &view.skills {
-                if painted > 0 {
-                    rows = rows.with_child(row_rule(app));
-                }
                 rows = rows.with_child(list_row(app, page, view, entry));
                 painted += 1;
             }
         }
         GroupKind::Agents => {
             for entry in &view.agents {
-                if painted > 0 {
-                    rows = rows.with_child(row_rule(app));
-                }
                 rows = rows.with_child(list_row(app, page, view, entry));
                 painted += 1;
             }
         }
         GroupKind::Mcp => {
             for entry in &view.mcps {
-                if painted > 0 {
-                    rows = rows.with_child(row_rule(app));
-                }
-                rows = rows.with_child(mcp_row(app, page, view, entry));
+                rows = rows.with_child(mcp_entry(app, page, view, entry, content_width));
                 painted += 1;
             }
         }
@@ -989,39 +1026,14 @@ fn group_section(
         );
     }
 
-    let card = Container::new(rows.finish())
-        .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
-        .with_border(Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)))
-        .with_corner_radius(PLUGINS_RADIUS)
-        .with_padding(EdgeInsets::uniform(PLUGINS_GROUP_PADDING))
-        .finish();
-    column = column.with_child(card);
+    column = column.with_child(rows.finish());
     column.finish()
 }
 
-fn empty_panel(app: &AppContext, copy: &str) -> Box<dyn Element> {
-    Container::new(
-        Text::new(copy.to_string())
-            .with_font_size(12.0)
-            .with_theme_color(ColorToken::Muted, app)
-            .finish(),
-    )
-    .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
-    .with_border(Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)))
-    .with_corner_radius(PLUGINS_RADIUS)
-    .with_padding(EdgeInsets::uniform(16.0))
-    .finish()
-}
-
-fn row_rule(app: &AppContext) -> Box<dyn Element> {
-    Container::new(Rect::new().with_size(vec2f(1.0, 1.0)).finish())
-        .with_background(Fill::Solid(app.theme.color(ColorToken::Border)))
-        .finish()
-}
-
-/// A Skills & Rules / Custom Agents row. Its hover band and selected fill use
-/// exactly the sidebar conversation row's `Hover` / `Selected` tokens, and the
-/// muted description brightens to the primary ink under the pointer.
+/// A Skills & Rules / Custom Agents row. At rest it draws no casing at all;
+/// under the pointer it is the sidebar conversation row's 12pt `Hover` card,
+/// and its muted description brightens to the primary ink. Neither list draws a
+/// leading icon: only the name, its badge and the description.
 fn list_row(
     app: &AppContext,
     page: &Rc<RefCell<PluginsPageState>>,
@@ -1033,23 +1045,10 @@ fn list_row(
     let hovered = view.is_hovered(&key);
     let bright = selected || hovered;
 
-    let row = Flex::row()
+    let mut row = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(10.0)
-        .with_child(
-            Icon::new(entry.icon)
-                .with_size(16.0)
-                .with_theme_color(
-                    if bright {
-                        ColorToken::Text
-                    } else {
-                        ColorToken::Muted
-                    },
-                    app,
-                )
-                .finish(),
-        )
         .with_child(
             Text::new(entry.name.clone())
                 .with_font_size(13.0)
@@ -1057,7 +1056,6 @@ fn list_row(
                 .with_theme_color(ColorToken::Text, app)
                 .finish(),
         );
-    let mut row = row;
     if let Some(badge) = &entry.badge {
         row = row.with_child(name_badge(app, badge));
     }
@@ -1090,28 +1088,61 @@ fn list_row(
             PLUGINS_ROW_PADDING_X,
             PLUGINS_ROW_PADDING_Y,
         ))
-        .with_corner_radius(10.0)
+        .with_corner_radius(PLUGINS_RADIUS)
+        .with_fill_width()
         .with_selected(selected)
         .with_hover_key(view.hover.clone(), key)
         .with_on_click(move || state.borrow().select(&id))
         .finish()
 }
 
-/// An MCP server row: status dot, name and the enabled-tool count.
-fn mcp_row(
+/// One MCP server: its header row, its confirmation when Delete is armed, and
+/// its expanded tool list. The header alone is the hover card; the tool rows
+/// below it are independent cards of their own.
+fn mcp_entry(
+    app: &AppContext,
+    page: &Rc<RefCell<PluginsPageState>>,
+    view: &PluginsPageState,
+    entry: &PluginMcpEntry,
+    content_width: f32,
+) -> Box<dyn Element> {
+    let confirming = view.delete_confirm.borrow().as_deref() == Some(entry.id.as_str());
+    let mut column = Flex::column()
+        .with_main_axis_size(MainAxisSize::Min)
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .with_spacing(2.0);
+    if confirming {
+        column = column.with_child(mcp_confirm_row(app, page, entry));
+        return column.finish();
+    }
+    column = column.with_child(mcp_header(app, page, view, entry));
+    if view.is_mcp_expanded(&entry.id) && !entry.tools.is_empty() {
+        column = column.with_child(mcp_tools(app, page, entry, content_width));
+    }
+    column.finish()
+}
+
+/// The server's header row: status dot, name, the tool count immediately after
+/// the name, a status chip and disclosure chevron, then the hover-only kebab at
+/// the card's trailing end.
+fn mcp_header(
     app: &AppContext,
     page: &Rc<RefCell<PluginsPageState>>,
     view: &PluginsPageState,
     entry: &PluginMcpEntry,
 ) -> Box<dyn Element> {
     let key = format!("mcp:{}", entry.id);
-    let selected = view.is_selected(&key);
     let hovered = view.is_hovered(&key);
-    let _ = selected || hovered;
-    let row = Flex::row()
+    let expanded = view.is_mcp_expanded(&entry.id);
+    let menu_flag = page.borrow().flag(format!("mcp-menu:{}", entry.id));
+    // The kebab exists only while the pointer is over the row. An open menu
+    // keeps its trigger built so the panel survives the pointer moving into it.
+    let show_kebab = hovered || *menu_flag.borrow();
+
+    let mut row = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_spacing(10.0)
+        .with_spacing(8.0)
         .with_child(
             Container::new(Rect::new().with_size(vec2f(8.0, 8.0)).finish())
                 .with_background(Fill::Solid(app.theme.color(if entry.enabled {
@@ -1129,113 +1160,270 @@ fn mcp_row(
                 .with_theme_color(ColorToken::Text, app)
                 .finish(),
         )
-        .with_child(Spacer::new().finish())
+        // The count follows the name immediately; it is never pinned to the
+        // row's trailing edge.
         .with_child(
-            Text::new(format!("{} tools enabled", entry.tools_enabled))
+            Text::new(entry.summary())
                 .with_font_size(12.0)
                 .with_theme_color(ColorToken::Muted, app)
                 .finish(),
         )
-        .finish();
+        .with_child(name_badge(
+            app,
+            if entry.enabled { "Enabled" } else { "Disabled" },
+        ))
+        .with_child(
+            Icon::new(if expanded {
+                "chevron-down"
+            } else {
+                "chevron-right"
+            })
+            .with_size(13.0)
+            .with_theme_color(ColorToken::Muted, app)
+            .finish(),
+        )
+        .with_child(Spacer::new().finish());
+
+    if show_kebab {
+        row = row.with_child(mcp_kebab(app, page, entry, menu_flag));
+    } else {
+        // Keep the trailing slot's width so the row does not resize when the
+        // pointer arrives and the kebab appears.
+        row = row.with_child(
+            goble_ui::elements::Empty::new()
+                .with_size(vec2f(24.0, 24.0))
+                .finish(),
+        );
+    }
+    let content = row.finish();
 
     let state = Rc::clone(page);
-    let id = key.clone();
-    HoverRow::new(row)
+    let id = entry.id.clone();
+    HoverRow::new(content)
         .with_padding(EdgeInsets::new(
             PLUGINS_ROW_PADDING_X,
             PLUGINS_ROW_PADDING_Y,
             PLUGINS_ROW_PADDING_X,
             PLUGINS_ROW_PADDING_Y,
         ))
-        .with_corner_radius(10.0)
-        .with_selected(selected)
+        .with_corner_radius(PLUGINS_RADIUS)
+        .with_fill_width()
         .with_hover_key(view.hover.clone(), key)
-        .with_on_click(move || state.borrow().select(&id))
+        .with_on_click(move || state.borrow().toggle_mcp_expanded(&id))
         .finish()
 }
 
-/// A plugin card element: paints the card casing, then the app's hover or
-/// selected band, then its content. The band and the selected fill are the same
-/// tokens the sidebar conversation rows use.
-struct PluginCard {
-    hover_key: Option<(Rc<RefCell<Option<String>>>, String)>,
-    content: Box<dyn Element>,
-    selected: bool,
-    menu_open: bool,
-    on_click: Rc<RefCell<dyn FnMut()>>,
-    state: InteractiveState,
-    size: Option<Vector2F>,
-    origin: Option<Point>,
+/// The server's three-vertical-dots menu: Restart, Enable/Disable and Delete.
+fn mcp_kebab(
+    app: &AppContext,
+    page: &Rc<RefCell<PluginsPageState>>,
+    entry: &PluginMcpEntry,
+    menu_flag: Rc<RefCell<bool>>,
+) -> Box<dyn Element> {
+    let restart = {
+        let page = Rc::clone(page);
+        let id = entry.id.clone();
+        PopupMenuItem::new("Restart")
+            .with_icon("refresh")
+            .with_on_select(move || page.borrow().restart_mcp(&id))
+    };
+    let toggle_label = if entry.enabled { "Disable" } else { "Enable" };
+    let toggle_icon = if entry.enabled { "x-circle" } else { "check" };
+    let toggle = {
+        let page = Rc::clone(page);
+        let id = entry.id.clone();
+        let enabled = !entry.enabled;
+        PopupMenuItem::new(toggle_label)
+            .with_icon(toggle_icon)
+            .with_on_select(move || page.borrow_mut().set_mcp_enabled(&id, enabled))
+    };
+    let delete = {
+        let page = Rc::clone(page);
+        let id = entry.id.clone();
+        PopupMenuItem::new("Delete")
+            .with_icon("trash-02")
+            .with_on_select(move || page.borrow().request_delete_mcp(&id))
+    };
+    let trigger = TopbarButton::new(
+        Icon::new("dots-vertical")
+            .with_size(16.0)
+            .with_theme_color(ColorToken::Muted, app)
+            .finish(),
+    )
+    .with_size(24.0)
+    .with_corner_radius(6.0)
+    .finish();
+    PopupMenu::new(trigger, vec![restart, toggle, delete])
+        .with_open(menu_flag)
+        .with_position(PopupMenuPosition::BelowEnd)
+        .with_style(PopupMenuStyle::popover())
+        .finish()
 }
 
-impl Element for PluginCard {
-    fn layout(
-        &mut self,
-        constraint: SizeConstraint,
-        ctx: &mut LayoutContext,
-        app: &AppContext,
-    ) -> Vector2F {
-        let size = self.content.layout(constraint, ctx, app);
-        self.size = Some(size);
-        size
-    }
+/// The inline confirmation the kebab's Delete opens. Nothing is removed until
+/// its destructive action is pressed.
+fn mcp_confirm_row(
+    app: &AppContext,
+    page: &Rc<RefCell<PluginsPageState>>,
+    entry: &PluginMcpEntry,
+) -> Box<dyn Element> {
+    let cancel_page = Rc::clone(page);
+    let confirm_page = Rc::clone(page);
+    let cancel = Button::new(
+        Text::new("Cancel")
+            .with_font_size(12.0)
+            .with_theme_color(ColorToken::Text, app)
+            .finish(),
+    )
+    .with_variant(ButtonVariant::Ghost)
+    .with_on_click(move || cancel_page.borrow().cancel_delete_mcp())
+    .finish();
+    let confirm = Button::new(
+        Text::new("Delete")
+            .with_font_size(12.0)
+            .with_theme_color(ColorToken::Error, app)
+            .finish(),
+    )
+    .with_variant(ButtonVariant::Outline)
+    .with_border_color(app.theme.color(ColorToken::Error))
+    .with_on_click(move || confirm_page.borrow_mut().confirm_delete_mcp())
+    .finish();
+    Container::new(
+        Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(8.0)
+            .with_child(
+                Text::new(format!("Delete “{}”?", entry.name))
+                    .with_font_size(13.0)
+                    .with_theme_color(ColorToken::Text, app)
+                    .finish(),
+            )
+            .with_child(Spacer::new().finish())
+            .with_child(cancel)
+            .with_child(confirm)
+            .finish(),
+    )
+    .with_background(Fill::Solid(app.theme.color(ColorToken::SurfaceRaised)))
+    .with_border(Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)))
+    .with_corner_radius(PLUGINS_RADIUS)
+    .with_padding(EdgeInsets::new(
+        PLUGINS_ROW_PADDING_X,
+        PLUGINS_ROW_PADDING_Y,
+        PLUGINS_ROW_PADDING_X,
+        PLUGINS_ROW_PADDING_Y,
+    ))
+    .finish()
+}
 
-    fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, app: &AppContext) {
-        self.origin = Some(Point::from_vec2f(origin, Default::default()));
-        let Some(size) = self.size else { return };
-        let bounds = rectf(origin.x, origin.y, size.x, size.y);
-        let hovered = ctx.hovered(bounds);
-        if let Some((cell, key)) = &self.hover_key {
-            let mut cell = cell.borrow_mut();
-            if hovered {
-                *cell = Some(key.clone());
-            } else if cell.as_deref() == Some(key.as_str()) {
-                *cell = None;
-            }
+/// The expanded server's tools: rounded mono chips in a wrapping flow across
+/// the card's full width, not a vertical list and with no status column. The
+/// flow grows downwards with as many runs as the tools need; there is no cap
+/// and no inner scroll, so a long server grows the card rather than hiding its
+/// tools behind a scrollbar.
+fn mcp_tools(
+    app: &AppContext,
+    page: &Rc<RefCell<PluginsPageState>>,
+    entry: &PluginMcpEntry,
+    content_width: f32,
+) -> Box<dyn Element> {
+    let available = (content_width - PLUGINS_MCP_TOOLS_INSET_LEFT - PLUGINS_ROW_PADDING_X).max(0.0);
+    let max_chip_width = available
+        .min(PLUGINS_MCP_CHIP_MAX_WIDTH)
+        .max(PLUGINS_MCP_CHIP_PADDING_X * 2.0 + 24.0);
+    let mut flow = Wrap::row()
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(PLUGINS_MCP_CHIP_GAP)
+        .with_run_spacing(PLUGINS_MCP_CHIP_GAP);
+    for tool in &entry.tools {
+        flow = flow.with_child(mcp_tool_chip(app, page, entry, tool, max_chip_width));
+    }
+    Container::new(flow.finish())
+        .with_padding(EdgeInsets::new(
+            PLUGINS_MCP_TOOLS_INSET_LEFT,
+            PLUGINS_MCP_TOOLS_INSET_TOP,
+            PLUGINS_ROW_PADDING_X,
+            PLUGINS_MCP_TOOLS_INSET_BOTTOM,
+        ))
+        .finish()
+}
+
+/// One tool in an expanded server as a rounded pill: dark/raised fill, a 1pt
+/// border, the tool name in mono, and no icon column. Clicking anywhere on the
+/// pill flips the tool; a disabled pill is muted with a horizontal strike.
+fn mcp_tool_chip(
+    app: &AppContext,
+    page: &Rc<RefCell<PluginsPageState>>,
+    entry: &PluginMcpEntry,
+    tool: &PluginMcpTool,
+    max_width: f32,
+) -> Box<dyn Element> {
+    let state = Rc::clone(page);
+    let mcp_id = entry.id.clone();
+    let tool_name = tool.name.clone();
+    McpToolChip {
+        text: tool.name.clone(),
+        display: tool.name.clone(),
+        enabled: tool.enabled,
+        max_width,
+        text_width: 0.0,
+        ink: app.theme.color(if tool.enabled {
+            ColorToken::Text
+        } else {
+            ColorToken::Muted
+        }),
+        fill: app.theme.color(ColorToken::SurfaceRaised),
+        hover_fill: app.theme.color(ColorToken::Selected),
+        border: app.theme.color(ColorToken::Border),
+        hover_border: app
+            .theme
+            .color(ColorToken::Border)
+            .mix(&app.theme.color(ColorToken::Text), 0.35),
+        on_click: Some(Rc::new(RefCell::new(move || {
+            state.borrow_mut().toggle_mcp_tool(&mcp_id, &tool_name);
+        }))),
+        state: InteractiveState::default(),
+        size: None,
+        origin: None,
+    }
+    .finish()
+}
+
+/// The mono label that fits `width`, ending in an ellipsis when the full name
+/// does not. A name that fits is returned untouched.
+fn ellipsize_mono(text: &str, width: f32) -> String {
+    if measure_mono(text, f32::INFINITY).x <= width {
+        return text.to_string();
+    }
+    let ellipsis = "\u{2026}";
+    if measure_mono(ellipsis, f32::INFINITY).x > width {
+        return ellipsis.to_string();
+    }
+    let mut kept = String::new();
+    for ch in text.chars() {
+        let mut candidate = kept.clone();
+        candidate.push(ch);
+        candidate.push_str(ellipsis);
+        if measure_mono(&candidate, f32::INFINITY).x > width {
+            break;
         }
-        if let Some(renderer) = ctx.renderer.as_mut() {
-            let fill = if self.selected || self.menu_open {
-                app.theme.color(ColorToken::Selected)
-            } else if hovered {
-                app.theme.color(ColorToken::Hover)
-            } else {
-                app.theme.color(ColorToken::Surface)
-            };
-            renderer.fill_rounded_rect(bounds, fill, PLUGINS_RADIUS);
-            renderer.stroke_rect(
-                bounds,
-                app.theme.color(ColorToken::Border),
-                1.0,
-                PLUGINS_RADIUS,
-            );
-        }
-        self.content.paint(origin, ctx, app);
+        kept.push(ch);
     }
+    kept.push_str(ellipsis);
+    kept
+}
 
-    fn size(&self) -> Option<Vector2F> {
-        self.size
-    }
-
-    fn origin(&self) -> Option<Point> {
-        self.origin
-    }
-
-    fn dispatch_event(
-        &mut self,
-        event: &DispatchedEvent,
-        ctx: &mut EventContext,
-        app: &AppContext,
-    ) -> bool {
-        if self.content.dispatch_event(event, ctx, app) {
-            return true;
-        }
-        let Some(bounds) = self.bounds() else {
-            return false;
-        };
-        let callback = Rc::clone(&self.on_click);
-        let mut run = move || (callback.borrow_mut())();
-        handle_mouse_event(&mut self.state, event, bounds, ctx, &mut run)
-    }
+/// The width of a single-line mono tool name.
+fn measure_mono(text: &str, max_width: f32) -> Vector2F {
+    measure_text_family(
+        text,
+        PLUGINS_MCP_CHIP_FONT_SIZE,
+        PLUGINS_MCP_CHIP_LINE_HEIGHT,
+        max_width,
+        FontWeight::Regular,
+        FontFamily::Mono,
+        false,
+    )
 }
 
 /// A single-line run measured against no wrap width and clipped to the width
@@ -1303,10 +1491,143 @@ impl Element for SingleLineText {
     }
 }
 
+/// A tool pill. It paints its own fill and 1pt border (the standard `Chip` has
+/// no background), decides its hover while painting so it highlights on the
+/// same frame as the pointer, clips/ellipsizes the mono label inside the pill,
+/// and draws the disabled strike across the label alone.
+struct McpToolChip {
+    text: String,
+    /// The label actually drawn, shortened to fit the pill.
+    display: String,
+    enabled: bool,
+    max_width: f32,
+    text_width: f32,
+    ink: goble_ui::ColorU,
+    fill: goble_ui::ColorU,
+    hover_fill: goble_ui::ColorU,
+    border: goble_ui::ColorU,
+    hover_border: goble_ui::ColorU,
+    on_click: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
+    state: InteractiveState,
+    size: Option<Vector2F>,
+    origin: Option<Point>,
+}
+
+impl Element for McpToolChip {
+    fn layout(
+        &mut self,
+        _constraint: SizeConstraint,
+        _ctx: &mut LayoutContext,
+        _app: &AppContext,
+    ) -> Vector2F {
+        let max_width = self.max_width.max(PLUGINS_MCP_CHIP_PADDING_X * 2.0 + 1.0);
+        let inner_max = (max_width - PLUGINS_MCP_CHIP_PADDING_X * 2.0).max(0.0);
+        let full = measure_mono(&self.text, f32::INFINITY);
+        self.display = if full.x <= inner_max {
+            self.text.clone()
+        } else {
+            ellipsize_mono(&self.text, inner_max)
+        };
+        self.text_width = measure_mono(&self.display, f32::INFINITY).x.min(inner_max);
+        let size = vec2f(
+            (self.text_width + PLUGINS_MCP_CHIP_PADDING_X * 2.0).min(max_width),
+            PLUGINS_MCP_CHIP_HEIGHT,
+        );
+        self.size = Some(size);
+        size
+    }
+
+    fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, _app: &AppContext) {
+        self.origin = Some(Point::from_vec2f(origin, Default::default()));
+        let Some(size) = self.size else { return };
+        let bounds = rectf(origin.x, origin.y, size.x, size.y);
+        let hovered = ctx.hovered(bounds);
+        let radius = size.y * 0.5;
+        let fill = if hovered { self.hover_fill } else { self.fill };
+        let border = if hovered {
+            self.hover_border
+        } else {
+            self.border
+        };
+        let ink = self.ink;
+        if let Some(renderer) = ctx.renderer.as_mut() {
+            renderer.fill_rounded_rect(bounds, fill, radius);
+            renderer.stroke_rect(bounds, border, 1.0, radius);
+            let text_top = origin.y
+                + (size.y - PLUGINS_MCP_CHIP_FONT_SIZE * PLUGINS_MCP_CHIP_LINE_HEIGHT).max(0.0)
+                    * 0.5;
+            let text_origin = vec2f(origin.x + PLUGINS_MCP_CHIP_PADDING_X, text_top);
+            // Clip to the pill's inner box: an overlong name is already
+            // ellipsized, and the clip is the second guard that keeps any
+            // glyph inside the rounded shape at any width.
+            let inner = rectf(
+                origin.x + PLUGINS_MCP_CHIP_PADDING_X,
+                origin.y + 1.0,
+                (size.x - PLUGINS_MCP_CHIP_PADDING_X * 2.0).max(0.0),
+                (size.y - 2.0).max(0.0),
+            );
+            renderer.clip_rect(inner);
+            renderer.draw_text_with_font(
+                text_origin,
+                self.display.clone(),
+                PLUGINS_MCP_CHIP_FONT_SIZE,
+                ink,
+                self.text_width,
+                PLUGINS_MCP_CHIP_LINE_HEIGHT,
+                FontWeight::Regular,
+                FontFamily::Mono,
+                false,
+            );
+            renderer.pop_clip();
+            if !self.enabled && self.text_width > 0.0 {
+                let y = text_top + PLUGINS_MCP_CHIP_FONT_SIZE * PLUGINS_MCP_CHIP_LINE_HEIGHT * 0.52;
+                renderer.fill_rect(
+                    rectf(
+                        origin.x + PLUGINS_MCP_CHIP_PADDING_X,
+                        y,
+                        self.text_width,
+                        1.0,
+                    ),
+                    ink,
+                );
+            }
+        }
+    }
+
+    fn size(&self) -> Option<Vector2F> {
+        self.size
+    }
+
+    fn origin(&self) -> Option<Point> {
+        self.origin
+    }
+
+    fn dispatch_event(
+        &mut self,
+        event: &DispatchedEvent,
+        ctx: &mut EventContext,
+        _app: &AppContext,
+    ) -> bool {
+        let bounds = match self.bounds() {
+            Some(bounds) => bounds,
+            None => return false,
+        };
+        let cb = self.on_click.clone();
+        let mut on_click = move || {
+            if let Some(cb) = cb.as_ref() {
+                (cb.borrow_mut())();
+            }
+        };
+        handle_mouse_event(&mut self.state, event, bounds, ctx, &mut on_click)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use goble_ui::elements::{Element, LayoutContext, SizeConstraint};
+    use goble_ui::render::RenderCommand;
+    use goble_ui::theme::Theme;
 
     fn layout_size(element: &mut Box<dyn Element>, width: f32, app: &AppContext) -> Vector2F {
         element.layout(
@@ -1351,7 +1672,7 @@ mod tests {
     }
 
     #[test]
-    fn a_long_description_does_not_grow_the_card() {
+    fn a_long_description_does_not_grow_the_row() {
         let app = AppContext::default();
         let short = PluginCardEntry {
             id: "short".into(),
@@ -1369,8 +1690,8 @@ mod tests {
         };
         let page = Rc::new(RefCell::new(PluginsPageState::default()));
         let view = page.borrow().clone();
-        let mut short_card = plugin_card(&app, &page, &view, &short);
-        let mut long_card = plugin_card(&app, &page, &view, &long);
+        let mut short_card = plugin_list_row(&app, &page, &view, &short);
+        let mut long_card = plugin_list_row(&app, &page, &view, &long);
         let short_size = layout_size(&mut short_card, 300.0, &app);
         let long_size = layout_size(&mut long_card, 300.0, &app);
         assert_eq!(short_size.x, long_size.x);
@@ -1378,6 +1699,481 @@ mod tests {
             short_size.y, long_size.y,
             "the one-line description is clipped, not wrapped"
         );
-        assert!(short_size.y < 100.0, "the card keeps its compact height");
+        assert!(short_size.y < 100.0, "the row keeps its compact height");
+    }
+
+    #[test]
+    fn mcp_summary_and_tool_toggles_follow_the_live_state() {
+        let mut page = PluginsPageState::default();
+        let browser = page
+            .mcps
+            .iter()
+            .find(|mcp| mcp.id == "mcp-browser")
+            .unwrap();
+        assert_eq!(browser.summary(), "9 tools enabled");
+        assert_eq!(browser.tools_disabled(), 3);
+
+        page.toggle_mcp_tool("mcp-browser", "evaluate");
+        let browser = page
+            .mcps
+            .iter()
+            .find(|mcp| mcp.id == "mcp-browser")
+            .unwrap();
+        assert_eq!(browser.summary(), "10 tools enabled");
+        assert_eq!(browser.tools_disabled(), 2);
+
+        page.set_mcp_enabled("mcp-browser", false);
+        let browser = page
+            .mcps
+            .iter()
+            .find(|mcp| mcp.id == "mcp-browser")
+            .unwrap();
+        assert!(!browser.enabled);
+        assert_eq!(browser.summary(), "12 tools disabled");
+    }
+
+    #[test]
+    fn expanded_mcp_entries_are_collapsed_by_default_and_round_trip() {
+        let page = PluginsPageState::default();
+        assert!(!page.is_mcp_expanded("mcp-browser"));
+        page.toggle_mcp_expanded("mcp-browser");
+        assert!(page.is_mcp_expanded("mcp-browser"));
+        page.toggle_mcp_expanded("mcp-browser");
+        assert!(!page.is_mcp_expanded("mcp-browser"));
+    }
+
+    #[test]
+    fn delete_confirms_before_removing_the_server() {
+        let mut page = PluginsPageState::default();
+        page.request_delete_mcp("mcp-browser");
+        assert_eq!(page.mcps.len(), 2, "requesting Delete removes nothing");
+        page.cancel_delete_mcp();
+        assert_eq!(page.mcps.len(), 2, "Cancel leaves the server in place");
+        page.request_delete_mcp("mcp-browser");
+        page.confirm_delete_mcp();
+        assert_eq!(page.mcps.len(), 1);
+        assert_eq!(page.mcps[0].name, "Filesystem");
+    }
+
+    fn page_with_mcp_tools(id: &str, tools: Vec<PluginMcpTool>) -> Rc<RefCell<PluginsPageState>> {
+        let mut page = PluginsPageState::default();
+        page.mcps = vec![PluginMcpEntry {
+            id: id.into(),
+            name: "Blender".into(),
+            enabled: true,
+            tools,
+        }];
+        page.expanded.borrow_mut().insert(id.into());
+        Rc::new(RefCell::new(page))
+    }
+
+    fn blender_tools() -> Vec<PluginMcpTool> {
+        [
+            "create_scene",
+            "delete_object",
+            "get_scene_info",
+            "get_object_info",
+            "execute_blender_code",
+            "add_cube",
+            "add_sphere",
+            "add_cylinder",
+            "add_plane",
+            "add_light",
+            "add_camera",
+            "set_camera_view",
+            "render_frame",
+            "render_animation",
+            "export_scene",
+            "import_model",
+            "apply_material",
+            "create_material",
+            "select_object",
+            "transform_object",
+            "duplicate_object",
+            "join_objects",
+            "subdivide_mesh",
+            "bevel_mesh",
+            "smooth_shading",
+            "bake_textures",
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, name)| PluginMcpTool {
+            name: name.into(),
+            enabled: i % 5 != 3,
+        })
+        .collect()
+    }
+
+    fn render_with_cursor(
+        element: &mut Box<dyn Element>,
+        size: Vector2F,
+        app: &AppContext,
+        cursor: Option<Vector2F>,
+    ) -> Vec<RenderCommand> {
+        let _ = element.layout(
+            SizeConstraint::loose(size),
+            &mut LayoutContext::default(),
+            app,
+        );
+        let mut ctx = PaintContext::new(goble_ui::render::Renderer::new());
+        ctx.cursor_inside = cursor.is_some();
+        if let Some(cursor) = cursor {
+            ctx.cursor_position = cursor;
+        }
+        element.paint(Vector2F::zero(), &mut ctx, app);
+        ctx.renderer
+            .take()
+            .map(|renderer| renderer.commands().to_vec())
+            .unwrap_or_default()
+    }
+
+    fn chip_fills(
+        commands: &[RenderCommand],
+    ) -> Vec<(goble_ui::geometry::RectF, goble_ui::ColorU)> {
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::FillRect {
+                    rect,
+                    color,
+                    corner_radius,
+                } if (*corner_radius - PLUGINS_MCP_CHIP_HEIGHT * 0.5).abs() < 0.01
+                    && (rect.height() - PLUGINS_MCP_CHIP_HEIGHT).abs() < 0.01 =>
+                {
+                    Some((*rect, *color))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn chip_borders(commands: &[RenderCommand]) -> Vec<goble_ui::geometry::RectF> {
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::StrokeRect {
+                    rect,
+                    width,
+                    corner_radius,
+                    ..
+                } if (*width - 1.0).abs() < 0.01
+                    && (*corner_radius - PLUGINS_MCP_CHIP_HEIGHT * 0.5).abs() < 0.01
+                    && (rect.height() - PLUGINS_MCP_CHIP_HEIGHT).abs() < 0.01 =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn rows_of(rects: &[goble_ui::geometry::RectF]) -> Vec<Vec<goble_ui::geometry::RectF>> {
+        let mut sorted = rects.to_vec();
+        sorted.sort_by(|a, b| {
+            a.min_y()
+                .partial_cmp(&b.min_y())
+                .unwrap()
+                .then(a.min_x().partial_cmp(&b.min_x()).unwrap())
+        });
+        let mut rows: Vec<Vec<goble_ui::geometry::RectF>> = Vec::new();
+        for rect in sorted {
+            match rows.last_mut() {
+                Some(row) if (row[0].min_y() - rect.min_y()).abs() < 0.5 => {
+                    row.push(rect);
+                }
+                _ => rows.push(vec![rect]),
+            }
+        }
+        rows
+    }
+
+    #[test]
+    fn expanded_mcp_tools_are_pills_in_a_wrapping_flow_not_a_checked_list() {
+        let app = AppContext::default();
+        let page = page_with_mcp_tools("mcp-blender", blender_tools());
+        let view = page.borrow().clone();
+        let mut tools = mcp_tools(&app, &page, &view.mcps[0], 620.0);
+        let commands = render_with_cursor(&mut tools, vec2f(620.0, 900.0), &app, None);
+
+        let chips = chip_fills(&commands);
+        assert_eq!(chips.len(), 26, "one pill per tool");
+        assert_eq!(
+            chip_borders(&commands).len(),
+            26,
+            "each pill has a 1pt border"
+        );
+        assert!(
+            commands.iter().all(|command| !matches!(
+                command,
+                RenderCommand::DrawIcon { name, .. } if name == "check" || name == "x-circle"
+            )),
+            "the chips draw no checkmark/status column"
+        );
+
+        let mono: Vec<&String> = commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText {
+                    text, font_family, ..
+                } if *font_family == FontFamily::Mono => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(mono.len(), 26, "every chip label is mono");
+        assert!(
+            mono.iter()
+                .any(|text| text.as_str() == "execute_blender_code"),
+            "the tool names are the labels: {mono:?}"
+        );
+
+        let rects: Vec<_> = chips.iter().map(|(rect, _)| *rect).collect();
+        let rows = rows_of(&rects);
+        assert!(
+            rows.len() >= 4,
+            "26 pills wrap across several runs at 620pt: {rows:?}"
+        );
+        assert!(
+            rows.iter().any(|row| row.len() >= 3),
+            "multiple pills sit on one run, not one per row: {rows:?}"
+        );
+        for row in &rows {
+            for pair in row.windows(2) {
+                let gap = pair[1].min_x() - pair[0].max_x();
+                assert!(
+                    (gap - PLUGINS_MCP_CHIP_GAP).abs() < 0.01,
+                    "consistent horizontal gap, got {gap}"
+                );
+            }
+        }
+        for pair in rows.windows(2) {
+            let gap = pair[1][0].min_y() - pair[0][0].max_y();
+            assert!(
+                (gap - PLUGINS_MCP_CHIP_GAP).abs() < 0.01,
+                "consistent vertical gap, got {gap}"
+            );
+        }
+    }
+
+    #[test]
+    fn long_mcp_tool_names_are_ellipsized_inside_the_pill() {
+        let app = AppContext::default();
+        let long = "bpy.ops.object.modifier_add_with_an_extremely_long_operator_name_that_must_not_break_the_pill";
+        let page = page_with_mcp_tools(
+            "mcp-long",
+            vec![PluginMcpTool {
+                name: long.into(),
+                enabled: true,
+            }],
+        );
+        let view = page.borrow().clone();
+        let mut tools = mcp_tools(&app, &page, &view.mcps[0], 400.0);
+        let commands = render_with_cursor(&mut tools, vec2f(400.0, 200.0), &app, None);
+        let chips = chip_fills(&commands);
+        assert_eq!(chips.len(), 1);
+        assert!(
+            chips[0].0.width() <= PLUGINS_MCP_CHIP_MAX_WIDTH,
+            "the pill stops at its cap: {:?}",
+            chips[0]
+        );
+        assert!(
+            (chips[0].0.height() - PLUGINS_MCP_CHIP_HEIGHT).abs() < 0.01,
+            "the long name does not grow the pill"
+        );
+        let label = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText {
+                    text,
+                    max_width,
+                    font_family,
+                    ..
+                } if *font_family == FontFamily::Mono => Some((text, *max_width)),
+                _ => None,
+            })
+            .expect("the chip label");
+        assert!(
+            label.0.ends_with('\u{2026}'),
+            "the long name is ellipsized: {label:?}"
+        );
+        assert!(
+            label.1 <= PLUGINS_MCP_CHIP_MAX_WIDTH - PLUGINS_MCP_CHIP_PADDING_X * 2.0,
+            "the label is clipped to the pill's inner width: {label:?}"
+        );
+    }
+
+    #[test]
+    fn clicking_a_chip_toggles_its_tool() {
+        let app = AppContext::default();
+        let page = page_with_mcp_tools(
+            "mcp-clicks",
+            vec![
+                PluginMcpTool {
+                    name: "evaluate".into(),
+                    enabled: true,
+                },
+                PluginMcpTool {
+                    name: "delete".into(),
+                    enabled: false,
+                },
+            ],
+        );
+        let view = page.borrow().clone();
+        let mut tools = mcp_tools(&app, &page, &view.mcps[0], 500.0);
+        let commands = render_with_cursor(&mut tools, vec2f(500.0, 200.0), &app, None);
+        let first = chip_fills(&commands)[0].0;
+        let point = vec2f(first.min_x() + 4.0, first.min_y() + first.height() * 0.5);
+        let mut ctx = EventContext::default();
+        assert!(tools.dispatch_event(
+            &DispatchedEvent::MouseDown {
+                position: point,
+                button: 0,
+            },
+            &mut ctx,
+            &app
+        ));
+        assert!(tools.dispatch_event(
+            &DispatchedEvent::MouseUp {
+                position: point,
+                button: 0,
+            },
+            &mut ctx,
+            &app
+        ));
+        let view = page.borrow();
+        assert!(
+            !view.mcps[0].tools[0].enabled,
+            "the clicked enabled chip is now disabled"
+        );
+        assert!(!view.mcps[0].tools[1].enabled, "other tools untouched");
+    }
+
+    #[test]
+    fn disabled_chips_are_muted_struck_and_hover_is_distinct_in_both_themes() {
+        for theme in [Theme::dark(), Theme::light()] {
+            let label = theme.name;
+            let app = AppContext {
+                theme,
+                ..AppContext::default()
+            };
+            let page = page_with_mcp_tools(
+                "mcp-states",
+                vec![
+                    PluginMcpTool {
+                        name: "evaluate".into(),
+                        enabled: true,
+                    },
+                    PluginMcpTool {
+                        name: "delete".into(),
+                        enabled: false,
+                    },
+                ],
+            );
+            let view = page.borrow().clone();
+            let mut tools = mcp_tools(&app, &page, &view.mcps[0], 500.0);
+            let rest = render_with_cursor(&mut tools, vec2f(500.0, 200.0), &app, None);
+            let rest_chips = chip_fills(&rest);
+            assert_eq!(rest_chips.len(), 2);
+            let base = app.theme.color(ColorToken::SurfaceRaised);
+            let hover = app.theme.color(ColorToken::Selected);
+            assert!(
+                rest_chips.iter().all(|(_, color)| *color == base),
+                "{label}: the resting pills share the raised fill"
+            );
+
+            let texts: Vec<(&String, goble_ui::ColorU)> = rest
+                .iter()
+                .filter_map(|command| match command {
+                    RenderCommand::DrawText {
+                        text,
+                        color,
+                        font_family,
+                        ..
+                    } if *font_family == FontFamily::Mono => Some((text, *color)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(texts.len(), 2);
+            assert!(
+                texts.iter().any(|(text, color)| text.as_str() == "evaluate"
+                    && *color == app.theme.color(ColorToken::Text)),
+                "{label}: the enabled label keeps the primary ink"
+            );
+            assert!(
+                texts.iter().any(|(text, color)| text.as_str() == "delete"
+                    && *color == app.theme.color(ColorToken::Muted)),
+                "{label}: the disabled label is muted"
+            );
+
+            let strike = rest.iter().filter(|command| {
+                matches!(
+                    command,
+                    RenderCommand::FillRect { rect, color, .. }
+                        if (rect.height() - 1.0).abs() < 0.01
+                            && *color == app.theme.color(ColorToken::Muted)
+                )
+            });
+            assert_eq!(
+                strike.count(),
+                1,
+                "{label}: only the disabled chip draws the horizontal strike"
+            );
+
+            let first = rest_chips[0].0;
+            let point = vec2f(first.min_x() + 4.0, first.min_y() + first.height() * 0.5);
+            let over = render_with_cursor(&mut tools, vec2f(500.0, 200.0), &app, Some(point));
+            let over_chips = chip_fills(&over);
+            assert_eq!(
+                over_chips[0].1, hover,
+                "{label}: hovering the pill uses the distinct hover fill"
+            );
+            assert_eq!(
+                over_chips[1].1, base,
+                "{label}: the other pill stays at rest"
+            );
+        }
+    }
+
+    #[test]
+    fn narrow_width_keeps_the_chip_flow_inside_the_card() {
+        let app = AppContext::default();
+        let page = page_with_mcp_tools("mcp-narrow", blender_tools());
+        let view = page.borrow().clone();
+        let mut tools = mcp_tools(&app, &page, &view.mcps[0], 300.0);
+        let commands = render_with_cursor(&mut tools, vec2f(300.0, 1400.0), &app, None);
+        let chips = chip_fills(&commands);
+        assert_eq!(chips.len(), 26);
+        assert!(
+            chips.iter().all(|(rect, _)| rect.max_x() <= 300.0),
+            "no pill paints past the narrow card: {chips:?}"
+        );
+        let rects: Vec<_> = chips.iter().map(|(rect, _)| *rect).collect();
+        assert!(
+            rows_of(&rects).len() >= 8,
+            "the flow wraps further at a narrow width"
+        );
+    }
+
+    #[test]
+    fn the_expanded_card_grows_with_its_chips() {
+        let app = AppContext::default();
+        let short_page = page_with_mcp_tools("mcp-short", blender_tools()[..2].to_vec());
+        let short_view = short_page.borrow().clone();
+        let mut short = mcp_entry(&app, &short_page, &short_view, &short_view.mcps[0], 600.0);
+        let short_size = render_with_cursor(&mut short, vec2f(600.0, 900.0), &app, None);
+        let short_chips = chip_fills(&short_size).len();
+
+        let long_page = page_with_mcp_tools("mcp-long", blender_tools());
+        let long_view = long_page.borrow().clone();
+        let mut long = mcp_entry(&app, &long_page, &long_view, &long_view.mcps[0], 600.0);
+        let long_commands = render_with_cursor(&mut long, vec2f(600.0, 900.0), &app, None);
+        let long_size = long.size().expect("the expanded entry's size");
+        let short_rect = short.size().expect("the short entry's size");
+        assert_eq!(short_chips, 2);
+        assert_eq!(chip_fills(&long_commands).len(), 26);
+        assert!(
+            long_size.y > short_rect.y + PLUGINS_MCP_CHIP_HEIGHT * 2.0,
+            "the card grows by whole chip runs: {long_size:?} vs {short_rect:?}"
+        );
     }
 }

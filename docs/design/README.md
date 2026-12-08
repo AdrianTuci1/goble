@@ -180,6 +180,22 @@ resizes from the bottom-right grip, raises on click, and keeps its dock toggle.
 Previews: `side-terminal-*`, `side-task-output-*`, `side-question-*`,
 `side-origin-*`, `side-insert-chip-*`, `floating-file-*`, `floating-file-small-*`.
 The dedicated measured side-panel sheets are linked from `side-panels.md`.
+The FULLSCREEN side panel's floating composer is captured in the whole
+real `RootView` window at the production 1280x800 size
+(`mini-composer-{rest,extended,idle,focused,wide}-{dark,light}`): the side panel
+takes the whole content area (a real file in its Files tab), and the floating
+card is the main composer itself — the same editor, footer, model chip and
+spacing at rest, after a sent question and while focused, never a bespoke
+pill. The extended evidence runs a real tool on the side conversation and the
+strip above the card names only that executing tool (no
+project/branch/environment/directory chips); the idle evidence keeps the same
+conversation with no tool in flight, so the strip is absent and the card
+geometry does not change. The wide control shows the equal split where the MAIN
+composer is the normal card — proving the floating composer belongs to the
+panel, not the main chat. The generator is
+`apps/desktop/examples/mini_composer_preview.rs`; it seeds the production
+`UiState` and renders the real sidebar, topbar, transcript, side panel and
+composer rather than a cropped panel scene.
 
 `docs/design/previews/` holds the headless-rendered screenshots used to check
 parity with the reference photos in `.refs/t3-new/`: the no-project home
@@ -187,6 +203,11 @@ workspace (`home-workspace-{files,breadcrumbs,terminal,project}-{dark,light}`,
 the Files tree root `~`, breadcrumbs rooted at `~`, the terminal cwd `~` and a
 chosen project overriding them), shell (wide/narrow, dark
 and light), an expanded stored workspace with no sessions (`sidebar-empty-workspace-*`),
+one remote conversation row carrying exactly one cloud immediately after its
+title (the timer stays right-aligned without one) while a local row carries
+none, over the restored normal project/folder name colour
+(`sidebar-remote-cloud-*`, `sidebar-local-cloud-none-*`; rendered from the real
+`RootView`/sidebar, not a synthetic scene),
 topbar with More open (plain, Split flyout, Copy flyout) and
 Overview open, the empty side panel's Start surface with its `+`, the Terminal
 tab, the Side Question conversation, multiple tabs with `+` beside them and a
@@ -260,13 +281,14 @@ Inline code and file/command tags (`chat-inline-chips-*`) are chips on the
 text's own line box: readable ink over a heavily desaturated accent tint mixed
 against the message surface, the same inset on both sides, and a rounded fill
 that never drops below the line. Links keep the accent ink and no chip. The
-chat highlight, the inline chip and the sidebar's active project folder share
-one **live Appearance accent** (`accent-highlight-*`, `accent-chip-*`,
-`accent-folder-*`): the highlight is that accent mixed toward the background,
-the chip is the same accent mixed much further toward the surface, and the
-active folder's icon and label use a readable form of the accent. A custom
-accent from Settings → Appearance repaints all three; nothing fixes a blue or
-green. The
+chat highlight and the inline chip share one **live Appearance accent**
+(`accent-highlight-*`, `accent-chip-*`): the highlight is that accent mixed
+toward the background and the chip is the same accent mixed much further toward
+the surface — a custom accent from Settings → Appearance repaints both. The
+sidebar's active project row (`accent-folder-*`) keeps its previous Focus-blue
+folder glyph and the normal `Text` label: the project/folder NAME is never the
+accent (a custom accent does not repaint it either), and selected/hover state
+is expressed by the row band. The
 end-of-turn artifact card (`chat-artifact-card-*`, `chat-artifact-cards-*`,
 `chat-artifact-none-*`) sits directly above "N files changed": a 1 px-border
 rounded card with the document mark, the bold title and the Markdown-stripped
@@ -315,7 +337,9 @@ The syntax previews (`syntax-diff-{rust,typescript,python}-{dark,light}` and
 `syntax-chat-code-{dark,light}`) pin the one highlighter path: function names
 keep the theme's Function Definition colour on context, added and removed rows
 while the add/del bands stay behind the text, and a chat fenced block wears the
-same runs. They are rendered by `apps/desktop/examples/syntax_colours_preview.rs`.
+same runs. They are rendered by `apps/desktop/examples/syntax_colours_preview.rs`;
+the diff scenes are the product `FileDiffView` and the chat scene is the
+production `ChatView` transcript with its shipped code-card builder.
 The side panel
 launcher follows
 `side_panel_launcher_target.webp`: capsule search with a blue focus ring,
@@ -351,20 +375,70 @@ with an 8 pt gap.
 
 ## GQ: Customizations → Plugins surface
 
-The Customizations page hosts the real Plugins inventory: section headers with
-count badges and `+ Create`, a two-column plugin card grid (one column below
-800 content points), and the grouped Skills & Rules, Custom Agents and MCP
-Servers lists. The five plugin cards are exactly Subagent, Web Search and
-fetch, Agent Loop, Shell, and Remote Execution; every card carries a DSH icon
-and the icon mapping table (with the swap path) lives in
-[`plugins.md`](plugins.md). Cards and rows reuse the sidebar conversation
-row's `Hover`/`Selected` bands and muted-to-primary text brightening; the
-kebab, create menus, counts, collapse chevrons and empty states are live.
-Full-page, hover, narrow and icon-map sheets are in
-[`plugins-page-*`, `plugins-hover-*`, `plugins-row-hover-*`,
-`plugins-narrow-*` and `plugins-icon-map-*`](previews/), dark and light,
-generated by
-`apps/desktop/examples/plugins_preview.rs`.
+The Customizations page opens with one large **Customizations** heading (no
+tagline) and hosts the real Plugins inventory: section headers with count
+badges and `+ Create`, a two-column plugin card grid (one column below 800
+content points), and the grouped Skills & Rules, Custom Agents and MCP Servers
+lists. The five plugin cards are exactly Subagent, Web Search and fetch, Agent
+Loop, Shell, and Remote Execution; every card carries a DSH icon and the icon
+mapping table (with the swap path) lives in [`plugins.md`](plugins.md).
+
+Every card and row is flat at rest — no card fill, border, divider or shared
+group panel — and becomes the sidebar conversation row's 12 pt `Hover` card
+only under the pointer, one row at a time, without moving the row. Skills &
+Rules rows draw only the slash command, the Built In badge and the description
+(no leading icon). The kebab, create menus, counts, collapse chevrons and empty
+states are live. Title, rest, per-row hover, narrow and MCP chip sheets are in
+[`plugins-title-*`, `plugins-page-*`, `plugins-hover-plugin-*`,
+`plugins-hover-skill-*`, `plugins-hover-agent-*`, `plugins-hover-mcp-*`,
+`plugins-mcp-expanded-*`, `plugins-mcp-chips-*`, `plugins-mcp-chip-hover-*`,
+`plugins-mcp-chips-narrow-*` and `plugins-narrow-*`](previews/),
+dark and light, generated by `apps/desktop/examples/plugins_preview.rs`. MCP
+tools are mono pills in a wrapping flow, not a checked vertical list. The
+generator mounts the real `RootView`; the page is
+`customizations::build_customizations_page`, and the Blender server is preview
+data inserted into that live model, never a preview-only row or chip builder.
+
+## GW: Native photo and video previews
+
+Clicking an image or video in the Files tree, a file row or a changed-file row
+opens a native preview tab in the side panel, not a text tab: the same chip
+geometry, typed image/video glyph, filename label, close X, breadcrumbs/path
+row, kebab and file context menu as the File tab, with one chip per path and
+reactivation on a second click. The photo surface decodes in-process with the
+`image` crate (PNG/JPEG/WebP/GIF/BMP/ICO; SVG through `resvg`; AVIF reports an
+honest unavailable decoder), fits or draws at 1:1, zooms with the wheel and
+pans by dragging, paints a neutral checkerboard behind transparency, and shows
+the pixel dimensions, format and file size. The video surface decodes MJPEG in
+an AVI container in-process — no webview, no OS player — and provides
+poster/first frame, play/pause, seek/time, volume/mute, loop, expand, window
+fullscreen and Space/arrow keys; unsupported containers keep the tab and state
+the codec reason. Both decode off the UI thread and closing the tab drops the
+decoder. Previews: `preview-image-{fit,zoom,transparent}-*`,
+`preview-video-{paused,playing,seek,fullscreen}-*`,
+`preview-multiple-tabs-*` and `preview-non-media-*`, dark and light, generated
+by `apps/desktop/examples/media_preview_preview.rs`.
+
+## Preview provenance
+
+The committed previews in this audit are product renders, not hand-built
+lookalikes: the side-panel topbar sheets (`docs/design/side-panels/topbar-*`)
+and the side-panel terminal/file sheets mount the real `RootView`; the
+Customizations/Plugins sheets go through the real `RootView` and
+`build_customizations_page`; the chat code sheets use the shipped
+`ChatView`/`FileDiffView`; and the native photo and video previews
+(`preview-image-*`, `preview-video-*`, `preview-multiple-tabs-*`,
+`preview-non-media-*`) plus the file-tab image (`side-file-tab-image-*`) open
+their tabs through the app's production state and draw inside the real
+`RootView`. The mini-composer sheets (`mini-composer-*`) are the same real
+window with the side panel genuinely fullscreen and the production
+`ChatComposer` floating over its content; the main pane's own composer is never
+the mini and keeps its normal card in the wide control. The old synthetic
+goble-ui example was removed. The
+hand-built plugins icon-map card sheet and the duplicate chat-code example were
+removed rather than kept as preview-only components. New preview scenes should
+seed app state and render the product builder that ships, not assemble a
+private copy of the surface.
 
 ## Design sheets PDF
 

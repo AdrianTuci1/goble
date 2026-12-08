@@ -4009,3 +4009,227 @@ fn the_model_chip_opens_the_dsh_card_above_it() {
         assert!(!*open.borrow(), "a second Escape puts the card away");
     }
 }
+
+/// The floating mini at rest: one centred capsule with the "Ask anything"
+/// placeholder, no normal footer, and no microphone. It floats above the
+/// pane's bottom gutter instead of running to the bottom edge, and it is
+/// narrower than the normal card's full-width box.
+#[test]
+fn the_mini_composer_rests_as_a_floating_pill_without_a_mic() {
+    use crate::elements::chat_composer::{MINI_COMPOSER_CARD_RADIUS, MINI_COMPOSER_MAX_PILL_WIDTH};
+    use crate::render::RenderCommand;
+
+    let app = AppContext::default();
+    let mut composer = ChatComposer::new()
+        .with_mini_composer(true)
+        .with_model_label("Claude Sonnet 4.5")
+        .with_on_send(|_| {});
+    let (size, commands) = paint_composer_in(&app, &mut composer, vec2f(380.0, 500.0));
+
+    let pill = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::FillRect {
+                rect,
+                color,
+                corner_radius,
+            } if *color == app.theme.color(ColorToken::Surface)
+                && (*corner_radius - MINI_COMPOSER_CARD_RADIUS).abs() < 0.01 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .expect("the mini draws its capsule");
+    assert!(
+        pill.width() <= MINI_COMPOSER_MAX_PILL_WIDTH + 0.5,
+        "the mini is capped to the pill width: {pill:?}"
+    );
+    assert!(
+        pill.height() < 60.0,
+        "the resting mini is one compact pill, not the normal card: {pill:?}"
+    );
+    assert!(
+        pill.max_y() < size.y - 0.5,
+        "the pill floats above the bottom edge: pill {pill:?} of {size:?}"
+    );
+    assert!(
+        (pill.min_x() - (size.x - pill.max_x())).abs() < 0.5,
+        "the pill is centred in the pane: {pill:?} in {size:?}"
+    );
+    assert!(
+        !commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawIcon { name, .. } if name == "mic"
+        )),
+        "the mini has no microphone: {commands:?}"
+    );
+    let texts = drawn_texts(&commands);
+    assert!(
+        texts.iter().any(|text| text == AGENT_COMPOSER_PLACEHOLDER),
+        "the mini keeps the Ask anything placeholder: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|text| text == "Claude Sonnet 4.5"),
+        "the resting pill hides the normal footer's model chip: {texts:?}"
+    );
+}
+
+/// After a sent turn the not-focused mini stays compact but extends with a
+/// context/tool strip: the environment, project and branch chips plus the
+/// attach and model controls, all on the same capsule. It is taller than the
+/// rest pill and still shorter than the focused normal card.
+#[test]
+fn the_extended_mini_shows_context_and_tool_chips_after_a_send() {
+    use crate::elements::chat_composer::MINI_COMPOSER_CARD_RADIUS;
+    use crate::render::RenderCommand;
+
+    let app = AppContext::default();
+    let mini = || {
+        ChatComposer::new()
+            .with_mini_composer(true)
+            .with_mini_extended(true)
+            .with_mini_context(true)
+            .with_harness_label("This Computer")
+            .with_harness_icon("environment-computer")
+            .with_path_label("goble")
+            .with_branch_label("feature/desktop-redesign")
+            .with_model_label("Claude Sonnet 4.5")
+            .with_on_attach(|| {})
+            .with_on_select_model(|| {})
+            .with_on_send(|_| {})
+    };
+    let (size, commands) = paint_composer_in(&app, &mut mini(), vec2f(380.0, 500.0));
+    let texts = drawn_texts(&commands);
+    for chip in ["goble", "feature/des", "Claude Sonnet 4.5"] {
+        assert!(
+            texts.iter().any(|text| text.starts_with(chip)),
+            "the extended mini shows the {chip:?} chip: {texts:?}"
+        );
+    }
+    let pill = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::FillRect {
+                rect,
+                corner_radius,
+                ..
+            } if (*corner_radius - MINI_COMPOSER_CARD_RADIUS).abs() < 0.01 => Some(*rect),
+            _ => None,
+        })
+        .expect("the extended mini still draws one capsule");
+    assert!(
+        pill.height() > 50.0,
+        "the extended strip is taller than the rest pill: {pill:?}"
+    );
+    assert!(
+        pill.max_y() < size.y - 0.5,
+        "the extended mini still floats: {pill:?}"
+    );
+
+    // The focused normal card is taller and uses the normal radius.
+    let mut focused = mini().with_focused(true);
+    let (normal_size, normal_commands) = paint_composer_in(&app, &mut focused, vec2f(380.0, 500.0));
+    assert!(
+        normal_commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::FillRect { corner_radius, .. }
+                if (*corner_radius - crate::elements::COMPOSER_CARD_RADIUS).abs() < 0.01
+        )),
+        "focus expands the normal card: {normal_commands:?}"
+    );
+    assert!(
+        !normal_commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::FillRect { corner_radius, .. }
+                if (*corner_radius - MINI_COMPOSER_CARD_RADIUS).abs() < 0.01
+        )),
+        "the focused card is not the mini: {normal_commands:?}"
+    );
+    assert!(
+        normal_size.y > pill.height(),
+        "the normal card is taller than the extended mini: {normal_size:?} vs {pill:?}"
+    );
+}
+
+/// Pressing the resting mini focuses it (the host then hands back the normal
+/// card), and a press outside the focused normal card blurs it (the host then
+/// returns the mini). Enter on the eligible, focused composer drops focus, so
+/// the sent turn lands on the extended mini instead of a full card.
+#[test]
+fn the_mini_expands_on_focus_and_collapses_on_blur() {
+    use crate::elements::EventContext;
+
+    let app = AppContext::default();
+    let focused = Rc::new(RefCell::new(Vec::<bool>::new()));
+    let sink = focused.clone();
+    let mut composer = ChatComposer::new()
+        .with_mini_composer(true)
+        .with_focused(false)
+        .with_on_focus_change(move |focused| sink.borrow_mut().push(focused));
+    let (size, _) = paint_composer_in(&app, &mut composer, vec2f(380.0, 500.0));
+    let mut ctx = EventContext;
+    let pressed = composer.dispatch_event(
+        &DispatchedEvent::MouseDown {
+            position: vec2f(size.x / 2.0, size.y - 20.0),
+            button: 0,
+        },
+        &mut ctx,
+        &app,
+    );
+    assert!(pressed, "the pill takes the press");
+    assert_eq!(
+        focused.borrow().as_slice(),
+        &[true],
+        "the resting mini reports focus so the host expands the normal card"
+    );
+
+    let blur_sink = focused.clone();
+    let mut focused_mode = ChatComposer::new()
+        .with_mini_composer(true)
+        .with_focused(true)
+        .with_on_focus_change(move |focused| blur_sink.borrow_mut().push(focused));
+    let _ = paint_composer_in(&app, &mut focused_mode, vec2f(380.0, 500.0));
+    let _ = focused_mode.dispatch_event(
+        &DispatchedEvent::MouseDown {
+            position: vec2f(8.0, 8.0),
+            button: 0,
+        },
+        &mut ctx,
+        &app,
+    );
+    assert_eq!(
+        focused.borrow().last().copied(),
+        Some(false),
+        "a press outside the focused card blurs it so the host returns the mini"
+    );
+
+    // A plain Enter on the focused, mini-eligible composer sends and drops
+    // focus. The next frame (focused=false) is the extended mini.
+    let sent = Rc::new(RefCell::new(Vec::<String>::new()));
+    let sent_sink = sent.clone();
+    let focus_after_send = Rc::new(RefCell::new(Vec::<bool>::new()));
+    let focus_sink = focus_after_send.clone();
+    let mut submitting = ChatComposer::new()
+        .with_value("ship it")
+        .with_focused(true)
+        .with_mini_composer(true)
+        .with_on_send(move |text| sent_sink.borrow_mut().push(text))
+        .with_on_focus_change(move |focused| focus_sink.borrow_mut().push(focused));
+    let _ = paint_composer_in(&app, &mut submitting, vec2f(380.0, 500.0));
+    let mut ctx = EventContext;
+    assert!(submitting.dispatch_event(
+        &DispatchedEvent::KeyDown {
+            key: "Enter".to_string(),
+            modifiers: ModifiersState::none(),
+        },
+        &mut ctx,
+        &app,
+    ));
+    assert_eq!(sent.borrow().as_slice(), &["ship it".to_string()]);
+    assert_eq!(
+        focus_after_send.borrow().as_slice(),
+        &[false],
+        "the narrow pane's submit drops focus for the extended mini"
+    );
+}

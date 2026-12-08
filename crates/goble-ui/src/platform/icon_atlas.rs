@@ -146,6 +146,16 @@ const ICON_FILES: &[(&str, &[u8])] = &[
     icon_bytes!("terminal-input", "terminal-input.svg"),
     icon_bytes!("prompt", "prompt.svg"),
     icon_bytes!("image", "image.svg"),
+    // Native photo/video previews: the typed tab glyphs and the transport
+    // controls (play/pause, volume/mute, loop) the video surface draws.
+    icon_bytes!("video", "video.svg"),
+    icon_bytes!("play", "play.svg"),
+    icon_bytes!("pause", "pause.svg"),
+    icon_bytes!("volume", "volume.svg"),
+    icon_bytes!("volume-x", "volume-x.svg"),
+    icon_bytes!("repeat", "repeat.svg"),
+    icon_bytes!("zoom-in", "zoom-in.svg"),
+    icon_bytes!("zoom-out", "zoom-out.svg"),
     icon_bytes!("code", "code.svg"),
     // Settings → General's Interface Layout cards: the briefcase for the
     // knowledge-work layout and the crossed hammer/wrench for the engineering

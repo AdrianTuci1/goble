@@ -2033,7 +2033,13 @@ fn main() -> anyhow::Result<()> {
                     runtime.pending_command = None;
                     if name == "composer-project-menu" {
                         s.composer_draft.clear();
-                        *s.project_menu_open.borrow_mut() = true;
+                        // Bind a real project so the open tray has a selected
+                        // project NAME to show (the scene's point: it reads in
+                        // normal ink), and open the composer's real project
+                        // menu flag rather than the legacy project_menu_open.
+                        s.set_active_pane_path("/tmp/goble-work/alpha".to_string());
+                        let menu_pane = s.active_pane_id;
+                        *s.pane_controls_mut(menu_pane).dir_menu_open.borrow_mut() = true;
                     } else {
                         s.composer_draft = "Hello".to_string();
                         s.pane_sessions.entry(active).or_default().draft = "Hello".to_string();

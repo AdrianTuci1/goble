@@ -34,8 +34,10 @@ pub mod model_form;
 pub mod new_project;
 pub mod onboarding;
 pub mod palette;
+pub mod panel_composer;
 pub mod panes;
 pub mod pickers;
+pub mod preview;
 mod project_menu;
 pub mod projects;
 pub mod reviewer;
@@ -101,6 +103,8 @@ pub const CONNECTORS_WIDTH: f32 = 480.0;
 mod diff_panel_tests;
 #[cfg(test)]
 mod open_menu_tests;
+#[cfg(test)]
+mod preview_tests;
 #[cfg(test)]
 mod pane_tests;
 #[cfg(test)]

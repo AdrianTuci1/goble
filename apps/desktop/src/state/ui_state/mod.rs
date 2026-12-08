@@ -30,6 +30,7 @@ mod inbox;
 mod mock;
 mod onboarding;
 mod pane_move;
+mod preview;
 mod panes;
 mod recent;
 mod refresh;
@@ -50,6 +51,10 @@ pub use file_spotlight::is_markdown_file;
 pub use inbox::{InboxItem, InboxKind};
 pub use onboarding::{ONBOARDING_STEPS, ONBOARDING_USAGE};
 pub use pane_move::{PaneDrag, PaneDrop, PaneMove};
+pub use preview::{
+    MediaPreviewAction, PreviewData, PreviewKind, PreviewTabEntry, PreviewTabRecord,
+    PreviewTabSnapshot,
+};
 pub(crate) use recent::filter_recent_files;
 pub use responsive::{
     pane_slot_min_width, Responsive, PANE_MIN_WIDTH, RESPONSIVE_HYSTERESIS,
@@ -170,6 +175,11 @@ pub enum SideTabKind {
     /// 535: the embedded browser tab (platform webview; honest placeholder
     /// when the build has no native view).
     Browser,
+    /// A native photo preview. The payload is the stable id of the
+    /// [`PreviewTabEntry`] this chip draws; one chip per path.
+    ImagePreview(u32),
+    /// A native video preview, keyed like [`Self::ImagePreview`].
+    VideoPreview(u32),
 }
 
 impl SideTabKind {
@@ -185,6 +195,8 @@ impl SideTabKind {
             Self::NewTab => "New tab",
             Self::Browser => "Browser",
             Self::FileTab => "File",
+            Self::ImagePreview(_) => "Image",
+            Self::VideoPreview(_) => "Video",
         }
     }
 
@@ -200,7 +212,21 @@ impl SideTabKind {
             Self::NewTab => "plus",
             Self::Browser => "globe",
             Self::FileTab => "file",
+            Self::ImagePreview(_) => "image",
+            Self::VideoPreview(_) => "video",
         }
+    }
+
+    /// The preview record this chip draws, when it is a preview chip.
+    pub fn preview_id(self) -> Option<u32> {
+        match self {
+            Self::ImagePreview(id) | Self::VideoPreview(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    pub fn is_preview(self) -> bool {
+        self.preview_id().is_some()
     }
 }
 
@@ -268,6 +294,11 @@ pub struct SidePanelConversationState {
     /// The file shown by the FileTab, per conversation.
     #[serde(default)]
     pub file_tab: Option<String>,
+    /// The native photo/video tabs open in this conversation's panel. The
+    /// pixels and decoder are rebuilt on restore; these records keep the chip
+    /// ids and the one-tab-per-path identity.
+    #[serde(default)]
+    pub preview_tabs: Vec<PreviewTabRecord>,
     /// The Side Question conversation this panel owns, per conversation.
     ///
     /// A side question is a real chat of its own, but it is reached only
@@ -299,6 +330,7 @@ impl Default for SidePanelConversationState {
             file_tree_open: true,
             file_tree_width: 240.0,
             file_tab: None,
+            preview_tabs: Vec::new(),
             side_chat_id: None,
             side_draft: String::new(),
             side_origin: None,
@@ -1049,6 +1081,13 @@ pub struct UiState {
     pub markdown_preview_modes: HashMap<String, bool>,
     /// 616: the path the hover-opened file tab shows.
     pub side_file_tab: Option<String>,
+    /// The native photo/video preview tabs, in strip creation order. Each
+    /// entry owns one decoder/view state and is named by a `SideTabKind`
+    /// preview variant carrying its id.
+    pub preview_tabs: Vec<PreviewTabEntry>,
+    /// The next stable preview id. Ids are never reused inside a session, so a
+    /// closing tab cannot be confused with a new one in the same frame.
+    pub preview_next_id: u32,
     /// The most recently opened file anywhere (a chat link, the explorer, the
     /// review list). The Files tab opens onto this file instead of its empty
     /// state — no extra "open a file" press needed.

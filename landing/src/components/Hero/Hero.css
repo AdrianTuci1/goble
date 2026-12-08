@@ -181,10 +181,9 @@
 }
 
 .gpu-dashboard-placeholder {
-  /* The original section let the frame run past the viewport's right edge and
-     clipped it there: no free space on the right, the visual reads as bleeding
-     out of the page. */
-  width: calc(100% + 10rem);
+  /* The frame stays inside the container so the screenshot has the same
+     breathing room on both sides. */
+  width: 100%;
   margin-top: 2.5rem;
   /* The screenshot sits on the frame's bottom edge and is centred
      horizontally, like the reference splash frame. */

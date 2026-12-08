@@ -1,22 +1,25 @@
-//! Full-window dark+light evidence for the full-width side panel's floating
+//! Full-window dark+light evidence for the FULLSCREEN side panel's floating
 //! mini composer.
 //!
 //! Every frame is the REAL app tree: `RootView`'s shell, topbar, sidebar, the
-//! production side panel split and the production `ChatView`/composer. The side
-//! panel is genuinely expanded to its widest split (the main pane is the narrow
-//! card); it is not a cropped panel, a separate preview frame or a mock layout.
-//! The window is the production 1280x800 launch size and the sidebar keeps her
-//! real 300 pt column.
+//! production side panel and its content (a real source file in the Files tab),
+//! and the product `ChatComposer` mounted over it. The side panel is genuinely
+//! FULLSCREEN in the window's maximized-side-panel mode — the whole main content
+//! area is the panel — and the floating mini composer overlays the panel's
+//! bottom edge. The main pane's own composer is NOT the mini: it keeps its
+//! normal card whenever the main pane is visible. The window is the production
+//! 1280x800 launch size and the sidebar keeps its real 300 pt column.
 //!
 //! States, in both themes:
-//! - `mini-composer-rest`     — no turn yet: the compact "Ask anything" capsule,
-//!   no mic, floating above the main pane's bottom gutter.
-//! - `mini-composer-extended` — after a sent turn: the same capsule plus the
-//!   context/tool strip (environment, project, branch, model).
+//! - `mini-composer-rest`     — no side turn yet: the compact "Ask anything"
+//!   capsule, no mic, floating over the fullscreen file content.
+//! - `mini-composer-extended` — after a sent side question: the same capsule
+//!   plus the context/tool strip (project, branch, model/attach controls).
 //! - `mini-composer-focused`  — focusing the capsule expands the normal card
-//!   with the editor and its full footer.
-//! - `mini-composer-wide`     — the side panel back at the equal split: the
-//!   normal card again, proving the mini is a full-width-panel state.
+//!   with the editor and its full footer, still over the panel content.
+//! - `mini-composer-wide`     — the side panel back at the equal split with the
+//!   main chat visible: the MAIN composer is the normal card, proving the mini
+//!   belongs to the fullscreen panel and not to the main chat.
 //!
 //! Usage: cargo run -p goble-app --example mini_composer_preview
 //! Output: docs/design/previews/mini-composer-*.png (2x device pixels).
@@ -28,7 +31,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use goble_app::root_view::RootView;
-use goble_app::state::{SideTabKind, UiState};
+use goble_app::state::{SideTabKind, UiState, SIDE_AGENT_PANE_ID};
 use goble_app::ui::SIDEBAR_WIDTH;
 use goble_core::store::Store;
 use goble_desktop_service::{DesktopState, ThreadStore};
@@ -69,6 +72,14 @@ impl Scene {
         matches!(self, Self::Focused)
     }
 
+    /// The corrected geometry: the mini states put the side panel fullscreen
+    /// (the whole workspace area), not just at a wide split. The wide control
+    /// keeps the equal split and the main chat visible so the main composer can
+    /// be seen untouched.
+    fn side_panel_fullscreen(self) -> bool {
+        !matches!(self, Self::Wide)
+    }
+
     fn side_split_ratio(self) -> f32 {
         match self {
             Self::Wide => 0.5,
@@ -90,7 +101,7 @@ fn write_workspace() -> anyhow::Result<PathBuf> {
     std::fs::create_dir_all(root.join("src").join("ui"))?;
     std::fs::create_dir_all(root.join("docs"))?;
     let mut source = String::from(
-        "//! Checkout totals: the exact-cent rounding fix.\n//!\n//! The side panel shows this real file while the main pane keeps the\n//! conversation and its floating mini composer.\n\n",
+        "//! Checkout totals: the exact-cent rounding fix.\n//!\n//! The fullscreen side panel shows this real file while the floating\n//! mini composer sits over the panel's bottom edge.\n\n",
     );
     for i in 0..36 {
         source.push_str(&format!(
@@ -124,6 +135,23 @@ fn messages() -> Vec<ChatMessage> {
     ]
 }
 
+fn side_messages() -> Vec<ChatMessage> {
+    vec![
+        ChatMessage::new(
+            ChatRole::User,
+            vec![ChatFragment::text(
+                "Does the receipt round each line or the total?",
+            )],
+        ),
+        ChatMessage::from_markdown(
+            ChatRole::Assistant,
+            "Each line total is computed in exact cents and the receipt sums those \
+             integers, so no intermediate fractional cent is ever rounded. The \
+             file shown here is the implementation the question is about.",
+        ),
+    ]
+}
+
 fn seed(state: &mut UiState, desktop: &DesktopState, scene: Scene, workspace: &Path) {
     let root_path = workspace.to_string_lossy().to_string();
     state.show_workspace_choice = false;
@@ -140,7 +168,7 @@ fn seed(state: &mut UiState, desktop: &DesktopState, scene: Scene, workspace: &P
     state.conversations_expanded = true;
     *state.sidebar_flat_list.borrow_mut() = false;
     state.right_sidebar_open = true;
-    state.side_panel_maximized = false;
+    state.side_panel_maximized = scene.side_panel_fullscreen();
     state.side_panel_anim = None;
     state.side_split_ratio = scene.side_split_ratio();
     state.active_side_tab = 0;
@@ -200,10 +228,28 @@ fn seed(state: &mut UiState, desktop: &DesktopState, scene: Scene, workspace: &P
     controls.branch = "feature/desktop-redesign".to_string();
     controls.model = "Claude Sonnet 4.5".to_string();
     controls.harness_mode = true;
-    state.composer_focused = scene.focused();
+    // The main composer is never the mini; a wide control still shows its
+    // normal card, so leave the main pane's focus flag alone for the panel
+    // states (the main pane is hidden there anyway).
+    state.composer_focused = false;
+
+    // The floating composer's conversation is the side panel's own quick-ask
+    // session. The extended state is a real sent side question in that session.
+    let side = state.pane_sessions.entry(SIDE_AGENT_PANE_ID).or_default();
+    side.path = root_path.clone();
+    state
+        .pane_runtime
+        .entry(SIDE_AGENT_PANE_ID)
+        .or_default()
+        .messages = if scene.has_messages() {
+        side_messages()
+    } else {
+        Vec::new()
+    };
+    state.side_composer_focused = scene.focused();
 
     // A real source file in the side panel's Files tab: the panel is genuinely
-    // expanded with product content, not an empty preview surface.
+    // fullscreen with product content, not an empty preview surface.
     let path = workspace.join("src").join("checkout.rs");
     state.open_file_side(path.to_string_lossy().to_string());
     state.active_side_tab = state
@@ -211,6 +257,9 @@ fn seed(state: &mut UiState, desktop: &DesktopState, scene: Scene, workspace: &P
         .iter()
         .position(|tab| *tab == SideTabKind::Files)
         .unwrap_or(state.active_side_tab);
+    // `open_file_side` opens the panel; re-assert the scene's fullscreen mode.
+    state.side_panel_maximized = scene.side_panel_fullscreen();
+    state.right_sidebar_open = true;
     state.ensure_pane_controls();
     state.ensure_side_tabs();
 }

@@ -175,6 +175,10 @@ thread_local! {
     static OVERVIEW_SCROLL: Rc<RefCell<ScrollState>> =
         Rc::new(RefCell::new(ScrollState::default()));
     static OVERVIEW_HIGHLIGHT: Cell<Option<usize>> = Cell::new(None);
+    /// The row the Overview's scroll offset was last moved to reveal. Only a
+    /// change of keyboard row moves the viewport, so a wheel scroll away from
+    /// the highlighted row is not undone on the next frame.
+    static OVERVIEW_REVEALED: Cell<Option<usize>> = Cell::new(None);
     static SIDE_TAB_REVEAL: Cell<Option<(usize, usize)>> = Cell::new(None);
 }
 

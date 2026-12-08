@@ -99,6 +99,7 @@ pub use model_tray::{
 pub use open_menu::{MenuClose, MenuId, MenuPointer, OpenMenus, DEFAULT_MENU_ID};
 pub use padding::Padding;
 pub use page::Page;
+pub use pinned_scroll::PinnedScrollBody;
 pub use pointer_menu::PointerMenu;
 pub use popup_menu::{
     PanelScroll, PopupMenu, PopupMenuItem, PopupMenuPosition, PopupMenuSearch, PopupMenuStyle,
@@ -819,6 +820,7 @@ pub mod model_tray;
 pub mod open_menu;
 pub mod padding;
 pub mod page;
+pub mod pinned_scroll;
 pub mod pointer_menu;
 pub mod popover;
 pub mod popup_menu;

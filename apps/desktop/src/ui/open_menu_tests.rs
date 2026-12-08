@@ -704,6 +704,9 @@ fn the_composer_model_card_registers_and_closes_from_outside() {
         controls.thinking = "low".to_string();
         *controls.model_tray_open.borrow_mut() = true;
     }
+    // The resting main composer is the compact pill; focusing it gives the
+    // model card its footer to open above.
+    state.borrow_mut().composer_focused = true;
     // The first frame builds the popover's measured panel; the second paints
     // it (the standard menu lays out and paints through the registry).
     let _ = frame(&mut root, &app, None);

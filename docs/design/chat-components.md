@@ -58,7 +58,7 @@ work-thread casing **10**, hover band **6**, Review pill **7**.
 | 06 / 27 | **Tool run — expanded** | Parent opened to the real member row at the 22 pt indent. | [dark](chat-components/tool-run-expanded-dark.png) · [light](chat-components/tool-run-expanded-light.png) | 1000 × 704 |
 | 07 / 28 | **Tool call — standalone** | Spawn row that ends a run: verb, name, chevron. | [dark](chat-components/tool-call-generic-dark.png) · [light](chat-components/tool-call-generic-light.png) | 1000 × 652 |
 | 08 / 29 | **Tool call — expanded body** | Standalone row over the bordered result card. | [dark](chat-components/tool-call-expanded-dark.png) · [light](chat-components/tool-call-expanded-light.png) | 1000 × 1016 |
-| 09 / 30 | **Tool call — file row** | File-type icon between verb and filename, plus recorded +/− counts. | [dark](chat-components/tool-call-file-dark.png) · [light](chat-components/tool-call-file-light.png) | 1000 × 1172 |
+| 09 / 30 | **Tool call — file row** | Verb-only ACTION; full path, content and counts live in the expanded detail. | [dark](chat-components/tool-call-file-dark.png) · [light](chat-components/tool-call-file-light.png) | 1000 × 1172 |
 | 10 / 31 | **Terminal command — running** | Prompt + cwd, `❯` command, output, hover copy/filter. | [dark](chat-components/terminal-command-running-dark.png) · [light](chat-components/terminal-command-running-light.png) | 1000 × 871 |
 | 11 / 32 | **Terminal command — done** | Same block after success; the running pole is gone. | [dark](chat-components/terminal-command-done-dark.png) · [light](chat-components/terminal-command-done-light.png) | 1000 × 851 |
 | 12 / 33 | **Terminal command — error** | Error wash at alpha 22 and the 3 pt Error pole. | [dark](chat-components/terminal-command-failed-dark.png) · [light](chat-components/terminal-command-failed-light.png) | 1000 × 831 |
@@ -93,7 +93,6 @@ no fifth status value, so there is no separate stopped glyph or colour.
 | Transcript band inset | **16 pt** horizontal, **10 pt** vertical | `BAND_PADDING_X/Y` |
 | Row / lane width | **728 pt** inside a **760 pt** lane | `760 − 2 × 16` |
 | Hover band | inset **6 / 4**, radius **6** | `tool_row_hover_inset`, `HoverRow` |
-| File row icon | **14 pt**, between the verb and the basename | `file_action_icon` |
 | Body gap | **4 pt** | `single_call_column` spacing |
 | Body card | border **1 pt**, radius **16 pt** | `tool_body_card`, `chat_typography::card_radius` |
 | Body padding | **12 / 12 / 16 / 12** | `chat_typography::CARD_PADDING` |
@@ -118,15 +117,18 @@ Every tool call draws one **ACTION** line with a fixed **24 pt** row height:
 
 - a short verb — present tense while running, past tense once settled;
 - at most one short subject, separated from the verb by a space (no `·` dot);
-- a **file family** draws the file's own coloured type icon at **14 pt** between
-  the verb and the basename, immediately before the name. No other family draws
-  a tool-type glyph, so nothing leads the row;
+- a **file family** (`read_file`, `write_file`, `edit_file`, `delete_file`,
+  `list_dir` and a skill read) draws **no file name, path, file-type icon or
+  content** in the ACTION. The verb is the whole compact row (`Read file`,
+  `Edited file`, `Listed`, `Read skill`); every file detail belongs to the
+  EXPANDED area underneath;
+- no tool-type glyph leads any row;
 - the line is laid out on one line and **clipped on the right** inside the
   hover chip. There is no wrap, no second line, no ellipsis at the clip edge and
   no spill past the chip. Hover and the expanded state never change the ACTION's
   height; the **12 pt chevron sits immediately after the visible text**, not at
   the far right of the row, and stays 2 pt above the text's optical centre.
-- the subject is a **basename, host or first token**, never a full path, command
+- a non-file subject is one **host or first token**, never a full path, command
   line, JSON payload or result. A command keeps its program and first plain
   argument (`cargo test`); everything else is measured/scrollable detail.
 - a file action's click still opens the file; its chevron opens the detail. A
@@ -135,25 +137,25 @@ Every tool call draws one **ACTION** line with a fixed **24 pt** row height:
 `crates/goble-ui/src/elements/chat_message_bubble/tool_call.rs` is the single
 implementation (`tool_action`, `ActionClip`, `TOOL_ACTION_HEIGHT`).
 
-| Family | File icon | Running verb | Settled verb | Subject | Expanded detail blocks |
-| --- | --- | --- | --- | --- | --- |
-| `read_file` / `read` | file-type icon | `Reading file` | `Read file` | basename | Path · File content · Status |
-| `write_file` / `write` | file-type icon | `Editing file` | `Edited file` | basename | Path · Diff/result · Status |
-| `edit_file` / `edit` | file-type icon | `Editing file` | `Edited file` | basename | Path · Diff · Status (+A/−D) |
-| `delete_file` | file-type icon | `Deleting file` | `Deleted file` | basename | Path · Diff/result · Status |
-| `run_command` / `bash` | — | `Running command` | `Ran command` | program + first token | command header · output · status/exit footer |
-| `grep` / `search` | — | `Searching` | `Searched` | first token of the pattern | Query · Matches · Status |
-| `web_search` | — | `Searching web` | `Searched web` | first query token | Query · Matches · Status |
-| `web_fetch` / `fetch` | — | `Fetching` | `Fetched` | URL host | URL · Result · Status |
-| `list_dir` / `ls` | — | `Listing` | `Listed` | basename | Path · Result · Status |
-| `skill` (a `SKILL.md` read) | — | `Reading skill` | `Read skill` | skill name | Path · File content · Status |
-| `memory_search` | — | `Searching memory` | `Searched memory` | first query token | Query · Matches · Status |
-| `search_tool` | — | `Searching tools` | `Searched tools` | first query token | Query · Result · Status |
-| `use_tool` | — | `Calling tool` | `Called tool` | tool name | Arguments · Result · Status |
-| `ask_user` | — | `Asking` | `Asked` | first question token | Question · Answer · Status |
-| `create_agent` / `run_agent` | — | `Agent` | `Agent` | first description token | Agent/result · Status |
-| unclaimed tool (`list_entities`, …) | — | display name | display name | first string argument token | Arguments · Result · Status |
-| plan tool (`update_plan`, `todo_write`, …) | — | `Plan` | `Plan` | — | the plan card is the detail |
+| Family | Running verb | Settled verb | Compact subject | Expanded detail blocks |
+| --- | --- | --- | --- | --- |
+| `read_file` / `read` | `Reading file` | `Read file` | — | Path · File content · Status |
+| `write_file` / `write` | `Editing file` | `Edited file` | — | Path · Diff/result · Status |
+| `edit_file` / `edit` | `Editing file` | `Edited file` | — | Path · Diff · Status (+A/−D) |
+| `delete_file` | `Deleting file` | `Deleted file` | — | Path · Diff/result · Status |
+| `run_command` / `bash` | `Running command` | `Ran command` | program + first token | command header · output · status/exit footer |
+| `grep` / `search` | `Searching` | `Searched` | first token of the pattern | Query · Matches · Status |
+| `web_search` | `Searching web` | `Searched web` | first query token | Query · Matches · Status |
+| `web_fetch` / `fetch` | `Fetching` | `Fetched` | URL host | URL · Result · Status |
+| `list_dir` / `ls` | `Listing` | `Listed` | — | Path · Result · Status |
+| `skill` (a `SKILL.md` read) | `Reading skill` | `Read skill` | — | Path (incl. skill name) · File content · Status |
+| `memory_search` | `Searching memory` | `Searched memory` | first query token | Query · Matches · Status |
+| `search_tool` | `Searching tools` | `Searched tools` | first query token | Query · Result · Status |
+| `use_tool` | `Calling tool` | `Called tool` | tool name | Arguments · Result · Status |
+| `ask_user` | `Asking` | `Asked` | first question token | Question · Answer · Status |
+| `create_agent` / `run_agent` | `Agent` | `Agent` | first description token | Agent/result · Status |
+| unclaimed tool (`list_entities`, …) | display name | display name | first string argument token | Arguments · Result · Status |
+| plan tool (`update_plan`, `todo_write`, …) | `Plan` | `Plan` | — | the plan card is the detail |
 
 ### EXPANDED detail contract
 
@@ -182,12 +184,15 @@ Long blocks scroll vertically; long lines wrap inside the card. Neither ever
 widens or grows the ACTION row above. Command copy/stop controls live in the
 command header.
 
-**Preview evidence:** `docs/design/previews/tool-action-long-{dark,light}.png`
-(a very long action clipped, the full file path/content detail),
+**Preview evidence:** `docs/design/previews/tool-row-file-hidden-{dark,light}.png`
+(the compact file row is verb-only; the expanded detail carries the full path
+and the file content),
+`tool-action-long-{dark,light}.png` (a very long file path stays in the
+expanded detail while the compact row remains `Read file`),
 `tool-action-detail-{dark,light}.png` (command header, output, exit code and
 status footer with no section captions),
-`tool-action-mapping-{dark,light}.png` (per-family ACTION rows: file icon by the
-filename, no tool glyph elsewhere) and
+`tool-action-mapping-{dark,light}.png` (per-family ACTION rows: verb-only file
+rows, no filename and no tool glyph) and
 `tool-action-chain-{dark,light}.png` (L1 + three L2 groups one line each, the
 chevron following each label).
 
@@ -322,9 +327,10 @@ These are observations from the real builders, not catalog omissions:
   not as a per-call status card. Goble's `ToolCallStatus` has four values
   (`Pending`, `Running`, `Finished`, `Error`); "preparing" is Pending and
   "stopped" is Error with a stop result.
-- Tool rows carry no tool icon except the file-family row (file-type icon) and
-  the disclosure chevron. Status is worded in the parent verb and coloured in
-  the failed suffix; there is no separate status pill on a tool row.
+- Tool rows carry no tool icon. A file row is verb-only, its path and content
+  live in the expanded detail; the disclosure chevron is the only glyph. Status
+  is worded in the parent verb and coloured in the failed suffix; there is no
+  separate status pill on a tool row.
 - The plan artifact card does not draw step rows today. The step checklist is
   the separate work-thread block; both are catalogued so no combined card is
   invented.

@@ -673,7 +673,8 @@ fn build_tool_pages(app: &AppContext, pages: &mut Vec<CatalogPage>) {
         body,
     ));
 
-    // File row with the real file-type icon and its diffstat.
+    // File row: the compact ACTION is verb-only; the path and diff live in the
+    // expanded detail underneath.
     let file = || {
         let diff = "--- a/crates/goble-ui/src/views/chat_view/changed_files_card.rs\n+++ b/crates/goble-ui/src/views/chat_view/changed_files_card.rs\n@@ -1,2 +1,4 @@\n-old row\n+new row\n+second line\n+third line\n";
         let call = ToolCall {
@@ -693,7 +694,7 @@ fn build_tool_pages(app: &AppContext, pages: &mut Vec<CatalogPage>) {
         "tool-call-file",
         "Tool call · file row",
         "Static file row · edit",
-        "A file row draws the file's colour type icon immediately before its filename, between the verb and the basename — never at the row start. The recorded +added/−removed counts follow. It is static: no chevron, no fold and no body; a click opens the file.",
+        "The compact file row is the verb alone: no filename, path, file-type icon or content. The full path, the recorded diff and the +added/−removed counts belong to the expanded detail underneath; a click on the row opens the file.",
         TOOL_SOURCES,
         app.theme.name,
         GuideSpec::full("14 / 400")
@@ -701,11 +702,10 @@ fn build_tool_pages(app: &AppContext, pages: &mut Vec<CatalogPage>) {
             .with_edge(),
         vec![
             bounds_metric("Measured lane band"),
-            metric("Icon", "14 pt file_icon_name(), between verb and name"),
-            metric("Name", "14 pt / 400 Text"),
-            metric("Counts", "+Success / −Error · 14 pt"),
+            metric("Compact row", "verb only, no filename or icon"),
+            metric("Detail", "full path · diff · +Success / −Error"),
             metric("Row line", "24 pt"),
-            metric("Body", "none — click opens the file"),
+            metric("Body", "expanded card under the row"),
         ],
         file,
     ));

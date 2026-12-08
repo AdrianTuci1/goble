@@ -534,8 +534,11 @@ impl Element for HoverInk {
     }
 }
 
-/// HK: one section title. The chevron and label are the hover target; the
-/// count to its right stays muted and is not part of the title's ink swap.
+/// HK/HN: one collapsible section header. The label is the Overview title's
+/// own size/weight (the section label must not be a smaller caption), then its
+/// disclosure chevron immediately after the text, then the compact count chip
+/// immediately after the chevron. The text+chevron pair is the hover target;
+/// the chip is a separate cell and never joins the title's ink swap.
 pub(super) fn overview_section_header(
     app: &AppContext,
     label: &str,
@@ -558,40 +561,57 @@ pub(super) fn overview_section_header(
     let content = |color: ColorToken| -> Box<dyn Element> {
         Flex::row()
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
-            .with_spacing(6.0)
+            .with_spacing(5.0)
+            .with_child(
+                Text::new(label.to_string())
+                    .with_font_size(SIDEBAR_TITLE_SIZE)
+                    .with_line_height(SIDEBAR_TITLE_LINE / SIDEBAR_TITLE_SIZE)
+                    .with_theme_color(color, app)
+                    .with_max_lines(1)
+                    .finish(),
+            )
             .with_child(
                 Icon::new(chevron)
                     .with_size(popover::SECTION_ICON_SIZE)
                     .with_theme_color(ColorToken::Muted, app)
                     .finish(),
             )
-            .with_child(
-                Text::new(label.to_string())
-                    .with_font_size(popover::SECTION_SIZE)
-                    .with_weight(FontWeight::Medium)
-                    .with_theme_color(color, app)
-                    .with_max_lines(1)
-                    .finish(),
-            )
             .finish()
     };
     let title = HoverInk::new(content(ColorToken::Muted), content(ColorToken::Text))
-        .with_padding(EdgeInsets::new(8.0, 4.0, 4.0, 4.0))
+        .with_padding(EdgeInsets::new(8.0, 4.0, 0.0, 4.0))
         .with_on_click(move || (click_run.borrow_mut())())
         .finish();
-    let header = Flex::row()
+    let mut header = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_child(title)
-        .with_child(Spacer::new().finish())
-        .with_child(
+        .with_spacing(6.0)
+        .with_child(title);
+    if let Some(chip) = overview_count_chip(app, count) {
+        header = header.with_child(chip);
+    }
+    let header = header.with_child(Spacer::new().finish()).finish();
+    (header, OverviewAction { run, closes: false })
+}
+
+/// HN: the compact numeric chip after a section's chevron. It is the same
+/// muted meta type as the old trailing count, now in a tight pill on the
+/// header's own baseline; a zero/absent count draws no chip at all.
+fn overview_count_chip(app: &AppContext, count: usize) -> Option<Box<dyn Element>> {
+    (count > 0).then(|| {
+        Container::new(
             Text::new(count.to_string())
                 .with_font_size(popover::META_SIZE)
+                .with_weight(FontWeight::Medium)
                 .with_theme_color(ColorToken::Muted, app)
+                .with_max_lines(1)
                 .finish(),
         )
-        .finish();
-    (header, OverviewAction { run, closes: false })
+        .with_background(Fill::Solid(app.theme.color(ColorToken::Hover)))
+        .with_corner_radius(6.0)
+        .with_padding(EdgeInsets::new(5.0, 1.0, 5.0, 1.0))
+        .finish()
+    })
 }
 
 pub(super) fn overview_action_card(

@@ -180,15 +180,17 @@ resizes from the bottom-right grip, raises on click, and keeps its dock toggle.
 Previews: `side-terminal-*`, `side-task-output-*`, `side-question-*`,
 `side-origin-*`, `side-insert-chip-*`, `floating-file-*`, `floating-file-small-*`.
 The dedicated measured side-panel sheets are linked from `side-panels.md`.
-The full-width panel's floating mini composer is captured in the whole real
-`RootView` window at the production 1280x800 size
-(`mini-composer-{rest,extended,focused,wide}-{dark,light}`): the resting pill
-has no microphone and no normal footer, a sent turn leaves the compact
-context/tool strip, focusing expands the normal composer, and the wide control
-shows the equal split with the normal card. The generator is
-`apps/desktop/examples/mini_composer_preview.rs`; it seeds the production
-`UiState` and renders the real sidebar, topbar, transcript, side panel and
-composer rather than a cropped panel scene.
+The FULLSCREEN side panel's floating mini composer is captured in the whole
+real `RootView` window at the production 1280x800 size
+(`mini-composer-{rest,extended,focused,wide}-{dark,light}`): the side panel
+takes the whole content area (a real file in its Files tab), the resting pill
+has no microphone and no normal footer, a sent side question leaves the compact
+context/tool strip, focusing expands the normal card over the panel content,
+and the wide control shows the equal split where the MAIN composer is the
+normal card — proving the mini belongs to the panel, not the main chat. The
+generator is `apps/desktop/examples/mini_composer_preview.rs`; it seeds the
+production `UiState` and renders the real sidebar, topbar, transcript, side
+panel and composer rather than a cropped panel scene.
 
 `docs/design/previews/` holds the headless-rendered screenshots used to check
 parity with the reference photos in `.refs/t3-new/`: the no-project home
@@ -274,13 +276,14 @@ Inline code and file/command tags (`chat-inline-chips-*`) are chips on the
 text's own line box: readable ink over a heavily desaturated accent tint mixed
 against the message surface, the same inset on both sides, and a rounded fill
 that never drops below the line. Links keep the accent ink and no chip. The
-chat highlight, the inline chip and the sidebar's active project folder share
-one **live Appearance accent** (`accent-highlight-*`, `accent-chip-*`,
-`accent-folder-*`): the highlight is that accent mixed toward the background,
-the chip is the same accent mixed much further toward the surface, and the
-active folder's icon and label use a readable form of the accent. A custom
-accent from Settings → Appearance repaints all three; nothing fixes a blue or
-green. The
+chat highlight and the inline chip share one **live Appearance accent**
+(`accent-highlight-*`, `accent-chip-*`): the highlight is that accent mixed
+toward the background and the chip is the same accent mixed much further toward
+the surface — a custom accent from Settings → Appearance repaints both. The
+sidebar's active project row (`accent-folder-*`) keeps its previous Focus-blue
+folder glyph and the normal `Text` label: the project/folder NAME is never the
+accent (a custom accent does not repaint it either), and selected/hover state
+is expressed by the row band. The
 end-of-turn artifact card (`chat-artifact-card-*`, `chat-artifact-cards-*`,
 `chat-artifact-none-*`) sits directly above "N files changed": a 1 px-border
 rounded card with the document mark, the bold title and the Markdown-stripped
@@ -423,8 +426,10 @@ Customizations/Plugins sheets go through the real `RootView` and
 `preview-non-media-*`) plus the file-tab image (`side-file-tab-image-*`) open
 their tabs through the app's production state and draw inside the real
 `RootView`. The mini-composer sheets (`mini-composer-*`) are the same real
-window with the side panel expanded to its widest split and the production
-`ChatView`/composer; the old synthetic goble-ui example was removed. The
+window with the side panel genuinely fullscreen and the production
+`ChatComposer` floating over its content; the main pane's own composer is never
+the mini and keeps its normal card in the wide control. The old synthetic
+goble-ui example was removed. The
 hand-built plugins icon-map card sheet and the duplicate chat-code example were
 removed rather than kept as preview-only components. New preview scenes should
 seed app state and render the product builder that ships, not assemble a

@@ -34,6 +34,7 @@ pub mod model_form;
 pub mod new_project;
 pub mod onboarding;
 pub mod palette;
+pub mod panel_composer;
 pub mod panes;
 pub mod pickers;
 pub mod preview;

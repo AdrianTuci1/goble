@@ -387,6 +387,10 @@ fn conversations_header(
         ),
     )
     .with_open(state.conversations_add_menu_open.clone())
+    // 1571: the project picker's labels are normal ink. The checked "No
+    // Project" row marks itself with the tick, never by turning the project
+    // name accent blue; the hover band is the menu's selection cue.
+    .with_selected_color(ColorToken::Text)
     .with_position(PopupMenuPosition::BelowEnd)
     .with_menu_id("sidebar.add-conversation")
     .with_on_select(move |index| {
@@ -560,6 +564,9 @@ fn workspaces_header(
         ),
     )
     .with_open(state.sidebar_add_menu_open.clone())
+    // 1571: same project picker, same normal label ink; no row name is accent
+    // blue.
+    .with_selected_color(ColorToken::Text)
     .with_position(PopupMenuPosition::BelowEnd)
     .with_menu_id("sidebar.add-workspace")
     .with_on_select(move |index| {
@@ -2757,6 +2764,79 @@ mod workspace_row_tests {
 
     fn hovered_row(commands: &[RenderCommand], text: &str) -> Vector2F {
         sidebar_text(commands, text)
+    }
+
+    /// 1571: every project group header and every sidebar project menu keeps
+    /// its labels in the normal Text ink. The selected workspace is marked by
+    /// the row band and the folder glyph, never by accent-blue type; the same
+    /// holds for the picker's checked "No Project" row.
+    #[test]
+    fn project_headers_and_menus_never_paint_their_labels_in_the_accent() {
+        let app = AppContext::default();
+        let (mut root, state, _desktop, _dir) = seeded();
+        // The Conversations header only exists while it has a loose row to
+        // list; seed one so its "+" project picker is part of the evidence.
+        state.borrow_mut().conversations.push(
+            ConversationEntry::new("loose", "Loose conversation", "A loose row", "10:42")
+                .with_folder("Conversations"),
+        );
+        let text_ink = app.theme.color(ColorToken::Text);
+
+        let label_inks = |commands: &[RenderCommand], label: &str| -> Vec<ColorU> {
+            commands
+                .iter()
+                .filter_map(|command| match command {
+                    RenderCommand::DrawText {
+                        text,
+                        color,
+                        origin,
+                        ..
+                    } if text == label && origin.x < crate::ui::SIDEBAR_WIDTH => Some(*color),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        // The expanded group headers themselves: both project rows are normal
+        // Text, even though one holds the selected conversation.
+        let commands = render(&mut root, &app);
+        for label in ["alpha", "beta"] {
+            let inks = label_inks(&commands, label);
+            assert_eq!(inks.len(), 1, "the {label:?} group header draws once");
+            assert_eq!(
+                inks[0], text_ink,
+                "the {label:?} project name is normal label ink, never accent"
+            );
+        }
+
+        // The Conversations "+" picker: its checked row is "No Project".
+        *state.borrow().conversations_add_menu_open.borrow_mut() = true;
+        let commands = render(&mut root, &app);
+        for label in ["Remote", "SSH Host", "New Project", "No Project"] {
+            let inks = label_inks(&commands, label);
+            assert!(!inks.is_empty(), "the project menu draws the {label:?} row");
+            assert!(
+                inks.iter().all(|ink| *ink == text_ink),
+                "the project menu's {label:?} label is normal ink, never accent: {inks:?}"
+            );
+        }
+        *state.borrow().conversations_add_menu_open.borrow_mut() = false;
+
+        // The Workspaces header "+" uses the same picker, without the checked
+        // "No Project" row.
+        *state.borrow().sidebar_add_menu_open.borrow_mut() = true;
+        let commands = render(&mut root, &app);
+        for label in ["Remote", "SSH Host", "New Project"] {
+            let inks = label_inks(&commands, label);
+            assert!(
+                !inks.is_empty(),
+                "the add-workspace menu draws the {label:?} row"
+            );
+            assert!(
+                inks.iter().all(|ink| *ink == text_ink),
+                "the add-workspace menu's {label:?} label is normal ink: {inks:?}"
+            );
+        }
     }
 
     /// The header's "+" opens the two-row add menu: New Project (the local

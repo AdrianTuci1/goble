@@ -1300,6 +1300,7 @@ pub(super) fn seed_overview_sections(state: &Rc<RefCell<UiState>>) {
         }
     }
     s.selected_id = Some("overview-artifacts".to_string());
+    s.pane_sessions.entry(active).or_default().conversation_id = "overview-artifacts".to_string();
     s.conversation_artifacts.insert(
         "overview-artifacts".to_string(),
         vec![

@@ -992,8 +992,8 @@ fn the_overview_popover_is_the_measured_reference_scale() {
         "the row is the sidebar conversation card's 32pt: {row:?}"
     );
     assert!(
-        (row.min_x() - (panel.min_x() + popover::PADDING)).abs() < 0.01,
-        "the panel's measured inset holds the row: {row:?} in {panel:?}"
+        (row.min_x() - (panel.min_x() + popover::PADDING + 3.0)).abs() < 0.01,
+        "the panel inset plus the sidebar card's 3pt paint inset holds the row: {row:?} in {panel:?}"
     );
 
     let label = commands
@@ -1531,4 +1531,45 @@ fn side_panel_overview_sections_match_the_popover_cards() {
             "no section invents an empty placeholder {empty:?}: {texts:?}"
         );
     }
+    // The side panel's headings use the same muted -> ink rule as the popover.
+    let title = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText {
+                text,
+                origin,
+                color,
+                ..
+            } if text == "Workflows" => Some((*origin, *color)),
+            _ => None,
+        })
+        .expect("the side-panel Workflows heading");
+    assert_eq!(
+        title.1,
+        app.theme.color(ColorToken::Muted),
+        "the side-panel heading is muted at rest"
+    );
+    let hovered = render_at(
+        &mut root,
+        &app,
+        vec2f(1200.0, 1400.0),
+        title.0 + vec2f(8.0, 6.0),
+    );
+    let hover_color = hovered
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText {
+                text,
+                origin,
+                color,
+                ..
+            } if text == "Workflows" && *origin == title.0 => Some(*color),
+            _ => None,
+        })
+        .expect("the hovered side-panel heading");
+    assert_eq!(
+        hover_color,
+        app.theme.color(ColorToken::Text),
+        "the side-panel heading turns to normal ink under the pointer"
+    );
 }

@@ -85,6 +85,133 @@ fn seed(state: &mut UiState, desktop: &DesktopState) {
     );
 }
 
+/// HK/HL: the live Overview fixture. Every conditional section gets real
+/// content, with names long enough to prove the one-line ellipsis; the empty
+/// variant leaves Workflows and Background Tasks out entirely.
+fn seed_overview_showcase(state: &mut UiState, include_workflows: bool, include_tasks: bool) {
+    state.right_sidebar_open = true;
+    state.side_tabs = vec![goble_app::state::SideTabKind::Overview];
+    state.active_side_tab = 0;
+    state.global_search_focused = false;
+    state.ensure_pane_controls();
+    state.workflows = if include_workflows {
+        vec![goble_app::ui::WorkflowEntry {
+            id: "wf-overview-1".to_string(),
+            name: "Nightly reliability digest and deployment gate".to_string(),
+            description: "Reviewed incidents and release evidence.".to_string(),
+            steps: Vec::new(),
+            trigger: "manual".to_string(),
+            enabled: true,
+            created_at: "today".to_string(),
+        }]
+    } else {
+        Vec::new()
+    };
+    let active = state.active_pane_id;
+    {
+        let runtime = state.pane_runtime.entry(active).or_default();
+        runtime.sub_agents.insert(
+            "overview-child-1".to_string(),
+            goble_app::state::SubAgentRecord {
+                parent_call_id: "call-overview".to_string(),
+                row: goble_ui::SubAgentRow {
+                    child_id: "overview-child-1".to_string(),
+                    subagent_type: "reviewer".to_string(),
+                    description:
+                        "Audit the desktop Overview card geometry, rules and one-line labels"
+                            .to_string(),
+                    status: goble_ui::SubAgentRowStatus::Running,
+                    activity: "reading chrome.rs".to_string(),
+                    elapsed: std::time::Duration::from_secs(4),
+                    turns: 1,
+                    tool_calls: 2,
+                    tokens: 300,
+                    outcome: None,
+                    background: true,
+                },
+            },
+        );
+        runtime.in_flight_tools.clear();
+        if include_tasks {
+            for (index, command) in [
+                "Render the Overview with every live section, with very long artifact names and the one-line ellipsis",
+                "Check the side panel artefacts, side questions and background tasks simultaneously with the desktop build",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let id = format!("overview-showcase-task-{index}");
+                runtime.in_flight_tools.insert(
+                    id.clone(),
+                    goble_ui::ToolCall {
+                        id,
+                        name: "Shell".to_string(),
+                        arguments: format!("{{\"command\":\"{command}\"}}"),
+                        status: goble_core::harness::ToolCallStatus::Running,
+                        result: None,
+                        diff: None,
+                    },
+                );
+            }
+        }
+    }
+    {
+        let side = state
+            .pane_runtime
+            .entry(goble_app::state::SIDE_AGENT_PANE_ID)
+            .or_default();
+        side.messages.clear();
+        for question in [
+            "How do I reconcile the desktop workspace state after a failed remote deployment while keeping the local draft intact?",
+            "Which side questions and background tasks belong in the Overview when the panel is narrow?",
+        ] {
+            side.messages.push(goble_ui::ChatMessage::new(
+                goble_ui::ChatRole::User,
+                vec![goble_ui::ChatFragment::text(question)],
+            ));
+            side.messages.push(goble_ui::ChatMessage::new(
+                goble_ui::ChatRole::Assistant,
+                vec![goble_ui::ChatFragment::text("Here is the answer.")],
+            ));
+        }
+    }
+    state.selected_id = Some("overview-showcase-artifacts".to_string());
+    state
+        .pane_sessions
+        .entry(active)
+        .or_default()
+        .conversation_id = "overview-showcase-artifacts".to_string();
+    state.conversation_artifacts.insert(
+        "overview-showcase-artifacts".to_string(),
+        vec![
+            goble_app::state::Artifact {
+                path: "/tmp/overview/q4-reliability.md".to_string(),
+                display_path: ".goble/q4-reliability.md".to_string(),
+                conversation_id: "overview-showcase-artifacts".to_string(),
+                title: "Q4 reliability review: incident timelines, mitigation notes and the deployment gate checklist for the desktop redesign".to_string(),
+                preview: "The long document name must stay on one line.".to_string(),
+                created_at: "2026-12-01T10:00:00Z".to_string(),
+                updated_at: "2026-12-01T10:30:00Z".to_string(),
+                source: goble_app::state::ArtifactSource::Workspace,
+                plan: None,
+                message_id: None,
+            },
+            goble_app::state::Artifact {
+                path: "/tmp/overview/failover.md".to_string(),
+                display_path: ".goble/failover.md".to_string(),
+                conversation_id: "overview-showcase-artifacts".to_string(),
+                title: "Cross-region failover rehearsal — validation matrix for primary and secondary promotion, rollback boundaries and operator notes".to_string(),
+                preview: "A second long document name.".to_string(),
+                created_at: "2026-12-01T10:00:00Z".to_string(),
+                updated_at: "2026-12-01T10:30:00Z".to_string(),
+                source: goble_app::state::ArtifactSource::Workspace,
+                plan: None,
+                message_id: None,
+            },
+        ],
+    );
+}
+
 fn main() -> anyhow::Result<()> {
     // A private output root keeps another lane's concurrent preview run from
     // overwriting this one's PNGs in the shared /tmp/goble-work/out.
@@ -193,6 +320,30 @@ fn main() -> anyhow::Result<()> {
             ),
             (
                 "overview-popover",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "overview-menu-populated",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "overview-menu-hover",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "overview-menu-empty-section",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "overview-side-panel-rich",
                 vec2f(1600.0, 1000.0),
                 false,
                 SettingsCategory::General,
@@ -1659,6 +1810,18 @@ fn main() -> anyhow::Result<()> {
                     s.right_sidebar_open = true;
                     *s.chrome_overview_open.borrow_mut() = true;
                 }
+                if name == "overview-menu-populated"
+                    || name == "overview-menu-hover"
+                    || name == "overview-menu-empty-section"
+                {
+                    s.right_sidebar_open = true;
+                    *s.chrome_overview_open.borrow_mut() = true;
+                    let all = name != "overview-menu-empty-section";
+                    seed_overview_showcase(&mut s, all, all);
+                }
+                if name == "overview-side-panel-rich" {
+                    seed_overview_showcase(&mut s, true, true);
+                }
                 if name == "overview-live" || name.starts_with("overview-cards") {
                     // 642/1423: six real side questions and fifty real running
                     // tasks. The live shot keeps the search focused; the card
@@ -2305,6 +2468,34 @@ fn main() -> anyhow::Result<()> {
                     );
                 }
             }
+            if name == "overview-menu-hover" {
+                // HK: rest the pointer on the popover's Workflows title. The
+                // shot shows the muted title turning to normal ink, with no
+                // band and with the other section titles still muted.
+                let commands = raster::render_commands(&mut root, size, &app);
+                let title = commands
+                    .iter()
+                    .filter_map(|command| match command {
+                        RenderCommand::DrawText { text, origin, .. } if text == "Workflows" => {
+                            Some(*origin)
+                        }
+                        _ => None,
+                    })
+                    .last();
+                if let Some(origin) = title {
+                    let _ = raster::render_element_to_png_at(
+                        &assets,
+                        &app,
+                        &mut root,
+                        size.x,
+                        size.y,
+                        2.0,
+                        origin + vec2f(10.0, 6.0),
+                        None,
+                        &path,
+                    );
+                }
+            }
             if name == "overview" {
                 // Z: capture the Browser row's dark hover band, as in the
                 // reference launcher.
@@ -2550,6 +2741,7 @@ fn main() -> anyhow::Result<()> {
                 && name != "conversation-title-hover"
                 && name != "new-conversation-hover"
                 && name != "automations-split-hover"
+                && name != "overview-menu-hover"
             {
                 // The hover shot already carries its pointer; a final
                 // pointer-free pass would overwrite the revealed X.

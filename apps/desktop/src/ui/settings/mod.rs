@@ -153,7 +153,7 @@ pub fn build_settings_pane(
     // The add/edit form, if one is open, is a side sheet docked to the pane's
     // trailing edge. The page behind it is dimmed and a press on it dismisses
     // the sheet (a focus trap, like an open menu's).
-    if let Some(sheet_section) = pages::form_section(settings) {
+    if let Some(sheet_section) = pages::side_sheet_section(settings) {
         let sheet = render::render_side_sheet(app, &sheet_section, settings, actions);
         let dismiss_dispatch = actions.dispatch.clone();
         let dismiss: Rc<RefCell<dyn FnMut()>> = Rc::new(RefCell::new(move || {
@@ -473,26 +473,18 @@ pub fn page_title(page: SettingsCategory) -> &'static str {
 }
 
 /// The categories in rail order: the same order as [`SettingsCategory::ALL`],
-/// grouped for the rail's headings.
+/// grouped for the rail's headings. Environment is the row directly above the
+/// Models group; the legacy Updates and Advanced pages are not listed.
 pub fn rail_groups() -> Vec<(String, Vec<SettingsCategory>)> {
     use SettingsCategory as C;
     vec![
-        (String::new(), vec![C::General, C::Appearance]),
+        (String::new(), vec![C::General, C::Appearance, C::Secrets]),
         ("Models".to_string(), vec![C::Providers, C::Connectors]),
         (
             "Agent".to_string(),
-            vec![
-                C::Agent,
-                C::Environments,
-                C::Hosts,
-                C::Secrets,
-                C::Shortcuts,
-            ],
+            vec![C::Agent, C::Environments, C::Hosts, C::Shortcuts],
         ),
-        (
-            "System".to_string(),
-            vec![C::Updates, C::Advanced, C::About],
-        ),
+        ("System".to_string(), vec![C::About]),
     ]
 }
 

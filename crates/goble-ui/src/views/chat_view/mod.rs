@@ -199,6 +199,11 @@ pub struct ChatView {
     /// narrow half. The view hands it to the composer, which still draws the
     /// normal card while focused or while the pane is wide enough for one.
     mini_composer: bool,
+    /// The MAIN chat input's not-focused resting state: while `true`, an
+    /// unfocused empty draft draws the compact pill with just its placeholder.
+    /// It is separate from `mini_composer` (the fullscreen side panel's
+    /// floating mini) and never applies while the composer is focused.
+    composer_compact_rest: bool,
     composer_model_label: Option<String>,
     composer_path: Option<String>,
     /// The SSH session the pane's shell is bound to, when a submitted `ssh` line
@@ -448,6 +453,7 @@ impl ChatView {
             on_fork: None,
             composer_focused: false,
             mini_composer: false,
+            composer_compact_rest: false,
             composer_model_label: None,
             composer_path: None,
             composer_ssh_session: None,

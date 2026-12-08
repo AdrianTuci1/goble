@@ -80,6 +80,19 @@ pub const MINI_COMPOSER_MAX_PILL_WIDTH: f32 = 420.0;
 pub const MINI_COMPOSER_CARD_RADIUS: f32 = 22.0;
 /// The air between the mini editor and the context strip under it.
 pub const MINI_COMPOSER_CHIP_GAP: f32 = 4.0;
+/// The radius of the MAIN chat composer's resting pill. It is the mini
+/// capsule's sibling, not the mini itself: the main input rests this way at
+/// any pane width while it is unfocused and empty, and expands to the normal
+/// card on focus/blur.
+pub const COMPACT_COMPOSER_CARD_RADIUS: f32 = 22.0;
+/// The widest the main composer's resting pill grows before it is centred in
+/// the pane. It is deliberately narrower than the normal card: the resting
+/// input is a compact prompt, not a pane-wide control surface.
+pub const COMPACT_COMPOSER_MAX_PILL_WIDTH: f32 = 420.0;
+/// The main resting pill's inner padding: one input line with the same 15pt
+/// text as the normal editor, without the footer/context bands.
+pub const COMPACT_COMPOSER_PAD_X: f32 = 14.0;
+pub const COMPACT_COMPOSER_PAD_Y: f32 = 8.0;
 /// How far the mini editor's text sits from the pill's sides and its one line
 /// above and below. Kept small so the rest state is one compact pill.
 pub const MINI_COMPOSER_PAD_X: f32 = 14.0;
@@ -416,6 +429,11 @@ pub struct ChatComposer {
     /// focused or while its pane is wide enough for one; the flag only says the
     /// pane belongs to the mini state.
     mini_composer: bool,
+    /// Whether this is the MAIN chat input and it may rest as the compact
+    /// unfocused pill. The side panel's floating mini is a separate state
+    /// (`mini_composer`); the two never replace the normal card while it is
+    /// focused.
+    compact_rest: bool,
     /// Whether the resting mini shows its compact extended strip. The view sets
     /// it once the conversation has a message: a sent turn leaves the not-
     /// focused mini expanded with the context/tool chips visible.
@@ -562,6 +580,7 @@ impl ChatComposer {
             band_bottom_radius: None,
             bottom_gutter: COMPOSER_CARD_GUTTER,
             layout_width: None,
+            compact_rest: false,
             mini_composer: false,
             mini_extended: false,
             mini_context: false,
@@ -1024,6 +1043,28 @@ impl ChatComposer {
     pub fn with_mini_composer(mut self, enabled: bool) -> Self {
         self.mini_composer = enabled;
         self
+    }
+
+    /// Let the MAIN chat input rest as a compact unfocused pill with just its
+    /// placeholder. It applies only while the input is unfocused, empty and
+    /// not waiting on a decision; focus or a draft hands back the normal card.
+    /// This is separate from the side panel's fullscreen mini composer.
+    pub fn with_compact_rest(mut self, enabled: bool) -> Self {
+        self.compact_rest = enabled;
+        self
+    }
+
+    /// Whether this frame draws the main resting pill rather than the normal
+    /// card. Focus, a draft, an attachment, a queued insertion or a waiting
+    /// decision all keep the normal card.
+    pub fn compact_rest_active(&self) -> bool {
+        self.compact_rest
+            && !self.focused
+            && !self.disabled
+            && !self.waiting
+            && self.value.borrow().is_empty()
+            && self.attachments.is_empty()
+            && self.queued_insert.is_none()
     }
 
     /// Show the compact extended strip under the mini editor. The chat view
@@ -2331,6 +2372,19 @@ impl ChatComposer {
         let send = self.submit_callback();
         let slash_open = self.slash_band_open();
 
+        if self.compact_rest_active() {
+            // The main resting pill is not a typing surface yet: every host
+            // band it could have opened belongs to the normal card.
+            *self.model_menu_open.borrow_mut() = false;
+            *self.approval_menu_open.borrow_mut() = false;
+            *self.attach_menu_open.borrow_mut() = false;
+            if let Some(tray) = self.model_tray.as_ref() {
+                *tray.open.borrow_mut() = false;
+            }
+            self.rebuild_compact_rest(app, send);
+            return;
+        }
+
         if self.mini_active() {
             // The not-focused mini is no typing surface: every host band it
             // could have opened belongs to the normal card.
@@ -2525,6 +2579,76 @@ impl ChatComposer {
             }
         }
         self.root = Some(card);
+    }
+
+    /// The MAIN chat composer's not-focused resting state: one small centred
+    /// pill with just the placeholder. It carries no footer, model, send,
+    /// attach or context control; pressing it focuses the editor, the host
+    /// flips `focused`, and the next frame draws the normal card. Blurring an
+    /// empty draft returns here.
+    fn rebuild_compact_rest(
+        &mut self,
+        app: &AppContext,
+        send: Rc<RefCell<dyn FnMut(ModifiersState)>>,
+    ) {
+        let value = self.value.clone();
+        let on_change = self.on_change.clone();
+        let on_focus_change = self.on_focus_change.clone();
+        let editor = TextArea::new()
+            .with_value(String::new())
+            .with_placeholder(self.placeholder.clone())
+            .with_min_height(COMPOSER_EDITOR_MIN_HEIGHT)
+            .with_font_size(15.0)
+            .with_line_height(1.4)
+            .with_focused(false)
+            .with_blur_on_outside_click(self.blur_on_outside_click)
+            .with_full_width(true)
+            .with_wrapping(true)
+            .with_caret(self.caret.clone())
+            .with_vim_opt(self.vim.clone())
+            .with_clipboard_opt(self.clipboard.clone())
+            .with_anchor_opt(self.anchor.clone())
+            .with_on_change(move |text| {
+                *value.borrow_mut() = text.clone();
+                if let Some(cb) = on_change.as_ref() {
+                    (cb.borrow_mut())(text);
+                }
+            })
+            .with_on_focus_change(move |focused| {
+                if let Some(cb) = on_focus_change.as_ref() {
+                    (cb.borrow_mut())(focused);
+                }
+            })
+            .with_on_submit(move |mods| (send.borrow_mut())(mods))
+            .finish();
+        let editor = ConstrainedBox::new(editor)
+            .with_min_height(COMPOSER_EDITOR_MIN_HEIGHT)
+            .with_max_height(COMPOSER_EDITOR_MAX_HEIGHT)
+            .finish();
+        let card = Container::new(editor)
+            .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
+            .with_corner_radius(COMPACT_COMPOSER_CARD_RADIUS)
+            .with_padding(EdgeInsets::new(
+                COMPACT_COMPOSER_PAD_X,
+                COMPACT_COMPOSER_PAD_Y,
+                COMPACT_COMPOSER_PAD_X,
+                COMPACT_COMPOSER_PAD_Y,
+            ))
+            .finish();
+        let width = self
+            .layout_width
+            .unwrap_or(COMPACT_COMPOSER_MAX_PILL_WIDTH)
+            .min(COMPACT_COMPOSER_MAX_PILL_WIDTH)
+            .max(0.0);
+        let card = ConstrainedBox::new(card).with_width(width).finish();
+        let centered = Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_main_axis_alignment(MainAxisAlignment::Center)
+            .with_child(card)
+            .finish();
+        self.root = Some(
+            Padding::new(centered, EdgeInsets::new(0.0, 0.0, 0.0, self.bottom_gutter)).finish(),
+        );
     }
 
     /// The not-focused floating mini: one centred capsule carrying the same

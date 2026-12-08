@@ -6593,7 +6593,7 @@ fn a_running_turn_stays_compact_and_compresses_on_completion() {
     assert!(
         live_texts
             .iter()
-            .any(|text| text.starts_with("Running commands… · Working for")),
+            .any(|text| text.starts_with("Running tests")),
         "the compact header follows the newest live action: {live_texts:?}"
     );
     assert!(
@@ -6624,8 +6624,8 @@ fn a_running_turn_stays_compact_and_compresses_on_completion() {
     assert!(
         between_texts
             .iter()
-            .any(|text| text.starts_with("Working for")),
-        "the run stays live between calls: {between_texts:?}"
+            .any(|text| text.starts_with("Responding")),
+        "between calls the chain states the live phase: {between_texts:?}"
     );
     assert!(
         !between_texts.iter().any(|text| text == "a.rs"),
@@ -6856,7 +6856,7 @@ fn a_real_running_turn_shows_the_plan_above_the_compact_chain() {
         .iter()
         .find_map(|command| match command {
             RenderCommand::DrawText { text, origin, .. }
-                if text.starts_with("Exploring files… · Working for") =>
+                if text.starts_with("Reading files") =>
             {
                 Some(origin.y)
             }
@@ -6901,12 +6901,13 @@ fn a_real_running_turn_shows_the_plan_above_the_compact_chain() {
     );
 }
 
-/// 1225: a sent prompt is acknowledged at once even before any tool call. The
-/// live `Working…` row sits under the user's message with the real elapsed
-/// time; the first tool replaces it with the chain, and the first answer
-/// fragment replaces it with the reply.
+/// 1594: a sent prompt is acknowledged at once by the tool chain's first row,
+/// which states the live phase (`Thinking`) and the observed time in place.
+/// The first tool updates that same row to its action, and the first answer
+/// fragment replaces it with the reply. No separate thinking block or pinned
+/// Working row is drawn.
 #[test]
-fn a_sent_prompt_shows_working_until_the_first_tool_or_answer() {
+fn a_sent_prompt_starts_the_chain_with_thinking_until_the_first_tool_or_answer() {
     use std::time::Duration;
 
     use crate::elements::chat_content::ToolCall;
@@ -6936,7 +6937,8 @@ fn a_sent_prompt_shows_working_until_the_first_tool_or_answer() {
     };
 
     // The prompt is sent and the model has not streamed anything yet: no tool
-    // call exists, but the row states Working and the observed elapsed time.
+    // call exists, so the chain's first row names the phase and the observed
+    // elapsed time. There is no second thinking/Working surface.
     let waiting = texts(
         vec![user.clone()],
         TurnStatus::busy(
@@ -6946,12 +6948,14 @@ fn a_sent_prompt_shows_working_until_the_first_tool_or_answer() {
         ),
     );
     assert!(
-        waiting.iter().any(|text| text == "Working…"),
-        "the sent prompt draws the live Working row: {waiting:?}"
+        waiting.iter().any(|text| text.starts_with("Thinking 5s")),
+        "the sent prompt draws the chain's first row: {waiting:?}"
     );
     assert!(
-        waiting.iter().any(|text| text == "0:05"),
-        "the row carries the turn's real elapsed time: {waiting:?}"
+        !waiting
+            .iter()
+            .any(|text| text == "Working…" || text == "Thinking…"),
+        "there is no old thinking block or pinned Working row: {waiting:?}"
     );
 
     // The first tool call replaces the placeholder: the chain states its own
@@ -6989,8 +6993,8 @@ fn a_sent_prompt_shows_working_until_the_first_tool_or_answer() {
     assert!(
         chained
             .iter()
-            .any(|text| text.contains("Working for") && text.starts_with("Running commands…")),
-        "the tool joins the live compact header with its action: {chained:?}"
+            .any(|text| text.starts_with("Running tests")),
+        "the chain's first row updates to the current tool: {chained:?}"
     );
 
     // The final answer starts streaming: the placeholder is gone and the
@@ -7001,7 +7005,9 @@ fn a_sent_prompt_shows_working_until_the_first_tool_or_answer() {
         TurnStatus::busy(TurnActivity::Responding, Some(Duration::from_secs(7)), 0),
     );
     assert!(
-        !answered.iter().any(|text| text == "Working…"),
+        !answered
+            .iter()
+            .any(|text| text == "Working…" || text.starts_with("Thinking")),
         "the first answer fragment replaces the placeholder: {answered:?}"
     );
     assert!(
@@ -7259,4 +7265,168 @@ fn the_mini_applies_only_while_the_main_pane_is_narrow() {
             "the wide pane never paints the mini capsule"
         );
     }
+}
+
+/// 1594/1595: the live tool chain is the only in-flight surface. Its first row
+/// is drawn immediately where the tools will appear (not pinned to the chat's
+/// bottom), updates in place from `Thinking` to the executing tool's action,
+/// and no separate thinking block or pinned `Working` row exists. The
+/// completed turn keeps the same chain.
+#[test]
+fn the_live_chain_first_row_updates_in_place_and_settles_with_the_turn() {
+    use std::time::Duration;
+
+    use crate::elements::chat_content::{ChatFragment, ToolCall};
+    use crate::elements::{TurnActivity, TurnStatus};
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+    use goble_core::harness::ToolCallStatus;
+
+    let app = AppContext::default();
+    let size = vec2f(760.0, 700.0);
+    let user = ChatMessage::new(
+        ChatRole::User,
+        vec![ChatFragment::text("Run the suite and tell me what broke.")],
+    );
+    let commands = |messages: Vec<ChatMessage>, status: TurnStatus| {
+        let mut view = ChatView::new()
+            .without_composer()
+            .with_messages(messages)
+            .with_turn_status(status)
+            .with_animations(false)
+            .finish();
+        render_element(&mut view, size, &app)
+    };
+    let text_origin = |commands: &[RenderCommand], needle: &str| {
+        commands.iter().find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. } if text.starts_with(needle) => {
+                Some(*origin)
+            }
+            _ => None,
+        })
+    };
+    let texts = |commands: &[RenderCommand]| -> Vec<String> {
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+
+    // The prompt is sent and the model has not produced a call: the chain's
+    // first row says Thinking and carries the clock. No separate Working row
+    // and no `Thinking…` block are drawn.
+    let thinking = commands(
+        vec![user.clone()],
+        TurnStatus::busy(
+            TurnActivity::WaitingForResponse,
+            Some(Duration::from_secs(5)),
+            0,
+        ),
+    );
+    let thinking_at = text_origin(&thinking, "Thinking 5s").unwrap_or_else(|| {
+        panic!(
+            "the live chain starts with Thinking: {:?}",
+            texts(&thinking)
+        )
+    });
+    assert!(
+        thinking_at.y > 0.0 && thinking_at.y < size.y,
+        "the chain is laid out in the transcript flow: {thinking_at:?}"
+    );
+    let thinking_texts = texts(&thinking);
+    assert!(
+        !thinking_texts
+            .iter()
+            .any(|text| text == "Working…" || text == "Thinking…" || text == "Working"),
+        "no old thinking block or pinned Working row: {thinking_texts:?}"
+    );
+
+    // A live reasoning fragment must not bring the old thinking block back: the
+    // chain row is the only in-flight surface.
+    let with_reasoning = ChatMessage::new(
+        ChatRole::Assistant,
+        vec![ChatFragment::reasoning(
+            "step-0",
+            "Thinking",
+            "the build fails on the parser",
+            false,
+        )],
+    );
+    let reasoning = commands(
+        vec![user.clone(), with_reasoning],
+        TurnStatus::busy(TurnActivity::Thinking, Some(Duration::from_secs(5)), 0),
+    );
+    let reasoning_texts = texts(&reasoning);
+    assert!(
+        reasoning_texts
+            .iter()
+            .any(|text| text.starts_with("Thinking 5s")),
+        "the chain carries the live thinking phase: {reasoning_texts:?}"
+    );
+    assert!(
+        !reasoning_texts.iter().any(|text| {
+            text == "Thinking…"
+                || text == "Thought"
+                || text.contains("the build fails on the parser")
+        }),
+        "the old thinking block and its body are gone: {reasoning_texts:?}"
+    );
+
+    // The first tool call updates the same first row to its action and clock.
+    let tool = ChatMessage::new(ChatRole::Assistant, Vec::new())
+        .with_tool_calls(vec![ToolCall {
+            id: "call-1".to_string(),
+            name: "read_file".to_string(),
+            arguments: r#"{"path":"src/parser.rs"}"#.to_string(),
+            status: ToolCallStatus::Running,
+            result: None,
+            diff: None,
+        }])
+        .with_work_run("Read 1 file.", None, None);
+    let running = commands(
+        vec![user.clone(), tool.clone()],
+        TurnStatus::busy(
+            TurnActivity::Tool {
+                name: "read_file".to_string(),
+                arguments: r#"{"path":"src/parser.rs"}"#.to_string(),
+            },
+            Some(Duration::from_secs(6)),
+            1,
+        ),
+    );
+    let running_at = text_origin(&running, "Reading files 6s").unwrap_or_else(|| {
+        panic!(
+            "the first call updates the chain row: {:?}",
+            texts(&running)
+        )
+    });
+    assert!(
+        (running_at.y - thinking_at.y).abs() < 0.5,
+        "starting the chain does not jump the layout: Thinking at {thinking_at:?}, tool at {running_at:?}"
+    );
+    assert!(
+        !texts(&running)
+            .iter()
+            .any(|text| text == "Working…" || text == "Thinking 5s"),
+        "the updated row replaces the phase instead of stacking: {:?}",
+        texts(&running)
+    );
+
+    // Completion keeps the final chain (the same row, settled with its time).
+    let mut settled = tool;
+    if let Some(call) = settled.tool_calls.first_mut() {
+        call.status = ToolCallStatus::Finished;
+    }
+    settled.work_finished_at = Some(chrono::Utc::now().to_rfc3339());
+    let completed = commands(vec![user, settled], TurnStatus::Idle);
+    let completed_texts = texts(&completed);
+    assert!(
+        completed_texts
+            .iter()
+            .any(|text| text.starts_with("Read file")),
+        "the completed turn keeps the final chain: {completed_texts:?}"
+    );
 }

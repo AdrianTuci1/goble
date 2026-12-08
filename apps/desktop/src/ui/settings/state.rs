@@ -171,6 +171,11 @@ pub struct ModelForm {
     pub set_default: bool,
     /// The line the last connection test reported.
     pub probe: Option<(StatusKind, String)>,
+    /// Whether the user has changed an editable value since the overlay
+    /// opened. Dismissing a dirty overlay asks before discarding.
+    pub dirty: bool,
+    /// The discard confirmation is up over the model form.
+    pub confirm_discard: bool,
 }
 
 impl ModelForm {
@@ -201,6 +206,8 @@ impl ModelForm {
             hidden: model.hidden,
             set_default: model.is_default,
             probe: None,
+            dirty: false,
+            confirm_discard: false,
         }
     }
 }
@@ -1146,8 +1153,12 @@ pub enum SettingsAction {
         field: ModelFormToggle,
         value: bool,
     },
+    /// The model overlay's caret focus, so the focused field draws its ring.
+    ModelFormFocus(Option<ModelFormField>),
     TestModelDraft,
     SaveModelForm,
+    /// Dismiss the model overlay: close when clean, ask first when dirty.
+    RequestCloseModel,
     CancelForm,
 
     // ---- connectors -----------------------------------------------------
@@ -1269,6 +1280,22 @@ pub enum ModelFormField {
     ApiKeyEnv,
     MaxCompletionTokens,
     ContextWindow,
+}
+
+impl ModelFormField {
+    /// The draft/focus id the model overlay's fields use.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Slug => "model-form.slug",
+            Self::ModelId => "model-form.model_id",
+            Self::Name => "model-form.name",
+            Self::BaseUrl => "model-form.base_url",
+            Self::ApiKey => "model-form.api_key",
+            Self::ApiKeyEnv => "model-form.api_key_env",
+            Self::MaxCompletionTokens => "model-form.max_tokens",
+            Self::ContextWindow => "model-form.context_window",
+        }
+    }
 }
 
 /// The model form's toggles.

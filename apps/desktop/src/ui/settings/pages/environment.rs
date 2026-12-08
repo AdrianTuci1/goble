@@ -174,13 +174,13 @@ pub fn render_body(
         .finish()
 }
 
-fn gap(height: f32) -> Box<dyn Element> {
+pub(super) fn gap(height: f32) -> Box<dyn Element> {
     Empty::new().with_size(vec2f(0.0, height)).finish()
 }
 
 /// Make a card claim the page's full content width instead of shrinking to its
 /// sentence.
-fn full_width(child: Box<dyn Element>) -> Box<dyn Element> {
+pub(super) fn full_width(child: Box<dyn Element>) -> Box<dyn Element> {
     Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
@@ -192,7 +192,7 @@ fn mask() -> String {
     "•".repeat(10)
 }
 
-fn section_header(
+pub(super) fn section_header(
     app: &AppContext,
     title: &str,
     count: usize,
@@ -230,7 +230,7 @@ fn section_header(
         .finish()
 }
 
-fn muted_line(app: &AppContext, text: &str) -> Box<dyn Element> {
+pub(super) fn muted_line(app: &AppContext, text: &str) -> Box<dyn Element> {
     Text::new(text)
         .with_font_size(13.0)
         .with_line_height(1.4)
@@ -238,7 +238,7 @@ fn muted_line(app: &AppContext, text: &str) -> Box<dyn Element> {
         .finish()
 }
 
-fn empty_card(app: &AppContext, text: &str) -> Box<dyn Element> {
+pub(super) fn empty_card(app: &AppContext, text: &str) -> Box<dyn Element> {
     Container::new(
         Text::new(text)
             .with_font_size(13.0)
@@ -253,7 +253,7 @@ fn empty_card(app: &AppContext, text: &str) -> Box<dyn Element> {
 }
 
 /// A list card: the rows share one 1px casing, separated by hairlines.
-fn card(app: &AppContext, rows: Vec<Box<dyn Element>>) -> Box<dyn Element> {
+pub(super) fn card(app: &AppContext, rows: Vec<Box<dyn Element>>) -> Box<dyn Element> {
     Container::new(
         Flex::column()
             .with_main_axis_size(MainAxisSize::Min)
@@ -267,12 +267,32 @@ fn card(app: &AppContext, rows: Vec<Box<dyn Element>>) -> Box<dyn Element> {
 }
 
 /// One saved row: the name, a masked value line, and the edit/delete icons.
-fn saved_row(
+pub(super) fn saved_row(
     app: &AppContext,
     name: &str,
     value: &str,
     edit: impl FnMut() + 'static,
     delete: impl FnMut() + 'static,
+) -> Box<dyn Element> {
+    action_row(
+        app,
+        name,
+        value,
+        vec![
+            icon_button(app, "edit", edit),
+            icon_button(app, "trash-02", delete),
+        ],
+    )
+}
+
+/// One saved-list row: the name, a muted value line and a trailing group of
+/// icon actions. Shared by Environment and Models so the two lists keep the
+/// exact same height, padding, radius and icon/label layout.
+pub(super) fn action_row(
+    app: &AppContext,
+    name: &str,
+    value: &str,
+    actions: Vec<Box<dyn Element>>,
 ) -> Box<dyn Element> {
     let labels = Flex::column()
         .with_cross_axis_alignment(CrossAxisAlignment::Start)
@@ -294,8 +314,7 @@ fn saved_row(
     let actions = Flex::row()
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(2.0)
-        .with_child(icon_button(app, "edit", edit))
-        .with_child(icon_button(app, "trash-02", delete))
+        .with_children(actions)
         .finish();
     let content = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
@@ -310,7 +329,7 @@ fn saved_row(
         .finish()
 }
 
-fn icon_button(
+pub(super) fn icon_button(
     app: &AppContext,
     icon: &'static str,
     on_click: impl FnMut() + 'static,
@@ -326,7 +345,7 @@ fn icon_button(
     .finish()
 }
 
-fn action_button(
+pub(super) fn action_button(
     app: &AppContext,
     label: &str,
     action: SettingsAction,

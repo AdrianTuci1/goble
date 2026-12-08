@@ -352,7 +352,9 @@ pub enum AppTab {
 /// Serialized with the pane that shows one: the page rides in the leaf (see
 /// `PaneKind::Settings`), so it survives a save/load and a pane lift. The order
 /// of [`Self::ALL`] is the rail's order; [`crate::ui::settings::rail_groups`]
-/// adds the headings on top of it.
+/// adds the headings on top of it. Updates and Advanced remain deserializable
+/// so an older saved layout still opens its page, but the rail no longer lists
+/// them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SettingsCategory {
     /// Profile, notifications and the behavioural switches.
@@ -383,19 +385,20 @@ pub enum SettingsCategory {
 }
 
 impl SettingsCategory {
-    /// Every page the settings surface can open, in rail order.
+    /// Every page the rail offers, in rail order. Environment sits above
+    /// Models, and About is last; the legacy Updates and Advanced pages are
+    /// deliberately absent from the rail while remaining openable by a saved
+    /// layout or a deep link.
     pub const ALL: &'static [SettingsCategory] = &[
         SettingsCategory::General,
         SettingsCategory::Appearance,
+        SettingsCategory::Secrets,
         SettingsCategory::Providers,
         SettingsCategory::Connectors,
         SettingsCategory::Agent,
         SettingsCategory::Environments,
         SettingsCategory::Hosts,
-        SettingsCategory::Secrets,
         SettingsCategory::Shortcuts,
-        SettingsCategory::Updates,
-        SettingsCategory::Advanced,
         SettingsCategory::About,
     ];
 
@@ -454,6 +457,10 @@ impl SettingsCategory {
             // The page was called Connectors before the Browser redesign; an
             // old layout still opens it.
             "Connectors" => Some(Self::Connectors),
+            // The two pages the rail no longer lists still answer to their own
+            // names, so a deep link or a restored layout finds them.
+            "Updates" => Some(Self::Updates),
+            "Advanced" => Some(Self::Advanced),
             label => Self::ALL.iter().copied().find(|page| page.label() == label),
         }
     }

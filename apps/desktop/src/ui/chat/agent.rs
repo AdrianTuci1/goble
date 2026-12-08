@@ -498,10 +498,10 @@ pub fn build_agent_chat(
         (state.window_size.x - sidebar_w - panel_w).max(0.0),
         (pane_height - 160.0).max(0.0),
     );
-    // The main composer is ALWAYS the normal card: the floating mini lives
-    // over the fullscreen side panel (see `ui::panel_composer`), never in the
-    // narrow main pane. No `with_mini_composer` wiring here, and no state flag
-    // that could turn the main chat's input into a pill.
+    // The main composer has its OWN resting state: a compact pill while it is
+    // unfocused and empty, expanding to the normal card on focus. The floating
+    // mini over the fullscreen side panel (see `ui::panel_composer`) is a
+    // separate composer and is never wired here.
     let mut chat = ChatView::new()
         .with_empty_available(available)
         .with_header(header)
@@ -631,6 +631,11 @@ pub fn build_agent_chat(
         // Only the active pane's composer is focused, so a background chat pane
         // never swallows keys before the active pane (e.g. a terminal) sees them.
         .with_composer_focused(active && session.composer_focused)
+        // The MAIN chat input rests as the compact pill when it is unfocused
+        // and empty; focusing it (or typing) expands the normal card. The
+        // fullscreen side panel's floating mini is a separate state and is
+        // never wired here.
+        .with_composer_compact_rest(true)
         .with_composer_caret(controls.caret.clone())
         .with_composer_anchor(controls.selection_anchor.clone())
         // The clipboard is the pane's own: a copy, a cut and a paste in the

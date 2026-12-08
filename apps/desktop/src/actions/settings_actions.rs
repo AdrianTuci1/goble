@@ -658,6 +658,10 @@ fn handle(
             let id = model_form_id(field).to_string();
             state.settings.set_draft(&id, value.clone());
             update_model_form(state, field, value);
+            if let Some(SettingsForm::Model(form)) = state.settings.form.as_mut() {
+                form.dirty = true;
+                form.confirm_discard = false;
+            }
         }
         SettingsAction::ModelFormToggle { field, value } => {
             if let Some(SettingsForm::Model(form)) = state.settings.form.as_mut() {
@@ -665,10 +669,16 @@ fn handle(
                     ModelFormToggle::Hidden => form.hidden = value,
                     ModelFormToggle::SetDefault => form.set_default = value,
                 }
+                form.dirty = true;
+                form.confirm_discard = false;
             }
+        }
+        SettingsAction::ModelFormFocus(field) => {
+            state.settings.focused_field = field.map(|field| model_form_id(field).to_string());
         }
         SettingsAction::TestModelDraft => test_model_draft(state, desktop),
         SettingsAction::SaveModelForm => save_model_form(state, desktop),
+        SettingsAction::RequestCloseModel => request_close_model(state),
         SettingsAction::CancelForm => close_sheet(state),
         // ---- connectors ------------------------------------------------
         SettingsAction::NewConnector => {
@@ -2078,6 +2088,24 @@ fn parse_optional<T: std::str::FromStr>(value: &str) -> Option<T> {
     } else {
         value.parse().ok()
     }
+}
+
+/// Dismiss the model overlay. A clean form closes immediately; a dirty one
+/// first raises the discard confirmation (the second request clears it and
+/// returns to the form). The overlay's X, Cancel, Escape and outside press all
+/// come through here.
+fn request_close_model(state: &mut UiState) {
+    if let Some(SettingsForm::Model(form)) = state.settings.form.as_mut() {
+        if form.confirm_discard {
+            form.confirm_discard = false;
+            return;
+        }
+        if form.dirty {
+            form.confirm_discard = true;
+            return;
+        }
+    }
+    close_sheet(state);
 }
 
 fn test_model_draft(state: &mut UiState, desktop: Option<&Arc<DesktopState>>) {

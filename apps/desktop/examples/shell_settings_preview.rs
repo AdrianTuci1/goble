@@ -653,6 +653,20 @@ fn main() -> anyhow::Result<()> {
                 true,
                 SettingsCategory::General,
             ),
+            // HF: Environment directly above Models, About last, and the two
+            // selected rows in dark+light (the outer theme loop provides both).
+            (
+                "settings-order-environment",
+                vec2f(1600.0, 1000.0),
+                true,
+                SettingsCategory::Secrets,
+            ),
+            (
+                "settings-order-models",
+                vec2f(1600.0, 1000.0),
+                true,
+                SettingsCategory::Providers,
+            ),
             // TODO 1067-1070: the Interface Layout cards in both selected
             // states (dark+light come from the outer theme loop).
             (
@@ -697,11 +711,13 @@ fn main() -> anyhow::Result<()> {
                 true,
                 SettingsCategory::Connectors,
             ),
+            // A long page for the scroll evidence. Environment is the longest
+            // page the rail still lists; Updates/Advanced are no longer rows.
             (
                 "settings-long",
                 vec2f(1600.0, 1000.0),
                 true,
-                SettingsCategory::Advanced,
+                SettingsCategory::Secrets,
             ),
             (
                 "settings-shortcuts-record",

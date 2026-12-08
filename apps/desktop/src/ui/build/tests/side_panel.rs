@@ -1322,3 +1322,89 @@ fn a_long_file_breadcrumb_clips_from_the_left_and_stops_before_the_controls() {
         origin.x + run_width
     );
 }
+
+/// 1684-1686: a file INSIDE the workspace root draws the real segmented
+/// breadcrumb row (`goble / apps / desktop / src / ui / file_breadcrumbs.rs`)
+/// and a click on a folder segment opens that segment's production sibling
+/// popover. The row is not the single left-clipped fallback.
+#[test]
+fn a_workspace_file_breadcrumb_draws_segments_and_a_popover() {
+    let app = AppContext::default();
+    let (mut root, state, _dir) = app_root();
+    let fixture = tempfile::tempdir().expect("workspace");
+    // A stable workspace basename makes the root segment assertable; the file
+    // is workspace-relative, not an absolute path outside the root.
+    let workspace = fixture.path().join("goble");
+    let folder = workspace
+        .join("apps")
+        .join("desktop")
+        .join("src")
+        .join("ui");
+    std::fs::create_dir_all(&folder).expect("fixture folders");
+    let file = folder.join("file_breadcrumbs.rs");
+    std::fs::write(&file, "fn breadcrumbs() {}\n").expect("fixture file");
+    std::fs::write(
+        workspace.join("apps").join("desktop").join("Cargo.toml"),
+        "[package]\nname = \"goble-desktop\"\n",
+    )
+    .expect("sibling manifest");
+    std::fs::write(
+        workspace.join("apps").join("desktop").join("build.rs"),
+        "fn main() {}\n",
+    )
+    .expect("sibling source");
+    {
+        let mut s = state.borrow_mut();
+        s.set_active_pane_path(workspace.to_string_lossy().to_string());
+        s.open_file_tab(file.to_string_lossy().to_string());
+        s.side_file_tree_open = false;
+        s.right_sidebar_open = true;
+        s.side_split_ratio = 0.74;
+        s.side_panel_maximized = false;
+    }
+    let size = vec2f(1380.0, 900.0);
+    let commands = render_element(&mut root, size, &app);
+    for expected in [
+        "goble",
+        "apps",
+        "desktop",
+        "src",
+        "ui",
+        "file_breadcrumbs.rs",
+    ] {
+        assert!(
+            commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::DrawText { text, .. } if text == expected
+            )),
+            "the workspace-relative {expected:?} segment is a separate run"
+        );
+    }
+    assert!(
+        !commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawText { text, .. }
+                if text.contains("goble") && text.contains("file_breadcrumbs.rs")
+        )),
+        "the row is segments, not one fallback path string"
+    );
+
+    let origin = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. } if text == "src" => Some(*origin),
+            _ => None,
+        })
+        .expect("the src folder segment is clickable");
+    click(&mut root, &app, vec2f(origin.x + 8.0, origin.y + 6.0));
+    let after = render_element(&mut root, size, &app);
+    for sibling in ["Cargo.toml", "build.rs", "src"] {
+        assert!(
+            after.iter().any(|command| matches!(
+                command,
+                RenderCommand::DrawText { text, .. } if text == sibling
+            )),
+            "the src segment's popover lists its sibling {sibling:?}"
+        );
+    }
+}

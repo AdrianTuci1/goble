@@ -6,8 +6,16 @@
 //! overflowing tab strip whose `+` stops exactly 30 pt before the window
 //! controls.
 //!
+//! The three breadcrumb scenes open files that live INSIDE the workspace root
+//! (a named `goble/` folder under the fixture tempdir), so the path row is the
+//! workspace-relative segments `build_file_breadcrumbs` really draws at runtime
+//! — not the absolute-path form. The wide and popover scenes show that segmented
+//! row and one folder segment's sibling menu; the narrow scene shows the same
+//! builder's `BreadcrumbTitle` left-clipped fallback, which keeps the file name
+//! on the right.
+//!
 //! Usage: cargo run -p goble-app --example side_panel_polish_preview
-//! Output: docs/design/previews/side-polish-{file,tabs-full,tabs-narrow,search-path-right-clip,breadcrumb-left-clip}-{dark,light}.png
+//! Output: docs/design/previews/side-polish-{file,tabs-full,tabs-narrow,search-path-right-clip,breadcrumb-wide,breadcrumb-popover,breadcrumb-left-clip}-{dark,light}.png
 
 #[path = "../../../crates/goble-ui/examples/composer_preview/raster.rs"]
 mod raster;
@@ -20,7 +28,10 @@ use goble_app::state::{SideTabKind, UiState};
 use goble_app::ui::SearchRow;
 use goble_core::store::Store;
 use goble_desktop_service::{DesktopState, ThreadStore};
-use goble_ui::elements::{AppContext, Element};
+use goble_ui::elements::{AppContext, Element, EventContext};
+use goble_ui::event::DispatchedEvent;
+use goble_ui::geometry::{vec2f, Vector2F};
+use goble_ui::render::RenderCommand;
 use goble_ui::theme::Theme;
 use goble_ui::{ChatFragment, ChatMessage, ChatRole, ConversationEntry};
 
@@ -33,16 +44,20 @@ enum Scene {
     TabsFull,
     TabsNarrow,
     SearchPath,
+    BreadcrumbWide,
+    BreadcrumbPopover,
     BreadcrumbLeft,
 }
 
 impl Scene {
-    fn all() -> [Self; 5] {
+    fn all() -> [Self; 7] {
         [
             Self::File,
             Self::TabsFull,
             Self::TabsNarrow,
             Self::SearchPath,
+            Self::BreadcrumbWide,
+            Self::BreadcrumbPopover,
             Self::BreadcrumbLeft,
         ]
     }
@@ -53,13 +68,31 @@ impl Scene {
             Self::TabsFull => "tabs-full",
             Self::TabsNarrow => "tabs-narrow",
             Self::SearchPath => "search-path-right-clip",
+            Self::BreadcrumbWide => "breadcrumb-wide",
+            Self::BreadcrumbPopover => "breadcrumb-popover",
             Self::BreadcrumbLeft => "breadcrumb-left-clip",
+        }
+    }
+
+    /// What the real File-tab builder draws in this scene. Printed with each
+    /// shot so the evidence names its production path instead of implying a
+    /// synthetic breadcrumb component.
+    fn builder(self) -> Option<&'static str> {
+        match self {
+            Self::BreadcrumbWide | Self::BreadcrumbPopover => Some(
+                "RootView + open_file_tab -> build_file_breadcrumbs (segmented workspace-relative row)",
+            ),
+            Self::BreadcrumbLeft => Some(
+                "RootView + open_file_tab -> build_file_breadcrumbs (BreadcrumbTitle left-clipped fallback)",
+            ),
+            _ => None,
         }
     }
 }
 
 const DEEP_FILE: &str = "extremely_long_breadcrumb_file_name.rs";
 const BREADCRUMB_FILE: &str = "breadcrumb_target.rs";
+const WIDE_FILE: &str = "file_breadcrumbs.rs";
 
 fn deep_file(workspace: &Path, name: &str) -> std::path::PathBuf {
     workspace
@@ -74,9 +107,22 @@ fn deep_file(workspace: &Path, name: &str) -> std::path::PathBuf {
         .join(name)
 }
 
-fn write_workspace() -> anyhow::Result<tempfile::TempDir> {
+/// A shallow enough path for the segmented row to fit a wide File panel.
+fn wide_file(workspace: &Path) -> std::path::PathBuf {
+    workspace
+        .join("apps")
+        .join("desktop")
+        .join("src")
+        .join("ui")
+        .join(WIDE_FILE)
+}
+
+fn write_workspace() -> anyhow::Result<(tempfile::TempDir, PathBuf)> {
     let dir = tempfile::tempdir()?;
-    let root = dir.path();
+    // The workspace root gets a stable name: `crumbs_for` starts the row at
+    // the workspace's own basename, so the shot reads `goble / apps / ...`
+    // instead of a random temp-directory name.
+    let root = dir.path().join("goble");
     std::fs::create_dir_all(root.join("src").join("ui"))?;
     std::fs::create_dir_all(root.join("docs"))?;
     let mut source = String::from(
@@ -91,6 +137,30 @@ fn write_workspace() -> anyhow::Result<tempfile::TempDir> {
     std::fs::write(
         root.join("src").join("ui").join("chrome.rs"),
         "fn chrome() {}\n",
+    )?;
+    // The wide/popover breadcrumb fixture also lives inside the workspace.
+    // Its siblings under `apps/desktop` are what the `src` segment's popover
+    // lists through `entries_of`.
+    let wide_dir = root.join("apps").join("desktop").join("src").join("ui");
+    std::fs::create_dir_all(&wide_dir)?;
+    std::fs::write(
+        wide_dir.join(WIDE_FILE),
+        "//! The File topbar path builder.\nfn breadcrumbs() {}\n",
+    )?;
+    std::fs::write(
+        root.join("apps")
+            .join("desktop")
+            .join("src")
+            .join("main.rs"),
+        "fn main() {}\n",
+    )?;
+    std::fs::write(
+        root.join("apps").join("desktop").join("build.rs"),
+        "fn main() {}\n",
+    )?;
+    std::fs::write(
+        root.join("apps").join("desktop").join("Cargo.toml"),
+        "[package]\nname = \"goble-desktop\"\n",
     )?;
     let deep = root
         .join("projects")
@@ -112,7 +182,7 @@ fn write_workspace() -> anyhow::Result<tempfile::TempDir> {
     )?;
     std::fs::write(root.join("README.md"), "# Side-panel polish\n")?;
     std::fs::write(root.join("docs").join("notes.md"), "# Notes\n")?;
-    Ok(dir)
+    Ok((dir, root))
 }
 
 fn seed(state: &mut UiState, scene: Scene, workspace: &Path) {
@@ -208,8 +278,19 @@ fn seed(state: &mut UiState, scene: Scene, workspace: &Path) {
                 text: "report_generation.rs".to_string(),
             }];
         }
-        // 1680: the File tab's long breadcrumb is one line, clipped from the
-        // left with the file name still at the right edge.
+        // 1684-1686: the same real File-tab breadcrumb builder, wide enough
+        // for the workspace-relative folder segments to stay visible. The
+        // popover scene clicks the real `src` segment so its sibling menu is
+        // the production `PopupMenu` for that crumb.
+        Scene::BreadcrumbWide | Scene::BreadcrumbPopover => {
+            state.side_split_ratio = 0.74;
+            state.open_file_tab(wide_file(workspace).to_string_lossy().to_string());
+            state.side_file_tree_open = false;
+        }
+        // 1680/1684-1686: the File tab's long breadcrumb is one line, clipped
+        // from the left with the file name still at the right edge. The file
+        // is inside the workspace root, so the fallback path is the
+        // workspace-relative label run from the real builder.
         Scene::BreadcrumbLeft => {
             state.side_split_ratio = 0.5;
             state.open_file_tab(
@@ -223,6 +304,33 @@ fn seed(state: &mut UiState, scene: Scene, workspace: &Path) {
     state.ensure_pane_controls();
 }
 
+/// The origin of a topbar label, so a preview click lands on the real segment
+/// instead of a guessed coordinate.
+fn topbar_label_origin(commands: &[RenderCommand], label: &str) -> Option<Vector2F> {
+    commands.iter().find_map(|command| match command {
+        RenderCommand::DrawText { text, origin, .. } if text == label && origin.y < 80.0 => {
+            Some(*origin)
+        }
+        _ => None,
+    })
+}
+
+fn click(root: &mut Box<dyn Element>, app: &AppContext, at: Vector2F) {
+    let mut ctx = EventContext::default();
+    for event in [
+        DispatchedEvent::MouseDown {
+            position: at,
+            button: 0,
+        },
+        DispatchedEvent::MouseUp {
+            position: at,
+            button: 0,
+        },
+    ] {
+        root.dispatch_event(&event, &mut ctx, app);
+    }
+}
+
 fn main() -> anyhow::Result<()> {
     let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/design/previews");
     std::fs::create_dir_all(&out)?;
@@ -231,7 +339,7 @@ fn main() -> anyhow::Result<()> {
         .canonicalize()?;
     let assets = raster::PreviewAssets::load(&assets_dir)?;
     let store_dir = tempfile::tempdir()?;
-    let workspace = write_workspace()?;
+    let (_workspace_dir, workspace) = write_workspace()?;
 
     for (label, theme) in [("dark", Theme::dark()), ("light", Theme::light())] {
         for scene in Scene::all() {
@@ -239,21 +347,43 @@ fn main() -> anyhow::Result<()> {
                 theme: theme.clone(),
                 ..AppContext::default()
             };
-            app.set_window_size(goble_ui::geometry::vec2f(WIDTH, HEIGHT));
+            app.set_window_size(vec2f(WIDTH, HEIGHT));
             let desktop = Arc::new(DesktopState::new(
                 Store::open_in_memory()?,
                 ThreadStore::new(store_dir.path())?,
             ));
             let view = RootView::new(&app, &desktop, None);
-            seed(&mut view.state_rc().borrow_mut(), scene, workspace.path());
+            seed(&mut view.state_rc().borrow_mut(), scene, &workspace);
             let mut root: Box<dyn Element> = Box::new(view);
             let path = out.join(format!("side-polish-{}-{label}.png", scene.name()));
-            // Two frames settle the measured window and the file read; the
-            // third is the shot.
-            raster::render_element_to_png(
-                &assets, &app, &mut root, WIDTH, HEIGHT, 2.0, None, &path,
-            )?;
-            println!("wrote {}", path.display());
+
+            // The popover scene opens the real `src` segment through the event
+            // path, exactly like a click in the app; every other scene is the
+            // plain first frame.
+            let cursor = if matches!(scene, Scene::BreadcrumbPopover) {
+                let first = raster::render_commands(&mut root, vec2f(WIDTH, HEIGHT), &app);
+                let at = topbar_label_origin(&first, "src")
+                    .map(|origin| vec2f(origin.x + 8.0, origin.y + 6.0))
+                    .unwrap_or_else(|| vec2f(WIDTH - 80.0, 70.0));
+                click(&mut root, &app, at);
+                Some(at)
+            } else {
+                None
+            };
+
+            if let Some(cursor) = cursor {
+                raster::render_element_to_png_at(
+                    &assets, &app, &mut root, WIDTH, HEIGHT, 2.0, cursor, None, &path,
+                )?;
+            } else {
+                raster::render_element_to_png(
+                    &assets, &app, &mut root, WIDTH, HEIGHT, 2.0, None, &path,
+                )?;
+            }
+            match scene.builder() {
+                Some(builder) => println!("wrote {} [{builder}]", path.display()),
+                None => println!("wrote {}", path.display()),
+            }
         }
     }
     Ok(())

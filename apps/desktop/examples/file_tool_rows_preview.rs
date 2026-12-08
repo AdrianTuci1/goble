@@ -1,7 +1,8 @@
 //! Headless previews of the static file tool rows and the sticky command body:
-//! read/edit rows with their coloured icons and inline diffstat, the hover path
-//! chip, a scrolled terminal body under its sticky header, and the side panel
-//! file tab opened by the row's real open-file action.
+//! verb-only read/edit rows (no filename or icon), the row hover, a scrolled
+//! terminal body under its sticky header, and the side panel file tab opened by
+//! the row's real open-file action. The file's path/content live in the row's
+//! expanded detail, previewed separately by `tool_action_preview`.
 //!
 //! Usage: cargo run -p goble-app --example file_tool_rows_preview
 //! Output: docs/design/previews/file-tool-rows-*-{dark,light}.png
@@ -206,7 +207,7 @@ fn main() -> anyhow::Result<()> {
             ..AppContext::default()
         };
 
-        // The read and edit rows: icons, names and the inline +N -M.
+        // The read and edit rows: verb-only ACTIONs; no filename or file icon.
         let (mut rows, _) = seeded_view(&app, &desktop, &root, file_calls(&root), false);
         let rows_path = out_dir.join(format!("file-tool-rows-read-edit-{label}.png"));
         raster::render_element_to_png(
@@ -221,10 +222,11 @@ fn main() -> anyhow::Result<()> {
         )?;
         println!("wrote {}", rows_path.display());
 
-        // The same rows under the pointer, with the full-path chip.
+        // The same rows under the pointer. The path is not in the compact row
+        // (and there is no path chip); it stays in the expanded detail.
         let (mut hover, _) = seeded_view(&app, &desktop, &root, file_calls(&root), false);
         let probe = raster::render_commands(&mut hover, window(), &app);
-        let row_origin = origin_of(&probe, "lib.rs").expect("the read row is drawn");
+        let row_origin = origin_of(&probe, "Read file").expect("the read row is drawn");
         let hover_path = out_dir.join(format!("file-tool-rows-hover-{label}.png"));
         raster::render_element_to_png_at(
             &assets,

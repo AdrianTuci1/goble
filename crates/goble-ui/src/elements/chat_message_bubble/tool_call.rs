@@ -12,10 +12,9 @@ use crate::elements::chat_content::{
 };
 use crate::elements::chat_typography;
 use crate::elements::{
-    file_icon_name, resolve_inline_span, Chip, ConstrainedBox, CrossAxisAlignment, EdgeInsets,
-    Element, Empty, EventContext, Expanded, FileTypeIcon, Flex, HoverRow, Icon, InlineText,
-    LayoutContext, MainAxisSize, Padding, PaintContext, Point, SizeConstraint, TextSpan, Tooltip,
-    TurnActivity,
+    resolve_inline_span, Chip, ConstrainedBox, CrossAxisAlignment, EdgeInsets, Element, Empty,
+    EventContext, Expanded, Flex, HoverRow, Icon, InlineText, LayoutContext, MainAxisSize, Padding,
+    PaintContext, Point, SizeConstraint, TextSpan, TurnActivity,
 };
 use crate::event::DispatchedEvent;
 use crate::geometry::{rectf, vec2f, RectF, Vector2F};
@@ -125,17 +124,18 @@ fn tool_row_hover_inset() -> EdgeInsets {
     EdgeInsets::new(6.0, 4.0, 6.0, 0.0)
 }
 
-/// The tool ACTION's one line: short verb + at most one short subject, with a
-/// file's own type icon drawn immediately before its name. The line is measured
-/// once and painted at a fixed height; when it cannot fit the chip's width it is
-/// clipped on the RIGHT, never wrapped or spilled.
+/// The tool ACTION's one line: short verb + at most one short subject. The line
+/// is measured once and painted at a fixed height; when it cannot fit the
+/// chip's width it is clipped on the RIGHT, never wrapped or spilled.
 ///
 /// The contract every row keeps (documented in `docs/design/chat-components.md`):
-/// - the ACTION names what happened, not the payload: `Read file panel.rs`,
-///   `Ran command cargo test`, `Searched TODO`, `Fetched example.com`, `Plan`;
-/// - a file family draws its coloured file-type icon between the verb and the
-///   basename; every other family draws no icon at all;
-/// - the subject is one basename, host or first token — never a full path,
+/// - the ACTION names what happened, not the payload: `Read file`,
+///   `Edited file`, `Ran command cargo test`, `Searched TODO`, `Fetched
+///   example.com`, `Plan`;
+/// - a file family draws no file name, path, icon or content in the compact
+///   row: the verb is the whole ACTION, and the file's details live only in the
+///   EXPANDED detail below it;
+/// - every other subject is one host or first token — never a full path,
 ///   argument object, command or result;
 /// - the EXPANDED detail below the row owns the full path/arguments/command,
 ///   the output/diff/content, stderr, exit code and status.
@@ -147,9 +147,6 @@ pub(super) const TOOL_ACTION_HEIGHT: f32 = TOOL_ROW_FONT_SIZE * TOOL_ROW_LINE_HE
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ToolAction {
     kind: ToolKind,
-    /// The file-type icon a file family draws immediately before its basename.
-    /// Every non-file family leaves this `None`, so no tool glyph leads a row.
-    file_icon: Option<&'static str>,
     verb: String,
     subject: String,
 }
@@ -295,14 +292,6 @@ impl Element for ActionClip {
     }
 }
 
-/// The basename of a path: what a file ACTION names, never the directories.
-fn action_basename(path: &str) -> String {
-    path.rsplit(['/', '\\'])
-        .find(|part| !part.is_empty())
-        .unwrap_or(path)
-        .to_string()
-}
-
 /// The first whitespace-delimited token of a search/query subject.
 fn action_token(text: &str) -> String {
     text.trim()
@@ -361,7 +350,6 @@ fn tool_action(call: &ToolCall, running: bool) -> ToolAction {
     if ChatPlan::is_plan_tool(&call.name) {
         return ToolAction {
             kind: ToolKind::Other,
-            file_icon: None,
             verb: "Plan".to_string(),
             subject: String::new(),
         };
@@ -370,15 +358,6 @@ fn tool_action(call: &ToolCall, running: bool) -> ToolAction {
         serde_json::from_str(&call.arguments).unwrap_or(serde_json::Value::Null);
     let parsed = tool_row(&call.name, &arguments, call.result.as_deref());
     let kind = parsed.kind;
-    let path = argument_str(&arguments, "path").unwrap_or_default();
-    // A file family draws the file's own type icon next to the basename. Every
-    // other family draws no icon at all: the row no longer leads with a
-    // tool-type glyph.
-    let file_icon = matches!(
-        kind,
-        ToolKind::Read | ToolKind::Create | ToolKind::Edit | ToolKind::Delete
-    )
-    .then(|| file_icon_name(path));
     let verb = match kind {
         ToolKind::Read if running => "Reading file",
         ToolKind::Read => "Read file",
@@ -415,10 +394,14 @@ fn tool_action(call: &ToolCall, running: bool) -> ToolAction {
         verb.to_string()
     };
     let subject = match kind {
-        ToolKind::Read | ToolKind::Create | ToolKind::Edit | ToolKind::Delete | ToolKind::List => {
-            action_basename(path)
-        }
-        ToolKind::Skill => parsed.subject.clone(),
+        // A file row is the verb alone. Its name, path and content belong to
+        // the expanded detail, never to the compact chat ACTION.
+        ToolKind::Read
+        | ToolKind::Create
+        | ToolKind::Edit
+        | ToolKind::Delete
+        | ToolKind::List
+        | ToolKind::Skill => String::new(),
         ToolKind::Execute => {
             action_command(argument_str(&arguments, "command").unwrap_or(parsed.subject.as_str()))
         }
@@ -451,7 +434,6 @@ fn tool_action(call: &ToolCall, running: bool) -> ToolAction {
     };
     ToolAction {
         kind,
-        file_icon,
         verb,
         subject,
     }
@@ -2198,12 +2180,6 @@ fn sub_agent_detail(record: &SubAgentRow, model: &str) -> String {
     format!("· {doing}")
 }
 
-/// The file's own coloured type icon, drawn immediately before its basename.
-/// It is the only glyph a file ACTION carries; no tool-type glyph leads a row.
-fn file_action_icon(name: &'static str) -> Box<dyn Element> {
-    FileTypeIcon::new(name).with_size(14.0).finish()
-}
-
 /// A one-line, right-clipped mono line at a fixed height. The expanded command
 /// header uses it so a long command never wraps or spills into its output.
 pub(super) fn clipped_line(child: Box<dyn Element>, height: f32) -> Box<dyn Element> {
@@ -2225,10 +2201,10 @@ fn toggle_call_fold(
     }
 }
 
-/// The tool ACTION: one fixed-height row with the family glyph, the short verb
-/// and at most one short subject, clipped on the right inside the hover chip.
-/// A click advances the call's fold; a file row's click still opens the file,
-/// and its chevron opens the expanded detail without stealing the open action.
+/// The tool ACTION: one fixed-height row with the short verb and, for non-file
+/// families, at most one short subject, clipped on the right inside the hover
+/// chip. A file row is verb-only; its click still opens the file, and its
+/// chevron opens the expanded detail without stealing the open action.
 #[allow(clippy::too_many_arguments)]
 fn tool_action_header(
     call: &ToolCall,
@@ -2260,19 +2236,9 @@ fn tool_action_header(
             .with_fit_content(true)
             .finish()
     };
-    // A file family draws the file's own icon between its verb and basename;
-    // every other family is one text run with no glyph before it. The file icon
-    // is never at the row start.
-    let words: Box<dyn Element> = match action.file_icon {
-        Some(icon) if !action.subject.is_empty() => Flex::row()
-            .with_cross_axis_alignment(CrossAxisAlignment::Center)
-            .with_spacing(6.0)
-            .with_child(text_run(action.verb.clone()))
-            .with_child(file_action_icon(icon))
-            .with_child(text_run(action.subject.clone()))
-            .finish(),
-        _ => text_run(action.line()),
-    };
+    // The ACTION is one plain text run: no tool glyph, and no file chip or
+    // basename (the expanded detail owns those).
+    let words: Box<dyn Element> = text_run(action.line());
     let words = shimmer_if(words, running, spinner_phase, animations);
     let chevron = Chip::flat(disclosure_chevron(
         mode != ToolDisplayMode::Collapsed,
@@ -2325,17 +2291,13 @@ fn tool_action_header(
     } else {
         hover_row = hover_row.with_on_click(toggle_call_fold(fold, key, fallback));
     }
-    let row = hover_row.finish();
-    match path.filter(|_| is_file_action) {
-        Some(path) => Tooltip::new(row, path).finish(),
-        None => row,
-    }
+    hover_row.finish()
 }
 
-/// The row a call draws: its ACTION contract in one fixed line (short verb, at
-/// most one short subject, and a file icon only before a filename), with the
-/// full detail left to the expanded body underneath. A spawn still draws the
-/// child's own card.
+/// The row a call draws: its ACTION contract in one fixed line (short verb; at
+/// most one short subject for a non-file family), with the full detail — a
+/// file's path and content included — left to the expanded body underneath. A
+/// spawn still draws the child's own card.
 pub(super) fn tool_call_header(
     call: &ToolCall,
     key: &str,

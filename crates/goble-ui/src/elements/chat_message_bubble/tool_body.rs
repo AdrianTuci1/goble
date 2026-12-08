@@ -124,11 +124,6 @@ fn request_detail(
             if let Some(path) = path {
                 rows.push(row(path));
             }
-            if kind == ToolKind::Skill {
-                if let Some(skill) = argument_str(arguments, "skill") {
-                    rows.push(row(&format!("skill: {skill}")));
-                }
-            }
             (!rows.is_empty()).then(|| DetailBlock::new("Path", rows))
         }
         ToolKind::WebFetch => {
@@ -153,7 +148,14 @@ fn request_detail(
         ToolKind::Ask => argument_str(arguments, "question")
             .map(|question| DetailBlock::new("Question", vec![row(question)])),
         ToolKind::Skill => {
-            argument_str(arguments, "path").map(|path| DetailBlock::new("Path", vec![row(path)]))
+            let mut rows = Vec::new();
+            if let Some(path) = path {
+                rows.push(row(path));
+            }
+            if let Some(skill) = argument_str(arguments, "skill") {
+                rows.push(row(&format!("skill: {skill}")));
+            }
+            (!rows.is_empty()).then(|| DetailBlock::new("Path", rows))
         }
         ToolKind::UseTool | ToolKind::Other => {
             let rows = argument_rows(arguments, app);

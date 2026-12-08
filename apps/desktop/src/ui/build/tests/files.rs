@@ -379,12 +379,18 @@ fn the_file_find_bar_opens_from_the_topbar_and_highlights_every_match() {
     }
     let size = vec2f(1200.0, 1000.0);
     let commands = render_element(&mut root, size, &app);
-    // The side panel's file topbar magnifier (not the sidebar's search).
+    // The side panel's file topbar magnifier (not the sidebar's search). The
+    // file topbar is its own row below the 44 pt chrome band.
+    let topbar_top = crate::ui::chrome::CHROME_HEIGHT;
+    let topbar_bottom = topbar_top + crate::ui::chrome::SIDE_TAB_TOPBAR_HEIGHT;
     let search = commands
         .iter()
         .find_map(|command| match command {
             RenderCommand::DrawIcon { name, origin, .. }
-                if *name == "search" && origin.x > size.x * 0.55 && origin.y > 35.0 =>
+                if *name == "search"
+                    && origin.x > size.x * 0.55
+                    && origin.y >= topbar_top
+                    && origin.y < topbar_bottom =>
             {
                 Some(*origin)
             }

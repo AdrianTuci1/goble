@@ -60,18 +60,32 @@ fn overview_see_all_opens_the_full_page_and_back_returns() {
     let (mut root, state, _dir) = app_root();
     seed_overview_live(&state);
     let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+    let section_y = |title: &str| {
+        commands.iter().find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. } if text == title => Some(origin.y),
+            _ => None,
+        })
+    };
+    let side_questions_y = section_y("Side Questions").expect("the Side Questions header");
+    let background_tasks_y = section_y("Background Tasks").unwrap_or(f32::INFINITY);
+    // Target the Side Questions section's See all explicitly: the first
+    // See all can belong to another populated section (Artifacts).
     let see_all = commands
         .iter()
         .find_map(|command| match command {
-            RenderCommand::DrawText { text, origin, .. } if text == "See all" => {
+            RenderCommand::DrawText { text, origin, .. }
+                if text == "See all"
+                    && origin.y > side_questions_y
+                    && origin.y < background_tasks_y =>
+            {
                 Some((*origin, *origin + vec2f(10.0, 5.0)))
             }
             _ => None,
         })
-        .expect("the side-questions See all");
-    // Click the first See all (the side questions) to prove the click
-    // opens the full list; then open the 50-task section for the scroll
-    // assertion, since six questions fit in the panel without scrolling.
+        .expect("the Side Questions See all");
+    // Click the Side Questions See all to prove the click opens that full
+    // list; then open the 50-task section for the scroll assertion, since six
+    // questions fit in the panel without scrolling.
     click(&mut root, &app, see_all.1);
     let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
     let texts = drawn_texts(&commands);
@@ -699,10 +713,11 @@ fn overview_see_all_turns_to_ink_without_a_background() {
     );
 }
 
-/// 641: the search field is the pinned header: scrolling the rows below it
-/// leaves the search where it was and only moves the list.
+/// HO: the side-panel search header is not pinned. The wheel scrolls the
+/// whole launcher, so the search row travels with the list instead of
+/// staying fixed at the top of the panel.
 #[test]
-fn overview_search_header_stays_pinned_while_the_list_scrolls() {
+fn overview_search_header_scrolls_with_the_list() {
     let app = AppContext::default();
     let (mut root, state, _dir) = app_root();
     seed_overview_live(&state);
@@ -713,8 +728,8 @@ fn overview_search_header_stays_pinned_while_the_list_scrolls() {
         s.overview_expanded_sections
             .insert("background-tasks".to_string());
     }
-    // A short window makes the folded launcher taller than the panel, so
-    // the pinned-header behaviour is observable with the last-four lists.
+    // A short window makes the launcher taller than the panel, so the
+    // scrolling header is observable with the last-four lists.
     let list_size = vec2f(1200.0, 560.0);
     let commands = render_element(&mut root, list_size, &app);
     let search_y = commands
@@ -725,7 +740,7 @@ fn overview_search_header_stays_pinned_while_the_list_scrolls() {
             }
             _ => None,
         })
-        .expect("the pinned search field");
+        .expect("the search field");
     let question_y = commands
         .iter()
         .find_map(|command| match command {
@@ -760,18 +775,15 @@ fn overview_search_header_stays_pinned_while_the_list_scrolls() {
         "the list really scrolled"
     );
     let commands = render_element(&mut root, list_size, &app);
-    let search_after = commands
-        .iter()
-        .find_map(|command| match command {
-            RenderCommand::DrawText { text, origin, .. } if text == "Search or enter a URL" => {
-                Some(origin.y)
-            }
-            _ => None,
-        })
-        .expect("the pinned search field after the scroll");
+    let search_after = commands.iter().find_map(|command| match command {
+        RenderCommand::DrawText { text, origin, .. } if text == "Search or enter a URL" => {
+            Some(origin.y)
+        }
+        _ => None,
+    });
     assert!(
-        (search_after - search_y).abs() < 0.01,
-        "the search header stays at {search_y}, was {search_after}"
+        search_after.is_none_or(|after| after < search_y - 10.0),
+        "the search header scrolls with the list instead of staying at {search_y}: {search_after:?}"
     );
     let question_after = commands
         .iter()
@@ -784,7 +796,7 @@ fn overview_search_header_stays_pinned_while_the_list_scrolls() {
         .expect("the same row after the scroll");
     assert!(
         question_after < question_y - 10.0,
-        "the list moved under the fixed header ({question_y} -> {question_after})"
+        "the list moved with the wheel ({question_y} -> {question_after})"
     );
 }
 
@@ -793,14 +805,19 @@ fn overview_search_header_stays_pinned_while_the_list_scrolls() {
 #[test]
 fn the_overview_popover_lists_its_sections_and_paints_above_the_body() {
     let app = AppContext::default();
-    let (mut root, state, _dir) = app_root();
-    {
-        let mut s = state.borrow_mut();
-        s.right_sidebar_open = true;
-        *s.chrome_overview_open.borrow_mut() = true;
-    }
-    state.borrow_mut().side_tabs = vec![SideTabKind::Overview];
-    state.borrow_mut().active_side_tab = 0;
+    let (mut root, state, dir, desktop) = app_root_for_with_desktop(&app);
+    // The fixture now has a real artifact; only the sections with nothing to
+    // show are omitted, while the populated Artifacts section renders.
+    seed_artifact_conversation(
+        &state,
+        &desktop,
+        dir.path(),
+        &[(
+            "populated.md",
+            "# Populated overview artifact\n\nThe document body.\n",
+        )],
+    );
+    *state.borrow_mut().chrome_overview_open.borrow_mut() = true;
     let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
     let texts: Vec<&str> = commands
         .iter()
@@ -809,21 +826,35 @@ fn the_overview_popover_lists_its_sections_and_paints_above_the_body() {
             _ => None,
         })
         .collect();
-    for expected in ["Overview", "Review", "Files", "Terminal"] {
+    for expected in [
+        "Overview",
+        "Review",
+        "Files",
+        "Terminal",
+        "Artifacts",
+        "Populated overview artifact",
+    ] {
         assert!(
             texts.iter().any(|text| *text == expected),
             "the Overview popover draws {expected:?}: {texts:?}"
         );
     }
-    assert!(
-        !texts.iter().any(|text| *text == "Workflows"
-            || *text == "Background Tasks"
-            || *text == "Subagents"
-            || *text == "Artifacts"
-            || *text == "Side Questions"
-            || *text == "No workflows"),
-        "empty sections are omitted entirely: {texts:?}"
-    );
+    for absent in [
+        "Workflows",
+        "Subagents",
+        "Background Tasks",
+        "Side Questions",
+        "No workflows",
+        "No subagents",
+        "No background tasks",
+        "No side questions",
+        "No artifacts",
+    ] {
+        assert!(
+            !texts.iter().any(|text| *text == absent),
+            "the genuinely empty section/placeholder {absent:?} is omitted: {texts:?}"
+        );
+    }
     let review = commands
         .iter()
         .position(

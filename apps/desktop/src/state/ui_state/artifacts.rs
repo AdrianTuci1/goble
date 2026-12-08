@@ -588,6 +588,27 @@ fn markdown_files_in(root: &Path) -> Vec<PathBuf> {
     found
 }
 
+/// The path an artifact row shows: workspace-relative `.goble/...`, never the
+/// absolute path used to open the file. The workspace may be spelled
+/// differently from the canonical path stored in the record (symlinks), so
+/// compare canonical forms and fall back to the stable `.goble` root.
+fn artifact_display_path(path: &Path, workspace: Option<&Path>) -> String {
+    let relative = workspace.and_then(|workspace| {
+        let workspace =
+            std::fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
+        path.strip_prefix(&workspace).ok().map(Path::to_path_buf)
+    });
+    let relative = relative.or_else(|| {
+        path.components()
+            .position(|component| component.as_os_str() == ".goble")
+            .map(|index| path.components().skip(index).collect::<PathBuf>())
+    });
+    match relative {
+        Some(relative) => relative.to_string_lossy().replace('\\', "/"),
+        None => crate::state::display_path(&path.to_string_lossy()),
+    }
+}
+
 /// Read one real file into the row the section draws. `previous` supplies the
 /// creation time when the filesystem does not report one, so a re-read never
 /// changes a document's "created" stamp.
@@ -610,10 +631,7 @@ fn read_artifact(
     });
     let created = created.unwrap_or(modified);
     let path_string = path.to_string_lossy().into_owned();
-    let display_path = match workspace.and_then(|workspace| path.strip_prefix(workspace).ok()) {
-        Some(relative) => relative.to_string_lossy().into_owned(),
-        None => crate::state::display_path(&path_string),
-    };
+    let display_path = artifact_display_path(path, workspace);
     let document = read_document_text(path, metadata.len());
     let title = document
         .as_deref()
@@ -851,6 +869,24 @@ mod tests {
         assert_eq!(first_heading("```\n# fenced\n```\nbody"), None);
     }
 
+    #[test]
+    fn the_artifact_row_keeps_the_relative_dot_goble_display_path() {
+        assert_eq!(
+            artifact_display_path(
+                Path::new("/tmp/workspace/.goble/report.md"),
+                Some(Path::new("/tmp/workspace"))
+            ),
+            ".goble/report.md"
+        );
+        // Even without a workspace (or through a symlinked spelling), the
+        // stable `.goble` root keeps the row relative; the open path is
+        // untouched and stays absolute.
+        assert_eq!(
+            artifact_display_path(Path::new("/elsewhere/.goble/report.md"), None),
+            ".goble/report.md"
+        );
+    }
+
     /// A harness document under `<workspace>/.goble` is tied to the
     /// conversation by its write call. Removing the file removes the artifact:
     /// the list never keeps a path the disk no longer has.
@@ -911,6 +947,14 @@ mod tests {
         assert_eq!(records.len(), 1, "only the written document is listed");
         assert_eq!(records[0].title, "Outside Report");
         assert_eq!(records[0].source, ArtifactSource::AgentWrite);
+        assert_eq!(
+            records[0].display_path, ".goble/outside.md",
+            "the row keeps the workspace-relative .goble path"
+        );
+        assert!(
+            Path::new(&records[0].path).is_absolute(),
+            "the open path stays absolute while the row is relative"
+        );
         assert!(
             records.iter().all(|record| record.title != "Project Notes"),
             "ordinary workspace Markdown is not an artifact"

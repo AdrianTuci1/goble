@@ -98,7 +98,7 @@ pub fn build_model_dialog(
     let dispatch = actions.settings.dispatch.clone();
     Dialog::new(panel)
         .with_open(true)
-        .with_width(560.0)
+        .with_width(720.0)
         .with_close_on_escape(true)
         .with_on_close(move || (dispatch.borrow_mut())(SettingsAction::RequestCloseModel))
         .finish()

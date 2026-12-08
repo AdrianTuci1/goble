@@ -1101,6 +1101,17 @@ fn hint_line(app: &goble_ui::elements::AppContext, text: &str) -> Box<dyn Elemen
         .finish()
 }
 
+/// The mode switch's own hint is a single line: the copy is clipped rather than
+/// allowed to push the form down.
+fn one_line_hint(app: &goble_ui::elements::AppContext, text: &str) -> Box<dyn Element> {
+    Text::new(text.to_string())
+        .with_font_size(12.0)
+        .with_line_height(1.4)
+        .with_max_lines(1)
+        .with_color(app.theme.color(ColorToken::Muted))
+        .finish()
+}
+
 fn error_line(app: &goble_ui::elements::AppContext, text: &str) -> Box<dyn Element> {
     Text::new(text.to_string())
         .with_font_size(12.0)
@@ -1321,11 +1332,13 @@ fn render_provider_form(
     .finish();
     children.push(mode_switch);
     children.push(gap(8.0));
-    children.push(hint_line(
+    children.push(one_line_hint(
         app,
         match form.mode {
-            ModelAddMode::Catalog => "Pick OpenAI, Anthropic, Kimi, or another provider from the built-in catalog and enter its API key.",
-            ModelAddMode::Custom => "Connect a relay, a self-hosted server, or any other OpenAI-, Anthropic-, or Gemini-compatible endpoint by its base URL, protocol, and models.",
+            ModelAddMode::Catalog => "Pick an installed provider and enter its API key.",
+            ModelAddMode::Custom => {
+                "Connect any OpenAI-, Anthropic- or Gemini-compatible endpoint by its base URL."
+            }
         },
     ));
     if let Some(reason) = match form.mode {
@@ -1549,8 +1562,6 @@ fn render_provider_form(
         form.hidden,
         busy,
     ));
-    children.push(gap(22.0));
-    children.push(model_footer(app, actions, editing, busy));
 
     let body = Flex::column()
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
@@ -1564,6 +1575,8 @@ fn render_provider_form(
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch);
     panel = panel.with_child(Expanded::new(scroll).finish());
+    panel = panel.with_child(gap(18.0));
+    panel = panel.with_child(model_footer(app, actions, editing, busy));
     Container::new(panel.finish())
         .with_padding(EdgeInsets::uniform(24.0))
         .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
@@ -1582,18 +1595,26 @@ fn render_model_rows(
     let busy = form.busy;
     let mut children: Vec<Box<dyn Element>> = Vec::new();
     children.push(
-        Flex::row()
-            .with_main_axis_size(MainAxisSize::Max)
-            .with_main_axis_alignment(MainAxisAlignment::SpaceBetween)
-            .with_cross_axis_alignment(CrossAxisAlignment::Center)
-            .with_child(field_label(app, "Models"))
-            .with_child(
-                Text::new(format!("{} model(s)", form.models.len()))
+        Container::new(
+            Flex::row()
+                .with_main_axis_size(MainAxisSize::Max)
+                .with_main_axis_alignment(MainAxisAlignment::SpaceBetween)
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_child(field_label(app, "Models"))
+                .with_child(
+                    Text::new(if form.models.len() == 1 {
+                        "1 model".to_string()
+                    } else {
+                        format!("{} models", form.models.len())
+                    })
                     .with_font_size(12.0)
                     .with_color(app.theme.color(ColorToken::Muted))
                     .finish(),
-            )
-            .finish(),
+                )
+                .finish(),
+        )
+        .with_padding(EdgeInsets::new(0.0, 0.0, 12.0, 0.0))
+        .finish(),
     );
     children.push(gap(8.0));
     children.push(hint_line(
@@ -1737,6 +1758,7 @@ fn render_model_rows(
             .with_child(top.finish())
             .with_child(
                 Flex::row()
+                    .with_main_axis_size(MainAxisSize::Max)
                     .with_spacing(12.0)
                     .with_cross_axis_alignment(CrossAxisAlignment::Start)
                     .with_child(Expanded::new(id_block).finish())
@@ -1745,6 +1767,7 @@ fn render_model_rows(
             )
             .with_child(
                 Flex::row()
+                    .with_main_axis_size(MainAxisSize::Max)
                     .with_spacing(12.0)
                     .with_cross_axis_alignment(CrossAxisAlignment::Start)
                     .with_child(Expanded::new(context_block).finish())
@@ -1950,6 +1973,7 @@ fn render_fetch_picker(
     );
     let _ = ModelFormField::ApiKey;
     let body = Flex::column()
+        .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
         .with_children(children)
         .finish();

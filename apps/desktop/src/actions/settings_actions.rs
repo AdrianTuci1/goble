@@ -2614,11 +2614,15 @@ fn save_model_form(state: &mut UiState, desktop: Option<&Arc<DesktopState>>) {
         set(&mut ops, "input_types", ConfigValue::StrArray(inputs));
         set(&mut ops, "order", ConfigValue::Int(*index as i64));
         set(&mut ops, "hidden", ConfigValue::Bool(form.hidden));
-        set(
-            &mut ops,
-            "api_key_env",
-            ConfigValue::Str(form.api_key_env.trim().to_string()),
-        );
+        if form.api_key_env.trim().is_empty() {
+            unset(&mut ops, "api_key_env");
+        } else {
+            set(
+                &mut ops,
+                "api_key_env",
+                ConfigValue::Str(form.api_key_env.trim().to_string()),
+            );
+        }
         if let Some(key) = &api_key {
             if key.is_empty() {
                 unset(&mut ops, "api_key");

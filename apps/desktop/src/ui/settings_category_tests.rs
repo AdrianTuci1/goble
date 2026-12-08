@@ -553,6 +553,10 @@ fn the_search_matches_schema_rows() {
 /// A minimal HTTP/1.1 server that answers every request with a model list, so
 /// the provider probe is a real network round trip to a local socket.
 fn mock_models_server() -> (u16, Arc<AtomicUsize>) {
+    mock_models_server_body(r#"{"object":"list","data":[{"id":"mock-model","object":"model"}]}"#)
+}
+
+fn mock_models_server_body(body: &'static str) -> (u16, Arc<AtomicUsize>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
     let port = listener.local_addr().expect("addr").port();
     let hits = Arc::new(AtomicUsize::new(0));
@@ -563,7 +567,6 @@ fn mock_models_server() -> (u16, Arc<AtomicUsize>) {
             let mut buffer = [0u8; 8192];
             let _ = stream.read(&mut buffer);
             counter.fetch_add(1, Ordering::SeqCst);
-            let body = r#"{"object":"list","data":[{"id":"mock-model","object":"model"}]}"#;
             let response = format!(
                 "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                 body.len()
@@ -578,49 +581,90 @@ fn mock_models_server() -> (u16, Arc<AtomicUsize>) {
 /// Add a provider through the form, save it to the file, and probe it against
 /// the local mock endpoint: the round trip is real and the row reports it.
 #[test]
-fn a_model_is_added_saved_and_tested_against_a_mock_endpoint() {
+fn a_third_party_provider_saves_multiple_models_and_tests_the_endpoint() {
     let runtime = tokio::runtime::Runtime::new().expect("test runtime");
     let _entered = runtime.enter();
     let fixture = Fixture::new(SEEDED_CONFIG);
     let (port, hits) = mock_models_server();
     let base_url = format!("http://127.0.0.1:{port}");
     fixture.dispatch(SettingsAction::NewModel);
-    assert!(matches!(
-        fixture.state.borrow().settings.form,
-        Some(SettingsForm::Model(_))
+    fixture.dispatch(SettingsAction::ModelSetCatalogProvider(
+        "openai".to_string(),
     ));
-    for (id, value) in [
-        ("model-form.slug", "mock-provider"),
-        ("model-form.model_id", "mock-model"),
-        ("model-form.name", "Mock Provider"),
-        ("model-form.base_url", base_url.as_str()),
-        ("model-form.api_key", "test-key"),
+    for action in [
+        SettingsAction::ModelFormText {
+            field: crate::ui::settings::state::ModelFormField::BaseUrl,
+            value: base_url,
+        },
+        SettingsAction::ModelFormText {
+            field: crate::ui::settings::state::ModelFormField::ApiKey,
+            value: "sk-preview".to_string(),
+        },
+        SettingsAction::ModelRowText {
+            index: 0,
+            field: crate::ui::settings::state::ModelRowField::Id,
+            value: "mock-model".to_string(),
+        },
+        SettingsAction::ModelRowText {
+            index: 0,
+            field: crate::ui::settings::state::ModelRowField::Name,
+            value: "Mock One".to_string(),
+        },
+        SettingsAction::ModelRowText {
+            index: 0,
+            field: crate::ui::settings::state::ModelRowField::ContextWindow,
+            value: "128000".to_string(),
+        },
+        SettingsAction::ModelRowText {
+            index: 0,
+            field: crate::ui::settings::state::ModelRowField::MaxOutputTokens,
+            value: "4096".to_string(),
+        },
+        SettingsAction::ModelRowAdd,
+        SettingsAction::ModelRowText {
+            index: 1,
+            field: crate::ui::settings::state::ModelRowField::Id,
+            value: "mock-model-2".to_string(),
+        },
+        SettingsAction::ModelRowText {
+            index: 1,
+            field: crate::ui::settings::state::ModelRowField::Name,
+            value: "Mock Two".to_string(),
+        },
+        SettingsAction::SaveModelForm,
     ] {
-        fixture.dispatch(SettingsAction::SetDraft {
-            id: id.to_string(),
-            value: value.to_string(),
-        });
+        fixture.dispatch(action);
     }
-    fixture.dispatch(SettingsAction::SaveModelForm);
     let text = fixture.text();
-    assert!(text.contains("[model.mock-provider]"), "{text}");
-    assert!(text.contains("base_url = \"http://127.0.0.1:"), "{text}");
+    assert!(text.contains("[model.openai]"), "{text}");
+    assert!(text.contains("[model.openai-mock-model-2]"), "{text}");
+    assert_eq!(text.matches("provider = \"openai\"").count(), 2, "{text}");
+    assert_eq!(
+        text.matches("api_key = \"sk-preview\"").count(),
+        2,
+        "{text}"
+    );
+    assert!(text.contains("protocol = \"openai-completions\""), "{text}");
     assert!(text.contains("model = \"mock-model\""), "{text}");
+    assert!(text.contains("model = \"mock-model-2\""), "{text}");
+    assert!(text.contains("order = 1"), "{text}");
+    assert!(text.contains("context_window = 128000"), "{text}");
     assert!(
         text.contains("this comment is the file's own documentation"),
         "{text}"
     );
-    // The saved provider appears on the page.
+    // Both provider rows are drawn on the page.
     let commands = fixture.drawn_text(SettingsCategory::Providers);
     assert!(
-        commands
-            .iter()
-            .any(|text| text.contains("Mock Provider") || text == "Mock Provider"),
+        commands.iter().any(|text| text.contains("Mock One")),
         "{commands:?}"
     );
-    // Test it: a real HTTP request to the mock server, and the report reaches
-    // the row's status line.
-    fixture.dispatch(SettingsAction::TestModel("mock-provider".to_string()));
+    assert!(
+        commands.iter().any(|text| text.contains("Mock Two")),
+        "{commands:?}"
+    );
+    // Test the provider against the local socket: a real HTTP round trip.
+    fixture.dispatch(SettingsAction::TestModel("openai".to_string()));
     assert!(
         hits.load(Ordering::SeqCst) >= 1,
         "the probe reached the mock server"
@@ -629,46 +673,32 @@ fn a_model_is_added_saved_and_tested_against_a_mock_endpoint() {
     let (kind, line) = state
         .settings
         .test_results
-        .get("model.mock-provider")
+        .get("model.openai")
         .expect("the probe result is stored")
         .clone();
     assert_eq!(kind, StatusKind::Success, "{line}");
     assert!(line.contains("connected"), "{line}");
 }
 
-/// Editing a provider keeps its inline key when the form's key field is left
-/// empty: the redacted projection never hands the key back, so an empty save
-/// must not delete it.
+/// Editing a provider keeps its inline key when the key field is left empty:
+/// the redacted projection never hands the key back, so an empty save must not
+/// delete it.
 #[test]
 fn editing_a_model_keeps_its_key_when_the_field_is_empty() {
     let fixture = Fixture::new(SEEDED_CONFIG);
-    fixture.dispatch(SettingsAction::NewModel);
-    for (id, value) in [
-        ("model-form.slug", "kept-key"),
-        ("model-form.base_url", "https://example.invalid"),
-        ("model-form.api_key", "sk-keep-me"),
-    ] {
-        fixture.dispatch(SettingsAction::SetDraft {
-            id: id.to_string(),
-            value: value.to_string(),
-        });
-    }
-    fixture.dispatch(SettingsAction::SaveModelForm);
-    assert!(fixture.text().contains("api_key = \"sk-keep-me\""));
-    // Edit the display name only, leaving the key field empty.
-    fixture.dispatch(SettingsAction::EditModel("kept-key".to_string()));
-    fixture.dispatch(SettingsAction::SetDraft {
-        id: "model-form.name".to_string(),
+    fixture.dispatch(SettingsAction::EditModel("seeded".to_string()));
+    fixture.dispatch(SettingsAction::ModelRowText {
+        index: 0,
+        field: crate::ui::settings::state::ModelRowField::Name,
         value: "Renamed".to_string(),
     });
     fixture.dispatch(SettingsAction::SaveModelForm);
     let text = fixture.text();
     assert!(text.contains("name = \"Renamed\""), "{text}");
-    assert!(text.contains("api_key = \"sk-keep-me\""), "{text}");
+    assert!(text.contains("api_key = \"sk-seeded\""), "{text}");
+    assert!(text.contains("provider = \"seeded\""), "{text}");
 }
 
-/// The form's Test button probes the endpoint before anything is saved, so a
-/// bad URL is caught before it reaches the file.
 #[test]
 fn the_model_form_probes_before_saving() {
     let runtime = tokio::runtime::Runtime::new().expect("test runtime");
@@ -770,7 +800,8 @@ fn the_models_list_reuses_the_environment_list_geometry() {
 /// right-side form. Its fields are the same `ModelForm` fields, validation
 /// leaves it open with the error inline, and a successful add closes it.
 #[test]
-fn add_model_is_a_centered_modal_with_inline_validation_and_save() {
+fn add_model_is_a_centered_modal_with_modes_inline_validation_and_save() {
+    use crate::ui::settings::state::{ModelFormField, ModelRowField};
     let fixture = Fixture::new(SEEDED_CONFIG);
     fixture.dispatch(SettingsAction::NewModel);
     {
@@ -784,12 +815,12 @@ fn add_model_is_a_centered_modal_with_inline_validation_and_save() {
         assert!(pages::form_section(&state.settings).is_some());
     }
 
-    // Open: title, fields and Cancel/Add footer are drawn by the modal.
+    // Open: both modes, their hint, the provider form and the footer.
     let app = AppContext::default();
     let state = fixture.state.borrow();
     let actions = fixture.actions();
     let mut modal = pages::render_model_modal(&app, &state.settings, &actions);
-    let commands = render_element(&mut modal, vec2f(560.0, 1000.0), &app);
+    let commands = render_element(&mut modal, vec2f(700.0, 1000.0), &app);
     let texts: Vec<String> = commands
         .iter()
         .filter_map(|command| match command {
@@ -797,30 +828,37 @@ fn add_model_is_a_centered_modal_with_inline_validation_and_save() {
             _ => None,
         })
         .collect();
-    for needle in ["Add model", "Slug", "Model id", "Base URL", "Cancel"] {
+    for needle in [
+        "Add model provider",
+        "Third-party model provider",
+        "Custom model API",
+        "Provider",
+        "API key",
+        "Models",
+        "Create provider",
+        "Cancel",
+    ] {
         assert!(
             texts.iter().any(|text| text == needle),
             "the modal draws {needle:?}: {texts:?}"
         );
     }
-
-    // Validation: an empty slug keeps the modal open and shows the error in it.
     drop(state);
+
+    // The custom form cannot proceed without an ID or a model: Save keeps the
+    // modal open and draws both sentences under their fields.
+    fixture.dispatch(SettingsAction::ModelSetMode(1));
     fixture.dispatch(SettingsAction::SaveModelForm);
     {
         let state = fixture.state.borrow();
-        assert!(matches!(state.settings.form, Some(SettingsForm::Model(_))));
-        assert!(
-            state
-                .settings
-                .status
-                .as_ref()
-                .is_some_and(|(kind, _)| *kind == StatusKind::Error),
-            "an empty slug is a validation error"
-        );
+        let Some(SettingsForm::Model(form)) = state.settings.form.as_ref() else {
+            panic!("validation keeps the modal open");
+        };
+        assert!(form.errors.contains_key("provider_id"), "{:?}", form.errors);
+        assert!(form.errors.contains_key("models"), "{:?}", form.errors);
         let actions = fixture.actions();
         let mut modal = pages::render_model_modal(&app, &state.settings, &actions);
-        let commands = render_element(&mut modal, vec2f(560.0, 1000.0), &app);
+        let commands = render_element(&mut modal, vec2f(700.0, 1000.0), &app);
         let texts: Vec<String> = commands
             .iter()
             .filter_map(|command| match command {
@@ -829,24 +867,35 @@ fn add_model_is_a_centered_modal_with_inline_validation_and_save() {
             })
             .collect();
         assert!(
-            texts.iter().any(|text| text.contains("needs a slug")),
-            "the modal shows the validation error: {texts:?}"
+            texts
+                .iter()
+                .any(|text| text.contains("provider needs an ID")),
+            "the field error is drawn: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|text| text.contains("at least one model")),
+            "the models error is drawn: {texts:?}"
         );
     }
 
-    // Saving a valid draft closes the modal and writes the model table.
+    // A valid custom provider writes its table and closes the modal.
     for action in [
         SettingsAction::ModelFormText {
-            field: crate::ui::settings::state::ModelFormField::Slug,
+            field: ModelFormField::ProviderId,
             value: "modal-model".to_string(),
         },
         SettingsAction::ModelFormText {
-            field: crate::ui::settings::state::ModelFormField::BaseUrl,
-            value: "https://modal.example.invalid".to_string(),
+            field: ModelFormField::BaseUrl,
+            value: "https://modal.example.invalid/v1".to_string(),
         },
         SettingsAction::ModelFormText {
-            field: crate::ui::settings::state::ModelFormField::ApiKey,
+            field: ModelFormField::ApiKey,
             value: "sk-modal".to_string(),
+        },
+        SettingsAction::ModelRowText {
+            index: 0,
+            field: ModelRowField::Id,
+            value: "modal-chat".to_string(),
         },
         SettingsAction::SaveModelForm,
     ] {
@@ -857,14 +906,15 @@ fn add_model_is_a_centered_modal_with_inline_validation_and_save() {
     drop(state);
     let text = fixture.text();
     assert!(text.contains("[model.modal-model]"), "{text}");
+    assert!(text.contains("provider = \"modal-model\""), "{text}");
+    assert!(text.contains("model = \"modal-chat\""), "{text}");
     assert!(
-        text.contains("base_url = \"https://modal.example.invalid\""),
+        text.contains("base_url = \"https://modal.example.invalid/v1\""),
         "{text}"
     );
+    assert!(text.contains("api_key = \"sk-modal\""), "{text}");
 }
 
-/// HG 1606: dismissing a clean overlay closes it; a dirty one asks before
-/// discarding, and Escape/outside press come through the same request.
 #[test]
 fn dismissing_a_dirty_model_overlay_confirms_before_discarding() {
     let fixture = Fixture::new(SEEDED_CONFIG);
@@ -918,6 +968,472 @@ fn dismissing_a_dirty_model_overlay_confirms_before_discarding() {
         "Discard closes the overlay without writing"
     );
     assert!(!fixture.text().contains("dirty"));
+}
+
+/// The mode switch keeps each form's draft and refuses to move while a save or
+/// discovery is in flight. Editing a provider locks the mode to its own kind.
+#[test]
+fn the_model_mode_switch_keeps_both_drafts_and_locks_while_busy() {
+    use crate::ui::settings::state::{ModelAddMode, ModelFormField, ModelRowField};
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    fixture.dispatch(SettingsAction::NewModel);
+    fixture.dispatch(SettingsAction::ModelSetCatalogProvider(
+        "anthropic".to_string(),
+    ));
+    fixture.dispatch(SettingsAction::ModelFormText {
+        field: ModelFormField::BaseUrl,
+        value: "https://anthropic.example".to_string(),
+    });
+    fixture.dispatch(SettingsAction::ModelFormText {
+        field: ModelFormField::ApiKey,
+        value: "sk-ant-draft".to_string(),
+    });
+    fixture.dispatch(SettingsAction::ModelRowText {
+        index: 0,
+        field: ModelRowField::Id,
+        value: "claude-draft".to_string(),
+    });
+    // The custom form starts empty and gets its own values.
+    fixture.dispatch(SettingsAction::ModelSetMode(1));
+    for action in [
+        SettingsAction::ModelFormText {
+            field: ModelFormField::ProviderId,
+            value: "acme-draft".to_string(),
+        },
+        SettingsAction::ModelFormText {
+            field: ModelFormField::BaseUrl,
+            value: "https://acme.example/v1".to_string(),
+        },
+        SettingsAction::ModelFormText {
+            field: ModelFormField::ApiKey,
+            value: "sk-acme-draft".to_string(),
+        },
+        SettingsAction::ModelRowText {
+            index: 0,
+            field: ModelRowField::Id,
+            value: "acme-chat".to_string(),
+        },
+    ] {
+        fixture.dispatch(action);
+    }
+    {
+        let state = fixture.state.borrow();
+        let Some(SettingsForm::Model(form)) = state.settings.form.as_ref() else {
+            panic!("form open");
+        };
+        assert_eq!(form.mode, ModelAddMode::Custom);
+        assert_eq!(form.provider_id, "acme-draft");
+        assert_eq!(form.models[0].id, "acme-chat");
+    }
+    // Back to the catalog: the Anthropic draft is still there.
+    fixture.dispatch(SettingsAction::ModelSetMode(0));
+    {
+        let state = fixture.state.borrow();
+        let Some(SettingsForm::Model(form)) = state.settings.form.as_ref() else {
+            panic!("form open");
+        };
+        assert_eq!(form.mode, ModelAddMode::Catalog);
+        assert_eq!(form.catalog_provider, "anthropic");
+        assert_eq!(form.base_url, "https://anthropic.example");
+        assert_eq!(form.api_key, "sk-ant-draft");
+        assert_eq!(form.models[0].id, "claude-draft");
+    }
+    // And forward: the custom draft survives as well.
+    fixture.dispatch(SettingsAction::ModelSetMode(1));
+    {
+        let state = fixture.state.borrow();
+        let Some(SettingsForm::Model(form)) = state.settings.form.as_ref() else {
+            panic!("form open");
+        };
+        assert_eq!(form.provider_id, "acme-draft");
+        assert_eq!(form.base_url, "https://acme.example/v1");
+        assert_eq!(form.models[0].id, "acme-chat");
+    }
+    // Busy locks the switch.
+    {
+        let mut state = fixture.state.borrow_mut();
+        if let Some(SettingsForm::Model(form)) = state.settings.form.as_mut() {
+            form.busy = true;
+        }
+    }
+    fixture.dispatch(SettingsAction::ModelSetMode(0));
+    {
+        let state = fixture.state.borrow();
+        let Some(SettingsForm::Model(form)) = state.settings.form.as_ref() else {
+            panic!("form open");
+        };
+        assert_eq!(form.mode, ModelAddMode::Custom, "the busy switch is locked");
+    }
+}
+
+/// Duplicate non-empty model ids are rejected under the second row; an empty id
+/// does not count, so a provider with only empty rows cannot be saved.
+#[test]
+fn duplicate_and_empty_model_ids_are_rejected() {
+    use crate::ui::settings::state::{ModelFormField, ModelRowField};
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    fixture.dispatch(SettingsAction::NewModel);
+    fixture.dispatch(SettingsAction::ModelSetMode(1));
+    for action in [
+        SettingsAction::ModelFormText {
+            field: ModelFormField::ProviderId,
+            value: "dup-provider".to_string(),
+        },
+        SettingsAction::ModelFormText {
+            field: ModelFormField::BaseUrl,
+            value: "https://dup.example/v1".to_string(),
+        },
+        SettingsAction::ModelFormText {
+            field: ModelFormField::ApiKey,
+            value: "sk-dup".to_string(),
+        },
+        SettingsAction::ModelRowText {
+            index: 0,
+            field: ModelRowField::Id,
+            value: "duplicate-id".to_string(),
+        },
+        SettingsAction::ModelRowAdd,
+        SettingsAction::ModelRowText {
+            index: 1,
+            field: ModelRowField::Id,
+            value: "duplicate-id".to_string(),
+        },
+        SettingsAction::SaveModelForm,
+    ] {
+        fixture.dispatch(action);
+    }
+    {
+        let state = fixture.state.borrow();
+        let Some(SettingsForm::Model(form)) = state.settings.form.as_ref() else {
+            panic!("duplicate id keeps the form open");
+        };
+        assert_eq!(
+            form.errors.get("model.1.id").map(String::as_str),
+            Some("Model ID must be unique.")
+        );
+    }
+    // Empty ids do not count as models.
+    fixture.dispatch(SettingsAction::ModelRowDelete(1));
+    fixture.dispatch(SettingsAction::ModelRowText {
+        index: 0,
+        field: ModelRowField::Id,
+        value: String::new(),
+    });
+    fixture.dispatch(SettingsAction::SaveModelForm);
+    {
+        let state = fixture.state.borrow();
+        let Some(SettingsForm::Model(form)) = state.settings.form.as_ref() else {
+            panic!("an empty model list keeps the form open");
+        };
+        assert!(form.errors.contains_key("models"), "{:?}", form.errors);
+    }
+    // Fill a unique id and the save lands.
+    fixture.dispatch(SettingsAction::ModelRowText {
+        index: 0,
+        field: ModelRowField::Id,
+        value: "unique-id".to_string(),
+    });
+    fixture.dispatch(SettingsAction::SaveModelForm);
+    let text = fixture.text();
+    assert!(text.contains("[model.dup-provider]"), "{text}");
+    assert!(text.contains("model = \"unique-id\""), "{text}");
+}
+
+/// Fetch available models is a real request against the form's endpoint; its
+/// reply opens the searchable picker and only Update list changes the rows.
+#[test]
+fn fetch_models_opens_a_searchable_picker_and_copies_metadata() {
+    use crate::ui::settings::state::{ModelFormField, ModelRowField};
+    let runtime = tokio::runtime::Runtime::new().expect("test runtime");
+    let _entered = runtime.enter();
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    let (port, hits) = mock_models_server_body(
+        r#"{"object":"list","data":[
+            {"id":"alpha","name":"Alpha","context_window":128000,"max_completion_tokens":4096,"input_modalities":["text","image"]},
+            {"id":"beta","name":"Beta"},
+            {"id":"beta","name":"Beta duplicate"},
+            {"id":"gamma","name":"Gamma","context_window":256000}
+        ]}"#,
+    );
+    let base = format!("http://127.0.0.1:{port}/v1");
+    fixture.dispatch(SettingsAction::NewModel);
+    fixture.dispatch(SettingsAction::ModelSetMode(1));
+    for action in [
+        SettingsAction::ModelFormText {
+            field: ModelFormField::ProviderId,
+            value: "fetchy".to_string(),
+        },
+        SettingsAction::ModelFormText {
+            field: ModelFormField::BaseUrl,
+            value: base.clone(),
+        },
+        SettingsAction::ModelFormText {
+            field: ModelFormField::ApiKey,
+            value: "sk-fetch".to_string(),
+        },
+        SettingsAction::ModelRowDelete(0),
+        SettingsAction::ModelFetchModels,
+    ] {
+        fixture.dispatch(action);
+    }
+    assert!(
+        hits.load(Ordering::SeqCst) >= 1,
+        "discovery hit the endpoint"
+    );
+    {
+        let state = fixture.state.borrow();
+        let Some(SettingsForm::Model(form)) = state.settings.form.as_ref() else {
+            panic!("form open");
+        };
+        let fetch = form.fetch.as_ref().expect("the picker is open");
+        assert!(fetch.picker_open);
+        assert_eq!(
+            fetch
+                .candidates
+                .iter()
+                .map(|c| c.id.as_str())
+                .collect::<Vec<_>>(),
+            ["alpha", "beta", "gamma"],
+            "duplicate ids appear once"
+        );
+        assert_eq!(fetch.picked.len(), 3, "an empty list starts all checked");
+        assert!(form.models.is_empty(), "nothing was auto-written");
+    }
+    // Search narrows the visible candidates; Deselect all affects only those.
+    fixture.dispatch(SettingsAction::ModelFetchSearch("beta".to_string()));
+    fixture.dispatch(SettingsAction::ModelFetchDeselectAll);
+    {
+        let state = fixture.state.borrow();
+        let Some(SettingsForm::Model(form)) = state.settings.form.as_ref() else {
+            panic!("form open");
+        };
+        let fetch = form.fetch.as_ref().expect("picker open");
+        assert!(!fetch.picked.contains("beta"));
+        assert!(fetch.picked.contains("alpha"));
+        assert!(fetch.picked.contains("gamma"));
+    }
+    fixture.dispatch(SettingsAction::ModelFetchSelectAll);
+    fixture.dispatch(SettingsAction::ModelFetchSearch(String::new()));
+    fixture.dispatch(SettingsAction::ModelFetchApply);
+    {
+        let state = fixture.state.borrow();
+        let Some(SettingsForm::Model(form)) = state.settings.form.as_ref() else {
+            panic!("form open");
+        };
+        assert!(form.fetch.is_none(), "Update list closes the picker");
+        assert_eq!(
+            form.models
+                .iter()
+                .map(|row| row.id.as_str())
+                .collect::<Vec<_>>(),
+            ["alpha", "beta", "gamma"]
+        );
+        assert_eq!(form.models[0].name, "Alpha");
+        assert_eq!(form.models[0].context_window, "128000");
+        assert_eq!(form.models[0].max_output_tokens, "4096");
+        assert!(form.models[0].input_types.contains(&"image".to_string()));
+    }
+    // Save writes the provider's three models.
+    fixture.dispatch(SettingsAction::SaveModelForm);
+    let text = fixture.text();
+    assert!(text.contains("provider = \"fetchy\""), "{text}");
+    assert_eq!(text.matches("provider = \"fetchy\"").count(), 3, "{text}");
+    assert!(text.contains("model = \"alpha\""), "{text}");
+}
+
+/// Updating the list cannot empty a non-empty configured list: an empty list
+/// means "serve the provider catalog", so removing every row would restore all.
+#[test]
+fn fetch_update_cannot_empty_a_non_empty_model_list() {
+    use crate::ui::settings::state::{ModelFormField, ModelRowField};
+    let runtime = tokio::runtime::Runtime::new().expect("test runtime");
+    let _entered = runtime.enter();
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    let (port, _hits) =
+        mock_models_server_body(r#"{"object":"list","data":[{"id":"alpha"},{"id":"beta"}]}"#);
+    fixture.dispatch(SettingsAction::NewModel);
+    fixture.dispatch(SettingsAction::ModelSetMode(1));
+    for action in [
+        SettingsAction::ModelFormText {
+            field: ModelFormField::ProviderId,
+            value: "keep-one".to_string(),
+        },
+        SettingsAction::ModelFormText {
+            field: ModelFormField::BaseUrl,
+            value: format!("http://127.0.0.1:{port}/v1"),
+        },
+        SettingsAction::ModelFormText {
+            field: ModelFormField::ApiKey,
+            value: "sk-keep".to_string(),
+        },
+        SettingsAction::ModelRowText {
+            index: 0,
+            field: ModelRowField::Id,
+            value: "alpha".to_string(),
+        },
+        SettingsAction::ModelFetchModels,
+        SettingsAction::ModelFetchDeselectAll,
+        SettingsAction::ModelFetchApply,
+    ] {
+        fixture.dispatch(action);
+    }
+    let state = fixture.state.borrow();
+    let Some(SettingsForm::Model(form)) = state.settings.form.as_ref() else {
+        panic!("form open");
+    };
+    assert!(
+        form.fetch.is_some(),
+        "the blocked update leaves the picker open"
+    );
+    assert_eq!(form.models.len(), 1, "the configured row was not removed");
+    assert!(
+        form.status
+            .as_ref()
+            .is_some_and(|(_, text)| text.contains("Keep at least one model")),
+        "{:?}",
+        form.status
+    );
+}
+
+/// A custom Gemini endpoint requires a key before discovery or creation, and
+/// both the stored protocol id and the discovered metadata survive the save.
+#[test]
+fn custom_gemini_requires_a_key_and_saves_the_protocol_id() {
+    use crate::ui::settings::state::{ModelFormField, ModelRowField};
+    let runtime = tokio::runtime::Runtime::new().expect("test runtime");
+    let _entered = runtime.enter();
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    let (port, hits) = mock_models_server_body(
+        r#"{"models":[{"name":"models/gemini-2.5-pro","displayName":"Gemini 2.5 Pro","inputTokenLimit":1048576,"outputTokenLimit":65536}]}"#,
+    );
+    let base = format!("http://127.0.0.1:{port}");
+    fixture.dispatch(SettingsAction::NewModel);
+    fixture.dispatch(SettingsAction::ModelSetMode(1));
+    for action in [
+        SettingsAction::ModelFormText {
+            field: ModelFormField::ProviderId,
+            value: "gem".to_string(),
+        },
+        SettingsAction::ModelFormText {
+            field: ModelFormField::BaseUrl,
+            value: base.clone(),
+        },
+        SettingsAction::ModelSetProtocol(3),
+        SettingsAction::ModelRowText {
+            index: 0,
+            field: ModelRowField::Id,
+            value: "gem-old".to_string(),
+        },
+        // No key: discovery is blocked before any request.
+        SettingsAction::ModelFetchModels,
+    ] {
+        fixture.dispatch(action);
+    }
+    assert_eq!(hits.load(Ordering::SeqCst), 0, "no request without a key");
+    {
+        let state = fixture.state.borrow();
+        let Some(SettingsForm::Model(form)) = state.settings.form.as_ref() else {
+            panic!("form open");
+        };
+        assert_eq!(
+            form.status.as_ref().map(|(_, text)| text.as_str()),
+            Some("Gemini API requires an API key before discovery.")
+        );
+    }
+    fixture.dispatch(SettingsAction::SaveModelForm);
+    {
+        let state = fixture.state.borrow();
+        let Some(SettingsForm::Model(form)) = state.settings.form.as_ref() else {
+            panic!("form open");
+        };
+        assert!(
+            form.errors
+                .get("api_key")
+                .is_some_and(|text| text.contains("Gemini API requires")),
+            "{:?}",
+            form.errors
+        );
+    }
+    // With a key, discovery runs and the picker offers the metadata.
+    fixture.dispatch(SettingsAction::ModelFormText {
+        field: ModelFormField::ApiKey,
+        value: "sk-gem".to_string(),
+    });
+    fixture.dispatch(SettingsAction::ModelFetchModels);
+    assert!(hits.load(Ordering::SeqCst) >= 1);
+    {
+        let state = fixture.state.borrow();
+        let Some(SettingsForm::Model(form)) = state.settings.form.as_ref() else {
+            panic!("form open");
+        };
+        let fetch = form.fetch.as_ref().expect("picker open");
+        assert_eq!(fetch.candidates[0].id, "gemini-2.5-pro");
+        assert_eq!(fetch.candidates[0].name.as_deref(), Some("Gemini 2.5 Pro"));
+        assert_eq!(fetch.candidates[0].context_window, Some(1_048_576));
+        assert_eq!(fetch.candidates[0].max_output_tokens, Some(65_536));
+    }
+    // The configured gem-old row starts unchecked; pick Gemini and update.
+    fixture.dispatch(SettingsAction::ModelFetchToggle(
+        "gemini-2.5-pro".to_string(),
+    ));
+    fixture.dispatch(SettingsAction::ModelFetchApply);
+    fixture.dispatch(SettingsAction::SaveModelForm);
+    let text = fixture.text();
+    assert!(
+        text.contains("protocol = \"google-generative-ai\""),
+        "{text}"
+    );
+    assert!(text.contains("model = \"gem-old\""), "{text}");
+    assert!(text.contains("model = \"gemini-2.5-pro\""), "{text}");
+    assert!(text.contains("context_window = 1048576"), "{text}");
+    assert!(text.contains("max_completion_tokens = 65536"), "{text}");
+}
+
+/// A syntactically invalid URL blocks discovery and creation before the network
+/// or the file is touched.
+#[test]
+fn invalid_base_url_blocks_discovery_and_creation() {
+    use crate::ui::settings::state::{ModelFormField, ModelRowField};
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    fixture.dispatch(SettingsAction::NewModel);
+    fixture.dispatch(SettingsAction::ModelSetMode(1));
+    for action in [
+        SettingsAction::ModelFormText {
+            field: ModelFormField::ProviderId,
+            value: "bad-url".to_string(),
+        },
+        SettingsAction::ModelFormText {
+            field: ModelFormField::BaseUrl,
+            value: "http://".to_string(),
+        },
+        SettingsAction::ModelFormText {
+            field: ModelFormField::ApiKey,
+            value: "sk-bad".to_string(),
+        },
+        SettingsAction::ModelRowText {
+            index: 0,
+            field: ModelRowField::Id,
+            value: "model".to_string(),
+        },
+        SettingsAction::ModelFetchModels,
+        SettingsAction::SaveModelForm,
+    ] {
+        fixture.dispatch(action);
+    }
+    {
+        let state = fixture.state.borrow();
+        let Some(SettingsForm::Model(form)) = state.settings.form.as_ref() else {
+            panic!("invalid URL keeps the form open");
+        };
+        assert!(
+            form.errors
+                .get("base_url")
+                .is_some_and(|text| text.contains("valid HTTP or HTTPS")),
+            "{:?}",
+            form.errors
+        );
+    }
+    assert_eq!(fixture.text(), SEEDED_CONFIG, "nothing was written");
 }
 
 // ---------------------------------------------------------------------------

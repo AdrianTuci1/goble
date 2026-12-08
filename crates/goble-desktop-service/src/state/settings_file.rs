@@ -39,9 +39,7 @@ use goble_core::config::{
     ConfigFile, ConfigOp, ConfigProblem, ConfigRevision, ConfigValue, ConfigView, FieldError,
     HostView, McpView, ModelView,
 };
-use goble_core::harness::{
-    harness_by_id, status, status_with_version, HarnessStatus, HARNESSES,
-};
+use goble_core::harness::{harness_by_id, status, status_with_version, HarnessStatus, HARNESSES};
 use goble_core::hosts::HostEntry;
 use goble_core::llm::{probe_model, ProbeReport};
 use goble_core::mcp_manager::{import_store_mcp_once, MCP_PROBE_TIMEOUT};
@@ -73,6 +71,14 @@ pub struct ModelDraft {
     pub max_completion_tokens: Option<u32>,
     pub context_window: Option<u64>,
     pub hidden: Option<bool>,
+    /// The provider route. `Some("")` removes it (a legacy table).
+    pub provider: Option<String>,
+    /// The wire protocol id. `Some("")` removes it.
+    pub protocol: Option<String>,
+    /// Disclosed input modalities. `Some(vec![])` removes the key.
+    pub input_types: Option<Vec<String>>,
+    /// The row's order inside its provider.
+    pub order: Option<u32>,
     /// Also write `[models] default = slug`.
     pub set_default: bool,
 }
@@ -86,6 +92,9 @@ pub struct ModelProbeDraft {
     pub api_key: Option<String>,
     pub api_key_env: Option<String>,
     pub provider_hint: Option<String>,
+    /// The wire protocol the form currently shows. This is what the discovery
+    /// request speaks before anything is saved.
+    pub protocol: Option<String>,
 }
 
 /// A `[harness.<id>]` override edit. `None` keeps the current value; an empty
@@ -103,7 +112,9 @@ pub struct HarnessDraft {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum McpTransportDraft {
-    Http { url: String },
+    Http {
+        url: String,
+    },
     Stdio {
         command: String,
         args: Vec<String>,
@@ -239,10 +250,10 @@ impl DesktopState {
                 }),
             Err(error) => {
                 let path = editor.path(file);
-                let mut view =
-                    ConfigView::empty(file, &path, ConfigRevision::missing());
+                let mut view = ConfigView::empty(file, &path, ConfigRevision::missing());
                 view.mode = file_mode(&path);
-                view.problems.push(ConfigProblem::new("", error.to_string()));
+                view.problems
+                    .push(ConfigProblem::new("", error.to_string()));
                 view
             }
         }
@@ -311,7 +322,29 @@ impl DesktopState {
         set_or_unset(&mut ops, &["model", slug, "name"], &draft.name);
         set_or_unset(&mut ops, &["model", slug, "base_url"], &draft.base_url);
         set_or_unset(&mut ops, &["model", slug, "api_key"], &draft.api_key);
-        set_or_unset(&mut ops, &["model", slug, "api_key_env"], &draft.api_key_env);
+        set_or_unset(
+            &mut ops,
+            &["model", slug, "api_key_env"],
+            &draft.api_key_env,
+        );
+        set_or_unset(&mut ops, &["model", slug, "provider"], &draft.provider);
+        set_or_unset(&mut ops, &["model", slug, "protocol"], &draft.protocol);
+        if let Some(inputs) = &draft.input_types {
+            if inputs.is_empty() {
+                ops.push(ConfigOp::unset(&["model", slug, "input_types"]));
+            } else {
+                ops.push(ConfigOp::set(
+                    &["model", slug, "input_types"],
+                    ConfigValue::StrArray(inputs.clone()),
+                ));
+            }
+        }
+        if let Some(order) = draft.order {
+            ops.push(ConfigOp::set(
+                &["model", slug, "order"],
+                ConfigValue::Int(order as i64),
+            ));
+        }
         if let Some(tokens) = draft.max_completion_tokens {
             ops.push(ConfigOp::set(
                 &["model", slug, "max_completion_tokens"],
@@ -362,7 +395,10 @@ impl DesktopState {
     ) -> Result<ConfigView, ConfigError> {
         let slug = slug.trim();
         if slug.is_empty() {
-            return Err(invalid(&["models", "default"], "the default model cannot be blank"));
+            return Err(invalid(
+                &["models", "default"],
+                "the default model cannot be blank",
+            ));
         }
         self.apply_setting_ops(
             ConfigFile::Config,
@@ -397,6 +433,10 @@ impl DesktopState {
             max_completion_tokens: None,
             context_window: None,
             hidden: None,
+            provider: draft.provider_hint.clone(),
+            protocol: draft.protocol.clone(),
+            input_types: None,
+            order: None,
         };
         block_on(probe_model(&entry, draft.provider_hint.as_deref()))?
             .map_err(|error| error.to_string())
@@ -493,11 +533,7 @@ impl DesktopState {
                     ConfigValue::Str(url.to_string()),
                 ));
             }
-            McpTransportDraft::Stdio {
-                command,
-                args,
-                env,
-            } => {
+            McpTransportDraft::Stdio { command, args, env } => {
                 let command = command.trim();
                 if command.is_empty() {
                     return Err(invalid(
@@ -552,7 +588,8 @@ impl DesktopState {
         let Some(server) = config.mcp_servers.get(name) else {
             return Err(format!("there is no [mcp_servers.{name}] declaration"));
         };
-        self.mcp_manager.probe_declaration(server, MCP_PROBE_TIMEOUT)
+        self.mcp_manager
+            .probe_declaration(server, MCP_PROBE_TIMEOUT)
     }
 
     // --- hosts ------------------------------------------------------------
@@ -658,7 +695,11 @@ impl DesktopState {
             .load(ConfigFile::Hosts)
             .map_err(|error| error.to_string())?;
         let hosts = document.typed_hosts().map_err(|error| error.to_string())?;
-        let Some(host) = hosts.valid_hosts().into_iter().find(|host| host.name == name) else {
+        let Some(host) = hosts
+            .valid_hosts()
+            .into_iter()
+            .find(|host| host.name == name)
+        else {
             return Err(format!("there is no saved host named {name}"));
         };
         let mut command = tokio::process::Command::new("ssh");
@@ -739,14 +780,20 @@ impl DesktopState {
                 | Ok(goble_core::config::ImportOutcome::NothingToImport) => {}
                 Err(error) => {
                     log::warn!("app-settings import skipped: {error}");
-                    self.emit("settings:error", serde_json::json!({ "message": error.to_string() }));
+                    self.emit(
+                        "settings:error",
+                        serde_json::json!({ "message": error.to_string() }),
+                    );
                 }
             }
             match import_store_mcp_once(&editor, &store) {
                 Ok(_) => {}
                 Err(error) => {
                     log::warn!("mcp declaration import skipped: {error}");
-                    self.emit("settings:error", serde_json::json!({ "message": error.to_string() }));
+                    self.emit(
+                        "settings:error",
+                        serde_json::json!({ "message": error.to_string() }),
+                    );
                 }
             }
         }
@@ -908,7 +955,8 @@ impl DesktopState {
     ) -> Result<ConfigView, ConfigError> {
         match file {
             ConfigFile::Config => {
-                let environment = editor.and_then(|editor| editor.load(ConfigFile::Environment).ok());
+                let environment =
+                    editor.and_then(|editor| editor.load(ConfigFile::Environment).ok());
                 let hosts = editor.and_then(|editor| editor.load(ConfigFile::Hosts).ok());
                 Ok(redacted_view(
                     document,
@@ -1020,10 +1068,7 @@ mod tests {
         let after = state
             .apply_setting_ops(
                 ConfigFile::Config,
-                &[ConfigOp::set(
-                    &["app", "vim_mode"],
-                    ConfigValue::Bool(true),
-                )],
+                &[ConfigOp::set(&["app", "vim_mode"], ConfigValue::Bool(true))],
                 Some(&before.revision),
             )
             .expect("write");
@@ -1095,7 +1140,10 @@ mod tests {
             .find(|model| model.slug == "kimi")
             .expect("listed");
         assert!(model.api_key.set, "the view says a key is configured");
-        assert_eq!(model.api_key_source, goble_core::config::ApiKeySource::Inline);
+        assert_eq!(
+            model.api_key_source,
+            goble_core::config::ApiKeySource::Inline
+        );
         assert_eq!(view.sections.default_model.as_deref(), Some("kimi"));
 
         // An edit that does not touch the masked key keeps it.
@@ -1157,7 +1205,12 @@ mod tests {
             )
             .expect("disable");
         assert!(!view.sections.mcp[0].enabled);
-        assert!(state.store.lock().list_mcp_servers().expect("rows").is_empty());
+        assert!(state
+            .store
+            .lock()
+            .list_mcp_servers()
+            .expect("rows")
+            .is_empty());
 
         state
             .delete_mcp_config("penpot", Some(&view.revision))
@@ -1184,7 +1237,10 @@ mod tests {
         assert_eq!(view.revision.hash.len(), 64);
         let text = read(&dir, "config.toml");
         assert!(text.contains("[harness.codex]"), "{text}");
-        assert!(text.contains("command = \"/usr/local/bin/codex\""), "{text}");
+        assert!(
+            text.contains("command = \"/usr/local/bin/codex\""),
+            "{text}"
+        );
         let codex = state
             .list_harnesses()
             .into_iter()
@@ -1212,7 +1268,10 @@ mod tests {
             )
             .expect("add host");
         assert_eq!(view.sections.hosts.len(), 1);
-        assert_eq!(view.sections.hosts[0].target_line(), "deploy@prod.example.com:2222");
+        assert_eq!(
+            view.sections.hosts[0].target_line(),
+            "deploy@prod.example.com:2222"
+        );
         let text = read(&dir, "hosts.toml");
         assert!(text.starts_with("# Saved SSH hosts"), "{text}");
         assert!(text.contains("[[hosts]]"), "{text}");
@@ -1382,7 +1441,10 @@ LOG_LEVEL = \"info\"
                 settings_events(&events).is_empty(),
                 "round {round}: a read emitted a settings event: {events:?}"
             );
-            assert!(events.is_empty(), "round {round}: a read emitted any event: {events:?}");
+            assert!(
+                events.is_empty(),
+                "round {round}: a read emitted any event: {events:?}"
+            );
         }
         assert!(bus.take_events().is_empty(), "the queue grew across reads");
     }
@@ -1410,20 +1472,28 @@ LOG_LEVEL = \"info\"
             .filter(|(name, _)| name == "settings:changed")
             .collect();
         assert_eq!(changed.len(), 1, "exactly one change event: {events:?}");
-        assert_eq!(changed[0].1["file"], serde_json::json!("config"), "{events:?}");
+        assert_eq!(
+            changed[0].1["file"],
+            serde_json::json!("config"),
+            "{events:?}"
+        );
         assert_eq!(
             changed[0].1["revision"]["hash"],
             serde_json::json!(after.revision.hash),
             "the event carries the revision the view now holds: {events:?}"
         );
         assert!(
-            !events.iter().any(|(name, _)| name == "settings:file-changed"),
+            !events
+                .iter()
+                .any(|(name, _)| name == "settings:file-changed"),
             "our own write is not an external change: {events:?}"
         );
 
         // The read the UI does in response must stay silent (no feedback loop).
         bus.take_events();
-        state.reload_settings_file(ConfigFile::Config).expect("read after write");
+        state
+            .reload_settings_file(ConfigFile::Config)
+            .expect("read after write");
         assert!(settings_events(&bus.events()).is_empty());
     }
 
@@ -1445,13 +1515,18 @@ LOG_LEVEL = \"info\"
             .expect("write environment");
         let events = bus.take_events();
         assert_eq!(
-            events.iter().filter(|(name, _)| name == "settings:changed").count(),
+            events
+                .iter()
+                .filter(|(name, _)| name == "settings:changed")
+                .count(),
             1,
             "{events:?}"
         );
         // The refresh the write triggers reads the file back; it is silent.
         bus.take_events();
-        state.reload_settings_file(ConfigFile::Environment).expect("read");
+        state
+            .reload_settings_file(ConfigFile::Environment)
+            .expect("read");
         assert!(settings_events(&bus.events()).is_empty());
     }
 
@@ -1481,7 +1556,10 @@ LOG_LEVEL = \"info\"
         assert_eq!(file_changed[0].1["file"], serde_json::json!("config"));
         assert_eq!(file_changed[0].1["external"], serde_json::json!(true));
         assert_eq!(
-            events.iter().filter(|(name, _)| name == "settings:changed").count(),
+            events
+                .iter()
+                .filter(|(name, _)| name == "settings:changed")
+                .count(),
             1,
             "one change notice: {events:?}"
         );

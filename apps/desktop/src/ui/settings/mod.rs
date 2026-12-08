@@ -44,8 +44,10 @@ pub mod state;
 
 pub use model::{PageModel, RowModel, SectionModel};
 pub use state::{
-    ConnectorForm, HostForm, ModelForm, SettingsAction, SettingsActions, SettingsForm,
-    SettingsNotice, SettingsRegion, SettingsUiState, StatusKind,
+    CatalogDraft, CatalogProvider, ConnectorForm, CustomDraft, HostForm, ModelAddMode,
+    ModelCandidate, ModelFetchState, ModelForm, ModelFormField, ModelProtocol, ModelRowDraft,
+    ModelRowField, SettingsAction, SettingsActions, SettingsForm, SettingsNotice, SettingsRegion,
+    SettingsUiState, StatusKind, INSTALLED_PROVIDERS,
 };
 
 use std::cell::RefCell;

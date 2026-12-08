@@ -36,6 +36,9 @@ pub enum ProbeBackend {
     OpenAi,
     Anthropic,
     Ollama,
+    /// Gemini's `generativelanguage` API: `GET {base}/v1beta/models` with the
+    /// key in `x-goog-api-key`.
+    Gemini,
 }
 
 impl ProbeBackend {
@@ -45,12 +48,49 @@ impl ProbeBackend {
             ProbeBackend::OpenAi => "openai",
             ProbeBackend::Anthropic => "anthropic",
             ProbeBackend::Ollama => "ollama",
+            ProbeBackend::Gemini => "gemini",
         }
     }
 
-    /// Pick the backend the way the resolver does: an explicit provider hint
-    /// wins, otherwise the configured `base_url` decides, and a plain custom
-    /// endpoint is treated as OpenAI-compatible.
+    /// The backend a stored protocol id names. `None` when the id is one this
+    /// build does not know, so the caller can fall back to the provider/base
+    /// URL rule.
+    pub fn for_protocol_id(protocol: &str) -> Option<Self> {
+        match protocol.trim().to_ascii_lowercase().as_str() {
+            "openai-completions" | "openai-responses" => Some(ProbeBackend::OpenAi),
+            "anthropic-messages" => Some(ProbeBackend::Anthropic),
+            "google-generative-ai" | "gemini" => Some(ProbeBackend::Gemini),
+            _ => None,
+        }
+    }
+
+    /// Pick the backend the way the resolver does: a stored protocol wins,
+    /// then an explicit provider hint, otherwise the configured `base_url`
+    /// decides, and a plain custom endpoint is treated as OpenAI-compatible.
+    pub fn for_protocol(
+        protocol: Option<&str>,
+        provider_hint: Option<&str>,
+        base_url: Option<&str>,
+    ) -> Self {
+        if let Some(backend) = protocol
+            .map(str::trim)
+            .filter(|protocol| !protocol.is_empty())
+            .and_then(Self::for_protocol_id)
+        {
+            return backend;
+        }
+        if let Some(backend) = provider_hint
+            .map(str::trim)
+            .filter(|hint| !hint.is_empty())
+            .and_then(Self::for_protocol_id)
+        {
+            return backend;
+        }
+        Self::for_model(provider_hint, base_url)
+    }
+
+    /// Pick the backend from a provider hint and a base URL. Kept as the
+    /// documented URL rule the resolver uses when no protocol is stored.
     pub fn for_model(provider_hint: Option<&str>, base_url: Option<&str>) -> Self {
         match provider_hint
             .map(str::trim)
@@ -68,6 +108,8 @@ impl ProbeBackend {
         let base = base_url.unwrap_or_default().to_ascii_lowercase();
         if base.contains("anthropic") {
             ProbeBackend::Anthropic
+        } else if base.contains("generativelanguage") || base.contains("googleapis") {
+            ProbeBackend::Gemini
         } else if base.contains("ollama") || base.contains(":11434") {
             ProbeBackend::Ollama
         } else {
@@ -90,8 +132,27 @@ pub struct ProbeReport {
     pub latency_ms: u64,
     /// The model ids the endpoint listed (capped).
     pub models: Vec<String>,
+    /// The same list with whatever metadata the provider disclosed, in the
+    /// same order. The fetch picker adopts these values.
+    #[serde(default)]
+    pub details: Vec<DiscoveredModel>,
     /// What the settings row shows: the count, the HTTP error, or a note.
     pub note: String,
+}
+
+/// One model a discovery request returned. Everything but the id is
+/// best-effort: providers disagree about which metadata they list.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiscoveredModel {
+    pub id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub context_window: Option<u64>,
+    #[serde(default)]
+    pub max_output_tokens: Option<u32>,
+    #[serde(default)]
+    pub input_types: Vec<String>,
 }
 
 impl ProbeReport {
@@ -135,7 +196,11 @@ pub async fn probe_model(
     model: &ModelConfig,
     provider_hint: Option<&str>,
 ) -> Result<ProbeReport, ProbeError> {
-    let backend = ProbeBackend::for_model(provider_hint, model.base_url.as_deref());
+    let backend = ProbeBackend::for_protocol(
+        model.protocol.as_deref(),
+        provider_hint,
+        model.base_url.as_deref(),
+    );
     let url = models_url(backend, provider_hint, model.base_url.as_deref());
     let key = probe_key(model);
     if backend != ProbeBackend::Ollama && key.is_none() {
@@ -170,6 +235,14 @@ pub fn models_url(
             }
         }
         ProbeBackend::OpenAi => format!("{base}/models"),
+        ProbeBackend::Gemini => {
+            let base = base.strip_suffix("/models").unwrap_or(base);
+            if base.ends_with("/v1") || base.ends_with("/v1beta") || base.ends_with("/v1alpha") {
+                format!("{base}/models")
+            } else {
+                format!("{base}/v1beta/models")
+            }
+        }
     }
 }
 
@@ -177,6 +250,7 @@ fn default_base(backend: ProbeBackend, provider_hint: Option<&str>) -> &'static 
     match backend {
         ProbeBackend::Anthropic => "https://api.anthropic.com",
         ProbeBackend::Ollama => "http://localhost:11434",
+        ProbeBackend::Gemini => "https://generativelanguage.googleapis.com/v1beta",
         ProbeBackend::OpenAi => match provider_hint
             .map(str::trim)
             .map(str::to_ascii_lowercase)
@@ -227,6 +301,10 @@ async fn probe(
                 .header("x-api-key", key)
                 .header("anthropic-version", "2023-06-01");
         }
+        ProbeBackend::Gemini => {
+            let key = key.ok_or(ProbeError::MissingCredential)?;
+            request = request.header("x-goog-api-key", key);
+        }
         ProbeBackend::Ollama => {}
     }
 
@@ -250,11 +328,13 @@ async fn probe(
             status: Some(status.as_u16()),
             latency_ms,
             models: Vec::new(),
+            details: Vec::new(),
             note: format!("HTTP {} · {}", status.as_u16(), snippet(&body)),
         });
     }
 
-    let models = parse_models(backend, &body)?;
+    let details = parse_models(backend, &body)?;
+    let models: Vec<String> = details.iter().map(|model| model.id.clone()).collect();
     let note = if models.is_empty() {
         "the endpoint answered but listed no models".to_string()
     } else {
@@ -267,6 +347,7 @@ async fn probe(
         status: Some(status.as_u16()),
         latency_ms,
         models,
+        details,
         note,
     })
 }
@@ -283,11 +364,12 @@ fn snippet(body: &str) -> String {
     short.replace('\n', " ")
 }
 
-fn parse_models(backend: ProbeBackend, body: &str) -> Result<Vec<String>, ProbeError> {
+fn parse_models(backend: ProbeBackend, body: &str) -> Result<Vec<DiscoveredModel>, ProbeError> {
     let value: serde_json::Value = serde_json::from_str(body)
         .map_err(|error| ProbeError::UnexpectedBody(error.to_string()))?;
     let entries = match backend {
         ProbeBackend::Ollama => value.get("models").and_then(|value| value.as_array()),
+        ProbeBackend::Gemini => value.get("models").and_then(|value| value.as_array()),
         ProbeBackend::OpenAi | ProbeBackend::Anthropic => {
             value.get("data").and_then(|value| value.as_array())
         }
@@ -296,21 +378,155 @@ fn parse_models(backend: ProbeBackend, body: &str) -> Result<Vec<String>, ProbeE
         return Err(ProbeError::UnexpectedBody(snippet(body)));
     };
     let mut models = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
     for entry in entries {
-        let name = match backend {
-            ProbeBackend::Ollama => entry.get("name").and_then(|value| value.as_str()),
+        let mut model = match backend {
+            ProbeBackend::Ollama => {
+                let id = entry
+                    .get("name")
+                    .or_else(|| entry.get("model"))
+                    .and_then(|value| value.as_str());
+                DiscoveredModel {
+                    id: id.unwrap_or_default().to_string(),
+                    name: entry
+                        .get("name")
+                        .and_then(|value| value.as_str())
+                        .map(str::to_string),
+                    ..DiscoveredModel::default()
+                }
+            }
+            ProbeBackend::Gemini => {
+                let raw = entry
+                    .get("name")
+                    .or_else(|| entry.get("id"))
+                    .and_then(|value| value.as_str())
+                    .unwrap_or_default();
+                let id = raw.strip_prefix("models/").unwrap_or(raw).to_string();
+                DiscoveredModel {
+                    id,
+                    name: entry
+                        .get("displayName")
+                        .or_else(|| entry.get("display_name"))
+                        .and_then(|value| value.as_str())
+                        .map(str::to_string),
+                    context_window: number(entry, &["inputTokenLimit", "contextWindow"]),
+                    max_output_tokens: number(entry, &["outputTokenLimit", "maxOutputTokens"])
+                        .map(|value| value as u32),
+                    input_types: modalities(entry),
+                }
+            }
             ProbeBackend::OpenAi | ProbeBackend::Anthropic => {
-                entry.get("id").and_then(|value| value.as_str())
+                let id = entry
+                    .get("id")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or_default();
+                DiscoveredModel {
+                    id: id.to_string(),
+                    name: entry
+                        .get("display_name")
+                        .or_else(|| entry.get("name"))
+                        .and_then(|value| value.as_str())
+                        .map(str::to_string),
+                    context_window: number(
+                        entry,
+                        &["context_window", "context_length", "max_context_tokens"],
+                    ),
+                    max_output_tokens: number(
+                        entry,
+                        &["max_completion_tokens", "max_output_tokens", "max_tokens"],
+                    )
+                    .map(|value| value as u32),
+                    input_types: modalities(entry),
+                }
             }
         };
-        if let Some(name) = name {
-            models.push(name.to_string());
-            if models.len() >= MAX_MODELS {
-                break;
-            }
+        if model.input_types.is_empty() {
+            model.input_types = vec!["text".to_string()];
+        }
+        if model.name.as_deref().is_some_and(str::is_empty) {
+            model.name = None;
+        }
+        if model.id.is_empty() || !seen.insert(model.id.clone()) {
+            continue;
+        }
+        models.push(model);
+        if models.len() >= MAX_MODELS {
+            break;
         }
     }
     Ok(models)
+}
+
+/// A numeric metadata field accepted under any of `keys`.
+fn number(entry: &serde_json::Value, keys: &[&str]) -> Option<u64> {
+    for key in keys {
+        if let Some(value) = entry.get(*key) {
+            if let Some(value) = value.as_u64() {
+                return Some(value);
+            }
+            if let Some(text) = value.as_str() {
+                if let Ok(value) = text.trim().parse() {
+                    return Some(value);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// The input modalities a listing disclosed, normalised to lower-case ids.
+fn modalities(entry: &serde_json::Value) -> Vec<String> {
+    for key in [
+        "input_types",
+        "input_modalities",
+        "inputModalities",
+        "modalities",
+    ] {
+        let Some(values) = entry.get(key).and_then(|value| value.as_array()) else {
+            continue;
+        };
+        let mut types = Vec::new();
+        for value in values {
+            let Some(text) = value.as_str() else { continue };
+            let text = text.trim().to_ascii_lowercase();
+            let text = match text.as_str() {
+                "text" | "image" | "audio" | "video" | "file" => text,
+                _ => continue,
+            };
+            if !types.contains(&text) {
+                types.push(text);
+            }
+        }
+        if !types.is_empty() {
+            return types;
+        }
+    }
+    Vec::new()
+}
+
+/// Whether `value` is an HTTP(S) URL with a host. This is the one syntax rule
+/// the custom-API form and the service's probe share, so a URL the form refused
+/// can never reach the network.
+pub fn is_http_url(value: &str) -> bool {
+    let value = value.trim();
+    if value.is_empty() {
+        return false;
+    }
+    // `Url` accepts `http:///v1` by reading `v1` as the host of an empty
+    // authority; an endpoint needs an explicit authority after `://`.
+    let Some((_, authority)) = value.split_once("://") else {
+        return false;
+    };
+    if authority.is_empty() || authority.starts_with('/') {
+        return false;
+    }
+    match reqwest::Url::parse(value) {
+        Ok(url) => {
+            matches!(url.scheme(), "http" | "https")
+                && url.host_str().is_some_and(|host| !host.trim().is_empty())
+        }
+        Err(_) => false,
+    }
 }
 
 #[cfg(test)]
@@ -367,6 +583,7 @@ mod tests {
             max_completion_tokens: None,
             context_window: None,
             hidden: None,
+            ..ModelConfig::default()
         }
     }
 
@@ -405,6 +622,70 @@ mod tests {
             ProbeBackend::for_model(Some("openai"), Some("http://localhost:11434/v1")),
             ProbeBackend::Ollama
         );
+    }
+
+    #[test]
+    fn a_stored_protocol_wins_and_gemini_is_understood() {
+        assert_eq!(
+            ProbeBackend::for_protocol(Some("anthropic-messages"), Some("openai"), None),
+            ProbeBackend::Anthropic
+        );
+        assert_eq!(
+            ProbeBackend::for_protocol(Some("google-generative-ai"), None, None),
+            ProbeBackend::Gemini
+        );
+        assert_eq!(
+            ProbeBackend::for_protocol(Some("openai-responses"), Some("anthropic"), None),
+            ProbeBackend::OpenAi
+        );
+        assert_eq!(
+            ProbeBackend::for_protocol(
+                None,
+                None,
+                Some("https://generativelanguage.googleapis.com")
+            ),
+            ProbeBackend::Gemini
+        );
+        assert_eq!(
+            models_url(
+                ProbeBackend::Gemini,
+                None,
+                Some("https://generativelanguage.googleapis.com")
+            ),
+            "https://generativelanguage.googleapis.com/v1beta/models"
+        );
+        assert_eq!(
+            models_url(
+                ProbeBackend::Gemini,
+                None,
+                Some("https://gateway.example/v1beta")
+            ),
+            "https://gateway.example/v1beta/models"
+        );
+    }
+
+    #[test]
+    fn http_url_validation_accepts_local_and_ip_literals() {
+        for url in [
+            "https://api.example.test/v1",
+            "http://localhost:8080/v1",
+            "http://127.0.0.1:11434",
+            "http://[::1]:8080/v1",
+            "https://[2001:db8::1]/v1",
+        ] {
+            assert!(is_http_url(url), "{url}");
+        }
+        for url in [
+            "",
+            "api.example.test",
+            "ftp://api.example.test",
+            "http://",
+            "http:///v1",
+            "https://exa mple.test",
+            "http://localhost:notaport",
+        ] {
+            assert!(!is_http_url(url), "{url}");
+        }
     }
 
     #[test]
@@ -464,6 +745,7 @@ mod tests {
         assert!(report.ok, "{report:?}");
         assert_eq!(report.status, Some(200));
         assert_eq!(report.models, ["deepseek-flash", "deepseek-reasoner"]);
+        assert_eq!(report.details[0].id, "deepseek-flash");
         assert!(report.url.ends_with("/models"), "{}", report.url);
 
         let request = captured.recv().await.expect("request captured");
@@ -506,6 +788,44 @@ mod tests {
         let lower = request.to_ascii_lowercase();
         assert!(lower.starts_with("get /api/tags "), "{request}");
         assert!(!lower.contains("authorization"), "{request}");
+    }
+
+    #[tokio::test]
+    async fn a_gemini_endpoint_lists_models_with_metadata_and_the_key_header() {
+        let (base, mut captured) = mock_server(
+            200,
+            r#"{"models":[{"name":"models/gemini-2.5-pro","displayName":"Gemini 2.5 Pro","inputTokenLimit":1048576,"outputTokenLimit":65536},{"name":"models/gemini-2.5-pro"}]}"#,
+        )
+        .await;
+        let mut model = entry(&base, Some("sk-gem"));
+        model.protocol = Some("google-generative-ai".to_string());
+        let report = probe_model(&model, None).await.expect("probe");
+        assert!(report.ok, "{report:?}");
+        assert_eq!(report.models, ["gemini-2.5-pro"]);
+        assert_eq!(report.details[0].name.as_deref(), Some("Gemini 2.5 Pro"));
+        assert_eq!(report.details[0].context_window, Some(1_048_576));
+        assert_eq!(report.details[0].max_output_tokens, Some(65_536));
+        assert_eq!(report.details[0].input_types, ["text"]);
+
+        let request = captured.recv().await.expect("request captured");
+        let lower = request.to_ascii_lowercase();
+        assert!(lower.starts_with("get /v1beta/models "), "{request}");
+        assert!(lower.contains("x-goog-api-key: sk-gem"), "{request}");
+    }
+
+    #[tokio::test]
+    async fn gemini_without_a_key_is_refused_before_any_request() {
+        let error = probe_model(
+            &{
+                let mut model = entry("https://generativelanguage.googleapis.com", None);
+                model.protocol = Some("google-generative-ai".to_string());
+                model
+            },
+            None,
+        )
+        .await
+        .expect_err("no key");
+        assert!(matches!(error, ProbeError::MissingCredential), "{error:?}");
     }
 
     #[tokio::test]

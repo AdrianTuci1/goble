@@ -86,6 +86,11 @@ pub fn provider_env_var(provider: &str) -> Option<&'static str> {
         "openai" | "codex" => Some("OPENAI_API_KEY"),
         "google" | "gemini" => Some("GOOGLE_API_KEY"),
         "deepseek" => Some("DEEPSEEK_API_KEY"),
+        "kimi" | "moonshot" => Some("MOONSHOT_API_KEY"),
+        "xai" | "x-ai" => Some("XAI_API_KEY"),
+        "mistral" => Some("MISTRAL_API_KEY"),
+        "groq" => Some("GROQ_API_KEY"),
+        "openrouter" => Some("OPENROUTER_API_KEY"),
         "antigravity" => Some("ANTIGRAVITY_API_KEY"),
         _ => None,
     }

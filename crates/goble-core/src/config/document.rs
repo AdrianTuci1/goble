@@ -778,6 +778,15 @@ pub struct ModelView {
     pub context_window: Option<u64>,
     pub hidden: bool,
     pub is_default: bool,
+    /// The provider route this row belongs to. Absent on a legacy table: the
+    /// slug is then the provider identity.
+    pub provider: Option<String>,
+    /// The stored wire protocol id.
+    pub protocol: Option<String>,
+    /// The disclosed input modalities.
+    pub input_types: Vec<String>,
+    /// The row's order inside its provider.
+    pub order: Option<u32>,
 }
 
 /// One `[harness.<id>]` row. The configured fields are the override; the catalog

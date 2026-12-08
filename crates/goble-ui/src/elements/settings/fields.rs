@@ -759,6 +759,9 @@ pub struct SettingsSegmented {
     selected: usize,
     focused: bool,
     disabled: bool,
+    /// Per-option disabled flags. An option this build cannot offer is drawn
+    /// disabled and never selected; the owner prints its reason below.
+    disabled_options: Vec<bool>,
     width: Option<f32>,
     /// The control's height (and, minus its 2pt gutter, the pill's). The
     /// Settings rows use the standard 32; a dialog can ask for a capsule.
@@ -784,6 +787,7 @@ impl SettingsSegmented {
             selected: 0,
             focused: false,
             disabled: false,
+            disabled_options: Vec::new(),
             width: None,
             height: SETTINGS_CONTROL_HEIGHT,
             control_radius: SEGMENT_CONTROL_RADIUS,
@@ -829,6 +833,14 @@ impl SettingsSegmented {
 
     pub fn with_disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// Disable individual options. A disabled option is drawn muted, is skipped
+    /// by the keyboard and refuses a press; the page prints why under the
+    /// control.
+    pub fn with_disabled_options(mut self, disabled: impl IntoIterator<Item = bool>) -> Self {
+        self.disabled_options = disabled.into_iter().collect();
         self
     }
 
@@ -929,11 +941,19 @@ impl SettingsSegmented {
         Some(index.min(self.options.len() - 1))
     }
 
+    fn option_enabled(&self, index: usize) -> bool {
+        !self.disabled && !self.disabled_options.get(index).copied().unwrap_or(false)
+    }
+
     fn select(&mut self, index: usize) -> bool {
         if self.disabled || self.options.is_empty() || index == self.selected {
             return false;
         }
-        self.selected = index.min(self.options.len() - 1);
+        let index = index.min(self.options.len() - 1);
+        if !self.option_enabled(index) {
+            return false;
+        }
+        self.selected = index;
         if let Some(callback) = self.on_change.as_ref() {
             (callback.borrow_mut())(self.selected);
         }
@@ -970,7 +990,7 @@ impl Element for SettingsSegmented {
         let focused = self.focused;
         let hovered: Vec<bool> = (0..self.options.len())
             .map(|index| {
-                if disabled || index == selected_index {
+                if disabled || index == selected_index || !self.option_enabled(index) {
                     return false;
                 }
                 let x = origin.x + SEGMENT_PADDING + index as f32 * (segment_width + SEGMENT_GAP);
@@ -1008,8 +1028,9 @@ impl Element for SettingsSegmented {
                 let segment = rectf(x, origin.y + SEGMENT_PADDING, segment_width, segment_height);
                 let selected = index == selected_index;
                 let hovered = hovered[index];
+                let option_disabled = !self.option_enabled(index);
                 let segment_fill = if selected {
-                    if disabled {
+                    if disabled || option_disabled {
                         Some(
                             app.theme
                                 .color(ColorToken::SurfaceRaised)
@@ -1054,7 +1075,8 @@ impl Element for SettingsSegmented {
             let segment = rectf(x, origin.y + SEGMENT_PADDING, segment_width, segment_height);
             let selected = index == selected_index;
             let hovered = hovered[index];
-            let color = if disabled {
+            let option_disabled = !self.option_enabled(index);
+            let color = if disabled || option_disabled {
                 app.theme.color(ColorToken::Muted)
             } else if selected || hovered {
                 app.theme.color(ColorToken::Text)
@@ -1154,17 +1176,31 @@ impl Element for SettingsSegmented {
                 let count = self.options.len();
                 match key.as_str() {
                     "ArrowRight" | "ArrowDown" => {
-                        self.select((self.selected + 1) % count);
+                        for step in 1..=count {
+                            let next = (self.selected + step) % count;
+                            if self.option_enabled(next) {
+                                self.select(next);
+                                break;
+                            }
+                        }
                         true
                     }
                     "ArrowLeft" | "ArrowUp" => {
-                        self.select((self.selected + count - 1) % count);
+                        for step in 1..=count {
+                            let next = (self.selected + count - step) % count;
+                            if self.option_enabled(next) {
+                                self.select(next);
+                                break;
+                            }
+                        }
                         true
                     }
                     "Enter" | " " | "Space" => {
                         let index = self.selected;
-                        if let Some(callback) = self.on_change.as_ref() {
-                            (callback.borrow_mut())(index);
+                        if self.option_enabled(index) {
+                            if let Some(callback) = self.on_change.as_ref() {
+                                (callback.borrow_mut())(index);
+                            }
                         }
                         true
                     }

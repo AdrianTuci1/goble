@@ -1510,6 +1510,13 @@ fn model_views(config: &GobleConfig) -> Vec<ModelView> {
                 context_window: model.context_window,
                 hidden: model.hidden.unwrap_or(false),
                 is_default: config.models.default.as_deref() == Some(slug),
+                provider: model.provider.clone(),
+                protocol: model.protocol.clone(),
+                input_types: model
+                    .input_types
+                    .clone()
+                    .unwrap_or_else(|| vec!["text".to_string()]),
+                order: model.order,
             }
         })
         .collect()

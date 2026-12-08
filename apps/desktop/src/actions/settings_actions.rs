@@ -36,10 +36,11 @@ use crate::ui::settings::fields;
 use crate::ui::settings::model::ControlModel;
 use crate::ui::settings::pages;
 use crate::ui::settings::state::{
-    BrowserRulesForm, ConnectorForm, EnvironmentField, EnvironmentModal, EnvironmentVariableForm,
-    HarnessForm, HarnessFormField, HostForm, InterfaceLayout, ModelForm, ModelFormField,
-    ModelFormToggle, NetworkSecretForm, SettingsAction, SettingsActions, SettingsForm,
-    SettingsUiState, StatusKind,
+    BrowserRulesForm, CatalogProvider, ConnectorForm, EnvironmentField, EnvironmentModal,
+    EnvironmentVariableForm, HarnessForm, HarnessFormField, HostForm, InterfaceLayout,
+    ModelAddMode, ModelCandidate, ModelFetchState, ModelForm, ModelFormField, ModelFormToggle,
+    ModelProtocol, ModelRowDraft, ModelRowField, NetworkSecretForm, SettingsAction,
+    SettingsActions, SettingsForm, SettingsUiState, StatusKind,
 };
 use crate::ui::SettingsCategory;
 
@@ -546,22 +547,34 @@ fn handle(
         }
         // ---- models ----------------------------------------------------
         SettingsAction::NewModel => {
-            state.settings.form = Some(SettingsForm::Model(Box::new(ModelForm::add())));
+            let models = state.settings.models();
+            state.settings.form = Some(SettingsForm::Model(Box::new(ModelForm::add_for(&models))));
             clear_form_drafts(state, "model-form.");
             open_sheet(state);
         }
         SettingsAction::EditModel(slug) => {
-            if let Some(model) = state
-                .settings
-                .models()
+            let models = state.settings.models();
+            let Some(selected) = models.iter().find(|model| model.slug == slug).cloned() else {
+                return;
+            };
+            // One provider owns one endpoint/key and every table that shares
+            // its route: editing any of its rows edits the provider as a whole.
+            let route = selected
+                .provider
+                .clone()
+                .unwrap_or_else(|| selected.slug.clone());
+            let group: Vec<_> = models
                 .iter()
-                .find(|model| model.slug == slug)
+                .filter(|model| {
+                    model.provider.clone().unwrap_or_else(|| model.slug.clone()) == route
+                })
                 .cloned()
-            {
-                state.settings.form = Some(SettingsForm::Model(Box::new(ModelForm::edit(&model))));
-                clear_form_drafts(state, "model-form.");
-                open_sheet(state);
-            }
+                .collect();
+            state.settings.form = Some(SettingsForm::Model(Box::new(ModelForm::edit(
+                &route, &group,
+            ))));
+            clear_form_drafts(state, "model-form.");
+            open_sheet(state);
         }
         SettingsAction::DeleteModel(slug) => {
             let Some(desktop) = desktop else {
@@ -654,6 +667,34 @@ fn handle(
                 Err(error) => write_error(state, desktop, error),
             }
         }
+        SettingsAction::ModelSetMode(index) => {
+            if let Some(SettingsForm::Model(form)) = state.settings.form.as_mut() {
+                form.switch_mode(ModelAddMode::from_index(index));
+            }
+        }
+        SettingsAction::ModelSetCatalogProvider(id) => {
+            if let Some(SettingsForm::Model(form)) = state.settings.form.as_mut() {
+                form.select_catalog_provider(&id, false);
+                form.dirty = true;
+                form.errors.clear();
+            }
+        }
+        SettingsAction::ModelSetProtocol(index) => {
+            if let Some(SettingsForm::Model(form)) = state.settings.form.as_mut() {
+                let old = form.protocol();
+                if let Some(protocol) = ModelProtocol::ALL.get(index).copied() {
+                    // Move the placeholder endpoint with the protocol when the
+                    // field still holds the protocol's own default.
+                    if form.base_url.trim().is_empty() || form.base_url.trim() == old.default_base()
+                    {
+                        form.base_url = protocol.default_base().to_string();
+                    }
+                    form.protocol = protocol.id().to_string();
+                    form.dirty = true;
+                    form.errors.clear();
+                }
+            }
+        }
         SettingsAction::ModelFormText { field, value } => {
             let id = model_form_id(field).to_string();
             state.settings.set_draft(&id, value.clone());
@@ -668,6 +709,7 @@ fn handle(
                 match field {
                     ModelFormToggle::Hidden => form.hidden = value,
                     ModelFormToggle::SetDefault => form.set_default = value,
+                    ModelFormToggle::RemoveKey => form.remove_key = value,
                 }
                 form.dirty = true;
                 form.confirm_discard = false;
@@ -675,6 +717,97 @@ fn handle(
         }
         SettingsAction::ModelFormFocus(field) => {
             state.settings.focused_field = field.map(|field| model_form_id(field).to_string());
+        }
+        SettingsAction::FocusField(id) => {
+            state.settings.focused_field = id;
+        }
+        SettingsAction::ModelRowAdd => {
+            if let Some(SettingsForm::Model(form)) = state.settings.form.as_mut() {
+                form.models.push(ModelRowDraft::default());
+                form.dirty = true;
+                form.errors.remove("models");
+            }
+        }
+        SettingsAction::ModelRowDelete(index) => {
+            if let Some(SettingsForm::Model(form)) = state.settings.form.as_mut() {
+                if index < form.models.len() {
+                    form.models.remove(index);
+                    form.errors.clear();
+                    form.dirty = true;
+                }
+            }
+        }
+        SettingsAction::ModelRowText {
+            index,
+            field,
+            value,
+        } => {
+            if let Some(SettingsForm::Model(form)) = state.settings.form.as_mut() {
+                if let Some(row) = form.models.get_mut(index) {
+                    match field {
+                        ModelRowField::Id => row.id = value,
+                        ModelRowField::Name => row.name = value,
+                        ModelRowField::ContextWindow => row.context_window = value,
+                        ModelRowField::MaxOutputTokens => row.max_output_tokens = value,
+                    }
+                    form.errors.remove(&field.key(index));
+                    form.dirty = true;
+                    form.confirm_discard = false;
+                }
+            }
+        }
+        SettingsAction::ModelRowInput {
+            index,
+            input,
+            value,
+        } => {
+            if let Some(SettingsForm::Model(form)) = state.settings.form.as_mut() {
+                if let Some(row) = form.models.get_mut(index) {
+                    row.set_input(&input, value);
+                    form.dirty = true;
+                }
+            }
+        }
+        SettingsAction::ModelFetchModels => discover_models(state, desktop),
+        SettingsAction::ModelFetchSearch(query) => {
+            if let Some(SettingsForm::Model(form)) = state.settings.form.as_mut() {
+                if let Some(fetch) = form.fetch.as_mut() {
+                    fetch.search = query;
+                }
+            }
+        }
+        SettingsAction::ModelFetchToggle(id) => {
+            if let Some(SettingsForm::Model(form)) = state.settings.form.as_mut() {
+                if let Some(fetch) = form.fetch.as_mut() {
+                    if !fetch.picked.remove(&id) {
+                        fetch.picked.insert(id);
+                    }
+                }
+            }
+        }
+        SettingsAction::ModelFetchSelectAll => {
+            if let Some(SettingsForm::Model(form)) = state.settings.form.as_mut() {
+                if let Some(fetch) = form.fetch.as_mut() {
+                    let ids: Vec<String> = fetch.visible().iter().map(|c| c.id.clone()).collect();
+                    fetch.picked.extend(ids);
+                }
+            }
+        }
+        SettingsAction::ModelFetchDeselectAll => {
+            if let Some(SettingsForm::Model(form)) = state.settings.form.as_mut() {
+                if let Some(fetch) = form.fetch.as_mut() {
+                    let ids: Vec<String> = fetch.visible().iter().map(|c| c.id.clone()).collect();
+                    for id in ids {
+                        fetch.picked.remove(&id);
+                    }
+                }
+            }
+        }
+        SettingsAction::ModelFetchApply => apply_fetch(state),
+        SettingsAction::ModelFetchClose => {
+            if let Some(SettingsForm::Model(form)) = state.settings.form.as_mut() {
+                form.fetch = None;
+            }
         }
         SettingsAction::TestModelDraft => test_model_draft(state, desktop),
         SettingsAction::SaveModelForm => save_model_form(state, desktop),
@@ -1891,16 +2024,7 @@ fn clear_all_form_drafts(state: &mut UiState) {
 }
 
 fn model_form_id(field: ModelFormField) -> &'static str {
-    match field {
-        ModelFormField::Slug => "model-form.slug",
-        ModelFormField::ModelId => "model-form.model_id",
-        ModelFormField::Name => "model-form.name",
-        ModelFormField::BaseUrl => "model-form.base_url",
-        ModelFormField::ApiKey => "model-form.api_key",
-        ModelFormField::ApiKeyEnv => "model-form.api_key_env",
-        ModelFormField::MaxCompletionTokens => "model-form.max_tokens",
-        ModelFormField::ContextWindow => "model-form.context_window",
-    }
+    field.id()
 }
 
 fn connector_form_id(field: crate::ui::settings::state::ConnectorFormField) -> &'static str {
@@ -1927,14 +2051,33 @@ fn host_form_id(field: crate::ui::settings::state::HostFormField) -> &'static st
 fn update_model_form(state: &mut UiState, field: ModelFormField, value: String) {
     if let Some(SettingsForm::Model(form)) = state.settings.form.as_mut() {
         match field {
-            ModelFormField::Slug => form.slug = value,
-            ModelFormField::ModelId => form.model_id = value,
-            ModelFormField::Name => form.name = value,
+            // The legacy `Slug` field is the custom provider's route id.
+            ModelFormField::ProviderId | ModelFormField::Slug => form.provider_id = value,
+            ModelFormField::DisplayName => form.display_name = value,
+            ModelFormField::Name => {
+                form.display_name = value.clone();
+                if let Some(row) = form.models.first_mut() {
+                    row.name = value;
+                }
+            }
             ModelFormField::BaseUrl => form.base_url = value,
             ModelFormField::ApiKey => form.api_key = value,
             ModelFormField::ApiKeyEnv => form.api_key_env = value,
-            ModelFormField::MaxCompletionTokens => form.max_completion_tokens = value,
-            ModelFormField::ContextWindow => form.context_window = value,
+            ModelFormField::ModelId => {
+                if let Some(row) = form.models.first_mut() {
+                    row.id = value;
+                }
+            }
+            ModelFormField::MaxCompletionTokens => {
+                if let Some(row) = form.models.first_mut() {
+                    row.max_output_tokens = value;
+                }
+            }
+            ModelFormField::ContextWindow => {
+                if let Some(row) = form.models.first_mut() {
+                    row.context_window = value;
+                }
+            }
         }
     }
 }
@@ -2096,6 +2239,9 @@ fn parse_optional<T: std::str::FromStr>(value: &str) -> Option<T> {
 /// come through here.
 fn request_close_model(state: &mut UiState) {
     if let Some(SettingsForm::Model(form)) = state.settings.form.as_mut() {
+        if form.busy {
+            return;
+        }
         if form.confirm_discard {
             form.confirm_discard = false;
             return;
@@ -2116,14 +2262,7 @@ fn test_model_draft(state: &mut UiState, desktop: Option<&Arc<DesktopState>>) {
     let Some(SettingsForm::Model(form)) = state.settings.form.clone() else {
         return;
     };
-    let draft_row =
-        |id: &str, form_value: &str| state.settings.draft(id, form_value).trim().to_string();
-    let draft = ModelProbeDraft {
-        base_url: non_empty(&draft_row("model-form.base_url", &form.base_url)),
-        api_key: non_empty(&draft_row("model-form.api_key", &form.api_key)),
-        api_key_env: non_empty(&draft_row("model-form.api_key_env", &form.api_key_env)),
-        provider_hint: non_empty(&form.slug),
-    };
+    let draft = probe_draft(&form);
     let result = desktop.probe_model_draft(&draft);
     let (kind, line) = match result {
         Ok(report) => (
@@ -2142,6 +2281,237 @@ fn test_model_draft(state: &mut UiState, desktop: Option<&Arc<DesktopState>>) {
     state.settings.set_status(kind, line);
 }
 
+/// The probe/discovery target: exactly what the form currently shows.
+fn probe_draft(form: &ModelForm) -> ModelProbeDraft {
+    ModelProbeDraft {
+        base_url: non_empty(&form.base_url),
+        api_key: non_empty(&form.api_key),
+        api_key_env: non_empty(&form.api_key_env),
+        provider_hint: non_empty(&form.provider_route()),
+        protocol: non_empty(&form.protocol),
+    }
+}
+
+/// Fetch available models against the endpoint the form shows. Nothing is
+/// saved: a successful reply only opens the searchable picker.
+fn discover_models(state: &mut UiState, desktop: Option<&Arc<DesktopState>>) {
+    let Some(desktop) = desktop else {
+        no_service(state);
+        return;
+    };
+    let Some(SettingsForm::Model(form)) = state.settings.form.clone() else {
+        return;
+    };
+    if form.busy {
+        return;
+    }
+    if let Some(reason) = form.discovery_blocker() {
+        if let Some(SettingsForm::Model(form)) = state.settings.form.as_mut() {
+            form.status = Some((StatusKind::Error, reason));
+        }
+        return;
+    }
+    let mut draft = probe_draft(&form);
+    // Editing a provider with a saved key: the redacted form never carries it,
+    // so the discovery request resolves it from the same config entry a turn
+    // would use instead of asking the user to retype it.
+    if draft.api_key.is_none() {
+        let route = form.provider_route();
+        let model_id = form
+            .models
+            .iter()
+            .find(|row| !row.id.trim().is_empty())
+            .map(|row| row.id.trim().to_string());
+        if let Some(model_id) = model_id {
+            if let Some(setting) = desktop.effective_llm_setting(&route, &model_id) {
+                if !setting.api_key.trim().is_empty() {
+                    draft.api_key = Some(setting.api_key);
+                }
+            }
+        }
+    }
+    if let Some(SettingsForm::Model(form)) = state.settings.form.as_mut() {
+        form.busy = true;
+        form.status = None;
+        form.errors.clear();
+    }
+    let result = desktop.probe_model_draft(&draft);
+    if let Some(SettingsForm::Model(form)) = state.settings.form.as_mut() {
+        form.busy = false;
+    }
+    match result {
+        Ok(report) if report.ok => {
+            let mut seen = std::collections::BTreeSet::new();
+            let candidates: Vec<ModelCandidate> = if report.details.is_empty() {
+                report
+                    .models
+                    .into_iter()
+                    .filter(|id| seen.insert(id.clone()))
+                    .map(|id| ModelCandidate {
+                        id,
+                        input_types: vec!["text".to_string()],
+                        ..ModelCandidate::default()
+                    })
+                    .collect()
+            } else {
+                report
+                    .details
+                    .into_iter()
+                    .filter(|model| seen.insert(model.id.clone()))
+                    .map(ModelCandidate::from)
+                    .collect()
+            };
+            if candidates.is_empty() {
+                if let Some(SettingsForm::Model(form)) = state.settings.form.as_mut() {
+                    form.status = Some((
+                        StatusKind::Warning,
+                        "The provider listed no models. Add them by hand.".to_string(),
+                    ));
+                }
+                return;
+            }
+            let configured: std::collections::BTreeSet<String> = form
+                .models
+                .iter()
+                .map(|row| row.id.trim().to_string())
+                .filter(|id| !id.is_empty())
+                .collect();
+            let picked = if configured.is_empty() {
+                candidates.iter().map(|model| model.id.clone()).collect()
+            } else {
+                candidates
+                    .iter()
+                    .filter(|model| configured.contains(&model.id))
+                    .map(|model| model.id.clone())
+                    .collect()
+            };
+            if let Some(SettingsForm::Model(form)) = state.settings.form.as_mut() {
+                form.fetch = Some(ModelFetchState {
+                    candidates,
+                    picked,
+                    search: String::new(),
+                    picker_open: true,
+                });
+                form.status = None;
+            }
+        }
+        Ok(report) => {
+            if let Some(SettingsForm::Model(form)) = state.settings.form.as_mut() {
+                form.status = Some((StatusKind::Error, report.note));
+            }
+        }
+        Err(error) => {
+            if let Some(SettingsForm::Model(form)) = state.settings.form.as_mut() {
+                form.status = Some((StatusKind::Error, error));
+            }
+        }
+    }
+}
+
+/// Apply the picker's checked candidates to the editable rows. Checked
+/// candidates that are new are appended with their disclosed metadata; rows
+/// whose id is absent from the reply are kept; a checked configured row keeps
+/// its tuned values.
+fn apply_fetch(state: &mut UiState) {
+    let Some(SettingsForm::Model(form)) = state.settings.form.as_mut() else {
+        return;
+    };
+    let Some(fetch) = form.fetch.clone() else {
+        return;
+    };
+    let listed: std::collections::BTreeSet<String> = fetch
+        .candidates
+        .iter()
+        .map(|model| model.id.clone())
+        .collect();
+    let configured = !form.models.is_empty();
+    let kept: Vec<ModelRowDraft> = form
+        .models
+        .iter()
+        .filter(|row| {
+            let id = row.id.trim();
+            id.is_empty() || !listed.contains(id) || fetch.picked.contains(id)
+        })
+        .cloned()
+        .collect();
+    let kept_ids: std::collections::BTreeSet<String> = kept
+        .iter()
+        .map(|row| row.id.trim().to_string())
+        .filter(|id| !id.is_empty())
+        .collect();
+    let added: Vec<ModelRowDraft> = fetch
+        .candidates
+        .iter()
+        .filter(|candidate| {
+            fetch.picked.contains(&candidate.id) && !kept_ids.contains(&candidate.id)
+        })
+        .map(ModelRowDraft::from_candidate)
+        .collect();
+    if configured && kept.is_empty() && added.is_empty() {
+        form.status = Some((
+            StatusKind::Error,
+            "Keep at least one model checked.".to_string(),
+        ));
+        return;
+    }
+    let mut models = kept;
+    models.extend(added);
+    form.models = models;
+    form.fetch = None;
+    form.status = None;
+    form.errors.clear();
+    form.dirty = true;
+}
+
+/// The slug a `[model.*]` table is written under. Existing rows keep their
+/// table; a new row gets the provider's route when it is free, else
+/// `<route>-<model-id>`.
+fn model_slug(
+    route: &str,
+    model_id: &str,
+    existing: &std::collections::BTreeMap<String, String>,
+    used: &mut std::collections::BTreeSet<String>,
+) -> String {
+    if let Some(slug) = existing.get(model_id) {
+        used.insert(slug.clone());
+        return slug.clone();
+    }
+    let segment = |value: &str| {
+        let mut out = String::new();
+        let mut dash = false;
+        for ch in value.chars() {
+            if ch.is_ascii_alphanumeric() {
+                out.push(ch.to_ascii_lowercase());
+                dash = false;
+            } else if !dash && !out.is_empty() {
+                out.push('-');
+                dash = true;
+            }
+        }
+        let out = out.trim_matches('-').to_string();
+        if out.is_empty() {
+            "model".to_string()
+        } else {
+            out
+        }
+    };
+    let mut slug = if route.trim().is_empty() {
+        segment(model_id)
+    } else if !used.contains(route) {
+        route.to_string()
+    } else {
+        format!("{route}-{}", segment(model_id))
+    };
+    let base = slug.clone();
+    let mut suffix = 2;
+    while used.contains(&slug) {
+        slug = format!("{base}-{suffix}");
+        suffix += 1;
+    }
+    used.insert(slug.clone());
+    slug
+}
+
 fn save_model_form(state: &mut UiState, desktop: Option<&Arc<DesktopState>>) {
     let Some(desktop) = desktop else {
         no_service(state);
@@ -2150,49 +2520,170 @@ fn save_model_form(state: &mut UiState, desktop: Option<&Arc<DesktopState>>) {
     let Some(SettingsForm::Model(form)) = state.settings.form.clone() else {
         return;
     };
-    let field = |id: &str, fallback: &str| state.settings.draft(id, fallback).trim().to_string();
-    let slug = if form.editing.is_some() {
-        form.editing.clone().unwrap_or_else(|| form.slug.clone())
-    } else {
-        field("model-form.slug", &form.slug)
-    };
-    if slug.is_empty() {
-        state
-            .settings
-            .set_status(StatusKind::Error, "A model needs a slug (its table name).");
+    if form.busy {
         return;
     }
-    let api_key = field("model-form.api_key", &form.api_key);
-    let draft = ModelDraft {
-        name: Some(field("model-form.name", &form.name)),
-        model_id: Some(field("model-form.model_id", &form.model_id)),
-        base_url: Some(field("model-form.base_url", &form.base_url)),
-        api_key: if api_key.is_empty() {
-            None
-        } else {
-            Some(api_key)
-        },
-        api_key_env: Some(field("model-form.api_key_env", &form.api_key_env)),
-        max_completion_tokens: parse_optional(&field(
-            "model-form.max_tokens",
-            &form.max_completion_tokens,
-        )),
-        context_window: parse_optional(&field("model-form.context_window", &form.context_window)),
-        hidden: Some(form.hidden),
-        set_default: form.set_default,
+    let all_models = state.settings.models();
+    let route = form.provider_route();
+    let existing_models: Vec<_> = all_models
+        .iter()
+        .filter(|model| model.provider.clone().unwrap_or_else(|| model.slug.clone()) == route)
+        .cloned()
+        .collect();
+    let existing_provider_ids: Vec<String> = all_models
+        .iter()
+        .map(|model| model.provider.clone().unwrap_or_else(|| model.slug.clone()))
+        .filter(|id| id != &route)
+        .collect();
+    let errors = form.validate(&existing_provider_ids);
+    if !errors.is_empty() {
+        if let Some(SettingsForm::Model(form)) = state.settings.form.as_mut() {
+            form.errors = errors;
+            form.status = Some((
+                StatusKind::Error,
+                "Check the highlighted fields before saving.".to_string(),
+            ));
+        }
+        state
+            .settings
+            .set_status(StatusKind::Error, "Model provider was not saved.");
+        return;
+    }
+    let protocol = form.protocol().id().to_string();
+    let mut existing_slug: std::collections::BTreeMap<String, String> =
+        std::collections::BTreeMap::new();
+    for model in &existing_models {
+        existing_slug.insert(model.model_id.clone(), model.slug.clone());
+    }
+    let mut used: std::collections::BTreeSet<String> = all_models
+        .iter()
+        .filter(|model| model.provider.clone().unwrap_or_else(|| model.slug.clone()) != route)
+        .map(|model| model.slug.clone())
+        .collect();
+    let mut ops: Vec<ConfigOp> = Vec::new();
+    let mut saved_slugs: Vec<String> = Vec::new();
+    let mut first_slug: Option<String> = None;
+    let api_key = if form.remove_key {
+        Some(String::new())
+    } else if form.api_key.trim().is_empty() {
+        None
+    } else {
+        Some(form.api_key.trim().to_string())
     };
+    let mut rows: Vec<(usize, &ModelRowDraft, String)> = Vec::new();
+    for (index, row) in form.models.iter().enumerate() {
+        if row.id.trim().is_empty() {
+            continue;
+        }
+        let slug = model_slug(&route, row.id.trim(), &existing_slug, &mut used);
+        rows.push((index, row, slug));
+    }
+    for (index, row, slug) in &rows {
+        let id = row.id.trim();
+        let path = |leaf: &str| ["model".to_string(), slug.clone(), leaf.to_string()];
+        let set = |ops: &mut Vec<ConfigOp>, leaf: &str, value: ConfigValue| {
+            let path = path(leaf);
+            let refs: Vec<&str> = path.iter().map(String::as_str).collect();
+            ops.push(ConfigOp::set(&refs, value));
+        };
+        let unset = |ops: &mut Vec<ConfigOp>, leaf: &str| {
+            let path = path(leaf);
+            let refs: Vec<&str> = path.iter().map(String::as_str).collect();
+            ops.push(ConfigOp::unset(&refs));
+        };
+        set(&mut ops, "model", ConfigValue::Str(id.to_string()));
+        if row.name.trim().is_empty() {
+            unset(&mut ops, "name");
+        } else {
+            set(
+                &mut ops,
+                "name",
+                ConfigValue::Str(row.name.trim().to_string()),
+            );
+        }
+        set(
+            &mut ops,
+            "base_url",
+            ConfigValue::Str(form.base_url.trim().to_string()),
+        );
+        set(&mut ops, "provider", ConfigValue::Str(route.clone()));
+        set(&mut ops, "protocol", ConfigValue::Str(protocol.clone()));
+        let mut inputs = row.input_types.clone();
+        inputs.sort();
+        inputs.dedup();
+        set(&mut ops, "input_types", ConfigValue::StrArray(inputs));
+        set(&mut ops, "order", ConfigValue::Int(*index as i64));
+        set(&mut ops, "hidden", ConfigValue::Bool(form.hidden));
+        set(
+            &mut ops,
+            "api_key_env",
+            ConfigValue::Str(form.api_key_env.trim().to_string()),
+        );
+        if let Some(key) = &api_key {
+            if key.is_empty() {
+                unset(&mut ops, "api_key");
+            } else {
+                set(&mut ops, "api_key", ConfigValue::Str(key.clone()));
+            }
+        }
+        match row.context_window.trim().parse::<u64>() {
+            Ok(value) if value > 0 => {
+                set(&mut ops, "context_window", ConfigValue::Int(value as i64));
+            }
+            _ => unset(&mut ops, "context_window"),
+        }
+        match row.max_output_tokens.trim().parse::<u32>() {
+            Ok(value) if value > 0 => {
+                set(
+                    &mut ops,
+                    "max_completion_tokens",
+                    ConfigValue::Int(value as i64),
+                );
+            }
+            _ => unset(&mut ops, "max_completion_tokens"),
+        }
+        if first_slug.is_none() {
+            first_slug = Some(slug.clone());
+        }
+        saved_slugs.push(slug.clone());
+    }
+    // A provider edit also removes the tables its draft no longer names (a
+    // deleted row, or a renamed provider route).
+    for model in &existing_models {
+        if !saved_slugs.contains(&model.slug) {
+            let path = ["model", model.slug.as_str()];
+            ops.push(ConfigOp::unset(&path));
+            if model.is_default {
+                ops.push(ConfigOp::unset(&["models", "default"]));
+            }
+        }
+    }
+    if form.set_default {
+        if let Some(slug) = &first_slug {
+            ops.push(ConfigOp::set(
+                &["models", "default"],
+                ConfigValue::Str(slug.clone()),
+            ));
+        }
+    }
     let expected = state.settings.config_revision();
-    match desktop.upsert_config_model(&slug, &draft, expected.as_ref()) {
+    match desktop.apply_setting_ops(ConfigFile::Config, &ops, expected.as_ref()) {
         Ok(view) => {
             state.adopt_settings_view(view);
             close_sheet(state);
+            let saved = saved_slugs.len();
             state.settings.set_status(
                 StatusKind::Success,
-                format!("Saved [model.{slug}] to config.toml."),
+                format!("Saved {route} and {saved} model(s) to config.toml."),
             );
             state.refresh_settings_all(desktop);
         }
-        Err(error) => write_error(state, desktop, error),
+        Err(error) => {
+            if let Some(SettingsForm::Model(form)) = state.settings.form.as_mut() {
+                form.status = Some((StatusKind::Error, error.notice()));
+            }
+            write_error(state, desktop, error);
+        }
     }
 }
 

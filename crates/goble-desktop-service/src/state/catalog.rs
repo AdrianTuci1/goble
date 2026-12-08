@@ -44,7 +44,11 @@ pub fn harness_commands() -> Vec<HarnessCommand> {
         HarnessCommand::slash("close", "Close this pane", "close"),
         HarnessCommand::slash("sidebar", "Toggle the right sidebar", "sidebar"),
         HarnessCommand::slash("fullscreen", "Toggle full screen", "fullscreen"),
-        HarnessCommand::slash("maximize", "Expand this pane over the panes space", "maximize"),
+        HarnessCommand::slash(
+            "maximize",
+            "Expand this pane over the panes space",
+            "maximize",
+        ),
         HarnessCommand::slash("projects", "Open the project list", "projects"),
         HarnessCommand::slash("scheduled", "Open the scheduled tasks", "scheduled"),
         HarnessCommand::slash("tasks", "Open the workflow runs in this pane", "tasks"),
@@ -98,7 +102,11 @@ fn read_skill(dir: &Path) -> Option<(String, String)> {
         let Some((key, value)) = line.split_once(':') else {
             continue;
         };
-        let value = value.trim().trim_matches('"').trim_matches('\'').to_string();
+        let value = value
+            .trim()
+            .trim_matches('"')
+            .trim_matches('\'')
+            .to_string();
         match key.trim() {
             "name" if name.is_empty() => name = value,
             "description" if description.is_empty() => description = value,
@@ -136,6 +144,9 @@ pub fn provider_label(provider: &str) -> String {
         "xai" | "x-ai" => "xAI".to_string(),
         "google" | "gemini" => "Google".to_string(),
         "deepseek" => "DeepSeek".to_string(),
+        "kimi" | "moonshot" => "Kimi".to_string(),
+        "mistral" => "Mistral".to_string(),
+        "groq" => "Groq".to_string(),
         "ollama" => "Ollama".to_string(),
         "openrouter" => "OpenRouter".to_string(),
         "mock" => "Mock".to_string(),

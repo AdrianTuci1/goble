@@ -151,24 +151,419 @@ pub struct SettingsActionButton {
     pub action: SettingsAction,
 }
 
-/// The Add/Edit model form. It is its own data because a provider has more
-/// fields than a row and the API key is write-only.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct ModelForm {
-    /// The slug being edited; `None` adds a new model.
-    pub editing: Option<String>,
-    pub slug: String,
-    pub model_id: String,
+/// The two ways the Models add card can declare a provider.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ModelAddMode {
+    /// A provider from the installed catalog (OpenAI, Anthropic, Kimi, ...).
+    #[default]
+    Catalog,
+    /// A hand-declared OpenAI-, Anthropic- or Gemini-compatible endpoint.
+    Custom,
+}
+
+impl ModelAddMode {
+    pub fn index(self) -> usize {
+        match self {
+            Self::Catalog => 0,
+            Self::Custom => 1,
+        }
+    }
+
+    pub fn from_index(index: usize) -> Self {
+        if index == 1 {
+            Self::Custom
+        } else {
+            Self::Catalog
+        }
+    }
+}
+
+/// The wire protocols the custom form can store. The ids are the stable values
+/// written to `config.toml`; the labels are the product names shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelProtocol {
+    OpenAiCompletions,
+    OpenAiResponses,
+    AnthropicMessages,
+    Gemini,
+}
+
+impl ModelProtocol {
+    /// The picker order: the most common wire first, then the newer OpenAI
+    /// response API, Anthropic and Gemini.
+    pub const ALL: [Self; 4] = [
+        Self::OpenAiCompletions,
+        Self::OpenAiResponses,
+        Self::AnthropicMessages,
+        Self::Gemini,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::OpenAiCompletions => "openai-completions",
+            Self::OpenAiResponses => "openai-responses",
+            Self::AnthropicMessages => "anthropic-messages",
+            Self::Gemini => "google-generative-ai",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::OpenAiCompletions => "OpenAI Chat Completions",
+            Self::OpenAiResponses => "OpenAI Responses",
+            Self::AnthropicMessages => "Anthropic Messages",
+            Self::Gemini => "Gemini API",
+        }
+    }
+
+    pub fn placeholder(self) -> &'static str {
+        match self {
+            Self::OpenAiCompletions | Self::OpenAiResponses => "https://gateway.example/v1",
+            Self::AnthropicMessages => "https://gateway.example",
+            Self::Gemini => "https://gateway.example/v1beta",
+        }
+    }
+
+    /// The endpoint a protocol's SDK normally appends its version path to.
+    pub fn default_base(self) -> &'static str {
+        match self {
+            Self::OpenAiCompletions | Self::OpenAiResponses => "https://api.openai.com/v1",
+            Self::AnthropicMessages => "https://api.anthropic.com",
+            Self::Gemini => "https://generativelanguage.googleapis.com/v1beta",
+        }
+    }
+
+    /// Gemini's discovery and chat calls require a key. The others can run
+    /// against a local or gateway endpoint that authenticates another way.
+    pub fn needs_key(self) -> bool {
+        matches!(self, Self::Gemini)
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|protocol| protocol.id() == id.trim())
+    }
+
+    pub fn index(self) -> usize {
+        Self::ALL
+            .iter()
+            .position(|protocol| *protocol == self)
+            .unwrap_or(0)
+    }
+}
+
+/// One entry in the installed third-party provider catalog.
+#[derive(Clone, Copy, Debug)]
+pub struct CatalogProvider {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub base_url: &'static str,
+    /// The environment variable the provider's key is conventionally read
+    /// from. Empty when the provider needs no key.
+    pub env_var: &'static str,
+    pub protocol: ModelProtocol,
+    pub models: &'static [&'static str],
+}
+
+impl CatalogProvider {
+    pub fn from_id(id: &str) -> Option<&'static Self> {
+        INSTALLED_PROVIDERS.iter().find(|entry| entry.id == id)
+    }
+}
+
+/// The providers this build ships a catalog for. The selector reads this list;
+/// a provider already configured still appears (editing it replaces its
+/// tables), so "installed" never changes under the user.
+pub const INSTALLED_PROVIDERS: &[CatalogProvider] = &[
+    CatalogProvider {
+        id: "openai",
+        label: "OpenAI",
+        base_url: "https://api.openai.com/v1",
+        env_var: "OPENAI_API_KEY",
+        protocol: ModelProtocol::OpenAiCompletions,
+        models: &["gpt-4o", "gpt-4.1", "o3-mini"],
+    },
+    CatalogProvider {
+        id: "anthropic",
+        label: "Anthropic",
+        base_url: "https://api.anthropic.com",
+        env_var: "ANTHROPIC_API_KEY",
+        protocol: ModelProtocol::AnthropicMessages,
+        models: &[
+            "claude-sonnet-4-20250514",
+            "claude-3-7-sonnet-latest",
+            "claude-3-5-haiku-latest",
+        ],
+    },
+    CatalogProvider {
+        id: "kimi",
+        label: "Kimi",
+        base_url: "https://api.moonshot.ai/v1",
+        env_var: "MOONSHOT_API_KEY",
+        protocol: ModelProtocol::OpenAiCompletions,
+        models: &[
+            "kimi-k2-0711-preview",
+            "kimi-k2-turbo-preview",
+            "moonshot-v1-8k",
+        ],
+    },
+    CatalogProvider {
+        id: "deepseek",
+        label: "DeepSeek",
+        base_url: "https://api.deepseek.com/v1",
+        env_var: "DEEPSEEK_API_KEY",
+        protocol: ModelProtocol::OpenAiCompletions,
+        models: &["deepseek-chat", "deepseek-reasoner"],
+    },
+    CatalogProvider {
+        id: "gemini",
+        label: "Google Gemini",
+        base_url: "https://generativelanguage.googleapis.com/v1beta",
+        env_var: "GOOGLE_API_KEY",
+        protocol: ModelProtocol::Gemini,
+        models: &["gemini-2.5-pro", "gemini-2.5-flash"],
+    },
+    CatalogProvider {
+        id: "xai",
+        label: "xAI",
+        base_url: "https://api.x.ai/v1",
+        env_var: "XAI_API_KEY",
+        protocol: ModelProtocol::OpenAiCompletions,
+        models: &["grok-4", "grok-3"],
+    },
+    CatalogProvider {
+        id: "mistral",
+        label: "Mistral",
+        base_url: "https://api.mistral.ai/v1",
+        env_var: "MISTRAL_API_KEY",
+        protocol: ModelProtocol::OpenAiCompletions,
+        models: &["mistral-large-latest", "codestral-latest"],
+    },
+    CatalogProvider {
+        id: "groq",
+        label: "Groq",
+        base_url: "https://api.groq.com/openai/v1",
+        env_var: "GROQ_API_KEY",
+        protocol: ModelProtocol::OpenAiCompletions,
+        models: &["llama-3.3-70b-versatile"],
+    },
+    CatalogProvider {
+        id: "openrouter",
+        label: "OpenRouter",
+        base_url: "https://openrouter.ai/api/v1",
+        env_var: "OPENROUTER_API_KEY",
+        protocol: ModelProtocol::OpenAiCompletions,
+        models: &[
+            "anthropic/claude-3.5-sonnet",
+            "openai/gpt-4o",
+            "meta-llama/llama-3.1-70b-instruct",
+        ],
+    },
+    CatalogProvider {
+        id: "ollama",
+        label: "Ollama",
+        base_url: "http://localhost:11434/v1",
+        env_var: "",
+        protocol: ModelProtocol::OpenAiCompletions,
+        models: &["llama3.1", "qwen2.5", "mistral"],
+    },
+];
+
+/// One editable model row of the add form.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModelRowDraft {
+    pub id: String,
     pub name: String,
+    pub context_window: String,
+    pub max_output_tokens: String,
+    /// The input modalities this model accepts, as stable ids.
+    pub input_types: Vec<String>,
+}
+
+impl ModelRowDraft {
+    pub fn new(id: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            input_types: vec!["text".to_string()],
+            ..Self::default()
+        }
+    }
+
+    pub fn from_view(model: &ModelView) -> Self {
+        Self {
+            id: model.model_id.clone(),
+            name: model.name.clone().unwrap_or_default(),
+            context_window: model
+                .context_window
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+            max_output_tokens: model
+                .max_completion_tokens
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+            input_types: if model.input_types.is_empty() {
+                vec!["text".to_string()]
+            } else {
+                model.input_types.clone()
+            },
+        }
+    }
+
+    pub fn from_candidate(candidate: &ModelCandidate) -> Self {
+        Self {
+            id: candidate.id.clone(),
+            name: candidate.name.clone().unwrap_or_default(),
+            context_window: candidate
+                .context_window
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+            max_output_tokens: candidate
+                .max_output_tokens
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+            input_types: if candidate.input_types.is_empty() {
+                vec!["text".to_string()]
+            } else {
+                candidate.input_types.clone()
+            },
+        }
+    }
+
+    pub fn has_input(&self, input: &str) -> bool {
+        self.input_types.iter().any(|value| value == input)
+    }
+
+    pub fn set_input(&mut self, input: &str, on: bool) {
+        self.input_types.retain(|value| value != input);
+        if on {
+            self.input_types.push(input.to_string());
+        }
+        if self.input_types.is_empty() {
+            self.input_types.push("text".to_string());
+        }
+    }
+
+    /// A stable, human-readable identity for the row's error lines.
+    pub fn label(&self, index: usize) -> String {
+        if self.id.trim().is_empty() {
+            format!("Model {}", index + 1)
+        } else {
+            self.id.clone()
+        }
+    }
+}
+
+/// One model a discovery request offered, with its disclosed metadata.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModelCandidate {
+    pub id: String,
+    pub name: Option<String>,
+    pub context_window: Option<u64>,
+    pub max_output_tokens: Option<u32>,
+    pub input_types: Vec<String>,
+}
+
+impl From<goble_core::llm::DiscoveredModel> for ModelCandidate {
+    fn from(model: goble_core::llm::DiscoveredModel) -> Self {
+        Self {
+            id: model.id,
+            name: model.name,
+            context_window: model.context_window,
+            max_output_tokens: model.max_output_tokens,
+            input_types: model.input_types,
+        }
+    }
+}
+
+/// The reply of "Fetch available models": the candidates, the picker's query
+/// and the selection. It is a draft only; nothing is written until Update list.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModelFetchState {
+    pub candidates: Vec<ModelCandidate>,
+    /// The candidate ids checked in the picker.
+    pub picked: BTreeSet<String>,
+    pub search: String,
+    /// Whether the candidate picker is the modal's body.
+    pub picker_open: bool,
+}
+
+impl ModelFetchState {
+    pub fn visible(&self) -> Vec<&ModelCandidate> {
+        let query = self.search.trim().to_ascii_lowercase();
+        self.candidates
+            .iter()
+            .filter(|candidate| {
+                query.is_empty()
+                    || candidate.id.to_ascii_lowercase().contains(&query)
+                    || candidate
+                        .name
+                        .as_deref()
+                        .unwrap_or_default()
+                        .to_ascii_lowercase()
+                        .contains(&query)
+            })
+            .collect()
+    }
+}
+
+/// The third-party mode's own draft. Keeping it apart from the custom draft is
+/// what lets the mode switch preserve both forms.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CatalogDraft {
+    pub catalog_provider: String,
+    pub display_name: String,
     pub base_url: String,
+    pub protocol: String,
+    pub api_key: String,
+    pub api_key_env: String,
+    pub models: Vec<ModelRowDraft>,
+}
+
+/// The custom mode's own draft.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CustomDraft {
+    pub provider_id: String,
+    pub display_name: String,
+    pub base_url: String,
+    pub protocol: String,
+    pub api_key: String,
+    pub models: Vec<ModelRowDraft>,
+}
+
+/// The Add/Edit model provider form. It is its own data because one provider
+/// owns one endpoint/key and several model rows, and the API key is write-only.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelForm {
+    /// The provider route being edited; `None` adds a new provider.
+    pub editing: Option<String>,
+    pub mode: ModelAddMode,
+    /// The catalog provider the third-party mode currently shows.
+    pub catalog_provider: String,
+    /// The hand-declared provider's unique route id.
+    pub provider_id: String,
+    /// The display name shown on the provider card.
+    pub display_name: String,
+    pub base_url: String,
+    /// A [`ModelProtocol::id`] value.
+    pub protocol: String,
     /// The replacement key being typed. Never filled from the file (the
     /// projection does not carry it).
     pub api_key: String,
     pub api_key_env: String,
-    pub max_completion_tokens: String,
-    pub context_window: String,
-    pub hidden: bool,
-    pub set_default: bool,
+    /// An explicit request to clear the saved key; blank input alone keeps it.
+    pub remove_key: bool,
+    /// The provider's models, in the user's order.
+    pub models: Vec<ModelRowDraft>,
+    /// The latest discovery reply, while its picker is up.
+    pub fetch: Option<ModelFetchState>,
+    /// A save or a discovery request is in flight: the mode switch and every
+    /// write control hold still until it answers.
+    pub busy: bool,
+    /// Field-keyed validation messages, drawn under the field they name.
+    pub errors: BTreeMap<String, String>,
+    /// The form-level sentence (a save/discovery failure).
+    pub status: Option<(StatusKind, String)>,
     /// The line the last connection test reported.
     pub probe: Option<(StatusKind, String)>,
     /// Whether the user has changed an editable value since the overlay
@@ -176,40 +571,517 @@ pub struct ModelForm {
     pub dirty: bool,
     /// The discard confirmation is up over the model form.
     pub confirm_discard: bool,
+    /// Also write `[models] default =` the first saved model's slug.
+    pub set_default: bool,
+    /// Hide the saved tables from the picker.
+    pub hidden: bool,
+    /// The third-party draft kept while the custom form is shown.
+    pub catalog_cache: Option<Box<CatalogDraft>>,
+    /// The custom draft kept while the third-party form is shown.
+    pub custom_cache: Option<Box<CustomDraft>>,
+}
+
+impl Default for ModelForm {
+    fn default() -> Self {
+        let provider = &INSTALLED_PROVIDERS[0];
+        Self {
+            editing: None,
+            mode: ModelAddMode::Catalog,
+            catalog_provider: provider.id.to_string(),
+            provider_id: String::new(),
+            display_name: String::new(),
+            base_url: provider.base_url.to_string(),
+            protocol: provider.protocol.id().to_string(),
+            api_key: String::new(),
+            api_key_env: provider.env_var.to_string(),
+            remove_key: false,
+            models: vec![ModelRowDraft::new(provider.models[0])],
+            fetch: None,
+            busy: false,
+            errors: BTreeMap::new(),
+            status: None,
+            probe: None,
+            dirty: false,
+            confirm_discard: false,
+            set_default: false,
+            hidden: false,
+            catalog_cache: None,
+            custom_cache: None,
+        }
+    }
 }
 
 impl ModelForm {
+    /// A new third-party provider: the first catalog entry not already
+    /// configured, else the first entry (editing it adds another model table).
     pub fn add() -> Self {
         Self::default()
     }
 
-    /// The form for editing an existing model, prefilled from the redacted
-    /// view. The key and the env var name are left blank: the file's key is
-    /// never read back, and an empty submission keeps it.
-    pub fn edit(model: &ModelView) -> Self {
-        Self {
-            editing: Some(model.slug.clone()),
-            slug: model.slug.clone(),
-            model_id: model.model_id.clone(),
-            name: model.name.clone().unwrap_or_default(),
-            base_url: model.base_url.clone().unwrap_or_default(),
+    pub fn add_for(existing: &[ModelView]) -> Self {
+        let configured: BTreeSet<String> = existing
+            .iter()
+            .filter_map(|model| model.provider.clone())
+            .collect();
+        let mut form = Self::default();
+        if let Some(provider) = INSTALLED_PROVIDERS
+            .iter()
+            .find(|provider| !configured.contains(provider.id))
+        {
+            form.select_catalog_provider(provider.id, false);
+        }
+        form
+    }
+
+    /// The form editing a provider: every table that shares the provider route
+    /// (a legacy table with no route is its own provider, keyed by slug).
+    pub fn edit(provider: &str, models: &[ModelView]) -> Self {
+        let first = models.first().cloned();
+        let protocol = first
+            .as_ref()
+            .and_then(|model| model.protocol.clone())
+            .unwrap_or_else(|| ModelProtocol::OpenAiCompletions.id().to_string());
+        let catalog = CatalogProvider::from_id(provider);
+        let custom = catalog.is_none();
+        let base_url = first
+            .as_ref()
+            .and_then(|model| model.base_url.clone())
+            .or_else(|| catalog.map(|entry| entry.base_url.to_string()))
+            .unwrap_or_default();
+        let api_key_env = first
+            .as_ref()
+            .and_then(|model| model.api_key_env.clone())
+            .or_else(|| catalog.map(|entry| entry.env_var.to_string()))
+            .unwrap_or_default();
+        let display_name = first
+            .as_ref()
+            .and_then(|model| model.name.clone())
+            .unwrap_or_else(|| {
+                catalog
+                    .map(|entry| entry.label.to_string())
+                    .unwrap_or_else(|| provider.to_string())
+            });
+        let mut form = Self {
+            editing: Some(provider.to_string()),
+            mode: if custom {
+                ModelAddMode::Custom
+            } else {
+                ModelAddMode::Catalog
+            },
+            catalog_provider: if custom {
+                INSTALLED_PROVIDERS[0].id.to_string()
+            } else {
+                provider.to_string()
+            },
+            provider_id: if custom {
+                provider.to_string()
+            } else {
+                String::new()
+            },
+            display_name,
+            base_url,
+            protocol,
             api_key: String::new(),
-            api_key_env: model.api_key_env.clone().unwrap_or_default(),
-            max_completion_tokens: model
-                .max_completion_tokens
-                .map(|value| value.to_string())
-                .unwrap_or_default(),
-            context_window: model
-                .context_window
-                .map(|value| value.to_string())
-                .unwrap_or_default(),
-            hidden: model.hidden,
-            set_default: model.is_default,
+            api_key_env,
+            remove_key: false,
+            models: if models.is_empty() {
+                vec![ModelRowDraft::default()]
+            } else {
+                models.iter().map(ModelRowDraft::from_view).collect()
+            },
+            fetch: None,
+            busy: false,
+            errors: BTreeMap::new(),
+            status: None,
             probe: None,
             dirty: false,
             confirm_discard: false,
+            set_default: first.as_ref().is_some_and(|model| model.is_default),
+            hidden: first.as_ref().is_some_and(|model| model.hidden),
+            catalog_cache: None,
+            custom_cache: None,
+        };
+        if form.mode == ModelAddMode::Custom && form.display_name == provider {
+            form.display_name = String::new();
+        }
+        form
+    }
+
+    /// Point the catalog mode at one provider and reset its endpoint, env and
+    /// default model. `keep_models` keeps the user's rows (switching between
+    /// two catalog entries should replace the defaults).
+    pub fn select_catalog_provider(&mut self, id: &str, keep_models: bool) {
+        let Some(provider) = CatalogProvider::from_id(id) else {
+            return;
+        };
+        self.catalog_provider = provider.id.to_string();
+        self.base_url = provider.base_url.to_string();
+        self.protocol = provider.protocol.id().to_string();
+        self.api_key_env = provider.env_var.to_string();
+        self.display_name = provider.label.to_string();
+        if !keep_models {
+            self.models = vec![ModelRowDraft::new(provider.models[0])];
         }
     }
+
+    /// Whether a mode can be entered from the current state. Editing locks the
+    /// mode to the provider's own kind; adding offers both.
+    pub fn mode_disabled_reason(&self, mode: ModelAddMode) -> Option<String> {
+        if let Some(editing) = self.editing.as_deref() {
+            let installed = CatalogProvider::from_id(editing).is_some();
+            if mode == ModelAddMode::Custom && installed {
+                return Some(
+                    "This provider comes from the installed catalog; its protocol is fixed."
+                        .to_string(),
+                );
+            }
+            if mode == ModelAddMode::Catalog && !installed {
+                return Some(
+                    "This is a custom provider; its custom endpoint stays custom.".to_string(),
+                );
+            }
+        }
+        if mode == ModelAddMode::Catalog && INSTALLED_PROVIDERS.is_empty() {
+            return Some("No provider is installed in this build.".to_string());
+        }
+        if mode == ModelAddMode::Custom && ModelProtocol::ALL.is_empty() {
+            return Some("No API protocol is available to declare.".to_string());
+        }
+        None
+    }
+
+    fn current_catalog_draft(&self) -> CatalogDraft {
+        CatalogDraft {
+            catalog_provider: self.catalog_provider.clone(),
+            display_name: self.display_name.clone(),
+            base_url: self.base_url.clone(),
+            protocol: self.protocol.clone(),
+            api_key: self.api_key.clone(),
+            api_key_env: self.api_key_env.clone(),
+            models: self.models.clone(),
+        }
+    }
+
+    fn current_custom_draft(&self) -> CustomDraft {
+        CustomDraft {
+            provider_id: self.provider_id.clone(),
+            display_name: self.display_name.clone(),
+            base_url: self.base_url.clone(),
+            protocol: self.protocol.clone(),
+            api_key: self.api_key.clone(),
+            models: self.models.clone(),
+        }
+    }
+
+    fn load_catalog_draft(&mut self, draft: CatalogDraft) {
+        self.catalog_provider = draft.catalog_provider;
+        self.display_name = draft.display_name;
+        self.base_url = draft.base_url;
+        self.protocol = draft.protocol;
+        self.api_key = draft.api_key;
+        self.api_key_env = draft.api_key_env;
+        self.models = draft.models;
+    }
+
+    fn load_custom_draft(&mut self, draft: CustomDraft) {
+        self.provider_id = draft.provider_id;
+        self.display_name = draft.display_name;
+        self.base_url = draft.base_url;
+        self.protocol = draft.protocol;
+        self.api_key = draft.api_key;
+        self.api_key_env.clear();
+        self.models = draft.models;
+    }
+
+    fn fresh_custom_draft() -> CustomDraft {
+        let protocol = ModelProtocol::OpenAiCompletions;
+        CustomDraft {
+            provider_id: String::new(),
+            display_name: String::new(),
+            base_url: protocol.default_base().to_string(),
+            protocol: protocol.id().to_string(),
+            api_key: String::new(),
+            models: vec![ModelRowDraft::default()],
+        }
+    }
+
+    /// Switch modes, keeping each mode's own draft. A locked switch is a
+    /// no-op, and the caller draws the reason under the control.
+    pub fn switch_mode(&mut self, mode: ModelAddMode) -> bool {
+        if self.busy || mode == self.mode || self.mode_disabled_reason(mode).is_some() {
+            return false;
+        }
+        match self.mode {
+            ModelAddMode::Catalog => {
+                self.catalog_cache = Some(Box::new(self.current_catalog_draft()))
+            }
+            ModelAddMode::Custom => self.custom_cache = Some(Box::new(self.current_custom_draft())),
+        }
+        self.mode = mode;
+        self.fetch = None;
+        self.errors.clear();
+        self.status = None;
+        match mode {
+            ModelAddMode::Catalog => {
+                let draft = self
+                    .catalog_cache
+                    .take()
+                    .map(|draft| *draft)
+                    .unwrap_or_else(|| {
+                        let provider = CatalogProvider::from_id(&self.catalog_provider)
+                            .unwrap_or(&INSTALLED_PROVIDERS[0]);
+                        CatalogDraft {
+                            catalog_provider: provider.id.to_string(),
+                            display_name: provider.label.to_string(),
+                            base_url: provider.base_url.to_string(),
+                            protocol: provider.protocol.id().to_string(),
+                            api_key: String::new(),
+                            api_key_env: provider.env_var.to_string(),
+                            models: vec![ModelRowDraft::new(provider.models[0])],
+                        }
+                    });
+                self.load_catalog_draft(draft);
+            }
+            ModelAddMode::Custom => {
+                let draft = self
+                    .custom_cache
+                    .take()
+                    .map(|draft| *draft)
+                    .unwrap_or_else(Self::fresh_custom_draft);
+                self.load_custom_draft(draft);
+            }
+        }
+        self.dirty = true;
+        true
+    }
+
+    pub fn protocol(&self) -> ModelProtocol {
+        ModelProtocol::from_id(&self.protocol).unwrap_or(ModelProtocol::OpenAiCompletions)
+    }
+
+    /// The provider route this form would save.
+    pub fn provider_route(&self) -> String {
+        match self.mode {
+            ModelAddMode::Catalog => self.catalog_provider.clone(),
+            ModelAddMode::Custom => self.provider_id.trim().to_string(),
+        }
+    }
+
+    /// The endpoint the discovery request and Save will use, as typed.
+    pub fn endpoint(&self) -> String {
+        self.base_url.trim().to_string()
+    }
+
+    /// The provider id a custom form currently shows, validated against the
+    /// existing routes. A catalog provider can never collide: its id is fixed.
+    pub fn provider_id_error(&self, existing: &[String]) -> Option<String> {
+        if self.mode == ModelAddMode::Catalog {
+            return None;
+        }
+        let id = self.provider_id.trim();
+        if id.is_empty() {
+            return Some("A provider needs an ID.".to_string());
+        }
+        if !is_provider_id(id) {
+            return Some(
+                "Start with a lowercase letter; then lowercase letters, digits and dashes."
+                    .to_string(),
+            );
+        }
+        if existing.iter().any(|route| route == id) && self.editing.as_deref() != Some(id) {
+            return Some("Another provider already uses this ID.".to_string());
+        }
+        None
+    }
+
+    /// The first unmet gate that stops discovery, with the sentence shown under
+    /// the Fetch button. `None` means the request can run.
+    pub fn discovery_blocker(&self) -> Option<String> {
+        match self.mode {
+            ModelAddMode::Catalog => {
+                if self.endpoint().is_empty() {
+                    Some("Enter the base URL first, then fetch.".to_string())
+                } else if !goble_core::llm::is_http_url(&self.endpoint()) {
+                    Some("Enter a valid HTTP or HTTPS URL.".to_string())
+                } else if self.api_key.trim().is_empty()
+                    && !self.remove_key
+                    && self.api_key_env.trim().is_empty()
+                    && CatalogProvider::from_id(&self.catalog_provider)
+                        .is_some_and(|provider| !provider.env_var.is_empty())
+                {
+                    Some(format!(
+                        "Enter an API key, or configure {} in your env.",
+                        self.api_key_env
+                    ))
+                } else {
+                    None
+                }
+            }
+            ModelAddMode::Custom => {
+                if self.endpoint().is_empty() {
+                    Some("Enter the base URL first, then fetch.".to_string())
+                } else if !goble_core::llm::is_http_url(&self.endpoint()) {
+                    Some("Enter a valid HTTP or HTTPS URL.".to_string())
+                } else if self.protocol().needs_key()
+                    && self.api_key.trim().is_empty()
+                    && !self.has_saved_key()
+                {
+                    Some("Gemini API requires an API key before discovery.".to_string())
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    /// Whether a saved key can serve this provider when the field is blank.
+    pub fn has_saved_key(&self) -> bool {
+        self.editing.is_some() && !self.remove_key
+    }
+
+    /// Whether the env fallback is present for the catalog provider.
+    pub fn env_fallback_present(&self) -> bool {
+        let name = self.api_key_env.trim();
+        !name.is_empty() && std::env::var_os(name).is_some()
+    }
+
+    /// The sentence under the API-key field while the field is blank.
+    pub fn key_hint(&self) -> Option<String> {
+        if self.api_key.trim().is_empty() && !self.remove_key && self.has_saved_key() {
+            return Some("A saved API key is configured. Leave blank to keep it.".to_string());
+        }
+        if self.mode == ModelAddMode::Custom && self.protocol().needs_key() {
+            return Some("Gemini API requires an API key.".to_string());
+        }
+        if !self.api_key_env.trim().is_empty() {
+            let name = self.api_key_env.trim();
+            return Some(if self.env_fallback_present() {
+                format!("Env var detected. ({name})")
+            } else {
+                format!("Leave blank to use env authentication ({name}).")
+            });
+        }
+        None
+    }
+
+    /// Validate the whole form; the map is keyed by field so the renderer can
+    /// draw each sentence under the field it names. An empty map means ready.
+    pub fn validate(&self, existing_provider_ids: &[String]) -> BTreeMap<String, String> {
+        let mut errors = BTreeMap::new();
+        if self.mode == ModelAddMode::Custom {
+            if let Some(error) = self.provider_id_error(existing_provider_ids) {
+                errors.insert("provider_id".to_string(), error);
+            }
+        }
+        let base = self.endpoint();
+        if base.is_empty() {
+            errors.insert(
+                "base_url".to_string(),
+                "A provider needs a base URL.".to_string(),
+            );
+        } else if !goble_core::llm::is_http_url(&base) {
+            errors.insert(
+                "base_url".to_string(),
+                "Enter a valid HTTP or HTTPS URL.".to_string(),
+            );
+        }
+        let key_required = self.mode == ModelAddMode::Custom && self.protocol().needs_key();
+        let has_key = !self.api_key.trim().is_empty()
+            || (self.has_saved_key() && self.editing.is_some())
+            || self.env_fallback_present()
+            || (self.api_key_env.trim().is_empty()
+                && CatalogProvider::from_id(&self.catalog_provider)
+                    .is_some_and(|provider| provider.env_var.is_empty()));
+        if key_required && !has_key {
+            errors.insert(
+                "api_key".to_string(),
+                "Gemini API requires an API key.".to_string(),
+            );
+        }
+        if self.mode == ModelAddMode::Catalog
+            && CatalogProvider::from_id(&self.catalog_provider)
+                .is_some_and(|provider| !provider.env_var.is_empty())
+            && !has_key
+        {
+            errors.insert(
+                "api_key".to_string(),
+                self.key_hint()
+                    .unwrap_or_else(|| "Enter an API key.".to_string()),
+            );
+        }
+        // Model rows: an empty id does not count, a repeated non-empty id is a
+        // duplicate. Rows keep their order so the first row stays first.
+        let mut seen = BTreeSet::new();
+        let mut identified = 0;
+        for (index, row) in self.models.iter().enumerate() {
+            let id = row.id.trim();
+            if id.is_empty() {
+                continue;
+            }
+            identified += 1;
+            if !seen.insert(id.to_string()) {
+                errors.insert(
+                    format!("model.{index}.id"),
+                    "Model ID must be unique.".to_string(),
+                );
+            }
+            if !valid_capacity(&row.context_window) {
+                errors.insert(
+                    format!("model.{index}.context_window"),
+                    "Context window must be a positive count.".to_string(),
+                );
+            }
+            if !valid_capacity(&row.max_output_tokens) {
+                errors.insert(
+                    format!("model.{index}.max_output_tokens"),
+                    "Max output tokens must be a positive count.".to_string(),
+                );
+            }
+        }
+        if identified == 0 {
+            errors.insert(
+                "models".to_string(),
+                "A provider needs at least one model ID.".to_string(),
+            );
+        }
+        errors
+    }
+}
+
+/// A provider route id: starts with a lowercase letter, then lowercase
+/// letters, digits and single dashes.
+pub fn is_provider_id(value: &str) -> bool {
+    let mut chars = value.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !first.is_ascii_lowercase() {
+        return false;
+    }
+    let bytes: Vec<char> = chars.collect();
+    if bytes.last().is_some_and(|ch| *ch == '-') {
+        return false;
+    }
+    let mut previous_dash = false;
+    for ch in bytes {
+        if ch == '-' {
+            if previous_dash {
+                return false;
+            }
+            previous_dash = true;
+        } else if ch.is_ascii_lowercase() || ch.is_ascii_digit() {
+            previous_dash = false;
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+/// A capacity field is empty (provider default) or a positive integer.
+pub fn valid_capacity(value: &str) -> bool {
+    let value = value.trim();
+    value.is_empty() || value.parse::<u64>().ok().is_some_and(|value| value > 0)
 }
 
 /// The Add/Edit connector form.
@@ -1145,6 +2017,12 @@ pub enum SettingsAction {
     TestModel(String),
     TestHarness(String),
     SetDefaultModel(String),
+    /// Switch the add card's mode. Refused while a save/discovery is in flight.
+    ModelSetMode(usize),
+    /// Pick a third-party provider from the installed catalog.
+    ModelSetCatalogProvider(String),
+    /// Pick the custom provider's wire protocol by its picker index.
+    ModelSetProtocol(usize),
     ModelFormText {
         field: ModelFormField,
         value: String,
@@ -1155,6 +2033,34 @@ pub enum SettingsAction {
     },
     /// The model overlay's caret focus, so the focused field draws its ring.
     ModelFormFocus(Option<ModelFormField>),
+    /// A caret in a dynamically named field (an editable model row).
+    FocusField(Option<String>),
+    /// Add an empty editable model row at the end of the provider's list.
+    ModelRowAdd,
+    /// Delete one model row; the rest keep their order.
+    ModelRowDelete(usize),
+    /// Edit one field of one model row.
+    ModelRowText {
+        index: usize,
+        field: ModelRowField,
+        value: String,
+    },
+    /// Disclose or remove one input modality of a model row.
+    ModelRowInput {
+        index: usize,
+        input: String,
+        value: bool,
+    },
+    /// Really ask the endpoint the form currently shows for its model list.
+    ModelFetchModels,
+    ModelFetchSearch(String),
+    ModelFetchToggle(String),
+    ModelFetchSelectAll,
+    ModelFetchDeselectAll,
+    /// Apply the picker's checked candidates to the editable rows.
+    ModelFetchApply,
+    /// Close the picker without changing the rows.
+    ModelFetchClose,
     TestModelDraft,
     SaveModelForm,
     /// Dismiss the model overlay: close when clean, ask first when dirty.
@@ -1272,12 +2178,17 @@ pub enum SettingsAction {
 /// The model form's text fields.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModelFormField {
-    Slug,
-    ModelId,
-    Name,
+    /// The custom provider's unique route id.
+    ProviderId,
+    DisplayName,
     BaseUrl,
     ApiKey,
     ApiKeyEnv,
+    // The compatibility names the legacy single-model tests and drafts use;
+    // they address the first editable row.
+    Slug,
+    ModelId,
+    Name,
     MaxCompletionTokens,
     ContextWindow,
 }
@@ -1286,14 +2197,34 @@ impl ModelFormField {
     /// The draft/focus id the model overlay's fields use.
     pub fn id(self) -> &'static str {
         match self {
-            Self::Slug => "model-form.slug",
-            Self::ModelId => "model-form.model_id",
-            Self::Name => "model-form.name",
+            Self::ProviderId | Self::Slug => "model-form.slug",
+            Self::DisplayName | Self::Name => "model-form.name",
             Self::BaseUrl => "model-form.base_url",
             Self::ApiKey => "model-form.api_key",
             Self::ApiKeyEnv => "model-form.api_key_env",
+            Self::ModelId => "model-form.model_id",
             Self::MaxCompletionTokens => "model-form.max_tokens",
             Self::ContextWindow => "model-form.context_window",
+        }
+    }
+}
+
+/// One editable model row's fields.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelRowField {
+    Id,
+    Name,
+    ContextWindow,
+    MaxOutputTokens,
+}
+
+impl ModelRowField {
+    pub fn key(self, index: usize) -> String {
+        match self {
+            Self::Id => format!("model.{index}.id"),
+            Self::Name => format!("model.{index}.name"),
+            Self::ContextWindow => format!("model.{index}.context_window"),
+            Self::MaxOutputTokens => format!("model.{index}.max_output_tokens"),
         }
     }
 }
@@ -1303,6 +2234,7 @@ impl ModelFormField {
 pub enum ModelFormToggle {
     Hidden,
     SetDefault,
+    RemoveKey,
 }
 
 /// The harness override form's text fields.

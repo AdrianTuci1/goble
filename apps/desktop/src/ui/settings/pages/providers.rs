@@ -17,10 +17,12 @@ use goble_core::config::{ConfigFile, HarnessView, ModelView};
 use goble_core::harness::HarnessStatus;
 
 use goble_ui::elements::{
-    Container, CrossAxisAlignment, Divider, Element, Flex, MainAxisAlignment, Text,
+    Axis, Border, Checkbox, Container, CrossAxisAlignment, Divider, EdgeInsets, Element, Expanded,
+    Fill, Flex, MainAxisAlignment, MainAxisSize, Scrollable, Text,
 };
 use goble_ui::platform::text_atlas::FontWeight;
 use goble_ui::theme::ColorToken;
+use goble_ui::theme::FontFamily;
 
 use super::super::fields;
 use super::super::model::{ActionModel, PageBody, PageModel, RowModel, SectionModel};
@@ -862,44 +864,39 @@ pub(super) fn model_form_section(
     form: &super::super::state::ModelForm,
 ) -> SectionModel {
     let title = match &form.editing {
-        Some(slug) => format!("Edit model · {slug}"),
-        None => "Add model".to_string(),
+        Some(provider) => format!("Edit model provider · {provider}"),
+        None => "Add model provider".to_string(),
     };
-    let section = SectionModel::new("model-form", title)
-        .with_description("Saved as one model table.")
-        .with_header_action(ActionModel::new("Cancel", SettingsAction::CancelForm));
-    let field = |id: &str, fallback: &str| state.draft(id, fallback).to_string();
+    let mode = match form.mode {
+        super::super::state::ModelAddMode::Catalog => "Third-party model provider",
+        super::super::state::ModelAddMode::Custom => "Custom model API",
+    };
     let mut rows = vec![
-        form_text(
-            "model-form.slug",
-            "Slug",
-            "The table name for this model.",
-            &field("model-form.slug", &form.slug),
-            "deepseek",
-            form.editing.is_some(),
-        ),
-        form_text(
-            "model-form.model_id",
-            "Model id",
-            "The id sent to the API.",
-            &field("model-form.model_id", &form.model_id),
-            "deepseek-flash",
-            false,
-        ),
-        form_text(
-            "model-form.name",
-            "Display name",
-            "The label shown in the picker.",
-            &field("model-form.name", &form.name),
-            "DeepSeek V4 Flash",
-            false,
+        RowModel::new("model-form.mode", "How to add", "The provider form's mode.").read_only(mode),
+        RowModel::new(
+            "model-form.provider",
+            if form.mode == super::super::state::ModelAddMode::Catalog {
+                "Provider"
+            } else {
+                "Provider ID"
+            },
+            "The provider this endpoint belongs to.",
+        )
+        .text(
+            "model-form.provider",
+            if form.mode == super::super::state::ModelAddMode::Catalog {
+                form.catalog_provider.clone()
+            } else {
+                form.provider_id.clone()
+            },
+            "acme-gateway",
         ),
         form_text(
             "model-form.base_url",
             "Base URL",
             "The provider HTTP endpoint.",
-            &field("model-form.base_url", &form.base_url),
-            "https://api.deepseek.com",
+            &state.draft("model-form.base_url", &form.base_url),
+            "https://api.example.com/v1",
             false,
         ),
     ];
@@ -909,47 +906,15 @@ pub(super) fn model_form_section(
             "API key",
             "Write-only; empty keeps the stored key.",
         )
-        .secret("model-form.api_key", field("model-form.api_key", ""), false),
-    );
-    rows.push(form_text(
-        "model-form.api_key_env",
-        "API key environment variable",
-        "Read the key from this variable.",
-        &field("model-form.api_key_env", &form.api_key_env),
-        "DEEPSEEK_API_KEY",
-        false,
-    ));
-    rows.push(form_text(
-        "model-form.max_tokens",
-        "Max completion tokens",
-        "The response cap.",
-        &field("model-form.max_tokens", &form.max_completion_tokens),
-        "16384",
-        false,
-    ));
-    rows.push(form_text(
-        "model-form.context_window",
-        "Context window",
-        "The total context size in tokens.",
-        &field("model-form.context_window", &form.context_window),
-        "256000",
-        false,
-    ));
-    rows.push(
-        RowModel::new(
-            "model-form.hidden",
-            "Hidden",
-            "Keep the entry out of the picker.",
-        )
-        .toggle("model-form.hidden", form.hidden),
+        .secret(
+            "model-form.api_key",
+            state.draft("model-form.api_key", ""),
+            false,
+        ),
     );
     rows.push(
-        RowModel::new(
-            "model-form.set_default",
-            "Make default",
-            "Also write [models] default = this slug.",
-        )
-        .toggle("model-form.set_default", form.set_default),
+        RowModel::new("model-form.models", "Models", "The editable model list.")
+            .read_only(format!("{} model(s)", form.models.len())),
     );
     if let Some((kind, text)) = form.probe.clone() {
         rows.push(
@@ -970,15 +935,18 @@ pub(super) fn model_form_section(
         RowModel::new(
             "model-form.actions",
             "Save",
-            "Test probes the endpoint before saving.",
+            "Save writes the provider and its model tables.",
         )
         .buttons(vec![
             ActionModel::new("Test connection", SettingsAction::TestModelDraft).with_icon("plug"),
-            ActionModel::new("Save model", SettingsAction::SaveModelForm).primary(),
+            ActionModel::new("Save provider", SettingsAction::SaveModelForm).primary(),
             ActionModel::new("Cancel", SettingsAction::CancelForm),
         ]),
     );
-    section.with_rows(rows)
+    SectionModel::new("model-form", title)
+        .with_description("Saved as model tables in config.toml.")
+        .with_header_action(ActionModel::new("Cancel", SettingsAction::CancelForm))
+        .with_rows(rows)
 }
 
 pub(super) fn harness_form_section(state: &SettingsUiState, form: &HarnessForm) -> SectionModel {
@@ -1079,197 +1047,24 @@ pub fn render_model_modal(
     if form.confirm_discard {
         return render_discard_confirm(app, actions);
     }
-    let editing = form.editing.is_some();
-    let title = if let Some(slug) = form.editing.as_ref() {
-        format!("Edit model · {slug}")
-    } else {
-        "Add model".to_string()
-    };
-    let field = |id: &str, fallback: &str| settings.draft(id, fallback).to_string();
-
-    let mut children: Vec<Box<dyn Element>> = vec![
-        model_modal_title(app, &title, actions),
-        gap(12.0),
-        muted_line(app, "Saved as one model table in config.toml."),
-    ];
-    if let Some((StatusKind::Error, text)) = settings.status.as_ref() {
-        children.push(gap(10.0));
-        children.push(
-            Text::new(text.clone())
-                .with_font_size(12.0)
-                .with_color(app.theme.color(ColorToken::Error))
-                .finish(),
-        );
+    if form.fetch.as_ref().is_some_and(|fetch| fetch.picker_open) {
+        return render_fetch_picker(app, settings, form, actions);
     }
-    children.extend([
-        gap(18.0),
-        model_field_block(
-            app,
-            "Slug",
-            model_text_field(
-                app,
-                settings,
-                actions,
-                super::super::state::ModelFormField::Slug,
-                &field("model-form.slug", &form.slug),
-                "deepseek",
-                editing,
-            ),
-        ),
-        gap(14.0),
-        model_field_block(
-            app,
-            "Model id",
-            model_text_field(
-                app,
-                settings,
-                actions,
-                super::super::state::ModelFormField::ModelId,
-                &field("model-form.model_id", &form.model_id),
-                "deepseek-flash",
-                false,
-            ),
-        ),
-        gap(14.0),
-        model_field_block(
-            app,
-            "Display name",
-            model_text_field(
-                app,
-                settings,
-                actions,
-                super::super::state::ModelFormField::Name,
-                &field("model-form.name", &form.name),
-                "DeepSeek V4 Flash",
-                false,
-            ),
-        ),
-        gap(14.0),
-        model_field_block(
-            app,
-            "Base URL",
-            model_text_field(
-                app,
-                settings,
-                actions,
-                super::super::state::ModelFormField::BaseUrl,
-                &field("model-form.base_url", &form.base_url),
-                "https://api.deepseek.com",
-                false,
-            ),
-        ),
-        gap(14.0),
-        model_field_block(
-            app,
-            "API key",
-            model_secret_field(app, settings, actions, &field("model-form.api_key", "")),
-        ),
-        gap(14.0),
-        model_field_block(
-            app,
-            "API key environment variable",
-            model_text_field(
-                app,
-                settings,
-                actions,
-                super::super::state::ModelFormField::ApiKeyEnv,
-                &field("model-form.api_key_env", &form.api_key_env),
-                "DEEPSEEK_API_KEY",
-                false,
-            ),
-        ),
-        gap(14.0),
-        model_field_block(
-            app,
-            "Max completion tokens",
-            model_text_field(
-                app,
-                settings,
-                actions,
-                super::super::state::ModelFormField::MaxCompletionTokens,
-                &field("model-form.max_tokens", &form.max_completion_tokens),
-                "16384",
-                false,
-            ),
-        ),
-        gap(14.0),
-        model_field_block(
-            app,
-            "Context window",
-            model_text_field(
-                app,
-                settings,
-                actions,
-                super::super::state::ModelFormField::ContextWindow,
-                &field("model-form.context_window", &form.context_window),
-                "256000",
-                false,
-            ),
-        ),
-        gap(14.0),
-        model_toggle_row(
-            app,
-            actions,
-            "Hidden",
-            "Keep the entry out of the picker.",
-            super::super::state::ModelFormToggle::Hidden,
-            form.hidden,
-        ),
-        gap(8.0),
-        model_toggle_row(
-            app,
-            actions,
-            "Make default",
-            "Also write [models] default = this slug.",
-            super::super::state::ModelFormToggle::SetDefault,
-            form.set_default,
-        ),
-    ]);
-    if let Some((kind, text)) = form.probe.as_ref() {
-        children.push(gap(10.0));
-        let token = match kind {
-            StatusKind::Success => ColorToken::Success,
-            StatusKind::Error => ColorToken::Error,
-            _ => ColorToken::Muted,
-        };
-        children.push(
-            Text::new(text.clone())
-                .with_font_size(12.0)
-                .with_color(app.theme.color(token))
-                .finish(),
-        );
-    }
-    children.push(gap(22.0));
-    children.push(model_footer(app, actions, editing));
-    Container::new(
-        Flex::column()
-            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-            .with_children(children)
-            .finish(),
-    )
-    .with_padding(goble_ui::elements::EdgeInsets::uniform(24.0))
-    .with_background(goble_ui::elements::Fill::Solid(
-        app.theme.color(ColorToken::Surface),
-    ))
-    .with_border(
-        goble_ui::elements::Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)),
-    )
-    .with_corner_radius(16.0)
-    .finish()
+    render_provider_form(app, settings, form, actions)
 }
 
-fn model_modal_title(
+fn modal_title(
     app: &goble_ui::elements::AppContext,
     title: &str,
     actions: &super::super::state::SettingsActions,
 ) -> Box<dyn Element> {
     let dispatch = actions.dispatch.clone();
     Flex::row()
-        .with_main_axis_size(goble_ui::elements::MainAxisSize::Max)
+        .with_main_axis_size(MainAxisSize::Max)
         .with_main_axis_alignment(MainAxisAlignment::SpaceBetween)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_child(
-            Text::new(title)
+            Text::new(title.to_string())
                 .with_font_size(18.0)
                 .with_line_height(1.2)
                 .with_weight(FontWeight::SemiBold)
@@ -1290,27 +1085,51 @@ fn model_modal_title(
         .finish()
 }
 
+fn field_label(app: &goble_ui::elements::AppContext, label: &str) -> Box<dyn Element> {
+    Text::new(label.to_string())
+        .with_font_size(13.0)
+        .with_weight(FontWeight::SemiBold)
+        .with_color(app.theme.color(ColorToken::Text))
+        .finish()
+}
+
+fn hint_line(app: &goble_ui::elements::AppContext, text: &str) -> Box<dyn Element> {
+    Text::new(text.to_string())
+        .with_font_size(12.0)
+        .with_line_height(1.4)
+        .with_color(app.theme.color(ColorToken::Muted))
+        .finish()
+}
+
+fn error_line(app: &goble_ui::elements::AppContext, text: &str) -> Box<dyn Element> {
+    Text::new(text.to_string())
+        .with_font_size(12.0)
+        .with_line_height(1.4)
+        .with_color(app.theme.color(ColorToken::Error))
+        .finish()
+}
+
 fn model_field_block(
     app: &goble_ui::elements::AppContext,
     label: &str,
     field: Box<dyn Element>,
+    hint: Option<String>,
+    error: Option<String>,
 ) -> Box<dyn Element> {
-    Flex::column()
+    let mut column = Flex::column()
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
         .with_spacing(6.0)
-        .with_child(
-            Text::new(label)
-                .with_font_size(13.0)
-                .with_weight(FontWeight::SemiBold)
-                .with_color(app.theme.color(ColorToken::Text))
-                .finish(),
-        )
-        .with_child(field)
-        .finish()
+        .with_child(field_label(app, label))
+        .with_child(field);
+    if let Some(error) = error {
+        column = column.with_child(error_line(app, &error));
+    } else if let Some(hint) = hint {
+        column = column.with_child(hint_line(app, &hint));
+    }
+    column.finish()
 }
 
 fn model_text_field(
-    _app: &goble_ui::elements::AppContext,
     settings: &SettingsUiState,
     actions: &super::super::state::SettingsActions,
     field: super::super::state::ModelFormField,
@@ -1340,32 +1159,69 @@ fn model_text_field(
         .finish()
 }
 
+fn row_text_field(
+    settings: &SettingsUiState,
+    actions: &super::super::state::SettingsActions,
+    index: usize,
+    field: super::super::state::ModelRowField,
+    value: &str,
+    placeholder: &str,
+    disabled: bool,
+) -> Box<dyn Element> {
+    let id = field.key(index);
+    let focused = settings.focused_field.as_deref() == Some(id.as_str());
+    let change_dispatch = actions.dispatch.clone();
+    let focus_dispatch = actions.dispatch.clone();
+    goble_ui::elements::settings::SettingsTextField::new()
+        .with_value(value.to_string())
+        .with_placeholder(placeholder.to_string())
+        .with_focused(focused)
+        .with_disabled(disabled)
+        .with_on_change(move |value| {
+            (change_dispatch.borrow_mut())(SettingsAction::ModelRowText {
+                index,
+                field,
+                value,
+            });
+        })
+        .with_on_focus_change(move |focused| {
+            (focus_dispatch.borrow_mut())(SettingsAction::FocusField(if focused {
+                Some(field.key(index))
+            } else {
+                None
+            }))
+        })
+        .finish()
+}
+
 fn model_secret_field(
-    _app: &goble_ui::elements::AppContext,
     settings: &SettingsUiState,
     actions: &super::super::state::SettingsActions,
     value: &str,
+    disabled: bool,
 ) -> Box<dyn Element> {
     let id = super::super::state::ModelFormField::ApiKey.id();
     let focused = settings.focused_field.as_deref() == Some(id);
     let dispatch = actions.dispatch.clone();
-    let configured = settings
-        .form
-        .as_ref()
-        .and_then(|form| match form {
-            super::super::state::SettingsForm::Model(form) => Some(form.editing.is_some()),
-            _ => None,
-        })
-        .unwrap_or(false);
-    goble_ui::elements::settings::SettingsSecretField::new()
-        .with_configured(configured)
-        .with_draft(value.to_string())
+    let focus_dispatch = actions.dispatch.clone();
+    goble_ui::elements::settings::SettingsTextField::new()
+        .with_value(value.to_string())
+        .write_only()
+        .with_placeholder("Enter your API key")
         .with_focused(focused)
+        .with_disabled(disabled)
         .with_on_change(move |value| {
             (dispatch.borrow_mut())(SettingsAction::ModelFormText {
                 field: super::super::state::ModelFormField::ApiKey,
                 value,
             });
+        })
+        .with_on_focus_change(move |focused| {
+            (focus_dispatch.borrow_mut())(SettingsAction::ModelFormFocus(if focused {
+                Some(super::super::state::ModelFormField::ApiKey)
+            } else {
+                None
+            }))
         })
         .finish()
 }
@@ -1377,9 +1233,11 @@ fn model_toggle_row(
     hint: &str,
     field: super::super::state::ModelFormToggle,
     value: bool,
+    disabled: bool,
 ) -> Box<dyn Element> {
     let dispatch = actions.dispatch.clone();
     let toggle = goble_ui::elements::settings::SettingsToggle::new(value)
+        .with_disabled(disabled)
         .with_on_change(move || {
             (dispatch.borrow_mut())(SettingsAction::ModelFormToggle {
                 field,
@@ -1391,21 +1249,21 @@ fn model_toggle_row(
         .with_cross_axis_alignment(CrossAxisAlignment::Start)
         .with_spacing(3.0)
         .with_child(
-            Text::new(label)
-                .with_font_size(14.0)
+            Text::new(label.to_string())
+                .with_font_size(13.0)
                 .with_weight(FontWeight::Medium)
                 .with_color(app.theme.color(ColorToken::Text))
                 .finish(),
         )
         .with_child(
-            Text::new(hint)
+            Text::new(hint.to_string())
                 .with_font_size(12.0)
                 .with_color(app.theme.color(ColorToken::Muted))
                 .finish(),
         )
         .finish();
     Flex::row()
-        .with_main_axis_size(goble_ui::elements::MainAxisSize::Max)
+        .with_main_axis_size(MainAxisSize::Max)
         .with_main_axis_alignment(MainAxisAlignment::SpaceBetween)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_child(labels)
@@ -1413,34 +1271,734 @@ fn model_toggle_row(
         .finish()
 }
 
+fn render_provider_form(
+    app: &goble_ui::elements::AppContext,
+    settings: &SettingsUiState,
+    form: &super::super::state::ModelForm,
+    actions: &super::super::state::SettingsActions,
+) -> Box<dyn Element> {
+    use super::super::state::{
+        ModelAddMode, ModelFormField, ModelFormToggle, ModelProtocol, INSTALLED_PROVIDERS,
+    };
+
+    let editing = form.editing.is_some();
+    let title = if editing {
+        let name = if form.display_name.trim().is_empty() {
+            form.provider_route()
+        } else {
+            form.display_name.clone()
+        };
+        format!("Edit model provider · {name}")
+    } else {
+        "Add model provider".to_string()
+    };
+    let busy = form.busy;
+    let mut children: Vec<Box<dyn Element>> = vec![
+        modal_title(app, &title, actions),
+        gap(10.0),
+        hint_line(app, "Connect a provider and choose the models it offers."),
+        gap(18.0),
+    ];
+    // The mode switch. Each mode's own draft is kept in app state, so a switch
+    // never discards the other form. It locks while a save or discovery runs.
+    let catalog_block = form.mode_disabled_reason(ModelAddMode::Catalog);
+    let custom_block = form.mode_disabled_reason(ModelAddMode::Custom);
+    let mode_dispatch = actions.dispatch.clone();
+    let mode_switch = goble_ui::elements::settings::SettingsSegmented::new([
+        "Third-party model provider",
+        "Custom model API",
+    ])
+    .with_selected(form.mode.index())
+    .with_disabled(busy)
+    .with_disabled_options([
+        busy || catalog_block.is_some(),
+        busy || custom_block.is_some(),
+    ])
+    .with_width(660.0)
+    .with_on_change(move |index| {
+        (mode_dispatch.borrow_mut())(SettingsAction::ModelSetMode(index));
+    })
+    .finish();
+    children.push(mode_switch);
+    children.push(gap(8.0));
+    children.push(hint_line(
+        app,
+        match form.mode {
+            ModelAddMode::Catalog => "Pick OpenAI, Anthropic, Kimi, or another provider from the built-in catalog and enter its API key.",
+            ModelAddMode::Custom => "Connect a relay, a self-hosted server, or any other OpenAI-, Anthropic-, or Gemini-compatible endpoint by its base URL, protocol, and models.",
+        },
+    ));
+    if let Some(reason) = match form.mode {
+        ModelAddMode::Catalog => custom_block,
+        ModelAddMode::Custom => catalog_block,
+    } {
+        children.push(gap(4.0));
+        children.push(hint_line(
+            app,
+            &format!("The other mode is unavailable: {reason}"),
+        ));
+    }
+    children.push(gap(18.0));
+
+    // Which provider this is.
+    match form.mode {
+        ModelAddMode::Catalog => {
+            let labels: Vec<String> = INSTALLED_PROVIDERS
+                .iter()
+                .map(|provider| provider.label.to_string())
+                .collect();
+            let selected = INSTALLED_PROVIDERS
+                .iter()
+                .position(|provider| provider.id == form.catalog_provider)
+                .unwrap_or(0);
+            let dispatch = actions.dispatch.clone();
+            let select = goble_ui::elements::settings::SettingsSelect::new(labels)
+                .with_selected(selected)
+                .with_disabled(busy || editing)
+                .with_width(660.0)
+                .with_on_change(move |index| {
+                    if let Some(provider) = INSTALLED_PROVIDERS.get(index) {
+                        (dispatch.borrow_mut())(SettingsAction::ModelSetCatalogProvider(
+                            provider.id.to_string(),
+                        ));
+                    }
+                })
+                .finish();
+            children.push(model_field_block(
+                app,
+                "Provider",
+                select,
+                Some("The installed catalog this provider comes from.".to_string()),
+                None,
+            ));
+        }
+        ModelAddMode::Custom => {
+            let error = form.errors.get("provider_id").cloned();
+            children.push(model_field_block(
+                app,
+                "Provider ID",
+                model_text_field(
+                    settings,
+                    actions,
+                    ModelFormField::ProviderId,
+                    &form.provider_id,
+                    "acme-gateway",
+                    busy || editing,
+                ),
+                Some(
+                    "Lowercase identifier, starting with a letter, that uniquely names this provider."
+                        .to_string(),
+                ),
+                error,
+            ));
+        }
+    }
+    // Custom display name, endpoint and protocol.
+    if form.mode == ModelAddMode::Custom {
+        children.push(gap(14.0));
+        children.push(model_field_block(
+            app,
+            "Display name",
+            model_text_field(
+                settings,
+                actions,
+                ModelFormField::DisplayName,
+                &form.display_name,
+                "Acme Gateway",
+                busy,
+            ),
+            None,
+            None,
+        ));
+    }
+    children.push(gap(14.0));
+    let base_error = form.errors.get("base_url").cloned();
+    let base_placeholder = if form.mode == ModelAddMode::Custom {
+        form.protocol().placeholder()
+    } else {
+        "https://api.openai.com/v1"
+    };
+    children.push(model_field_block(
+        app,
+        "Base URL",
+        model_text_field(
+            settings,
+            actions,
+            ModelFormField::BaseUrl,
+            &form.base_url,
+            base_placeholder,
+            busy,
+        ),
+        Some("HTTP or HTTPS, including localhost, IP literals and custom ports.".to_string()),
+        base_error,
+    ));
+    children.push(gap(14.0));
+    if form.mode == ModelAddMode::Custom {
+        let selected = form.protocol().index();
+        let dispatch = actions.dispatch.clone();
+        let select = goble_ui::elements::settings::SettingsSelect::new(
+            ModelProtocol::ALL
+                .iter()
+                .map(|protocol| protocol.label().to_string()),
+        )
+        .with_selected(selected)
+        .with_disabled(busy)
+        .with_width(660.0)
+        .with_on_change(move |index| {
+            (dispatch.borrow_mut())(SettingsAction::ModelSetProtocol(index));
+        })
+        .finish();
+        children.push(model_field_block(
+            app,
+            "API protocol",
+            select,
+            Some("The wire format this endpoint speaks.".to_string()),
+            None,
+        ));
+        children.push(gap(14.0));
+    }
+
+    // The API key, with the saved/env fallback line underneath.
+    let key_error = form.errors.get("api_key").cloned();
+    let configured = form.editing.is_some() && !form.remove_key;
+    let key_hint = form.key_hint();
+    let key_block = model_field_block(
+        app,
+        "API key",
+        model_secret_field(settings, actions, &form.api_key, busy),
+        key_hint,
+        key_error,
+    );
+    children.push(key_block);
+    if form.editing.is_some() {
+        children.push(gap(8.0));
+        children.push(model_toggle_row(
+            app,
+            actions,
+            "Remove saved API key",
+            "The key is kept unless this is checked.",
+            ModelFormToggle::RemoveKey,
+            form.remove_key,
+            busy,
+        ));
+    }
+    if configured {
+        children.push(gap(6.0));
+        children.push(hint_line(app, "A saved API key is configured."));
+    }
+
+    // The provider's model list.
+    children.push(gap(22.0));
+    children.push(render_model_rows(app, settings, form, actions));
+    // Discovery.
+    children.push(gap(12.0));
+    let blocker = form.discovery_blocker();
+    let fetch_dispatch = actions.dispatch.clone();
+    let fetch_label = if busy {
+        "Asking the provider…"
+    } else {
+        "Fetch available models"
+    };
+    let fetch = goble_ui::elements::settings::SettingsButton::new(fetch_label)
+        .with_height(32.0)
+        .with_disabled(busy || blocker.is_some())
+        .with_on_click(move || {
+            (fetch_dispatch.borrow_mut())(SettingsAction::ModelFetchModels);
+        })
+        .finish();
+    children.push(fetch);
+    if let Some(reason) = blocker {
+        children.push(gap(4.0));
+        children.push(hint_line(app, &reason));
+    }
+    // Form-level status.
+    if let Some((kind, text)) = form.status.as_ref() {
+        children.push(gap(10.0));
+        let token = match kind {
+            StatusKind::Success => ColorToken::Success,
+            StatusKind::Error => ColorToken::Error,
+            StatusKind::Warning => ColorToken::Warning,
+            _ => ColorToken::Muted,
+        };
+        children.push(
+            Text::new(text.clone())
+                .with_font_size(12.0)
+                .with_line_height(1.4)
+                .with_color(app.theme.color(token))
+                .finish(),
+        );
+    }
+    children.push(gap(18.0));
+    // The options below the rows belong to the provider as a whole.
+    children.push(model_toggle_row(
+        app,
+        actions,
+        "Make default",
+        "New sessions start on this provider's first model.",
+        ModelFormToggle::SetDefault,
+        form.set_default,
+        busy,
+    ));
+    children.push(gap(8.0));
+    children.push(model_toggle_row(
+        app,
+        actions,
+        "Hidden",
+        "Keep these entries out of the model picker.",
+        ModelFormToggle::Hidden,
+        form.hidden,
+        busy,
+    ));
+    children.push(gap(22.0));
+    children.push(model_footer(app, actions, editing, busy));
+
+    let body = Flex::column()
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .with_children(children)
+        .finish();
+    let scroll = Scrollable::new(body, Axis::Vertical)
+        .with_state(std::rc::Rc::clone(&settings.sheet_scroll))
+        .with_scrollbar(true)
+        .finish();
+    let mut panel = Flex::column()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch);
+    panel = panel.with_child(Expanded::new(scroll).finish());
+    Container::new(panel.finish())
+        .with_padding(EdgeInsets::uniform(24.0))
+        .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
+        .with_border(Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)))
+        .with_corner_radius(16.0)
+        .finish()
+}
+
+fn render_model_rows(
+    app: &goble_ui::elements::AppContext,
+    settings: &SettingsUiState,
+    form: &super::super::state::ModelForm,
+    actions: &super::super::state::SettingsActions,
+) -> Box<dyn Element> {
+    use super::super::state::ModelRowField;
+    let busy = form.busy;
+    let mut children: Vec<Box<dyn Element>> = Vec::new();
+    children.push(
+        Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_main_axis_alignment(MainAxisAlignment::SpaceBetween)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_child(field_label(app, "Models"))
+            .with_child(
+                Text::new(format!("{} model(s)", form.models.len()))
+                    .with_font_size(12.0)
+                    .with_color(app.theme.color(ColorToken::Muted))
+                    .finish(),
+            )
+            .finish(),
+    );
+    children.push(gap(8.0));
+    children.push(hint_line(
+        app,
+        "One row per model; IDs must be unique. The picker lists them in this order.",
+    ));
+    children.push(gap(10.0));
+    for (index, row) in form.models.iter().enumerate() {
+        let mut top = Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_main_axis_alignment(MainAxisAlignment::SpaceBetween)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_child(
+                Text::new(format!("Model {}", index + 1))
+                    .with_font_size(12.0)
+                    .with_weight(FontWeight::Medium)
+                    .with_color(app.theme.color(ColorToken::Muted))
+                    .finish(),
+            );
+        let dispatch = actions.dispatch.clone();
+        top = top.with_child(
+            goble_ui::elements::IconButton::new(
+                goble_ui::elements::Icon::new("trash-02")
+                    .with_size(13.0)
+                    .with_theme_color(ColorToken::Muted, app)
+                    .finish(),
+            )
+            .with_size(goble_ui::geometry::vec2f(26.0, 26.0))
+            .with_disabled(busy)
+            .with_on_click(move || {
+                (dispatch.borrow_mut())(SettingsAction::ModelRowDelete(index));
+            })
+            .finish(),
+        );
+        let id_error = form.errors.get(&ModelRowField::Id.key(index)).cloned();
+        let context_error = form
+            .errors
+            .get(&ModelRowField::ContextWindow.key(index))
+            .cloned();
+        let max_error = form
+            .errors
+            .get(&ModelRowField::MaxOutputTokens.key(index))
+            .cloned();
+        let id_block = model_field_block(
+            app,
+            "Model ID",
+            row_text_field(
+                settings,
+                actions,
+                index,
+                ModelRowField::Id,
+                &row.id,
+                "gpt-4o",
+                busy,
+            ),
+            None,
+            id_error,
+        );
+        let name_block = model_field_block(
+            app,
+            "Display name",
+            row_text_field(
+                settings,
+                actions,
+                index,
+                ModelRowField::Name,
+                &row.name,
+                "Uses the model ID when empty",
+                busy,
+            ),
+            None,
+            None,
+        );
+        let context_block = model_field_block(
+            app,
+            "Context window",
+            row_text_field(
+                settings,
+                actions,
+                index,
+                ModelRowField::ContextWindow,
+                &row.context_window,
+                "Uses the provider default",
+                busy,
+            ),
+            None,
+            context_error,
+        );
+        let max_block = model_field_block(
+            app,
+            "Max output tokens",
+            row_text_field(
+                settings,
+                actions,
+                index,
+                ModelRowField::MaxOutputTokens,
+                &row.max_output_tokens,
+                "Uses the provider default",
+                busy,
+            ),
+            None,
+            max_error,
+        );
+        let mut inputs = Flex::row()
+            .with_spacing(16.0)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_child(
+                Text::new("Input types")
+                    .with_font_size(12.0)
+                    .with_weight(FontWeight::Medium)
+                    .with_color(app.theme.color(ColorToken::Text))
+                    .finish(),
+            );
+        for (input, label) in [("text", "Text"), ("image", "Image")] {
+            let dispatch = actions.dispatch.clone();
+            let checked = row.has_input(input);
+            inputs = inputs.with_child(
+                Checkbox::new()
+                    .with_checked(checked)
+                    .with_disabled(busy)
+                    .with_box_size(goble_ui::geometry::vec2f(15.0, 15.0))
+                    .with_label(
+                        Text::new(label)
+                            .with_font_size(12.0)
+                            .with_color(app.theme.color(ColorToken::Text))
+                            .finish(),
+                    )
+                    .with_on_change(move |value| {
+                        (dispatch.borrow_mut())(SettingsAction::ModelRowInput {
+                            index,
+                            input: input.to_string(),
+                            value,
+                        });
+                    })
+                    .finish(),
+            );
+        }
+        let row_body = Flex::column()
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_spacing(10.0)
+            .with_child(top.finish())
+            .with_child(
+                Flex::row()
+                    .with_spacing(12.0)
+                    .with_cross_axis_alignment(CrossAxisAlignment::Start)
+                    .with_child(Expanded::new(id_block).finish())
+                    .with_child(Expanded::new(name_block).finish())
+                    .finish(),
+            )
+            .with_child(
+                Flex::row()
+                    .with_spacing(12.0)
+                    .with_cross_axis_alignment(CrossAxisAlignment::Start)
+                    .with_child(Expanded::new(context_block).finish())
+                    .with_child(Expanded::new(max_block).finish())
+                    .finish(),
+            )
+            .with_child(inputs.finish())
+            .finish();
+        children.push(
+            Container::new(row_body)
+                .with_padding(EdgeInsets::uniform(12.0))
+                .with_background(Fill::Solid(app.theme.color(ColorToken::SurfaceRaised)))
+                .with_border(
+                    Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)),
+                )
+                .with_corner_radius(10.0)
+                .finish(),
+        );
+        children.push(gap(10.0));
+    }
+    if form.models.is_empty() {
+        children.push(hint_line(
+            app,
+            "No models yet. Add one by hand or fetch the provider's list.",
+        ));
+    }
+    if let Some(error) = form.errors.get("models") {
+        children.push(gap(4.0));
+        children.push(error_line(app, error));
+    }
+    let dispatch = actions.dispatch.clone();
+    let add = goble_ui::elements::settings::SettingsButton::new("Add model")
+        .with_icon("plus")
+        .with_height(30.0)
+        .with_disabled(busy)
+        .with_on_click(move || {
+            (dispatch.borrow_mut())(SettingsAction::ModelRowAdd);
+        })
+        .finish();
+    children.push(add);
+    Flex::column()
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .with_children(children)
+        .finish()
+}
+
+fn render_fetch_picker(
+    app: &goble_ui::elements::AppContext,
+    settings: &SettingsUiState,
+    form: &super::super::state::ModelForm,
+    actions: &super::super::state::SettingsActions,
+) -> Box<dyn Element> {
+    use super::super::state::ModelFormField;
+    let Some(fetch) = form.fetch.as_ref() else {
+        return goble_ui::elements::Empty::new().finish();
+    };
+    let mut children: Vec<Box<dyn Element>> = vec![
+        modal_title(app, "Choose models", actions),
+        gap(8.0),
+        hint_line(
+            app,
+            "These are the models this provider has available. Checked models make up the list.",
+        ),
+        gap(14.0),
+    ];
+    let search_dispatch = actions.dispatch.clone();
+    let search = goble_ui::elements::SearchInput::new()
+        .with_value(fetch.search.clone())
+        .with_placeholder("Search models")
+        .with_on_change(move |value| {
+            (search_dispatch.borrow_mut())(SettingsAction::ModelFetchSearch(value));
+        })
+        .finish();
+    children.push(search);
+    let visible = fetch.visible();
+    let all_visible_picked = !visible.is_empty()
+        && visible
+            .iter()
+            .all(|candidate| fetch.picked.contains(&candidate.id));
+    let toggle_dispatch = actions.dispatch.clone();
+    let toggle = goble_ui::elements::settings::SettingsButton::new(if all_visible_picked {
+        "Deselect all"
+    } else {
+        "Select all"
+    })
+    .with_height(28.0)
+    .with_disabled(visible.is_empty())
+    .with_on_click(move || {
+        (toggle_dispatch.borrow_mut())(if all_visible_picked {
+            SettingsAction::ModelFetchDeselectAll
+        } else {
+            SettingsAction::ModelFetchSelectAll
+        });
+    })
+    .finish();
+    children.push(gap(8.0));
+    children.push(
+        Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_main_axis_alignment(MainAxisAlignment::SpaceBetween)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_child(
+                Text::new(format!(
+                    "{} model(s) · {} selected",
+                    fetch.candidates.len(),
+                    fetch.picked.len()
+                ))
+                .with_font_size(12.0)
+                .with_color(app.theme.color(ColorToken::Muted))
+                .finish(),
+            )
+            .with_child(toggle)
+            .finish(),
+    );
+    children.push(gap(8.0));
+    let mut list = Flex::column()
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .with_spacing(2.0);
+    if visible.is_empty() {
+        list = list.with_child(hint_line(app, "No matching models."));
+    } else {
+        for candidate in &visible {
+            let dispatch = actions.dispatch.clone();
+            let id = candidate.id.clone();
+            let checked = fetch.picked.contains(&id);
+            let label = Text::new(candidate.id.clone())
+                .with_font_size(12.0)
+                .with_font_family(FontFamily::Mono)
+                .with_color(app.theme.color(ColorToken::Text))
+                .finish();
+            list = list.with_child(
+                Container::new(
+                    Checkbox::new()
+                        .with_checked(checked)
+                        .with_box_size(goble_ui::geometry::vec2f(16.0, 16.0))
+                        .with_label(label)
+                        .with_on_change(move |_| {
+                            (dispatch.borrow_mut())(SettingsAction::ModelFetchToggle(id.clone()));
+                        })
+                        .finish(),
+                )
+                .with_padding(EdgeInsets::new(8.0, 6.0, 8.0, 6.0))
+                .with_corner_radius(6.0)
+                .finish(),
+            );
+        }
+    }
+    let list = Scrollable::new(list.finish(), Axis::Vertical)
+        .with_state(std::rc::Rc::clone(&settings.sheet_scroll))
+        .with_scrollbar(true)
+        .finish();
+    children.push(Expanded::new(list).finish());
+    let configured = !form.models.is_empty();
+    let kept = form
+        .models
+        .iter()
+        .filter(|row| {
+            let id = row.id.trim();
+            id.is_empty()
+                || !fetch.candidates.iter().any(|candidate| candidate.id == id)
+                || fetch.picked.contains(id)
+        })
+        .count();
+    let added = fetch
+        .candidates
+        .iter()
+        .filter(|candidate| {
+            fetch.picked.contains(&candidate.id)
+                && !form.models.iter().any(|row| row.id.trim() == candidate.id)
+        })
+        .count();
+    let empties = configured && kept == 0 && added == 0;
+    if empties {
+        children.push(gap(6.0));
+        children.push(error_line(app, "Keep at least one model checked."));
+    }
+    children.push(gap(14.0));
+    let cancel_dispatch = actions.dispatch.clone();
+    let cancel = goble_ui::elements::settings::SettingsButton::new("Cancel")
+        .with_height(32.0)
+        .with_on_click(move || {
+            (cancel_dispatch.borrow_mut())(SettingsAction::ModelFetchClose);
+        })
+        .finish();
+    let apply_dispatch = actions.dispatch.clone();
+    let apply = goble_ui::elements::settings::SettingsButton::new("Update list")
+        .primary()
+        .with_height(32.0)
+        .with_disabled(empties)
+        .with_on_click(move || {
+            (apply_dispatch.borrow_mut())(SettingsAction::ModelFetchApply);
+        })
+        .finish();
+    children.push(
+        Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_main_axis_alignment(MainAxisAlignment::End)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(10.0)
+            .with_child(cancel)
+            .with_child(apply)
+            .finish(),
+    );
+    let _ = ModelFormField::ApiKey;
+    let body = Flex::column()
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .with_children(children)
+        .finish();
+    Container::new(body)
+        .with_padding(EdgeInsets::uniform(24.0))
+        .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
+        .with_border(Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)))
+        .with_corner_radius(16.0)
+        .finish()
+}
+
 fn model_footer(
     app: &goble_ui::elements::AppContext,
     actions: &super::super::state::SettingsActions,
     editing: bool,
+    busy: bool,
 ) -> Box<dyn Element> {
     let cancel_dispatch = actions.dispatch.clone();
+    let test_dispatch = actions.dispatch.clone();
     let save_dispatch = actions.dispatch.clone();
     let cancel = goble_ui::elements::settings::SettingsButton::new("Cancel")
         .with_height(32.0)
         .with_on_click(move || (cancel_dispatch.borrow_mut())(SettingsAction::RequestCloseModel))
         .finish();
+    let test = goble_ui::elements::settings::SettingsButton::new("Test connection")
+        .with_icon("plug")
+        .with_height(32.0)
+        .with_disabled(busy)
+        .with_on_click(move || (test_dispatch.borrow_mut())(SettingsAction::TestModelDraft))
+        .finish();
     let save = goble_ui::elements::settings::SettingsButton::new(if editing {
         "Save changes"
     } else {
-        "Add model"
+        "Create provider"
     })
     .primary()
     .with_height(32.0)
     .with_fill(app.theme.color(ColorToken::Accent))
     .with_ink(goble_ui::color::ColorU::new(0xff, 0xff, 0xff, 0xff))
+    .with_disabled(busy)
     .with_on_click(move || (save_dispatch.borrow_mut())(SettingsAction::SaveModelForm))
     .finish();
     Flex::row()
-        .with_main_axis_size(goble_ui::elements::MainAxisSize::Max)
+        .with_main_axis_size(MainAxisSize::Max)
         .with_main_axis_alignment(MainAxisAlignment::End)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(10.0)
         .with_child(cancel)
+        .with_child(test)
         .with_child(save)
         .finish()
 }

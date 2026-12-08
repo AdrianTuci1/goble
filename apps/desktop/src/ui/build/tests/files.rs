@@ -297,6 +297,67 @@ fn a_side_file_tab_paints_the_app_background() {
     }
 }
 
+/// 1611: a file opened from chat draws one chip named for the file, never a
+/// generic "Files" chip. The second file from chat updates that same chip to
+/// its own name.
+#[test]
+fn a_file_opened_from_chat_draws_only_its_filename_chip() {
+    let app = AppContext::default();
+    let (mut root, state, _dir, _desktop) = app_root_with_desktop();
+    let dir = tempfile::tempdir().expect("temp dir");
+    let first = dir.path().join("first.rs");
+    let second = dir.path().join("second.rs");
+    std::fs::write(&first, "fn first() {}\n").expect("write");
+    std::fs::write(&second, "fn second() {}\n").expect("write");
+    {
+        let mut s = state.borrow_mut();
+        s.right_sidebar_open = true;
+        s.side_tabs = vec![SideTabKind::Agent, SideTabKind::Files];
+        s.active_side_tab = 1;
+        s.set_active_pane_path(dir.path().to_string_lossy().to_string());
+        s.open_file_from_chat(first.to_string_lossy().to_string());
+    }
+    let strip_texts = |commands: &[RenderCommand]| -> Vec<String> {
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if origin.y < 44.0 => {
+                    Some(text.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let commands = render_element(&mut root, vec2f(1200.0, 1000.0), &app);
+    let strip = strip_texts(&commands);
+    assert!(
+        strip.iter().any(|text| text == "first.rs"),
+        "the chip names the file: {strip:?}"
+    );
+    assert!(
+        !strip.iter().any(|text| text == "Files"),
+        "no generic Files chip: {strip:?}"
+    );
+
+    state
+        .borrow_mut()
+        .open_file_from_chat(second.to_string_lossy().to_string());
+    let commands = render_element(&mut root, vec2f(1200.0, 1000.0), &app);
+    let strip = strip_texts(&commands);
+    assert!(
+        strip.iter().any(|text| text == "second.rs"),
+        "the second file updates the file chip: {strip:?}"
+    );
+    assert!(
+        !strip.iter().any(|text| text == "first.rs"),
+        "the file chip no longer names the first file: {strip:?}"
+    );
+    assert!(
+        !strip.iter().any(|text| text == "Files"),
+        "still no generic Files chip: {strip:?}"
+    );
+}
+
 /// 1299/1300: the file tab's topbar magnifier opens the Find band under
 /// that topbar; typing a query highlights every match in the code and the
 /// label names the first of them.

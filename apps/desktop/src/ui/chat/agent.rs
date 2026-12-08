@@ -635,7 +635,6 @@ pub fn build_agent_chat(
         // and empty; focusing it (or typing) expands the normal card. The
         // fullscreen side panel's floating mini is a separate state and is
         // never wired here.
-        .with_composer_compact_rest(true)
         .with_composer_caret(controls.caret.clone())
         .with_composer_anchor(controls.selection_anchor.clone())
         // The clipboard is the pane's own: a copy, a cut and a paste in the

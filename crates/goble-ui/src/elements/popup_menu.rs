@@ -4661,6 +4661,181 @@ mod tests {
         assert_eq!(*picked.borrow(), Some(0), "the menu ran the row's action");
         assert!(!menu.is_open(), "choosing a row closes the menu");
     }
+
+    /// A long menu with no explicit row cap still takes only the window's
+    /// shared share: the casing stays below its trigger, and the list scrolls
+    /// so the last row is reachable (the first is then scrolled out, not
+    /// clipped by the casing).
+    #[test]
+    fn a_tall_menu_takes_a_window_share_and_scrolls_to_its_last_row() {
+        let app = AppContext::default();
+        app.set_window_size(vec2f(800.0, 600.0));
+        let items = (0..30)
+            .map(|index| PopupMenuItem::new(format!("row-{index:02}")))
+            .collect();
+        let menu_id = "test.popovermax.tall";
+        let mut menu = PopupMenu::new(trigger(), items)
+            .with_open(Rc::new(RefCell::new(true)))
+            .with_menu_id(menu_id)
+            .with_position(PopupMenuPosition::Above);
+        let at = vec2f(200.0, 560.0);
+        lay_out_open(&mut menu, &app, 800.0, at);
+
+        let panel = menu.panel_bounds().expect("the menu is open");
+        assert!(
+            panel.height() <= popover::max_height(600.0) + 0.01,
+            "the panel takes at most the window share: {panel:?}"
+        );
+        assert!(
+            panel.max_y() <= at.y - POPUP_GAP + 0.01,
+            "the panel opens above its trigger, never over it: {panel:?}"
+        );
+        assert!(panel.min_y() >= popover::EDGE_MARGIN - 0.01);
+        assert!(
+            menu.row_bounds(0, &app).is_some(),
+            "the first row is reachable at the top"
+        );
+        assert!(
+            menu.row_bounds(29, &app).is_none(),
+            "the last row is below the viewport before scrolling"
+        );
+
+        menu.scroll().state().borrow_mut().scroll_by(10_000.0);
+        lay_out_open(&mut menu, &app, 800.0, at);
+        assert!(
+            menu.row_bounds(29, &app).is_some(),
+            "scrolling reaches the last row"
+        );
+        assert!(
+            menu.row_bounds(0, &app).is_none(),
+            "and windows the first one out instead of clipping it"
+        );
+    }
+
+    /// A short menu is unchanged by the sharing rule: it is exactly its rows
+    /// plus the casing, not a full-height empty panel.
+    #[test]
+    fn a_short_menu_still_sizes_to_its_rows() {
+        let app = AppContext::default();
+        app.set_window_size(vec2f(800.0, 600.0));
+        let items = (0..4)
+            .map(|index| PopupMenuItem::new(format!("row-{index}")))
+            .collect();
+        let mut menu = PopupMenu::new(trigger(), items)
+            .with_open(Rc::new(RefCell::new(true)))
+            .with_menu_id("test.popovermax.short");
+        lay_out_open(&mut menu, &app, 800.0, vec2f(200.0, 200.0));
+        let panel = menu.panel_bounds().expect("the menu is open");
+        let rows = 4.0 * POPUP_ITEM_HEIGHT + 3.0 * POPUP_ITEM_SPACING;
+        assert!(
+            (panel.height() - (rows + POPUP_PANEL_PADDING * 2.0)).abs() < 0.01,
+            "a short menu keeps its natural height: {panel:?}"
+        );
+    }
+
+    /// The title and the footer are pinned: scrolling the rows away does not
+    /// move either, and the panel cap covers all three parts.
+    #[test]
+    fn a_capped_menu_keeps_its_title_and_footer_pinned() {
+        let app = AppContext::default();
+        app.set_window_size(vec2f(800.0, 400.0));
+        let items = (0..30)
+            .map(|index| PopupMenuItem::new(format!("row-{index:02}")))
+            .collect();
+        let mut menu = PopupMenu::new(trigger(), items)
+            .with_open(Rc::new(RefCell::new(true)))
+            .with_menu_id("test.popovermax.pinned")
+            .with_position(PopupMenuPosition::Above)
+            .with_title("Choose a directory")
+            .with_footer_row(Text::new("Footer action").finish());
+        let at = vec2f(200.0, 360.0);
+        lay_out_open(&mut menu, &app, 800.0, at);
+        menu.scroll().state().borrow_mut().scroll_by(10_000.0);
+        menu.layout(
+            SizeConstraint::loose(vec2f(800.0, 400.0)),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        let panel = menu.panel_bounds().expect("the menu is open");
+        assert!(
+            panel.min_y() >= popover::EDGE_MARGIN - 0.01
+                && panel.max_y() <= 400.0 - popover::EDGE_MARGIN + 0.01,
+            "the pinned rows and the body all fit inside the window: {panel:?}"
+        );
+        let mut ctx = PaintContext::new(Renderer::new());
+        menu.paint(at, &mut ctx, &app);
+        let commands = ctx
+            .renderer
+            .take()
+            .map(|renderer| renderer.commands().to_vec())
+            .unwrap_or_default();
+        let at_text = |needle: &str| {
+            commands.iter().find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == needle => Some(*origin),
+                _ => None,
+            })
+        };
+        let title = at_text("Choose a directory").expect("the title is drawn");
+        let footer = at_text("Footer action").expect("the footer is drawn");
+        assert!(
+            title.y >= panel.min_y() && title.y <= panel.max_y(),
+            "the pinned title stays inside the casing: {title:?} in {panel:?}"
+        );
+        assert!(
+            footer.y >= panel.min_y() && footer.y <= panel.max_y(),
+            "the pinned footer stays inside the casing: {footer:?} in {panel:?}"
+        );
+        assert!(
+            footer.y > title.y,
+            "the footer stays below the title and outside the scroll body"
+        );
+    }
+
+    /// A flyout taller than the panel it hangs from scrolls its own rows while
+    /// keeping its search header pinned.
+    #[test]
+    fn an_overflowing_submenu_scrolls_its_rows_and_reveals_the_keyboard_row() {
+        let app = AppContext::default();
+        app.set_window_size(vec2f(800.0, 400.0));
+        let open = Rc::new(RefCell::new(true));
+        let submenu = Rc::new(RefCell::new(None));
+        let highlight = Rc::new(RefCell::new(0));
+        let keyboard = Rc::new(Cell::new(false));
+        let children = (0..24)
+            .map(|index| PopupMenuItem::new(format!("host-{index:02}")))
+            .collect();
+        let items = vec![
+            PopupMenuItem::new("One"),
+            PopupMenuItem::new("Environment").with_children(children),
+        ];
+        let mut menu = PopupMenu::new(trigger(), items)
+            .with_open(open)
+            .with_menu_id("test.popovermax.submenu")
+            .with_submenu_state(
+                Rc::clone(&submenu),
+                Rc::clone(&highlight),
+                Rc::clone(&keyboard),
+            );
+        let at = vec2f(100.0, 40.0);
+        lay_out_open(&mut menu, &app, 800.0, at);
+        hover_item(&mut menu, 1, &app, 800.0, at);
+        assert_eq!(*submenu.borrow(), Some(1));
+        assert!(
+            menu.submenu_scroll.is_some(),
+            "the 24-row flyout is taller than its budget and scrolls"
+        );
+        *highlight.borrow_mut() = 23;
+        menu.layout(
+            SizeConstraint::loose(vec2f(800.0, 400.0)),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        let scroll = menu.submenu_scroll.clone().expect("a scrollable flyout");
+        assert!(
+            scroll.state().borrow().offset() > 0.0,
+            "the keyboard row at the end moved the flyout's offset"
+        );
+    }
 }
 
 #[cfg(test)]

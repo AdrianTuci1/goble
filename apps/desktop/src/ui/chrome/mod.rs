@@ -179,6 +179,10 @@ thread_local! {
     /// change of keyboard row moves the viewport, so a wheel scroll away from
     /// the highlighted row is not undone on the next frame.
     static OVERVIEW_REVEALED: Cell<Option<usize>> = Cell::new(None);
+    /// Whether the previous frame had the Overview open, so the open edge can
+    /// start at the top with no keyboard row instead of inheriting the last
+    /// visit's scroll.
+    static OVERVIEW_WAS_OPEN: Cell<bool> = const { Cell::new(false) };
     static SIDE_TAB_REVEAL: Cell<Option<(usize, usize)>> = Cell::new(None);
 }
 

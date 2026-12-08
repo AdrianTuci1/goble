@@ -189,8 +189,8 @@ fn build_fullscreen_panel_tool_strip(state: &UiSnapshot) -> Option<Box<dyn Eleme
         TurnStatusFooter::new(TurnStatus::Busy {
             activity: TurnActivity::Tool { name, arguments },
             elapsed,
-            // The strip is the tool, not a work counter: the card's own Stop
-            // and the header's work chip already report the rest.
+            // The strip is the tool, not a work counter: the header's work
+            // chip already reports the rest of what is in flight.
             work_count: 0,
         })
         .finish(),

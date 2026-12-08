@@ -1583,6 +1583,44 @@ mod tests {
             "no running tool leaves the strip empty"
         );
 
+        // A busy turn between tools: nothing is executing, so the strip stays
+        // absent even though the turn is live.
+        let (mut thinking_root, thinking_state, thinking_dir) = app_root();
+        let thinking_workspace = checkout_workspace(&thinking_dir);
+        seed_fullscreen_panel(&thinking_state, &thinking_workspace, side_turn(), false);
+        {
+            let mut s = thinking_state.borrow_mut();
+            let runtime = s
+                .pane_runtime
+                .entry(crate::state::SIDE_AGENT_PANE_ID)
+                .or_default();
+            runtime.busy = true;
+            runtime.turn_started_at =
+                Some(std::time::Instant::now() - std::time::Duration::from_secs(2));
+        }
+        let _ = render_element(&mut thinking_root, size, &app);
+        let thinking_commands = render_element(&mut thinking_root, size, &app);
+        let thinking = normal_composer(&thinking_commands, &app)
+            .expect("the busy card is the normal composer");
+        assert_eq!(
+            thinking, rest,
+            "a busy turn without a running tool keeps the same card geometry"
+        );
+        for absent in ["cargo test", "Waiting for response", "Thinking"] {
+            assert!(
+                !thinking_commands.iter().any(|command| matches!(
+                    command,
+                    RenderCommand::DrawText { text, .. } if text.contains(absent)
+                )),
+                "the strip stays absent with no executing tool (found {absent:?})"
+            );
+        }
+        assert_eq!(
+            text_origin(&thinking_commands, "line_total_00"),
+            Some(rest_file_row),
+            "the absent strip leaves the side panel content where it was"
+        );
+
         // Focused: the same card with the editor holding the keyboard.
         let (mut focused_root, focused_state, focused_dir) = app_root();
         let focused_workspace = checkout_workspace(&focused_dir);

@@ -1,25 +1,29 @@
 //! Full-window dark+light evidence for the FULLSCREEN side panel's floating
-//! mini composer.
+//! composer.
 //!
 //! Every frame is the REAL app tree: `RootView`'s shell, topbar, sidebar, the
 //! production side panel and its content (a real source file in the Files tab),
 //! and the product `ChatComposer` mounted over it. The side panel is genuinely
 //! FULLSCREEN in the window's maximized-side-panel mode — the whole main content
-//! area is the panel — and the floating mini composer overlays the panel's
-//! bottom edge. The main pane's own composer is NOT the mini: it keeps its
-//! normal card whenever the main pane is visible. The window is the production
-//! 1280x800 launch size and the sidebar keeps its real 300 pt column.
+//! area is the panel — and the floating composer overlays the panel's bottom
+//! edge. It is the main composer card in every state: the same editor, footer,
+//! model chip and spacing, never a bespoke pill. The main pane's own composer
+//! keeps its normal card whenever the main pane is visible. The window is the
+//! production 1280x800 launch size and the sidebar keeps its real 300 pt column.
 //!
 //! States, in both themes:
-//! - `mini-composer-rest`     — no side turn yet: the compact "Ask anything"
-//!   capsule, no mic, floating over the fullscreen file content.
-//! - `mini-composer-extended` — after a sent side question: the same capsule
-//!   plus the context/tool strip (project, branch, model/attach controls).
-//! - `mini-composer-focused`  — focusing the capsule expands the normal card
-//!   with the editor and its full footer, still over the panel content.
+//! - `mini-composer-rest`     — no side turn yet: the normal card, no tool strip,
+//!   floating over the fullscreen file content.
+//! - `mini-composer-extended` — after a sent side question with a running tool:
+//!   the same card plus the compact live tool strip above it. The strip names
+//!   only the executing tool — no project/branch/environment/directory chips.
+//! - `mini-composer-idle`     — the sent side conversation with no tool in
+//!   flight: the strip is absent and the card keeps the same geometry.
+//! - `mini-composer-focused`  — the focused card, same geometry as the main
+//!   composer, still over the panel content.
 //! - `mini-composer-wide`     — the side panel back at the equal split with the
-//!   main chat visible: the MAIN composer is the normal card, proving the mini
-//!   belongs to the fullscreen panel and not to the main chat.
+//!   main chat visible: the MAIN composer is the normal card, proving the
+//!   floating composer belongs to the fullscreen panel and not to the main chat.
 //!
 //! Usage: cargo run -p goble-app --example mini_composer_preview
 //! Output: docs/design/previews/mini-composer-*.png (2x device pixels).
@@ -29,16 +33,18 @@ mod raster;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use goble_app::root_view::RootView;
 use goble_app::state::{SideTabKind, UiState, SIDE_AGENT_PANE_ID};
 use goble_app::ui::SIDEBAR_WIDTH;
+use goble_core::harness::ToolCallStatus;
 use goble_core::store::Store;
 use goble_desktop_service::{DesktopState, ThreadStore};
 use goble_ui::elements::{AppContext, Element};
 use goble_ui::geometry::vec2f;
 use goble_ui::theme::Theme;
-use goble_ui::{ChatFragment, ChatMessage, ChatRole, ConversationEntry};
+use goble_ui::{ChatFragment, ChatMessage, ChatRole, ConversationEntry, ToolCall};
 
 /// The window the app opens at on the production launch path.
 const WINDOW_W: f32 = 1280.0;
@@ -49,6 +55,7 @@ const SCALE: f32 = 2.0;
 enum Scene {
     Rest,
     Extended,
+    Idle,
     Focused,
     Wide,
 }
@@ -58,6 +65,7 @@ impl Scene {
         let stem = match self {
             Self::Rest => "mini-composer-rest",
             Self::Extended => "mini-composer-extended",
+            Self::Idle => "mini-composer-idle",
             Self::Focused => "mini-composer-focused",
             Self::Wide => "mini-composer-wide",
         };
@@ -70,6 +78,13 @@ impl Scene {
 
     fn focused(self) -> bool {
         matches!(self, Self::Focused)
+    }
+
+    /// The extended evidence is a side turn with a tool genuinely in flight, so
+    /// the strip's one row has something to show. The idle evidence is the same
+    /// sent conversation with no tool, where the strip must be absent.
+    fn running_tool(self) -> bool {
+        matches!(self, Self::Extended)
     }
 
     /// The corrected geometry: the mini states put the side panel fullscreen
@@ -234,18 +249,35 @@ fn seed(state: &mut UiState, desktop: &DesktopState, scene: Scene, workspace: &P
     state.composer_focused = false;
 
     // The floating composer's conversation is the side panel's own quick-ask
-    // session. The extended state is a real sent side question in that session.
+    // session. The extended state is a real sent side question in that session,
+    // with one tool genuinely running; the idle state is the same conversation
+    // with nothing in flight.
     let side = state.pane_sessions.entry(SIDE_AGENT_PANE_ID).or_default();
     side.path = root_path.clone();
-    state
-        .pane_runtime
-        .entry(SIDE_AGENT_PANE_ID)
-        .or_default()
-        .messages = if scene.has_messages() {
+    let side_runtime = state.pane_runtime.entry(SIDE_AGENT_PANE_ID).or_default();
+    side_runtime.messages = if scene.has_messages() {
         side_messages()
     } else {
         Vec::new()
     };
+    side_runtime.busy = scene.running_tool();
+    side_runtime.turn_started_at = scene
+        .running_tool()
+        .then(|| Instant::now() - Duration::from_secs(2));
+    side_runtime.in_flight_tools.clear();
+    if scene.running_tool() {
+        side_runtime.in_flight_tools.insert(
+            "preview-side-tool".to_string(),
+            ToolCall {
+                id: "preview-side-tool".to_string(),
+                name: "run_command".to_string(),
+                arguments: r#"{"command":"cargo test --quiet"}"#.to_string(),
+                status: ToolCallStatus::Running,
+                result: None,
+                diff: None,
+            },
+        );
+    }
     state.side_composer_focused = scene.focused();
 
     // A real source file in the side panel's Files tab: the panel is genuinely
@@ -276,7 +308,13 @@ fn main() -> anyhow::Result<()> {
     let canvas = vec2f(WINDOW_W, WINDOW_H);
 
     for (label, theme) in [("dark", Theme::dark()), ("light", Theme::light())] {
-        for scene in [Scene::Rest, Scene::Extended, Scene::Focused, Scene::Wide] {
+        for scene in [
+            Scene::Rest,
+            Scene::Extended,
+            Scene::Idle,
+            Scene::Focused,
+            Scene::Wide,
+        ] {
             let app = AppContext {
                 theme: theme.clone(),
                 ..AppContext::default()

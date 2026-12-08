@@ -180,17 +180,22 @@ resizes from the bottom-right grip, raises on click, and keeps its dock toggle.
 Previews: `side-terminal-*`, `side-task-output-*`, `side-question-*`,
 `side-origin-*`, `side-insert-chip-*`, `floating-file-*`, `floating-file-small-*`.
 The dedicated measured side-panel sheets are linked from `side-panels.md`.
-The FULLSCREEN side panel's floating mini composer is captured in the whole
+The FULLSCREEN side panel's floating composer is captured in the whole
 real `RootView` window at the production 1280x800 size
-(`mini-composer-{rest,extended,focused,wide}-{dark,light}`): the side panel
-takes the whole content area (a real file in its Files tab), the resting pill
-has no microphone and no normal footer, a sent side question leaves the compact
-context/tool strip, focusing expands the normal card over the panel content,
-and the wide control shows the equal split where the MAIN composer is the
-normal card — proving the mini belongs to the panel, not the main chat. The
-generator is `apps/desktop/examples/mini_composer_preview.rs`; it seeds the
-production `UiState` and renders the real sidebar, topbar, transcript, side
-panel and composer rather than a cropped panel scene.
+(`mini-composer-{rest,extended,idle,focused,wide}-{dark,light}`): the side panel
+takes the whole content area (a real file in its Files tab), and the floating
+card is the main composer itself — the same editor, footer, model chip and
+spacing at rest, after a sent question and while focused, never a bespoke
+pill. The extended evidence runs a real tool on the side conversation and the
+strip above the card names only that executing tool (no
+project/branch/environment/directory chips); the idle evidence keeps the same
+conversation with no tool in flight, so the strip is absent and the card
+geometry does not change. The wide control shows the equal split where the MAIN
+composer is the normal card — proving the floating composer belongs to the
+panel, not the main chat. The generator is
+`apps/desktop/examples/mini_composer_preview.rs`; it seeds the production
+`UiState` and renders the real sidebar, topbar, transcript, side panel and
+composer rather than a cropped panel scene.
 
 `docs/design/previews/` holds the headless-rendered screenshots used to check
 parity with the reference photos in `.refs/t3-new/`: the no-project home

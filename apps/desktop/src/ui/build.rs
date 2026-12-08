@@ -516,11 +516,7 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
         // the hidden main pane and is never moved or replaced.
         let panel = chrome::build_side_panel(app, state, actions);
         let panel: Box<dyn Element> = if panel_composer::fullscreen_panel_composer_visible(state) {
-            panel_composer::SidePanelComposerOverlay::new(
-                panel,
-                panel_composer::build_fullscreen_panel_composer(app, state, actions),
-            )
-            .finish()
+            panel_composer::build_side_panel_composer_overlay(app, state, actions, panel)
         } else {
             panel
         };
@@ -1189,6 +1185,31 @@ mod tests {
         ]
     }
 
+    /// Put one real tool call in flight on the side conversation, with an
+    /// observed turn start, so the floating composer's live strip has the
+    /// compact action it draws while a tool runs.
+    fn seed_running_side_tool(state: &Rc<RefCell<UiState>>) {
+        let mut s = state.borrow_mut();
+        let runtime = s
+            .pane_runtime
+            .entry(crate::state::SIDE_AGENT_PANE_ID)
+            .or_default();
+        runtime.busy = true;
+        runtime.turn_started_at =
+            Some(std::time::Instant::now() - std::time::Duration::from_secs(2));
+        runtime.in_flight_tools.insert(
+            "side-call-preview".to_string(),
+            goble_ui::ToolCall {
+                id: "side-call-preview".to_string(),
+                name: "run_command".to_string(),
+                arguments: r#"{"command":"cargo test --quiet"}"#.to_string(),
+                status: ToolCallStatus::Running,
+                result: None,
+                diff: None,
+            },
+        );
+    }
+
     fn mini_capsule(commands: &[RenderCommand], app: &AppContext) -> Option<RectF> {
         use goble_ui::elements::chat_composer::MINI_COMPOSER_CARD_RADIUS;
         commands.iter().find_map(|command| match command {
@@ -1219,6 +1240,26 @@ mod tests {
             }
             _ => None,
         })
+    }
+
+    /// Every normal-composer card the frame paints. The fullscreen panel must
+    /// show exactly one: its floating input, never a second composer.
+    fn normal_composer_count(commands: &[RenderCommand], app: &AppContext) -> usize {
+        use goble_ui::elements::COMPOSER_CARD_RADIUS;
+        commands
+            .iter()
+            .filter(|command| match command {
+                RenderCommand::FillRect {
+                    color,
+                    corner_radius,
+                    ..
+                } => {
+                    *color == app.theme.color(ColorToken::Surface)
+                        && (*corner_radius - COMPOSER_CARD_RADIUS).abs() < 0.01
+                }
+                _ => false,
+            })
+            .count()
     }
 
     fn composer_fill_index(
@@ -1288,81 +1329,111 @@ mod tests {
     }
 
     /// HC: with the side panel fullscreen and a real file inside, the floating
-    /// composer rests over the panel content, above it in paint order, clear of
-    /// the sidebar/topbar, and without a microphone.
+    /// composer is the main composer card (not a pill), sits over the panel
+    /// content in paint order, stays clear of the sidebar/topbar, and carries
+    /// the same footer controls (model chip) in both themes.
     #[test]
-    fn the_fullscreen_side_panel_floats_the_mini_over_its_content() {
-        let app = AppContext::default();
-        let (mut root, state, dir) = app_root();
-        let workspace = checkout_workspace(&dir);
-        seed_fullscreen_panel(&state, &workspace, Vec::new(), false);
-        let size = vec2f(1280.0, 800.0);
-        let _ = render_element(&mut root, size, &app);
-        let commands = render_element(&mut root, size, &app);
+    fn the_fullscreen_side_panel_floats_the_normal_composer_over_its_content() {
+        for theme in [
+            goble_ui::theme::Theme::dark(),
+            goble_ui::theme::Theme::light(),
+        ] {
+            let app = AppContext {
+                theme,
+                ..AppContext::default()
+            };
+            let (mut root, state, dir) = app_root_for(&app);
+            let workspace = checkout_workspace(&dir);
+            seed_fullscreen_panel(&state, &workspace, Vec::new(), false);
+            let size = vec2f(1280.0, 800.0);
+            let _ = render_element(&mut root, size, &app);
+            let commands = render_element(&mut root, size, &app);
 
-        let mini = mini_capsule(&commands, &app).expect("the resting mini is painted");
-        assert!(
-            mini.height() < 60.0,
-            "the resting mini is one compact pill: {mini:?}"
-        );
-        let sidebar = state.borrow().sidebar_width;
-        assert!(
-            mini.min_x() > sidebar,
-            "the mini floats over the side panel, not over the sidebar: {mini:?}"
-        );
-        assert!(
-            mini.min_y() > crate::ui::chrome::CHROME_HEIGHT,
-            "the mini is below the general topbar: {mini:?}"
-        );
-        assert!(
-            mini.max_y() <= size.y - 5.0,
-            "the mini is not clipped by the window/sheet edge: {mini:?}"
-        );
-        // The panel's content topbar (the file path row) is above the pill: no
-        // overlap with the Files/Review/File topbar.
-        let path_row = text_origin(&commands, "checkout.rs")
-            .expect("the real file path is in the side panel topbar");
-        assert!(
-            mini.min_y() > path_row.y + 20.0,
-            "the floating composer stays below the side panel's own topbar: {mini:?} vs {path_row:?}"
-        );
-        // The real file is inside the panel, and the composer paints after it.
-        let file_row = text_origin(&commands, "line_total_00")
-            .expect("the real file content is inside the fullscreen panel");
-        let mini_index = composer_fill_index(&commands, &app, 22.0).expect("mini fill painted");
-        let file_index = commands
-            .iter()
-            .position(|command| {
-                matches!(
+            let composer = normal_composer(&commands, &app)
+                .expect("the floating composer is the normal main-composer card");
+            assert!(
+                composer.height() > 60.0,
+                "the floating input is the full card, not a compact pill: {composer:?}"
+            );
+            assert!(
+                mini_capsule(&commands, &app).is_none(),
+                "the fullscreen panel never draws the bespoke mini capsule"
+            );
+            assert_eq!(
+                normal_composer_count(&commands, &app),
+                1,
+                "the fullscreen panel draws exactly one composer, never a duplicate"
+            );
+            let sidebar = state.borrow().sidebar_width;
+            assert!(
+                composer.min_x() > sidebar,
+                "the composer floats over the side panel, not over the sidebar: {composer:?}"
+            );
+            assert!(
+                composer.min_y() > crate::ui::chrome::CHROME_HEIGHT,
+                "the composer is below the general topbar: {composer:?}"
+            );
+            assert!(
+                composer.max_y() <= size.y - 5.0,
+                "the composer is not clipped by the window/sheet edge: {composer:?}"
+            );
+            // The panel's content topbar (the file path row) is above the card:
+            // no overlap with the Files/Review/File topbar.
+            let path_row = text_origin(&commands, "checkout.rs")
+                .expect("the real file path is in the side panel topbar");
+            assert!(
+                composer.min_y() > path_row.y + 20.0,
+                "the floating composer stays below the side panel's own topbar: {composer:?} vs {path_row:?}"
+            );
+            // The real file is inside the panel, and the composer paints after
+            // it.
+            let file_row = text_origin(&commands, "line_total_00")
+                .expect("the real file content is inside the fullscreen panel");
+            let composer_index =
+                composer_fill_index(&commands, &app, goble_ui::elements::COMPOSER_CARD_RADIUS)
+                    .expect("composer fill painted");
+            let file_index = commands
+                .iter()
+                .position(|command| {
+                    matches!(
+                        command,
+                        RenderCommand::DrawText { text, .. } if text.contains("line_total_00")
+                    )
+                })
+                .expect("file text painted");
+            assert!(
+                composer_index > file_index,
+                "the composer is above the panel content in paint order: {composer_index} vs {file_index}"
+            );
+            assert!(
+                file_index > 0 && file_row.x > sidebar,
+                "the file content fills the fullscreen side panel: {file_row:?}"
+            );
+            // The footer is the main composer's: the model chip is present in
+            // both themes, and there is no microphone.
+            assert!(
+                text_origin(&commands, "Claude Sonnet 4.5").is_some(),
+                "the floating card keeps the main composer's model chip"
+            );
+            assert!(
+                !commands.iter().any(|command| matches!(
                     command,
-                    RenderCommand::DrawText { text, .. } if text.contains("line_total_00")
-                )
-            })
-            .expect("file text painted");
-        assert!(
-            mini_index > file_index,
-            "the composer is above the panel content in paint order: {mini_index} vs {file_index}"
-        );
-        assert!(
-            file_index > 0 && file_row.x > sidebar,
-            "the file content fills the fullscreen side panel: {file_row:?}"
-        );
-        assert!(
-            normal_composer(&commands, &app).is_none(),
-            "the fullscreen panel does not duplicate the main normal composer"
-        );
-        assert!(
-            !commands.iter().any(|command| matches!(
-                command,
-                RenderCommand::DrawIcon { name, .. } if name == "mic"
-            )),
-            "the mini has no microphone"
-        );
+                    RenderCommand::DrawIcon { name, .. } if name == "mic"
+                )),
+                "the floating card has no microphone"
+            );
+            // The side question draws no project/branch/directory chips.
+            assert!(
+                text_origin(&commands, "feature/desktop-redesign").is_none(),
+                "the resting card shows no branch context chip"
+            );
+        }
     }
 
-    /// HC: the floating composer is a real input, not a paint-only pill. A
-    /// press focuses it, the app hands back the normal card, and typed keys land
-    /// in the side conversation's draft; a press outside puts it back to rest.
+    /// HC: the floating composer is a real input, not a paint-only card. A
+    /// press focuses the editor (with no geometry change), typed keys land in
+    /// the side conversation's draft, and a press outside puts it back to rest
+    /// without moving the card.
     #[test]
     fn the_fullscreen_panel_composer_takes_focus_and_typing() {
         let app = AppContext::default();
@@ -1371,13 +1442,20 @@ mod tests {
         seed_fullscreen_panel(&state, &workspace, Vec::new(), false);
         let size = vec2f(1280.0, 800.0);
         let commands = render_element(&mut root, size, &app);
+        let before = normal_composer(&commands, &app)
+            .expect("the floating composer is the normal card before focus");
         let placeholder = text_origin(&commands, "Ask anything")
             .expect("the floating composer's placeholder is painted");
         click(&mut root, &app, placeholder + vec2f(40.0, -4.0));
-        let _ = render_element(&mut root, size, &app);
+        let focused_commands = render_element(&mut root, size, &app);
         assert!(
             state.borrow().side_composer_focused,
             "the press focused the side panel's floating composer"
+        );
+        assert_eq!(
+            normal_composer(&focused_commands, &app),
+            Some(before),
+            "focusing the floating composer does not move or resize the card"
         );
         let mut ctx = EventContext;
         root.dispatch_event(
@@ -1394,34 +1472,62 @@ mod tests {
             "typing reaches the side conversation, not the main composer"
         );
 
-        // A press on the panel content outside the card blurs back to rest.
+        // A press on the panel content outside the card blurs back to rest,
+        // and the card keeps the same geometry.
         let sidebar = state.borrow().sidebar_width;
         click(&mut root, &app, vec2f(sidebar + 120.0, 220.0));
-        let _ = render_element(&mut root, size, &app);
+        let blurred_commands = render_element(&mut root, size, &app);
         assert!(
             !state.borrow().side_composer_focused,
-            "an outside press returns the floating composer to its mini state"
+            "an outside press returns the floating composer to its unfocused state"
+        );
+        assert_eq!(
+            normal_composer(&blurred_commands, &app),
+            Some(before),
+            "blurring the floating composer does not move or resize the card"
         );
     }
 
-    /// HC: after a side question is sent the mini keeps its floating geometry
-    /// and extends with the context/tool strip; focusing it expands to the
-    /// normal card over the same panel content.
+    /// HC: the floating composer is the main card in every state. A running
+    /// side tool adds exactly one compact strip above it (the executing action
+    /// only, no project/branch chips); with no tool in flight the strip is
+    /// absent; focus changes nothing about the card's geometry.
     #[test]
-    fn the_fullscreen_panel_mini_extends_then_expands_on_focus() {
+    fn the_fullscreen_panel_composer_keeps_its_geometry_and_shows_only_the_running_tool() {
         let app = AppContext::default();
-        let (mut root, state, dir) = app_root();
-        let workspace = checkout_workspace(&dir);
-        seed_fullscreen_panel(&state, &workspace, side_turn(), false);
         let size = vec2f(1280.0, 800.0);
-        let _ = render_element(&mut root, size, &app);
-        let commands = render_element(&mut root, size, &app);
-        let extended = mini_capsule(&commands, &app).expect("the extended mini is painted");
-        assert!(
-            extended.height() > 50.0,
-            "the sent side question extends the mini with its strip: {extended:?}"
+
+        // Rest: no side turn yet.
+        let (mut rest_root, rest_state, rest_dir) = app_root();
+        let rest_workspace = checkout_workspace(&rest_dir);
+        seed_fullscreen_panel(&rest_state, &rest_workspace, Vec::new(), false);
+        let _ = render_element(&mut rest_root, size, &app);
+        let rest_commands = render_element(&mut rest_root, size, &app);
+        let rest =
+            normal_composer(&rest_commands, &app).expect("the resting card is the normal composer");
+        let rest_file_row = text_origin(&rest_commands, "line_total_00")
+            .expect("the panel's file content is laid out under the rest card");
+
+        // Extended: a sent side question with a tool genuinely executing. The
+        // strip names that tool and nothing else.
+        let (mut extended_root, extended_state, extended_dir) = app_root();
+        let extended_workspace = checkout_workspace(&extended_dir);
+        seed_fullscreen_panel(&extended_state, &extended_workspace, side_turn(), false);
+        seed_running_side_tool(&extended_state);
+        let _ = render_element(&mut extended_root, size, &app);
+        let extended_commands = render_element(&mut extended_root, size, &app);
+        let extended = normal_composer(&extended_commands, &app)
+            .expect("the extended card is still the normal composer");
+        assert_eq!(
+            extended, rest,
+            "a sent side question keeps the main-composer card geometry"
         );
-        let texts: Vec<&str> = commands
+        assert_eq!(
+            text_origin(&extended_commands, "line_total_00"),
+            Some(rest_file_row),
+            "the live tool strip does not move the side panel content"
+        );
+        let extended_texts: Vec<&str> = extended_commands
             .iter()
             .filter_map(|command| match command {
                 RenderCommand::DrawText { text, .. } => Some(text.as_str()),
@@ -1429,35 +1535,123 @@ mod tests {
             })
             .collect();
         assert!(
-            texts.iter().any(|text| text.contains("feature/desk")),
-            "the extended strip shows the real branch context: {texts:?}"
+            extended_texts
+                .iter()
+                .any(|text| text.contains("cargo test")),
+            "the strip shows the executing tool's action: {extended_texts:?}"
         );
         assert!(
-            !commands.iter().any(|command| matches!(
-                command,
-                RenderCommand::DrawIcon { name, .. } if name == "mic"
-            )),
-            "the extended mini still has no microphone"
+            !extended_texts
+                .iter()
+                .any(|text| text.contains("feature/desk")),
+            "the strip does not show project/branch/environment/directory chips: {extended_texts:?}"
+        );
+        assert!(
+            extended_texts
+                .iter()
+                .any(|text| text.contains("Claude Sonnet 4.5")),
+            "the card keeps the main composer's footer model chip: {extended_texts:?}"
+        );
+        assert!(
+            mini_capsule(&extended_commands, &app).is_none(),
+            "the extended state never paints the bespoke mini capsule"
         );
 
+        // Idle: the same sent conversation with no tool in flight. The strip is
+        // absent, so the card stays exactly where the rest card is.
+        let (mut idle_root, idle_state, idle_dir) = app_root();
+        let idle_workspace = checkout_workspace(&idle_dir);
+        seed_fullscreen_panel(&idle_state, &idle_workspace, side_turn(), false);
+        let _ = render_element(&mut idle_root, size, &app);
+        let idle_commands = render_element(&mut idle_root, size, &app);
+        let idle =
+            normal_composer(&idle_commands, &app).expect("the idle card is the normal composer");
+        assert_eq!(
+            idle, rest,
+            "with no running tool the strip is absent and the geometry is unchanged"
+        );
+        assert_eq!(
+            text_origin(&idle_commands, "line_total_00"),
+            Some(rest_file_row),
+            "the empty strip leaves the side panel content where it was"
+        );
+        assert!(
+            !idle_commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::DrawText { text, .. } if text.contains("cargo test")
+            )),
+            "no running tool leaves the strip empty"
+        );
+
+        // A busy turn between tools: nothing is executing, so the strip stays
+        // absent even though the turn is live.
+        let (mut thinking_root, thinking_state, thinking_dir) = app_root();
+        let thinking_workspace = checkout_workspace(&thinking_dir);
+        seed_fullscreen_panel(&thinking_state, &thinking_workspace, side_turn(), false);
+        {
+            let mut s = thinking_state.borrow_mut();
+            let runtime = s
+                .pane_runtime
+                .entry(crate::state::SIDE_AGENT_PANE_ID)
+                .or_default();
+            runtime.busy = true;
+            runtime.turn_started_at =
+                Some(std::time::Instant::now() - std::time::Duration::from_secs(2));
+        }
+        let _ = render_element(&mut thinking_root, size, &app);
+        let thinking_commands = render_element(&mut thinking_root, size, &app);
+        let thinking = normal_composer(&thinking_commands, &app)
+            .expect("the busy card is the normal composer");
+        assert_eq!(
+            thinking, rest,
+            "a busy turn without a running tool keeps the same card geometry"
+        );
+        for absent in ["cargo test", "Waiting for response", "Thinking"] {
+            assert!(
+                !thinking_commands.iter().any(|command| matches!(
+                    command,
+                    RenderCommand::DrawText { text, .. } if text.contains(absent)
+                )),
+                "the strip stays absent with no executing tool (found {absent:?})"
+            );
+        }
+        assert_eq!(
+            text_origin(&thinking_commands, "line_total_00"),
+            Some(rest_file_row),
+            "the absent strip leaves the side panel content where it was"
+        );
+
+        // Focused: the same card with the editor holding the keyboard.
         let (mut focused_root, focused_state, focused_dir) = app_root();
         let focused_workspace = checkout_workspace(&focused_dir);
         seed_fullscreen_panel(&focused_state, &focused_workspace, side_turn(), true);
         let _ = render_element(&mut focused_root, size, &app);
         let focused_commands = render_element(&mut focused_root, size, &app);
-        let normal = normal_composer(&focused_commands, &app)
-            .expect("focusing the mini paints the normal composer card");
-        assert!(
-            normal.height() > extended.height(),
-            "the focused normal card is taller than the extended mini: {normal:?} vs {extended:?}"
+        let focused = normal_composer(&focused_commands, &app)
+            .expect("the focused card is the normal composer");
+        assert_eq!(
+            focused, rest,
+            "focus does not change the main-composer geometry"
+        );
+        assert_eq!(
+            text_origin(&focused_commands, "line_total_00"),
+            Some(rest_file_row),
+            "focusing the composer does not shift the side panel content"
         );
         assert!(
             mini_capsule(&focused_commands, &app).is_none(),
             "the focused card is not the mini capsule"
         );
         assert!(
-            normal.min_x() > state.borrow().sidebar_width,
-            "the focused normal card stays over the side panel: {normal:?}"
+            focused.min_x() > focused_state.borrow().sidebar_width,
+            "the focused card stays over the side panel: {focused:?}"
+        );
+        assert!(
+            !focused_commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::DrawIcon { name, .. } if name == "mic"
+            )),
+            "the floating card has no microphone"
         );
     }
 

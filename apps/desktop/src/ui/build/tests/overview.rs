@@ -2078,6 +2078,7 @@ fn overview_section_headers_put_text_then_chevron_then_count_chip() {
             }
         }
     }
+}
 
 /// A full root frame with the pointer published, so a popup can record that
 /// the wheel is over its own surface.

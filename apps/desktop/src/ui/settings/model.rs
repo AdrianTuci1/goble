@@ -797,6 +797,9 @@ pub enum PageBody {
     #[default]
     Standard,
     Environment,
+    /// The Models page: the generic sections still own the keyboard order, but
+    /// the Models list is drawn with the Environment page's list primitives.
+    Models,
 }
 
 /// One page: its sections plus the header line under the title.

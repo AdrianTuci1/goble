@@ -153,7 +153,7 @@ pub fn build_settings_pane(
     // The add/edit form, if one is open, is a side sheet docked to the pane's
     // trailing edge. The page behind it is dimmed and a press on it dismisses
     // the sheet (a focus trap, like an open menu's).
-    if let Some(sheet_section) = pages::form_section(settings) {
+    if let Some(sheet_section) = pages::side_sheet_section(settings) {
         let sheet = render::render_side_sheet(app, &sheet_section, settings, actions);
         let dismiss_dispatch = actions.dispatch.clone();
         let dismiss: Rc<RefCell<dyn FnMut()>> = Rc::new(RefCell::new(move || {

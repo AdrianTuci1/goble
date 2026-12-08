@@ -70,6 +70,43 @@ pub fn build_environment_dialog(
 }
 
 /// Build the settings overlay. A closed overlay is a zero-size inert dialog.
+/// Build the Models add/edit modal. It is the standard centred app overlay
+/// (scrim + rounded sheet + Cancel/Add) over the settings sheet, never a
+/// right-side form. Escape and a backdrop press request a close; a dirty form
+/// asks before discarding.
+pub fn build_model_dialog(
+    app: &AppContext,
+    state: &UiSnapshot,
+    actions: &UiActions,
+) -> Box<dyn Element> {
+    let panel = if state.settings_overlay_open {
+        match state.settings.form.as_ref() {
+            Some(super::SettingsForm::Model(_)) => Some(pages::render_model_modal(
+                app,
+                &state.settings,
+                &actions.settings,
+            )),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let Some(panel) = panel else {
+        return Dialog::new(goble_ui::elements::Empty::new().finish())
+            .with_open(false)
+            .finish();
+    };
+    let dispatch = actions.settings.dispatch.clone();
+    Dialog::new(panel)
+        .with_open(true)
+        .with_width(560.0)
+        .with_close_on_escape(true)
+        .with_on_close(move || {
+            (dispatch.borrow_mut())(SettingsAction::RequestCloseModel)
+        })
+        .finish()
+}
+
 pub fn build_settings_overlay(
     app: &AppContext,
     state: &UiSnapshot,
@@ -133,7 +170,7 @@ fn overlay_content(
     // sheet) floats over the page's trailing edge. It must not squeeze the
     // page: the reference page keeps its full width behind the editor, and the
     // floating close x moves left of the sheet so neither control overlaps.
-    let form_section = super::pages::form_section(settings);
+    let form_section = super::pages::side_sheet_section(settings);
     let form_width = if form_section.is_some() {
         SETTINGS_SHEET_WIDTH
     } else {

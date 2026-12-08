@@ -39,6 +39,7 @@ use super::model::{ActionModel, ControlModel, RowModel, SectionModel};
 use super::state::{SettingsAction, SettingsForm, SettingsUiState, StatusKind};
 
 pub use super::model::{ActionStyle, PageModel};
+pub use providers::{render_model_modal, render_models_section};
 pub use shortcuts::REMAP_UNAVAILABLE;
 
 /// The page model for `page`, from the projection the state holds.
@@ -268,6 +269,12 @@ pub fn form_section(state: &SettingsUiState) -> Option<SectionModel> {
         SettingsForm::Harness(form) => Some(providers::harness_form_section(state, form)),
         SettingsForm::BrowserRules(form) => Some(browser::rules_form_section(state, form)),
     }
+}
+
+/// The form rendered as a docked side sheet. The model form is deliberately
+/// absent: it is a centred modal over the settings sheet, not a right sidebar.
+pub fn side_sheet_section(state: &SettingsUiState) -> Option<SectionModel> {
+    form_section(state).filter(|section| section.id != "model-form")
 }
 
 /// The keyboard hint strip every page's footer names.

@@ -375,7 +375,8 @@ pub(super) fn panel_row(
         )
         .with_child(
             Text::new(label)
-                .with_font_size(13.0)
+                .with_font_size(SIDEBAR_TITLE_SIZE)
+                .with_line_height(SIDEBAR_TITLE_LINE / SIDEBAR_TITLE_SIZE)
                 .with_theme_color(
                     if disabled {
                         ColorToken::Muted
@@ -497,8 +498,8 @@ pub(super) fn overview_card_title(_app: &AppContext, text: String) -> Box<dyn El
 
 pub(super) fn overview_card_meta(app: &AppContext, text: String) -> Box<dyn Element> {
     Text::new(text)
-        .with_font_size(SIDEBAR_TIME_SIZE)
-        .with_line_height(16.0 / SIDEBAR_TIME_SIZE)
+        .with_font_size(SIDEBAR_MUTED_SIZE)
+        .with_line_height(SIDEBAR_MUTED_LINE / SIDEBAR_MUTED_SIZE)
         .with_theme_color(ColorToken::Muted, app)
         .with_max_lines(1)
         .finish()
@@ -603,7 +604,8 @@ pub(super) fn overview_section_see_all(
 pub(super) fn section_header(app: &AppContext, label: &str, count: usize) -> Box<dyn Element> {
     let title = |color: ColorToken| -> Box<dyn Element> {
         Text::new(label.to_string())
-            .with_font_size(11.0)
+            .with_font_size(SIDEBAR_TITLE_SIZE)
+            .with_line_height(SIDEBAR_TITLE_LINE / SIDEBAR_TITLE_SIZE)
             .with_theme_color(color, app)
             .finish()
     };
@@ -618,7 +620,8 @@ pub(super) fn section_header(app: &AppContext, label: &str, count: usize) -> Box
         .with_child(
             Container::new(
                 Text::new(count.to_string())
-                    .with_font_size(10.0)
+                    .with_font_size(SIDEBAR_MUTED_SIZE)
+                    .with_line_height(SIDEBAR_MUTED_LINE / SIDEBAR_MUTED_SIZE)
                     .with_theme_color(ColorToken::Muted, app)
                     .finish(),
             )
@@ -632,7 +635,8 @@ pub(super) fn section_header(app: &AppContext, label: &str, count: usize) -> Box
 
 pub(super) fn muted_line(app: &AppContext, text: &str) -> Box<dyn Element> {
     Text::new(text)
-        .with_font_size(12.0)
+        .with_font_size(SIDEBAR_MUTED_SIZE)
+        .with_line_height(SIDEBAR_MUTED_LINE / SIDEBAR_MUTED_SIZE)
         .with_theme_color(ColorToken::Muted, app)
         .finish()
 }

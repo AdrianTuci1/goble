@@ -18,8 +18,9 @@ use goble_ui::elements::conversation_list_item::{
     SidebarMenuItem, SidebarSessionRow, SIDEBAR_GROUP_GAP, SIDEBAR_HEADER_BUTTON,
     SIDEBAR_HEADER_HEIGHT, SIDEBAR_HEADER_ICON, SIDEBAR_HEADER_PADDING_START,
     SIDEBAR_ICON_FOLDER_OPEN, SIDEBAR_ICON_NEW_CHAT, SIDEBAR_ICON_PIN_FILL,
-    SIDEBAR_ICON_PROJECT_ADD, SIDEBAR_ICON_SLIDERS, SIDEBAR_LIST_BOTTOM_PAD, SIDEBAR_SECTION_TITLE,
-    SIDEBAR_SECTION_TOP_INSET, SIDEBAR_TITLE_LINE, SIDEBAR_TITLE_SIZE,
+    SIDEBAR_ICON_PROJECT_ADD, SIDEBAR_ICON_SLIDERS, SIDEBAR_LIST_BOTTOM_PAD, SIDEBAR_MUTED_LINE,
+    SIDEBAR_MUTED_SIZE, SIDEBAR_SECTION_TITLE, SIDEBAR_SECTION_TOP_INSET, SIDEBAR_TITLE_LINE,
+    SIDEBAR_TITLE_SIZE,
 };
 use goble_ui::elements::{
     popover, AgentCardUi, AppContext, Axis, ConstrainedBox, Container, ConversationEntry,
@@ -957,7 +958,8 @@ fn empty_workspace_row(app: &AppContext) -> Box<dyn Element> {
         + SIDEBAR_LABEL_GAP;
     Container::new(
         Text::new("No conversations yet")
-            .with_font_size(12.0)
+            .with_font_size(SIDEBAR_MUTED_SIZE)
+            .with_line_height(SIDEBAR_MUTED_LINE / SIDEBAR_MUTED_SIZE)
             .with_theme_color(ColorToken::Muted, app)
             .finish(),
     )

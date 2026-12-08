@@ -1087,12 +1087,12 @@ pub(super) fn sidebar_hover_card(
         column = column.with_child(
             Text::new(truncate_with_ellipsis(
                 &abbreviate_home(directory),
-                12.0,
-                16.0 / 12.0,
+                SIDEBAR_MUTED_SIZE,
+                SIDEBAR_MUTED_LINE,
                 inner_width,
             ))
-            .with_font_size(12.0)
-            .with_line_height(16.0 / 12.0)
+            .with_font_size(SIDEBAR_MUTED_SIZE)
+            .with_line_height(SIDEBAR_MUTED_LINE / SIDEBAR_MUTED_SIZE)
             .with_max_lines(1)
             .with_theme_color(ColorToken::Muted, app)
             .finish(),
@@ -1100,8 +1100,8 @@ pub(super) fn sidebar_hover_card(
     }
     column = column.with_child(
         Text::new(time_label.to_string())
-            .with_font_size(12.0)
-            .with_line_height(16.0 / 12.0)
+            .with_font_size(SIDEBAR_MUTED_SIZE)
+            .with_line_height(SIDEBAR_MUTED_LINE / SIDEBAR_MUTED_SIZE)
             .with_theme_color(ColorToken::Muted, app)
             .finish(),
     );
@@ -1121,8 +1121,8 @@ pub(super) fn sidebar_hover_card(
             .with_child(sidebar_status_dot(color, app));
         line = line.with_child(
             Text::new(label.to_string())
-                .with_font_size(12.0)
-                .with_line_height(16.0 / 12.0)
+                .with_font_size(SIDEBAR_MUTED_SIZE)
+                .with_line_height(SIDEBAR_MUTED_LINE / SIDEBAR_MUTED_SIZE)
                 .with_theme_color(ColorToken::Muted, app)
                 .finish(),
         );
@@ -1141,8 +1141,8 @@ pub(super) fn sidebar_hover_card(
                 )
                 .with_child(
                     Text::new("Archived".to_string())
-                        .with_font_size(12.0)
-                        .with_line_height(16.0 / 12.0)
+                        .with_font_size(SIDEBAR_MUTED_SIZE)
+                        .with_line_height(SIDEBAR_MUTED_LINE / SIDEBAR_MUTED_SIZE)
                         .with_theme_color(ColorToken::Muted, app)
                         .finish(),
                 )

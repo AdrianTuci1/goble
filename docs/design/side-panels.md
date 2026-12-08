@@ -214,11 +214,11 @@ is **25 pt** (the sheet prints the measured 25).
 | List bottom padding | **12** (`OVERVIEW_LIST_BOTTOM`) |
 | Launcher column max width | **530** (`OVERVIEW_MAX_WIDTH`) |
 | Search field | measured **454 × 40**, stroke **1**, radius **22**; `SearchInput` text **13**, inner padding **12**, fill `ContentBg` |
-| Action row | padding **6 × 4**, radius **15**, icon **15**, icon→label gap **10**, label **13** |
-| Section header / count badge | label **11**, count **10**, badge radius **9**, badge padding **2 × 6** |
-| Empty/See-all line | `popover::EMPTY_SIZE` (11), list rows use the same 6 × 4 hit band |
+| Action row | padding **6 × 4**, radius **15**, icon **15**, icon→label gap **10**, label **14 / 20** (the sidebar row label) |
+| Section header / count badge | label **14 / 20**, count **12 / 16**, badge radius **6**, badge padding **5 × 1** |
+| Empty/See-all line | **12 / 16** (`SIDEBAR_MUTED_SIZE`), list rows use the same 6 × 4 hit band |
 | Section card (1423) | **32** high, card inset **3**, radius **12**, padding start/end **9/8**, row gap **2** — the sidebar conversation card's `SIDEBAR_*` constants, not local values |
-| Section card title / meta | **14 / 20** title, **10 / 16** trailing meta, matching the sidebar conversation row's hierarchy |
+| Section card title / meta | **14 / 20** title, **12 / 16** trailing meta (`SIDEBAR_MUTED_SIZE`), matching the sidebar's label/muted hierarchy |
 | Section full page (1424) | Back control at the header; every row in one vertical scroller; empty state "No …", Back is keyboard Escape/Backspace/Left |
 
 The trailing control in the search row is the real **Customize Sections**

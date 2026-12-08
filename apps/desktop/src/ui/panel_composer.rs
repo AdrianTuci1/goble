@@ -1,23 +1,29 @@
 //! The floating composer that lives OVER the fullscreen side panel.
 //!
-//! The correction to the earlier mini-composer work: the MAIN chat composer is
-//! not the mini one. The side panel itself expands to the workspace area (the
-//! window's maximized-side-panel mode), and a compact "Ask anything" composer
-//! floats above the panel content — Files, Review, a file tab or the terminal.
-//! It rests as a small pill without a microphone, extends after a sent side
-//! question with the compact context/tool strip, and expands to the normal card
-//! while focused. The main pane's composer is never wired to this state; it
-//! draws its ordinary card whenever the main pane is visible.
+//! The side panel itself expands to the workspace area (the window's
+//! maximized-side-panel mode), and the production composer floats above the
+//! panel content — Files, Review, a file tab or the terminal. It is **the main
+//! composer card**, not a bespoke mini layout: the same editor, footer, model
+//! chip and spacing are drawn whether the card is at rest, has a sent side
+//! question behind it, or is focused. The main pane's composer is never wired
+//! to this state; it draws its ordinary card whenever the main pane is visible.
+//!
+//! After a side question the card does **not** grow a project/branch/environment
+//! strip. The only extra row is the compact live status of the tool that is
+//! executing right now (the shared [`TurnStatusFooter`]); with no tool in
+//! flight the strip is absent, so the card keeps its main-composer geometry and
+//! the panel content underneath never moves.
 //!
 //! The composer is a real [`ChatComposer`] routed to the side panel's own
 //! conversation ([`SIDE_AGENT_PANE_ID`]), so typing, the send paths, the side
 //! question origin and the app-owned focus/draft state are the product's, not a
 //! preview-only shell.
 
-use goble_ui::elements::chat_composer::ChatComposer;
+use goble_ui::elements::chat_composer::{ChatComposer, AGENT_COMPOSER_BOTTOM_GUTTER};
 use goble_ui::elements::interactive::contains;
 use goble_ui::elements::{
     ApprovalMode, Element, EventContext, LayoutContext, PaintContext, Point, SizeConstraint,
+    TurnActivity, TurnStatus, TurnStatusFooter,
 };
 use goble_ui::event::DispatchedEvent;
 use goble_ui::geometry::{rectf, vec2f, RectF, Vector2F};
@@ -27,10 +33,9 @@ use crate::ui::chat::pane_session_snapshot;
 use crate::ui::chrome::SIDE_TAB_TOPBAR_HEIGHT;
 use crate::ui::{SideChatAction, UiActions, UiSnapshot};
 
-/// The width the floating composer is laid out at. It is deliberately below the
-/// composer's mini-width threshold (560 pt) so the not-focused state really is
-/// the compact pill; the focused card keeps this as its normal width (the pill
-/// is centred inside it at its own caps).
+/// The width the floating composer is laid out at. The card itself keeps the
+/// normal composer gutter, so the visible field is the same 516 pt card a
+/// 540 pt main pane draws.
 pub(crate) const PANEL_COMPOSER_WIDTH: f32 = 540.0;
 /// The air between the composer's bottom edge and the panel's bottom edge.
 pub(crate) const PANEL_COMPOSER_BOTTOM_MARGIN: f32 = 18.0;
@@ -38,6 +43,8 @@ pub(crate) const PANEL_COMPOSER_BOTTOM_MARGIN: f32 = 18.0;
 /// normal composer gutter; this is only the overlay's own clamp on a very
 /// narrow window.
 const PANEL_COMPOSER_SIDE_MARGIN: f32 = 16.0;
+/// The air between the live tool strip and the card under it.
+const PANEL_COMPOSER_STRIP_GAP: f32 = 6.0;
 
 /// Whether the side panel is in the state that owns the floating composer: the
 /// panel is open, at its maximized/fullscreen width, and is showing panel
@@ -56,18 +63,34 @@ pub(crate) fn fullscreen_panel_composer_visible(state: &UiSnapshot) -> bool {
     kind != SideTabKind::Agent
 }
 
+/// The floating composer and, when a tool is executing, its live status strip,
+/// laid over the panel that was built for the fullscreen content.
+pub(crate) fn build_side_panel_composer_overlay(
+    app: &goble_ui::elements::AppContext,
+    state: &UiSnapshot,
+    actions: &UiActions,
+    panel: Box<dyn Element>,
+) -> Box<dyn Element> {
+    let composer = build_fullscreen_panel_composer(app, state, actions);
+    let mut overlay = SidePanelComposerOverlay::new(panel, composer);
+    if let Some(strip) = build_fullscreen_panel_tool_strip(state) {
+        overlay = overlay.with_activity(strip);
+    }
+    overlay.finish()
+}
+
 /// The side panel's own quick-ask input: the production composer, bound to the
-/// reserved side pane, resting as the mini until the app-owned focus flag says
-/// the user pressed it.
+/// reserved side pane. Every state draws the same normal card — the app-owned
+/// focus flag only decides whether the editor holds the keyboard.
 pub(crate) fn build_fullscreen_panel_composer(
     _app: &goble_ui::elements::AppContext,
     state: &UiSnapshot,
     actions: &UiActions,
 ) -> Box<dyn Element> {
     let session = pane_session_snapshot(state, SIDE_AGENT_PANE_ID);
-    // The quick-ask input describes the conversation on screen, so its model,
-    // branch and approval policy are the active main pane's. (The reserved side
-    // pane's own controls are never the thing being shown over a file/diff.)
+    // The quick-ask input describes the conversation on screen, so its model and
+    // approval policy are the active main pane's. (The reserved side pane's own
+    // controls are never the thing being shown over a file/diff.)
     let controls = state
         .pane_controls
         .get(&state.active_pane_id)
@@ -76,30 +99,9 @@ pub(crate) fn build_fullscreen_panel_composer(
         .map(|controls| controls.model.clone())
         .filter(|model| !model.trim().is_empty())
         .unwrap_or_else(|| state.selected_model.clone());
-    // The context strip is about the conversation on screen, so the side
-    // question borrows the active pane's project/branch labels. The side pane
-    // itself has no workspace row while its Agent tab is open.
-    let context = state
-        .composer_context
-        .get(&SIDE_AGENT_PANE_ID)
-        .or_else(|| state.composer_context.get(&state.active_pane_id));
-    let dir_label = context
-        .map(|context| context.dir_label.clone())
-        .filter(|label| !label.trim().is_empty())
-        .unwrap_or_else(|| {
-            std::path::Path::new(&session.composer_path)
-                .file_name()
-                .map(|name| name.to_string_lossy().to_string())
-                .unwrap_or_default()
-        });
-    let branch_label = context
-        .map(|context| context.branch_label.clone())
-        .filter(|label| !label.trim().is_empty())
-        .or_else(|| controls.map(|controls| controls.branch.clone()))
-        .unwrap_or_default();
     // The approval/attach controls belong to the side conversation the draft is
-    // actually sent to; the model label and project/branch context describe the
-    // main conversation on screen.
+    // actually sent to; the model label describes the main conversation on
+    // screen.
     let side_controls = state.pane_controls.get(&SIDE_AGENT_PANE_ID).or(controls);
     let approval_mode: ApprovalMode = side_controls
         .map(|controls| controls.approval_mode)
@@ -117,7 +119,6 @@ pub(crate) fn build_fullscreen_panel_composer(
         .map(|controls| controls.attach_menu_highlight.clone())
         .unwrap_or_default();
 
-    let extended = !session.messages.is_empty();
     let on_side = actions.on_side_chat.clone();
     let on_side_change = on_side.clone();
     let on_side_focus = on_side.clone();
@@ -131,24 +132,19 @@ pub(crate) fn build_fullscreen_panel_composer(
         .with_value(session.composer_draft.clone())
         .with_attachments(session.composer_attachments.clone())
         .with_focused(state.side_composer_focused)
-        .with_mini_composer(true)
-        .with_mini_extended(extended)
-        // A side question is a quick aside; the normal context row stays folded
-        // away, and the extended mini brings the project/branch back as its
-        // compact after-send strip.
-        .with_mini_context(extended)
-        .with_dir_label(dir_label)
-        .with_branch_label(branch_label)
         .with_model_label(model)
         .with_approval_mode(approval_mode)
         .with_approval_menu_open(approval_open)
         .with_approval_menu_highlight(approval_highlight)
         .with_attach_menu_open(attach_open)
         .with_attach_menu_highlight(attach_highlight)
+        // The side question is a quick aside, not a workspace claim: it draws no
+        // project/branch/environment/directory chips. Its only extra row is the
+        // executing tool's live status (see the overlay).
         .with_context_above_editor(false)
-        .with_edge_to_edge(true)
-        // The mini is the product's compact state; it must never grow the mic
-        // control, so no voice callback is wired on either state.
+        // The card sits in the same place the main chat composer would: the
+        // conversation surface keeps the agent composer's tighter bottom gutter.
+        .with_bottom_gutter(AGENT_COMPOSER_BOTTOM_GUTTER)
         .with_on_change(move |text| {
             (on_side_change.borrow_mut())(SideChatAction::Draft(text));
         })
@@ -171,6 +167,36 @@ pub(crate) fn build_fullscreen_panel_composer(
         .finish()
 }
 
+/// The one extra row the floating card may show: the tool that is executing
+/// right now, as its compact live state (spinner, action and elapsed time).
+///
+/// It deliberately carries no project/branch/environment/directory chips, no
+/// count and no other turn phase: `Thinking…` or a finished turn leaves the
+/// strip absent, and the card keeps its main-composer geometry. When several
+/// tools are in flight the pane's live status names the first one, and the row
+/// updates in place as calls start and finish.
+fn build_fullscreen_panel_tool_strip(state: &UiSnapshot) -> Option<Box<dyn Element>> {
+    let session = pane_session_snapshot(state, SIDE_AGENT_PANE_ID);
+    let TurnStatus::Busy {
+        activity: TurnActivity::Tool { name, arguments },
+        elapsed,
+        ..
+    } = session.turn_status
+    else {
+        return None;
+    };
+    Some(
+        TurnStatusFooter::new(TurnStatus::Busy {
+            activity: TurnActivity::Tool { name, arguments },
+            elapsed,
+            // The strip is the tool, not a work counter: the card's own Stop
+            // and the header's work chip already report the rest.
+            work_count: 0,
+        })
+        .finish(),
+    )
+}
+
 /// Lay the floating composer over the side panel content: the panel keeps the
 /// whole surface and the composer is a positioned overlay, not a flex child, so
 /// nothing about the Files/Review/tree layout moves. The composer paints after
@@ -180,8 +206,12 @@ pub(crate) fn build_fullscreen_panel_composer(
 pub(crate) struct SidePanelComposerOverlay {
     panel: Box<dyn Element>,
     composer: Box<dyn Element>,
+    /// The live tool strip above the card, when a tool is executing.
+    activity: Option<Box<dyn Element>>,
     size: Option<Vector2F>,
     origin: Option<Point>,
+    activity_size: Option<Vector2F>,
+    activity_rect: Option<RectF>,
     composer_size: Option<Vector2F>,
     composer_rect: Option<RectF>,
 }
@@ -191,11 +221,22 @@ impl SidePanelComposerOverlay {
         Self {
             panel,
             composer,
+            activity: None,
             size: None,
             origin: None,
+            activity_size: None,
+            activity_rect: None,
             composer_size: None,
             composer_rect: None,
         }
+    }
+
+    /// Add the executing tool's compact status row above the card. It never
+    /// moves the card: the stack is bottom-anchored, so the strip grows upward
+    /// over the panel content while the composer keeps its exact geometry.
+    pub(crate) fn with_activity(mut self, activity: Box<dyn Element>) -> Self {
+        self.activity = Some(activity);
+        self
     }
 
     pub(crate) fn finish(self) -> Box<dyn Element> {
@@ -220,12 +261,27 @@ impl Element for SidePanelComposerOverlay {
         let width = PANEL_COMPOSER_WIDTH.min((size.x - PANEL_COMPOSER_SIDE_MARGIN * 2.0).max(0.0));
         let max_height =
             (size.y - SIDE_TAB_TOPBAR_HEIGHT - PANEL_COMPOSER_BOTTOM_MARGIN * 2.0).max(0.0);
+        let activity_size = self.activity.as_mut().map(|activity| {
+            activity.layout(
+                SizeConstraint::new(vec2f(width, 0.0), vec2f(width, max_height)),
+                ctx,
+                app,
+            )
+        });
+        let strip_gap = if activity_size.is_some() {
+            PANEL_COMPOSER_STRIP_GAP
+        } else {
+            0.0
+        };
+        let composer_max_height =
+            (max_height - activity_size.unwrap_or_default().y - strip_gap).max(0.0);
         let composer_size = self.composer.layout(
-            SizeConstraint::new(vec2f(width, 0.0), vec2f(width, max_height)),
+            SizeConstraint::new(vec2f(width, 0.0), vec2f(width, composer_max_height)),
             ctx,
             app,
         );
         self.size = Some(size);
+        self.activity_size = activity_size;
         self.composer_size = Some(composer_size);
         size
     }
@@ -241,9 +297,17 @@ impl Element for SidePanelComposerOverlay {
         let size = self.size.unwrap_or_default();
         let composer_size = self.composer_size.unwrap_or_default();
         let x = origin.x + (size.x - composer_size.x).max(0.0) / 2.0;
+        // The card's bottom edge is fixed, so adding the tool strip above it
+        // never moves the composer or the panel content under it.
         let y = origin.y + (size.y - composer_size.y - PANEL_COMPOSER_BOTTOM_MARGIN).max(0.0);
+        if let (Some(activity), Some(activity_size)) = (self.activity.as_mut(), self.activity_size)
+        {
+            let activity_y = y - PANEL_COMPOSER_STRIP_GAP - activity_size.y;
+            self.activity_rect = Some(rectf(x, activity_y, activity_size.x, activity_size.y));
+            activity.paint(vec2f(x, activity_y), ctx, app);
+        }
         self.composer_rect = Some(rectf(x, y, composer_size.x, composer_size.y));
-        // Painted after the panel: the pill sits above every file row, diff
+        // Painted after the panel: the card sits above every file row, diff
         // band and tree row, and the panel's own topbar stays above it in the
         // layout because the overlay is bounded below that row.
         self.composer.paint(vec2f(x, y), ctx, app);
@@ -264,17 +328,25 @@ impl Element for SidePanelComposerOverlay {
         app: &goble_ui::elements::AppContext,
     ) -> bool {
         // The composer is topmost. Give it every event first: an outside press
-        // is how the editor blurs back to the mini, and TextArea reports that
-        // without consuming the click, so the panel below still receives it.
+        // is how the editor blurs, and TextArea reports that without consuming
+        // the click, so the panel below still receives it.
         if self.composer.dispatch_event(event, ctx, app) {
             return true;
         }
         // A press inside the floating card's surface belongs to the composer
-        // even when it misses the editor itself (the pill's padding): it must
+        // even when it misses the editor itself (the card's padding): it must
         // never fall through to the file/diff row underneath.
         if let DispatchedEvent::MouseDown { position, .. } = event {
             if self
                 .composer_rect
+                .is_some_and(|rect| contains(rect, *position))
+            {
+                return true;
+            }
+            // The live tool strip is part of the floating input's surface: a
+            // press on it does not open the file row behind it.
+            if self
+                .activity_rect
                 .is_some_and(|rect| contains(rect, *position))
             {
                 return true;

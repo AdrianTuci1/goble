@@ -30,7 +30,7 @@ use super::artifact_card::build_artifact_card;
 use super::changed_files_card::build_changed_files_card;
 use super::composer_overlay::ComposerOverlay;
 use super::sticky::StickyTurn;
-use super::usage_popover::{with_panel_shadow, UsagePopover};
+use super::usage_popover::{usage_scroll, with_panel_shadow, UsagePopover};
 use super::ChatView;
 
 /// What the whole-transcript filter bar's field says when it is empty.
@@ -1792,22 +1792,32 @@ impl ChatView {
         // the shared 12 pt radius and padding, and the soft drop shadow. The
         // rows are the standard popover rows, so hovering one bands exactly as
         // it does in those menus.
-        let panel = Container::new(
-            Flex::column()
-                .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-                .with_child(title)
-                .with_child(rule)
-                .with_child(rows.finish())
-                .with_child(Padding::new(note, EdgeInsets::new(0.0, 12.0, 0.0, 0.0)).finish())
-                .finish(),
-        )
-        .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
-        .with_border(
-            Border::all(popover::BORDER).with_border_color(app.theme.color(ColorToken::Border)),
-        )
-        .with_corner_radius(popover::RADIUS)
-        .with_padding(EdgeInsets::uniform(popover::PADDING))
-        .finish();
+        // The title and its rule are pinned; only the numbers and the footnote
+        // below them scroll, so a short window never hides what the card is or
+        // clips its top row.
+        let header = Flex::column()
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_child(title)
+            .with_child(rule)
+            .finish();
+        let body = Flex::column()
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_child(rows.finish())
+            .with_child(Padding::new(note, EdgeInsets::new(0.0, 12.0, 0.0, 0.0)).finish())
+            .finish();
+        let scroll = Scrollable::new(body, Axis::Vertical)
+            .with_state(usage_scroll())
+            .with_fit_content(true)
+            .finish();
+        let content = crate::elements::PinnedScrollBody::new(header, scroll).finish();
+        let panel = Container::new(content)
+            .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
+            .with_border(
+                Border::all(popover::BORDER).with_border_color(app.theme.color(ColorToken::Border)),
+            )
+            .with_corner_radius(popover::RADIUS)
+            .with_padding(EdgeInsets::uniform(popover::PADDING))
+            .finish();
         with_panel_shadow(panel)
     }
 

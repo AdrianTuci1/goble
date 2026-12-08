@@ -565,7 +565,10 @@ pub(super) fn overview_section_block(
             block = block.with_child(see_all);
         }
     }
-    (block.finish(), action)
+    // The section header is one keyboard stop; its whole block is the thing to
+    // bring into view when the keyboard lands on it.
+    let block = super::controls::track_bounds(block.finish(), action.bounds());
+    (block, action)
 }
 
 pub(super) fn overview_section_see_all(

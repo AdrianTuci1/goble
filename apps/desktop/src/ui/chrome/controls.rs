@@ -7,6 +7,114 @@ pub(super) struct OverviewAction {
     /// A section fold stays open; an action row closes the popover after it
     /// runs, the way choosing a menu item does.
     closes: bool,
+    /// Where the row last painted, in window coordinates. Keyboard navigation
+    /// reads it to scroll the highlighted row into the viewport; a row that has
+    /// never painted leaves it `None` and is revealed on a later frame.
+    bounds: Rc<Cell<Option<RectF>>>,
+}
+
+thread_local! {
+    /// The action slots of the current Overview build, in flat order. Reset at
+    /// the start of every build so an action keeps its slot across frames; the
+    /// bounds cells below are then reused instead of reset by the rebuild.
+    static OVERVIEW_ACTION_SEQ: Cell<usize> = const { Cell::new(0) };
+    static OVERVIEW_BOUND_CELLS: RefCell<Vec<Rc<Cell<Option<RectF>>>>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+fn next_action_bounds() -> Rc<Cell<Option<RectF>>> {
+    let slot = OVERVIEW_ACTION_SEQ.with(|seq| {
+        let slot = seq.get();
+        seq.set(slot + 1);
+        slot
+    });
+    OVERVIEW_BOUND_CELLS.with(|cells| {
+        let mut cells = cells.borrow_mut();
+        while cells.len() <= slot {
+            cells.push(Rc::new(Cell::new(None)));
+        }
+        Rc::clone(&cells[slot])
+    })
+}
+
+impl OverviewAction {
+    fn new(run: Rc<RefCell<dyn FnMut()>>, closes: bool) -> Self {
+        Self {
+            run,
+            closes,
+            bounds: next_action_bounds(),
+        }
+    }
+
+    pub(super) fn bounds(&self) -> Rc<Cell<Option<RectF>>> {
+        Rc::clone(&self.bounds)
+    }
+}
+
+/// Record the absolute rectangle of `element` while it paints. Used around the
+/// Overview's keyboard-navigable rows so the popover can reveal the row the
+/// keyboard is on without knowing the section geometry in advance.
+struct TrackBounds {
+    child: Box<dyn Element>,
+    bounds: Rc<Cell<Option<RectF>>>,
+    size: Option<Vector2F>,
+    origin: Option<Point>,
+}
+
+impl TrackBounds {
+    fn new(child: Box<dyn Element>, bounds: Rc<Cell<Option<RectF>>>) -> Self {
+        Self {
+            child,
+            bounds,
+            size: None,
+            origin: None,
+        }
+    }
+}
+
+impl Element for TrackBounds {
+    fn layout(
+        &mut self,
+        constraint: SizeConstraint,
+        ctx: &mut LayoutContext,
+        app: &AppContext,
+    ) -> Vector2F {
+        let size = self.child.layout(constraint, ctx, app);
+        self.size = Some(size);
+        size
+    }
+
+    fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, app: &AppContext) {
+        let size = self.size.unwrap_or_default();
+        self.bounds
+            .set(Some(rectf(origin.x, origin.y, size.x, size.y)));
+        self.origin = Some(Point::from_vec2f(origin, Default::default()));
+        self.child.paint(origin, ctx, app);
+    }
+
+    fn size(&self) -> Option<Vector2F> {
+        self.size
+    }
+
+    fn origin(&self) -> Option<Point> {
+        self.origin
+    }
+
+    fn dispatch_event(
+        &mut self,
+        event: &DispatchedEvent,
+        ctx: &mut EventContext,
+        app: &AppContext,
+    ) -> bool {
+        self.child.dispatch_event(event, ctx, app)
+    }
+}
+
+pub(super) fn track_bounds(
+    element: Box<dyn Element>,
+    bounds: Rc<Cell<Option<RectF>>>,
+) -> Box<dyn Element> {
+    TrackBounds::new(element, bounds).finish()
 }
 
 /// The Overview popover's anchored panel.
@@ -56,7 +164,58 @@ impl OverviewPopover {
     }
 
     fn cap(&self) -> Option<f32> {
-        self.window.map(|window| popover::max_height(window.y))
+        let window = self.window?;
+        let shared = popover::max_height(window.y);
+        // The panel may also only take the room left on the side it opens
+        // towards. With the topbar anchor that is the space below it; a tall
+        // popover then scrolls instead of being pushed over its anchor or past
+        // the window's bottom edge.
+        let Some(anchor) = *self.anchor.borrow() else {
+            return Some(shared);
+        };
+        let (_, room) = popover::roomier_side(
+            anchor,
+            rectf(0.0, 0.0, window.x, window.y),
+            popover::PlacementSide::Below,
+            popover::GAP,
+            popover::EDGE_MARGIN,
+        );
+        Some(shared.min(room))
+    }
+
+    /// Scroll the keyboard row into the measured viewport. The row's bounds are
+    /// from the last paint (the content is painted on the frame's last layer),
+    /// which is exactly one frame behind the key that moved the highlight; that
+    /// frame is enough to keep the row visible for every following key.
+    fn reveal_highlighted(&self) {
+        let Some(index) = OVERVIEW_HIGHLIGHT.with(Cell::get) else {
+            return;
+        };
+        if OVERVIEW_REVEALED.with(Cell::get) == Some(index) {
+            return;
+        }
+        let Some(rect) = self
+            .actions
+            .get(index)
+            .and_then(|action| action.bounds.get())
+        else {
+            return;
+        };
+        let scroll = overview_scroll();
+        let mut state = scroll.borrow_mut();
+        let Some(viewport) = state.painted_viewport() else {
+            return;
+        };
+        let offset = state.offset();
+        let wanted = if rect.min_y() < viewport.min_y() {
+            offset + rect.min_y() - viewport.min_y()
+        } else if rect.max_y() > viewport.max_y() {
+            offset + rect.max_y() - viewport.max_y()
+        } else {
+            offset
+        };
+        state.scroll_by(wanted - offset);
+        OVERVIEW_REVEALED.with(|revealed| revealed.set(Some(index)));
     }
 
     /// Below the trigger and trailing-aligned with it, then clamped inside the
@@ -88,6 +247,7 @@ impl OverviewPopover {
     fn close(&self) {
         (self.on_close.borrow_mut())();
         OVERVIEW_HIGHLIGHT.with(|highlight| highlight.set(None));
+        OVERVIEW_REVEALED.with(|revealed| revealed.set(None));
         overview_scroll().borrow_mut().reset();
     }
 
@@ -161,9 +321,19 @@ impl Element for OverviewPopover {
         if !*self.open.borrow() {
             self.pointer_inside = false;
             OVERVIEW_HIGHLIGHT.with(|highlight| highlight.set(None));
+            OVERVIEW_REVEALED.with(|revealed| revealed.set(None));
+            OVERVIEW_WAS_OPEN.with(|open| open.set(false));
             overview_scroll().borrow_mut().reset();
             self.size = None;
             return Vector2F::zero();
+        }
+        // Every open starts at the top with no keyboard row, not where the last
+        // visit left the body.
+        if !OVERVIEW_WAS_OPEN.with(Cell::get) {
+            OVERVIEW_WAS_OPEN.with(|open| open.set(true));
+            OVERVIEW_HIGHLIGHT.with(|highlight| highlight.set(None));
+            OVERVIEW_REVEALED.with(|revealed| revealed.set(None));
+            overview_scroll().borrow_mut().reset();
         }
         let width = self.width();
         let cap = self
@@ -191,6 +361,10 @@ impl Element for OverviewPopover {
         self.origin = Some(Point::from_vec2f(at, Default::default()));
         let panel = RectF::new(PointF::new(at.x, at.y), Size2F::new(size.x, size.y));
         self.pointer_inside = ctx.cursor_inside && contains(panel, ctx.cursor_position);
+        // Reveal after the whole tree has laid the content out: this is the
+        // last pass before the panel paints through the hover layer, so the
+        // offset the keyboard asked for is the one that frame draws.
+        self.reveal_highlighted();
         // The popover is one of the window's menus: it claims the shared open
         // state, so opening another menu closes it and an outside press or
         // Escape is handled by the root before the tree.
@@ -534,8 +708,11 @@ impl Element for HoverInk {
     }
 }
 
-/// HK: one section title. The chevron and label are the hover target; the
-/// count to its right stays muted and is not part of the title's ink swap.
+/// HK/HN: one collapsible section header. The label is the Overview title's
+/// own size/weight (the section label must not be a smaller caption), then its
+/// disclosure chevron immediately after the text, then the compact count chip
+/// immediately after the chevron. The text+chevron pair is the hover target;
+/// the chip is a separate cell and never joins the title's ink swap.
 pub(super) fn overview_section_header(
     app: &AppContext,
     label: &str,
@@ -558,40 +735,57 @@ pub(super) fn overview_section_header(
     let content = |color: ColorToken| -> Box<dyn Element> {
         Flex::row()
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
-            .with_spacing(6.0)
+            .with_spacing(5.0)
+            .with_child(
+                Text::new(label.to_string())
+                    .with_font_size(SIDEBAR_TITLE_SIZE)
+                    .with_line_height(SIDEBAR_TITLE_LINE / SIDEBAR_TITLE_SIZE)
+                    .with_theme_color(color, app)
+                    .with_max_lines(1)
+                    .finish(),
+            )
             .with_child(
                 Icon::new(chevron)
                     .with_size(popover::SECTION_ICON_SIZE)
                     .with_theme_color(ColorToken::Muted, app)
                     .finish(),
             )
-            .with_child(
-                Text::new(label.to_string())
-                    .with_font_size(popover::SECTION_SIZE)
-                    .with_weight(FontWeight::Medium)
-                    .with_theme_color(color, app)
-                    .with_max_lines(1)
-                    .finish(),
-            )
             .finish()
     };
     let title = HoverInk::new(content(ColorToken::Muted), content(ColorToken::Text))
-        .with_padding(EdgeInsets::new(8.0, 4.0, 4.0, 4.0))
+        .with_padding(EdgeInsets::new(8.0, 4.0, 0.0, 4.0))
         .with_on_click(move || (click_run.borrow_mut())())
         .finish();
-    let header = Flex::row()
+    let mut header = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_child(title)
-        .with_child(Spacer::new().finish())
-        .with_child(
+        .with_spacing(6.0)
+        .with_child(title);
+    if let Some(chip) = overview_count_chip(app, count) {
+        header = header.with_child(chip);
+    }
+    let header = header.with_child(Spacer::new().finish()).finish();
+    (header, OverviewAction::new(run, false))
+}
+
+/// HN: the compact numeric chip after a section's chevron. It is the same
+/// muted meta type as the old trailing count, now in a tight pill on the
+/// header's own baseline; a zero/absent count draws no chip at all.
+fn overview_count_chip(app: &AppContext, count: usize) -> Option<Box<dyn Element>> {
+    (count > 0).then(|| {
+        Container::new(
             Text::new(count.to_string())
                 .with_font_size(popover::META_SIZE)
+                .with_weight(FontWeight::Medium)
                 .with_theme_color(ColorToken::Muted, app)
+                .with_max_lines(1)
                 .finish(),
         )
-        .finish();
-    (header, OverviewAction { run, closes: false })
+        .with_background(Fill::Solid(app.theme.color(ColorToken::Hover)))
+        .with_corner_radius(6.0)
+        .with_padding(EdgeInsets::new(5.0, 1.0, 5.0, 1.0))
+        .finish()
+    })
 }
 
 pub(super) fn overview_action_card(
@@ -612,7 +806,9 @@ pub(super) fn overview_action_card(
             (click_close.borrow_mut())();
         }
     });
-    (row, OverviewAction { run, closes })
+    let action = OverviewAction::new(run, closes);
+    let row = track_bounds(row, action.bounds());
+    (row, action)
 }
 
 /// 640: the muted "See all"/"See less" control. At rest it is muted ink; under
@@ -777,14 +973,18 @@ pub(super) fn build_overview_popover_content(
     actions: &UiActions,
     on_close: Rc<RefCell<dyn FnMut()>>,
 ) -> (Rc<RefCell<Box<dyn Element>>>, Vec<OverviewAction>) {
+    OVERVIEW_ACTION_SEQ.with(|seq| seq.set(0));
     let highlight = OVERVIEW_HIGHLIGHT.with(Cell::get);
     let active = state.active_pane_id;
     let mut flat: Vec<OverviewAction> = Vec::new();
+    // The title and close control are pinned: only the rows below them are the
+    // scrolling body, so the popover always says what it is and can be closed
+    // however far the list is scrolled.
+    let header = overview_popover_header(app, Rc::clone(&on_close));
     let mut body = Flex::column()
         .with_main_axis_size(MainAxisSize::Min)
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .with_spacing(popover::ROW_SPACING)
-        .with_child(overview_popover_header(app, Rc::clone(&on_close)));
+        .with_spacing(popover::ROW_SPACING);
 
     let on_diff = actions.on_diff_panel.clone();
     let review = Rc::new(RefCell::new(move || {
@@ -1120,7 +1320,8 @@ pub(super) fn build_overview_popover_content(
         .with_state(overview_scroll())
         .with_fit_content(true)
         .finish();
-    let panel = Container::new(scroll)
+    let content = goble_ui::elements::PinnedScrollBody::new(header, scroll).finish();
+    let panel = Container::new(content)
         .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
         .with_border(Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)))
         .with_corner_radius(popover::RADIUS)

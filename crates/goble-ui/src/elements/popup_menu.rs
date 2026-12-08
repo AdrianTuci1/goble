@@ -558,6 +558,36 @@ impl PanelScroll {
     }
 }
 
+thread_local! {
+    /// The default scroll offset of every named menu: the app rebuilds a menu
+    /// element each frame, so an offset kept in the element would reset before
+    /// the next wheel notch. Keyed by the menu's shared id; only one menu is
+    /// open at a time, so the entry cannot be shared by two visible panels.
+    static MENU_SCROLLS: RefCell<HashMap<MenuId, PanelScroll>> =
+        RefCell::new(HashMap::new());
+    /// The scroll offset of each parent row's flyout. Keyed by the menu and the
+    /// parent row, so switching rows starts that flyout where it was left.
+    static SUBMENU_SCROLLS: RefCell<HashMap<(MenuId, usize), PanelScroll>> =
+        RefCell::new(HashMap::new());
+}
+
+fn shared_panel_scroll(id: MenuId) -> PanelScroll {
+    MENU_SCROLLS.with(|scrolls| scrolls.borrow_mut().entry(id).or_default().clone())
+}
+
+fn reset_shared_panel_scroll(id: MenuId) {
+    MENU_SCROLLS.with(|scrolls| {
+        if let Some(scroll) = scrolls.borrow().get(&id) {
+            scroll.state().borrow_mut().reset();
+            *scroll.revealed.borrow_mut() = None;
+        }
+    });
+}
+
+fn shared_submenu_scroll(id: MenuId, row: usize) -> PanelScroll {
+    SUBMENU_SCROLLS.with(|scrolls| scrolls.borrow_mut().entry((id, row)).or_default().clone())
+}
+
 /// A trigger that opens a floating item menu.
 ///
 /// The open flag is app-owned (`Rc<RefCell<bool>>`) so it survives the
@@ -629,7 +659,10 @@ pub struct PopupMenu {
     /// panel at its natural height — every row, the way it has always been — so
     /// a menu that never asked for a cap is drawn exactly as before.
     max_visible_rows: Option<usize>,
-    panel_scroll: PanelScroll,
+    /// The app-owned scroll offset when the host passed one. `None` uses the
+    /// menu-id-keyed offset every menu gets by default, so a capped menu still
+    /// scrolls across the per-frame rebuild even if its host never wired one.
+    panel_scroll: Option<PanelScroll>,
     /// The panel's widest row and the radius of its own box. The app's menus
     /// keep the defaults; the diff menu widens for file paths and squares its
     /// corners.
@@ -647,6 +680,18 @@ pub struct PopupMenu {
     /// menu re-measure on a resize.
     panel_max_height: f32,
     /// The panel's measured limits (width, height) when it was last built. A
+    /// The measured height of the pinned title and footer rows. They sit
+    /// outside the scrolling body, so the body's cap is the panel cap less
+    /// these and the casing padding around them.
+    title_height: f32,
+    footer_height: f32,
+    /// The row geometry of an open flyout, so the keyboard can reveal a row
+    /// inside its own scrolling body.
+    submenu_row_tops: Vec<f32>,
+    submenu_row_heights: Vec<f32>,
+    /// The flyout's scroll state while it is open. `None` when the last-built
+    /// flyout was short enough not to scroll.
+    submenu_scroll: Option<PanelScroll>,
     /// resize changes them and retires the old panel so its rows re-wrap and
     /// its viewport re-windows.
     panel_limits: Option<(f32, f32)>,
@@ -702,11 +747,16 @@ impl PopupMenu {
             panel_origin: Vector2F::zero(),
             panel_offset: Vector2F::zero(),
             max_visible_rows: None,
-            panel_scroll: PanelScroll::default(),
+            panel_scroll: None,
             max_width: POPUP_MAX_WIDTH,
             style: PopupMenuStyle::default(),
-            max_height: popover::MAX_HEIGHT,
+            max_height: f32::INFINITY,
             panel_max_height: popover::MAX_HEIGHT,
+            title_height: 0.0,
+            footer_height: 0.0,
+            submenu_row_tops: Vec::new(),
+            submenu_row_heights: Vec::new(),
+            submenu_scroll: None,
             panel_limits: None,
             scrollable: false,
             window_width: None,
@@ -785,8 +835,18 @@ impl PopupMenu {
     /// the hovered row). Without one a capped panel still scrolls, but opens at
     /// the top again on the frame after the wheel moved it.
     pub fn with_panel_scroll(mut self, scroll: PanelScroll) -> Self {
-        self.panel_scroll = scroll;
+        self.panel_scroll = Some(scroll);
         self
+    }
+
+    /// The scroll offset this menu's body uses. A host that passed one owns it;
+    /// otherwise the menu's id keyed offset is shared across frames, which is
+    /// what makes every capped menu scroll even though the app rebuilds its
+    /// element each frame.
+    fn scroll(&self) -> PanelScroll {
+        self.panel_scroll
+            .clone()
+            .unwrap_or_else(|| shared_panel_scroll(self.menu_id))
     }
 
     /// Use the app's own type/casing scale for this menu.
@@ -1003,13 +1063,9 @@ impl PopupMenu {
     /// Called from `paint`, which is the first point in the frame where both the
     /// trigger's absolute position and the window are known. With no window
     /// published (a loose test, an offline host) the relative layout stands.
-    fn place_panel_in_window(&mut self, origin: Vector2F, app: &AppContext) -> Vector2F {
-        let (Some(window), Some(panel_size), Some(trigger_size)) =
-            (app.window_size(), self.panel_size, self.size)
-        else {
-            return Vector2F::zero();
-        };
-        let (preferred_side, preferred_align) = match self.position {
+    /// The requested side/alignment for this menu's position.
+    fn preferred_placement(&self) -> (popover::PlacementSide, popover::PlacementAlign) {
+        match self.position {
             PopupMenuPosition::Below => (
                 popover::PlacementSide::Below,
                 popover::PlacementAlign::Start,
@@ -1024,7 +1080,68 @@ impl PopupMenu {
             PopupMenuPosition::AboveEnd => {
                 (popover::PlacementSide::Above, popover::PlacementAlign::End)
             }
+        }
+    }
+
+    /// The anchor the menu hangs from, in window coordinates.
+    fn window_anchor(&self, origin: Vector2F) -> Option<RectF> {
+        let trigger_size = self.size?;
+        Some(rectf(
+            origin.x + self.panel_offset.x,
+            origin.y + self.panel_offset.y,
+            trigger_size.x,
+            trigger_size.y,
+        ))
+    }
+
+    /// Shrink an open panel to the room left on its roomier side, then re-lay
+    /// it out. The layout pass only knows the window and the trigger's size,
+    /// not where the trigger sits, so this is the pass that can guarantee the
+    /// panel opens above/below inside the window *and* never covers its anchor.
+    fn fit_panel_to_room(&mut self, origin: Vector2F, app: &AppContext) {
+        let (Some(window), Some(panel_size)) = (app.window_size(), self.panel_size) else {
+            return;
         };
+        let Some(anchor) = self.window_anchor(origin) else {
+            return;
+        };
+        let (_, room) = popover::roomier_side(
+            anchor,
+            rectf(0.0, 0.0, window.x, window.y),
+            self.preferred_placement().0,
+            POPUP_GAP,
+            popover::EDGE_MARGIN,
+        );
+        if panel_size.y <= room + 0.01 {
+            return;
+        }
+        // A window too short to hold even a row cannot both show the menu and
+        // keep the anchor clear; leave the panel at the window cap rather than
+        // laying out a zero-height body.
+        let cap = room.max(0.0);
+        if cap < POPUP_PANEL_PADDING * 2.0 {
+            return;
+        }
+        self.panel_max_height = cap;
+        self.panel = Some(self.build_panel(app));
+        if let Some(panel) = self.panel.as_mut() {
+            let size = panel.layout(
+                SizeConstraint::loose(vec2f(panel_size.x, cap)),
+                &mut LayoutContext::default(),
+                app,
+            );
+            self.panel_size = Some(size);
+        }
+        self.reveal_highlighted_row();
+    }
+
+    fn place_panel_in_window(&mut self, origin: Vector2F, app: &AppContext) -> Vector2F {
+        let (Some(window), Some(panel_size), Some(trigger_size)) =
+            (app.window_size(), self.panel_size, self.size)
+        else {
+            return Vector2F::zero();
+        };
+        let (preferred_side, preferred_align) = self.preferred_placement();
         let anchor = rectf(
             origin.x + self.panel_offset.x,
             origin.y + self.panel_offset.y,
@@ -1158,7 +1275,7 @@ impl PopupMenu {
     /// every row from the top.
     fn scroll_offset(&self) -> f32 {
         if self.scrollable {
-            self.panel_scroll.state().borrow().offset()
+            self.scroll().state().borrow().offset()
         } else {
             0.0
         }
@@ -1203,6 +1320,7 @@ impl PopupMenu {
         self.tray_is_submenu = false;
         self.tray_size = None;
         self.tray_origin = Vector2F::zero();
+        self.submenu_scroll = None;
 
         // A row with children opens a flyout; a menu that asked for a hover
         // tray keeps that sidecar for rows without children. The flyout has
@@ -1210,11 +1328,16 @@ impl PopupMenu {
         let submenu = *self.submenu_index.borrow();
         self.tray_is_submenu = submenu.is_some();
         let (mut tray, width): (Box<dyn Element>, f32) = if let Some(index) = submenu {
-            let Some(item) = self.items.get(index).filter(|item| item.has_children()) else {
+            let Some(item) = self
+                .items
+                .get(index)
+                .filter(|item| item.has_children())
+                .cloned()
+            else {
                 return;
             };
             (
-                self.build_submenu(index, item, app),
+                self.build_submenu(index, &item, ctx, app),
                 self.style.submenu_width.unwrap_or(POPUP_MAX_WIDTH * 0.8),
             )
         } else {
@@ -1246,6 +1369,9 @@ impl PopupMenu {
             POPUP_MAX_WIDTH
         };
         let size = tray.layout(SizeConstraint::loose(vec2f(width, max_height)), ctx, app);
+        if submenu.is_some() {
+            self.reveal_submenu_highlight();
+        }
 
         // The overflow test needs the menu's position on screen, which layout
         // does not have: it comes from this element's own last paint, so a menu
@@ -1274,12 +1400,12 @@ impl PopupMenu {
     /// as the parent menu, with the keyboard row marked and every row's own
     /// action on click. The panel is positioned by [`Self::build_tray`].
     fn build_submenu(
-        &self,
+        &mut self,
         index: usize,
         item: &PopupMenuItem,
+        ctx: &mut LayoutContext,
         app: &AppContext,
     ) -> Box<dyn Element> {
-        let _ = index;
         let highlight: Rc<RefCell<Option<usize>>> =
             Rc::new(RefCell::new(Some(*self.submenu_highlight.borrow())));
         let open = self.open.clone();
@@ -1288,14 +1414,10 @@ impl PopupMenu {
             .row_radius
             .unwrap_or_else(|| self.corner_radius.min(POPUP_ITEM_RADIUS));
         let keep_open = self.keep_open_on_select;
-        let mut column = Flex::column()
-            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-            .with_spacing(POPUP_ITEM_SPACING);
-        // The search field is the flyout's own header, above the rows and not
-        // part of the item list (it never scrolls away from the filter it
-        // edits). It is borderless and sits on the casing fill.
-        if let Some(search) = item.search.as_ref() {
-            let field = SearchInput::new()
+        // The search field is the flyout's own pinned header: it stays above
+        // the scrolling rows so the filter it edits is always reachable.
+        let mut search = item.search.as_ref().map(|search| {
+            SearchInput::new()
                 .with_value(search.query.borrow().clone())
                 .with_placeholder(search.placeholder.clone())
                 .with_caret(search.caret.clone())
@@ -1304,9 +1426,29 @@ impl PopupMenu {
                 .with_text_size(self.style.label_size)
                 .with_border(false)
                 .with_background(self.style.panel_fill)
-                .finish();
-            column = column.with_child(field);
-        }
+                .finish()
+        });
+        let inner_width = (self.style.submenu_width.unwrap_or(POPUP_MAX_WIDTH * 0.8)
+            - POPUP_PANEL_PADDING * 2.0)
+            .max(0.0);
+        let search_height = search
+            .as_mut()
+            .map(|field| {
+                field
+                    .layout(
+                        SizeConstraint::loose(vec2f(inner_width, f32::INFINITY)),
+                        ctx,
+                        app,
+                    )
+                    .y
+            })
+            .unwrap_or(0.0);
+        self.submenu_row_tops.clear();
+        self.submenu_row_heights.clear();
+        let mut column = Flex::column()
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_spacing(POPUP_ITEM_SPACING);
+        let mut natural = 0.0_f32;
         for (child_index, child) in item.children.iter().enumerate() {
             if child.separator_before {
                 column = column.with_child(
@@ -1314,7 +1456,11 @@ impl PopupMenu {
                         .with_padding(EdgeInsets::new(0.0, 4.0, 0.0, 4.0))
                         .finish(),
                 );
+                natural += POPUP_SEPARATOR_HEIGHT + POPUP_ITEM_SPACING;
             }
+            self.submenu_row_tops.push(natural);
+            self.submenu_row_heights.push(self.height_for(child));
+            natural += self.height_for(child) + POPUP_ITEM_SPACING;
             let action = child.on_select.clone();
             let is_open = open.clone();
             let disabled = child.disabled;
@@ -1357,12 +1503,77 @@ impl PopupMenu {
             .finish();
             column = column.with_child(row);
         }
-        Container::new(column.finish())
+        let natural = (natural - POPUP_ITEM_SPACING).max(0.0);
+        let gaps = if search.is_some() {
+            POPUP_ITEM_SPACING
+        } else {
+            0.0
+        };
+        let body_cap =
+            (self.panel_max_height - POPUP_PANEL_PADDING * 2.0 - search_height - gaps).max(0.0);
+        let scrollable = natural > body_cap + 0.01;
+        self.submenu_scroll = scrollable.then(|| shared_submenu_scroll(self.menu_id, index));
+        let rows: Box<dyn Element> = if scrollable {
+            let scroll = shared_submenu_scroll(self.menu_id, index);
+            ConstrainedBox::new(
+                Scrollable::new(column.finish(), Axis::Vertical)
+                    .with_state(scroll.state())
+                    .finish(),
+            )
+            .with_max_height(body_cap)
+            .finish()
+        } else {
+            column.finish()
+        };
+        let mut content = Flex::column()
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_spacing(POPUP_ITEM_SPACING);
+        if let Some(search) = search {
+            content = content.with_child(search);
+        }
+        content = content.with_child(rows);
+        Container::new(content.finish())
             .with_background(Fill::Solid(app.theme.color(self.style.panel_fill)))
             .with_border(app.theme.color(ColorToken::Border).into())
             .with_corner_radius(self.corner_radius)
             .with_padding(EdgeInsets::uniform(POPUP_PANEL_PADDING))
             .finish()
+    }
+
+    /// Bring the flyout's keyboard row into its own scrolling body, exactly as
+    /// [`Self::reveal_highlighted_row`] does for the parent panel.
+    fn reveal_submenu_highlight(&mut self) {
+        let Some(scroll) = self.submenu_scroll.clone() else {
+            return;
+        };
+        let index = *self.submenu_highlight.borrow();
+        let (Some(top), Some(height)) = (
+            self.submenu_row_tops.get(index).copied(),
+            self.submenu_row_heights.get(index).copied(),
+        ) else {
+            return;
+        };
+        if scroll.revealed() == Some(index) {
+            return;
+        }
+        let state = scroll.state();
+        let (offset, viewport) = {
+            let state = state.borrow();
+            (state.offset(), state.viewport())
+        };
+        if viewport <= 0.0 {
+            return;
+        }
+        let bottom = top + height;
+        let wanted = if top < offset {
+            top
+        } else if bottom > offset + viewport {
+            bottom - viewport
+        } else {
+            offset
+        };
+        state.borrow_mut().scroll_by(wanted - offset);
+        scroll.mark_revealed(index);
     }
 
     /// The soft drop shadow under the casing: three expanding, fading rounded
@@ -1400,6 +1611,11 @@ impl PopupMenu {
             self.close_submenu();
             return;
         };
+        if *self.submenu_index.borrow() != Some(index) {
+            let scroll = shared_submenu_scroll(self.menu_id, index);
+            scroll.state().borrow_mut().reset();
+            *scroll.revealed.borrow_mut() = None;
+        }
         *self.hover_index.borrow_mut() = Some(index);
         *self.submenu_index.borrow_mut() = Some(index);
         *self.submenu_highlight.borrow_mut() = 0;
@@ -1750,6 +1966,11 @@ impl PopupMenu {
             *self.submenu_index.borrow_mut() = None;
             self.submenu_keyboard.set(false);
             clear_grace(self.menu_id);
+            if self.panel_scroll.is_none() {
+                // A closed menu opens at the top next time. The host that owns
+                // its own offset resets it on the open transition instead.
+                reset_shared_panel_scroll(self.menu_id);
+            }
             return;
         }
         // Opening a menu must not highlight anything: the first row, and the
@@ -1766,26 +1987,32 @@ impl PopupMenu {
         }
     }
 
+    /// The pinned title above the scrolling rows. It is measured separately
+    /// from the body so the body's cap can exclude it: a header that scrolls
+    /// away is not a header.
+    fn build_title(&self, app: &AppContext) -> Option<Box<dyn Element>> {
+        let title = self.title.clone()?;
+        Some(
+            Padding::new(
+                Text::new(title)
+                    .with_font_size(11.0)
+                    .with_theme_color(ColorToken::Muted, app)
+                    .finish(),
+                EdgeInsets::new(8.0, 6.0, 8.0, 6.0),
+            )
+            .finish(),
+        )
+    }
+
     fn build_panel(&mut self, app: &AppContext) -> Box<dyn Element> {
         let on_select = self.on_select.clone();
         let open = self.open.clone();
         let highlight = self.highlight_index.clone();
         let menu_keeps_open = self.keep_open_on_select;
+        let title = self.build_title(app);
         let mut column = Flex::column()
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
             .with_spacing(POPUP_ITEM_SPACING);
-        if let Some(title) = self.title.clone() {
-            column = column.with_child(
-                Padding::new(
-                    Text::new(title)
-                        .with_font_size(11.0)
-                        .with_theme_color(ColorToken::Muted, app)
-                        .finish(),
-                    EdgeInsets::new(8.0, 6.0, 8.0, 6.0),
-                )
-                .finish(),
-            );
-        }
         // A row inside a rounded casing is a control of its own: it is as round
         // as the reference's menu rows, never as round as the panel (whose
         // curve holds it), and never square (the diff menu's old look is gone).
@@ -1886,7 +2113,17 @@ impl PopupMenu {
         // tray. The viewport is the same mechanism in every case, which is what
         // keeps the wheel and the keyboard's reveal working on every menu.
         let natural = self.rows_height();
-        let max_body = (self.panel_max_height - POPUP_PANEL_PADDING * 2.0).max(0.0);
+        // The panel cap covers the casing, the pinned title and the pinned
+        // footer; only what is left is the scrolling body. Without this
+        // subtraction a capped menu would push its footer past the casing.
+        let extra_gaps = POPUP_ITEM_SPACING
+            * (usize::from(title.is_some()) + usize::from(self.footer_row.is_some())) as f32;
+        let max_body = (self.panel_max_height
+            - POPUP_PANEL_PADDING * 2.0
+            - self.title_height
+            - self.footer_height
+            - extra_gaps)
+            .max(0.0);
         let row_cap_height = self.max_visible_rows.map(|max_rows| {
             let visible = max_rows.max(1).min(self.items.len().max(1));
             if self.items.is_empty() {
@@ -1900,7 +2137,7 @@ impl PopupMenu {
         let list: Box<dyn Element> = if self.scrollable {
             ConstrainedBox::new(
                 Scrollable::new(column.finish(), Axis::Vertical)
-                    .with_state(self.panel_scroll.state())
+                    .with_state(self.scroll().state())
                     .finish(),
             )
             .with_max_height(height_cap)
@@ -1908,19 +2145,20 @@ impl PopupMenu {
         } else {
             column.finish()
         };
-        // A footer row hangs below the list at its own height and outside the
-        // list's viewport: the cap is a window over the *items*, and a row that
-        // is not an item is neither scrolled away with them nor counted in.
-        let content: Box<dyn Element> = match self.footer_row.clone() {
-            Some(row) => Flex::column()
-                .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-                .with_spacing(POPUP_ITEM_SPACING)
-                .with_child(list)
-                .with_child(crate::elements::MemoizedElement::new(row).finish())
-                .finish(),
-            None => list,
-        };
-        Container::new(content)
+        // The pinned rows live outside the list's viewport: the cap is a window
+        // over the *items*, and a title or footer that is not an item is
+        // neither scrolled away with them nor counted in.
+        let mut content = Flex::column()
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_spacing(POPUP_ITEM_SPACING);
+        if let Some(title) = title {
+            content = content.with_child(title);
+        }
+        content = content.with_child(list);
+        if let Some(row) = self.footer_row.clone() {
+            content = content.with_child(crate::elements::MemoizedElement::new(row).finish());
+        }
+        Container::new(content.finish())
             .with_background(Fill::Solid(app.theme.color(self.style.panel_fill)))
             .with_border(app.theme.color(ColorToken::Border).into())
             .with_corner_radius(self.corner_radius)
@@ -1943,10 +2181,11 @@ impl PopupMenu {
         let Some(index) = *self.highlight_index.borrow() else {
             return;
         };
-        if self.panel_scroll.revealed() == Some(index) {
+        let scroll = self.scroll();
+        if scroll.revealed() == Some(index) {
             return;
         }
-        let state = self.panel_scroll.state();
+        let state = scroll.state();
         let (offset, viewport) = {
             let state = state.borrow();
             (state.offset(), state.viewport())
@@ -1966,7 +2205,7 @@ impl PopupMenu {
             offset
         };
         state.borrow_mut().scroll_by(wanted - offset);
-        self.panel_scroll.mark_revealed(index);
+        scroll.mark_revealed(index);
     }
 }
 
@@ -1993,19 +2232,55 @@ impl Element for PopupMenu {
         } else {
             self.max_width
         };
-        let mut panel_max_height = self.max_height;
+        // A host that knows the window gets the shared share of it even when it
+        // never calls `with_max_height`; a host that asked for a smaller cap
+        // keeps it. Without a window the fixed reference cap stands in.
+        let mut panel_max_height = if app.window_size().is_some() {
+            self.max_height
+        } else {
+            self.max_height.min(popover::MAX_HEIGHT)
+        };
         if let Some(window) = app.window_size() {
             available_width = available_width.min((window.x - popover::EDGE_MARGIN * 2.0).max(0.0));
             // The whole casing has to fit on one side of the trigger: keep the
             // gap and the trigger's height out of the window's height. A short
             // window then scrolls the rows instead of painting past the edge.
-            panel_max_height = panel_max_height.min(
+            panel_max_height = panel_max_height.min(popover::max_height(window.y)).min(
                 (window.y - popover::EDGE_MARGIN * 2.0 - POPUP_GAP - trigger_size.y)
                     .max(POPUP_PANEL_PADDING * 2.0),
             );
         }
         available_width = available_width.min(self.max_width).max(0.0);
         self.panel_max_height = panel_max_height;
+
+        // The pinned rows are measured before the panel is built, so the body's
+        // cap can be the panel cap less what the pinned rows will occupy.
+        let inner_width = (available_width - POPUP_PANEL_PADDING * 2.0).max(0.0);
+        self.title_height = self
+            .build_title(app)
+            .map(|mut title| {
+                title
+                    .layout(
+                        SizeConstraint::loose(vec2f(inner_width, panel_max_height)),
+                        ctx,
+                        app,
+                    )
+                    .y
+            })
+            .unwrap_or(0.0);
+        self.footer_height = self
+            .footer_row
+            .clone()
+            .map(|row| {
+                crate::elements::MemoizedElement::new(row)
+                    .layout(
+                        SizeConstraint::loose(vec2f(inner_width, panel_max_height)),
+                        ctx,
+                        app,
+                    )
+                    .y
+            })
+            .unwrap_or(0.0);
 
         // A resize can change either cap; retire the old panel so its rows
         // re-wrap and its viewport re-windows on this very frame.
@@ -2072,6 +2347,7 @@ impl Element for PopupMenu {
             // The pointer on the panel belongs to the menu: behind it, nothing
             // hovers while the menu paints over it (see `PaintContext::hovered`).
             ctx.enter_menu_surface();
+            self.fit_panel_to_room(origin, app);
             self.place_panel_in_window(origin, app);
             if self.style.shadow {
                 self.paint_panel_shadow(ctx, app);
@@ -4384,6 +4660,181 @@ mod tests {
         click_at(&mut menu, inside.x, inside.y, &app);
         assert_eq!(*picked.borrow(), Some(0), "the menu ran the row's action");
         assert!(!menu.is_open(), "choosing a row closes the menu");
+    }
+
+    /// A long menu with no explicit row cap still takes only the window's
+    /// shared share: the casing stays below its trigger, and the list scrolls
+    /// so the last row is reachable (the first is then scrolled out, not
+    /// clipped by the casing).
+    #[test]
+    fn a_tall_menu_takes_a_window_share_and_scrolls_to_its_last_row() {
+        let app = AppContext::default();
+        app.set_window_size(vec2f(800.0, 600.0));
+        let items = (0..30)
+            .map(|index| PopupMenuItem::new(format!("row-{index:02}")))
+            .collect();
+        let menu_id = "test.popovermax.tall";
+        let mut menu = PopupMenu::new(trigger(), items)
+            .with_open(Rc::new(RefCell::new(true)))
+            .with_menu_id(menu_id)
+            .with_position(PopupMenuPosition::Above);
+        let at = vec2f(200.0, 560.0);
+        lay_out_open(&mut menu, &app, 800.0, at);
+
+        let panel = menu.panel_bounds().expect("the menu is open");
+        assert!(
+            panel.height() <= popover::max_height(600.0) + 0.01,
+            "the panel takes at most the window share: {panel:?}"
+        );
+        assert!(
+            panel.max_y() <= at.y - POPUP_GAP + 0.01,
+            "the panel opens above its trigger, never over it: {panel:?}"
+        );
+        assert!(panel.min_y() >= popover::EDGE_MARGIN - 0.01);
+        assert!(
+            menu.row_bounds(0, &app).is_some(),
+            "the first row is reachable at the top"
+        );
+        assert!(
+            menu.row_bounds(29, &app).is_none(),
+            "the last row is below the viewport before scrolling"
+        );
+
+        menu.scroll().state().borrow_mut().scroll_by(10_000.0);
+        lay_out_open(&mut menu, &app, 800.0, at);
+        assert!(
+            menu.row_bounds(29, &app).is_some(),
+            "scrolling reaches the last row"
+        );
+        assert!(
+            menu.row_bounds(0, &app).is_none(),
+            "and windows the first one out instead of clipping it"
+        );
+    }
+
+    /// A short menu is unchanged by the sharing rule: it is exactly its rows
+    /// plus the casing, not a full-height empty panel.
+    #[test]
+    fn a_short_menu_still_sizes_to_its_rows() {
+        let app = AppContext::default();
+        app.set_window_size(vec2f(800.0, 600.0));
+        let items = (0..4)
+            .map(|index| PopupMenuItem::new(format!("row-{index}")))
+            .collect();
+        let mut menu = PopupMenu::new(trigger(), items)
+            .with_open(Rc::new(RefCell::new(true)))
+            .with_menu_id("test.popovermax.short");
+        lay_out_open(&mut menu, &app, 800.0, vec2f(200.0, 200.0));
+        let panel = menu.panel_bounds().expect("the menu is open");
+        let rows = 4.0 * POPUP_ITEM_HEIGHT + 3.0 * POPUP_ITEM_SPACING;
+        assert!(
+            (panel.height() - (rows + POPUP_PANEL_PADDING * 2.0)).abs() < 0.01,
+            "a short menu keeps its natural height: {panel:?}"
+        );
+    }
+
+    /// The title and the footer are pinned: scrolling the rows away does not
+    /// move either, and the panel cap covers all three parts.
+    #[test]
+    fn a_capped_menu_keeps_its_title_and_footer_pinned() {
+        let app = AppContext::default();
+        app.set_window_size(vec2f(800.0, 400.0));
+        let items = (0..30)
+            .map(|index| PopupMenuItem::new(format!("row-{index:02}")))
+            .collect();
+        let mut menu = PopupMenu::new(trigger(), items)
+            .with_open(Rc::new(RefCell::new(true)))
+            .with_menu_id("test.popovermax.pinned")
+            .with_position(PopupMenuPosition::Above)
+            .with_title("Choose a directory")
+            .with_footer_row(Text::new("Footer action").finish());
+        let at = vec2f(200.0, 360.0);
+        lay_out_open(&mut menu, &app, 800.0, at);
+        menu.scroll().state().borrow_mut().scroll_by(10_000.0);
+        menu.layout(
+            SizeConstraint::loose(vec2f(800.0, 400.0)),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        let panel = menu.panel_bounds().expect("the menu is open");
+        assert!(
+            panel.min_y() >= popover::EDGE_MARGIN - 0.01
+                && panel.max_y() <= 400.0 - popover::EDGE_MARGIN + 0.01,
+            "the pinned rows and the body all fit inside the window: {panel:?}"
+        );
+        let mut ctx = PaintContext::new(Renderer::new());
+        menu.paint(at, &mut ctx, &app);
+        let commands = ctx
+            .renderer
+            .take()
+            .map(|renderer| renderer.commands().to_vec())
+            .unwrap_or_default();
+        let at_text = |needle: &str| {
+            commands.iter().find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == needle => Some(*origin),
+                _ => None,
+            })
+        };
+        let title = at_text("Choose a directory").expect("the title is drawn");
+        let footer = at_text("Footer action").expect("the footer is drawn");
+        assert!(
+            title.y >= panel.min_y() && title.y <= panel.max_y(),
+            "the pinned title stays inside the casing: {title:?} in {panel:?}"
+        );
+        assert!(
+            footer.y >= panel.min_y() && footer.y <= panel.max_y(),
+            "the pinned footer stays inside the casing: {footer:?} in {panel:?}"
+        );
+        assert!(
+            footer.y > title.y,
+            "the footer stays below the title and outside the scroll body"
+        );
+    }
+
+    /// A flyout taller than the panel it hangs from scrolls its own rows while
+    /// keeping its search header pinned.
+    #[test]
+    fn an_overflowing_submenu_scrolls_its_rows_and_reveals_the_keyboard_row() {
+        let app = AppContext::default();
+        app.set_window_size(vec2f(800.0, 400.0));
+        let open = Rc::new(RefCell::new(true));
+        let submenu = Rc::new(RefCell::new(None));
+        let highlight = Rc::new(RefCell::new(0));
+        let keyboard = Rc::new(Cell::new(false));
+        let children = (0..24)
+            .map(|index| PopupMenuItem::new(format!("host-{index:02}")))
+            .collect();
+        let items = vec![
+            PopupMenuItem::new("One"),
+            PopupMenuItem::new("Environment").with_children(children),
+        ];
+        let mut menu = PopupMenu::new(trigger(), items)
+            .with_open(open)
+            .with_menu_id("test.popovermax.submenu")
+            .with_submenu_state(
+                Rc::clone(&submenu),
+                Rc::clone(&highlight),
+                Rc::clone(&keyboard),
+            );
+        let at = vec2f(100.0, 40.0);
+        lay_out_open(&mut menu, &app, 800.0, at);
+        hover_item(&mut menu, 1, &app, 800.0, at);
+        assert_eq!(*submenu.borrow(), Some(1));
+        assert!(
+            menu.submenu_scroll.is_some(),
+            "the 24-row flyout is taller than its budget and scrolls"
+        );
+        *highlight.borrow_mut() = 23;
+        menu.layout(
+            SizeConstraint::loose(vec2f(800.0, 400.0)),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        let scroll = menu.submenu_scroll.clone().expect("a scrollable flyout");
+        assert!(
+            scroll.state().borrow().offset() > 0.0,
+            "the keyboard row at the end moved the flyout's offset"
+        );
     }
 }
 

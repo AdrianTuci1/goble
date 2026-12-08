@@ -95,18 +95,21 @@ Run: `cargo run -p goble-app --example file_menu_preview`
 | Scene | Dark | Light |
 | --- | --- | --- |
 | Folder row context menu (`Copy folder path` + the platform reveal) | [`file-menu-folder-dark.png`](previews/file-menu-folder-dark.png) | [`file-menu-folder-light.png`](previews/file-menu-folder-light.png) |
-| File row context menu (`Copy file path`, open/float/reveal/editor) | [`file-menu-file-dark.png`](previews/file-menu-file-dark.png) | [`file-menu-file-light.png`](previews/file-menu-file-light.png) |
+| File row context menu (`Open in side panel`, copy/reveal/editor) | [`file-menu-file-dark.png`](previews/file-menu-file-dark.png) | [`file-menu-file-light.png`](previews/file-menu-file-light.png) |
+| Menu's Open row result: the file in the Files side tab | [`file-menu-side-tab-dark.png`](previews/file-menu-side-tab-dark.png) | [`file-menu-side-tab-light.png`](previews/file-menu-side-tab-light.png) |
 | Markdown File tab in source mode (code, gutter, find control) | [`file-markdown-code-dark.png`](previews/file-markdown-code-dark.png) | [`file-markdown-code-light.png`](previews/file-markdown-code-light.png) |
 | Markdown File tab in formatted preview (headings, list, code, table, link) | [`file-markdown-preview-dark.png`](previews/file-markdown-preview-dark.png) | [`file-markdown-preview-light.png`](previews/file-markdown-preview-light.png) |
 | Non-Markdown file: no preview toggle in the topbar | [`file-non-markdown-dark.png`](previews/file-non-markdown-dark.png) | [`file-non-markdown-light.png`](previews/file-non-markdown-light.png) |
 
 The menu is the shared `PopupMenu` hung from the pointer over the row: a file
-keeps Open, Open in floating panel, Copy file path, the platform reveal,
-Revert when a real git backend resolves it, and Open in editor; a folder keeps
-Copy folder path and the reveal. The reveal row is localized like the
-workspace menu (`Show in Finder` on macOS, `Show in folder` elsewhere). The
-same menu opens from a Files-tree row, the File tab chip, the File tab
-breadcrumbs and a docked file pane's topbar.
+keeps Open in side panel, Copy file path, the platform reveal, Revert when a
+real git backend resolves it, and Open in editor; a folder keeps Copy folder
+path and the reveal. Open in side panel routes the file (and a photo/video,
+through its native preview) into the right side panel's existing tab strip —
+it never splits the main layout or floats a pane over the chat. The reveal row
+is localized like the workspace menu (`Show in Finder` on macOS, `Show in
+folder` elsewhere). The same menu opens from a Files-tree row, the File tab
+chip, the File tab breadcrumbs and a docked file pane's topbar.
 
 A `.md`/`.markdown` File tab adds one topbar control: the `code` glyph while
 the tab shows the source editor, the `eye` glyph while it shows the formatted

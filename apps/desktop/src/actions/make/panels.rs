@@ -103,7 +103,6 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> PanelsBindings {
     let on_file_menu_close = Rc::clone(&state);
     let on_media_preview = Rc::clone(&state);
     let media_preview_window = window_control.clone();
-    let desktop_file_menu = desktop.clone();
     let on_toggle_conversations_expanded = Rc::clone(&state);
     let on_select_sidebar_view = Rc::clone(&state);
     let on_toggle_section = Rc::clone(&state);
@@ -820,18 +819,12 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> PanelsBindings {
             };
             state.dismiss_file_menu();
             match action {
-                FileMenuAction::Open => {
-                    // A photo/video "Open" is its native preview tab, exactly
-                    // like clicking the row; everything else keeps the code
-                    // pane it has always opened.
-                    if crate::state::PreviewKind::from_path(&target.path).is_some() {
-                        state.open_media_preview(target.path);
-                    } else {
-                        open_file_pane(&mut state, target.path, desktop_file_menu.as_ref());
-                    }
-                }
-                FileMenuAction::OpenFloating => {
-                    state.open_file_in_floating(target.path, desktop_file_menu.as_deref());
+                FileMenuAction::OpenInSidePanel => {
+                    // The file row menu is the same navigation as clicking the
+                    // row: every file (and a photo/video, through its native
+                    // preview) opens in the side panel's tab strip. It never
+                    // splits the main layout or floats a pane over the chat.
+                    state.open_file_side(target.path);
                 }
                 FileMenuAction::CopyPath => {
                     crate::clipboard::copy_text(&target.copy_path);

@@ -846,6 +846,7 @@ impl RootView {
                 browser_title,
                 browser_favicon,
                 review_rail_width: s.review_rail_width.clone(),
+                review_rail_resizing: s.review_rail_resizing.clone(),
                 review_uncommitted_open: s.review_uncommitted_open.clone(),
                 review_commit_open: s.review_commit_open.clone(),
                 composer_catalog: s.composer_catalog.clone(),

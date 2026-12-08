@@ -2619,3 +2619,329 @@ fn the_review_sidebar_sections_scroll_together() {
         "the section titles scroll with the one shared region"
     );
 }
+
+// ---------------------------------------------------------------------------
+// HJ: the Review tab's Files Changed rail is dragged by its left edge.
+// ---------------------------------------------------------------------------
+
+/// Open the real side-panel Review tab over the review pane.
+fn open_side_review(state: &Rc<RefCell<UiState>>) {
+    let mut s = state.borrow_mut();
+    s.right_sidebar_open = true;
+    s.side_panel_maximized = true;
+    s.side_tabs = vec![crate::state::SideTabKind::Review];
+    s.active_side_tab = 0;
+    s.select_diff_file(7, None);
+}
+
+/// The rail's 1 px left rule, found from the rail's own section heading.
+fn rail_rule(cmds: &[RenderCommand], app: &AppContext) -> goble_ui::geometry::RectF {
+    let heading = text_origin(cmds, "Staged changes");
+    let border = app.theme.color(goble_ui::theme::ColorToken::Border);
+    cmds.iter()
+        .filter_map(|command| match command {
+            RenderCommand::FillRect { rect, color, .. }
+                if *color == border
+                    && rect.width() <= 1.5
+                    && rect.height() >= 100.0
+                    && rect.min_x() < heading.x
+                    && heading.x - rect.min_x() < 40.0 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .max_by(|a, b| {
+            a.min_x()
+                .partial_cmp(&b.min_x())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .expect("the Review tab paints its 1 px rail rule")
+}
+
+/// The y in the middle of the rail, away from the topbar and the panel edge.
+fn rail_mid_y(rule: goble_ui::geometry::RectF) -> f32 {
+    rule.min_y() + rule.height() / 2.0
+}
+
+fn press_at(root: &mut RootView, app: &AppContext, position: Vector2F) {
+    let _ = root.dispatch_event(
+        &DispatchedEvent::MouseDown {
+            position,
+            button: 0,
+        },
+        &mut EventContext,
+        app,
+    );
+    let _ = frame(root, app);
+}
+
+fn move_to(root: &mut RootView, app: &AppContext, position: Vector2F) {
+    let _ = root.dispatch_event(
+        &DispatchedEvent::MouseMove { position },
+        &mut EventContext,
+        app,
+    );
+    let _ = frame(root, app);
+}
+
+fn release_at(root: &mut RootView, app: &AppContext, position: Vector2F) {
+    let _ = root.dispatch_event(
+        &DispatchedEvent::MouseUp {
+            position,
+            button: 0,
+        },
+        &mut EventContext,
+        app,
+    );
+    let _ = frame(root, app);
+}
+
+/// HJ: dragging the rail's left rule changes its width live and clamps at the
+/// 220/520 bounds, while the diff keeps its minimum column.
+#[test]
+fn the_review_rail_edge_drags_live_and_clamps() {
+    if !git_available() {
+        return;
+    }
+    let repo = repository();
+    std::fs::write(repo.path().join("tracked.txt"), "alpha\nbeta\n").unwrap();
+    std::fs::write(repo.path().join("new.txt"), "gamma\n").unwrap();
+    let cwd = repo.path().to_string_lossy().to_string();
+    let (mut root, state, _desktop, _dir, app) = review_root(&cwd);
+    open_side_review(&state);
+    // Never sized: the rail starts at its default 40% share.
+    let default_commands = frame(&mut root, &app);
+    let default_rule = rail_rule(&default_commands, &app);
+    let mid_y = rail_mid_y(default_rule);
+    // Drag 60 pt to the left: the rail grows by 60 and the rule follows.
+    press_at(&mut root, &app, vec2f(default_rule.min_x() + 0.5, mid_y));
+    move_to(
+        &mut root,
+        &app,
+        vec2f(default_rule.min_x() + 0.5 - 60.0, mid_y),
+    );
+    release_at(
+        &mut root,
+        &app,
+        vec2f(default_rule.min_x() + 0.5 - 60.0, mid_y),
+    );
+    let grown = *state.borrow().review_rail_width.borrow();
+    let grown_rule = rail_rule(&frame(&mut root, &app), &app);
+    assert!(
+        grown > crate::ui::diff_panel::REVIEW_RAIL_MIN_WIDTH,
+        "a left drag grows the rail past its floor: {grown}"
+    );
+    assert!(
+        (grown_rule.min_x() - (default_rule.min_x() - 60.0)).abs() < 1.0,
+        "the rail rule moves 60 pt with the pointer: {:?} -> {:?}",
+        default_rule,
+        grown_rule
+    );
+
+    // A long drag to the right stops at the 220 pt floor.
+    press_at(&mut root, &app, vec2f(grown_rule.min_x() + 0.5, mid_y));
+    move_to(&mut root, &app, vec2f(grown_rule.min_x() + 400.0, mid_y));
+    release_at(&mut root, &app, vec2f(grown_rule.min_x() + 400.0, mid_y));
+    assert!(
+        (*state.borrow().review_rail_width.borrow() - crate::ui::diff_panel::REVIEW_RAIL_MIN_WIDTH)
+            .abs()
+            < 0.01,
+        "the rail stops at its 220 pt minimum: {:?}",
+        state.borrow().review_rail_width.borrow()
+    );
+
+    // A long drag to the left stops at 520 pt and leaves the diff its floor.
+    let narrow_rule = rail_rule(&frame(&mut root, &app), &app);
+    press_at(&mut root, &app, vec2f(narrow_rule.min_x() + 0.5, mid_y));
+    move_to(&mut root, &app, vec2f(-10000.0, mid_y));
+    release_at(&mut root, &app, vec2f(-10000.0, mid_y));
+    let wide = *state.borrow().review_rail_width.borrow();
+    assert!(
+        wide > 400.0 && wide <= crate::ui::diff_panel::REVIEW_RAIL_MAX_WIDTH,
+        "the rail grows to its 520 pt maximum (or less when the diff floor needs the room): {wide}"
+    );
+    let wide_rule = rail_rule(&frame(&mut root, &app), &app);
+    assert!(
+        wide_rule.min_x() > 0.0 && wide_rule.min_x() < narrow_rule.min_x(),
+        "the wide rail moves its rule left, not through the diff: {:?}",
+        wide_rule
+    );
+}
+
+/// HJ: the handle is the rule, not a gutter; hovering it shows the resize
+/// cursor and the painted boundary stays exactly one point.
+#[test]
+fn the_review_rail_rule_is_one_pixel_and_shows_the_resize_cursor() {
+    if !git_available() {
+        return;
+    }
+    let repo = repository();
+    std::fs::write(repo.path().join("tracked.txt"), "alpha\nbeta\n").unwrap();
+    let cwd = repo.path().to_string_lossy().to_string();
+    let (mut root, state, _desktop, _dir, app) = review_root(&cwd);
+    open_side_review(&state);
+    let commands = frame(&mut root, &app);
+    let rule = rail_rule(&commands, &app);
+    assert!(
+        (rule.width() - 1.0).abs() < 0.01,
+        "the rail's only boundary is a 1 pt rule: {rule:?}"
+    );
+    // There is no second, thick gutter beside it.
+    let border = app.theme.color(goble_ui::theme::ColorToken::Border);
+    let thick = commands.iter().any(|command| {
+        matches!(
+            command,
+            RenderCommand::FillRect { rect, color, .. }
+                if *color == border
+                    && rect.height() >= 100.0
+                    && rect.width() > 1.5
+                    && rect.width() < 8.0
+                    && (rect.min_x() - rule.min_x()).abs() < 8.0
+        )
+    });
+    assert!(!thick, "the rail stays flush: no thick divider gutter");
+
+    let mid_y = rail_mid_y(rule);
+    let _ = frame_at(&mut root, &app, vec2f(rule.min_x() + 0.5, mid_y));
+    assert_eq!(
+        app.window_control.cursor(),
+        goble_ui::platform::window::CursorKind::EwResize,
+        "hovering the 1 pt rule asks for the column-resize cursor"
+    );
+    // Moving away from the edge releases the resize cursor.
+    let _ = frame_at(&mut root, &app, vec2f(rule.min_x() + 160.0, mid_y));
+    assert_ne!(
+        app.window_control.cursor(),
+        goble_ui::platform::window::CursorKind::EwResize,
+        "the resize cursor is the edge's affordance, not the whole rail"
+    );
+}
+
+/// HJ: the width is per review sidebar state, so a tab switch does not reset
+/// it (and it is not recomputed from the panel width every frame).
+#[test]
+fn the_review_rail_width_survives_a_side_tab_switch() {
+    if !git_available() {
+        return;
+    }
+    let repo = repository();
+    std::fs::write(repo.path().join("tracked.txt"), "alpha\nbeta\n").unwrap();
+    let cwd = repo.path().to_string_lossy().to_string();
+    let (mut root, state, _desktop, _dir, app) = review_root(&cwd);
+    open_side_review(&state);
+    *state.borrow().review_rail_width.borrow_mut() = 480.0;
+    let before = rail_rule(&frame(&mut root, &app), &app);
+
+    {
+        let mut s = state.borrow_mut();
+        s.side_tabs = vec![
+            crate::state::SideTabKind::Review,
+            crate::state::SideTabKind::Overview,
+        ];
+        s.active_side_tab = 1;
+    }
+    let _ = frame(&mut root, &app);
+    {
+        let mut s = state.borrow_mut();
+        s.active_side_tab = 0;
+    }
+    let after = rail_rule(&frame(&mut root, &app), &app);
+    assert!(
+        (after.min_x() - before.min_x()).abs() < 0.01,
+        "the rail keeps its dragged width after leaving and returning to Review"
+    );
+    assert!(
+        (*state.borrow().review_rail_width.borrow() - 480.0).abs() < 0.01,
+        "the stored width is untouched by the tab switch"
+    );
+}
+
+/// HJ: double-clicking the rule resets to the default 40% share, in both
+/// themes, and the reset width is the one the next frame draws.
+#[test]
+fn double_clicking_the_review_rail_edge_resets_the_default_width_dark_and_light() {
+    if !git_available() {
+        return;
+    }
+    let repo = repository();
+    std::fs::write(repo.path().join("tracked.txt"), "alpha\nbeta\n").unwrap();
+    let cwd = repo.path().to_string_lossy().to_string();
+    for theme in [
+        goble_ui::theme::Theme::dark(),
+        goble_ui::theme::Theme::light(),
+    ] {
+        let app = AppContext {
+            theme,
+            ..AppContext::default()
+        };
+        let (mut root, state, _desktop, _dir, app) = review_root_with_app(&cwd, app);
+        open_side_review(&state);
+        // The unsized state paints the 40% default.
+        let default_rule = rail_rule(&frame(&mut root, &app), &app);
+        // A dragged width is visibly different.
+        *state.borrow().review_rail_width.borrow_mut() = 500.0;
+        let wide_rule = rail_rule(&frame(&mut root, &app), &app);
+        assert!(
+            (wide_rule.min_x() - default_rule.min_x()).abs() > 20.0,
+            "the 500 pt rail is visibly wider than the default"
+        );
+        let _ = root.dispatch_event(
+            &DispatchedEvent::MouseDoubleClick {
+                position: vec2f(wide_rule.min_x() + 0.5, rail_mid_y(wide_rule)),
+                button: 0,
+            },
+            &mut EventContext,
+            &app,
+        );
+        let reset_rule = rail_rule(&frame(&mut root, &app), &app);
+        assert!(
+            (reset_rule.min_x() - default_rule.min_x()).abs() < 1.0,
+            "double-click resets to the default 40% rail: {:?} vs {:?}",
+            reset_rule,
+            default_rule
+        );
+        let reset = *state.borrow().review_rail_width.borrow();
+        assert!(
+            reset > crate::ui::diff_panel::REVIEW_RAIL_MIN_WIDTH
+                && reset < crate::ui::diff_panel::REVIEW_RAIL_MAX_WIDTH,
+            "the reset stores a clamped real width, not the unsized sentinel: {reset}"
+        );
+        assert!(
+            (reset - crate::ui::diff_panel::REVIEW_RAIL_MIN_WIDTH).abs() >= 0.01
+                && (reset - crate::ui::diff_panel::REVIEW_RAIL_MAX_WIDTH).abs() >= 0.01,
+            "the reset lands inside the rail's bounds: {reset}"
+        );
+    }
+}
+
+/// HJ: the rail's reset/default is the 40% share, clamped to 220–520 pt.
+#[test]
+fn the_review_rail_default_is_forty_percent_clamped() {
+    use crate::ui::diff_panel::{
+        default_review_rail_width, REVIEW_RAIL_MAX_WIDTH, REVIEW_RAIL_MIN_WIDTH,
+    };
+    assert!((default_review_rail_width(500.0) - REVIEW_RAIL_MIN_WIDTH).abs() < 0.01);
+    assert!((default_review_rail_width(700.0) - 280.0).abs() < 0.01);
+    assert!((default_review_rail_width(1000.0) - 400.0).abs() < 0.01);
+    assert!((default_review_rail_width(2000.0) - REVIEW_RAIL_MAX_WIDTH).abs() < 0.01);
+}
+
+/// HJ: a stored width is clamped to the rail bounds and yields to the diff's
+/// own 280 pt floor in a panel too narrow to give both.
+#[test]
+fn the_review_rail_never_squeezes_the_diff_below_its_minimum() {
+    use crate::ui::diff_panel::{
+        resolved_review_rail_width, REVIEW_DIFF_MIN_WIDTH, REVIEW_RAIL_MAX_WIDTH,
+        REVIEW_RAIL_MIN_WIDTH,
+    };
+    let clamped = resolved_review_rail_width(100.0, 1000.0);
+    assert!((clamped - REVIEW_RAIL_MIN_WIDTH).abs() < 0.01);
+    let capped = resolved_review_rail_width(9999.0, 2000.0);
+    assert!((capped - REVIEW_RAIL_MAX_WIDTH).abs() < 0.01);
+    let narrow_panel = resolved_review_rail_width(520.0, 700.0);
+    assert!(
+        700.0 - narrow_panel - 1.0 >= REVIEW_DIFF_MIN_WIDTH - 0.01,
+        "the diff keeps its floor: {narrow_panel}"
+    );
+}

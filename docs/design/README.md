@@ -247,7 +247,10 @@ its file column sits on the left as a flat list (per-extension letter badge,
 bold filename, muted tail-truncated path, counts, fold chevron, thin row
 dividers and inline stacked diff; no per-row outer border) and the "Files
 Changed" flat rail on the right at about 40% of the panel width (no per-row
-border). The general topbar ends in the tab chips plus maximize and the side-panel
+border), resized by dragging its 1 px left rule (double-click resets the 40%
+share; `review-rail-{default,narrow,wide,hover,persisted,reset}-{dark,light}.png`
+capture the live panel at both bounds, the resize cursor band, a tab switch that
+keeps the width and the reset). The general topbar ends in the tab chips plus maximize and the side-panel
 toggle; the review's own 1 px-separated row below it carries the kebab, search
 and round menu. The
 chat's changed-files card is the simpler T3 model: one collapsible bordered

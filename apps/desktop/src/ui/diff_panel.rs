@@ -23,15 +23,19 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use goble_ui::color::ColorU;
+use goble_ui::elements::interactive::contains;
 use goble_ui::elements::{
     popover, AppContext, Axis, Border, Button, ButtonVariant, ConstrainedBox, Container,
-    CrossAxisAlignment, Divider, EdgeInsets, Element, Empty, Expanded, Fill, Flex, HoverRow, Icon,
-    IconButton, KeyHandler, LayoutContext, MainAxisAlignment, MainAxisSize, PaintContext, Point,
-    PopupMenu, PopupMenuItem, PopupMenuPosition, Rect, ReviewTab, ReviewTabFile, Scrollable,
-    SizeConstraint, Stack, Text, TextArea, TextInput, Tooltip, TooltipPosition, TopbarButton,
+    CrossAxisAlignment, Divider, EdgeInsets, Element, Empty, EventContext, Expanded, Fill, Flex,
+    HoverRow, Icon, IconButton, KeyHandler, LayoutContext, MainAxisAlignment, MainAxisSize,
+    PaintContext, Point, PopupMenu, PopupMenuItem, PopupMenuPosition, Rect, ReviewTab,
+    ReviewTabFile, Scrollable, SizeConstraint, Stack, Text, TextArea, TextInput, Tooltip,
+    TooltipPosition, TopbarButton,
 };
-use goble_ui::geometry::{rectf, vec2f, Vector2F};
+use goble_ui::event::{DispatchedEvent, BUTTON_PRIMARY};
+use goble_ui::geometry::{rectf, vec2f, RectF, Vector2F};
 use goble_ui::platform::text_atlas::FontWeight;
+use goble_ui::platform::window::CursorKind;
 use goble_ui::theme::{ColorToken, FontFamily, SpacingToken};
 
 use super::chat;
@@ -68,10 +72,39 @@ const STATS_FROM: f32 = 400.0;
 /// keeps its check and its tooltip names it.
 const COMPACT_COMMIT: f32 = 280.0;
 /// The side-panel Review rail's share of the panel width, with the two bounds
-/// the real builder clamps it to.
+/// the real builder clamps it to. A drag stores an absolute width in the
+/// per-conversation side-panel state; this fraction is the default a
+/// double-click resets to and the width the rail starts at before its first
+/// drag.
 pub const REVIEW_RAIL_FRACTION: f32 = 0.40;
-pub const REVIEW_RAIL_MIN_WIDTH: f32 = 200.0;
-pub const REVIEW_RAIL_MAX_WIDTH: f32 = 420.0;
+pub const REVIEW_RAIL_MIN_WIDTH: f32 = 220.0;
+pub const REVIEW_RAIL_MAX_WIDTH: f32 = 520.0;
+/// The diff column keeps this much of the panel even when the rail is at its
+/// widest. The rail's own maximum gives way to it in a narrow panel.
+pub const REVIEW_DIFF_MIN_WIDTH: f32 = 280.0;
+/// The invisible grab band either side of the rail's 1 px rule. The rule is
+/// the only painted thing; this only widens what the pointer can hit.
+const REVIEW_RAIL_HANDLE_HALF: f32 = 3.0;
+
+/// The rail's default width: 40% of the panel, between its own bounds.
+pub fn default_review_rail_width(panel_width: f32) -> f32 {
+    (panel_width * REVIEW_RAIL_FRACTION).clamp(REVIEW_RAIL_MIN_WIDTH, REVIEW_RAIL_MAX_WIDTH)
+}
+
+/// A stored rail width resolved against the panel it is drawn in. `0.0` (the
+/// state after a conversation has never had its rail dragged) means the 40%
+/// default. The rail never squeezes the diff under [`REVIEW_DIFF_MIN_WIDTH`].
+pub fn resolved_review_rail_width(requested: f32, panel_width: f32) -> f32 {
+    let max = (panel_width - 1.0 - REVIEW_DIFF_MIN_WIDTH)
+        .clamp(REVIEW_RAIL_MIN_WIDTH, REVIEW_RAIL_MAX_WIDTH);
+    let requested = if requested.is_finite() && requested > 0.0 {
+        requested
+    } else {
+        default_review_rail_width(panel_width)
+    };
+    requested.clamp(REVIEW_RAIL_MIN_WIDTH, max)
+}
+
 /// The fixed heights the review column is measured in. An in-place editor reads
 /// the scroll region's offset against its own top (its rows are stacked with
 /// every other file's in one region), so each file's top is the sum of the
@@ -231,11 +264,12 @@ pub(crate) fn build_diff_pane(
             .map(|bounds| bounds.width())
             .unwrap_or(1024.0);
         let rail_width = if sidebar {
-            (pane_width * REVIEW_RAIL_FRACTION).clamp(REVIEW_RAIL_MIN_WIDTH, REVIEW_RAIL_MAX_WIDTH)
+            resolved_review_rail_width(*state.review_rail_width.borrow(), pane_width)
         } else {
             0.0
         };
-        let content_width = (pane_width - rail_width - if sidebar { 1.0 } else { 0.0 }).max(200.0);
+        let content_width =
+            (pane_width - rail_width - if sidebar { 1.0 } else { 0.0 }).max(REVIEW_DIFF_MIN_WIDTH);
         if commit_open {
             column = column.with_child(commit_bar(
                 app,
@@ -268,6 +302,8 @@ pub(crate) fn build_diff_pane(
                     controls.diff_commit_focus.clone(),
                     content_width,
                     rail_width,
+                    state.review_rail_width.clone(),
+                    state.review_rail_resizing.clone(),
                     state.review_hover.clone(),
                 ))
                 .finish(),
@@ -374,7 +410,7 @@ pub(crate) fn build_review_tab(
         let selected = controls.diff_selected.borrow().clone();
         let expanded = controls.diff_expanded.borrow().clone();
         let rail_width = if show_rail {
-            (panel_width * REVIEW_RAIL_FRACTION).clamp(REVIEW_RAIL_MIN_WIDTH, REVIEW_RAIL_MAX_WIDTH)
+            resolved_review_rail_width(*state.review_rail_width.borrow(), panel_width)
         } else {
             0.0
         };
@@ -400,8 +436,11 @@ pub(crate) fn build_review_tab(
                     controls.diff_list_scroll.clone(),
                     controls.diff_revert_confirm.clone(),
                     controls.diff_commit_focus.clone(),
-                    (panel_width - rail_width - if show_rail { 1.0 } else { 0.0 }).max(200.0),
+                    (panel_width - rail_width - if show_rail { 1.0 } else { 0.0 })
+                        .max(REVIEW_DIFF_MIN_WIDTH),
                     rail_width,
+                    state.review_rail_width.clone(),
+                    state.review_rail_resizing.clone(),
                     state.review_hover.clone(),
                 ))
                 .finish(),
@@ -1315,6 +1354,201 @@ fn status_label(app: &AppContext, text: &str, ok: bool) -> Box<dyn Element> {
     .finish()
 }
 
+/// The diff column and the Files Changed rail with the rail's 1 px left edge
+/// as a real drag handle.
+///
+/// The rail is flush: the split paints one [`ColorToken::Border`] rule at the
+/// boundary and nothing else. The pointer gets a few invisible points either
+/// side of it for grabbing; a hover or an in-flight drag asks for the
+/// east-west resize cursor, and dragging moves the rule live. The width is an
+/// app-owned handle (the per-conversation side-panel state), not a field of
+/// this element, so the drag survives the per-frame rebuild and a tab switch.
+struct ReviewRailSplit {
+    diff: Box<dyn Element>,
+    rail: Box<dyn Element>,
+    width: Rc<RefCell<f32>>,
+    resizing: Rc<RefCell<bool>>,
+    available_width: f32,
+    rail_width: f32,
+    size: Option<Vector2F>,
+    origin: Option<Point>,
+}
+
+impl ReviewRailSplit {
+    fn new(
+        diff: Box<dyn Element>,
+        rail: Box<dyn Element>,
+        width: Rc<RefCell<f32>>,
+        resizing: Rc<RefCell<bool>>,
+    ) -> Self {
+        Self {
+            diff,
+            rail,
+            width,
+            resizing,
+            available_width: 0.0,
+            rail_width: 0.0,
+            size: None,
+            origin: None,
+        }
+    }
+
+    fn finish(self) -> Box<dyn Element> {
+        Box::new(self)
+    }
+
+    /// The widest the rail may be here: its own cap, further limited so the
+    /// diff column always keeps [`REVIEW_DIFF_MIN_WIDTH`].
+    fn max_rail_width(&self) -> f32 {
+        (self.available_width - 1.0 - REVIEW_DIFF_MIN_WIDTH)
+            .clamp(REVIEW_RAIL_MIN_WIDTH, REVIEW_RAIL_MAX_WIDTH)
+    }
+
+    fn resolved_width(&self) -> f32 {
+        resolved_review_rail_width(*self.width.borrow(), self.available_width)
+    }
+
+    fn handle_bounds(&self) -> Option<RectF> {
+        let origin = self.origin?;
+        let size = self.size?;
+        let boundary = (size.x - self.rail_width - 1.0).max(0.0);
+        Some(rectf(
+            origin.x() + boundary - REVIEW_RAIL_HANDLE_HALF,
+            origin.y(),
+            REVIEW_RAIL_HANDLE_HALF * 2.0,
+            size.y,
+        ))
+    }
+
+    /// The pointer asks for the resize cursor over the invisible grab band and
+    /// anywhere while the drag is in flight. Requested after the children
+    /// paint, so it wins over a cursor a row under the edge asked for.
+    fn request_cursor(&self, ctx: &PaintContext, app: &AppContext) {
+        let over_handle = ctx.cursor_inside
+            && self
+                .handle_bounds()
+                .is_some_and(|bounds| contains(bounds, ctx.cursor_position));
+        if *self.resizing.borrow() || over_handle {
+            app.window_control.set_cursor(CursorKind::EwResize);
+        }
+    }
+}
+
+impl Element for ReviewRailSplit {
+    fn layout(
+        &mut self,
+        constraint: SizeConstraint,
+        ctx: &mut LayoutContext,
+        app: &AppContext,
+    ) -> Vector2F {
+        let width = constraint.max.x.max(0.0);
+        let height = constraint.max.y.max(0.0);
+        self.available_width = width;
+        self.rail_width = self.resolved_width();
+        let boundary = (width - self.rail_width - 1.0).max(0.0);
+        let diff_constraint = SizeConstraint::new(vec2f(boundary, height), vec2f(boundary, height));
+        let rail_constraint = SizeConstraint::new(
+            vec2f(self.rail_width, height),
+            vec2f(self.rail_width, height),
+        );
+        let _ = self.diff.layout(diff_constraint, ctx, app);
+        let _ = self.rail.layout(rail_constraint, ctx, app);
+        self.size = Some(vec2f(width, height));
+        vec2f(width, height)
+    }
+
+    fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, app: &AppContext) {
+        self.origin = Some(Point::from_vec2f(origin, Default::default()));
+        let Some(size) = self.size else {
+            return;
+        };
+        self.diff.paint(origin, ctx, app);
+        let boundary = (size.x - self.rail_width - 1.0).max(0.0);
+        if let Some(renderer) = ctx.renderer.as_mut() {
+            renderer.fill_rect(
+                rectf(origin.x + boundary, origin.y, 1.0, size.y),
+                app.theme.color(ColorToken::Border),
+            );
+        }
+        self.rail
+            .paint(origin + vec2f(boundary + 1.0, 0.0), ctx, app);
+        self.request_cursor(ctx, app);
+    }
+
+    fn size(&self) -> Option<Vector2F> {
+        self.size
+    }
+
+    fn origin(&self) -> Option<Point> {
+        self.origin
+    }
+
+    fn dispatch_event(
+        &mut self,
+        event: &DispatchedEvent,
+        ctx: &mut EventContext,
+        app: &AppContext,
+    ) -> bool {
+        if *self.resizing.borrow() {
+            match event {
+                DispatchedEvent::MouseMove { position } => {
+                    if let Some(origin) = self.origin {
+                        // The pointer is at the rule; the rail grows as the
+                        // pointer moves left and shrinks as it moves right.
+                        // The right edge is the panel's edge, so the new width
+                        // is simply the distance from it to the pointer.
+                        let panel_right = origin.x() + self.size.map(|size| size.x).unwrap_or(0.0);
+                        let next = (panel_right - position.x - 1.0)
+                            .clamp(REVIEW_RAIL_MIN_WIDTH, self.max_rail_width());
+                        *self.width.borrow_mut() = next;
+                        self.rail_width = next;
+                    }
+                    return true;
+                }
+                DispatchedEvent::MouseUp { .. } => {
+                    *self.resizing.borrow_mut() = false;
+                    return true;
+                }
+                DispatchedEvent::MouseDoubleClick { .. } => {
+                    *self.resizing.borrow_mut() = false;
+                }
+                _ => {}
+            }
+        }
+        if let DispatchedEvent::MouseDown {
+            position,
+            button: BUTTON_PRIMARY,
+        } = event
+        {
+            if self
+                .handle_bounds()
+                .is_some_and(|bounds| contains(bounds, *position))
+            {
+                *self.resizing.borrow_mut() = true;
+                return true;
+            }
+        }
+        if let DispatchedEvent::MouseDoubleClick { position, .. } = event {
+            if self
+                .handle_bounds()
+                .is_some_and(|bounds| contains(bounds, *position))
+            {
+                // Reset to the 40% default, clamped by both the rail's own
+                // bounds and the diff's minimum. The app-owned width is what
+                // the next frame lays out, so a reset survives the rebuild.
+                *self.resizing.borrow_mut() = false;
+                *self.width.borrow_mut() = resolved_review_rail_width(0.0, self.available_width);
+                self.rail_width = self.resolved_width();
+                return true;
+            }
+        }
+        if self.diff.dispatch_event(event, ctx, app) {
+            return true;
+        }
+        self.rail.dispatch_event(event, ctx, app)
+    }
+}
+
 /// The file list and the diffs side by side.
 #[allow(clippy::too_many_arguments)]
 fn body(
@@ -1337,6 +1571,8 @@ fn body(
     commit_focus: Rc<RefCell<bool>>,
     content_width: f32,
     rail_width: f32,
+    rail_width_state: Rc<RefCell<f32>>,
+    rail_resizing: Rc<RefCell<bool>>,
     review_hover: Rc<RefCell<Option<String>>>,
 ) -> Box<dyn Element> {
     // A selected file the working tree no longer has leaves every file in the
@@ -1344,47 +1580,40 @@ fn body(
     let selected = selected.filter(|path| detail.files.iter().any(|file| file.path == *path));
     let selected_path = selected.clone();
 
-    let mut row = Flex::row()
-        .with_main_axis_size(MainAxisSize::Max)
-        .with_cross_axis_alignment(CrossAxisAlignment::Stretch);
     let view = crate::state::review_for(&actions.review_views, pane_id);
     // R: the stacked diff is the left column; the single file-list rail is the
     // narrow "Files Changed" column on the RIGHT. The diff column is not a
     // second file list — each file opens inline under its own header.
     let keyboard_expanded = expanded.clone();
     let edit_focus = Rc::clone(&focus);
-    if detail.files.is_empty() {
-        // FN: a clean tree still owns the rail, because both of its sections
-        // have their own "No file changes" state; only the comparison column
-        // is empty.
+    // A clean tree still owns the rail, because both of its sections have
+    // their own "No file changes" state; only the comparison column is empty.
+    let diff: Box<dyn Element> = if detail.files.is_empty() {
         *visible.borrow_mut() = Vec::new();
-        row = row.with_child(Expanded::new(empty_state(app, "No open changes")).finish());
+        empty_state(app, "No open changes")
     } else {
-        row = row.with_child(
-            Expanded::new(diff_list(
-                app,
-                actions,
-                pane_id,
-                detail,
-                expanded,
-                editing,
-                focus,
-                editors,
-                hscroll,
-                visible,
-                active,
-                scroll,
-                revert,
-                &view,
-                content_width,
-            ))
-            .finish(),
-        );
-    }
-    if sidebar {
-        row = row
-            .with_child(divider(app))
-            .with_child(reviewer::files_changed_rail(
+        diff_list(
+            app,
+            actions,
+            pane_id,
+            detail,
+            expanded,
+            editing,
+            focus,
+            editors,
+            hscroll,
+            visible,
+            active,
+            scroll,
+            revert,
+            &view,
+            content_width,
+        )
+    };
+    let row: Box<dyn Element> = if sidebar {
+        ReviewRailSplit::new(
+            Expanded::new(diff).finish(),
+            reviewer::files_changed_rail(
                 app,
                 actions,
                 pane_id,
@@ -1392,9 +1621,14 @@ fn body(
                 rail_width,
                 list_scroll,
                 review_hover,
-            ));
-    }
-    let row = row.finish();
+            ),
+            rail_width_state,
+            rail_resizing,
+        )
+        .finish()
+    } else {
+        diff
+    };
     if !active {
         return row;
     }
@@ -2224,20 +2458,6 @@ fn note(app: &AppContext, text: &str) -> Box<dyn Element> {
         .finish(),
     )
     .with_height(NOTE_HEIGHT)
-    .finish()
-}
-
-fn divider(app: &AppContext) -> Box<dyn Element> {
-    ConstrainedBox::new(
-        Container::new(
-            Flex::column()
-                .with_main_axis_size(MainAxisSize::Max)
-                .finish(),
-        )
-        .with_background(Fill::Solid(app.theme.color(ColorToken::Border)))
-        .finish(),
-    )
-    .with_width(1.0)
     .finish()
 }
 

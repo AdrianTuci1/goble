@@ -320,6 +320,9 @@ pub struct UiSnapshot {
     /// inside the URL pill. `None` draws the globe.
     pub browser_favicon: Option<goble_ui::platform::BrowserFavicon>,
     pub review_rail_width: std::rc::Rc<std::cell::RefCell<f32>>,
+    /// The rail drag's live flag: kept outside the element tree so a pointer
+    /// move still resizes after the per-frame rebuild.
+    pub review_rail_resizing: std::rc::Rc<std::cell::RefCell<bool>>,
     pub review_uncommitted_open: std::rc::Rc<std::cell::RefCell<bool>>,
     pub review_commit_open: std::rc::Rc<std::cell::RefCell<bool>>,
     /// The harness's own composer catalog: what a draft can list behind `/` and

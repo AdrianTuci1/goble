@@ -326,7 +326,7 @@ impl Default for SidePanelConversationState {
             browser_url: String::new(),
             browser_title: String::new(),
             browser_favicon: None,
-            review_rail_width: 280.0,
+            review_rail_width: 0.0,
             file_tree_open: true,
             file_tree_width: 240.0,
             file_tab: None,
@@ -1055,8 +1055,13 @@ pub struct UiState {
     /// same handle `WindowControl` holds (assigned in `RootView::new`), so a
     /// title or favicon update reaches this frame without a reopen.
     pub browser_meta: Rc<RefCell<goble_ui::platform::BrowserMeta>>,
-    /// 534: the Review Files Changed rail width (per conversation).
+    /// 534: the Review Files Changed rail width (per conversation). `0.0`
+    /// means the rail has not been sized yet and uses its default 40% share;
+    /// a drag or a double-click reset stores a real width.
     pub review_rail_width: Rc<RefCell<f32>>,
+    /// A Review rail drag is in flight. Shared with the per-frame split so the
+    /// pointer keeps resizing the rail after the element tree is rebuilt.
+    pub review_rail_resizing: Rc<RefCell<bool>>,
     /// 616: Review topbar menus (Uncommitted pill / Commit split).
     pub review_uncommitted_open: Rc<RefCell<bool>>,
     pub review_commit_open: Rc<RefCell<bool>>,

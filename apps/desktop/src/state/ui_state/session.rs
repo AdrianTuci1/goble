@@ -1647,6 +1647,23 @@ mod tests {
         assert!(!state.retitle_unnamed_harness_conversation(&quiet, harness, None, &desktop));
         assert_eq!(title_of(&quiet), NEW_CONVERSATION_TITLE);
     }
+    /// HJ: the Review rail's dragged width belongs to the conversation's side
+    /// panel, so switching conversations restores each one's own rail instead
+    /// of resetting it to the 40% default.
+    #[test]
+    fn a_review_rail_width_is_per_conversation() {
+        let mut state = UiState::mock();
+        *state.review_rail_width.borrow_mut() = 360.0;
+        state.save_side_panel("a", None);
+        *state.review_rail_width.borrow_mut() = 480.0;
+        state.save_side_panel("b", None);
+
+        state.restore_side_panel("a", None);
+        assert!((*state.review_rail_width.borrow() - 360.0).abs() < 0.01);
+        state.restore_side_panel("b", None);
+        assert!((*state.review_rail_width.borrow() - 480.0).abs() < 0.01);
+    }
+
     /// 1015/1017: each conversation's Browser tab keeps its own page title and
     /// favicon, so switching away and back restores the chip without a reload
     /// or a flash back to the substrate label.

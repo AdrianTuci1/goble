@@ -8358,6 +8358,10 @@ fn the_side_and_main_composers_share_a_baseline() {
         &desktop,
         &[("user", "What changed?"), ("assistant", "The diff panel.")],
     );
+    // The main input's unfocused resting state is the compact pill now; pin
+    // the normal card here because this test compares the two FULL composer
+    // cards' baselines.
+    state.borrow_mut().composer_focused = true;
     let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
     let cards: Vec<RectF> = commands
         .iter()
@@ -8377,11 +8381,11 @@ fn the_side_and_main_composers_share_a_baseline() {
     assert_eq!(cards.len(), 2, "one composer card per panel: {cards:?}");
     let main = cards
         .iter()
-        .find(|card| card.center().x < window().x * 0.5)
+        .min_by(|a, b| a.min_x().total_cmp(&b.min_x()))
         .expect("the main composer card");
     let side = cards
         .iter()
-        .find(|card| card.center().x > window().x * 0.5)
+        .max_by(|a, b| a.min_x().total_cmp(&b.min_x()))
         .expect("the side composer card");
     assert!(
         (main.max_y() - side.max_y()).abs() < 0.5,
@@ -8407,6 +8411,125 @@ fn the_side_and_main_composers_share_a_baseline() {
         "the same lane gutter from each panel: main {main_gutter}, side {side_gutter}"
     );
 }
+
+/// 1593: the MAIN chat input is a true not-focused state. Unfocused and empty
+/// it is a compact pill with just the placeholder (no footer, model, send or
+/// context controls); pressing it expands the normal card, and blurring an
+/// empty draft returns the pill. This is separate from the side panel's
+/// floating mini composer.
+#[test]
+fn the_main_chat_composer_rests_compact_until_it_is_focused() {
+    use goble_ui::elements::chat_composer::{COMPACT_COMPOSER_CARD_RADIUS, COMPOSER_CARD_RADIUS};
+
+    let app = AppContext::default();
+    let (mut root, state, _dir) = app_root();
+    let size = vec2f(1200.0, 900.0);
+    {
+        let mut s = state.borrow_mut();
+        s.composer_focused = false;
+        let active = s.active_pane_id;
+        s.pane_sessions.entry(active).or_default().draft = String::new();
+        s.pane_controls_mut(active).model = "Claude Sonnet 4.5".to_string();
+    }
+
+    let card = |commands: &[RenderCommand], radius: f32| {
+        commands.iter().find_map(|command| match command {
+            RenderCommand::FillRect {
+                rect,
+                color,
+                corner_radius,
+            } if *color == app.theme.color(ColorToken::Surface)
+                && (*corner_radius - radius).abs() < 0.01 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+    };
+    let texts = |commands: &[RenderCommand]| -> Vec<String> {
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+
+    // Rest: one compact pill, only the placeholder, no footer/context copy.
+    let rest = render_element(&mut root, size, &app);
+    let pill = card(&rest, COMPACT_COMPOSER_CARD_RADIUS).expect("the compact resting pill");
+    assert!(
+        pill.height() < 60.0,
+        "the resting input is one compact pill: {pill:?}"
+    );
+    assert!(
+        card(&rest, COMPOSER_CARD_RADIUS).is_none(),
+        "the resting main input is not the normal card"
+    );
+    let rest_texts = texts(&rest);
+    assert!(
+        rest_texts.iter().any(|text| text == "Ask anything..."),
+        "the pill keeps the placeholder: {rest_texts:?}"
+    );
+    for absent in ["Claude Sonnet 4.5", "This Computer", "feature/desk"] {
+        assert!(
+            !rest_texts.iter().any(|text| text == absent),
+            "the compact pill hides {absent:?}: {rest_texts:?}"
+        );
+    }
+
+    // Pressing the placeholder focuses the real editor and expands the card.
+    let placeholder =
+        text_origin(&rest, "Ask anything...").expect("the compact placeholder is painted");
+    click(&mut root, &app, placeholder + vec2f(20.0, 2.0));
+    let focused = render_element(&mut root, size, &app);
+    assert!(
+        state.borrow().composer_focused,
+        "the press focused the main composer"
+    );
+    assert!(
+        card(&focused, COMPOSER_CARD_RADIUS).is_some(),
+        "focus expands the normal composer card"
+    );
+    assert!(
+        card(&focused, COMPACT_COMPOSER_CARD_RADIUS).is_none(),
+        "the normal card replaces the pill while focused"
+    );
+    assert!(
+        texts(&focused)
+            .iter()
+            .any(|text| text == "Claude Sonnet 4.5"),
+        "the normal card's footer is back: {:?}",
+        texts(&focused)
+    );
+
+    // Blurring the empty draft returns the pill.
+    click(&mut root, &app, vec2f(30.0, 300.0));
+    let blurred = render_element(&mut root, size, &app);
+    assert!(
+        !state.borrow().composer_focused,
+        "a press outside blurs the composer"
+    );
+    assert!(
+        card(&blurred, COMPACT_COMPOSER_CARD_RADIUS).is_some(),
+        "an empty blurred draft returns to the compact pill"
+    );
+
+    // A non-empty draft keeps the normal card even when it is not focused.
+    {
+        let mut s = state.borrow_mut();
+        let active = s.active_pane_id;
+        s.pane_sessions.entry(active).or_default().draft = "half-written".to_string();
+        s.composer_focused = false;
+    }
+    let drafted = render_element(&mut root, size, &app);
+    assert!(
+        card(&drafted, COMPOSER_CARD_RADIUS).is_some(),
+        "a draft keeps the normal card so the text is visible"
+    );
+}
+
 
 /// FB/1235: the side question's context is assembled sequentially from the
 /// main conversation's newest message backwards, and the budget stops the

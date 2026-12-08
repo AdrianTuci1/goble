@@ -17,8 +17,8 @@ use goble_core::config::{ConfigFile, HarnessView, ModelView};
 use goble_core::harness::HarnessStatus;
 
 use goble_ui::elements::{
-    Axis, Border, Checkbox, Container, CrossAxisAlignment, Divider, EdgeInsets, Element, Expanded,
-    Fill, Flex, MainAxisAlignment, MainAxisSize, Scrollable, Text,
+    Axis, Border, Checkbox, ConstrainedBox, Container, CrossAxisAlignment, Divider, EdgeInsets,
+    Element, Expanded, Fill, Flex, MainAxisAlignment, MainAxisSize, Scrollable, Text,
 };
 use goble_ui::platform::text_atlas::FontWeight;
 use goble_ui::theme::ColorToken;
@@ -1919,7 +1919,7 @@ fn render_fetch_picker(
         .with_state(std::rc::Rc::clone(&settings.sheet_scroll))
         .with_scrollbar(true)
         .finish();
-    children.push(Expanded::new(list).finish());
+    children.push(ConstrainedBox::new(list).with_max_height(320.0).finish());
     let configured = !form.models.is_empty();
     let kept = form
         .models
@@ -1973,7 +1973,6 @@ fn render_fetch_picker(
     );
     let _ = ModelFormField::ApiKey;
     let body = Flex::column()
-        .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
         .with_children(children)
         .finish();

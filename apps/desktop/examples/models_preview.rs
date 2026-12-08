@@ -378,6 +378,11 @@ fn main() -> anyhow::Result<()> {
                         "Check the highlighted fields before saving.".to_string(),
                     ));
                 });
+                // Bring the errored rows into the frame.
+                s.settings
+                    .sheet_scroll
+                    .borrow_mut()
+                    .restore_position(520.0, false);
             },
         )?;
         // A syntax error in the endpoint blocks discovery and creation.

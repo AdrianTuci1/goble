@@ -1180,51 +1180,243 @@ fn the_trailing_fade_disappears_at_the_end_of_the_scrolled_strip() {
     }
 }
 
-/// 1680: the Overview's Documents result draws its path on ONE line and clips
-/// it on the RIGHT, so the row can never wrap a long workspace path under the
-/// file name.
+/// 1689-1692: the Overview's Documents result is ONE line tall at the narrow
+/// 340-420 pt panel widths the owner sees: the name keeps its room, the real
+/// path run takes the rest and clips on the RIGHT, and the next row starts at
+/// the same fixed pitch at either width. The path is not a second line under
+/// the name and the whole row is never clipped in its place.
 #[test]
-fn a_long_overview_search_path_clips_on_the_right_in_the_side_panel() {
+fn a_long_overview_search_path_clips_on_the_right_and_keeps_a_one_line_row() {
+    use goble_ui::elements::conversation_list_item::{SIDEBAR_TITLE_LINE, SIDEBAR_TITLE_SIZE};
+    use goble_ui::platform::text_atlas::{measure_text_family, FontWeight};
+    use goble_ui::theme::{FontFamily, Theme};
+
+    let rows = [
+        (
+            "report_generation.rs",
+            "/Users/adrian/Projects/goble/apps/desktop/src/ui/reviewer/report_generation.rs",
+        ),
+        (
+            "quarterly_report.md",
+            "/Users/adrian/Projects/goble/workspaces/team-notes/2026/q2/quarterly_report.md",
+        ),
+    ];
+    for (theme_name, theme) in [("dark", Theme::dark()), ("light", Theme::light())] {
+        let app = AppContext {
+            theme,
+            ..AppContext::default()
+        };
+        let (mut root, state, _dir) = app_root_for(&app);
+        {
+            let mut s = state.borrow_mut();
+            s.right_sidebar_open = true;
+            s.side_tabs = vec![SideTabKind::Overview];
+            s.active_side_tab = 0;
+            s.global_search_query = "report".to_string();
+            s.global_search_searched = true;
+            s.global_search_rows = rows
+                .iter()
+                .map(|(name, path)| crate::ui::SearchRow {
+                    path: (*path).to_string(),
+                    name: (*name).to_string(),
+                    line: None,
+                    text: (*name).to_string(),
+                })
+                .collect();
+        }
+
+        let mut pitch_at_wide = None;
+        let mut pitch_at_narrow = None;
+        for (ratio, panel_width) in [(0.382, 340.0_f32), (0.470, 420.0_f32)] {
+            let size = vec2f(1200.0, 800.0);
+            let sheet_width =
+                size.x - crate::ui::SIDEBAR_WIDTH - crate::ui::shell::WORKSPACE_MARGIN;
+            let side_width =
+                sheet_width * crate::ui::build::resolved_side_split_ratio(ratio, sheet_width);
+            assert!(
+                side_width >= 340.0 && side_width <= 420.0,
+                "{theme_name}: the scene is a narrow panel ({side_width} pt, wanted {panel_width} pt)"
+            );
+            state.borrow_mut().side_split_ratio = ratio;
+            let commands = render_element(&mut root, size, &app);
+
+            let text_run = |needle: &str| {
+                commands.iter().find_map(|command| match command {
+                    RenderCommand::DrawText {
+                        text,
+                        origin,
+                        max_width,
+                        ..
+                    } if text == needle => Some((text.clone(), *origin, *max_width)),
+                    _ => None,
+                })
+            };
+            let path_runs: Vec<(String, Vector2F, f32)> = commands
+                .iter()
+                .filter_map(|command| match command {
+                    RenderCommand::DrawText {
+                        text,
+                        origin,
+                        max_width,
+                        ..
+                    } if text.starts_with("/Users/adrian") => {
+                        Some((text.clone(), *origin, *max_width))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                path_runs.len(),
+                rows.len(),
+                "{theme_name}: one path run per result row, never a wrapped copy: {path_runs:?}"
+            );
+
+            let mut name_origins = Vec::new();
+            for ((name, full_path), (drawn_path, path_origin, path_width)) in
+                rows.iter().zip(path_runs)
+            {
+                let (drawn_name, name_origin, _) = text_run(name)
+                    .unwrap_or_else(|| panic!("{theme_name}: the result name {name:?} draws"));
+                assert_eq!(drawn_name, *name, "the result name stays visible");
+                let shown_stem = drawn_path.strip_suffix('…').unwrap_or(&drawn_path);
+                assert!(
+                    full_path.starts_with(shown_stem),
+                    "{theme_name}: the path run is the real result path: {drawn_path:?}"
+                );
+                assert!(
+                    drawn_path.ends_with('…') && drawn_path != *full_path,
+                    "{theme_name} at {side_width:.1} pt: the path clips on the right: {drawn_path:?}"
+                );
+                assert!(
+                    (path_origin.y - name_origin.y).abs() <= 3.0,
+                    "{theme_name}: the path sits on the name's row, not a second row: name {name_origin:?}, path {path_origin:?}"
+                );
+                let name_width = measure_text_family(
+                    name,
+                    SIDEBAR_TITLE_SIZE,
+                    SIDEBAR_TITLE_LINE / SIDEBAR_TITLE_SIZE,
+                    f32::INFINITY,
+                    FontWeight::Regular,
+                    FontFamily::System,
+                    false,
+                )
+                .x;
+                assert!(
+                    path_origin.x >= name_origin.x + name_width + 7.0,
+                    "{theme_name}: the path starts after the name (name ends at {}, path starts at {})",
+                    name_origin.x + name_width,
+                    path_origin.x
+                );
+                assert!(
+                    path_origin.x + path_width <= size.x - 8.0,
+                    "{theme_name} at {side_width:.1} pt: the real path run stops at the panel edge,                      not over trailing chrome: {}",
+                    path_origin.x + path_width
+                );
+                assert!(
+                    path_width > 20.0,
+                    "{theme_name}: the path still gets width beside the name: {path_width}"
+                );
+                name_origins.push(name_origin);
+            }
+
+            let pitch = name_origins[1].y - name_origins[0].y;
+            assert!(
+                (25.0..=31.0).contains(&pitch),
+                "{theme_name} at {side_width:.1} pt: two result rows keep the one-line row pitch, got {pitch} pt"
+            );
+            if ratio < 0.4 {
+                pitch_at_narrow = Some(pitch);
+            } else {
+                pitch_at_wide = Some(pitch);
+            }
+        }
+        assert_eq!(
+            pitch_at_narrow, pitch_at_wide,
+            "{theme_name}: the row height does not change between narrow and wide panels"
+        );
+    }
+}
+
+/// 1689-1692: the narrow search results list is a real scroll region. A query
+/// with many long-path rows lets the wheel reveal the later results instead of
+/// pushing them below a wrapped, taller list.
+#[test]
+fn many_long_overview_search_results_scroll_in_the_narrow_side_panel() {
     let app = AppContext::default();
     let (mut root, state, _dir) = app_root();
-    let long = "/Users/adrian/Projects/goble/apps/desktop/src/ui/global_search.rs";
+    let size = vec2f(1200.0, 520.0);
+    let ratio = 0.382_f32;
+    let sheet_width = size.x - crate::ui::SIDEBAR_WIDTH - crate::ui::shell::WORKSPACE_MARGIN;
+    let side_width = sheet_width * crate::ui::build::resolved_side_split_ratio(ratio, sheet_width);
+    let panel_left = crate::ui::SIDEBAR_WIDTH + sheet_width - side_width;
     {
         let mut s = state.borrow_mut();
         s.right_sidebar_open = true;
-        s.side_split_ratio = 0.34;
+        s.side_split_ratio = ratio;
         s.side_tabs = vec![SideTabKind::Overview];
         s.active_side_tab = 0;
-        s.global_search_query = "search".to_string();
+        s.global_search_query = "report".to_string();
         s.global_search_searched = true;
-        s.global_search_rows = vec![crate::ui::SearchRow {
-            path: long.to_string(),
-            name: "global_search.rs".to_string(),
-            line: None,
-            text: "global_search.rs".to_string(),
-        }];
+        s.global_search_rows = (0..30)
+            .map(|index| {
+                let name = format!("report_{index:02}.rs");
+                crate::ui::SearchRow {
+                    path: format!(
+                        "/Users/adrian/Projects/goble/workspaces/team-notes/2026/q2/src/{name}"
+                    ),
+                    name: name.clone(),
+                    line: None,
+                    text: name,
+                }
+            })
+            .collect();
     }
-    let commands = render_element(&mut root, vec2f(1024.0, 768.0), &app);
-    let runs: Vec<(String, Vector2F)> = commands
-        .iter()
-        .filter_map(|command| match command {
-            RenderCommand::DrawText { text, origin, .. } if text.starts_with("/Users/adrian") => {
-                Some((text.clone(), *origin))
-            }
-            _ => None,
-        })
-        .collect();
-    let (label, _) = runs
-        .first()
-        .unwrap_or_else(|| panic!("the result path is drawn: {runs:?}"));
+    let commands = render_element(&mut root, size, &app);
+    let texts = drawn_texts(&commands);
     assert!(
-        label.ends_with('…'),
-        "the sidebar-style path clips on the right: {label:?}"
+        texts.iter().any(|text| text == "report_00.rs"),
+        "the first result is drawn at the top: {texts:?}"
     );
-    assert_ne!(label, long);
-    assert_eq!(
-        runs.len(),
-        1,
-        "the path draws once, never wrapped: {runs:?}"
+    let mut ctx = EventContext;
+    let over_panel = vec2f(panel_left + 80.0, 250.0);
+    let _ = root.dispatch_event(
+        &DispatchedEvent::MouseMove {
+            position: over_panel,
+        },
+        &mut ctx,
+        &app,
+    );
+    assert!(
+        root.dispatch_event(
+            &DispatchedEvent::Scroll {
+                delta: vec2f(0.0, -240.0),
+                precise: false,
+            },
+            &mut ctx,
+            &app,
+        ),
+        "the wheel belongs to the narrow Overview list"
+    );
+    assert!(
+        state.borrow().overview_scroll.borrow().offset() > 0.0,
+        "the many-result list really scrolled"
+    );
+    let commands = render_element(&mut root, size, &app);
+    let texts = drawn_texts(&commands);
+    assert!(
+        texts.iter().any(|text| text == "report_11.rs"),
+        "the wheel reveals the later result rows: {texts:?}"
+    );
+    let later_path = commands.iter().find_map(|command| match command {
+        RenderCommand::DrawText {
+            text, max_width, ..
+        } if text.starts_with("/Users/adrian") => Some((text.clone(), *max_width)),
+        _ => None,
+    });
+    let (later_path, later_width) = later_path.expect("a later result's path draws");
+    assert!(
+        later_path.ends_with('…') && later_width > 20.0,
+        "the scrolled rows use the same one-line right-clipped path: {later_path:?}"
     );
 }
 

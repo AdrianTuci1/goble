@@ -734,6 +734,14 @@ fn build_overview_content(
                     let secondary = row.path.clone();
                     results = results.with_child(
                         HoverRow::new(
+                            // 1689-1692: a search result is one line, like a
+                            // sidebar row. The name keeps its intrinsic width
+                            // and the real path run takes the rest, so it
+                            // clips on the RIGHT at the row's trailing edge
+                            // instead of wrapping under the name. The path is
+                            // an expanded child, not a whole-row clip: the
+                            // leading icon, the name and any trailing meta
+                            // each keep their own room.
                             Flex::row()
                                 .with_main_axis_size(MainAxisSize::Max)
                                 .with_cross_axis_alignment(CrossAxisAlignment::Center)
@@ -745,33 +753,21 @@ fn build_overview_content(
                                         .finish(),
                                 )
                                 .with_child(
-                                    Expanded::new(
-                                        Flex::column()
-                                            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-                                            .with_child(
-                                                Text::new(label)
-                                                    .with_font_size(SIDEBAR_TITLE_SIZE)
-                                                    .with_line_height(
-                                                        SIDEBAR_TITLE_LINE / SIDEBAR_TITLE_SIZE,
-                                                    )
-                                                    .with_theme_color(ColorToken::Text, app)
-                                                    .with_max_lines(1)
-                                                    .finish(),
-                                            )
-                                            .with_child(
-                                                // 1680: a result's path is one
-                                                // line that clips on the RIGHT,
-                                                // never a wrapped second row.
-                                                crate::ui::path_text::right_clipped(
-                                                    secondary,
-                                                    SIDEBAR_MUTED_SIZE,
-                                                    SIDEBAR_MUTED_LINE / SIDEBAR_MUTED_SIZE,
-                                                    ColorToken::Muted,
-                                                    app,
-                                                ),
-                                            )
-                                            .finish(),
-                                    )
+                                    Text::new(label)
+                                        .with_font_size(SIDEBAR_TITLE_SIZE)
+                                        .with_line_height(SIDEBAR_TITLE_LINE / SIDEBAR_TITLE_SIZE)
+                                        .with_theme_color(ColorToken::Text, app)
+                                        .with_max_lines(1)
+                                        .finish(),
+                                )
+                                .with_child(
+                                    Expanded::new(crate::ui::path_text::right_clipped(
+                                        secondary,
+                                        SIDEBAR_MUTED_SIZE,
+                                        SIDEBAR_MUTED_LINE / SIDEBAR_MUTED_SIZE,
+                                        ColorToken::Muted,
+                                        app,
+                                    ))
                                     .finish(),
                                 )
                                 .finish(),

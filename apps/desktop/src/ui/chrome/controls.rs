@@ -13,12 +13,36 @@ pub(super) struct OverviewAction {
     bounds: Rc<Cell<Option<RectF>>>,
 }
 
+thread_local! {
+    /// The action slots of the current Overview build, in flat order. Reset at
+    /// the start of every build so an action keeps its slot across frames; the
+    /// bounds cells below are then reused instead of reset by the rebuild.
+    static OVERVIEW_ACTION_SEQ: Cell<usize> = const { Cell::new(0) };
+    static OVERVIEW_BOUND_CELLS: RefCell<Vec<Rc<Cell<Option<RectF>>>>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+fn next_action_bounds() -> Rc<Cell<Option<RectF>>> {
+    let slot = OVERVIEW_ACTION_SEQ.with(|seq| {
+        let slot = seq.get();
+        seq.set(slot + 1);
+        slot
+    });
+    OVERVIEW_BOUND_CELLS.with(|cells| {
+        let mut cells = cells.borrow_mut();
+        while cells.len() <= slot {
+            cells.push(Rc::new(Cell::new(None)));
+        }
+        Rc::clone(&cells[slot])
+    })
+}
+
 impl OverviewAction {
     fn new(run: Rc<RefCell<dyn FnMut()>>, closes: bool) -> Self {
         Self {
             run,
             closes,
-            bounds: Rc::new(Cell::new(None)),
+            bounds: next_action_bounds(),
         }
     }
 
@@ -298,9 +322,18 @@ impl Element for OverviewPopover {
             self.pointer_inside = false;
             OVERVIEW_HIGHLIGHT.with(|highlight| highlight.set(None));
             OVERVIEW_REVEALED.with(|revealed| revealed.set(None));
+            OVERVIEW_WAS_OPEN.with(|open| open.set(false));
             overview_scroll().borrow_mut().reset();
             self.size = None;
             return Vector2F::zero();
+        }
+        // Every open starts at the top with no keyboard row, not where the last
+        // visit left the body.
+        if !OVERVIEW_WAS_OPEN.with(Cell::get) {
+            OVERVIEW_WAS_OPEN.with(|open| open.set(true));
+            OVERVIEW_HIGHLIGHT.with(|highlight| highlight.set(None));
+            OVERVIEW_REVEALED.with(|revealed| revealed.set(None));
+            overview_scroll().borrow_mut().reset();
         }
         let width = self.width();
         let cap = self
@@ -312,7 +345,6 @@ impl Element for OverviewPopover {
             ctx,
             app,
         );
-        self.reveal_highlighted();
         self.size = Some(size);
         size
     }
@@ -329,6 +361,10 @@ impl Element for OverviewPopover {
         self.origin = Some(Point::from_vec2f(at, Default::default()));
         let panel = RectF::new(PointF::new(at.x, at.y), Size2F::new(size.x, size.y));
         self.pointer_inside = ctx.cursor_inside && contains(panel, ctx.cursor_position);
+        // Reveal after the whole tree has laid the content out: this is the
+        // last pass before the panel paints through the hover layer, so the
+        // offset the keyboard asked for is the one that frame draws.
+        self.reveal_highlighted();
         // The popover is one of the window's menus: it claims the shared open
         // state, so opening another menu closes it and an outside press or
         // Escape is handled by the root before the tree.
@@ -937,6 +973,7 @@ pub(super) fn build_overview_popover_content(
     actions: &UiActions,
     on_close: Rc<RefCell<dyn FnMut()>>,
 ) -> (Rc<RefCell<Box<dyn Element>>>, Vec<OverviewAction>) {
+    OVERVIEW_ACTION_SEQ.with(|seq| seq.set(0));
     let highlight = OVERVIEW_HIGHLIGHT.with(Cell::get);
     let active = state.active_pane_id;
     let mut flat: Vec<OverviewAction> = Vec::new();

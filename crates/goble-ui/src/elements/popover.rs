@@ -196,6 +196,48 @@ mod tests {
     }
 
     #[test]
+    fn the_roomier_side_is_the_one_a_tall_panel_is_capped_to() {
+        let window = crate::geometry::rectf(0.0, 0.0, 800.0, 400.0);
+        let anchor = crate::geometry::rectf(200.0, 180.0, 40.0, 32.0);
+        let below = room_for_side(
+            anchor,
+            window,
+            PlacementSide::Below,
+            GAP,
+            EDGE_MARGIN,
+        );
+        let above = room_for_side(
+            anchor,
+            window,
+            PlacementSide::Above,
+            GAP,
+            EDGE_MARGIN,
+        );
+        assert!((below - (400.0 - EDGE_MARGIN - 180.0 - 32.0 - GAP)).abs() < 0.01);
+        assert!((above - (180.0 - GAP - EDGE_MARGIN)).abs() < 0.01);
+        let (side, room) = roomier_side(anchor, window, PlacementSide::Below, GAP, EDGE_MARGIN);
+        assert_eq!(side, PlacementSide::Below);
+        assert!((room - below).abs() < 0.01);
+
+        // A trigger near the top makes the below side the roomier one even
+        // though Above was asked for; a panel capped to that room then fits
+        // without covering the anchor.
+        let anchor = crate::geometry::rectf(200.0, 30.0, 40.0, 32.0);
+        let (side, room) = roomier_side(anchor, window, PlacementSide::Above, GAP, EDGE_MARGIN);
+        assert_eq!(side, PlacementSide::Below);
+        let placed = place(
+            anchor,
+            vec2f(320.0, room),
+            window,
+            PlacementSide::Above,
+            PlacementAlign::Start,
+            GAP,
+        );
+        assert_eq!(placed.side, PlacementSide::Below);
+        assert!(placed.rect.min_y() >= anchor.max_y() + GAP - 0.01);
+    }
+
+    #[test]
     fn a_panel_with_room_below_stays_on_its_preferred_side() {
         let placed = place(
             crate::geometry::rectf(100.0, 80.0, 40.0, 32.0),

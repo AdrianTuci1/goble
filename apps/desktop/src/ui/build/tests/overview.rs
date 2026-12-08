@@ -2078,4 +2078,130 @@ fn overview_section_headers_put_text_then_chevron_then_count_chip() {
             }
         }
     }
+
+/// A full root frame with the pointer published, so a popup can record that
+/// the wheel is over its own surface.
+fn render_root_with_cursor(
+    root: &mut Box<dyn Element>,
+    app: &AppContext,
+    size: Vector2F,
+    cursor: Vector2F,
+) -> Vec<RenderCommand> {
+    use goble_ui::elements::{LayoutContext, PaintContext, SizeConstraint};
+    use goble_ui::render::Renderer;
+
+    let _ = root.layout(
+        SizeConstraint::loose(size),
+        &mut LayoutContext::default(),
+        app,
+    );
+    let mut ctx = PaintContext::new(Renderer::new());
+    ctx.cursor_position = cursor;
+    ctx.cursor_inside = true;
+    root.paint(vec2f(0.0, 0.0), &mut ctx, app);
+    ctx.renderer
+        .take()
+        .map(|renderer| renderer.commands().to_vec())
+        .unwrap_or_default()
+}
+
+/// The popover takes a window-relative cap (70% / the room below its anchor)
+/// and keeps its title pinned while the body scrolls.
+#[test]
+fn overview_popover_caps_to_the_window_and_pins_its_header() {
+    use goble_ui::elements::popover;
+
+    let app = AppContext::default();
+    let (mut root, state, _dir) = app_root();
+    seed_overview_live(&state);
+    seed_overview_sections(&state);
+    {
+        let mut s = state.borrow_mut();
+        *s.chrome_overview_open.borrow_mut() = true;
+        s.overview_scroll.borrow_mut().reset();
+    }
+    let size = vec2f(1100.0, 520.0);
+    let commands = render_element(&mut root, size, &app);
+    let panel = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::FillRect {
+                rect,
+                corner_radius,
+                ..
+            } if (*corner_radius - popover::RADIUS).abs() < 0.01
+                && rect.width() > 300.0
+                && rect.width() <= popover::WIDTH + 0.5 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .expect("the Overview popover casing");
+    assert!(
+        panel.height() <= popover::max_height(size.y) + 0.01,
+        "the panel takes at most the window share: {panel:?}"
+    );
+    assert!(
+        panel.max_y() <= size.y - popover::EDGE_MARGIN + 0.01,
+        "the panel stays inside the window: {panel:?}"
+    );
+    let in_panel = |origin: Vector2F| {
+        origin.x >= panel.min_x()
+            && origin.x <= panel.max_x()
+            && origin.y >= panel.min_y()
+            && origin.y <= panel.max_y()
+    };
+    let find = |commands: &[RenderCommand], needle: &str| {
+        commands.iter().find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. }
+                if text == needle && in_panel(*origin) =>
+            {
+                Some(*origin)
+            }
+            _ => None,
+        })
+    };
+    let title = find(&commands, "Overview").expect("the popover title");
+    let terminal = find(&commands, "Terminal").expect("a body row below the title");
+    assert!(
+        title.y < terminal.y,
+        "the pinned title starts above the rows: {title:?} vs {terminal:?}"
+    );
+
+    // Scroll the body: the title stays put and the rows move under it.
+    let mut ctx = EventContext;
+    let over_panel = vec2f(
+        panel.min_x() + panel.width() / 2.0,
+        panel.min_y() + panel.height() / 2.0,
+    );
+    // The panel records whether the pointer is inside it while it paints; that
+    // is the frame the wheel is routed by.
+    let _ = render_root_with_cursor(&mut root, &app, size, over_panel);
+    assert!(
+        root.dispatch_event(
+            &DispatchedEvent::Scroll {
+                delta: vec2f(0.0, -60.0),
+                precise: false,
+            },
+            &mut ctx,
+            &app,
+        ),
+        "the wheel belongs to the Overview body"
+    );
+    let commands = render_element(&mut root, size, &app);
+    let title_after = find(&commands, "Overview").expect("the title after the scroll");
+    let terminal_after = find(&commands, "Terminal").expect("the body row after the scroll");
+    assert!(
+        (title_after.y - title.y).abs() < 0.01,
+        "the title is pinned: {} -> {}",
+        title.y,
+        title_after.y
+    );
+    assert!(
+        terminal_after.y < terminal.y - 10.0,
+        "the rows scroll under the pinned title: {} -> {}",
+        terminal.y,
+        terminal_after.y
+    );
 }

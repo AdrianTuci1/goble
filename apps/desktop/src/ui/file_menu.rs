@@ -585,4 +585,46 @@ mod tests {
             "a primary press belongs to the row, not the menu"
         );
     }
+
+    /// HQ 1677: a media row is an open/preview action too. It must become the
+    /// native preview tab in the same side panel, never a pane beside the chat.
+    #[test]
+    fn a_media_row_opens_the_side_panel_preview_tab() {
+        let app = AppContext::default();
+        let dir = tempfile::tempdir().expect("temp dir");
+        let photo = dir.path().join("photo.png");
+        std::fs::write(&photo, [0_u8; 8]).expect("photo");
+        let photo_path = photo.to_string_lossy().to_string();
+        let mut state = crate::state::UiState::mock();
+        state.open_file_menu(photo_path.clone(), photo_path.clone(), vec2f(40.0, 40.0));
+        let state = Rc::new(RefCell::new(state));
+        let actions = crate::actions::make_actions(
+            state.clone(),
+            None,
+            Rc::new(RefCell::new(crate::media::MediaState::mock())),
+            app.window_control.clone(),
+            Rc::new(RefCell::new(1.0)),
+        );
+        (actions.on_file_menu_action.borrow_mut())(FileMenuAction::OpenInSidePanel);
+        let state = state.borrow();
+        assert!(
+            state.file_menu.borrow().is_none(),
+            "choosing the row dismisses the menu"
+        );
+        assert!(
+            state.right_sidebar_open,
+            "the preview opens in the right side panel"
+        );
+        let tab = state
+            .active_side_tab_kind()
+            .preview_id()
+            .expect("the active side tab is the photo's native preview");
+        assert_eq!(
+            state.preview_tabs.len(),
+            1,
+            "one preview tab is added, not a main-pane window"
+        );
+        assert_eq!(state.preview_tabs[0].id, tab);
+        assert_eq!(state.preview_tabs[0].path, photo_path);
+    }
 }

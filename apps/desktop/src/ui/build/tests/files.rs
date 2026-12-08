@@ -250,7 +250,7 @@ fn a_markdown_file_view_has_one_six_pixel_inset() {
             .expect("text is drawn")
     };
     let heading = x(&|text| text == "PPO training report");
-    let path_x = x(&|text| text.starts_with('/'));
+    let path_x = x(&|text| text.starts_with('/') || text.starts_with('…'));
     let panel_left = side_panel_content_left(&commands, &app, vec2f(1200.0, 1400.0));
     let inset = heading - panel_left;
     assert!(
@@ -891,7 +891,10 @@ fn a_side_file_surface_paints_a_single_topbar() {
         })
         .collect();
     assert_eq!(
-        texts.iter().filter(|text| text.starts_with('/')).count(),
+        texts
+            .iter()
+            .filter(|text| text.starts_with('/') || text.starts_with('…'))
+            .count(),
         1,
         "one file topbar carries the full path: {texts:?}"
     );

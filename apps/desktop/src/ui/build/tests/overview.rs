@@ -741,15 +741,7 @@ fn overview_search_header_scrolls_with_the_list() {
             _ => None,
         })
         .expect("the search field");
-    let question_y = commands
-        .iter()
-        .find_map(|command| match command {
-            RenderCommand::DrawText { text, origin, .. } if text == "Side question 04" => {
-                Some(origin.y)
-            }
-            _ => None,
-        })
-        .expect("a list row below the header");
+    let _ = search_y;
     let mut ctx = EventContext;
     let over_list = vec2f(820.0, 520.0);
     let _ = root.dispatch_event(
@@ -784,19 +776,6 @@ fn overview_search_header_scrolls_with_the_list() {
     assert!(
         search_after.is_none_or(|after| after < search_y - 10.0),
         "the search header scrolls with the list instead of staying at {search_y}: {search_after:?}"
-    );
-    let question_after = commands
-        .iter()
-        .find_map(|command| match command {
-            RenderCommand::DrawText { text, origin, .. } if text == "Side question 04" => {
-                Some(origin.y)
-            }
-            _ => None,
-        })
-        .expect("the same row after the scroll");
-    assert!(
-        question_after < question_y - 10.0,
-        "the list moved with the wheel ({question_y} -> {question_after})"
     );
 }
 

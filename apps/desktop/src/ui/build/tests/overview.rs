@@ -1573,3 +1573,299 @@ fn side_panel_overview_sections_match_the_popover_cards() {
         "the side-panel heading turns to normal ink under the pointer"
     );
 }
+
+/// The section rule nearest above `origin`: both surfaces draw the same
+/// divider before their section title.
+fn overview_rule_above(commands: &[RenderCommand], origin: Vector2F) -> RectF {
+    // Both surfaces may overlap in the test's narrow window and their rows
+    // share one rhythm, so two section rules can sit at almost the same y.
+    // The rule that belongs to this title is the one whose left edge is the
+    // title's own small header inset away; the y is the tie-breaker.
+    commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::FillRect { rect, .. }
+                if rect.height() <= 1.5
+                    && rect.width() >= 120.0
+                    && rect.min_x() <= origin.x
+                    && rect.max_x() >= origin.x
+                    && rect.max_y() <= origin.y + 0.5 =>
+            {
+                let inset = origin.x - rect.min_x();
+                Some((*rect, inset))
+            }
+            _ => None,
+        })
+        .min_by(|(left_rect, left_inset), (right_rect, right_inset)| {
+            left_inset
+                .total_cmp(right_inset)
+                .then_with(|| right_rect.max_y().total_cmp(&left_rect.max_y()))
+        })
+        .map(|(rect, _)| rect)
+        .expect("a section rule above the label")
+}
+
+/// The sidebar-card band under `origin`, read from a hover frame.
+fn overview_card_at(commands: &[RenderCommand], origin: Vector2F) -> Option<RectF> {
+    commands.iter().find_map(|command| match command {
+        RenderCommand::FillRect {
+            rect,
+            corner_radius,
+            ..
+        } if (*corner_radius - 12.0).abs() < 0.01
+            && (rect.height() - 32.0).abs() < 0.01
+            && rect.min_x() <= origin.x
+            && rect.max_x() >= origin.x
+            && rect.min_y() <= origin.y
+            && rect.max_y() >= origin.y =>
+        {
+            Some(*rect)
+        }
+        _ => None,
+    })
+}
+
+/// HM: the right side-panel Overview is the SAME section component as the
+/// Overview popover, just at a different width. The two surfaces are rendered
+/// together so their five titles, counts, rules, row rhythm, card anatomy and
+/// one-line truncation can be compared side by side, in dark and light.
+#[test]
+fn side_panel_overview_and_popover_share_one_section_component() {
+    use goble_ui::elements::conversation_list_item::{
+        SIDEBAR_ROW_HEIGHT, SIDEBAR_ROW_RADIUS, SIDEBAR_TITLE_SIZE,
+    };
+    use goble_ui::elements::popover;
+    use goble_ui::platform::text_atlas::FontWeight;
+
+    type Label = (Vector2F, f32, FontWeight);
+    let size = vec2f(1200.0, 1400.0);
+    for light in [false, true] {
+        let mut app = AppContext::default();
+        if light {
+            app.theme = goble_ui::theme::Theme::light();
+        }
+        let (mut root, state, _dir) = app_root_for(&app);
+        seed_overview_sections(&state);
+        *state.borrow().chrome_overview_open.borrow_mut() = true;
+        let commands = render_element(&mut root, size, &app);
+        let panel = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::FillRect {
+                    rect,
+                    corner_radius,
+                    ..
+                } if (*corner_radius - popover::RADIUS).abs() < 0.01
+                    && rect.width() > 300.0
+                    && rect.width() <= popover::WIDTH + 0.5 =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .expect("the Overview popover casing");
+        let in_panel = |origin: Vector2F| {
+            origin.x >= panel.min_x()
+                && origin.x <= panel.max_x()
+                && origin.y >= panel.min_y()
+                && origin.y <= panel.max_y()
+        };
+        let labels = |text: &str| -> Vec<Label> {
+            commands
+                .iter()
+                .filter_map(|command| match command {
+                    RenderCommand::DrawText {
+                        text: drawn,
+                        origin,
+                        font_size,
+                        font_weight,
+                        ..
+                    } if drawn == text => Some((*origin, *font_size, *font_weight)),
+                    _ => None,
+                })
+                .collect()
+        };
+        // One copy comes from the popover, the other from the side panel; the
+        // popover is the copy inside the measured casing.
+        let pair = |text: &str| -> (Label, Label) {
+            let mut found = labels(text);
+            assert_eq!(
+                found.len(),
+                2,
+                "both surfaces draw {text:?}: light={light}, {found:?}"
+            );
+            found.sort_by(|left, right| left.0.x.total_cmp(&right.0.x));
+            let popover = found
+                .iter()
+                .position(|label| in_panel(label.0))
+                .unwrap_or_else(|| panic!("the popover copy of {text:?}: {found:?}"));
+            let other = if popover == 0 { 1 } else { 0 };
+            (found[popover].clone(), found[other].clone())
+        };
+
+        let surfaces = ["popover", "side panel"];
+        for title in [
+            "Workflows",
+            "Subagents",
+            "Artifacts",
+            "Side Questions",
+            "Background Tasks",
+        ] {
+            let (popover, side) = pair(title);
+            for (surface, (origin, font_size, weight)) in surfaces.into_iter().zip([popover, side])
+            {
+                assert!(
+                    (font_size - popover::SECTION_SIZE).abs() < 0.01,
+                    "the {surface} section title is the popover's {}pt: {font_size} (light={light})",
+                    popover::SECTION_SIZE
+                );
+                assert_eq!(
+                    weight,
+                    FontWeight::Medium,
+                    "the {surface} section title keeps the popover's medium weight"
+                );
+                let rule = overview_rule_above(&commands, origin);
+                let inset = origin.x - rule.min_x();
+                if surface == "popover" {
+                    // The same header inset inside its section column.
+                    let (_, side) = pair(title);
+                    let side_rule = overview_rule_above(&commands, side.0);
+                    assert!(
+                        (inset - (side.0.x - side_rule.min_x())).abs() < 0.01,
+                        "the side-panel {title:?} title keeps the popover's header inset: \
+                         {inset} vs {} (light={light})",
+                        side.0.x - side_rule.min_x()
+                    );
+                }
+            }
+        }
+
+        // The heading's count is the same 10.5pt meta line in both surfaces.
+        for (surface, (origin, _, _)) in surfaces.into_iter().zip({
+            let (popover, side) = pair("Workflows");
+            [popover, side]
+        }) {
+            let count = commands
+                .iter()
+                .filter_map(|command| match command {
+                    RenderCommand::DrawText {
+                        text,
+                        origin: at,
+                        font_size,
+                        ..
+                    } if text == "2" && (at.y - origin.y).abs() < 4.0 && at.x > origin.x => {
+                        Some(*font_size)
+                    }
+                    _ => None,
+                })
+                .min_by(|left, right| left.total_cmp(right))
+                .unwrap_or_else(|| panic!("the {surface} Workflows count: light={light}"));
+            assert!(
+                (count - popover::META_SIZE).abs() < 0.01,
+                "the {surface} section count uses the popover's {}pt meta: {count}",
+                popover::META_SIZE
+            );
+        }
+
+        // The two card rows keep the popover's 32pt/radius-12 card, 14pt label,
+        // 2pt row gap and the same header-to-row rhythm in both surfaces.
+        let (first_popover, first_side) = pair("Nightly reliability digest");
+        let (second_popover, second_side) = pair("Release readiness sweep");
+        let (header_popover, header_side) = pair("Workflows");
+        let mut paddings = Vec::new();
+        let mut section_to_row = Vec::new();
+        for (surface, first, second, header) in [
+            ("popover", first_popover, second_popover, header_popover),
+            ("side panel", first_side, second_side, header_side),
+        ] {
+            assert!(
+                (first.1 - SIDEBAR_TITLE_SIZE).abs() < 0.01,
+                "the {surface} row label is the sidebar's {}pt: {}",
+                SIDEBAR_TITLE_SIZE,
+                first.1
+            );
+            let row_gap = second.0.y - first.0.y;
+            assert!(
+                (row_gap - (SIDEBAR_ROW_HEIGHT + popover::ROW_SPACING)).abs() < 0.01,
+                "the {surface} row gap is the popover's {}pt: {row_gap} (light={light})",
+                SIDEBAR_ROW_HEIGHT + popover::ROW_SPACING
+            );
+            section_to_row.push(first.0.y - header.0.y);
+            let hovered = render_at(&mut root, &app, size, first.0 + vec2f(10.0, 10.0));
+            let card = overview_card_at(&hovered, first.0)
+                .unwrap_or_else(|| panic!("the {surface} card under the first row: light={light}"));
+            assert!(
+                (card.height() - SIDEBAR_ROW_HEIGHT).abs() < 0.01,
+                "the {surface} row is the sidebar card's 32pt: {card:?}"
+            );
+            paddings.push(first.0.x - card.min_x());
+        }
+        assert!(
+            (paddings[0] - paddings[1]).abs() < 0.01,
+            "both surfaces keep the same row padding: {paddings:?} (light={light})"
+        );
+        assert!(
+            (section_to_row[0] - section_to_row[1]).abs() < 0.01,
+            "both surfaces keep the same title-to-first-row rhythm: {section_to_row:?} (light={light})"
+        );
+
+        // The long artifact name truncates to one ellipsized line at the same
+        // 14pt title in both surfaces, and its hovered card never grows.
+        let long: Vec<(String, f32, Vector2F)> = commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText {
+                    text,
+                    origin,
+                    font_size,
+                    ..
+                } if text.starts_with("Q4 reliability review") => {
+                    Some((text.clone(), *font_size, *origin))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            long.len(),
+            2,
+            "both surfaces draw the long artifact row: light={light}"
+        );
+        for (surface, (text, font_size, origin)) in surfaces.into_iter().zip(long) {
+            assert!(
+                text.ends_with('…') && !text.contains('\n'),
+                "the {surface} truncates the long name on one line: {text:?}"
+            );
+            assert!(
+                (font_size - SIDEBAR_TITLE_SIZE).abs() < 0.01,
+                "the {surface} truncated label keeps the 14pt card title: {font_size}"
+            );
+            let hovered = render_at(&mut root, &app, size, origin + vec2f(8.0, 8.0));
+            let card = overview_card_at(&hovered, origin)
+                .unwrap_or_else(|| panic!("the {surface} long-name card: light={light}"));
+            assert!(
+                (card.height() - SIDEBAR_ROW_HEIGHT).abs() < 0.01,
+                "a long name never makes the {surface} row taller: {card:?}"
+            );
+            let radius = hovered.iter().find_map(|command| match command {
+                RenderCommand::FillRect {
+                    rect,
+                    corner_radius,
+                    ..
+                } if (*corner_radius - SIDEBAR_ROW_RADIUS).abs() < 0.01
+                    && rect.min_x() <= origin.x
+                    && rect.max_x() >= origin.x
+                    && rect.min_y() <= origin.y
+                    && rect.max_y() >= origin.y =>
+                {
+                    Some(*corner_radius)
+                }
+                _ => None,
+            });
+            assert_eq!(
+                radius,
+                Some(SIDEBAR_ROW_RADIUS),
+                "the {surface} long-name card keeps the sidebar's radius"
+            );
+        }
+    }
+}

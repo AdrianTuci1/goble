@@ -2673,23 +2673,14 @@ fn build_overview_popover_content(
     // Workflows, Subagents, Artifacts, Side Questions, Background Tasks.
     if !state.workflows.is_empty() {
         let collapsed = section_collapsed(state, OVERVIEW_WORKFLOWS_KEY);
-        let (header, action) = overview_section_header(
-            app,
-            "Workflows",
-            state.workflows.len(),
-            collapsed,
-            OVERVIEW_WORKFLOWS_KEY,
-            Rc::clone(&on_toggle_section),
-        );
-        body = body.with_child(overview_section_rule());
-        body = body.with_child(header);
-        flat.push(action);
+        let mut rows = Vec::new();
+        let mut row_actions = Vec::new();
         if !collapsed {
             for workflow in &state.workflows {
                 let on_workflows = actions.on_workflows.clone();
                 let run: Rc<RefCell<dyn FnMut()>> =
                     Rc::new(RefCell::new(move || (on_workflows.borrow_mut())()));
-                let selected = Some(flat.len()) == highlight;
+                let selected = Some(flat.len() + row_actions.len() + 1) == highlight;
                 let (row, action) = overview_action_card(
                     app,
                     "workflow",
@@ -2700,10 +2691,23 @@ fn build_overview_popover_content(
                     true,
                     Rc::clone(&on_close),
                 );
-                body = body.with_child(row);
-                flat.push(action);
+                rows.push(row);
+                row_actions.push(action);
             }
         }
+        let (block, action) = overview_section_block(
+            app,
+            state,
+            "Workflows",
+            state.workflows.len(),
+            OVERVIEW_WORKFLOWS_KEY,
+            Rc::clone(&on_toggle_section),
+            rows,
+            None,
+        );
+        body = body.with_child(block);
+        flat.push(action);
+        flat.extend(row_actions);
     }
 
     let mut subagents: Vec<_> = state
@@ -2718,17 +2722,9 @@ fn build_overview_popover_content(
     });
     if state.overview_section_enabled("Subagents") && !subagents.is_empty() {
         let collapsed = section_collapsed(state, OVERVIEW_SUBAGENTS_KEY);
-        let (header, action) = overview_section_header(
-            app,
-            "Subagents",
-            subagents.len(),
-            collapsed,
-            OVERVIEW_SUBAGENTS_KEY,
-            Rc::clone(&on_toggle_section),
-        );
-        body = body.with_child(overview_section_rule());
-        body = body.with_child(header);
-        flat.push(action);
+        let total = subagents.len();
+        let mut rows = Vec::new();
+        let mut row_actions = Vec::new();
         if !collapsed {
             for subagent in subagents {
                 let label = if subagent.description.trim().is_empty() {
@@ -2741,7 +2737,7 @@ fn build_overview_popover_content(
                 let run: Rc<RefCell<dyn FnMut()>> = Rc::new(RefCell::new(move || {
                     (on_open.borrow_mut())(active, child.clone())
                 }));
-                let selected = Some(flat.len()) == highlight;
+                let selected = Some(flat.len() + row_actions.len() + 1) == highlight;
                 let (row, action) = overview_action_card(
                     app,
                     "message-plus-square",
@@ -2752,27 +2748,31 @@ fn build_overview_popover_content(
                     true,
                     Rc::clone(&on_close),
                 );
-                body = body.with_child(row);
-                flat.push(action);
+                rows.push(row);
+                row_actions.push(action);
             }
         }
+        let (block, action) = overview_section_block(
+            app,
+            state,
+            "Subagents",
+            total,
+            OVERVIEW_SUBAGENTS_KEY,
+            Rc::clone(&on_toggle_section),
+            rows,
+            None,
+        );
+        body = body.with_child(block);
+        flat.push(action);
+        flat.extend(row_actions);
     }
 
     let artifacts = &state.artifacts;
     if state.overview_section_enabled("Artifacts") && !artifacts.is_empty() {
         let collapsed = section_collapsed(state, OVERVIEW_ARTIFACTS_KEY);
         let total = artifacts.len();
-        let (header, action) = overview_section_header(
-            app,
-            "Artifacts",
-            total,
-            collapsed,
-            OVERVIEW_ARTIFACTS_KEY,
-            Rc::clone(&on_toggle_section),
-        );
-        body = body.with_child(overview_section_rule());
-        body = body.with_child(header);
-        flat.push(action);
+        let mut rows = Vec::new();
+        let mut row_actions = Vec::new();
         if !collapsed {
             for artifact in artifacts.iter().take(4.min(total)) {
                 let on_open = actions.on_open_artifact.clone();
@@ -2783,7 +2783,7 @@ fn build_overview_popover_content(
                     .map(|plan| format!("{}/{}", plan.done_count(), plan.total()));
                 let run: Rc<RefCell<dyn FnMut()>> =
                     Rc::new(RefCell::new(move || (on_open.borrow_mut())(path.clone())));
-                let selected = Some(flat.len()) == highlight;
+                let selected = Some(flat.len() + row_actions.len() + 1) == highlight;
                 let (row, action) = overview_action_card(
                     app,
                     if artifact.plan.is_some() {
@@ -2798,35 +2798,39 @@ fn build_overview_popover_content(
                     true,
                     Rc::clone(&on_close),
                 );
-                body = body.with_child(row);
-                flat.push(action);
-            }
-            if total > 4 {
-                body = body.with_child(overview_section_see_all(
-                    app,
-                    state,
-                    OVERVIEW_ARTIFACTS_SEE_ALL,
-                    actions.on_open_overview_section_page.clone(),
-                ));
+                rows.push(row);
+                row_actions.push(action);
             }
         }
+        let see_all = (total > 4).then(|| {
+            overview_section_see_all(
+                app,
+                state,
+                OVERVIEW_ARTIFACTS_SEE_ALL,
+                actions.on_open_overview_section_page.clone(),
+            )
+        });
+        let (block, action) = overview_section_block(
+            app,
+            state,
+            "Artifacts",
+            total,
+            OVERVIEW_ARTIFACTS_KEY,
+            Rc::clone(&on_toggle_section),
+            rows,
+            see_all,
+        );
+        body = body.with_child(block);
+        flat.push(action);
+        flat.extend(row_actions);
     }
 
     if state.overview_section_enabled("Side Questions") && !state.side_questions.is_empty() {
         let collapsed = section_collapsed(state, OVERVIEW_SIDE_QUESTIONS_KEY);
         let total = state.side_questions.len();
         let first = if total <= 4 { 0 } else { total - 4 };
-        let (header, action) = overview_section_header(
-            app,
-            "Side Questions",
-            total,
-            collapsed,
-            OVERVIEW_SIDE_QUESTIONS_KEY,
-            Rc::clone(&on_toggle_section),
-        );
-        body = body.with_child(overview_section_rule());
-        body = body.with_child(header);
-        flat.push(action);
+        let mut rows = Vec::new();
+        let mut row_actions = Vec::new();
         if !collapsed {
             for question in &state.side_questions[first..] {
                 let on_side_tab = actions.on_side_tab.clone();
@@ -2834,7 +2838,7 @@ fn build_overview_popover_content(
                 let run: Rc<RefCell<dyn FnMut()>> = Rc::new(RefCell::new(move || {
                     (on_side_tab.borrow_mut())(SideTabAction::Add(SideTabKind::Agent))
                 }));
-                let selected = Some(flat.len()) == highlight;
+                let selected = Some(flat.len() + row_actions.len() + 1) == highlight;
                 let (row, action) = overview_action_card(
                     app,
                     "side-question",
@@ -2845,18 +2849,31 @@ fn build_overview_popover_content(
                     true,
                     Rc::clone(&on_close),
                 );
-                body = body.with_child(row);
-                flat.push(action);
-            }
-            if total > 4 {
-                body = body.with_child(overview_section_see_all(
-                    app,
-                    state,
-                    OVERVIEW_SIDE_QUESTIONS_SEE_ALL,
-                    actions.on_open_overview_section_page.clone(),
-                ));
+                rows.push(row);
+                row_actions.push(action);
             }
         }
+        let see_all = (total > 4).then(|| {
+            overview_section_see_all(
+                app,
+                state,
+                OVERVIEW_SIDE_QUESTIONS_SEE_ALL,
+                actions.on_open_overview_section_page.clone(),
+            )
+        });
+        let (block, action) = overview_section_block(
+            app,
+            state,
+            "Side Questions",
+            total,
+            OVERVIEW_SIDE_QUESTIONS_KEY,
+            Rc::clone(&on_toggle_section),
+            rows,
+            see_all,
+        );
+        body = body.with_child(block);
+        flat.push(action);
+        flat.extend(row_actions);
     }
 
     let tasks: Vec<_> = state
@@ -2873,17 +2890,8 @@ fn build_overview_popover_content(
         let collapsed = section_collapsed(state, OVERVIEW_TASKS_KEY);
         let total = tasks.len();
         let first = if total <= 4 { 0 } else { total - 4 };
-        let (header, action) = overview_section_header(
-            app,
-            "Background Tasks",
-            total,
-            collapsed,
-            OVERVIEW_TASKS_KEY,
-            Rc::clone(&on_toggle_section),
-        );
-        body = body.with_child(overview_section_rule());
-        body = body.with_child(header);
-        flat.push(action);
+        let mut rows = Vec::new();
+        let mut row_actions = Vec::new();
         if !collapsed {
             for task in &tasks[first..] {
                 let text = task.description.to_ascii_lowercase();
@@ -2903,7 +2911,7 @@ fn build_overview_popover_content(
                 let run: Rc<RefCell<dyn FnMut()>> = Rc::new(RefCell::new(move || {
                     (on_side_tab.borrow_mut())(SideTabAction::Add(SideTabKind::TaskOutput))
                 }));
-                let selected = Some(flat.len()) == highlight;
+                let selected = Some(flat.len() + row_actions.len() + 1) == highlight;
                 let (row, action) = overview_action_card(
                     app,
                     icon,
@@ -2914,18 +2922,31 @@ fn build_overview_popover_content(
                     true,
                     Rc::clone(&on_close),
                 );
-                body = body.with_child(row);
-                flat.push(action);
-            }
-            if total > 4 {
-                body = body.with_child(overview_section_see_all(
-                    app,
-                    state,
-                    OVERVIEW_TASKS_SEE_ALL,
-                    actions.on_open_overview_section_page.clone(),
-                ));
+                rows.push(row);
+                row_actions.push(action);
             }
         }
+        let see_all = (total > 4).then(|| {
+            overview_section_see_all(
+                app,
+                state,
+                OVERVIEW_TASKS_SEE_ALL,
+                actions.on_open_overview_section_page.clone(),
+            )
+        });
+        let (block, action) = overview_section_block(
+            app,
+            state,
+            "Background Tasks",
+            total,
+            OVERVIEW_TASKS_KEY,
+            Rc::clone(&on_toggle_section),
+            rows,
+            see_all,
+        );
+        body = body.with_child(block);
+        flat.push(action);
+        flat.extend(row_actions);
     }
 
     let scroll = Scrollable::new(body.finish(), Axis::Vertical)
@@ -3512,19 +3533,15 @@ fn build_overview_content(
         rows = rows.with_child(row);
     }
 
+    let on_toggle_section = actions.on_toggle_section.clone();
     let mut sections = Flex::column()
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .with_spacing(4.0);
+        .with_spacing(popover::ROW_SPACING);
 
-    // HK: the same five live sections and the same rule-before-section rule
-    // as the Overview popover, in the same order. A section with nothing to
-    // show is never built, so neither its rule nor its title is drawn.
-    let section_header_at = |title: &str, count: usize| {
-        Container::new(section_header(app, title, count))
-            .with_padding(EdgeInsets::new(12.0, 8.0, 0.0, 0.0))
-            .finish()
-    };
-
+    // HM: the same five live sections, built by the same component as the
+    // Overview popover, in the same order and on the same row rhythm. A
+    // section with nothing to show is never built, so neither its rule nor
+    // its title is drawn, and folding one surface folds the other.
     if !state.workflows.is_empty() {
         let mut rows: Vec<Box<dyn Element>> = Vec::new();
         for workflow in &state.workflows {
@@ -3538,35 +3555,59 @@ fn build_overview_content(
                 move || (on_workflows.borrow_mut())(),
             ));
         }
-        sections = sections.with_child(overview_section_block(
-            section_header_at("Workflows", state.workflows.len()),
+        let (block, _) = overview_section_block(
+            app,
+            state,
+            "Workflows",
+            state.workflows.len(),
+            OVERVIEW_WORKFLOWS_KEY,
+            Rc::clone(&on_toggle_section),
             rows,
-        ));
+            None,
+        );
+        sections = sections.with_child(block);
     }
 
-    let subagents: Vec<_> = pane
+    let mut subagents: Vec<_> = pane
         .map(|pane| pane.sub_agents.values().cloned().collect())
         .unwrap_or_default();
+    subagents.sort_by(|left, right| {
+        left.description
+            .cmp(&right.description)
+            .then_with(|| left.child_id.cmp(&right.child_id))
+    });
     if !subagents.is_empty() {
+        let total = subagents.len();
         let mut rows: Vec<Box<dyn Element>> = Vec::new();
         for row in &subagents {
             let open = actions.on_open_sub_agent.clone();
             let active = state.active_pane_id;
             let child = row.child_id.clone();
-            let (mark, token) = row.status_affordance();
             let title = if row.description.trim().is_empty() {
                 row.subagent_type.clone()
             } else {
                 row.description.clone()
             };
-            rows.push(overview_mark_card(app, mark, token, title, move || {
-                (open.borrow_mut())(active, child.clone())
-            }));
+            rows.push(overview_icon_card(
+                app,
+                "message-plus-square",
+                title,
+                None,
+                false,
+                move || (open.borrow_mut())(active, child.clone()),
+            ));
         }
-        sections = sections.with_child(overview_section_block(
-            section_header_at("Subagents", subagents.len()),
+        let (block, _) = overview_section_block(
+            app,
+            state,
+            "Subagents",
+            total,
+            OVERVIEW_SUBAGENTS_KEY,
+            Rc::clone(&on_toggle_section),
             rows,
-        ));
+            None,
+        );
+        sections = sections.with_child(block);
     }
 
     // The conversation's real Markdown documents. A zero-item section is
@@ -3594,18 +3635,25 @@ fn build_overview_content(
                 move || (on_open.borrow_mut())(path.clone()),
             ));
         }
-        if total > 4 {
-            rows.push(overview_section_see_all(
+        let see_all = (total > 4).then(|| {
+            overview_section_see_all(
                 app,
                 state,
                 OVERVIEW_ARTIFACTS_SEE_ALL,
                 actions.on_open_overview_section_page.clone(),
-            ));
-        }
-        sections = sections.with_child(overview_section_block(
-            section_header_at("Artifacts", total),
+            )
+        });
+        let (block, _) = overview_section_block(
+            app,
+            state,
+            "Artifacts",
+            total,
+            OVERVIEW_ARTIFACTS_KEY,
+            Rc::clone(&on_toggle_section),
             rows,
-        ));
+            see_all,
+        );
+        sections = sections.with_child(block);
     }
 
     // 639/640/1423: the side-panel Agent conversation's real questions. The
@@ -3628,18 +3676,25 @@ fn build_overview_content(
                 move || (on_side_tab.borrow_mut())(SideTabAction::Add(SideTabKind::Agent)),
             ));
         }
-        if total > 4 {
-            rows.push(overview_section_see_all(
+        let see_all = (total > 4).then(|| {
+            overview_section_see_all(
                 app,
                 state,
                 OVERVIEW_SIDE_QUESTIONS_SEE_ALL,
                 actions.on_open_overview_section_page.clone(),
-            ));
-        }
-        sections = sections.with_child(overview_section_block(
-            section_header_at("Side Questions", total),
+            )
+        });
+        let (block, _) = overview_section_block(
+            app,
+            state,
+            "Side Questions",
+            total,
+            OVERVIEW_SIDE_QUESTIONS_KEY,
+            Rc::clone(&on_toggle_section),
             rows,
-        ));
+            see_all,
+        );
+        sections = sections.with_child(block);
     }
 
     // 639/1423: the active pane's actual running tasks, on the same card
@@ -3685,18 +3740,25 @@ fn build_overview_content(
                 move || (on_side_tab.borrow_mut())(SideTabAction::Add(SideTabKind::TaskOutput)),
             ));
         }
-        if total > 4 {
-            rows.push(overview_section_see_all(
+        let see_all = (total > 4).then(|| {
+            overview_section_see_all(
                 app,
                 state,
                 OVERVIEW_TASKS_SEE_ALL,
                 actions.on_open_overview_section_page.clone(),
-            ));
-        }
-        sections = sections.with_child(overview_section_block(
-            section_header_at("Background Tasks", total),
+            )
+        });
+        let (block, _) = overview_section_block(
+            app,
+            state,
+            "Background Tasks",
+            total,
+            OVERVIEW_TASKS_KEY,
+            Rc::clone(&on_toggle_section),
             rows,
-        ));
+            see_all,
+        );
+        sections = sections.with_child(block);
     }
 
     // 641: the search field and kebab are the pinned header; everything below
@@ -4919,45 +4981,40 @@ fn overview_icon_card(
     overview_card_row(row.finish(), selected, on_click)
 }
 
-fn overview_mark_card(
-    app: &AppContext,
-    mark: &str,
-    token: ColorToken,
-    title: String,
-    on_click: impl FnMut() + 'static,
-) -> Box<dyn Element> {
-    let row = Flex::row()
-        .with_main_axis_size(MainAxisSize::Max)
-        .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_spacing(SIDEBAR_LABEL_GAP)
-        .with_child(
-            Text::new(mark)
-                .with_font_size(11.0)
-                .with_theme_color(token, app)
-                .finish(),
-        )
-        .with_child(overview_card_title(app, title))
-        .finish();
-    overview_card_row(row, false, on_click)
-}
-
-/// 1423: a section block, with the sidebar's row gap between cards and the
-/// group gap above/below the whole block. HK: every block opens with the
-/// section's horizontal rule; the builder is only called for a section that
-/// has content, so an empty section draws neither rule, title nor rows.
+/// 1423/HM: one live Overview section, built by BOTH the popover and the right
+/// side panel. The block is the same component at either width: the section's
+/// horizontal rule, its muted-until-hovered title and count, then the
+/// sidebar-card rows and the optional "See all" on the popover's own 2 pt grid.
+/// A section with no content is never built, so an empty section draws neither
+/// rule, title nor rows. The fold lives in the shared `collapsed_sections`
+/// cell, so a section folded in one surface is folded in the other.
 fn overview_section_block(
-    header: Box<dyn Element>,
+    app: &AppContext,
+    state: &UiSnapshot,
+    label: &str,
+    count: usize,
+    collapse_key: &'static str,
+    on_toggle: Rc<RefCell<dyn FnMut(String)>>,
     rows: Vec<Box<dyn Element>>,
-) -> Box<dyn Element> {
+    see_all: Option<Box<dyn Element>>,
+) -> (Box<dyn Element>, OverviewAction) {
+    let collapsed = section_collapsed(state, collapse_key);
+    let (header, action) =
+        overview_section_header(app, label, count, collapsed, collapse_key, on_toggle);
     let mut block = Flex::column()
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .with_spacing(SIDEBAR_ROW_GAP)
+        .with_spacing(popover::ROW_SPACING)
         .with_child(overview_section_rule())
         .with_child(header);
-    for row in rows {
-        block = block.with_child(row);
+    if !collapsed {
+        for row in rows {
+            block = block.with_child(row);
+        }
+        if let Some(see_all) = see_all {
+            block = block.with_child(see_all);
+        }
     }
-    block.finish()
+    (block.finish(), action)
 }
 
 fn overview_section_see_all(

@@ -242,9 +242,11 @@ fn main() -> anyhow::Result<()> {
         println!("wrote {}", hover_path.display());
 
         // The command body, scrolled to its middle under the sticky header.
+        // `row_007` is visible both before the first scroll and after it (the
+        // body scroll state is process-wide), so both theme passes locate it.
         let (mut command, _) = seeded_view(&app, &desktop, &root, command_calls(), true);
         let probe = raster::render_commands(&mut command, window(), &app);
-        let line = origin_of(&probe, "test pane::row_005").expect("the output is drawn");
+        let line = origin_of(&probe, "test pane::row_007").expect("the output is drawn");
         let mut event_ctx = goble_ui::elements::EventContext::default();
         command.dispatch_event(
             &DispatchedEvent::MouseMove {

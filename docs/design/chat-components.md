@@ -187,8 +187,8 @@ command header.
 **Preview evidence:** `docs/design/previews/tool-row-file-hidden-{dark,light}.png`
 (the compact file row is verb-only; the expanded detail carries the full path
 and the file content),
-`tool-action-long-{dark,light}.png` (a long file detail clipped in the compact
-row, the full path/content in the detail),
+`tool-action-long-{dark,light}.png` (a very long file path stays in the
+expanded detail while the compact row remains `Read file`),
 `tool-action-detail-{dark,light}.png` (command header, output, exit code and
 status footer with no section captions),
 `tool-action-mapping-{dark,light}.png` (per-family ACTION rows: verb-only file

@@ -333,9 +333,7 @@ pub fn render_page_content_with(
     let section_count = model.sections.len();
     for (index, section) in model.sections.iter().enumerate() {
         if model.body == PageBody::Models && section.id == "models" {
-            children.push(super::pages::render_models_section(
-                app, settings, actions,
-            ));
+            children.push(super::pages::render_models_section(app, settings, actions));
             // The generic model row is still one focus stop per row; keep the
             // shared slot in step for the sections below the custom list.
             slot += section

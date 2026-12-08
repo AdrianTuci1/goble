@@ -16,9 +16,10 @@ use goble_ui::elements::settings::{
 };
 use goble_ui::elements::{
     AppContext, Border, ConstrainedBox, Container, CrossAxisAlignment, Dialog, Divider, EdgeInsets,
-    Element, Empty, EventContext, Expanded, Fill, Flex, Icon, LayoutContext, MainAxisAlignment,
-    MainAxisSize, PaintContext, Point, PopupMenu, PopupMenuItem, PopupMenuPosition, Scrollable,
-    HoverRow, SizeConstraint, Spacer, Stack, Text, Tooltip, TooltipPosition, TopbarButton,
+    Element, Empty, EventContext, Expanded, Fill, Flex, HoverRow, Icon, LayoutContext,
+    MainAxisAlignment, MainAxisSize, PaintContext, Point, PopupMenu, PopupMenuItem,
+    PopupMenuPosition, Scrollable, SizeConstraint, Spacer, Stack, Text, Tooltip, TooltipPosition,
+    TopbarButton,
 };
 use goble_ui::event::DispatchedEvent;
 use goble_ui::geometry::{rectf, vec2f, Vector2F};
@@ -63,9 +64,7 @@ pub fn build_environment_dialog(
         .with_open(true)
         .with_width(530.0)
         .with_close_on_escape(true)
-        .with_on_close(move || {
-            (dispatch.borrow_mut())(SettingsAction::EnvCloseModal)
-        })
+        .with_on_close(move || (dispatch.borrow_mut())(SettingsAction::EnvCloseModal))
         .finish()
 }
 
@@ -101,9 +100,7 @@ pub fn build_model_dialog(
         .with_open(true)
         .with_width(560.0)
         .with_close_on_escape(true)
-        .with_on_close(move || {
-            (dispatch.borrow_mut())(SettingsAction::RequestCloseModel)
-        })
+        .with_on_close(move || (dispatch.borrow_mut())(SettingsAction::RequestCloseModel))
         .finish()
 }
 
@@ -385,10 +382,19 @@ impl Element for LeftRoundedFill {
         let size = self.size.unwrap_or(Vector2F::zero());
         let fill = self.fill;
         if let Some(renderer) = ctx.renderer.as_mut() {
-            renderer.fill_rounded_rect(rectf(origin.x, origin.y, size.x, size.y), fill, self.radius);
+            renderer.fill_rounded_rect(
+                rectf(origin.x, origin.y, size.x, size.y),
+                fill,
+                self.radius,
+            );
             // Cancel the right-hand rounding with a square strip.
             renderer.fill_rect(
-                rectf(origin.x + size.x - self.radius, origin.y, self.radius, size.y),
+                rectf(
+                    origin.x + size.x - self.radius,
+                    origin.y,
+                    self.radius,
+                    size.y,
+                ),
                 fill,
             );
         }

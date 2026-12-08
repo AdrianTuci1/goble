@@ -700,6 +700,226 @@ fn the_model_form_probes_before_saving() {
     let _: &SettingsUiState = &state.settings;
 }
 
+/// HG 1605: the Models list is drawn with the Environment page's own list
+/// primitives — the 16/600 heading, count badge, blue "+ Add model" action,
+/// the radius-14 one-casing card and the trailing icon actions. No bespoke
+/// model list geometry.
+#[test]
+fn the_models_list_reuses_the_environment_list_geometry() {
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    let app = AppContext::default();
+    let state = fixture.state.borrow();
+    let actions = fixture.actions();
+    let mut section = pages::render_models_section(&app, &state.settings, &actions);
+    let commands = render_element(&mut section, vec2f(900.0, 800.0), &app);
+
+    let texts: Vec<(String, f32)> = commands
+        .iter()
+        .filter_map(|command| match command {
+            goble_ui::render::RenderCommand::DrawText {
+                text, font_size, ..
+            } => Some((text.clone(), *font_size)),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts
+            .iter()
+            .any(|(text, size)| text == "Models" && (*size - 16.0).abs() < 0.01),
+        "the Models heading is the 16pt section heading: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|(text, _)| text == "1"),
+        "the heading carries the row-count badge: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|(text, _)| text == "+ Add model"),
+        "the heading carries the blue add action: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|(text, _)| text == "Seeded Model"),
+        "the saved model row is drawn: {texts:?}"
+    );
+    // The same radius-14 card casing Environment's list uses.
+    assert!(
+        commands.iter().any(|command| matches!(
+            command,
+            goble_ui::render::RenderCommand::StrokeRect {
+                width, corner_radius, ..
+            } if (*width - 1.0).abs() < 0.01 && (*corner_radius - 14.0).abs() < 0.01
+        )),
+        "the model list is the Environment radius-14 card"
+    );
+    // The row actions are icons (test/edit/delete), not the old text buttons.
+    let icons: Vec<String> = commands
+        .iter()
+        .filter_map(|command| match command {
+            goble_ui::render::RenderCommand::DrawIcon { name, .. } => Some(name.clone()),
+            _ => None,
+        })
+        .collect();
+    for icon in ["plug", "edit", "trash-02"] {
+        assert!(
+            icons.iter().any(|name| name == icon),
+            "row icon {icon}: {icons:?}"
+        );
+    }
+}
+
+/// HG 1606-1607: Add model is a centred modal over the settings sheet, not a
+/// right-side form. Its fields are the same `ModelForm` fields, validation
+/// leaves it open with the error inline, and a successful add closes it.
+#[test]
+fn add_model_is_a_centered_modal_with_inline_validation_and_save() {
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    fixture.dispatch(SettingsAction::NewModel);
+    {
+        let state = fixture.state.borrow();
+        assert!(matches!(state.settings.form, Some(SettingsForm::Model(_))));
+        assert_eq!(state.settings.region, SettingsRegion::Sheet);
+        assert!(
+            pages::side_sheet_section(&state.settings).is_none(),
+            "the model form is never rendered in the right side sheet"
+        );
+        assert!(pages::form_section(&state.settings).is_some());
+    }
+
+    // Open: title, fields and Cancel/Add footer are drawn by the modal.
+    let app = AppContext::default();
+    let state = fixture.state.borrow();
+    let actions = fixture.actions();
+    let mut modal = pages::render_model_modal(&app, &state.settings, &actions);
+    let commands = render_element(&mut modal, vec2f(560.0, 1000.0), &app);
+    let texts: Vec<String> = commands
+        .iter()
+        .filter_map(|command| match command {
+            goble_ui::render::RenderCommand::DrawText { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    for needle in ["Add model", "Slug", "Model id", "Base URL", "Cancel"] {
+        assert!(
+            texts.iter().any(|text| text == needle),
+            "the modal draws {needle:?}: {texts:?}"
+        );
+    }
+
+    // Validation: an empty slug keeps the modal open and shows the error in it.
+    drop(state);
+    fixture.dispatch(SettingsAction::SaveModelForm);
+    {
+        let state = fixture.state.borrow();
+        assert!(matches!(state.settings.form, Some(SettingsForm::Model(_))));
+        assert!(
+            state
+                .settings
+                .status
+                .as_ref()
+                .is_some_and(|(kind, _)| *kind == StatusKind::Error),
+            "an empty slug is a validation error"
+        );
+        let actions = fixture.actions();
+        let mut modal = pages::render_model_modal(&app, &state.settings, &actions);
+        let commands = render_element(&mut modal, vec2f(560.0, 1000.0), &app);
+        let texts: Vec<String> = commands
+            .iter()
+            .filter_map(|command| match command {
+                goble_ui::render::RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.iter().any(|text| text.contains("needs a slug")),
+            "the modal shows the validation error: {texts:?}"
+        );
+    }
+
+    // Saving a valid draft closes the modal and writes the model table.
+    for action in [
+        SettingsAction::ModelFormText {
+            field: crate::ui::settings::state::ModelFormField::Slug,
+            value: "modal-model".to_string(),
+        },
+        SettingsAction::ModelFormText {
+            field: crate::ui::settings::state::ModelFormField::BaseUrl,
+            value: "https://modal.example.invalid".to_string(),
+        },
+        SettingsAction::ModelFormText {
+            field: crate::ui::settings::state::ModelFormField::ApiKey,
+            value: "sk-modal".to_string(),
+        },
+        SettingsAction::SaveModelForm,
+    ] {
+        fixture.dispatch(action);
+    }
+    let state = fixture.state.borrow();
+    assert!(state.settings.form.is_none(), "Save closes the modal");
+    drop(state);
+    let text = fixture.text();
+    assert!(text.contains("[model.modal-model]"), "{text}");
+    assert!(
+        text.contains("base_url = \"https://modal.example.invalid\""),
+        "{text}"
+    );
+}
+
+/// HG 1606: dismissing a clean overlay closes it; a dirty one asks before
+/// discarding, and Escape/outside press come through the same request.
+#[test]
+fn dismissing_a_dirty_model_overlay_confirms_before_discarding() {
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    fixture.dispatch(SettingsAction::NewModel);
+    fixture.dispatch(SettingsAction::RequestCloseModel);
+    assert!(
+        fixture.state.borrow().settings.form.is_none(),
+        "a clean Add model closes without a prompt"
+    );
+
+    fixture.dispatch(SettingsAction::NewModel);
+    fixture.dispatch(SettingsAction::ModelFormText {
+        field: crate::ui::settings::state::ModelFormField::Slug,
+        value: "dirty".to_string(),
+    });
+    fixture.dispatch(SettingsAction::RequestCloseModel);
+    {
+        let state = fixture.state.borrow();
+        let Some(SettingsForm::Model(form)) = state.settings.form.as_ref() else {
+            panic!("the dirty form stays open behind the confirmation");
+        };
+        assert!(form.dirty);
+        assert!(form.confirm_discard);
+        let app = AppContext::default();
+        let actions = fixture.actions();
+        let mut modal = pages::render_model_modal(&app, &state.settings, &actions);
+        let commands = render_element(&mut modal, vec2f(560.0, 600.0), &app);
+        let texts: Vec<String> = commands
+            .iter()
+            .filter_map(|command| match command {
+                goble_ui::render::RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.iter().any(|text| text == "Discard changes?"),
+            "the discard confirmation is up: {texts:?}"
+        );
+    }
+    // A second request keeps editing (the form is not discarded).
+    fixture.dispatch(SettingsAction::RequestCloseModel);
+    assert!(
+        fixture.state.borrow().settings.form.is_some(),
+        "Keep editing returns to the form"
+    );
+    // Dismiss again and explicitly discard.
+    fixture.dispatch(SettingsAction::RequestCloseModel);
+    fixture.dispatch(SettingsAction::CancelForm);
+    assert!(
+        fixture.state.borrow().settings.form.is_none(),
+        "Discard closes the overlay without writing"
+    );
+    assert!(!fixture.text().contains("dirty"));
+}
+
 // ---------------------------------------------------------------------------
 // Owner follow-up: compact header + X, provider accounts, collapsible CLIs,
 // the colour picker/preset list and the side-sheet forms.

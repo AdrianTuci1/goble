@@ -16,14 +16,18 @@
 use goble_core::config::{ConfigFile, HarnessView, ModelView};
 use goble_core::harness::HarnessStatus;
 
-use goble_ui::elements::{Container, CrossAxisAlignment, Divider, Element, Flex, MainAxisAlignment, Text};
+use goble_ui::elements::{
+    Container, CrossAxisAlignment, Divider, Element, Flex, MainAxisAlignment, Text,
+};
 use goble_ui::platform::text_atlas::FontWeight;
 use goble_ui::theme::ColorToken;
 
 use super::super::fields;
 use super::super::model::{ActionModel, PageBody, PageModel, RowModel, SectionModel};
 use super::super::state::{HarnessForm, SettingsAction, SettingsUiState, StatusKind};
-use super::environment::{action_button, action_row, card, empty_card, gap, icon_button, muted_line, section_header};
+use super::environment::{
+    action_button, action_row, card, empty_card, gap, icon_button, muted_line, section_header,
+};
 use super::{add_action, problem_section};
 
 pub fn page(state: &SettingsUiState) -> PageModel {
@@ -111,12 +115,7 @@ pub fn render_models_section(
     actions: &super::super::state::SettingsActions,
 ) -> Box<dyn Element> {
     let models = settings.models();
-    let action = action_button(
-        app,
-        "+ Add model",
-        SettingsAction::NewModel,
-        actions,
-    );
+    let action = action_button(app, "+ Add model", SettingsAction::NewModel, actions);
     let mut children: Vec<Box<dyn Element>> = vec![
         section_header(app, "Models", models.len(), action),
         gap(8.0),
@@ -151,7 +150,14 @@ fn model_row_env(
     model: &ModelView,
     actions: &super::super::state::SettingsActions,
 ) -> Box<dyn Element> {
-    let mut detail = format!("{} · {}", model.model_id, model.base_url.as_deref().unwrap_or("provider default endpoint"));
+    let mut detail = format!(
+        "{} · {}",
+        model.model_id,
+        model
+            .base_url
+            .as_deref()
+            .unwrap_or("provider default endpoint")
+    );
     if model.is_default {
         detail.push_str(" · default");
     }
@@ -1085,6 +1091,17 @@ pub fn render_model_modal(
         model_modal_title(app, &title, actions),
         gap(12.0),
         muted_line(app, "Saved as one model table in config.toml."),
+    ];
+    if let Some((StatusKind::Error, text)) = settings.status.as_ref() {
+        children.push(gap(10.0));
+        children.push(
+            Text::new(text.clone())
+                .with_font_size(12.0)
+                .with_color(app.theme.color(ColorToken::Error))
+                .finish(),
+        );
+    }
+    children.extend([
         gap(18.0),
         model_field_block(
             app,
@@ -1207,7 +1224,7 @@ pub fn render_model_modal(
             super::super::state::ModelFormToggle::SetDefault,
             form.set_default,
         ),
-    ];
+    ]);
     if let Some((kind, text)) = form.probe.as_ref() {
         children.push(gap(10.0));
         let token = match kind {
@@ -1235,8 +1252,7 @@ pub fn render_model_modal(
         app.theme.color(ColorToken::Surface),
     ))
     .with_border(
-        goble_ui::elements::Border::all(1.0)
-            .with_border_color(app.theme.color(ColorToken::Border)),
+        goble_ui::elements::Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)),
     )
     .with_corner_radius(16.0)
     .finish()
@@ -1268,9 +1284,7 @@ fn model_modal_title(
                     .finish(),
             )
             .with_size(goble_ui::geometry::vec2f(26.0, 26.0))
-            .with_on_click(move || {
-                (dispatch.borrow_mut())(SettingsAction::RequestCloseModel)
-            })
+            .with_on_click(move || (dispatch.borrow_mut())(SettingsAction::RequestCloseModel))
             .finish(),
         )
         .finish()
@@ -1367,7 +1381,10 @@ fn model_toggle_row(
     let dispatch = actions.dispatch.clone();
     let toggle = goble_ui::elements::settings::SettingsToggle::new(value)
         .with_on_change(move || {
-            (dispatch.borrow_mut())(SettingsAction::ModelFormToggle { field, value: !value });
+            (dispatch.borrow_mut())(SettingsAction::ModelFormToggle {
+                field,
+                value: !value,
+            });
         })
         .finish();
     let labels = Flex::column()
@@ -1405,9 +1422,7 @@ fn model_footer(
     let save_dispatch = actions.dispatch.clone();
     let cancel = goble_ui::elements::settings::SettingsButton::new("Cancel")
         .with_height(32.0)
-        .with_on_click(move || {
-            (cancel_dispatch.borrow_mut())(SettingsAction::RequestCloseModel)
-        })
+        .with_on_click(move || (cancel_dispatch.borrow_mut())(SettingsAction::RequestCloseModel))
         .finish();
     let save = goble_ui::elements::settings::SettingsButton::new(if editing {
         "Save changes"
@@ -1418,9 +1433,7 @@ fn model_footer(
     .with_height(32.0)
     .with_fill(app.theme.color(ColorToken::Accent))
     .with_ink(goble_ui::color::ColorU::new(0xff, 0xff, 0xff, 0xff))
-    .with_on_click(move || {
-        (save_dispatch.borrow_mut())(SettingsAction::SaveModelForm)
-    })
+    .with_on_click(move || (save_dispatch.borrow_mut())(SettingsAction::SaveModelForm))
     .finish();
     Flex::row()
         .with_main_axis_size(goble_ui::elements::MainAxisSize::Max)
@@ -1440,18 +1453,14 @@ fn render_discard_confirm(
     let discard_dispatch = actions.dispatch.clone();
     let keep = goble_ui::elements::settings::SettingsButton::new("Keep editing")
         .with_height(32.0)
-        .with_on_click(move || {
-            (keep_dispatch.borrow_mut())(SettingsAction::RequestCloseModel)
-        })
+        .with_on_click(move || (keep_dispatch.borrow_mut())(SettingsAction::RequestCloseModel))
         .finish();
     let discard = goble_ui::elements::settings::SettingsButton::new("Discard")
         .primary()
         .with_height(32.0)
         .with_fill(goble_ui::color::ColorU::new(0xde, 0x55, 0x55, 0xff))
         .with_ink(goble_ui::color::ColorU::new(0xff, 0xff, 0xff, 0xff))
-        .with_on_click(move || {
-            (discard_dispatch.borrow_mut())(SettingsAction::CancelForm)
-        })
+        .with_on_click(move || (discard_dispatch.borrow_mut())(SettingsAction::CancelForm))
         .finish();
     Container::new(
         Flex::column()
@@ -1489,8 +1498,7 @@ fn render_discard_confirm(
         app.theme.color(ColorToken::Surface),
     ))
     .with_border(
-        goble_ui::elements::Border::all(1.0)
-            .with_border_color(app.theme.color(ColorToken::Border)),
+        goble_ui::elements::Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)),
     )
     .with_corner_radius(16.0)
     .finish()

@@ -1205,3 +1205,128 @@ pub(super) fn right_click(root: &mut Box<dyn Element>, app: &AppContext, at: Vec
         app,
     );
 }
+
+/// HK/HL: seed one real row in every conditional Overview section, with names
+/// long enough to exercise the one-line ellipsis, and a couple of short rows.
+pub(super) fn seed_overview_sections(state: &Rc<RefCell<UiState>>) {
+    let mut s = state.borrow_mut();
+    s.right_sidebar_open = true;
+    s.side_tabs = vec![SideTabKind::Overview];
+    s.active_side_tab = 0;
+    s.ensure_pane_controls();
+    s.workflows = vec![
+        crate::ui::WorkflowEntry {
+            id: "wf-overview-1".to_string(),
+            name: "Nightly reliability digest".to_string(),
+            description: "Reviews incidents and posts the deployment gate.".to_string(),
+            steps: Vec::new(),
+            trigger: "manual".to_string(),
+            enabled: true,
+            created_at: "today".to_string(),
+        },
+        crate::ui::WorkflowEntry {
+            id: "wf-overview-2".to_string(),
+            name: "Release readiness sweep".to_string(),
+            description: "Checks the release checklist.".to_string(),
+            steps: Vec::new(),
+            trigger: "manual".to_string(),
+            enabled: true,
+            created_at: "today".to_string(),
+        },
+    ];
+    let active = s.active_pane_id;
+    {
+        let runtime = s.pane_runtime.entry(active).or_default();
+        runtime.sub_agents.insert(
+            "overview-child-1".to_string(),
+            crate::state::SubAgentRecord {
+                parent_call_id: "call-overview".to_string(),
+                row: goble_ui::SubAgentRow {
+                    child_id: "overview-child-1".to_string(),
+                    subagent_type: "reviewer".to_string(),
+                    description: "Audit the desktop overview card geometry and separators"
+                        .to_string(),
+                    status: goble_ui::SubAgentRowStatus::Running,
+                    activity: "reading chrome.rs".to_string(),
+                    elapsed: std::time::Duration::from_secs(4),
+                    turns: 1,
+                    tool_calls: 2,
+                    tokens: 300,
+                    outcome: None,
+                    background: true,
+                },
+            },
+        );
+        for (index, command) in [
+            "Render the overview with every live section, long artifact names and one-line ellipsis",
+            "Check the side panel artefacts, side questions and background tasks at the same time",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = format!("overview-section-task-{index}");
+            runtime.in_flight_tools.insert(
+                id.clone(),
+                goble_ui::ToolCall {
+                    id,
+                    name: "Shell".to_string(),
+                    arguments: format!("{{\"command\":\"{command}\"}}"),
+                    status: ToolCallStatus::Running,
+                    result: None,
+                    diff: None,
+                },
+            );
+        }
+    }
+    {
+        let side = s
+            .pane_runtime
+            .entry(crate::state::SIDE_AGENT_PANE_ID)
+            .or_default();
+        side.messages.clear();
+        for question in [
+            "How do I reconcile the desktop workspace state after a failed remote deployment while keeping the local draft intact?",
+            "Which side questions and background tasks belong in the Overview when the panel is narrow?",
+            "Can the artifact list show a very long document name without wrapping its row?",
+        ] {
+            side.messages.push(goble_ui::ChatMessage::new(
+                goble_ui::ChatRole::User,
+                vec![goble_ui::ChatFragment::text(question)],
+            ));
+            side.messages.push(goble_ui::ChatMessage::new(
+                goble_ui::ChatRole::Assistant,
+                vec![goble_ui::ChatFragment::text("Here is the answer.")],
+            ));
+        }
+    }
+    s.selected_id = Some("overview-artifacts".to_string());
+    s.conversation_artifacts.insert(
+        "overview-artifacts".to_string(),
+        vec![
+            crate::state::Artifact {
+                path: "/tmp/overview/long-artifact-one.md".to_string(),
+                display_path: ".goble/long-artifact-one.md".to_string(),
+                conversation_id: "overview-artifacts".to_string(),
+                title: "Q4 reliability review: incident timelines, mitigation notes and the deployment gate checklist for the desktop redesign".to_string(),
+                preview: "The long document name must stay on one line.".to_string(),
+                created_at: "2026-12-01T10:00:00Z".to_string(),
+                updated_at: "2026-12-01T10:30:00Z".to_string(),
+                source: crate::state::ArtifactSource::Workspace,
+                plan: None,
+                message_id: None,
+            },
+            crate::state::Artifact {
+                path: "/tmp/overview/long-artifact-two.md".to_string(),
+                display_path: ".goble/long-artifact-two.md".to_string(),
+                conversation_id: "overview-artifacts".to_string(),
+                title: "Cross-region failover rehearsal — validation matrix for primary and secondary promotion, rollback boundaries and operator notes".to_string(),
+                preview: "A second long document name.".to_string(),
+                created_at: "2026-12-01T10:00:00Z".to_string(),
+                updated_at: "2026-12-01T10:30:00Z".to_string(),
+                source: crate::state::ArtifactSource::Workspace,
+                plan: None,
+                message_id: None,
+            },
+        ],
+    );
+}

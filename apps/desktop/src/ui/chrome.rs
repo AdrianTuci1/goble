@@ -10,10 +10,10 @@ use std::rc::Rc;
 
 use goble_ui::color::ColorU;
 use goble_ui::elements::conversation_list_item::{
-    SIDEBAR_LABEL_GAP, SIDEBAR_LEADING_SLOT_H, SIDEBAR_LEADING_SLOT_W, SIDEBAR_PAINT_INSET,
-    SIDEBAR_ROW_GAP, SIDEBAR_ROW_HEIGHT, SIDEBAR_ROW_PADDING_END, SIDEBAR_ROW_PADDING_START,
-    SIDEBAR_ROW_RADIUS, SIDEBAR_TIME_SIZE, SIDEBAR_TITLE_LINE, SIDEBAR_TITLE_SIZE,
-    SIDEBAR_TRAILING_GAP,
+    truncate_with_ellipsis, SIDEBAR_LABEL_GAP, SIDEBAR_LEADING_SLOT_H, SIDEBAR_LEADING_SLOT_W,
+    SIDEBAR_PAINT_INSET, SIDEBAR_ROW_GAP, SIDEBAR_ROW_HEIGHT, SIDEBAR_ROW_PADDING_END,
+    SIDEBAR_ROW_PADDING_START, SIDEBAR_ROW_RADIUS, SIDEBAR_TIME_SIZE, SIDEBAR_TITLE_LINE,
+    SIDEBAR_TITLE_SIZE, SIDEBAR_TRAILING_GAP,
 };
 use goble_ui::elements::interactive::contains;
 use goble_ui::elements::{
@@ -112,6 +112,8 @@ const OVERVIEW_MENU_ID: MenuId = "chrome.overview";
 const OVERVIEW_TASKS_KEY: &str = "chrome.overview.background-tasks";
 const OVERVIEW_SUBAGENTS_KEY: &str = "chrome.overview.subagents";
 const OVERVIEW_WORKFLOWS_KEY: &str = "chrome.overview.workflows";
+const OVERVIEW_ARTIFACTS_KEY: &str = "chrome.overview.artifacts";
+const OVERVIEW_SIDE_QUESTIONS_KEY: &str = "chrome.overview.side-questions";
 /// 640: the `overview_expanded_sections` keys the launcher's "See all" toggles
 /// use. The launcher shows the last four rows of a section until its key is
 /// here, then every row; the fold is app-owned, so it survives the rebuild.
@@ -1531,13 +1533,7 @@ impl TabStripScroller {
                     .preview_tabs
                     .iter()
                     .find(|tab| tab.id == id)
-                    .map(|tab| {
-                        tab.path
-                            .rsplit('/')
-                            .next()
-                            .unwrap_or(&tab.path)
-                            .to_string()
-                    })
+                    .map(|tab| tab.path.rsplit('/').next().unwrap_or(&tab.path).to_string())
                     .unwrap_or_else(|| kind.title().to_string())
             } else {
                 kind.title().to_string()
@@ -2219,9 +2215,12 @@ fn overview_popover_header(
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
             .with_spacing(8.0)
             .with_child(
+                // HK: the launcher's title is the sidebar's section/project
+                // title, not the old small popover caption: 14 pt on the 20 pt
+                // line, regular weight, in normal ink.
                 Text::new("Overview")
-                    .with_font_size(popover::TITLE_SIZE)
-                    .with_weight(FontWeight::Medium)
+                    .with_font_size(SIDEBAR_TITLE_SIZE)
+                    .with_line_height(SIDEBAR_TITLE_LINE / SIDEBAR_TITLE_SIZE)
                     .with_theme_color(ColorToken::Text, app)
                     .with_max_lines(1)
                     .finish(),
@@ -2234,82 +2233,147 @@ fn overview_popover_header(
     .finish()
 }
 
-fn overview_row_content(
-    app: &AppContext,
-    icon: &'static str,
-    label: &str,
-    trailing: Option<String>,
-    label_color: ColorToken,
-) -> Box<dyn Element> {
-    let mut row = Flex::row()
-        .with_main_axis_size(MainAxisSize::Max)
-        .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_spacing(8.0)
-        .with_child(
-            Icon::new(icon)
-                .with_size(popover::ICON_SIZE)
-                .with_theme_color(ColorToken::Muted, app)
-                .finish(),
-        )
-        .with_child(
-            Expanded::new(
-                Text::new(label.to_string())
-                    .with_font_size(popover::LABEL_SIZE)
-                    .with_theme_color(label_color, app)
-                    .with_max_lines(1)
-                    .finish(),
-            )
-            .finish(),
-        );
-    if let Some(trailing) = trailing.filter(|value| !value.trim().is_empty()) {
-        row = row.with_child(
-            Text::new(trailing)
-                .with_font_size(popover::META_SIZE)
-                .with_theme_color(ColorToken::Muted, app)
-                .with_max_lines(1)
-                .finish(),
-        );
+/// HK: the hairline that introduces each Overview section. Every section
+/// (Workflows, Subagents, Artifacts, Side Questions, Background Tasks) is
+/// preceded by one; a section with no content is never built, so its rule is
+/// never drawn.
+fn overview_section_rule() -> Box<dyn Element> {
+    Padding::new(
+        Divider::horizontal().finish(),
+        EdgeInsets::new(0.0, 6.0, 0.0, 4.0),
+    )
+    .finish()
+}
+
+/// A label that is muted at rest and normal ink while its own text is under
+/// the pointer. It paints no fill or chip: the rule is per title, and the
+/// pointer changes the ink only.
+struct HoverInk {
+    normal: Box<dyn Element>,
+    ink: Box<dyn Element>,
+    padding: EdgeInsets,
+    on_click: Option<Rc<RefCell<dyn FnMut()>>>,
+    pressed: bool,
+    size: Option<Vector2F>,
+    origin: Option<Point>,
+}
+
+impl HoverInk {
+    fn new(normal: Box<dyn Element>, ink: Box<dyn Element>) -> Self {
+        Self {
+            normal,
+            ink,
+            padding: EdgeInsets::uniform(0.0),
+            on_click: None,
+            pressed: false,
+            size: None,
+            origin: None,
+        }
     }
-    row.finish()
+
+    fn with_padding(mut self, padding: EdgeInsets) -> Self {
+        self.padding = padding;
+        self
+    }
+
+    fn with_on_click(mut self, on_click: impl FnMut() + 'static) -> Self {
+        self.on_click = Some(Rc::new(RefCell::new(on_click)));
+        self
+    }
+
+    fn finish(self) -> Box<dyn Element> {
+        Box::new(self)
+    }
 }
 
-fn overview_action_row(
-    app: &AppContext,
-    icon: &'static str,
-    label: &str,
-    selected: bool,
-    run: Rc<RefCell<dyn FnMut()>>,
-    closes: bool,
-    on_close: Rc<RefCell<dyn FnMut()>>,
-) -> (Box<dyn Element>, OverviewAction) {
-    let content = overview_row_content(app, icon, label, None, ColorToken::Text);
-    let click_run = Rc::clone(&run);
-    let click_close = Rc::clone(&on_close);
-    let row = HoverRow::new(content)
-        .with_selected(selected)
-        .with_padding(EdgeInsets::new(
-            popover::ROW_PADDING_X,
-            popover::ROW_PADDING_Y,
-            popover::ROW_PADDING_X,
-            popover::ROW_PADDING_Y,
-        ))
-        .with_corner_radius(popover::ROW_RADIUS)
-        .with_on_click(move || {
-            (click_run.borrow_mut())();
-            if closes {
-                (click_close.borrow_mut())();
+impl Element for HoverInk {
+    fn layout(
+        &mut self,
+        constraint: SizeConstraint,
+        ctx: &mut LayoutContext,
+        app: &AppContext,
+    ) -> Vector2F {
+        let inner = SizeConstraint::new(
+            Vector2F::zero(),
+            vec2f(
+                (constraint.max.x - self.padding.left - self.padding.right).max(0.0),
+                (constraint.max.y - self.padding.top - self.padding.bottom).max(0.0),
+            ),
+        );
+        let normal = self.normal.layout(inner, ctx, app);
+        let ink = self.ink.layout(inner, ctx, app);
+        let size = vec2f(
+            normal.x.max(ink.x) + self.padding.left + self.padding.right,
+            normal.y.max(ink.y) + self.padding.top + self.padding.bottom,
+        );
+        self.size = Some(size);
+        size
+    }
+
+    fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, app: &AppContext) {
+        self.origin = Some(Point::from_vec2f(origin, Default::default()));
+        let hovered = self
+            .bounds()
+            .is_some_and(|bounds| ctx.cursor_inside && ctx.hovered(bounds));
+        let at = vec2f(origin.x + self.padding.left, origin.y + self.padding.top);
+        if hovered {
+            self.ink.paint(at, ctx, app);
+        } else {
+            self.normal.paint(at, ctx, app);
+        }
+    }
+
+    fn size(&self) -> Option<Vector2F> {
+        self.size
+    }
+
+    fn origin(&self) -> Option<Point> {
+        self.origin
+    }
+
+    fn dispatch_event(
+        &mut self,
+        event: &DispatchedEvent,
+        _ctx: &mut EventContext,
+        _app: &AppContext,
+    ) -> bool {
+        let Some(bounds) = self.bounds() else {
+            return false;
+        };
+        match event {
+            DispatchedEvent::MouseDown {
+                position,
+                button: BUTTON_PRIMARY,
+            } if contains(bounds, *position) => {
+                self.pressed = true;
+                true
             }
-        })
-        .finish();
-    (row, OverviewAction { run, closes })
+            DispatchedEvent::MouseUp {
+                position,
+                button: BUTTON_PRIMARY,
+            } if self.pressed => {
+                self.pressed = false;
+                if contains(bounds, *position) {
+                    if let Some(on_click) = &self.on_click {
+                        (on_click.borrow_mut())();
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        }
+    }
 }
 
+/// HK: one section title. The chevron and label are the hover target; the
+/// count to its right stays muted and is not part of the title's ink swap.
 fn overview_section_header(
     app: &AppContext,
     label: &str,
     count: usize,
     collapsed: bool,
-    selected: bool,
     key: &'static str,
     on_toggle: Rc<RefCell<dyn FnMut(String)>>,
 ) -> (Box<dyn Element>, OverviewAction) {
@@ -2319,28 +2383,39 @@ fn overview_section_header(
         Rc::new(RefCell::new(move || (on_toggle.borrow_mut())(key.clone())))
     };
     let click_run = Rc::clone(&run);
-    let content = Flex::row()
+    let chevron = if collapsed {
+        "chevron-right"
+    } else {
+        "chevron-down"
+    };
+    let content = |color: ColorToken| -> Box<dyn Element> {
+        Flex::row()
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(6.0)
+            .with_child(
+                Icon::new(chevron)
+                    .with_size(popover::SECTION_ICON_SIZE)
+                    .with_theme_color(ColorToken::Muted, app)
+                    .finish(),
+            )
+            .with_child(
+                Text::new(label.to_string())
+                    .with_font_size(popover::SECTION_SIZE)
+                    .with_weight(FontWeight::Medium)
+                    .with_theme_color(color, app)
+                    .with_max_lines(1)
+                    .finish(),
+            )
+            .finish()
+    };
+    let title = HoverInk::new(content(ColorToken::Muted), content(ColorToken::Text))
+        .with_padding(EdgeInsets::new(8.0, 4.0, 4.0, 4.0))
+        .with_on_click(move || (click_run.borrow_mut())())
+        .finish();
+    let header = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_spacing(6.0)
-        .with_child(
-            Icon::new(if collapsed {
-                "chevron-right"
-            } else {
-                "chevron-down"
-            })
-            .with_size(popover::SECTION_ICON_SIZE)
-            .with_theme_color(ColorToken::Muted, app)
-            .finish(),
-        )
-        .with_child(
-            Text::new(label.to_string())
-                .with_font_size(popover::SECTION_SIZE)
-                .with_weight(FontWeight::Medium)
-                .with_theme_color(ColorToken::Muted, app)
-                .with_max_lines(1)
-                .finish(),
-        )
+        .with_child(title)
         .with_child(Spacer::new().finish())
         .with_child(
             Text::new(count.to_string())
@@ -2349,37 +2424,28 @@ fn overview_section_header(
                 .finish(),
         )
         .finish();
-    let row = HoverRow::new(content)
-        .with_selected(selected)
-        .with_padding(EdgeInsets::new(8.0, 4.0, popover::ROW_PADDING_X, 4.0))
-        .with_corner_radius(popover::ROW_RADIUS)
-        .with_on_click(move || (click_run.borrow_mut())())
-        .finish();
-    (row, OverviewAction { run, closes: false })
+    (header, OverviewAction { run, closes: false })
 }
 
-fn overview_empty_line(app: &AppContext, text: &str) -> Box<dyn Element> {
-    Container::new(
-        Text::new(text.to_string())
-            .with_font_size(popover::EMPTY_SIZE)
-            .with_theme_color(ColorToken::Muted, app)
-            .with_max_lines(1)
-            .finish(),
-    )
-    .with_padding(EdgeInsets::new(24.0, 3.0, popover::ROW_PADDING_X, 5.0))
-    .finish()
-}
-
-fn overview_info_row(app: &AppContext, icon: &'static str, label: &str) -> Box<dyn Element> {
-    Container::new(overview_row_content(
-        app,
-        icon,
-        label,
-        None,
-        ColorToken::Text,
-    ))
-    .with_padding(EdgeInsets::new(24.0, 4.0, popover::ROW_PADDING_X, 4.0))
-    .finish()
+fn overview_action_card(
+    app: &AppContext,
+    icon: &'static str,
+    label: &str,
+    meta: Option<String>,
+    selected: bool,
+    run: Rc<RefCell<dyn FnMut()>>,
+    closes: bool,
+    on_close: Rc<RefCell<dyn FnMut()>>,
+) -> (Box<dyn Element>, OverviewAction) {
+    let click_run = Rc::clone(&run);
+    let click_close = Rc::clone(&on_close);
+    let row = overview_icon_card(app, icon, label.to_string(), meta, selected, move || {
+        (click_run.borrow_mut())();
+        if closes {
+            (click_close.borrow_mut())();
+        }
+    });
+    (row, OverviewAction { run, closes })
 }
 
 /// 640: the muted "See all"/"See less" control. At rest it is muted ink; under
@@ -2557,10 +2623,11 @@ fn build_overview_popover_content(
     let review = Rc::new(RefCell::new(move || {
         (on_diff.borrow_mut())(active, DiffPanelAction::Open(None))
     }));
-    let (row, action) = overview_action_row(
+    let (row, action) = overview_action_card(
         app,
         "review-file",
         "Review",
+        None,
         Some(flat.len()) == highlight,
         review,
         true,
@@ -2571,10 +2638,11 @@ fn build_overview_popover_content(
 
     let on_files_tab = actions.on_open_files_tab.clone();
     let files = Rc::new(RefCell::new(move || (on_files_tab.borrow_mut())()));
-    let (row, action) = overview_action_row(
+    let (row, action) = overview_action_card(
         app,
         "file",
         "Files",
+        None,
         Some(flat.len()) == highlight,
         files,
         true,
@@ -2585,10 +2653,11 @@ fn build_overview_popover_content(
 
     let on_terminal = actions.on_toggle_terminal_dock.clone();
     let terminal = Rc::new(RefCell::new(move || (on_terminal.borrow_mut())(active)));
-    let (row, action) = overview_action_row(
+    let (row, action) = overview_action_card(
         app,
         "terminal-square",
         "Terminal",
+        None,
         Some(flat.len()) == highlight,
         terminal,
         true,
@@ -2598,37 +2667,41 @@ fn build_overview_popover_content(
     flat.push(action);
 
     let on_toggle_section = actions.on_toggle_section.clone();
-    let tasks: Vec<_> = state
-        .pane_live_work
-        .get(&active)
-        .map(|items| {
-            items
-                .iter()
-                .filter(|item| item.kind == crate::state::PaneWorkKind::Task)
-                .collect()
-        })
-        .unwrap_or_default();
-    if !tasks.is_empty() {
-        let tasks_collapsed = section_collapsed(state, OVERVIEW_TASKS_KEY);
+
+    // HK: every section is built only when it has content, and each one opens
+    // with the section rule. The order is the requested launch order:
+    // Workflows, Subagents, Artifacts, Side Questions, Background Tasks.
+    if !state.workflows.is_empty() {
+        let collapsed = section_collapsed(state, OVERVIEW_WORKFLOWS_KEY);
         let (header, action) = overview_section_header(
             app,
-            "Background Tasks",
-            tasks.len(),
-            tasks_collapsed,
-            Some(flat.len()) == highlight,
-            OVERVIEW_TASKS_KEY,
+            "Workflows",
+            state.workflows.len(),
+            collapsed,
+            OVERVIEW_WORKFLOWS_KEY,
             Rc::clone(&on_toggle_section),
         );
+        body = body.with_child(overview_section_rule());
         body = body.with_child(header);
         flat.push(action);
-        if !tasks_collapsed {
-            for task in tasks {
-                let label = if task.description.trim().is_empty() {
-                    "Background task"
-                } else {
-                    task.description.as_str()
-                };
-                body = body.with_child(overview_info_row(app, "terminal-input", label));
+        if !collapsed {
+            for workflow in &state.workflows {
+                let on_workflows = actions.on_workflows.clone();
+                let run: Rc<RefCell<dyn FnMut()>> =
+                    Rc::new(RefCell::new(move || (on_workflows.borrow_mut())()));
+                let selected = Some(flat.len()) == highlight;
+                let (row, action) = overview_action_card(
+                    app,
+                    "workflow",
+                    &workflow.name,
+                    None,
+                    selected,
+                    run,
+                    true,
+                    Rc::clone(&on_close),
+                );
+                body = body.with_child(row);
+                flat.push(action);
             }
         }
     }
@@ -2644,19 +2717,19 @@ fn build_overview_popover_content(
             .then_with(|| left.child_id.cmp(&right.child_id))
     });
     if state.overview_section_enabled("Subagents") && !subagents.is_empty() {
-        let subagents_collapsed = section_collapsed(state, OVERVIEW_SUBAGENTS_KEY);
+        let collapsed = section_collapsed(state, OVERVIEW_SUBAGENTS_KEY);
         let (header, action) = overview_section_header(
             app,
             "Subagents",
             subagents.len(),
-            subagents_collapsed,
-            Some(flat.len()) == highlight,
+            collapsed,
             OVERVIEW_SUBAGENTS_KEY,
             Rc::clone(&on_toggle_section),
         );
+        body = body.with_child(overview_section_rule());
         body = body.with_child(header);
         flat.push(action);
-        if !subagents_collapsed {
+        if !collapsed {
             for subagent in subagents {
                 let label = if subagent.description.trim().is_empty() {
                     subagent.subagent_type.clone()
@@ -2669,10 +2742,11 @@ fn build_overview_popover_content(
                     (on_open.borrow_mut())(active, child.clone())
                 }));
                 let selected = Some(flat.len()) == highlight;
-                let (row, action) = overview_action_row(
+                let (row, action) = overview_action_card(
                     app,
                     "message-plus-square",
                     &label,
+                    None,
                     selected,
                     run,
                     true,
@@ -2684,33 +2758,41 @@ fn build_overview_popover_content(
         }
     }
 
-    let workflows_collapsed = section_collapsed(state, OVERVIEW_WORKFLOWS_KEY);
-    let (header, action) = overview_section_header(
-        app,
-        "Workflows",
-        state.workflows.len(),
-        workflows_collapsed,
-        Some(flat.len()) == highlight,
-        OVERVIEW_WORKFLOWS_KEY,
-        Rc::clone(&on_toggle_section),
-    );
-    body = body.with_child(header);
-    flat.push(action);
-    if !workflows_collapsed {
-        if state.workflows.is_empty() {
-            // Honest empty state: this build has no registered workflow source
-            // to show, so the section says so instead of inventing a row.
-            body = body.with_child(overview_empty_line(app, "No workflows"));
-        } else {
-            for workflow in &state.workflows {
-                let on_workflows = actions.on_workflows.clone();
+    let artifacts = &state.artifacts;
+    if state.overview_section_enabled("Artifacts") && !artifacts.is_empty() {
+        let collapsed = section_collapsed(state, OVERVIEW_ARTIFACTS_KEY);
+        let total = artifacts.len();
+        let (header, action) = overview_section_header(
+            app,
+            "Artifacts",
+            total,
+            collapsed,
+            OVERVIEW_ARTIFACTS_KEY,
+            Rc::clone(&on_toggle_section),
+        );
+        body = body.with_child(overview_section_rule());
+        body = body.with_child(header);
+        flat.push(action);
+        if !collapsed {
+            for artifact in artifacts.iter().take(4.min(total)) {
+                let on_open = actions.on_open_artifact.clone();
+                let path = artifact.path.clone();
+                let meta = artifact
+                    .plan
+                    .as_ref()
+                    .map(|plan| format!("{}/{}", plan.done_count(), plan.total()));
                 let run: Rc<RefCell<dyn FnMut()>> =
-                    Rc::new(RefCell::new(move || (on_workflows.borrow_mut())()));
+                    Rc::new(RefCell::new(move || (on_open.borrow_mut())(path.clone())));
                 let selected = Some(flat.len()) == highlight;
-                let (row, action) = overview_action_row(
+                let (row, action) = overview_action_card(
                     app,
-                    "workflow",
-                    &workflow.name,
+                    if artifact.plan.is_some() {
+                        "flat-list"
+                    } else {
+                        "file"
+                    },
+                    &artifact.title,
+                    meta,
                     selected,
                     run,
                     true,
@@ -2718,6 +2800,130 @@ fn build_overview_popover_content(
                 );
                 body = body.with_child(row);
                 flat.push(action);
+            }
+            if total > 4 {
+                body = body.with_child(overview_section_see_all(
+                    app,
+                    state,
+                    OVERVIEW_ARTIFACTS_SEE_ALL,
+                    actions.on_open_overview_section_page.clone(),
+                ));
+            }
+        }
+    }
+
+    if state.overview_section_enabled("Side Questions") && !state.side_questions.is_empty() {
+        let collapsed = section_collapsed(state, OVERVIEW_SIDE_QUESTIONS_KEY);
+        let total = state.side_questions.len();
+        let first = if total <= 4 { 0 } else { total - 4 };
+        let (header, action) = overview_section_header(
+            app,
+            "Side Questions",
+            total,
+            collapsed,
+            OVERVIEW_SIDE_QUESTIONS_KEY,
+            Rc::clone(&on_toggle_section),
+        );
+        body = body.with_child(overview_section_rule());
+        body = body.with_child(header);
+        flat.push(action);
+        if !collapsed {
+            for question in &state.side_questions[first..] {
+                let on_side_tab = actions.on_side_tab.clone();
+                let meta = question.active.then(|| "Open".to_string());
+                let run: Rc<RefCell<dyn FnMut()>> = Rc::new(RefCell::new(move || {
+                    (on_side_tab.borrow_mut())(SideTabAction::Add(SideTabKind::Agent))
+                }));
+                let selected = Some(flat.len()) == highlight;
+                let (row, action) = overview_action_card(
+                    app,
+                    "side-question",
+                    &question.title,
+                    meta,
+                    selected,
+                    run,
+                    true,
+                    Rc::clone(&on_close),
+                );
+                body = body.with_child(row);
+                flat.push(action);
+            }
+            if total > 4 {
+                body = body.with_child(overview_section_see_all(
+                    app,
+                    state,
+                    OVERVIEW_SIDE_QUESTIONS_SEE_ALL,
+                    actions.on_open_overview_section_page.clone(),
+                ));
+            }
+        }
+    }
+
+    let tasks: Vec<_> = state
+        .pane_live_work
+        .get(&active)
+        .map(|items| {
+            items
+                .iter()
+                .filter(|item| item.kind == crate::state::PaneWorkKind::Task)
+                .collect()
+        })
+        .unwrap_or_default();
+    if state.overview_section_enabled("Background Tasks") && !tasks.is_empty() {
+        let collapsed = section_collapsed(state, OVERVIEW_TASKS_KEY);
+        let total = tasks.len();
+        let first = if total <= 4 { 0 } else { total - 4 };
+        let (header, action) = overview_section_header(
+            app,
+            "Background Tasks",
+            total,
+            collapsed,
+            OVERVIEW_TASKS_KEY,
+            Rc::clone(&on_toggle_section),
+        );
+        body = body.with_child(overview_section_rule());
+        body = body.with_child(header);
+        flat.push(action);
+        if !collapsed {
+            for task in &tasks[first..] {
+                let text = task.description.to_ascii_lowercase();
+                let icon = if text.contains("fail") || text.contains("error") {
+                    "circle-x"
+                } else if text.contains("elapsed") || text.contains("timed") {
+                    "timer"
+                } else {
+                    "terminal-2"
+                };
+                let label = if task.description.trim().is_empty() {
+                    "Background task"
+                } else {
+                    task.description.as_str()
+                };
+                let on_side_tab = actions.on_side_tab.clone();
+                let run: Rc<RefCell<dyn FnMut()>> = Rc::new(RefCell::new(move || {
+                    (on_side_tab.borrow_mut())(SideTabAction::Add(SideTabKind::TaskOutput))
+                }));
+                let selected = Some(flat.len()) == highlight;
+                let (row, action) = overview_action_card(
+                    app,
+                    icon,
+                    label,
+                    None,
+                    selected,
+                    run,
+                    true,
+                    Rc::clone(&on_close),
+                );
+                body = body.with_child(row);
+                flat.push(action);
+            }
+            if total > 4 {
+                body = body.with_child(overview_section_see_all(
+                    app,
+                    state,
+                    OVERVIEW_TASKS_SEE_ALL,
+                    actions.on_open_overview_section_page.clone(),
+                ));
             }
         }
     }
@@ -2794,28 +3000,24 @@ pub fn build_side_panel(
                 .finish(),
                 None => side_tabs::no_file_message(app),
             },
-            SideTabKind::ImagePreview(id) => {
-                crate::ui::preview::build_preview_surface(
-                    app,
-                    state,
-                    actions,
-                    crate::state::PreviewKind::Image,
-                    id,
-                )
-                .map(|surface| Expanded::new(surface).finish())
-                .unwrap_or_else(|| side_tabs::no_file_message(app))
-            }
-            SideTabKind::VideoPreview(id) => {
-                crate::ui::preview::build_preview_surface(
-                    app,
-                    state,
-                    actions,
-                    crate::state::PreviewKind::Video,
-                    id,
-                )
-                .map(|surface| Expanded::new(surface).finish())
-                .unwrap_or_else(|| side_tabs::no_file_message(app))
-            }
+            SideTabKind::ImagePreview(id) => crate::ui::preview::build_preview_surface(
+                app,
+                state,
+                actions,
+                crate::state::PreviewKind::Image,
+                id,
+            )
+            .map(|surface| Expanded::new(surface).finish())
+            .unwrap_or_else(|| side_tabs::no_file_message(app)),
+            SideTabKind::VideoPreview(id) => crate::ui::preview::build_preview_surface(
+                app,
+                state,
+                actions,
+                crate::state::PreviewKind::Video,
+                id,
+            )
+            .map(|surface| Expanded::new(surface).finish())
+            .unwrap_or_else(|| side_tabs::no_file_message(app)),
             SideTabKind::Overview | SideTabKind::NewTab => {
                 build_overview_content(app, state, actions)
             }
@@ -2940,9 +3142,9 @@ pub fn build_side_panel(
             SideTabKind::Agent => EdgeInsets::new(0.0, 0.0, 0.0, 0.0),
             // The file tab owns its own 6 px markdown inset and a flush
             // tree column; the tab wrapper must not add a second frame.
-            SideTabKind::FileTab
-            | SideTabKind::ImagePreview(_)
-            | SideTabKind::VideoPreview(_) => EdgeInsets::new(0.0, 0.0, 0.0, 0.0),
+            SideTabKind::FileTab | SideTabKind::ImagePreview(_) | SideTabKind::VideoPreview(_) => {
+                EdgeInsets::new(0.0, 0.0, 0.0, 0.0)
+            }
             _ => EdgeInsets::uniform(
                 crate::ui::panes::PANE_AREA_INSET + crate::ui::panes::PANE_INSET + 8.0,
             ),
@@ -3314,6 +3516,98 @@ fn build_overview_content(
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
         .with_spacing(4.0);
 
+    // HK: the same five live sections and the same rule-before-section rule
+    // as the Overview popover, in the same order. A section with nothing to
+    // show is never built, so neither its rule nor its title is drawn.
+    let section_header_at = |title: &str, count: usize| {
+        Container::new(section_header(app, title, count))
+            .with_padding(EdgeInsets::new(12.0, 8.0, 0.0, 0.0))
+            .finish()
+    };
+
+    if !state.workflows.is_empty() {
+        let mut rows: Vec<Box<dyn Element>> = Vec::new();
+        for workflow in &state.workflows {
+            let on_workflows = actions.on_workflows.clone();
+            rows.push(overview_icon_card(
+                app,
+                "workflow",
+                workflow.name.clone(),
+                None,
+                false,
+                move || (on_workflows.borrow_mut())(),
+            ));
+        }
+        sections = sections.with_child(overview_section_block(
+            section_header_at("Workflows", state.workflows.len()),
+            rows,
+        ));
+    }
+
+    let subagents: Vec<_> = pane
+        .map(|pane| pane.sub_agents.values().cloned().collect())
+        .unwrap_or_default();
+    if !subagents.is_empty() {
+        let mut rows: Vec<Box<dyn Element>> = Vec::new();
+        for row in &subagents {
+            let open = actions.on_open_sub_agent.clone();
+            let active = state.active_pane_id;
+            let child = row.child_id.clone();
+            let (mark, token) = row.status_affordance();
+            let title = if row.description.trim().is_empty() {
+                row.subagent_type.clone()
+            } else {
+                row.description.clone()
+            };
+            rows.push(overview_mark_card(app, mark, token, title, move || {
+                (open.borrow_mut())(active, child.clone())
+            }));
+        }
+        sections = sections.with_child(overview_section_block(
+            section_header_at("Subagents", subagents.len()),
+            rows,
+        ));
+    }
+
+    // The conversation's real Markdown documents. A zero-item section is
+    // hidden entirely (909), and Customize Sections can switch it off.
+    let total = state.artifacts.len();
+    if state.overview_section_enabled("Artifacts") && total > 0 {
+        let mut rows: Vec<Box<dyn Element>> = Vec::new();
+        for artifact in state.artifacts.iter().take(4.min(total)) {
+            let on_open = actions.on_open_artifact.clone();
+            let path = artifact.path.clone();
+            let meta = artifact
+                .plan
+                .as_ref()
+                .map(|plan| format!("{}/{}", plan.done_count(), plan.total()));
+            rows.push(overview_icon_card(
+                app,
+                if artifact.plan.is_some() {
+                    "flat-list"
+                } else {
+                    "file"
+                },
+                artifact.title.clone(),
+                meta,
+                false,
+                move || (on_open.borrow_mut())(path.clone()),
+            ));
+        }
+        if total > 4 {
+            rows.push(overview_section_see_all(
+                app,
+                state,
+                OVERVIEW_ARTIFACTS_SEE_ALL,
+                actions.on_open_overview_section_page.clone(),
+            ));
+        }
+        sections = sections.with_child(overview_section_block(
+            section_header_at("Artifacts", total),
+            rows,
+        ));
+    }
+
     // 639/640/1423: the side-panel Agent conversation's real questions. The
     // section draws the sidebar conversation card's anatomy (same row height,
     // radius, padding and type), keeps the last four, and its "See all" opens
@@ -3343,36 +3637,7 @@ fn build_overview_content(
             ));
         }
         sections = sections.with_child(overview_section_block(
-            Container::new(section_header(app, "Side Questions", total))
-                .with_padding(EdgeInsets::new(12.0, 12.0, 0.0, 0.0))
-                .finish(),
-            rows,
-        ));
-    }
-
-    let subagents: Vec<_> = pane
-        .map(|pane| pane.sub_agents.values().cloned().collect())
-        .unwrap_or_default();
-    if !subagents.is_empty() {
-        let mut rows: Vec<Box<dyn Element>> = Vec::new();
-        for row in &subagents {
-            let open = actions.on_open_sub_agent.clone();
-            let active = state.active_pane_id;
-            let child = row.child_id.clone();
-            let (mark, token) = row.status_affordance();
-            let title = if row.description.trim().is_empty() {
-                row.subagent_type.clone()
-            } else {
-                row.description.clone()
-            };
-            rows.push(overview_mark_card(app, mark, token, title, move || {
-                (open.borrow_mut())(active, child.clone())
-            }));
-        }
-        sections = sections.with_child(overview_section_block(
-            Container::new(section_header(app, "Subagents", subagents.len()))
-                .with_padding(EdgeInsets::new(12.0, 12.0, 0.0, 0.0))
-                .finish(),
+            section_header_at("Side Questions", total),
             rows,
         ));
     }
@@ -3405,11 +3670,16 @@ fn build_overview_content(
             } else {
                 "terminal-2"
             };
+            let label = if task.description.trim().is_empty() {
+                "Background task"
+            } else {
+                task.description.as_str()
+            };
             let on_side_tab = on_side_tab.clone();
             rows.push(overview_icon_card(
                 app,
                 icon,
-                task.description.clone(),
+                label.to_string(),
                 None,
                 false,
                 move || (on_side_tab.borrow_mut())(SideTabAction::Add(SideTabKind::TaskOutput)),
@@ -3424,46 +3694,7 @@ fn build_overview_content(
             ));
         }
         sections = sections.with_child(overview_section_block(
-            Container::new(section_header(app, "Background Tasks", total))
-                .with_padding(EdgeInsets::new(12.0, 12.0, 0.0, 0.0))
-                .finish(),
-            rows,
-        ));
-    }
-
-    // The conversation's real Markdown documents. A zero-item section is
-    // hidden entirely (909), and Customize Sections can switch it off.
-    let total = state.artifacts.len();
-    if state.overview_section_enabled("Artifacts") && total > 0 {
-        let mut rows: Vec<Box<dyn Element>> = Vec::new();
-        for artifact in state.artifacts.iter().take(4.min(total)) {
-            let on_open = actions.on_open_artifact.clone();
-            let path = artifact.path.clone();
-            let meta = artifact
-                .plan
-                .as_ref()
-                .map(|plan| format!("{}/{}", plan.done_count(), plan.total()));
-            rows.push(overview_icon_card(
-                app,
-                "file",
-                artifact.title.clone(),
-                meta,
-                false,
-                move || (on_open.borrow_mut())(path.clone()),
-            ));
-        }
-        if total > 4 {
-            rows.push(overview_section_see_all(
-                app,
-                state,
-                OVERVIEW_ARTIFACTS_SEE_ALL,
-                actions.on_open_overview_section_page.clone(),
-            ));
-        }
-        sections = sections.with_child(overview_section_block(
-            Container::new(section_header(app, "Artifacts", total))
-                .with_padding(EdgeInsets::new(12.0, 12.0, 0.0, 0.0))
-                .finish(),
+            section_header_at("Background Tasks", total),
             rows,
         ));
     }
@@ -3921,9 +4152,8 @@ fn side_tab_topbar(
             };
             title = tab.and_then(|tab| {
                 (!path.is_empty()).then(|| {
-                    let breadcrumbs = super::file_breadcrumbs::build_file_breadcrumbs(
-                        app, state, actions, &path,
-                    );
+                    let breadcrumbs =
+                        super::file_breadcrumbs::build_file_breadcrumbs(app, state, actions, &path);
                     let on_menu = actions.on_file_menu.clone();
                     let menu_path = path.clone();
                     super::file_menu::context_click(
@@ -3934,9 +4164,7 @@ fn side_tab_topbar(
                     )
                 })
             });
-            let controls = tab.map(|tab| {
-                super::preview::build_preview_controls(app, actions, tab)
-            });
+            let controls = tab.map(|tab| super::preview::build_preview_controls(app, actions, tab));
             (label, controls)
         }
         SideTabKind::Overview => ("Overview".to_string(), None),
@@ -4585,18 +4813,73 @@ pub(crate) fn overview_card_row(
     .finish()
 }
 
-/// 1423: the text hierarchy every section card shares with a conversation
-/// card: a 14 pt/20 pt title and an optional 10 pt/16 pt trailing meta.
-fn overview_card_title(app: &AppContext, text: String) -> Box<dyn Element> {
-    Expanded::new(
-        Text::new(text)
+/// HK: a card title on the conversation card's 14 pt/20 pt line. The label is
+/// cut with an ellipsis at the width the card leaves it, so a very long
+/// artifact/question/task name never wraps, never pushes the row taller and
+/// never reaches the trailing meta or the chevron.
+struct OverviewCardLabel {
+    text: String,
+    child: Option<Box<dyn Element>>,
+    size: Option<Vector2F>,
+    origin: Option<Point>,
+}
+
+impl OverviewCardLabel {
+    fn new(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            child: None,
+            size: None,
+            origin: None,
+        }
+    }
+}
+
+impl Element for OverviewCardLabel {
+    fn layout(
+        &mut self,
+        constraint: SizeConstraint,
+        ctx: &mut LayoutContext,
+        app: &AppContext,
+    ) -> Vector2F {
+        let label = truncate_with_ellipsis(
+            &self.text,
+            SIDEBAR_TITLE_SIZE,
+            SIDEBAR_TITLE_LINE,
+            constraint.max.x,
+        );
+        let mut child = Text::new(label)
             .with_font_size(SIDEBAR_TITLE_SIZE)
             .with_line_height(SIDEBAR_TITLE_LINE / SIDEBAR_TITLE_SIZE)
             .with_theme_color(ColorToken::Text, app)
             .with_max_lines(1)
-            .finish(),
-    )
-    .finish()
+            .finish();
+        let size = child.layout(constraint, ctx, app);
+        self.child = Some(child);
+        self.size = Some(size);
+        size
+    }
+
+    fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, app: &AppContext) {
+        self.origin = Some(Point::from_vec2f(origin, Default::default()));
+        if let Some(child) = self.child.as_mut() {
+            child.paint(origin, ctx, app);
+        }
+    }
+
+    fn size(&self) -> Option<Vector2F> {
+        self.size
+    }
+
+    fn origin(&self) -> Option<Point> {
+        self.origin
+    }
+}
+
+/// 1423: the text hierarchy every section card shares with a conversation
+/// card: a 14 pt/20 pt title and an optional 10 pt/16 pt trailing meta.
+fn overview_card_title(_app: &AppContext, text: String) -> Box<dyn Element> {
+    Expanded::new(OverviewCardLabel::new(text).finish()).finish()
 }
 
 fn overview_card_meta(app: &AppContext, text: String) -> Box<dyn Element> {
@@ -4625,7 +4908,7 @@ fn overview_icon_card(
         .with_spacing(SIDEBAR_LABEL_GAP)
         .with_child(
             Icon::new(icon)
-                .with_size(16.0)
+                .with_size(SIDEBAR_LEADING_SLOT_W)
                 .with_theme_color(ColorToken::Muted, app)
                 .finish(),
         )
@@ -4659,7 +4942,9 @@ fn overview_mark_card(
 }
 
 /// 1423: a section block, with the sidebar's row gap between cards and the
-/// group gap above/below the whole block.
+/// group gap above/below the whole block. HK: every block opens with the
+/// section's horizontal rule; the builder is only called for a section that
+/// has content, so an empty section draws neither rule, title nor rows.
 fn overview_section_block(
     header: Box<dyn Element>,
     rows: Vec<Box<dyn Element>>,
@@ -4667,6 +4952,7 @@ fn overview_section_block(
     let mut block = Flex::column()
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
         .with_spacing(SIDEBAR_ROW_GAP)
+        .with_child(overview_section_rule())
         .with_child(header);
     for row in rows {
         block = block.with_child(row);
@@ -4700,14 +4986,22 @@ fn overview_section_see_all(
     .finish()
 }
 
+/// HK: a section heading is muted at rest and normal ink only while its own
+/// title is under the pointer. The count to its right is a separate cell, so
+/// hovering it never recolours the title, and no heading paints a band.
 fn section_header(app: &AppContext, label: &str, count: usize) -> Box<dyn Element> {
+    let title = |color: ColorToken| -> Box<dyn Element> {
+        Text::new(label.to_string())
+            .with_font_size(11.0)
+            .with_theme_color(color, app)
+            .finish()
+    };
     Flex::row()
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(6.0)
         .with_child(
-            Text::new(label)
-                .with_font_size(11.0)
-                .with_theme_color(ColorToken::Muted, app)
+            HoverInk::new(title(ColorToken::Muted), title(ColorToken::Text))
+                .with_padding(EdgeInsets::new(0.0, 2.0, 0.0, 2.0))
                 .finish(),
         )
         .with_child(

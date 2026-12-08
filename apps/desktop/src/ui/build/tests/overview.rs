@@ -809,18 +809,20 @@ fn the_overview_popover_lists_its_sections_and_paints_above_the_body() {
             _ => None,
         })
         .collect();
-    for expected in ["Overview", "Review", "Files", "Terminal", "Workflows"] {
+    for expected in ["Overview", "Review", "Files", "Terminal"] {
         assert!(
             texts.iter().any(|text| *text == expected),
             "the Overview popover draws {expected:?}: {texts:?}"
         );
     }
     assert!(
-        !texts.iter().any(|text| *text == "Background Tasks"
+        !texts.iter().any(|text| *text == "Workflows"
+            || *text == "Background Tasks"
             || *text == "Subagents"
-            || *text == "No background tasks"
-            || *text == "No subagents"),
-        "empty work groups stay hidden: {texts:?}"
+            || *text == "Artifacts"
+            || *text == "Side Questions"
+            || *text == "No workflows"),
+        "empty sections are omitted entirely: {texts:?}"
     );
     let review = commands
         .iter()
@@ -847,6 +849,7 @@ fn the_overview_icon_toggles_and_its_groups_fold() {
     let app = AppContext::default();
     let (mut root, state, _dir) = app_root();
     seed_active_conversation(&state);
+    seed_overview_sections(&state);
     let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
     let overview = commands
         .iter()
@@ -880,18 +883,18 @@ fn the_overview_icon_toggles_and_its_groups_fold() {
             _ => None,
         })
         .collect();
-    for header in ["Workflows"] {
+    for header in [
+        "Workflows",
+        "Subagents",
+        "Artifacts",
+        "Side Questions",
+        "Background Tasks",
+    ] {
         assert!(
             texts.iter().any(|text| *text == header),
             "the folded group keeps its header {header:?}: {texts:?}"
         );
     }
-    assert!(
-        !texts
-            .iter()
-            .any(|text| *text == "Background Tasks" || *text == "Subagents"),
-        "empty work groups are not drawn at all: {texts:?}"
-    );
     for empty in ["No background tasks", "No subagents", "No workflows"] {
         assert!(
             !texts.iter().any(|text| *text == empty),
@@ -902,6 +905,9 @@ fn the_overview_icon_toggles_and_its_groups_fold() {
 
 #[test]
 fn the_overview_popover_is_the_measured_reference_scale() {
+    use goble_ui::elements::conversation_list_item::{
+        SIDEBAR_LEADING_SLOT_W, SIDEBAR_ROW_HEIGHT, SIDEBAR_ROW_RADIUS, SIDEBAR_TITLE_SIZE,
+    };
     use goble_ui::elements::popover;
 
     let app = AppContext::default();
@@ -970,7 +976,7 @@ fn the_overview_popover_is_the_measured_reference_scale() {
                 rect,
                 corner_radius,
                 ..
-            } if (*corner_radius - popover::ROW_RADIUS).abs() < 0.01
+            } if (*corner_radius - SIDEBAR_ROW_RADIUS).abs() < 0.01
                 && rect.height() > 20.0
                 && rect.height() < 40.0
                 && rect.width() > 300.0
@@ -982,8 +988,8 @@ fn the_overview_popover_is_the_measured_reference_scale() {
         })
         .expect("the hovered Overview popover draws its row casing");
     assert!(
-        (row.height() - popover::ROW_HEIGHT).abs() < 0.01,
-        "the reference row height is the measured 25pt: {row:?}"
+        (row.height() - SIDEBAR_ROW_HEIGHT).abs() < 0.01,
+        "the row is the sidebar conversation card's 32pt: {row:?}"
     );
     assert!(
         (row.min_x() - (panel.min_x() + popover::PADDING)).abs() < 0.01,
@@ -1009,7 +1015,7 @@ fn the_overview_popover_is_the_measured_reference_scale() {
             _ => None,
         })
         .expect("the Review row label");
-    assert!((label - popover::LABEL_SIZE).abs() < 0.01);
+    assert!((label - SIDEBAR_TITLE_SIZE).abs() < 0.01);
     let icon = commands
         .iter()
         .find_map(|command| match command {
@@ -1026,5 +1032,503 @@ fn the_overview_popover_is_the_measured_reference_scale() {
             _ => None,
         })
         .expect("the Review row glyph");
-    assert!((icon - popover::ICON_SIZE).abs() < 0.01);
+    assert!((icon - SIDEBAR_LEADING_SLOT_W).abs() < 0.01);
+}
+
+/// HK: the popover is the main Overview menu. Every section is present when
+/// it has content, each preceded by its own horizontal rule, and the rows are
+/// the sidebar conversation card's 32pt/radius-12 cards with 14pt labels.
+#[test]
+fn overview_popover_sections_use_sidebar_cards_and_rules() {
+    use goble_ui::elements::conversation_list_item::{
+        SIDEBAR_ROW_HEIGHT, SIDEBAR_ROW_RADIUS, SIDEBAR_TITLE_SIZE,
+    };
+    use goble_ui::elements::popover;
+
+    for light in [false, true] {
+        let mut app = AppContext::default();
+        if light {
+            app.theme = goble_ui::theme::Theme::light();
+        }
+        let (mut root, state, _dir) = app_root_for(&app);
+        seed_overview_sections(&state);
+        *state.borrow().chrome_overview_open.borrow_mut() = true;
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+        let panel = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::FillRect {
+                    rect,
+                    corner_radius,
+                    ..
+                } if (*corner_radius - popover::RADIUS).abs() < 0.01
+                    && rect.width() > 300.0
+                    && rect.width() <= popover::WIDTH + 0.5 =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .expect("the Overview popover casing");
+        let in_panel = |origin: Vector2F| {
+            origin.x >= panel.min_x()
+                && origin.x <= panel.max_x()
+                && origin.y >= panel.min_y()
+                && origin.y <= panel.max_y()
+        };
+        let texts: Vec<&str> = commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if in_panel(*origin) => {
+                    Some(text.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        for expected in [
+            "Workflows",
+            "Subagents",
+            "Artifacts",
+            "Side Questions",
+            "Background Tasks",
+        ] {
+            assert!(
+                texts.iter().any(|text| *text == expected),
+                "the populated popover draws its {expected:?} section: {texts:?}"
+            );
+        }
+        // One rule per section, and none when a section is absent.
+        let rules = commands
+            .iter()
+            .filter(|command| match command {
+                RenderCommand::FillRect { rect, .. } => {
+                    rect.height() <= 1.5
+                        && rect.width() > 250.0
+                        && rect.min_x() >= panel.min_x()
+                        && rect.max_x() <= panel.max_x()
+                        && rect.min_y() > panel.min_y()
+                        && rect.max_y() < panel.max_y()
+                }
+                _ => false,
+            })
+            .count();
+        assert_eq!(rules, 5, "one horizontal rule precedes each section");
+
+        // A hover on the Review row paints the sidebar card band: 32 pt tall,
+        // radius 12. The label itself is the sidebar's 14 pt title.
+        let review = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText {
+                    text,
+                    font_size,
+                    origin,
+                    ..
+                } if text == "Review" && in_panel(*origin) => Some((*origin, *font_size)),
+                _ => None,
+            })
+            .expect("the Review row");
+        assert!(
+            (review.1 - SIDEBAR_TITLE_SIZE).abs() < 0.01,
+            "the row label is the sidebar's 14pt: {}",
+            review.1
+        );
+        let hovered = render_at(
+            &mut root,
+            &app,
+            vec2f(1200.0, 1400.0),
+            review.0 + vec2f(12.0, 8.0),
+        );
+        let row = hovered
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::FillRect {
+                    rect,
+                    corner_radius,
+                    ..
+                } if (*corner_radius - SIDEBAR_ROW_RADIUS).abs() < 0.01
+                    && (rect.height() - SIDEBAR_ROW_HEIGHT).abs() < 0.01
+                    && rect.min_x() <= review.0.x
+                    && rect.max_x() >= review.0.x =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the Review card band: light={light}"));
+        assert!(
+            row.width() > 250.0,
+            "the card spans the popover content, not a bespoke row: {row:?}"
+        );
+    }
+}
+
+/// HK: an empty section is omitted entirely — no title, no rule and no
+/// placeholder line. Each section can be empty on its own while the others
+/// stay.
+#[test]
+fn overview_popover_omits_each_empty_section() {
+    use goble_ui::elements::popover;
+
+    let headers = [
+        "Workflows",
+        "Subagents",
+        "Artifacts",
+        "Side Questions",
+        "Background Tasks",
+    ];
+    for missing in headers {
+        let app = AppContext::default();
+        let (mut root, state, _dir) = app_root();
+        seed_overview_sections(&state);
+        {
+            let mut s = state.borrow_mut();
+            match missing {
+                "Workflows" => s.workflows.clear(),
+                "Subagents" => {
+                    let active = s.active_pane_id;
+                    if let Some(runtime) = s.pane_runtime.get_mut(&active) {
+                        runtime.sub_agents.clear();
+                    }
+                }
+                "Artifacts" => s.conversation_artifacts.clear(),
+                "Side Questions" => {
+                    if let Some(runtime) = s.pane_runtime.get_mut(&crate::state::SIDE_AGENT_PANE_ID)
+                    {
+                        runtime.messages.clear();
+                    }
+                }
+                "Background Tasks" => {
+                    let active = s.active_pane_id;
+                    if let Some(runtime) = s.pane_runtime.get_mut(&active) {
+                        runtime.in_flight_tools.clear();
+                    }
+                }
+                _ => {}
+            }
+            *s.chrome_overview_open.borrow_mut() = true;
+        }
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+        let panel = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::FillRect {
+                    rect,
+                    corner_radius,
+                    ..
+                } if (*corner_radius - popover::RADIUS).abs() < 0.01
+                    && rect.width() > 300.0
+                    && rect.width() <= popover::WIDTH + 0.5 =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .expect("the Overview popover casing");
+        let texts: Vec<&str> = commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. }
+                    if origin.x >= panel.min_x()
+                        && origin.x <= panel.max_x()
+                        && origin.y >= panel.min_y()
+                        && origin.y <= panel.max_y() =>
+                {
+                    Some(text.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(
+            !texts.iter().any(|text| *text == missing),
+            "the empty {missing:?} section is omitted: {texts:?}"
+        );
+        for present in headers.iter().filter(|header| **header != missing) {
+            assert!(
+                texts.iter().any(|text| text == present),
+                "{present:?} stays while {missing:?} is empty: {texts:?}"
+            );
+        }
+        for placeholder in [
+            "No workflows",
+            "No artifacts",
+            "No background tasks",
+            "No side questions",
+        ] {
+            assert!(
+                !texts.iter().any(|text| *text == placeholder),
+                "an empty section draws no placeholder {placeholder:?}: {texts:?}"
+            );
+        }
+    }
+}
+
+/// HK: section titles are muted at rest and turn to normal Text under the
+/// pointer. Only the title changes: no band is painted. The Overview heading
+/// itself stays normal ink throughout.
+#[test]
+fn overview_section_titles_are_muted_then_ink_without_a_band() {
+    use goble_ui::elements::popover;
+
+    let app = AppContext::default();
+    let (mut root, state, _dir) = app_root();
+    seed_overview_sections(&state);
+    *state.borrow().chrome_overview_open.borrow_mut() = true;
+    let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+    let panel = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::FillRect {
+                rect,
+                corner_radius,
+                ..
+            } if (*corner_radius - popover::RADIUS).abs() < 0.01
+                && rect.width() > 300.0
+                && rect.width() <= popover::WIDTH + 0.5 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .expect("the Overview popover casing");
+    let in_panel = |origin: Vector2F| {
+        origin.x >= panel.min_x()
+            && origin.x <= panel.max_x()
+            && origin.y >= panel.min_y()
+            && origin.y <= panel.max_y()
+    };
+    let title_origin = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText {
+                text,
+                origin,
+                color,
+                ..
+            } if text == "Workflows" && in_panel(*origin) => Some((*origin, *color)),
+            _ => None,
+        })
+        .expect("the Workflows title");
+    assert_eq!(
+        title_origin.1,
+        app.theme.color(ColorToken::Muted),
+        "section titles are muted at rest"
+    );
+    let overview_title = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText {
+                text,
+                origin,
+                color,
+                ..
+            } if text == "Overview" && in_panel(*origin) => Some((*origin, *color)),
+            _ => None,
+        })
+        .expect("the Overview heading");
+    assert_eq!(
+        overview_title.1,
+        app.theme.color(ColorToken::Text),
+        "the Overview heading keeps the normal title ink"
+    );
+    let title_rect = rectf(title_origin.0.x, title_origin.0.y, 60.0, 15.0);
+    let fills_at = |commands: &[RenderCommand]| {
+        commands
+            .iter()
+            .filter(|command| match command {
+                RenderCommand::FillRect { rect, .. } => {
+                    rect.min_x() <= title_rect.min_x()
+                        && rect.max_x() >= title_rect.max_x()
+                        && rect.min_y() <= title_rect.min_y()
+                        && rect.max_y() >= title_rect.max_y()
+                }
+                _ => false,
+            })
+            .count()
+    };
+    let rest_fills = fills_at(&commands);
+    let hovered = render_at(
+        &mut root,
+        &app,
+        vec2f(1200.0, 1400.0),
+        title_origin.0 + vec2f(10.0, 6.0),
+    );
+    let (hover_color, hover_fills) = hovered
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText {
+                text,
+                origin,
+                color,
+                ..
+            } if text == "Workflows" && in_panel(*origin) => Some((*color, fills_at(&hovered))),
+            _ => None,
+        })
+        .expect("the hovered Workflows title");
+    assert_eq!(
+        hover_color,
+        app.theme.color(ColorToken::Text),
+        "a section title turns to normal ink under the pointer"
+    );
+    assert_eq!(hover_fills, rest_fills, "the title paints no band on hover");
+}
+
+/// HK: a very long artifact, side-question or task name stays on one line,
+/// is cut with an ellipsis and never grows the 32 pt card or reaches the
+/// trailing meta.
+#[test]
+fn overview_long_names_stay_on_one_ellipsized_line() {
+    use goble_ui::elements::conversation_list_item::SIDEBAR_ROW_HEIGHT;
+
+    for light in [false, true] {
+        let mut app = AppContext::default();
+        if light {
+            app.theme = goble_ui::theme::Theme::light();
+        }
+        let (mut root, state, _dir) = app_root_for(&app);
+        seed_overview_sections(&state);
+        *state.borrow().chrome_overview_open.borrow_mut() = true;
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+        let panel = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::FillRect {
+                    rect,
+                    corner_radius,
+                    ..
+                } if (*corner_radius - 12.0).abs() < 0.01
+                    && rect.width() > 300.0
+                    && rect.width() <= 344.5 =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .expect("the Overview popover casing");
+        let in_panel = |origin: Vector2F| {
+            origin.x >= panel.min_x()
+                && origin.x <= panel.max_x()
+                && origin.y >= panel.min_y()
+                && origin.y <= panel.max_y()
+        };
+        for (label, fixture) in [
+            (
+                "Q4 reliability review",
+                "Q4 reliability review: incident timelines, mitigation notes and the deployment gate checklist for the desktop redesign",
+            ),
+            (
+                "Cross-region failover",
+                "Cross-region failover rehearsal — validation matrix for primary and secondary promotion, rollback boundaries and operator notes",
+            ),
+        ] {
+            let drawn = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText {
+                        text,
+                        origin,
+                        font_size,
+                        ..
+                    } if text.starts_with(label) && in_panel(*origin) => {
+                        Some((*origin, *font_size, text.clone()))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("the artifact row {label:?}: light={light}"));
+            assert!(
+                drawn.2.ends_with('…') && drawn.2 != fixture,
+                "the long name is ellipsized on one line: {drawn:?}"
+            );
+            assert!(
+                !drawn.2.contains('\n'),
+                "the row label never wraps: {drawn:?}"
+            );
+            assert!(
+                (drawn.1 - 14.0).abs() < 0.01,
+                "the truncated label keeps the 14pt card title: {}",
+                drawn.1
+            );
+            let hovered = render_at(
+                &mut root,
+                &app,
+                vec2f(1200.0, 1400.0),
+                drawn.0 + vec2f(8.0, 8.0),
+            );
+            let row = hovered
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::FillRect {
+                        rect,
+                        corner_radius,
+                        ..
+                    } if (*corner_radius - 12.0).abs() < 0.01
+                        && (rect.height() - SIDEBAR_ROW_HEIGHT).abs() < 0.01
+                        && rect.min_x() <= drawn.0.x
+                        && rect.max_x() >= drawn.0.x =>
+                    {
+                        Some(*rect)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("the 32pt card under {label:?}: light={light}"));
+            assert!(
+                (row.height() - SIDEBAR_ROW_HEIGHT).abs() < 0.01,
+                "a long name never makes the row taller: {row:?}"
+            );
+        }
+    }
+}
+
+/// HK/HL: the right side-panel Overview carries the same five conditional
+/// sections, rules and sidebar-card rows, with the same one-line truncation.
+#[test]
+fn side_panel_overview_sections_match_the_popover_cards() {
+    let app = AppContext::default();
+    let (mut root, state, _dir) = app_root();
+    seed_overview_sections(&state);
+    let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+    let texts = drawn_texts(&commands);
+    for expected in [
+        "Workflows",
+        "Subagents",
+        "Artifacts",
+        "Side Questions",
+        "Background Tasks",
+    ] {
+        assert!(
+            texts.iter().any(|text| text == expected),
+            "the side-panel Overview draws {expected:?}: {texts:?}"
+        );
+    }
+    for (label, fixture) in [
+        (
+            "Q4 reliability review",
+            "Q4 reliability review: incident timelines, mitigation notes and the deployment gate checklist for the desktop redesign",
+        ),
+        (
+            "Cross-region failover",
+            "Cross-region failover rehearsal — validation matrix for primary and secondary promotion, rollback boundaries and operator notes",
+        ),
+    ] {
+        let drawn = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, .. } if text.starts_with(label) => {
+                    Some(text.clone())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the side-panel artifact row {label:?}"));
+        assert!(
+            drawn.ends_with('…') && drawn != fixture,
+            "the side panel ellipsizes the long artifact name: {drawn:?}"
+        );
+        assert!(!drawn.contains('\n'), "the side panel row never wraps");
+    }
+    for empty in ["No workflows", "No artifacts", "No background tasks"] {
+        assert!(
+            !texts.iter().any(|text| text == empty),
+            "no section invents an empty placeholder {empty:?}: {texts:?}"
+        );
+    }
 }

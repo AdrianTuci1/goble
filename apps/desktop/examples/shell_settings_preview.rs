@@ -349,6 +349,24 @@ fn main() -> anyhow::Result<()> {
                 SettingsCategory::General,
             ),
             (
+                "overview-side-panel-expanded",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "overview-side-panel-collapsed",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "overview-side-panel-empty-workflows",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
                 "overview-parity",
                 vec2f(1600.0, 1000.0),
                 false,
@@ -1831,8 +1849,30 @@ fn main() -> anyhow::Result<()> {
                     let all = name != "overview-menu-empty-section";
                     seed_overview_showcase(&mut s, all, all);
                 }
-                if name == "overview-side-panel-rich" {
+                if name == "overview-side-panel-rich"
+                    || name == "overview-side-panel-expanded"
+                    || name == "overview-side-panel-collapsed"
+                {
                     seed_overview_showcase(&mut s, true, true);
+                }
+                if name == "overview-side-panel-collapsed" {
+                    // HQ: all five headers folded, so the frame proves each one
+                    // still draws its title, chevron and count while the body
+                    // is gone.
+                    for key in [
+                        "chrome.overview.workflows",
+                        "chrome.overview.subagents",
+                        "chrome.overview.artifacts",
+                        "chrome.overview.side-questions",
+                        "chrome.overview.background-tasks",
+                    ] {
+                        s.collapsed_sections.insert(key.to_string());
+                    }
+                }
+                if name == "overview-side-panel-empty-workflows" {
+                    // HQ: Workflows gets no seed and must be omitted entirely;
+                    // the other four sections stay populated.
+                    seed_overview_showcase(&mut s, false, true);
                 }
                 if name == "overview-parity" || name == "overview-headers" {
                     // HM/HN: the same five sections in BOTH surfaces at once,

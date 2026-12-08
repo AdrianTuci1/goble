@@ -828,6 +828,7 @@ impl RootView {
                 queued_prompt: s.queued_prompt.clone(),
                 composer_draft: s.composer_draft.clone(),
                 composer_focused: s.composer_focused,
+                side_composer_focused: s.side_composer_focused,
                 models: s.models.clone(),
                 model_groups: s.model_groups.clone(),
                 integrations: s.integrations.clone(),

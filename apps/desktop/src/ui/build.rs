@@ -18,8 +18,8 @@ use super::snapshot::{AiSnapshot, MediaSnapshot, ProjectsSnapshot, UiSnapshot};
 use super::types::AppTab;
 use super::{
     agent_dashboard, chat, chrome, connectors, crons, customizations, hosts, inbox, media,
-    model_form, new_project, onboarding, panes, session_menu, settings, shell, shortcuts_help,
-    sidebar, vault, CONNECTORS_WIDTH,
+    model_form, new_project, onboarding, panel_composer, panes, session_menu, settings, shell,
+    shortcuts_help, sidebar, vault, CONNECTORS_WIDTH,
 };
 
 /// Keeps the shell behind an open modal from reacting to the pointer's hover,
@@ -146,49 +146,12 @@ pub(crate) fn resolved_side_split_ratio(ratio: f32, content_width: f32) -> f32 {
     }
 }
 
-/// The side panel share at which it counts as **full width** for the main
-/// pane's mini composer. The split's own ceiling is
-/// [`SIDE_SPLIT_MAX_RATIO`] (0.75); 0.70 is the last stretch a user can drag
-/// the boundary through on a broad sheet. On a narrower sheet the per-card
-/// minimum clamps the side share below 0.70, but that clamped value is still
-/// the panel's widest state, so it counts too. The composer itself still checks
-/// the pane's measured width, so a very wide window that leaves the main pane
-/// broad keeps the normal card.
-pub(crate) const SIDE_PANEL_FULL_WIDTH_RATIO: f32 = 0.70;
-
-/// The widest side share the split can resolve to at `sheet_width`: the same
-/// value [`resolved_side_split_ratio`] clamps a dragged ratio into. On a sheet
-/// too narrow for two minimum cards this is the ratio ceiling itself.
-fn max_side_split_ratio(sheet_width: f32) -> f32 {
-    if sheet_width.is_finite() && sheet_width >= 2.0 * SIDE_SPLIT_MIN_CARD_WIDTH {
-        1.0 - SIDE_SPLIT_MIN_CARD_WIDTH / sheet_width
-    } else {
-        SIDE_SPLIT_MAX_RATIO
-    }
-}
-
-/// Whether the side panel is open at (or dragged to) its full width. A
-/// maximized panel is not this state: it replaces the main pane instead of
-/// sitting beside it, so there is no narrow main card to turn into a mini.
-pub(crate) fn side_panel_is_full_width(
-    open: bool,
-    maximized: bool,
-    fraction: f32,
-    ratio: f32,
-    sheet_width: f32,
-) -> bool {
-    if !open || maximized || fraction < 0.999 {
-        return false;
-    }
-    let target = if ratio.is_finite() {
-        ratio.clamp(SIDE_SPLIT_MIN_RATIO, SIDE_SPLIT_MAX_RATIO)
-    } else {
-        0.5
-    };
-    let resolved = resolved_side_split_ratio(ratio, sheet_width);
-    let at_max = (resolved - max_side_split_ratio(sheet_width)).abs() < 0.001;
-    target >= SIDE_PANEL_FULL_WIDTH_RATIO || at_max
-}
+/// The floating mini composer belongs to the FULLSCREEN side panel, not to a
+/// narrow main pane. The panel expands over the workspace surface (the
+/// maximized-side-panel mode) and the composer overlays the panel content; the
+/// main composer keeps its normal card whenever the main pane is visible.
+/// [`panel_composer::fullscreen_panel_composer_visible`] owns the exact
+/// condition (open, maximized, content tab rather than the Agent tab).
 
 type SideSplitMoveHandler = Option<Rc<RefCell<dyn FnMut(f32)>>>;
 type SideSplitEndHandler = Option<Rc<RefCell<dyn FnMut()>>>;
@@ -546,11 +509,22 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
         // Flat: the workspace sheet carries the only edge; no 1 px outline.
         main
     } else if state.side_panel_maximized && state.right_sidebar_open {
-        shell::build_workspace_surface(
-            app,
-            chrome::build_side_panel(app, state, actions),
-            sidebar_left_inset,
-        )
+        // The side panel replaces the main card at full width. A real file,
+        // review, file tab or terminal owns the surface; the side panel's own
+        // quick-ask composer floats OVER that content from the panel's bottom
+        // edge. The main composer is not built in this branch — it belongs to
+        // the hidden main pane and is never moved or replaced.
+        let panel = chrome::build_side_panel(app, state, actions);
+        let panel: Box<dyn Element> = if panel_composer::fullscreen_panel_composer_visible(state) {
+            panel_composer::SidePanelComposerOverlay::new(
+                panel,
+                panel_composer::build_fullscreen_panel_composer(app, state, actions),
+            )
+            .finish()
+        } else {
+            panel
+        };
+        shell::build_workspace_surface(app, panel, sidebar_left_inset)
     } else {
         let row: Box<dyn Element> = if side_split {
             let panel = chrome::build_side_panel(app, state, actions);
@@ -1138,59 +1112,81 @@ mod tests {
     fn window() -> Vector2F {
         vec2f(1024.0, 768.0)
     }
-    /// The mini composer's app-side condition: only a settled, unmaximized
-    /// side panel dragged to (or restored at) its widest split counts as full
-    /// width. The split clamps to 0.75, so a 0.75 panel beside a 1024pt sheet
-    /// leaves the main pane narrow; a 0.5 split does not, and neither does a
-    /// maximized panel (it replaces the main pane, so there is no card to
-    /// mini).
-    #[test]
-    fn the_mini_composer_condition_needs_a_settled_full_width_side_panel() {
-        let sheet = 1024.0;
-        // At 1024 the 320pt main minimum clamps the split to 0.6875; that is
-        // still the panel's widest state.
-        assert!(side_panel_is_full_width(true, false, 1.0, 0.75, sheet));
-        assert!(side_panel_is_full_width(true, false, 1.0, 0.70, sheet));
-        assert!(!side_panel_is_full_width(true, false, 1.0, 0.5, sheet));
-        assert!(!side_panel_is_full_width(true, false, 0.5, 0.75, sheet));
-        assert!(!side_panel_is_full_width(false, false, 1.0, 0.75, sheet));
-        assert!(!side_panel_is_full_width(true, true, 1.0, 0.75, sheet));
-
-        // A broad sheet reaches the 0.75 ceiling; a 0.5 split there is still
-        // the equal split, not the full-width panel. A narrow sheet's clamped
-        // 0.60 is its own maximum, so it also counts.
-        assert!(side_panel_is_full_width(true, false, 1.0, 0.75, 1440.0));
-        assert!(side_panel_is_full_width(true, false, 1.0, 0.70, 1440.0));
-        assert!(!side_panel_is_full_width(true, false, 1.0, 0.5, 1440.0));
-        assert!(side_panel_is_full_width(true, false, 1.0, 0.75, 800.0));
-        assert!(!side_panel_is_full_width(true, false, 1.0, 0.5, 800.0));
-    }
-
-    /// Seed the real app state for production-window evidence: the side panel
-    /// at its widest split, the real Overview surface, and the active pane's
-    /// own transcript on the narrow main card.
-    fn seed_full_width_mini(
+    /// Seed the real app state for the HC evidence: the side panel genuinely
+    /// fullscreen (the maximized-side-panel mode), a real file in its content
+    /// area, and the side panel's own quick-ask composer resting/extended/
+    /// focused. The MAIN pane keeps its normal composer state; no flag here
+    /// touches `composer_focused` for the main pane.
+    fn seed_fullscreen_panel(
         state: &Rc<RefCell<UiState>>,
-        messages: Vec<ChatMessage>,
+        workspace: &Path,
+        side_messages: Vec<ChatMessage>,
         focused: bool,
     ) {
         let mut s = state.borrow_mut();
         s.right_sidebar_open = true;
-        s.side_panel_maximized = false;
+        s.side_panel_maximized = true;
         s.side_panel_anim = None;
-        s.side_split_ratio = 0.75;
-        s.side_tabs = vec![SideTabKind::Overview];
-        s.active_side_tab = 0;
         s.sidebar_visible = true;
         s.sidebar_width = crate::ui::SIDEBAR_WIDTH;
-        s.composer_focused = focused;
-        let pane = s.active_pane_id;
-        s.pane_sessions.entry(pane).or_default();
-        s.chat_messages = messages.clone();
-        s.pane_runtime.entry(pane).or_default().messages = messages;
-        let controls = s.pane_controls_mut(pane);
+        s.side_composer_focused = focused;
+        // The main composer is not part of this state; keep it on its normal
+        // (unfocused) card so a regression cannot hide behind a focused flag.
+        s.composer_focused = false;
+        s.side_tabs = vec![SideTabKind::Files];
+        s.active_side_tab = 0;
+        s.side_file_tree_open = true;
+        let active = s.active_pane_id;
+        s.pane_sessions.entry(active).or_default();
+        let controls = s.pane_controls_mut(active);
         controls.branch = "feature/desktop-redesign".to_string();
         controls.model = "Claude Sonnet 4.5".to_string();
+        // The side question is the floating composer's conversation.
+        let side = s
+            .pane_sessions
+            .entry(crate::state::SIDE_AGENT_PANE_ID)
+            .or_default();
+        side.path = workspace.to_string_lossy().to_string();
+        s.pane_runtime
+            .entry(crate::state::SIDE_AGENT_PANE_ID)
+            .or_default()
+            .messages = side_messages;
+        let path = workspace.join("checkout.rs");
+        s.open_file_side(path.to_string_lossy().to_string());
+        // `open_file_side` adds/activates the Files tab and opens the panel;
+        // re-assert the fullscreen state after it.
+        s.side_panel_maximized = true;
+        s.right_sidebar_open = true;
+    }
+
+    fn checkout_workspace(dir: &tempfile::TempDir) -> std::path::PathBuf {
+        let root = dir.path().join("goble");
+        std::fs::create_dir_all(root.join("src")).expect("workspace");
+        let mut source = String::from("//! Checkout totals: the exact-cent rounding fix.\n\n");
+        for i in 0..28 {
+            source.push_str(&format!(
+                "pub fn line_total_{i:02}(cents: u64, quantity: u32) -> u64 {{\n    cents * u64::from(quantity) + {i}\n}}\n\n"
+            ));
+        }
+        std::fs::write(root.join("checkout.rs"), source).expect("checkout.rs");
+        root
+    }
+
+    fn side_turn() -> Vec<ChatMessage> {
+        vec![
+            ChatMessage::new(
+                ChatRole::User,
+                vec![ChatFragment::text(
+                    "How does checkout round the receipt total?",
+                )],
+            ),
+            ChatMessage::new(
+                ChatRole::Assistant,
+                vec![ChatFragment::text(
+                    "It sums exact cents per line, then renders the receipt.",
+                )],
+            ),
+        ]
     }
 
     fn mini_capsule(commands: &[RenderCommand], app: &AppContext) -> Option<RectF> {
@@ -1225,52 +1221,135 @@ mod tests {
         })
     }
 
-    /// HA 1565-1567: the mini-composer evidence is the real app at the
-    /// production 1280x800 window, with the side panel genuinely expanded to
-    /// its widest split. The resting mini is a floating capsule inside the
-    /// narrow main card (not clipped by the sidebar/topbar), and the panel's
-    /// own content is drawn to the right of the shared boundary.
+    fn composer_fill_index(
+        commands: &[RenderCommand],
+        app: &AppContext,
+        radius: f32,
+    ) -> Option<usize> {
+        commands.iter().position(|command| match command {
+            RenderCommand::FillRect {
+                color,
+                corner_radius,
+                ..
+            } => {
+                (*corner_radius - radius).abs() < 0.01
+                    && *color == app.theme.color(ColorToken::Surface)
+            }
+            _ => false,
+        })
+    }
+
+    fn text_origin(commands: &[RenderCommand], needle: &str) -> Option<Vector2F> {
+        commands.iter().find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. } if text.contains(needle) => Some(*origin),
+            _ => None,
+        })
+    }
+
+    /// HC: the MAIN chat composer is never the mini. Beside a side panel
+    /// dragged to its widest split, the main pane still draws its normal card;
+    /// the mini composer is not there at all.
     #[test]
-    fn the_full_width_side_panel_mini_composer_uses_real_window_geometry() {
+    fn the_main_composer_stays_normal_beside_a_full_width_side_panel() {
         let app = AppContext::default();
-        let (mut root, state, _dir) = app_root();
-        seed_full_width_mini(&state, Vec::new(), false);
+        let (mut root, state, dir) = app_root();
+        let workspace = checkout_workspace(&dir);
+        {
+            let mut s = state.borrow_mut();
+            s.right_sidebar_open = true;
+            s.side_panel_maximized = false;
+            s.side_split_ratio = 0.75;
+            s.sidebar_visible = true;
+            s.composer_focused = true;
+            let active = s.active_pane_id;
+            s.pane_sessions.entry(active).or_default().path =
+                workspace.to_string_lossy().to_string();
+            s.open_file_side(workspace.join("checkout.rs").to_string_lossy().to_string());
+            s.side_panel_maximized = false;
+        }
         let size = vec2f(1280.0, 800.0);
         let _ = render_element(&mut root, size, &app);
         let commands = render_element(&mut root, size, &app);
 
-        let frames = pane_frames(&state);
-        assert_eq!(frames.len(), 1, "one main pane besides the side panel");
-        let main = frames[0];
-        let sidebar = state.borrow().sidebar_width;
+        let main = pane_frames(&state)[0];
+        let normal = normal_composer(&commands, &app)
+            .expect("the main composer keeps its normal card beside the wide panel");
         assert!(
-            (main.min_x() - sidebar).abs() < 1.0,
-            "the main card starts at the real sidebar edge: {main:?} vs {sidebar}"
+            normal.min_x() >= main.min_x() - 0.5
+                && normal.max_x() <= main.max_x() + 0.5
+                && normal.min_y() >= main.min_y() - 0.5
+                && normal.max_y() <= main.max_y() + 0.5,
+            "the normal composer is still inside the main pane: {normal:?} vs {main:?}"
         );
         assert!(
-            main.min_y() >= crate::ui::chrome::CHROME_HEIGHT - 1.0,
-            "the main card is below the real topbar: {main:?}"
+            mini_capsule(&commands, &app).is_none(),
+            "the main pane is never reduced to the floating mini"
         );
-        assert!(
-            main.width() < 340.0,
-            "the full-width panel leaves the main card narrow: {main:?}"
-        );
-        assert!(
-            size.x - main.max_x() > main.width() * 1.5,
-            "the side panel owns the larger share of the window: {main:?} in {size:?}"
-        );
+    }
 
-        let mini = mini_capsule(&commands, &app).expect("the resting mini capsule is painted");
+    /// HC: with the side panel fullscreen and a real file inside, the floating
+    /// composer rests over the panel content, above it in paint order, clear of
+    /// the sidebar/topbar, and without a microphone.
+    #[test]
+    fn the_fullscreen_side_panel_floats_the_mini_over_its_content() {
+        let app = AppContext::default();
+        let (mut root, state, dir) = app_root();
+        let workspace = checkout_workspace(&dir);
+        seed_fullscreen_panel(&state, &workspace, Vec::new(), false);
+        let size = vec2f(1280.0, 800.0);
+        let _ = render_element(&mut root, size, &app);
+        let commands = render_element(&mut root, size, &app);
+
+        let mini = mini_capsule(&commands, &app).expect("the resting mini is painted");
         assert!(
             mini.height() < 60.0,
             "the resting mini is one compact pill: {mini:?}"
         );
+        let sidebar = state.borrow().sidebar_width;
         assert!(
-            mini.min_x() >= main.min_x() - 0.5
-                && mini.max_x() <= main.max_x() + 0.5
-                && mini.min_y() >= main.min_y() - 0.5
-                && mini.max_y() <= main.max_y() + 0.5,
-            "the mini stays inside the main card, clear of the sidebar and topbar: {mini:?} vs {main:?}"
+            mini.min_x() > sidebar,
+            "the mini floats over the side panel, not over the sidebar: {mini:?}"
+        );
+        assert!(
+            mini.min_y() > crate::ui::chrome::CHROME_HEIGHT,
+            "the mini is below the general topbar: {mini:?}"
+        );
+        assert!(
+            mini.max_y() <= size.y - 5.0,
+            "the mini is not clipped by the window/sheet edge: {mini:?}"
+        );
+        // The panel's content topbar (the file path row) is above the pill: no
+        // overlap with the Files/Review/File topbar.
+        let path_row = text_origin(&commands, "checkout.rs")
+            .expect("the real file path is in the side panel topbar");
+        assert!(
+            mini.min_y() > path_row.y + 20.0,
+            "the floating composer stays below the side panel's own topbar: {mini:?} vs {path_row:?}"
+        );
+        // The real file is inside the panel, and the composer paints after it.
+        let file_row = text_origin(&commands, "line_total_00")
+            .expect("the real file content is inside the fullscreen panel");
+        let mini_index = composer_fill_index(&commands, &app, 22.0).expect("mini fill painted");
+        let file_index = commands
+            .iter()
+            .position(|command| {
+                matches!(
+                    command,
+                    RenderCommand::DrawText { text, .. } if text.contains("line_total_00")
+                )
+            })
+            .expect("file text painted");
+        assert!(
+            mini_index > file_index,
+            "the composer is above the panel content in paint order: {mini_index} vs {file_index}"
+        );
+        assert!(
+            file_index > 0 && file_row.x > sidebar,
+            "the file content fills the fullscreen side panel: {file_row:?}"
+        );
+        assert!(
+            normal_composer(&commands, &app).is_none(),
+            "the fullscreen panel does not duplicate the main normal composer"
         );
         assert!(
             !commands.iter().any(|command| matches!(
@@ -1279,54 +1358,68 @@ mod tests {
             )),
             "the mini has no microphone"
         );
+    }
 
-        let texts: Vec<(&str, Vector2F)> = commands
-            .iter()
-            .filter_map(|command| match command {
-                RenderCommand::DrawText { text, origin, .. } => Some((text.as_str(), *origin)),
-                _ => None,
-            })
-            .collect();
+    /// HC: the floating composer is a real input, not a paint-only pill. A
+    /// press focuses it, the app hands back the normal card, and typed keys land
+    /// in the side conversation's draft; a press outside puts it back to rest.
+    #[test]
+    fn the_fullscreen_panel_composer_takes_focus_and_typing() {
+        let app = AppContext::default();
+        let (mut root, state, dir) = app_root();
+        let workspace = checkout_workspace(&dir);
+        seed_fullscreen_panel(&state, &workspace, Vec::new(), false);
+        let size = vec2f(1280.0, 800.0);
+        let commands = render_element(&mut root, size, &app);
+        let placeholder = text_origin(&commands, "Ask anything")
+            .expect("the floating composer's placeholder is painted");
+        click(&mut root, &app, placeholder + vec2f(40.0, -4.0));
+        let _ = render_element(&mut root, size, &app);
         assert!(
-            texts
-                .iter()
-                .any(|(text, origin)| *text == "Open File" && origin.x > main.max_x()),
-            "the side panel's real Overview surface is drawn beside the main card"
+            state.borrow().side_composer_focused,
+            "the press focused the side panel's floating composer"
+        );
+        let mut ctx = EventContext;
+        root.dispatch_event(
+            &DispatchedEvent::KeyDown {
+                key: "a".to_string(),
+                modifiers: Default::default(),
+            },
+            &mut ctx,
+            &app,
+        );
+        assert_eq!(
+            state.borrow().pane_sessions[&crate::state::SIDE_AGENT_PANE_ID].draft,
+            "a",
+            "typing reaches the side conversation, not the main composer"
+        );
+
+        // A press on the panel content outside the card blurs back to rest.
+        let sidebar = state.borrow().sidebar_width;
+        click(&mut root, &app, vec2f(sidebar + 120.0, 220.0));
+        let _ = render_element(&mut root, size, &app);
+        assert!(
+            !state.borrow().side_composer_focused,
+            "an outside press returns the floating composer to its mini state"
         );
     }
 
-    /// The extended mini after a sent turn keeps the same floating geometry and
-    /// shows the context strip; focusing it expands the normal card, still
-    /// inside the real narrow main pane.
+    /// HC: after a side question is sent the mini keeps its floating geometry
+    /// and extends with the context/tool strip; focusing it expands to the
+    /// normal card over the same panel content.
     #[test]
-    fn the_full_width_side_panel_mini_extends_and_expands_in_the_real_window() {
+    fn the_fullscreen_panel_mini_extends_then_expands_on_focus() {
         let app = AppContext::default();
-        let (mut root, state, _dir) = app_root();
-        let turn = vec![
-            ChatMessage::new(
-                ChatRole::User,
-                vec![ChatFragment::text("Keep the receipt totals exact.")],
-            ),
-            ChatMessage::new(
-                ChatRole::Assistant,
-                vec![ChatFragment::text(
-                    "Fixed the cent rounding in checkout totals.",
-                )],
-            ),
-        ];
-        seed_full_width_mini(&state, turn.clone(), false);
+        let (mut root, state, dir) = app_root();
+        let workspace = checkout_workspace(&dir);
+        seed_fullscreen_panel(&state, &workspace, side_turn(), false);
         let size = vec2f(1280.0, 800.0);
         let _ = render_element(&mut root, size, &app);
         let commands = render_element(&mut root, size, &app);
-        let main = pane_frames(&state)[0];
         let extended = mini_capsule(&commands, &app).expect("the extended mini is painted");
         assert!(
             extended.height() > 50.0,
-            "the sent turn extends the mini with its context strip: {extended:?}"
-        );
-        assert!(
-            extended.min_x() >= main.min_x() - 0.5 && extended.max_x() <= main.max_x() + 0.5,
-            "the extended mini floats inside the main card: {extended:?} vs {main:?}"
+            "the sent side question extends the mini with its strip: {extended:?}"
         );
         let texts: Vec<&str> = commands
             .iter()
@@ -1337,7 +1430,7 @@ mod tests {
             .collect();
         assert!(
             texts.iter().any(|text| text.contains("feature/desk")),
-            "the extended strip shows the pane's real branch context: {texts:?}"
+            "the extended strip shows the real branch context: {texts:?}"
         );
         assert!(
             !commands.iter().any(|command| matches!(
@@ -1347,8 +1440,9 @@ mod tests {
             "the extended mini still has no microphone"
         );
 
-        let (mut focused_root, focused_state, _dir) = app_root();
-        seed_full_width_mini(&focused_state, turn, true);
+        let (mut focused_root, focused_state, focused_dir) = app_root();
+        let focused_workspace = checkout_workspace(&focused_dir);
+        seed_fullscreen_panel(&focused_state, &focused_workspace, side_turn(), true);
         let _ = render_element(&mut focused_root, size, &app);
         let focused_commands = render_element(&mut focused_root, size, &app);
         let normal = normal_composer(&focused_commands, &app)
@@ -1360,6 +1454,10 @@ mod tests {
         assert!(
             mini_capsule(&focused_commands, &app).is_none(),
             "the focused card is not the mini capsule"
+        );
+        assert!(
+            normal.min_x() > state.borrow().sidebar_width,
+            "the focused normal card stays over the side panel: {normal:?}"
         );
     }
 

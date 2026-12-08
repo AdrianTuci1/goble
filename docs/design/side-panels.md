@@ -304,6 +304,24 @@ next to the File panel, and show the full strip at rest/overflow:
 - Overflowing strip (`+` exactly 30 pt before the controls):
   [`side-polish-tabs-full-dark.png`](../previews/side-polish-tabs-full-dark.png),
   [`side-polish-tabs-full-light.png`](../previews/side-polish-tabs-full-light.png)
+- Workspace-relative File breadcrumbs, wide (real folder segments from
+  `build_file_breadcrumbs`):
+  [`side-polish-breadcrumb-wide-dark.png`](../previews/side-polish-breadcrumb-wide-dark.png),
+  [`side-polish-breadcrumb-wide-light.png`](../previews/side-polish-breadcrumb-wide-light.png)
+- A folder segment's real sibling popover:
+  [`side-polish-breadcrumb-popover-dark.png`](../previews/side-polish-breadcrumb-popover-dark.png),
+  [`side-polish-breadcrumb-popover-light.png`](../previews/side-polish-breadcrumb-popover-light.png)
+- Narrow breadcrumb: the same builder's left-clipped fallback keeps the file
+  name on the right:
+  [`side-polish-breadcrumb-left-clip-dark.png`](../previews/side-polish-breadcrumb-left-clip-dark.png),
+  [`side-polish-breadcrumb-left-clip-light.png`](../previews/side-polish-breadcrumb-left-clip-light.png)
+
+All three breadcrumb scenes open a file that lives inside the fixture
+workspace root (the named `goble/` folder), through `RootView::open_file_tab`;
+the row is the production `build_file_breadcrumbs` output. The wide/popover
+scenes are the segmented row, and the narrow scene is that builder's
+`BreadcrumbTitle` fallback (leading ellipsis, file name retained, trailing
+controls untouched).
 
 Generator: `apps/desktop/examples/side_panel_polish_preview.rs`
 Run: `cargo run -p goble-app --example side_panel_polish_preview`

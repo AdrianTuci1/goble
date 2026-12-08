@@ -152,6 +152,7 @@ fn the_new_conversation_composer_shows_the_three_context_chips_and_menus() {
         let mut s = state.borrow_mut();
         s.add_workspace(cli_project.to_str().expect("utf8 path"), None);
         s.set_active_pane_path(repo.to_string_lossy().to_string());
+        s.composer_focused = true;
     }
 
     let commands = frame(&mut root, &app);
@@ -283,6 +284,7 @@ fn the_folder_chip_updates_the_path_and_the_branch() {
         let mut s = state.borrow_mut();
         s.set_active_pane_path(parent.to_string_lossy().to_string());
         s.add_workspace(repo.to_str().expect("utf8 path"), None);
+        s.composer_focused = true;
         assert_eq!(s.pane_controls(s.active_pane_id).branch, "");
     }
     let commands = frame(&mut root, &app);
@@ -332,6 +334,7 @@ fn a_folder_without_git_hides_the_branch_chip() {
     {
         let mut s = state.borrow_mut();
         s.set_active_pane_path(plain.to_string_lossy().to_string());
+        s.composer_focused = true;
         assert_eq!(s.pane_controls(s.active_pane_id).branch, "");
     }
     let commands = frame(&mut root, &app);
@@ -391,6 +394,7 @@ fn the_environment_popover_lists_the_three_places_and_a_searchable_ssh_flyout() 
         s.ssh_config_hosts_loaded = true;
         s.ssh_recent_hosts = vec!["worker2".to_string()];
         s.set_active_pane_path(dir.path().to_string_lossy().to_string());
+        s.composer_focused = true;
     }
     let commands = frame(&mut root, &app);
     let env = composer_text(&commands, "This Computer").expect("environment chip");
@@ -635,6 +639,7 @@ fn work_in_a_new_worktree_leaves_the_checkout_untouched() {
     {
         let mut s = state.borrow_mut();
         s.set_active_pane_path(repo.to_string_lossy().to_string());
+        s.composer_focused = true;
     }
     let commands = frame(&mut root, &app);
     let branch = composer_text(&commands, "main").expect("branch chip");

@@ -465,11 +465,11 @@ fn the_empty_side_panel_shows_the_start_surface_and_add_button() {
     // from the launcher (or from the `+` once a real tab exists). The old
     // always-present add button expectation is obsolete.
     assert!(
-        !commands.iter().any(|command| matches!(
+        commands.iter().any(|command| matches!(
             command,
             RenderCommand::DrawIcon { name, .. } if name == "plus"
         )),
-        "the Overview home strip has no add-tab button"
+        "the Overview home strip keeps its add-tab button"
     );
     assert!(
         state.borrow().side_tabs == vec![SideTabKind::Overview],

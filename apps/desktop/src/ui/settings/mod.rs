@@ -473,26 +473,18 @@ pub fn page_title(page: SettingsCategory) -> &'static str {
 }
 
 /// The categories in rail order: the same order as [`SettingsCategory::ALL`],
-/// grouped for the rail's headings.
+/// grouped for the rail's headings. Environment is the row directly above the
+/// Models group; the legacy Updates and Advanced pages are not listed.
 pub fn rail_groups() -> Vec<(String, Vec<SettingsCategory>)> {
     use SettingsCategory as C;
     vec![
-        (String::new(), vec![C::General, C::Appearance]),
+        (String::new(), vec![C::General, C::Appearance, C::Secrets]),
         ("Models".to_string(), vec![C::Providers, C::Connectors]),
         (
             "Agent".to_string(),
-            vec![
-                C::Agent,
-                C::Environments,
-                C::Hosts,
-                C::Secrets,
-                C::Shortcuts,
-            ],
+            vec![C::Agent, C::Environments, C::Hosts, C::Shortcuts],
         ),
-        (
-            "System".to_string(),
-            vec![C::Updates, C::Advanced, C::About],
-        ),
+        ("System".to_string(), vec![C::About]),
     ]
 }
 

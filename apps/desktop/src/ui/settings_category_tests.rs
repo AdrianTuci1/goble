@@ -207,6 +207,46 @@ fn every_page_renders_from_a_real_config_file() {
     );
 }
 
+/// HF: hiding a page from the rail does not break a deep link or a layout
+/// saved before the reorder. The old labels still resolve, and the legacy
+/// Updates/Advanced pages still render from the files.
+#[test]
+fn a_deep_link_still_opens_a_page_the_rail_no_longer_lists() {
+    assert_eq!(
+        SettingsCategory::from_legacy("Environment"),
+        Some(SettingsCategory::Secrets),
+        "the Environment deep link still lands on its page"
+    );
+    assert_eq!(
+        SettingsCategory::from_legacy("Models"),
+        Some(SettingsCategory::Providers),
+        "the Models deep link still lands on its page"
+    );
+    for page in [SettingsCategory::Updates, SettingsCategory::Advanced] {
+        assert_eq!(
+            SettingsCategory::from_legacy(page.label()),
+            Some(page),
+            "{} still resolves by name",
+            page.label()
+        );
+    }
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    fixture
+        .state
+        .borrow_mut()
+        .settings_set_page(SettingsCategory::Advanced);
+    assert_eq!(
+        fixture.state.borrow().settings.page,
+        SettingsCategory::Advanced,
+        "the page opens even though the rail does not list it"
+    );
+    let texts = fixture.drawn_text(SettingsCategory::Advanced);
+    assert!(
+        drawn_contains(&texts, "config.toml"),
+        "the legacy Advanced page still draws its content: {texts:?}"
+    );
+}
+
 /// A write is a document op: the header comment, an unknown table and an
 /// unknown nested key all survive, and the changed key is exactly the one the
 /// control named.

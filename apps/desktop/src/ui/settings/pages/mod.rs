@@ -3,10 +3,14 @@
 //! One module per page. Each returns a [`PageModel`]; [`super::render`] draws it
 //! and the keyboard model reads the same description, so a page and its keys
 //! cannot drift. The pages are the DSH information architecture (the same one
-//! `goble_core::config::SettingsPage` enumerates):
+//! `goble_core::config::SettingsPage` enumerates); the rail lists ten of them:
 //!
-//! General · Appearance · Providers · Connectors · Agent · Environments ·
-//! Hosts · Environment · Shortcuts · Updates · Advanced · About.
+//! General · Appearance · Environment · Providers · Connectors · Agent ·
+//! Environments · Hosts · Shortcuts · About.
+//!
+//! Updates and Advanced keep their page models and their place in the schema,
+//! so a saved settings pane or a deep link still opens them, but they are not
+//! rail entries any more.
 //!
 //! A row this build cannot perform is rendered disabled with an honest status
 //! line ("Not available in this build · no OAuth sign-in"), never hidden and

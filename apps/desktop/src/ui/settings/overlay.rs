@@ -193,16 +193,14 @@ fn overlay_content(
     }
     // W: a narrow sheet keeps page navigation in one floating hamburger menu
     // (the rail is hidden). It is not a header bar; the pages come from the
-    // same rail groups and dispatch the same Navigate action.
+    // same rail entries as the wide rail and dispatch the same Navigate action.
     if narrow {
-        let mut pages = Vec::new();
-        for (_, group) in super::rail_groups() {
-            pages.extend(group);
-        }
-        let items: Vec<PopupMenuItem> = pages
+        let entries = rail_entries();
+        let items: Vec<PopupMenuItem> = entries
             .iter()
-            .map(|page| PopupMenuItem::new(page.label()))
+            .map(|(label, _)| PopupMenuItem::new(*label))
             .collect();
+        let pages: Vec<SettingsCategory> = entries.iter().map(|(_, page)| *page).collect();
         let open = state.settings_overlay_hamburger.clone();
         let dispatch = actions.settings.dispatch.clone();
         let close_menu = state.settings_overlay_hamburger.clone();
@@ -424,55 +422,49 @@ fn rail_frame(
 }
 
 /// The rail labels and order from the reference photos, mapped onto the real
-/// pages this build owns. The last group exposes the remaining file-backed
-/// pages (secrets, updates, advanced, about) instead of hiding them.
-fn photo_nav(
-    app: &AppContext,
-    settings: &super::SettingsUiState,
-    actions: &UiActions,
-) -> Box<dyn Element> {
-    let entries: Vec<(&'static str, SettingsCategory)> = vec![
+/// pages this build owns. Environment sits directly above Models; About is the
+/// last row. Updates and Advanced stay reachable through a deep link (a saved
+/// layout or the page's own action), but they are no longer rail entries.
+fn rail_entries() -> Vec<(&'static str, SettingsCategory)> {
+    vec![
         ("General", SettingsCategory::General),
         ("Application", SettingsCategory::Agent),
         ("Appearance", SettingsCategory::Appearance),
         ("Shortcuts", SettingsCategory::Shortcuts),
         ("Notifications", SettingsCategory::Updates),
+        ("Environment", SettingsCategory::Secrets),
         ("Models", SettingsCategory::Providers),
         ("Browser", SettingsCategory::Connectors),
         ("Projects", SettingsCategory::Environments),
         ("Conversations", SettingsCategory::Hosts),
-    ];
-    let mut items = Vec::new();
-    let mut index = 0usize;
-    let mut selected = 0usize;
-    for (label, page) in &entries {
-        if settings.page == *page {
-            selected = index;
-        }
-        index += 1;
-        items.push(SettingsNavItem::new(*label));
-    }
-    let rest = [
-        ("Environment", SettingsCategory::Secrets),
-        ("Updates", SettingsCategory::Updates),
-        ("Advanced", SettingsCategory::Advanced),
         ("About", SettingsCategory::About),
-    ];
-    let mut advanced = SettingsNavGroup::new("Advanced");
-    for (label, page) in rest {
-        if settings.page == page {
-            selected = index;
-        }
-        index += 1;
-        advanced = advanced.with_item(SettingsNavItem::new(label));
-    }
-    let pages: Vec<SettingsCategory> = entries
-        .into_iter()
-        .map(|(_, page)| page)
-        .chain(rest.into_iter().map(|(_, page)| page))
+    ]
+}
+
+/// The flattened rail row the page's name should select. A page the rail does
+/// not list (the legacy Updates/Advanced deep links) falls back to the first
+/// row so the rail never points past its own list.
+fn rail_selected(entries: &[(&'static str, SettingsCategory)], page: SettingsCategory) -> usize {
+    entries
+        .iter()
+        .position(|(_, candidate)| *candidate == page)
+        .unwrap_or(0)
+}
+
+fn photo_nav(
+    app: &AppContext,
+    settings: &super::SettingsUiState,
+    actions: &UiActions,
+) -> Box<dyn Element> {
+    let entries = rail_entries();
+    let selected = rail_selected(&entries, settings.page);
+    let items: Vec<SettingsNavItem> = entries
+        .iter()
+        .map(|(label, _)| SettingsNavItem::new(*label))
         .collect();
+    let pages: Vec<SettingsCategory> = entries.iter().map(|(_, page)| *page).collect();
     let dispatch = actions.settings.dispatch.clone();
-    let nav = SettingsNav::new(vec![SettingsNavGroup::new("").with_items(items), advanced])
+    let nav = SettingsNav::new(vec![SettingsNavGroup::new("").with_items(items)])
         .with_selected(selected)
         .without_surface()
         // The overlay's rail frame owns the one full-height edge, including the
@@ -656,7 +648,158 @@ mod tests {
     use goble_ui::platform::text_atlas::wrapped_lines;
     use goble_ui::render::{RenderCommand, Renderer};
     use goble_ui::test_util::render_element;
-    use goble_ui::theme::FontFamily;
+    use goble_ui::theme::{FontFamily, Theme};
+
+    /// HF: the rail lists Environment directly above Models, no longer lists
+    /// Updates or Advanced, and ends with About. This is the overlay's own
+    /// entry list; the pane's groups are checked against the same order.
+    #[test]
+    fn the_settings_rail_puts_environment_above_models_and_ends_with_about() {
+        let entries = rail_entries();
+        let labels: Vec<&str> = entries.iter().map(|(label, _)| *label).collect();
+        assert_eq!(
+            labels,
+            vec![
+                "General",
+                "Application",
+                "Appearance",
+                "Shortcuts",
+                "Notifications",
+                "Environment",
+                "Models",
+                "Browser",
+                "Projects",
+                "Conversations",
+                "About",
+            ]
+        );
+        let environment = labels
+            .iter()
+            .position(|label| *label == "Environment")
+            .expect("the Environment row");
+        assert_eq!(
+            labels.get(environment + 1),
+            Some(&"Models"),
+            "Models follows Environment directly"
+        );
+        assert!(
+            !labels
+                .iter()
+                .any(|label| *label == "Updates" || *label == "Advanced"),
+            "the rail no longer lists Updates or Advanced: {labels:?}"
+        );
+        assert_eq!(labels.last(), Some(&"About"), "About is the last row");
+        assert_eq!(
+            entries.last().map(|(_, page)| *page),
+            Some(SettingsCategory::About)
+        );
+
+        // The pane's grouped rail is the same order: no page may be in one
+        // list and not the other, or the keyboard and the rows drift.
+        let grouped: Vec<SettingsCategory> = crate::ui::settings::rail_groups()
+            .into_iter()
+            .flat_map(|(_, pages)| pages)
+            .collect();
+        assert_eq!(grouped, SettingsCategory::ALL);
+        assert_eq!(grouped.last(), Some(&SettingsCategory::About));
+        assert!(
+            !grouped
+                .iter()
+                .any(|page| matches!(page, SettingsCategory::Updates | SettingsCategory::Advanced)),
+            "the grouped rail hides Updates and Advanced: {grouped:?}"
+        );
+    }
+
+    /// A hidden page (a saved layout or a deep link) still maps to a valid row:
+    /// the rail falls back to its first entry instead of pointing past the end.
+    /// Updates is not hidden — the reference's Notifications row opens it — so
+    /// that row selects it, while a truly unlisted page falls back.
+    #[test]
+    fn a_page_the_rail_does_not_list_falls_back_to_its_first_row() {
+        let entries = rail_entries();
+        assert_eq!(
+            rail_selected(&entries, SettingsCategory::General),
+            0,
+            "the first row selects General"
+        );
+        assert_eq!(
+            rail_selected(&entries, SettingsCategory::Updates),
+            entries
+                .iter()
+                .position(|(label, _)| *label == "Notifications")
+                .expect("the Notifications row"),
+            "the Notifications row opens the Updates page"
+        );
+        assert_eq!(
+            rail_selected(&entries, SettingsCategory::Advanced),
+            0,
+            "an unlisted deep link falls back to the first row"
+        );
+    }
+
+    /// The selected fill is the theme's own `Selected` token and it sits on the
+    /// Environment/Models row in both colour schemes.
+    #[test]
+    fn environment_and_models_are_the_selected_rows_in_dark_and_light() {
+        let entries = rail_entries();
+        let environment = rail_selected(&entries, SettingsCategory::Secrets);
+        let models = rail_selected(&entries, SettingsCategory::Providers);
+        assert_eq!(models, environment + 1, "Models follows Environment");
+        for theme in [Theme::dark(), Theme::light()] {
+            let mut app = AppContext::default();
+            app.theme = theme.clone();
+            for (page, index) in [
+                (SettingsCategory::Secrets, environment),
+                (SettingsCategory::Providers, models),
+            ] {
+                let mut nav = SettingsNav::new(vec![SettingsNavGroup::new("").with_items(
+                    entries
+                        .iter()
+                        .map(|(label, _)| SettingsNavItem::new(*label)),
+                )])
+                .with_selected(index)
+                .without_surface()
+                .without_edge()
+                .without_search()
+                .finish();
+                let commands = render_element(&mut nav, vec2f(RAIL_WIDTH, 600.0), &app);
+                let selected = app.theme.color(ColorToken::Selected);
+                let fills: Vec<_> = commands
+                    .iter()
+                    .filter_map(|command| match command {
+                        RenderCommand::FillRect { rect, color, .. }
+                            if *color == selected && rect.width() > 150.0 =>
+                        {
+                            Some(*rect)
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(
+                    fills.len(),
+                    1,
+                    "{page:?} selects exactly one row in {:?}: {fills:?}",
+                    app.theme.name
+                );
+                let label = commands
+                    .iter()
+                    .find_map(|command| match command {
+                        RenderCommand::DrawText { text, origin, .. }
+                            if text == entries[index].0 =>
+                        {
+                            Some(*origin)
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("{page:?}'s row label is drawn"));
+                assert!(
+                    label.y >= fills[0].origin.y && label.y < fills[0].origin.y + fills[0].height(),
+                    "{page:?}'s label sits inside its selected fill: {label:?} in {:?}",
+                    fills[0]
+                );
+            }
+        }
+    }
 
     /// 1033: the "Settings" word sits inside the rail column, and there is
     /// exactly one grey SurfaceRaised fill spanning the full height with one

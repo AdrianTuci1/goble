@@ -283,6 +283,23 @@ impl Element for RootView {
                     return true;
                 }
                 if state.settings_overlay_open {
+                    // Models -> Add/Edit is the topmost modal: Escape asks that
+                    // overlay to close (and a dirty form raises its discard
+                    // confirmation) instead of tearing down the Settings sheet
+                    // underneath it.
+                    if matches!(
+                        state.settings.form.as_ref(),
+                        Some(crate::ui::settings::SettingsForm::Model(_))
+                    ) {
+                        drop(state);
+                        if let Some(actions) = &self.actions {
+                            (actions.settings.dispatch.borrow_mut())(
+                                crate::ui::settings::state::SettingsAction::RequestCloseModel,
+                            );
+                        }
+                        self.redraw_requested = true;
+                        return true;
+                    }
                     state.settings_overlay_open = false;
                     self.redraw_requested = true;
                     return true;

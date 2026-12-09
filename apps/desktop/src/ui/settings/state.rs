@@ -630,6 +630,51 @@ impl ModelForm {
         form
     }
 
+    /// The overlay's focus order, in the order the fields are drawn: the
+    /// mode's first editable text field, then the endpoint/key and every model
+    /// row. Disabled fields (the custom provider id while editing) are left
+    /// out so Tab never lands on a control that cannot take the caret.
+    pub fn focus_fields(&self) -> Vec<String> {
+        let mut fields = Vec::new();
+        if self.mode == ModelAddMode::Custom {
+            if self.editing.is_none() {
+                fields.push(ModelFormField::ProviderId.id().to_string());
+            }
+            fields.push(ModelFormField::DisplayName.id().to_string());
+        }
+        fields.push(ModelFormField::BaseUrl.id().to_string());
+        fields.push(ModelFormField::ApiKey.id().to_string());
+        for index in 0..self.models.len() {
+            fields.push(ModelRowField::Id.key(index));
+            fields.push(ModelRowField::Name.key(index));
+            fields.push(ModelRowField::ContextWindow.key(index));
+            fields.push(ModelRowField::MaxOutputTokens.key(index));
+        }
+        fields
+    }
+
+    /// The field the overlay focuses when it opens.
+    pub fn first_focus_field(&self) -> Option<String> {
+        self.focus_fields().into_iter().next()
+    }
+
+    /// The next field in the overlay's focus cycle, wrapping at both ends. An
+    /// unknown current id starts from the first field.
+    pub fn cycle_focus(&self, current: Option<&str>, backwards: bool) -> Option<String> {
+        let fields = self.focus_fields();
+        if fields.is_empty() {
+            return None;
+        }
+        let current = current.and_then(|id| fields.iter().position(|field| field == id));
+        let next = match current {
+            Some(index) if backwards => (index + fields.len() - 1) % fields.len(),
+            Some(index) => (index + 1) % fields.len(),
+            None if backwards => fields.len() - 1,
+            None => 0,
+        };
+        fields.get(next).cloned()
+    }
+
     /// The form editing a provider: every table that shares the provider route
     /// (a legacy table with no route is its own provider, keyed by slug).
     pub fn edit(provider: &str, models: &[ModelView]) -> Self {
@@ -2029,6 +2074,10 @@ pub enum SettingsAction {
     },
     /// The model overlay's caret focus, so the focused field draws its ring.
     ModelFormFocus(Option<ModelFormField>),
+    /// Tab/Shift+Tab inside the model overlay: Step the caret to the next
+    /// editable field in the form's own order. The handler reads the live focus
+    /// so repeated presses work without a frame between them.
+    ModelFocusStep { backwards: bool },
     /// A caret in a dynamically named field (an editable model row).
     FocusField(Option<String>),
     /// Add an empty editable model row at the end of the provider's list.

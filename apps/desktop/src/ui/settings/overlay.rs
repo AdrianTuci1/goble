@@ -17,7 +17,7 @@ use goble_ui::elements::settings::{
 use goble_ui::elements::{
     AppContext, Border, ConstrainedBox, Container, CrossAxisAlignment, Dialog, Divider, EdgeInsets,
     Element, Empty, EventContext, Expanded, Fill, Flex, HoverRow, Icon, LayoutContext,
-    MainAxisAlignment, MainAxisSize, PaintContext, Point, PopupMenu, PopupMenuItem,
+    KeyHandler, MainAxisAlignment, MainAxisSize, PaintContext, Point, PopupMenu, PopupMenuItem,
     PopupMenuPosition, Scrollable, SizeConstraint, Spacer, Stack, Text, Tooltip, TooltipPosition,
     TopbarButton,
 };
@@ -100,6 +100,21 @@ pub fn build_model_dialog(
             .with_open(false)
             .finish();
     };
+    // Tab is the overlay's own focus cycle: it walks the form's text fields and
+    // wraps, so the keyboard cannot leave the modal for the sheet behind it.
+    // The action reads the live state, so repeated presses work even when no
+    // frame is drawn between them.
+    let focus_dispatch = actions.settings.dispatch.clone();
+    let panel = KeyHandler::new(panel, move |key, modifiers| {
+        if key != "Tab" {
+            return false;
+        }
+        (focus_dispatch.borrow_mut())(SettingsAction::ModelFocusStep {
+            backwards: modifiers.shift,
+        });
+        true
+    })
+    .finish();
     let dispatch = actions.settings.dispatch.clone();
     // The first frame has no measured window yet; use a sensible default and
     // let the next frames clamp the card inside the real window.

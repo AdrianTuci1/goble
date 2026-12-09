@@ -551,6 +551,7 @@ fn handle(
             state.settings.form = Some(SettingsForm::Model(Box::new(ModelForm::add_for(&models))));
             clear_form_drafts(state, "model-form.");
             open_sheet(state);
+            focus_first_model_field(state);
         }
         SettingsAction::EditModel(slug) => {
             let models = state.settings.models();
@@ -575,6 +576,7 @@ fn handle(
             ))));
             clear_form_drafts(state, "model-form.");
             open_sheet(state);
+            focus_first_model_field(state);
         }
         SettingsAction::DeleteModel(slug) => {
             let Some(desktop) = desktop else {
@@ -717,6 +719,18 @@ fn handle(
         }
         SettingsAction::ModelFormFocus(field) => {
             state.settings.focused_field = field.map(|field| model_form_id(field).to_string());
+        }
+        SettingsAction::ModelFocusStep { backwards } => {
+            let next = match state.settings.form.as_ref() {
+                Some(SettingsForm::Model(form))
+                    if !form.confirm_discard
+                        && !form.fetch.as_ref().is_some_and(|fetch| fetch.picker_open) =>
+                {
+                    form.cycle_focus(state.settings.focused_field.as_deref(), backwards)
+                }
+                _ => None,
+            };
+            state.settings.focused_field = next;
         }
         SettingsAction::FocusField(id) => {
             state.settings.focused_field = id;
@@ -1659,6 +1673,16 @@ fn sheet_row_count(state: &UiState) -> usize {
 }
 
 /// Open a form in the side sheet: the sheet owns the keyboard.
+/// Put the caret in the overlay's first editable field when it opens, so the
+/// modal is keyboard-ready without a click and focus never starts behind it.
+fn focus_first_model_field(state: &mut UiState) {
+    let first = match state.settings.form.as_ref() {
+        Some(SettingsForm::Model(form)) => form.first_focus_field(),
+        _ => None,
+    };
+    state.settings.focused_field = first;
+}
+
 fn open_sheet(state: &mut UiState) {
     state.settings.region = crate::ui::settings::SettingsRegion::Sheet;
     state.settings.sheet_row = 0;

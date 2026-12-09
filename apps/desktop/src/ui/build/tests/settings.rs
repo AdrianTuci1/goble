@@ -414,3 +414,350 @@ fn opening_settings_does_not_probe_integrations_on_the_draw_path() {
         started.elapsed()
     );
 }
+
+// ---------------------------------------------------------------------------
+// HV: the Add/Edit model overlay is a true modal over the Settings sheet.
+// ---------------------------------------------------------------------------
+
+use crate::ui::settings::state::{ModelForm, SettingsAction, SettingsForm};
+
+/// Open the shipping Settings sheet on Models and mount the Add model overlay
+/// through the real action, so the focused field and layout are the app's.
+fn open_model_overlay(state: &Rc<RefCell<UiState>>) {
+    {
+        let mut s = state.borrow_mut();
+        s.open_settings_tab(None);
+        s.settings_overlay_open = true;
+        s.settings_overlay_wide = true;
+        s.settings.page = crate::ui::SettingsCategory::Providers;
+    }
+    let actions = lane_actions(state);
+    (actions.settings.dispatch.borrow_mut())(SettingsAction::NewModel);
+}
+
+fn press_key(root: &mut Box<dyn Element>, app: &AppContext, key: &str, shift: bool) {
+    let mut modifiers = ModifiersState::default();
+    modifiers.shift = shift;
+    let mut ctx = EventContext;
+    root.dispatch_event(
+        &DispatchedEvent::KeyDown {
+            key: key.to_string(),
+            modifiers,
+        },
+        &mut ctx,
+        app,
+    );
+}
+
+fn mouse_down(root: &mut Box<dyn Element>, app: &AppContext, at: Vector2F) {
+    let mut ctx = EventContext;
+    root.dispatch_event(
+        &DispatchedEvent::MouseDown {
+            position: at,
+            button: 0,
+        },
+        &mut ctx,
+        app,
+    );
+}
+
+fn mouse_up(root: &mut Box<dyn Element>, app: &AppContext, at: Vector2F) {
+    let mut ctx = EventContext;
+    root.dispatch_event(
+        &DispatchedEvent::MouseUp {
+            position: at,
+            button: 0,
+        },
+        &mut ctx,
+        app,
+    );
+}
+
+/// The centred Add model casing drawn by the frame.
+fn model_card(commands: &[RenderCommand]) -> RectF {
+    commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::StrokeRect {
+                rect,
+                width,
+                corner_radius,
+                ..
+            } if (*width - 1.0).abs() < 0.1
+                && (*corner_radius - 16.0).abs() < 0.1
+                && rect.width() > 600.0
+                && rect.width() < 800.0
+                && rect.height() > 240.0 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .expect("the Add model card casing")
+}
+
+/// The Settings rail's `Appearance` row, which sits under the scrim to the left
+/// of the model card: its origin is the click-through target.
+fn rail_appearance(commands: &[RenderCommand]) -> Vector2F {
+    commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. }
+                if text == "Appearance" && origin.x < 500.0 =>
+            {
+                Some(*origin)
+            }
+            _ => None,
+        })
+        .expect("the Settings rail's Appearance row")
+}
+
+/// HV 1711: a backdrop press that dismisses the model overlay must not let the
+/// matching release activate the Settings row the scrim uncovered. The frame
+/// is rebuilt between press and release, as the app does on every event.
+#[test]
+fn the_model_scrim_blocks_click_through_to_the_settings_sheet() {
+    let app = AppContext::default();
+    let (mut root, state, _dir) = app_root();
+    let size = vec2f(1600.0, 1000.0);
+    open_model_overlay(&state);
+    let _ = render_element(&mut root, size, &app);
+    let commands = render_element(&mut root, size, &app);
+    let target = rail_appearance(&commands) + vec2f(12.0, 8.0);
+    assert!(
+        target.x < model_card(&commands).min_x(),
+        "the press lands on the scrim, outside the model card"
+    );
+
+    mouse_down(&mut root, &app, target);
+    assert!(
+        state.borrow().settings.form.is_none(),
+        "a clean model overlay closes on an outside press"
+    );
+    // The next frame rebuilds the stack with the model dialog closed; the
+    // release must still be swallowed instead of clicking Settings -> Appearance.
+    let _ = render_element(&mut root, size, &app);
+    mouse_up(&mut root, &app, target);
+
+    let state = state.borrow();
+    assert!(
+        state.settings_overlay_open,
+        "Settings stays open behind the dismissed model overlay"
+    );
+    assert_eq!(
+        state.settings.page,
+        crate::ui::SettingsCategory::Providers,
+        "the release does not activate the Settings row under the scrim"
+    );
+}
+
+/// HV 1713: a press inside the model card belongs to the modal even on its
+/// padding, where no field claims it. It neither closes the sheet nor reaches
+/// the Settings rail drawn underneath.
+#[test]
+fn a_press_inside_the_model_sheet_is_consumed_and_keeps_the_sheet_open() {
+    let app = AppContext::default();
+    let (mut root, state, _dir) = app_root();
+    let size = vec2f(1600.0, 1000.0);
+    open_model_overlay(&state);
+    let _ = render_element(&mut root, size, &app);
+    let commands = render_element(&mut root, size, &app);
+    let card = model_card(&commands);
+    let appearance = rail_appearance(&commands);
+    // The card's left padding overlaps the Settings rail horizontally; a press
+    // here is inside the model sheet but on no model control.
+    let target = vec2f(card.min_x() + 5.0, appearance.y + 6.0);
+    assert!(target.x < card.min_x() + 24.0, "the press is in the padding");
+
+    mouse_down(&mut root, &app, target);
+    mouse_up(&mut root, &app, target);
+
+    let state = state.borrow();
+    assert!(
+        matches!(state.settings.form, Some(SettingsForm::Model(_))),
+        "a press inside the sheet never dismisses it"
+    );
+    assert_eq!(
+        state.settings.page,
+        crate::ui::SettingsCategory::Providers,
+        "the press does not activate the Settings rail underneath"
+    );
+    assert!(state.settings_overlay_open);
+}
+
+/// HV 1712: an outside press on a dirty form raises the discard confirmation
+/// (no silent data loss), and the Settings sheet stays open underneath.
+#[test]
+fn a_dirty_model_overlay_asks_before_discarding_on_an_outside_press() {
+    let app = AppContext::default();
+    let (mut root, state, _dir) = app_root();
+    let size = vec2f(1600.0, 1000.0);
+    open_model_overlay(&state);
+    {
+        let actions = lane_actions(&state);
+        (actions.settings.dispatch.borrow_mut())(SettingsAction::ModelFormText {
+            field: crate::ui::settings::state::ModelFormField::BaseUrl,
+            value: "https://dirty.example/v1".to_string(),
+        });
+    }
+    let _ = render_element(&mut root, size, &app);
+    let commands = render_element(&mut root, size, &app);
+    let target = rail_appearance(&commands) + vec2f(12.0, 8.0);
+
+    mouse_down(&mut root, &app, target);
+    mouse_up(&mut root, &app, target);
+
+    let state = state.borrow();
+    let Some(SettingsForm::Model(form)) = state.settings.form.as_ref() else {
+        panic!("the dirty form stays open behind the confirmation");
+    };
+    assert!(form.dirty);
+    assert!(form.confirm_discard, "the outside press asks before discarding");
+    assert_eq!(
+        state.settings.page,
+        crate::ui::SettingsCategory::Providers
+    );
+    assert!(state.settings_overlay_open);
+}
+
+/// HV 1712: Escape closes the clean overlay without tearing down the Settings
+/// sheet; a dirty form asks first and a second Escape keeps the draft.
+#[test]
+fn escape_closes_the_model_overlay_and_dirty_escape_confirms() {
+    let app = AppContext::default();
+    let (mut root, state, _dir) = app_root();
+    let size = vec2f(1600.0, 1000.0);
+    open_model_overlay(&state);
+    let _ = render_element(&mut root, size, &app);
+
+    // Clean: Escape closes the model sheet, Settings remains.
+    press_key(&mut root, &app, "Escape", false);
+    {
+        let state = state.borrow();
+        assert!(state.settings.form.is_none(), "Escape closes the model overlay");
+        assert!(state.settings_overlay_open, "Settings stays behind it");
+    }
+
+    // Dirty: the first Escape raises the confirmation, the second keeps editing.
+    let actions = lane_actions(&state);
+    (actions.settings.dispatch.borrow_mut())(SettingsAction::NewModel);
+    (actions.settings.dispatch.borrow_mut())(SettingsAction::ModelFormText {
+        field: crate::ui::settings::state::ModelFormField::BaseUrl,
+        value: "https://dirty.example/v1".to_string(),
+    });
+    let _ = render_element(&mut root, size, &app);
+    press_key(&mut root, &app, "Escape", false);
+    {
+        let state = state.borrow();
+        let Some(SettingsForm::Model(form)) = state.settings.form.as_ref() else {
+            panic!("the dirty form stays open");
+        };
+        assert!(form.confirm_discard, "Escape asks before discarding");
+        assert!(state.settings_overlay_open);
+    }
+    press_key(&mut root, &app, "Escape", false);
+    {
+        let state = state.borrow();
+        let Some(SettingsForm::Model(form)) = state.settings.form.as_ref() else {
+            panic!("Keep editing returns to the form");
+        };
+        assert!(!form.confirm_discard, "the second Escape keeps the draft");
+        assert_eq!(form.base_url, "https://dirty.example/v1");
+    }
+}
+
+/// HV 1713: the first editable field takes focus on open, and Tab/Shift+Tab
+/// cycle through the overlay's fields without leaving it. The Settings sheet's
+/// own row focus never moves.
+#[test]
+fn the_model_overlay_traps_focus_and_focuses_its_first_field() {
+    let app = AppContext::default();
+    let (mut root, state, _dir) = app_root();
+    let size = vec2f(1600.0, 1000.0);
+    open_model_overlay(&state);
+    let fields = {
+        let state = state.borrow();
+        assert_eq!(
+            state.settings.focused_field.as_deref(),
+            Some("model-form.base_url"),
+            "the first editable field gets the caret on open"
+        );
+        match state.settings.form.as_ref() {
+            Some(SettingsForm::Model(form)) => form.focus_fields(),
+            _ => panic!("the model form is open"),
+        }
+    };
+    assert!(fields.len() >= 4, "the form has a focus cycle: {fields:?}");
+    let sheet_row = state.borrow().settings.sheet_row;
+    let _ = render_element(&mut root, size, &app);
+
+    for expected in fields.iter().skip(1).chain(fields.first()) {
+        press_key(&mut root, &app, "Tab", false);
+        assert_eq!(
+            state.borrow().settings.focused_field.as_deref(),
+            Some(expected.as_str()),
+            "Tab walks the overlay's own fields: {fields:?}"
+        );
+    }
+    // Shift+Tab from the first wraps to the last.
+    press_key(&mut root, &app, "Tab", true);
+    assert_eq!(
+        state.borrow().settings.focused_field.as_deref(),
+        fields.last().map(String::as_str),
+        "Shift+Tab wraps backwards inside the overlay"
+    );
+
+    let state = state.borrow();
+    assert_eq!(state.settings.sheet_row, sheet_row, "the sheet's row focus is untouched");
+    assert_eq!(state.settings.page, crate::ui::SettingsCategory::Providers);
+    assert!(state.settings_overlay_open);
+    assert!(matches!(state.settings.form, Some(SettingsForm::Model(_))));
+}
+
+/// HV 1713: the scrim is a draw, not a layout change: the Settings sheet's
+/// casing is the same rect before and after the model overlay opens.
+#[test]
+fn the_model_overlay_does_not_shift_the_settings_sheet_layout() {
+    let app = AppContext::default();
+    let (mut root, state, _dir) = app_root();
+    let size = vec2f(1600.0, 1000.0);
+    {
+        let mut s = state.borrow_mut();
+        s.open_settings_tab(None);
+        s.settings_overlay_open = true;
+        s.settings_overlay_wide = true;
+        s.settings.page = crate::ui::SettingsCategory::Providers;
+    }
+    let _ = render_element(&mut root, size, &app);
+    let before = settings_sheet(&render_element(&mut root, size, &app));
+
+    let actions = lane_actions(&state);
+    (actions.settings.dispatch.borrow_mut())(SettingsAction::NewModel);
+    let _ = render_element(&mut root, size, &app);
+    let after = settings_sheet(&render_element(&mut root, size, &app));
+    assert_eq!(
+        before, after,
+        "opening the model modal must not move or resize the Settings sheet"
+    );
+}
+
+fn settings_sheet(commands: &[RenderCommand]) -> RectF {
+    commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::StrokeRect {
+                rect,
+                width,
+                corner_radius,
+                ..
+            } if (*width - 1.0).abs() < 0.1
+                && (*corner_radius - 16.0).abs() < 0.1
+                && rect.width() > 1000.0
+                && rect.height() > 700.0 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .expect("the Settings sheet casing")
+}

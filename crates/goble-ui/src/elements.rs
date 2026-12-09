@@ -335,6 +335,10 @@ pub struct AppContext {
     /// dispatches pointer input; an element that is rebuilt every frame reads
     /// it to know a press that started on it is still dragging.
     pub pointer_down: Rc<Cell<bool>>,
+    /// A backdrop press that dismissed a modal dialog. The matching release is
+    /// swallowed even after the dialog's frame was rebuilt and the dialog is
+    /// closed, so it cannot click the control or row the scrim uncovered.
+    pub modal_dismiss_press: Rc<Cell<bool>>,
     /// The window's one open-menu state: which menu is up, how to close it and
     /// the surface it owns. Shared (`Rc`) so every menu element, the root view
     /// and the app state that mirrors it see the same state. See
@@ -357,6 +361,7 @@ impl Default for AppContext {
             hover_chips: Rc::new(RefCell::new(hover_chip::HoverChipRegistry::default())),
             scroll_moves: Rc::new(Cell::new(0)),
             pointer_down: Rc::new(Cell::new(false)),
+            modal_dismiss_press: Rc::new(Cell::new(false)),
             open_menus: OpenMenus::default(),
             window_size: Rc::new(Cell::new(Vector2F::zero())),
         }

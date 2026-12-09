@@ -202,7 +202,10 @@ impl Element for Dialog {
         app: &AppContext,
     ) -> bool {
         if !self.open {
-            return false;
+            // A backdrop press dismissed a dialog; the release that follows
+            // belongs to that dismissal, not to whatever the scrim uncovered.
+            return matches!(event, DispatchedEvent::MouseUp { .. })
+                && app.modal_dismiss_press.replace(false);
         }
         let origin = match self.origin {
             Some(p) => p.xy(),
@@ -249,21 +252,48 @@ impl Element for Dialog {
                 }
                 true
             }
-            DispatchedEvent::MouseDown { position, .. }
-            | DispatchedEvent::MouseUp { position, .. } => {
+            // A dialog without its own Escape handling still leaves Escape to
+            // the surface (the shortcuts panel clears its filter first).
+            DispatchedEvent::KeyDown { key, .. } if !self.close_on_escape && key == "Escape" => {
+                self.child.dispatch_event(event, ctx, app)
+            }
+            // Every other key is the modal's: dispatch it into the sheet and
+            // consume it whether or not the content used it, so a Tab, arrow
+            // or letter can never reach the surface behind the scrim.
+            DispatchedEvent::KeyDown { .. } => {
+                let _ = self.child.dispatch_event(event, ctx, app);
+                true
+            }
+            DispatchedEvent::MouseDown { position, .. } => {
+                // A fresh press belongs to this dialog, never to an older
+                // dismissal's release.
+                app.modal_dismiss_press.set(false);
                 if panel_bounds.contains(PointF::new(position.x, position.y)) {
-                    return self.child.dispatch_event(event, ctx, app);
+                    // A press inside the sheet always belongs to the sheet,
+                    // even on its padding where no child claims it.
+                    let _ = self.child.dispatch_event(event, ctx, app);
+                    return true;
                 }
                 if full_bounds.contains(PointF::new(position.x, position.y)) {
-                    // Click on the backdrop closes the dialog.
-                    if matches!(event, DispatchedEvent::MouseDown { .. }) {
-                        if let Some(cb) = cb.as_ref() {
-                            (cb.borrow_mut())();
-                        }
+                    // Click on the backdrop closes the dialog. Remember the
+                    // press so the matching release is swallowed too.
+                    app.modal_dismiss_press.set(true);
+                    if let Some(cb) = cb.as_ref() {
+                        (cb.borrow_mut())();
                     }
                     return true;
                 }
                 false
+            }
+            DispatchedEvent::MouseUp { position, .. } => {
+                if app.modal_dismiss_press.replace(false) {
+                    return true;
+                }
+                if panel_bounds.contains(PointF::new(position.x, position.y)) {
+                    let _ = self.child.dispatch_event(event, ctx, app);
+                    return true;
+                }
+                full_bounds.contains(PointF::new(position.x, position.y))
             }
             _ => self.child.dispatch_event(event, ctx, app),
         }
@@ -274,7 +304,7 @@ impl Element for Dialog {
 mod tests {
     use super::*;
     use crate::elements::{
-        AppContext, Container, CrossAxisAlignment, Fill, Flex, LayoutContext, MainAxisSize,
+        AppContext, Container, CrossAxisAlignment, Empty, Fill, Flex, LayoutContext, MainAxisSize,
         PaintContext, Text,
     };
     use crate::event::DispatchedEvent;
@@ -504,6 +534,119 @@ mod tests {
             &app,
         );
         assert!(!*closed.borrow(), "click inside panel should not close");
-        let _ = handled;
+        assert!(handled, "an open modal consumes a press inside its sheet");
+    }
+
+    #[test]
+    fn a_click_inside_the_panel_is_consumed_even_when_no_child_takes_it() {
+        let app = app();
+        let closed = Rc::new(RefCell::new(false));
+        let closed_clone = closed.clone();
+        let mut element = Dialog::new(Empty::new().finish())
+            .with_open(true)
+            .with_width(200.0)
+            .with_on_close(move || *closed_clone.borrow_mut() = true)
+            .finish();
+        element.layout(
+            SizeConstraint::loose(vec2f(400.0, 400.0)),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        element.paint(vec2f(0.0, 0.0), &mut PaintContext::default(), &app);
+        let mut ctx = crate::elements::EventContext::default();
+        for event in [
+            DispatchedEvent::MouseDown {
+                position: vec2f(200.0, 200.0),
+                button: 0,
+            },
+            DispatchedEvent::MouseUp {
+                position: vec2f(200.0, 200.0),
+                button: 0,
+            },
+        ] {
+            assert!(
+                element.dispatch_event(&event, &mut ctx, &app),
+                "the modal consumes {event:?} even when the child ignores it"
+            );
+        }
+        assert!(
+            !*closed.borrow(),
+            "a press inside the sheet never dismisses it"
+        );
+    }
+
+    #[test]
+    fn a_release_after_a_backdrop_dismissal_is_swallowed_across_a_rebuild() {
+        let app = app();
+        let closed = Rc::new(RefCell::new(false));
+        let closed_clone = closed.clone();
+        let mut element = Dialog::new(Empty::new().finish())
+            .with_open(true)
+            .with_width(200.0)
+            .with_on_close(move || *closed_clone.borrow_mut() = true)
+            .finish();
+        element.layout(
+            SizeConstraint::loose(vec2f(400.0, 400.0)),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        element.paint(vec2f(0.0, 0.0), &mut PaintContext::default(), &app);
+        let mut ctx = crate::elements::EventContext::default();
+        assert!(element.dispatch_event(
+            &DispatchedEvent::MouseDown {
+                position: vec2f(5.0, 5.0),
+                button: 0,
+            },
+            &mut ctx,
+            &app,
+        ));
+        assert!(*closed.borrow(), "the backdrop press dismisses the dialog");
+
+        // The next frame builds a closed dialog (the open one is gone); the
+        // release still belongs to the dismissal, not to the sheet below.
+        let mut rebuilt = Dialog::new(Empty::new().finish())
+            .with_open(false)
+            .finish();
+        let up = DispatchedEvent::MouseUp {
+            position: vec2f(5.0, 5.0),
+            button: 0,
+        };
+        assert!(
+            rebuilt.dispatch_event(&up, &mut ctx, &app),
+            "the release after a scrim dismissal is swallowed"
+        );
+        assert!(
+            !rebuilt.dispatch_event(&up, &mut ctx, &app),
+            "only the matching release is swallowed"
+        );
+    }
+
+    #[test]
+    fn an_open_dialog_consumes_keys_it_does_not_use() {
+        let app = app();
+        let mut element = Dialog::new(Empty::new().finish())
+            .with_open(true)
+            .with_width(200.0)
+            .finish();
+        element.layout(
+            SizeConstraint::loose(vec2f(400.0, 400.0)),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        element.paint(vec2f(0.0, 0.0), &mut PaintContext::default(), &app);
+        let mut ctx = crate::elements::EventContext::default();
+        for key in ["Tab", "a", "ArrowDown", "Enter"] {
+            assert!(
+                element.dispatch_event(
+                    &DispatchedEvent::KeyDown {
+                        key: key.to_string(),
+                        modifiers: Default::default(),
+                    },
+                    &mut ctx,
+                    &app,
+                ),
+                "the open modal consumes {key}"
+            );
+        }
     }
 }

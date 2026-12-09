@@ -728,7 +728,9 @@ fn handle(
                 {
                     form.cycle_focus(state.settings.focused_field.as_deref(), backwards)
                 }
-                _ => None,
+                // The confirmation and the discovery picker have no text
+                // fields to step through; Tab stays where it is.
+                _ => return,
             };
             state.settings.focused_field = next;
         }

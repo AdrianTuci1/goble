@@ -542,7 +542,7 @@ mod tests {
         let app = app();
         let closed = Rc::new(RefCell::new(false));
         let closed_clone = closed.clone();
-        let mut element = Dialog::new(Empty::new().finish())
+        let mut element = Dialog::new(Text::new("hi").finish())
             .with_open(true)
             .with_width(200.0)
             .with_on_close(move || *closed_clone.borrow_mut() = true)

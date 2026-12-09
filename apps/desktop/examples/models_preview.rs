@@ -460,6 +460,25 @@ fn main() -> anyhow::Result<()> {
                 });
             },
         )?;
+        // A dirty overlay dismissed from the scrim or Escape: the app asks
+        // before throwing the draft away. The card is the real confirmation,
+        // over the same Settings sheet as the model overlay.
+        render_scene(
+            &assets,
+            &desktop,
+            &preview_dir,
+            size,
+            "discard-confirm",
+            dark,
+            |s| {
+                open_form(s, |form| {
+                    form.select_catalog_provider("anthropic", false);
+                    form.api_key = "sk-ant-draft".to_string();
+                    form.dirty = true;
+                    form.confirm_discard = true;
+                });
+            },
+        )?;
         // Closed after Cancel: the same list, with no overlay and no right sheet.
         render_scene(
             &assets,

@@ -6917,8 +6917,8 @@ fn a_real_running_turn_shows_the_plan_above_the_compact_chain() {
     assert!(
         completed_texts
             .iter()
-            .any(|text| text.starts_with("Worked for")),
-        "the settled run states Worked for: {completed_texts:?}"
+            .any(|text| text.starts_with("Read files")),
+        "the settled run is compressed to its final action: {completed_texts:?}"
     );
 }
 

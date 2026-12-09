@@ -564,8 +564,6 @@ pub struct ModelForm {
     pub errors: BTreeMap<String, String>,
     /// The form-level sentence (a save/discovery failure).
     pub status: Option<(StatusKind, String)>,
-    /// The line the last connection test reported.
-    pub probe: Option<(StatusKind, String)>,
     /// Whether the user has changed an editable value since the overlay
     /// opened. Dismissing a dirty overlay asks before discarding.
     pub dirty: bool,
@@ -600,7 +598,6 @@ impl Default for ModelForm {
             busy: false,
             errors: BTreeMap::new(),
             status: None,
-            probe: None,
             dirty: false,
             confirm_discard: false,
             set_default: false,
@@ -693,7 +690,6 @@ impl ModelForm {
             busy: false,
             errors: BTreeMap::new(),
             status: None,
-            probe: None,
             dirty: false,
             confirm_discard: false,
             set_default: first.as_ref().is_some_and(|model| model.is_default),
@@ -2061,7 +2057,6 @@ pub enum SettingsAction {
     ModelFetchApply,
     /// Close the picker without changing the rows.
     ModelFetchClose,
-    TestModelDraft,
     SaveModelForm,
     /// Dismiss the model overlay: close when clean, ask first when dirty.
     RequestCloseModel,

@@ -916,21 +916,6 @@ pub(super) fn model_form_section(
         RowModel::new("model-form.models", "Models", "The editable model list.")
             .read_only(format!("{} model(s)", form.models.len())),
     );
-    if let Some((kind, text)) = form.probe.clone() {
-        rows.push(
-            RowModel::new(
-                "model-form.probe",
-                "Connection test",
-                "The last connection test result.",
-            )
-            .read_only(if text.is_empty() {
-                "—"
-            } else {
-                text.as_str()
-            })
-            .with_status(kind, text),
-        );
-    }
     rows.push(
         RowModel::new(
             "model-form.actions",
@@ -938,7 +923,6 @@ pub(super) fn model_form_section(
             "Save writes the provider and its model tables.",
         )
         .buttons(vec![
-            ActionModel::new("Test connection", SettingsAction::TestModelDraft).with_icon("plug"),
             ActionModel::new("Save provider", SettingsAction::SaveModelForm).primary(),
             ActionModel::new("Cancel", SettingsAction::CancelForm),
         ]),
@@ -1563,22 +1547,30 @@ fn render_provider_form(
         busy,
     ));
 
-    let body = Flex::column()
-        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .with_children(children)
-        .finish();
+    // Content keeps its own 24 pt inset inside the scroll child, so the
+    // scrollbar itself can run flush against the overlay casing instead of
+    // being pushed in by the panel's padding.
+    let body = Container::new(
+        Flex::column()
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_children(children)
+            .finish(),
+    )
+    .with_padding(EdgeInsets::new(24.0, 24.0, 24.0, 24.0))
+    .finish();
     let scroll = Scrollable::new(body, Axis::Vertical)
         .with_state(std::rc::Rc::clone(&settings.sheet_scroll))
         .with_scrollbar(true)
+        .finish();
+    let footer = Container::new(model_footer(app, actions, editing, busy))
+        .with_padding(EdgeInsets::new(24.0, 0.0, 24.0, 24.0))
         .finish();
     let mut panel = Flex::column()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch);
     panel = panel.with_child(Expanded::new(scroll).finish());
-    panel = panel.with_child(gap(18.0));
-    panel = panel.with_child(model_footer(app, actions, editing, busy));
+    panel = panel.with_child(footer);
     Container::new(panel.finish())
-        .with_padding(EdgeInsets::uniform(24.0))
         .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
         .with_border(Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)))
         .with_corner_radius(16.0)
@@ -1991,17 +1983,10 @@ fn model_footer(
     busy: bool,
 ) -> Box<dyn Element> {
     let cancel_dispatch = actions.dispatch.clone();
-    let test_dispatch = actions.dispatch.clone();
     let save_dispatch = actions.dispatch.clone();
     let cancel = goble_ui::elements::settings::SettingsButton::new("Cancel")
         .with_height(32.0)
         .with_on_click(move || (cancel_dispatch.borrow_mut())(SettingsAction::RequestCloseModel))
-        .finish();
-    let test = goble_ui::elements::settings::SettingsButton::new("Test connection")
-        .with_icon("plug")
-        .with_height(32.0)
-        .with_disabled(busy)
-        .with_on_click(move || (test_dispatch.borrow_mut())(SettingsAction::TestModelDraft))
         .finish();
     let save = goble_ui::elements::settings::SettingsButton::new(if editing {
         "Save changes"
@@ -2021,7 +2006,6 @@ fn model_footer(
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(10.0)
         .with_child(cancel)
-        .with_child(test)
         .with_child(save)
         .finish()
 }

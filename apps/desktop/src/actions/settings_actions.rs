@@ -809,7 +809,6 @@ fn handle(
                 form.fetch = None;
             }
         }
-        SettingsAction::TestModelDraft => test_model_draft(state, desktop),
         SettingsAction::SaveModelForm => save_model_form(state, desktop),
         SettingsAction::RequestCloseModel => request_close_model(state),
         SettingsAction::CancelForm => close_sheet(state),
@@ -2252,33 +2251,6 @@ fn request_close_model(state: &mut UiState) {
         }
     }
     close_sheet(state);
-}
-
-fn test_model_draft(state: &mut UiState, desktop: Option<&Arc<DesktopState>>) {
-    let Some(desktop) = desktop else {
-        no_service(state);
-        return;
-    };
-    let Some(SettingsForm::Model(form)) = state.settings.form.clone() else {
-        return;
-    };
-    let draft = probe_draft(&form);
-    let result = desktop.probe_model_draft(&draft);
-    let (kind, line) = match result {
-        Ok(report) => (
-            if report.ok {
-                StatusKind::Success
-            } else {
-                StatusKind::Error
-            },
-            report.line(),
-        ),
-        Err(error) => (StatusKind::Error, error),
-    };
-    if let Some(SettingsForm::Model(form)) = state.settings.form.as_mut() {
-        form.probe = Some((kind, line.clone()));
-    }
-    state.settings.set_status(kind, line);
 }
 
 /// The probe/discovery target: exactly what the form currently shows.

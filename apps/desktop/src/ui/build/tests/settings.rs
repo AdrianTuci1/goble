@@ -262,6 +262,76 @@ fn settings_page_title_has_a_description_and_the_close_x_floats_over_the_corner(
     );
 }
 
+/// HU: Add/Edit model is a card over the Settings sheet: narrower and with a
+/// lower height cap, centered on the same axis, so the sheet still shows
+/// around it instead of being covered edge to edge.
+#[test]
+fn the_model_overlay_is_smaller_than_the_settings_sheet_behind_it() {
+    use crate::ui::settings::state::{ModelForm, SettingsForm, SettingsRegion};
+    let app = AppContext::default();
+    let (mut root, state, _dir) = app_root();
+    let size = vec2f(1600.0, 1000.0);
+    {
+        let mut s = state.borrow_mut();
+        s.open_settings_tab(None);
+        s.settings_overlay_open = true;
+        s.settings_overlay_wide = true;
+        s.settings.page = crate::ui::SettingsCategory::Providers;
+        s.settings.region = SettingsRegion::Sheet;
+        s.settings.form = Some(SettingsForm::Model(Box::new(ModelForm::add())));
+    }
+    // The first frame settles the measured window; the second is under test.
+    let _ = render_element(&mut root, size, &app);
+    let commands = render_element(&mut root, size, &app);
+    let casings: Vec<(goble_ui::geometry::RectF, f32)> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::StrokeRect {
+                rect,
+                width,
+                corner_radius,
+                ..
+            } if (*width - 1.0).abs() < 0.1 && (*corner_radius - 16.0).abs() < 0.1 => {
+                Some((*rect, *width))
+            }
+            _ => None,
+        })
+        .collect();
+    let sheet = casings
+        .iter()
+        .find(|(rect, _)| rect.width() > 1000.0 && rect.height() > 700.0)
+        .map(|(rect, _)| *rect)
+        .expect("the Settings sheet casing");
+    let model = casings
+        .iter()
+        .find(|(rect, _)| rect.width() > 600.0 && rect.width() < 800.0 && rect.height() > 300.0)
+        .map(|(rect, _)| *rect)
+        .expect("the Add model casing");
+    assert!(
+        model.width() < sheet.width(),
+        "the model card is narrower: model {model:?}, sheet {sheet:?}"
+    );
+    assert!(
+        model.height() < sheet.height(),
+        "the model card has a lower height cap: model {model:?}, sheet {sheet:?}"
+    );
+    assert!(
+        model.min_x() > sheet.min_x()
+            && model.max_x() < sheet.max_x()
+            && model.min_y() > sheet.min_y()
+            && model.max_y() < sheet.max_y(),
+        "the sheet shows around the card: model {model:?}, sheet {sheet:?}"
+    );
+    assert!(
+        ((model.center().x - sheet.center().x).abs()) < 2.0,
+        "both are centered on the same axis: model {model:?}, sheet {sheet:?}"
+    );
+    assert!(
+        model.max_x() <= size.x && model.max_y() <= size.y,
+        "the card clamps inside the window: model {model:?}, window {size:?}"
+    );
+}
+
 /// 357: a missing model is one announcement that opens Settings → Models.
 #[test]
 fn the_no_model_announcement_opens_models_settings() {

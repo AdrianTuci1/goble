@@ -193,6 +193,53 @@ fn main() -> anyhow::Result<()> {
                 });
             },
         )?;
+        // Third-party provider with ONE API key shared by four model rows.
+        // The card is capped below the Settings sheet and the form overflows,
+        // so the edge scrollbar is visible at the casing's right edge.
+        render_scene(
+            &assets,
+            &desktop,
+            &preview_dir,
+            size,
+            "third-party-multi",
+            dark,
+            |s| {
+                open_form(s, |form| {
+                    form.select_catalog_provider("anthropic", false);
+                    form.api_key = "sk-ant-one-key".to_string();
+                    form.models = vec![
+                        row(
+                            "claude-sonnet-4-20250514",
+                            "Claude Sonnet 4",
+                            "200000",
+                            "8192",
+                            true,
+                        ),
+                        row(
+                            "claude-3-5-haiku-latest",
+                            "Claude 3.5 Haiku",
+                            "200000",
+                            "4096",
+                            false,
+                        ),
+                        row(
+                            "claude-opus-4-20250514",
+                            "Claude Opus 4",
+                            "200000",
+                            "16384",
+                            false,
+                        ),
+                        row(
+                            "claude-3-opus-latest",
+                            "Claude 3 Opus",
+                            "200000",
+                            "4096",
+                            false,
+                        ),
+                    ];
+                });
+            },
+        )?;
         // Custom OpenAI Chat Completions.
         render_scene(
             &assets,

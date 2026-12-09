@@ -581,7 +581,7 @@ fn mock_models_server_body(body: &'static str) -> (u16, Arc<AtomicUsize>) {
 /// Add a provider through the form, save it to the file, and probe it against
 /// the local mock endpoint: the round trip is real and the row reports it.
 #[test]
-fn a_third_party_provider_saves_multiple_models_and_tests_the_endpoint() {
+fn a_third_party_provider_saves_one_key_for_multiple_models_and_tests_the_endpoint() {
     let runtime = tokio::runtime::Runtime::new().expect("test runtime");
     let _entered = runtime.enter();
     let fixture = Fixture::new(SEEDED_CONFIG);
@@ -699,35 +699,153 @@ fn editing_a_model_keeps_its_key_when_the_field_is_empty() {
     assert!(text.contains("provider = \"seeded\""), "{text}");
 }
 
+/// HU: one API-key field for the whole provider and no Test connection button;
+/// Fetch available models is the connection check. Both model rows share the
+/// key that is saved once.
 #[test]
-fn the_model_form_probes_before_saving() {
-    let runtime = tokio::runtime::Runtime::new().expect("test runtime");
-    let _entered = runtime.enter();
+fn the_model_overlay_has_one_provider_key_and_no_test_connection() {
+    use crate::ui::settings::state::{ModelFormField, ModelRowField};
     let fixture = Fixture::new(SEEDED_CONFIG);
-    let (port, hits) = mock_models_server();
     fixture.dispatch(SettingsAction::NewModel);
-    let fields: Vec<(String, String)> = vec![
-        ("model-form.slug".to_string(), "draft-provider".to_string()),
-        (
-            "model-form.base_url".to_string(),
-            format!("http://127.0.0.1:{port}"),
-        ),
-        ("model-form.api_key".to_string(), "test-key".to_string()),
-    ];
-    for (id, value) in fields {
-        fixture.dispatch(SettingsAction::SetDraft { id, value });
+    fixture.dispatch(SettingsAction::ModelSetCatalogProvider(
+        "anthropic".to_string(),
+    ));
+    for action in [
+        SettingsAction::ModelFormText {
+            field: ModelFormField::ApiKey,
+            value: "sk-one-provider-key".to_string(),
+        },
+        SettingsAction::ModelRowText {
+            index: 0,
+            field: ModelRowField::Id,
+            value: "claude-sonnet".to_string(),
+        },
+        SettingsAction::ModelRowAdd,
+        SettingsAction::ModelRowText {
+            index: 1,
+            field: ModelRowField::Id,
+            value: "claude-haiku".to_string(),
+        },
+    ] {
+        fixture.dispatch(action);
     }
-    fixture.dispatch(SettingsAction::TestModelDraft);
-    assert!(hits.load(Ordering::SeqCst) >= 1);
+    let app = AppContext::default();
     let state = fixture.state.borrow();
-    let Some(SettingsForm::Model(form)) = state.settings.form.as_ref() else {
-        panic!("the form is still open");
-    };
-    let (kind, line) = form.probe.clone().expect("the form shows the probe");
-    assert_eq!(kind, StatusKind::Success, "{line}");
-    // Nothing was written yet.
-    assert_eq!(fixture.text(), SEEDED_CONFIG);
-    let _: &SettingsUiState = &state.settings;
+    let actions = fixture.actions();
+    let mut modal = pages::render_model_modal(&app, &state.settings, &actions);
+    // Roomy frame: the whole footer and fetch control are on screen, so the
+    // copy assertions do not depend on the scroll offset.
+    let commands = render_element(&mut modal, vec2f(720.0, 1800.0), &app);
+    let texts: Vec<String> = commands
+        .iter()
+        .filter_map(|command| match command {
+            goble_ui::render::RenderCommand::DrawText { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        texts
+            .iter()
+            .filter(|text| text.as_str() == "API key")
+            .count(),
+        1,
+        "exactly one provider-level API-key field: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|text| text == "Test connection"),
+        "the Test connection button is gone: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|text| text == "Fetch available models"),
+        "Fetch remains the connection check: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|text| text == "Cancel")
+            && texts.iter().any(|text| text == "Create provider"),
+        "the footer keeps Cancel and Create only: {texts:?}"
+    );
+    drop(state);
+
+    // One save writes the same key to every model row of the provider.
+    fixture.dispatch(SettingsAction::SaveModelForm);
+    let text = fixture.text();
+    assert_eq!(
+        text.matches("api_key = \"sk-one-provider-key\"").count(),
+        2,
+        "{text}"
+    );
+    assert_eq!(
+        text.matches("provider = \"anthropic\"").count(),
+        2,
+        "{text}"
+    );
+    assert!(text.contains("model = \"claude-sonnet\""), "{text}");
+    assert!(text.contains("model = \"claude-haiku\""), "{text}");
+}
+
+/// HU: the overlay's scrollbar runs along the casing's right edge while the
+/// content keeps its 24pt inset. Rendering a tall form proves the track is at
+/// the edge, not inside the padded content column.
+#[test]
+fn model_overlay_scrollbar_is_flush_with_the_casing_edge() {
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    fixture.dispatch(SettingsAction::NewModel);
+    for _ in 0..6 {
+        fixture.dispatch(SettingsAction::ModelRowAdd);
+    }
+    let app = AppContext::default();
+    let state = fixture.state.borrow();
+    let actions = fixture.actions();
+    let mut modal = pages::render_model_modal(&app, &state.settings, &actions);
+    let commands = render_element(&mut modal, vec2f(720.0, 700.0), &app);
+    let border = app.theme.color(goble_ui::theme::ColorToken::Border);
+    let panel = commands
+        .iter()
+        .find_map(|command| match command {
+            goble_ui::render::RenderCommand::StrokeRect {
+                rect,
+                width,
+                corner_radius,
+                ..
+            } if (*width - 1.0).abs() < 0.1
+                && (*corner_radius - 16.0).abs() < 0.1
+                && rect.width() > 600.0 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .expect("the model overlay casing");
+    let track = commands
+        .iter()
+        .find_map(|command| match command {
+            goble_ui::render::RenderCommand::FillRect { rect, color, .. }
+                if *color == border && (rect.width() - 3.0).abs() < 0.1 && rect.height() > 80.0 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .expect("the overflow scrollbar track");
+    assert!(
+        (track.max_x() - panel.max_x()).abs() <= 1.5,
+        "the scrollbar hugs the casing edge: track {track:?}, panel {panel:?}"
+    );
+    let title = commands
+        .iter()
+        .find_map(|command| match command {
+            goble_ui::render::RenderCommand::DrawText { text, origin, .. }
+                if text == "Add model provider" =>
+            {
+                Some(*origin)
+            }
+            _ => None,
+        })
+        .expect("the overlay title");
+    assert!(
+        title.x >= panel.min_x() + 20.0 && title.x <= panel.min_x() + 30.0,
+        "content keeps its own 24pt inset: title {title:?}, panel {panel:?}"
+    );
 }
 
 /// HG 1605: the Models list is drawn with the Environment page's own list

@@ -94,19 +94,21 @@ pub(crate) fn pane_turn_status(
         return still_running_status(0, executions, sub_agents);
     };
     // A hidden lookup is still running, but it is not work the user sees:
-    // counting it would name a tool the transcript does not draw.
-    let hidden = rt
-        .in_flight_tools
-        .values()
-        .filter(|call| is_hidden_tool(&call.name))
-        .count();
-    let in_flight = rt.in_flight_tools.len() - hidden;
+    // counting it would name a tool the transcript does not draw. A plan call
+    // is the same: its card is the surface, so the plane's phase stays
+    // `Thinking` / `Responding` while the plan is recorded instead of flashing
+    // an `Update plan` tool action.
+    let is_work = |call: &&goble_ui::elements::chat_content::ToolCall| {
+        !is_hidden_tool(&call.name)
+            && !goble_ui::elements::chat_content::ChatPlan::is_plan_tool(&call.name)
+    };
+    let in_flight = rt.in_flight_tools.values().filter(is_work).count();
     // A spawn call and the child it awaits are one unit of work: while the
     // child is running it is the child that is counted, not the call as well.
     let doubled = rt
         .in_flight_tools
         .values()
-        .filter(|call| !is_hidden_tool(&call.name))
+        .filter(is_work)
         .filter(|call| {
             rt.sub_agents
                 .values()
@@ -121,7 +123,7 @@ pub(crate) fn pane_turn_status(
         } else if let Some(call) = rt
             .in_flight_tools
             .values()
-            .filter(|call| !is_hidden_tool(&call.name))
+            .filter(is_work)
             .min_by(|a, b| a.id.cmp(&b.id))
         {
             // A spawn is awaited: while its call is in flight the turn is doing

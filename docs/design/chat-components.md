@@ -66,7 +66,7 @@ work-thread casing **10**, hover band **6**, Review pill **7**.
 | 14 / 35 | **Bash output — multi-line** | One-line command header, stdout below it, done/exit footer. | [dark](chat-components/bash-output-multiline-dark.png) · [light](chat-components/bash-output-multiline-light.png) | 1000 × 1090 |
 | 15 / 36 | **Bash output — wrapping** | One over-wide stdout line wraps in the output block. | [dark](chat-components/bash-output-wrapping-dark.png) · [light](chat-components/bash-output-wrapping-light.png) | 1000 × 1038 |
 | 16 / 37 | **Bash output — stderr** | stdout + stderr in one block, failed/exit footer. | [dark](chat-components/bash-output-stderr-dark.png) · [light](chat-components/bash-output-stderr-light.png) | 1000 × 1018 |
-| 17 / 38 | **Plan — artifact card** | Real plan card: glyph, title and description text column. | [dark](chat-components/plan-card-dark.png) · [light](chat-components/plan-card-light.png) | 1000 × 790 |
+| 17 / 38 | **Plan — artifact card** | Real plan card: glyph, title, live progress, description and the step checklist. | [dark](chat-components/plan-card-dark.png) · [light](chat-components/plan-card-light.png) | 1000 × 790 |
 | 18 / 39 | **Plan — checklist folded** | Elapsed, status mark and `done / total steps`. | [dark](chat-components/plan-checklist-collapsed-dark.png) · [light](chat-components/plan-checklist-collapsed-light.png) | 1000 × 684 |
 | 19 / 40 | **Plan — checklist expanded** | Real step rows with done / active / pending marks. | [dark](chat-components/plan-checklist-expanded-dark.png) · [light](chat-components/plan-checklist-expanded-light.png) | 1000 × 946 |
 | 20 / 41 | **Changes — collapsed** | `N files changed`, +/− counts, Review action. | [dark](chat-components/changes-card-collapsed-dark.png) · [light](chat-components/changes-card-collapsed-light.png) | 1000 × 672 |
@@ -262,14 +262,14 @@ States: [multi-line stdout](chat-components/bash-output-multiline-dark.png),
 Sources: `crates/goble-ui/src/elements/chat_message_bubble/plan_card.rs`,
 `bubble.rs`, `crates/goble-ui/src/elements/chat_content/{plan,cards}.rs`.
 
-Two real surfaces belong to the plan family and the catalog keeps them
-separate rather than inventing a combined card:
+The plan family has two live surfaces driven by the same three-state steps:
 
-- the **plan artifact card** (`build_plan_card`) with its glyph, title and
-  description; it opens the plan's entry in the Artifacts list;
+- the **plan artifact card** (`build_plan_card`) with its glyph, title, live
+  progress and the step checklist (done / active / pending); the harness
+  `update_plan` tool writes the list it renders, and the card opens the plan's
+  entry in the Artifacts list;
 - the **work-thread checklist** (`ChatFragment::work_thread`) with elapsed time,
-  status mark, progress count and the step rows with done / active / pending
-  marks.
+  status mark, progress count and the same step rows.
 
 | Measurement | Value | Source |
 | --- | --- | --- |
@@ -331,9 +331,6 @@ These are observations from the real builders, not catalog omissions:
   live in the expanded detail; the disclosure chevron is the only glyph. Status
   is worded in the parent verb and coloured in the failed suffix; there is no
   separate status pill on a tool row.
-- The plan artifact card does not draw step rows today. The step checklist is
-  the separate work-thread block; both are catalogued so no combined card is
-  invented.
 - The terminal prompt renders the product's `❯` prefix (shown as `>` by the
   bundled mono face); the docs keep the source glyph.
 - Bash output has no dedicated exit-code footer; the exit code is part of the

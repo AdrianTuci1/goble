@@ -2,11 +2,12 @@
 //!
 //! Renders the real transcript tree in dark and light:
 //!
-//! * `plan-live-{dark,light}.png` — a running turn: the plan card above the
-//!   compact, collapsed live work header that follows the current action.
-//! * `plan-complete-{dark,light}.png` — the same turn completed: the tool run
-//!   compressed to one "Worked for …" row, the final answer after it, and the
-//!   plan card still visible outside the run.
+//! * `plan-live-{dark,light}.png` — a running turn: the plan checklist with
+//!   its progress and active step above the compact live work header that
+//!   follows the current action.
+//! * `plan-complete-{dark,light}.png` — the same turn completed: every step
+//!   ticked, the tool run compressed, the final answer after it, and the plan
+//!   checklist still visible outside the run.
 //!
 //! Usage: `cargo run -p goble-app --example plan_artifact_preview`
 //! Output: `docs/design/previews/plan-*-{dark,light}.png`.

@@ -534,6 +534,15 @@ impl ChatMessageBubble {
         let blocks = group_fragments_into_blocks(&self.fragments);
         let mut previous: Option<BlockFlow> = None;
         for block in &blocks {
+            // Reasoning is never drawn in the transcript. The live tool
+            // chain's first row carries the phase while the model thinks, and
+            // the thought's tokens stay out of the chat in every state: no
+            // streaming body, no settled `Thought` disclosure, no block. It
+            // also takes no space, so skipping it is the first thing the loop
+            // does.
+            if matches!(block, ChatBlock::Reasoning { .. }) {
+                continue;
+            }
             let flow = BlockFlow::of(block);
             let gap = match previous {
                 None => 0.0,
@@ -542,13 +551,6 @@ impl ChatMessageBubble {
             };
             if gap > 0.0 {
                 column = column.with_child(Empty::new().with_size(vec2f(0.0, gap)).finish());
-            }
-            // Reasoning is never drawn in the transcript. The live tool
-            // chain's first row carries the phase while the model thinks, and
-            // the thought's tokens stay out of the chat in every state: no
-            // streaming body, no settled `Thought` disclosure, no block.
-            if matches!(block, ChatBlock::Reasoning { .. }) {
-                continue;
             }
             let mut element = self.render_block(block, app, content_lane);
             // DSH's heading margins: h1–h3 keep 32 px above and 16 below, h4

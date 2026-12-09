@@ -423,7 +423,7 @@ fn a_childs_reasoning_draws_no_block_in_the_parent() {
 }
 
 #[test]
-fn reasoning_events_reach_the_transcript_and_render_recessed_rows() {
+fn reasoning_events_feed_the_turn_without_rendering_content() {
     use goble_desktop_service::{ReasoningEvent, ReasoningPhase};
     use goble_ui::elements::AppContext;
     use goble_ui::render::RenderCommand;
@@ -812,4 +812,47 @@ fn a_live_plan_overlay_updates_the_plan_and_restamps_the_row() {
         messages[0].revision, revision,
         "an unchanged live overlay is stable across frames"
     );
+}
+
+/// A plan call is the card's source, not a visible tool step: while it is in
+/// flight the live chain stays on the model phase (`Thinking` here) instead of
+/// flipping to an `Update plan` tool action.
+#[test]
+fn a_plan_call_keeps_the_live_phase_instead_of_naming_a_tool() {
+    use goble_ui::elements::{TurnActivity, TurnStatus};
+
+    let mut rt = PaneRuntime {
+        busy: true,
+        ..PaneRuntime::default()
+    };
+    rt.reasoning.push(ReasoningRow {
+        chat_id: "c1".to_string(),
+        step: 0,
+        mode: "planning".to_string(),
+        text: "outline the work".to_string(),
+        done: false,
+    });
+    rt.in_flight_tools.insert(
+        "plan-1".to_string(),
+        ToolCall {
+            id: "plan-1".to_string(),
+            name: "update_plan".to_string(),
+            arguments: r#"{"plan":[{"step":"one","status":"in_progress"}]}"#.to_string(),
+            status: ToolCallStatus::Running,
+            result: None,
+            diff: None,
+        },
+    );
+
+    match pane_turn_status(Some(&rt), 0, 0) {
+        TurnStatus::Busy {
+            activity,
+            work_count,
+            ..
+        } => {
+            assert_eq!(activity, TurnActivity::Thinking);
+            assert_eq!(work_count, 0, "the plan card is not tool work");
+        }
+        other => panic!("expected a busy turn, got {other:?}"),
+    }
 }

@@ -12,7 +12,8 @@
 //! * `compact-chain-combined-{dark,light}.png` — an L2 phase that read and
 //!   searched, drawn as one combined line, opened to its L3 calls.
 //! * `compact-chain-chevrons-{dark,light}.png` — closed, open and failed rows
-//!   side by side, showing the 2 px nudge and the direction/ink mapping.
+//!   side by side, showing the tight centred chevron and the direction/ink
+//!   mapping.
 //!
 //! Usage: `cargo run -p goble-ui --example compact_chain_preview -- --out <dir>`
 //! The committed shots live under `docs/design/previews/`.
@@ -195,7 +196,7 @@ fn settled_turn() -> ChatMessage {
 fn completed_answer() -> ChatMessage {
     ChatMessage::from_markdown(
         ChatRole::Assistant,
-        "The live header follows the action, the phases group the calls, and the chevrons sit two pixels high.",
+        "The live header follows the action, the phases group the calls, and the chevrons sit on the text line.",
     )
 }
 

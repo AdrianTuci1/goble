@@ -130,16 +130,18 @@ fn tool_row_hover_inset() -> EdgeInsets {
 /// chip's width it is clipped on the RIGHT, never wrapped or spilled.
 ///
 /// The contract every row keeps (documented in `docs/design/chat-components.md`):
-/// - the ACTION names what happened, not the payload: `Read file`,
-///   `Edited file`, `Ran command cargo test`, `Searched TODO`, `Fetched
-///   example.com`, `Plan`;
-/// - a file family draws no file name, path, icon or content in the compact
-///   row: the verb is the whole ACTION, and the file's details live only in the
-///   EXPANDED detail below it;
+/// - the ACTION names what happened, not the payload: `Read file lib.rs`,
+///   `Edited file panes.rs +3 −1`, `Ran command cargo test`, `Searched TODO`,
+///   `Fetched example.com`, `Plan`;
+/// - a file family draws its coloured file-type icon and basename. It cannot
+///   expand in chat: no chevron, no inline body, and a click opens the file in
+///   the side panel. An inspect row reveals a hover-only line-range chip; a
+///   modified row keeps its `+A −D` chip beside the name;
 /// - every other subject is one host or first token — never a full path,
 ///   argument object, command or result;
-/// - the EXPANDED detail below the row owns the full path/arguments/command,
-///   the output/diff/content, stderr, exit code and status.
+/// - the EXPANDED detail below a non-file row owns the full
+///   path/arguments/command, the output/diff/content, stderr, exit code and
+///   status.
 pub(super) const TOOL_ACTION_HEIGHT: f32 = TOOL_ROW_FONT_SIZE * TOOL_ROW_LINE_HEIGHT;
 
 /// One tool call parsed for the ACTION line. `line()` is the string the

@@ -87,7 +87,7 @@ no fifth status value, so there is no separate stopped glyph or colour.
 | Measurement | Value | Source |
 | --- | --- | --- |
 | Row type | **14 pt / 400**, line **24** | `chat_typography::BODY_SIZE 14`, `BODY_LH 24/14` |
-| Disclosure chevron | **12 pt**, **6 pt** after the visible text | `verb_group_header` / `tool_call_header` |
+| Disclosure chevron | **14 pt** (the row font size), **6 pt** after the visible text; tight SVG, no paint nudge | `DISCLOSURE_CHEVRON_SIZE` / `disclosure_chevron` |
 | Parent ↔ member gap | **2 pt** | run block spacing |
 | Member indent | **22 pt** | `chat_typography::BODY_INDENT` |
 | Transcript band inset | **16 pt** horizontal, **10 pt** vertical | `BAND_PADDING_X/Y` |
@@ -98,7 +98,9 @@ no fifth status value, so there is no separate stopped glyph or colour.
 | Body padding | **12 / 12 / 16 / 12** | `chat_typography::CARD_PADDING` |
 | Body type | **11 pt mono**, line **16** | `CODE_SIZE 11`, `CODE_SMALL_LH 16/11` |
 | Body viewport cap | **236 pt** inner | `CARD_MAX_INNER_HEIGHT` |
-| File diffstat | `+` = `Success`, `−` = `Error` | `file_tool_header` |
+| File row icon | **14 pt** coloured type icon | `FileTypeIcon` |
+| File row chips | **11 pt mono**, fill `Selected`, radius **6**, padding **5 / 1** | `compact_chip` |
+| File diffstat | `+` = `Success`, `−` = `Error` | `changed_chip` |
 
 States: [preparing](chat-components/tool-run-preparing-dark.png),
 [running](chat-components/tool-run-running-dark.png),
@@ -117,32 +119,43 @@ Every tool call draws one **ACTION** line with a fixed **24 pt** row height:
 
 - a short verb — present tense while running, past tense once settled;
 - at most one short subject, separated from the verb by a space (no `·` dot);
-- a **file family** (`read_file`, `write_file`, `edit_file`, `delete_file`,
-  `list_dir` and a skill read) draws **no file name, path, file-type icon or
-  content** in the ACTION. The verb is the whole compact row (`Read file`,
-  `Edited file`, `Listed`, `Read skill`); every file detail belongs to the
-  EXPANDED area underneath;
+- a **file family** (`read_file`, `write_file`, `edit_file`, `delete_file`)
+  names the file with its **coloured file-type icon and basename** after the
+  verb (`Read file  lib.rs`); the full path, diff and content stay out of chat.
+  A file row **cannot expand**: it draws **no chevron and no inline body**, and
+  a click opens that file in the side panel's real file tab;
+- an **inspect** row (`read_file`) reveals a trailing **`#first–last`**
+  line-range chip under the pointer (the rows its result addresses, e.g.
+  `#12–48`); no addressable range means no chip. The chip reserves its slot, so
+  the row does not move on hover;
+- a **modified** row (`write_file`, `edit_file`, `delete_file`) carries a
+  separate **`+A −D`** chip immediately beside the name, the same counts the
+  changed-files card totals;
+- `list_dir` and a skill read are not file rows: they keep their subject-less
+  verb (`Listed`, `Read skill`) and their fold chevron;
 - no tool-type glyph leads any row;
 - the line is laid out on one line and **clipped on the right** inside the
   hover chip. There is no wrap, no second line, no ellipsis at the clip edge and
   no spill past the chip. Hover and the expanded state never change the ACTION's
-  height; the **12 pt chevron sits immediately after the visible text**, not at
-  the far right of the row, and stays 2 pt above the text's optical centre.
+  height; non-file families keep the **14 pt chevron immediately after the
+  visible text**, not at the far right of the row.
+- the chevron's tight SVG geometry makes its ink fill the icon square and
+  centre on the line's vertical middle at every size; there is no per-usage
+  paint offset.
 - a non-file subject is one **host or first token**, never a full path, command
   line, JSON payload or result. A command keeps its program and first plain
   argument (`cargo test`); everything else is measured/scrollable detail.
-- a file action's click still opens the file; its chevron opens the detail. A
-  non-file action's click toggles the detail.
+- a non-file action's click toggles the detail.
 
 `crates/goble-ui/src/elements/chat_message_bubble/tool_call.rs` is the single
 implementation (`tool_action`, `ActionClip`, `TOOL_ACTION_HEIGHT`).
 
 | Family | Running verb | Settled verb | Compact subject | Expanded detail blocks |
 | --- | --- | --- | --- | --- |
-| `read_file` / `read` | `Reading file` | `Read file` | — | Path · File content · Status |
-| `write_file` / `write` | `Editing file` | `Edited file` | — | Path · Diff/result · Status |
-| `edit_file` / `edit` | `Editing file` | `Edited file` | — | Path · Diff · Status (+A/−D) |
-| `delete_file` | `Deleting file` | `Deleted file` | — | Path · Diff/result · Status |
+| `read_file` / `read` | `Reading file` | `Read file` | basename; hover `#first–last` | opens the side-panel file tab; no inline body |
+| `write_file` / `write` | `Editing file` | `Edited file` | basename; `+A −D` chip | opens the side-panel file tab; no inline body |
+| `edit_file` / `edit` | `Editing file` | `Edited file` | basename; `+A −D` chip | opens the side-panel file tab; no inline body |
+| `delete_file` | `Deleting file` | `Deleted file` | basename; `+A −D` chip | opens the side-panel file tab; no inline body |
 | `run_command` / `bash` | `Running command` | `Ran command` | program + first token | command header · output · status/exit footer |
 | `grep` / `search` | `Searching` | `Searched` | first token of the pattern | Query · Matches · Status |
 | `web_search` | `Searching web` | `Searched web` | first query token | Query · Matches · Status |
@@ -159,9 +172,10 @@ implementation (`tool_action`, `ActionClip`, `TOOL_ACTION_HEIGHT`).
 
 ### EXPANDED detail contract
 
-The detail is a **separate card under the ACTION**, never part of the action
-chip. Most families compose blocks with their own caption and capped scroll
-region (`DETAIL_BLOCK_HEIGHT = 128 pt`):
+File rows have **no inline detail** in chat: they open the file in the side
+panel. For every other family the detail is a **separate card under the
+ACTION**, never part of the action chip. Most families compose blocks with
+their own caption and capped scroll region (`DETAIL_BLOCK_HEIGHT = 128 pt`):
 
 1. **Request** — the full path, arguments, URL or query, wrapped inside the
    card. Never the shortened ACTION subject.
@@ -184,17 +198,17 @@ Long blocks scroll vertically; long lines wrap inside the card. Neither ever
 widens or grows the ACTION row above. Command copy/stop controls live in the
 command header.
 
-**Preview evidence:** `docs/design/previews/tool-row-file-hidden-{dark,light}.png`
-(the compact file row is verb-only; the expanded detail carries the full path
-and the file content),
-`tool-action-long-{dark,light}.png` (a very long file path stays in the
-expanded detail while the compact row remains `Read file`),
+**Preview evidence:** `docs/design/previews/file-tool-rows-read-edit-{dark,light}.png`
+(the inspect and modified file rows: icon + basename, no chevron, the modified
+row's `+3 −1` chip), `file-tool-rows-hover-{dark,light}.png` (the inspect row's
+hover-only `#12–48` chip), `file-tool-rows-open-panel-{dark,light}.png` (the
+real side-panel file tab the row's click opens),
+`chevron-geometry-normal-compact-{dark,light}.png` (the disclosure chevron in a
+normal control and a compact composer chip),
 `tool-action-detail-{dark,light}.png` (command header, output, exit code and
-status footer with no section captions),
-`tool-action-mapping-{dark,light}.png` (per-family ACTION rows: verb-only file
-rows, no filename and no tool glyph) and
-`tool-action-chain-{dark,light}.png` (L1 + three L2 groups one line each, the
-chevron following each label).
+status footer with no section captions) and
+`compact-chain-chevrons-{dark,light}.png` (L1 + L2 rows, the chevron following
+each expanded label).
 
 ## 2. Terminal command
 

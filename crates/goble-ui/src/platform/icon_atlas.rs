@@ -994,6 +994,63 @@ mod tests {
         );
     }
 
+    /// The disclosure chevrons are tight to their ink and centred in the
+    /// square cell, so a caller can size them at the row's font size and get a
+    /// glyph whose visual middle is exactly the box middle at every size.
+    #[test]
+    fn the_disclosure_chevrons_fill_and_centre_their_cell() {
+        for name in [
+            "chevron-right",
+            "chevron-down",
+            "chevron-left",
+            "chevron-up",
+        ] {
+            let (_, bytes) = ICON_FILES
+                .iter()
+                .find(|(icon, _)| *icon == name)
+                .unwrap_or_else(|| panic!("{name} is registered"));
+            let (alpha, width, height) =
+                rasterize_icon(bytes).unwrap_or_else(|| panic!("{name} rasterizes"));
+            assert_eq!(
+                (width, height),
+                (CELL_SIZE, CELL_SIZE),
+                "{name} keeps the square cell"
+            );
+
+            let mut min_x = width;
+            let mut max_x = 0;
+            let mut min_y = height;
+            let mut max_y = 0;
+            for y in 0..height {
+                for x in 0..width {
+                    if alpha[(y * width + x) as usize] > 0 {
+                        min_x = min_x.min(x);
+                        max_x = max_x.max(x);
+                        min_y = min_y.min(y);
+                        max_y = max_y.max(y);
+                    }
+                }
+            }
+            let ink_width = max_x - min_x + 1;
+            let ink_height = max_y - min_y + 1;
+            let half = CELL_SIZE as f32 / 2.0;
+            let centre_x = (min_x + max_x + 1) as f32 / 2.0;
+            let centre_y = (min_y + max_y + 1) as f32 / 2.0;
+            assert!(
+                (centre_x - half).abs() <= 1.0 && (centre_y - half).abs() <= 1.0,
+                "{name}'s ink is centred in the cell: centre ({centre_x}, {centre_y}) vs {half}"
+            );
+            assert!(
+                ink_width.max(ink_height) >= CELL_SIZE - 1,
+                "{name}'s long side fills the cell: {ink_width} x {ink_height}"
+            );
+            assert!(
+                ink_width.min(ink_height) < ink_width.max(ink_height),
+                "{name} is an arrow, not a square"
+            );
+        }
+    }
+
     /// The sidebar session menu's five glyphs are each a real asset: the rename
     /// pencil, the archive box, the restore arrow, the "hide archived" slash and
     /// the archived-only check. A path the rasterizer cannot parse would leave

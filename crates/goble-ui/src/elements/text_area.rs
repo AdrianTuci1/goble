@@ -11,6 +11,7 @@ use crate::event::{DispatchedEvent, ModifiersState};
 use crate::geometry::{rectf, PointF, RectF, Vector2F};
 use crate::platform::text_atlas::{
     advance_width, measure_text_family, mono_advance, row_starts, wrapped_lines, FontWeight,
+    WrappedLine,
 };
 use crate::syntax::HighlightedLine;
 use crate::theme::{ColorToken, FontFamily};
@@ -386,6 +387,7 @@ impl TextArea {
             self.rebuild_multiline(app);
             return;
         }
+        let scale = app.render_scale();
         let empty = self.value.is_empty();
         let display = self.display();
         // An empty field draws its placeholder in the muted colour, so a guide
@@ -405,6 +407,7 @@ impl TextArea {
                     .with_theme_color(color, app)
                     .with_font_size(self.font_size)
                     .with_line_height(self.line_height)
+                    .with_render_scale(scale)
                     .finish(),
             );
         } else if empty {
@@ -415,6 +418,7 @@ impl TextArea {
                     .with_theme_color(color, app)
                     .with_font_size(self.font_size)
                     .with_line_height(self.line_height)
+                    .with_render_scale(scale)
                     .finish(),
             );
         } else {
@@ -438,7 +442,7 @@ impl TextArea {
                 }
                 None => (CaretShape::Bar, self.selection()),
             };
-            let lines = wrapped_lines(
+            let lines = text_lines(
                 &display,
                 self.font_size,
                 self.line_height,
@@ -447,9 +451,7 @@ impl TextArea {
                 } else {
                     f32::INFINITY
                 },
-                FontWeight::Regular,
-                FontFamily::System,
-                false,
+                scale,
             );
             // Where each wrapped row starts, in characters of the value: the
             // caret and the selection are placed against the very rows the run
@@ -486,6 +488,7 @@ impl TextArea {
                 FontWeight::Regular,
                 FontFamily::System,
                 false,
+                scale,
             );
             // The caret's left edge is the sum of the advances before it: the
             // very pen the run draws that character at.
@@ -516,6 +519,7 @@ impl TextArea {
                         FontWeight::Regular,
                         FontFamily::System,
                         false,
+                        scale,
                     );
                     let pen = |index: usize| -> f32 {
                         row_advances[..index.min(row_advances.len())].iter().sum()
@@ -566,6 +570,7 @@ impl TextArea {
                     .with_theme_color(color, app)
                     .with_font_size(self.font_size)
                     .with_line_height(self.line_height)
+                    .with_render_scale(scale)
                     .finish(),
             );
             let mut stack = Stack::new().with_children(children);
@@ -790,7 +795,8 @@ impl TextArea {
             (to > from).then(|| (from - start)..(to - start))
         });
         let runs = self.line_runs_for(index, line, plain);
-        let advances = line_advances(&runs, self.font_size);
+        let scale = app.render_scale();
+        let advances = line_advances(&runs, self.font_size, scale);
         let mut row = Flex::row().with_cross_axis_alignment(CrossAxisAlignment::Start);
         if self.line_numbers > 0 {
             let number =
@@ -822,7 +828,7 @@ impl TextArea {
                 shape,
                 &advances,
                 column,
-                mono_advance(self.font_size, FontWeight::Regular)
+                (mono_advance(self.font_size * scale, FontWeight::Regular) / scale)
                     .ceil()
                     .max(1.0),
             );
@@ -1055,7 +1061,7 @@ impl TextArea {
     /// The character index a press at `position` falls on in a multi-line
     /// buffer: the line the press is in, then the character boundary nearest it
     /// in that line. A press past the end of a line puts the caret at its end.
-    fn index_at_point(&self, position: Vector2F, left: f32, top: f32) -> usize {
+    fn index_at_point(&self, position: Vector2F, left: f32, top: f32, scale: f32) -> usize {
         let row = (((position.y - top) / self.line_box()).floor().max(0.0)) as usize;
         let chars: Vec<char> = self.value.chars().collect();
         let mut start = 0usize;
@@ -1073,7 +1079,7 @@ impl TextArea {
             .unwrap_or(chars.len());
         let line: String = chars[start..end].iter().collect();
         let offset = position.x - left - self.gutter_width();
-        start + index_in(&line, offset, self.font_size, FontFamily::Mono).min(end - start)
+        start + index_in(&line, offset, self.font_size, FontFamily::Mono, scale).min(end - start)
     }
 
     /// The width a multi-line row's line-number gutter takes, which is what a
@@ -1115,13 +1121,17 @@ impl TextArea {
     /// field's own bounds: the character boundary nearest it on the row it
     /// reaches. A pointer past the field still names the nearest character, so
     /// a drag that leaves the bar keeps selecting.
-    fn index_for_position(&self, position: Vector2F, bounds: RectF) -> usize {
+    fn index_for_position(&self, position: Vector2F, bounds: RectF, scale: f32) -> usize {
         if self.multiline {
-            self.index_at_point(position, bounds.min_x(), bounds.min_y())
+            self.index_at_point(position, bounds.min_x(), bounds.min_y(), scale)
         } else if self.wrapping {
-            self.index_at_folded_point(position.x - bounds.min_x(), position.y - bounds.min_y())
+            self.index_at_folded_point(
+                position.x - bounds.min_x(),
+                position.y - bounds.min_y(),
+                scale,
+            )
         } else {
-            self.index_at_offset(position.x - bounds.min_x())
+            self.index_at_offset(position.x - bounds.min_x(), scale)
         }
     }
 
@@ -1129,30 +1139,34 @@ impl TextArea {
     /// falls on: the character boundary nearest the press, measured at the very
     /// size the text is drawn at. A press past the end of the line puts the beam
     /// at the end, where the next character typed joins on.
-    fn index_at_offset(&self, offset: f32) -> usize {
+    fn index_at_offset(&self, offset: f32, scale: f32) -> usize {
         if self.value.is_empty() {
             return 0;
         }
-        index_in(&self.display(), offset, self.font_size, FontFamily::System)
-            .min(self.value.chars().count())
+        index_in(
+            &self.display(),
+            offset,
+            self.font_size,
+            FontFamily::System,
+            scale,
+        )
+        .min(self.value.chars().count())
     }
 
     /// The character index a press on a folded one-line field falls on: the row
     /// the pointer's height reaches, and the character boundary nearest its
     /// column on that row.
-    fn index_at_folded_point(&self, x: f32, y: f32) -> usize {
+    fn index_at_folded_point(&self, x: f32, y: f32, scale: f32) -> usize {
         let display = self.display();
         if display.is_empty() {
             return 0;
         }
-        let lines = wrapped_lines(
+        let lines = text_lines(
             &display,
             self.font_size,
             self.line_height,
             self.wrap_width,
-            FontWeight::Regular,
-            FontFamily::System,
-            false,
+            scale,
         );
         let row = lines.iter().rposition(|line| y >= line.top).unwrap_or(0);
         if row >= lines.len() {
@@ -1161,7 +1175,7 @@ impl TextArea {
         let starts = row_starts(&lines, &display);
         let start = starts.get(row).copied().unwrap_or(0);
         let row_text: String = row_chars(&starts, row, &display).into_iter().collect();
-        let column = index_in(&row_text, x, self.font_size, FontFamily::System);
+        let column = index_in(&row_text, x, self.font_size, FontFamily::System, scale);
         (start + column).min(self.value.chars().count())
     }
 
@@ -1510,7 +1524,7 @@ fn line_bounds(chars: &[char], index: usize) -> (usize, usize) {
 /// The character index in `line` that a pointer `offset` pixels from its start
 /// is nearest to. A press past the end of the line puts the index at the end,
 /// where the next character typed joins on.
-fn index_in(line: &str, offset: f32, font_size: f32, family: FontFamily) -> usize {
+fn index_in(line: &str, offset: f32, font_size: f32, family: FontFamily, scale: f32) -> usize {
     if line.is_empty() || offset <= 0.0 {
         return 0;
     }
@@ -1519,8 +1533,17 @@ fn index_in(line: &str, offset: f32, font_size: f32, family: FontFamily) -> usiz
     for (index, ch) in line.chars().enumerate() {
         boundary.push(ch);
         // The pen after the prefix, not its ink extent: a prefix ending in a
-        // space has no extra ink, and its boundary still has to advance.
-        let end = advance_width(&boundary, font_size, FontWeight::Regular, family, false);
+        // space has no extra ink, and its boundary still has to advance. The
+        // prefix is measured at the size the renderer rasterizes it at and
+        // divided back, so the boundary is the physical glyph boundary the
+        // click sees, not the 1x approximation.
+        let end = advance_width(
+            &boundary,
+            font_size * scale,
+            FontWeight::Regular,
+            family,
+            false,
+        ) / scale;
         let distance = (end - offset).abs();
         if distance < nearest.1 {
             nearest = (index + 1, distance);
@@ -1570,12 +1593,45 @@ fn row_chars(starts: &[usize], row: usize, text: &str) -> Vec<char> {
     chars[start..end.max(start)].to_vec()
 }
 
+/// The visual lines a run breaks into at the device scale it is rasterized at.
+///
+/// The renderer passes `font_size * scale` and `max_width * scale` to fontdue,
+/// so a 1x `wrapped_lines` answer can put more characters on a row than the
+/// drawn run really does. The lines here are the drawn run's own, with their
+/// tops and heights divided back into logical points for the caret and the
+/// selection underlays. `scale` is the frame's device-pixel ratio.
+fn text_lines(
+    text: &str,
+    font_size: f32,
+    line_height: f32,
+    max_width: f32,
+    scale: f32,
+) -> Vec<WrappedLine> {
+    let mut lines = wrapped_lines(
+        text,
+        font_size * scale,
+        line_height,
+        max_width * scale,
+        FontWeight::Regular,
+        FontFamily::System,
+        false,
+    );
+    if scale != 1.0 {
+        for line in &mut lines {
+            line.top /= scale;
+            line.height /= scale;
+        }
+    }
+    lines
+}
+
 fn char_advances(
     text: &str,
     font_size: f32,
     weight: FontWeight,
     family: FontFamily,
     italic: bool,
+    scale: f32,
 ) -> Vec<f32> {
     let mut advances = Vec::with_capacity(text.chars().count());
     let mut buffer = [0u8; 4];
@@ -1585,16 +1641,24 @@ fn char_advances(
         // metric, which is not the cell of the primary face. A control
         // character — a tab, a carriage return — advances nothing, as it does
         // when the renderer lays the run out.
+        //
+        // The renderer rasterizes the run at `font_size * scale` and fontdue
+        // rounds each glyph's advance up to a whole device pixel. Measuring at
+        // the logical size sums `ceil(advance)` instead of
+        // `ceil(advance * scale) / scale`, which is up to half a point early
+        // per glyph: over a typed line the caret walks away from the text end.
+        // Measuring at the physical size and dividing back puts the beam on
+        // the glyph boundary the rasterizer really used.
         advances.push(if ch.is_control() {
             0.0
         } else {
             advance_width(
                 ch.encode_utf8(&mut buffer),
-                font_size,
+                font_size * scale,
                 weight,
                 family,
                 italic,
-            )
+            ) / scale
         });
     }
     advances
@@ -1606,18 +1670,43 @@ fn char_advances(
 /// out with `ceil` advances, so a character's column starts at the sum of the
 /// advances of the characters before it, whatever run boundaries it crosses.
 /// The selection and the caret are placed with that same sum.
-fn line_advances(runs: &[TextSpan], font_size: f32) -> Vec<f32> {
+fn line_advances(runs: &[TextSpan], font_size: f32, scale: f32) -> Vec<f32> {
     let mut advances = Vec::new();
-    for run in runs {
+    let last_run = runs.len().saturating_sub(1);
+    for (index, run) in runs.iter().enumerate() {
         // `Code` paints every highlighted run in the mono face, whatever family
-        // its span names.
-        advances.extend(char_advances(
+        // its span names. It places each run by its logical advance, so a run's
+        // origin is the 1x pen; inside the run the renderer rasterizes at the
+        // device scale and rounds each glyph up there.
+        //
+        // A caret at a run boundary belongs on the *next* run's origin, which
+        // `Code` computed from the previous run's logical advance, so every run
+        // but the line's last carries the difference between its logical width
+        // and its physical pen on its last character. The last run ends the
+        // line: there is no next origin, and its physical pen end is where the
+        // drawn text really stops.
+        let physical = char_advances(
             &run.text,
             font_size,
             run.weight,
             FontFamily::Mono,
             run.italic,
-        ));
+            scale,
+        );
+        let count = physical.len();
+        let physical_sum: f32 = physical.iter().sum();
+        advances.extend(physical);
+        if index < last_run && count > 0 {
+            let logical = advance_width(
+                &run.text,
+                font_size,
+                run.weight,
+                FontFamily::Mono,
+                run.italic,
+            );
+            let last = advances.len() - 1;
+            advances[last] += logical - physical_sum;
+        }
     }
     advances
 }
@@ -1705,7 +1794,7 @@ impl Element for TextArea {
                         // it, so the beam lands under the pointer instead of
                         // staying where the last keystroke left it. A press
                         // drops whatever was selected.
-                        let index = self.index_for_position(*position, bounds);
+                        let index = self.index_for_position(*position, bounds, app.render_scale());
                         self.move_caret(index, false);
                         // The press leaves the anchor where the beam landed:
                         // a drag that follows selects from here, and a press
@@ -1740,7 +1829,7 @@ impl Element for TextArea {
                 let Some(bounds) = self.bounds() else {
                     return false;
                 };
-                let index = self.index_for_position(*position, bounds);
+                let index = self.index_for_position(*position, bounds, app.render_scale());
                 self.move_caret(index, true);
                 self.reveal_caret();
                 true
@@ -3899,6 +3988,259 @@ mod tests {
                 "the caret after {at} characters sits at {expected}: {cell:?}"
             );
         }
+    }
+
+    /// On a 2x display the pen is summed from `ceil(advance * 2) / 2`, not from
+    /// `ceil(advance)`: the latter is short by up to half a point per glyph, so
+    /// a typed line leaves the caret walking away from the text end. The caret
+    /// must sit on the physical glyph boundary the renderer rasterizes at every
+    /// index of a long draft, spaces included.
+    #[test]
+    fn the_caret_matches_the_physical_run_advance_at_device_scale_two() {
+        use crate::render::RenderCommand;
+        use crate::test_util::render_element;
+
+        let mut app = app();
+        app.set_render_scale(2.0);
+        let focus = app.theme.color(ColorToken::Focus);
+        let value = "The quick  brown fox jumps over the lazy dog, then  two  more  spaces 100%";
+        let caret = Rc::new(RefCell::new(0));
+        let mut area: Box<dyn Element> = Box::new(
+            TextArea::new()
+                .with_value(value)
+                .with_focused(true)
+                .with_wrapping(true)
+                .with_font_size(15.0)
+                .with_line_height(1.4)
+                .with_caret(caret.clone()),
+        );
+
+        for at in 0..=value.chars().count() {
+            *caret.borrow_mut() = at;
+            let commands = render_element(&mut area, vec2f(3000.0, 60.0), &app);
+            let run_x = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText { origin, text, .. } if text == value => Some(origin.x),
+                    _ => None,
+                })
+                .expect("the draft is drawn as one run");
+            let bar = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::FillRect { rect, color, .. } if *color == focus => Some(*rect),
+                    _ => None,
+                })
+                .expect("the focused field paints its caret");
+            let prefix: String = value.chars().take(at).collect();
+            let expected = advance_width(
+                &prefix,
+                15.0 * 2.0,
+                FontWeight::Regular,
+                FontFamily::System,
+                false,
+            ) / 2.0;
+            assert!(
+                (bar.min_x() - (run_x + expected)).abs() < 0.5,
+                "the caret after {at} characters is at {}; the physical pen is at {}",
+                bar.min_x(),
+                run_x + expected
+            );
+        }
+    }
+
+    /// A selection's trailing edge is the caret's own pen, at the physical
+    /// boundary: a selected line from the anchor to the end has to shade up to
+    /// the glyph boundary the caret sits on.
+    #[test]
+    fn a_selections_edge_matches_the_physical_pen_at_device_scale_two() {
+        use crate::render::RenderCommand;
+        use crate::test_util::render_element;
+
+        let mut app = app();
+        app.set_render_scale(2.0);
+        let selected = app.theme.color(ColorToken::Selected);
+        let value = "select this  run  to the end";
+        let caret = Rc::new(RefCell::new(value.chars().count()));
+        let anchor = Rc::new(RefCell::new(Some(0)));
+        let mut area: Box<dyn Element> = Box::new(
+            TextArea::new()
+                .with_value(value)
+                .with_focused(true)
+                .with_wrapping(true)
+                .with_caret(caret)
+                .with_anchor(anchor),
+        );
+        let commands = render_element(&mut area, vec2f(900.0, 40.0), &app);
+        let underlay = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::FillRect { rect, color, .. } if *color == selected => Some(*rect),
+                _ => None,
+            })
+            .expect("the selection shades the line");
+        let expected = advance_width(
+            value,
+            12.0 * 2.0,
+            FontWeight::Regular,
+            FontFamily::System,
+            false,
+        ) / 2.0;
+        assert!(
+            (underlay.max_x() - expected).abs() < 0.5,
+            "the selection ends at {}; the physical pen is at {expected}",
+            underlay.max_x()
+        );
+    }
+
+    /// A long, unwrapped line keeps its caret on the pen past the visible edge:
+    /// a host scrolls the field, it does not re-measure the caret, so the beam
+    /// must be at the physical end of the run the scrolled viewport shows.
+    #[test]
+    fn a_long_unwrapped_line_keeps_the_caret_on_the_physical_pen() {
+        use crate::render::RenderCommand;
+        use crate::test_util::render_element;
+
+        let mut app = app();
+        app.set_render_scale(2.0);
+        let focus = app.theme.color(ColorToken::Focus);
+        let value =
+            "one long command with  several  spaces and then a tail that runs past the edge";
+        let caret = Rc::new(RefCell::new(value.chars().count()));
+        let mut area: Box<dyn Element> = Box::new(
+            TextArea::new()
+                .with_value(value)
+                .with_focused(true)
+                .with_caret(caret),
+        );
+        let commands = render_element(&mut area, vec2f(140.0, 40.0), &app);
+        let bar = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::FillRect { rect, color, .. } if *color == focus => Some(*rect),
+                _ => None,
+            })
+            .expect("the focused field paints its caret");
+        let expected = advance_width(
+            value,
+            12.0 * 2.0,
+            FontWeight::Regular,
+            FontFamily::System,
+            false,
+        ) / 2.0;
+        assert!(
+            bar.min_x() > 140.0,
+            "the caret is past the field's visible edge: {}",
+            bar.min_x()
+        );
+        assert!(
+            (bar.min_x() - expected).abs() < 0.5,
+            "the scrolled caret is at {}; the physical pen is at {expected}",
+            bar.min_x()
+        );
+    }
+
+    /// The same physical boundary past a fold: at 2x the renderer can fit more
+    /// characters on a row than a 1x measurement says, so the caret has to read
+    /// its row and its pen from the wrapped run the rasterizer actually draws.
+    #[test]
+    fn a_folded_caret_stays_on_the_physical_pen_at_device_scale_two() {
+        use crate::render::RenderCommand;
+        use crate::test_util::render_element;
+
+        let mut app = app();
+        app.set_render_scale(2.0);
+        let focus = app.theme.color(ColorToken::Focus);
+        let value = "one two three four five six seven eight nine ten  and  trailing  ";
+        let caret = Rc::new(RefCell::new(0));
+        let at = value.chars().count();
+        *caret.borrow_mut() = at;
+        let mut area: Box<dyn Element> = Box::new(
+            TextArea::new()
+                .with_value(value)
+                .with_focused(true)
+                .with_wrapping(true)
+                .with_font_size(15.0)
+                .with_line_height(1.4)
+                .with_caret(caret),
+        );
+        let commands = render_element(&mut area, vec2f(180.0, 200.0), &app);
+        let bar = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::FillRect { rect, color, .. } if *color == focus => Some(*rect),
+                _ => None,
+            })
+            .expect("the focused field paints its caret");
+
+        let lines = text_lines(value, 15.0, 1.4, 180.0, 2.0);
+        assert!(lines.len() > 1, "the draft folds over several rows");
+        let starts = row_starts(&lines, value);
+        let last = lines.len() - 1;
+        let last_text: String = row_chars(&starts, last, value).into_iter().collect();
+        let expected = advance_width(
+            &last_text,
+            15.0 * 2.0,
+            FontWeight::Regular,
+            FontFamily::System,
+            false,
+        ) / 2.0;
+        assert!(
+            (bar.min_x() - expected).abs() < 0.5,
+            "the folded caret is at {}; the last row's physical pen is at {expected}",
+            bar.min_x()
+        );
+        assert!(
+            (bar.min_y() - lines[last].top).abs() < 0.5,
+            "the caret is on the last row: {} against {}",
+            bar.min_y(),
+            lines[last].top
+        );
+    }
+
+    /// A multi-line document row is painted by `Code`, which places the run at
+    /// its logical origin and lets the renderer round the glyphs inside it at
+    /// the device scale. The caret at the row's end must land on that physical
+    /// pen, not on the logical sum of rounded glyphs.
+    #[test]
+    fn a_multiline_caret_matches_the_physical_mono_pen_at_device_scale_two() {
+        use crate::render::RenderCommand;
+        use crate::test_util::render_element;
+
+        let mut app = app();
+        app.set_render_scale(2.0);
+        let focus = app.theme.color(ColorToken::Focus);
+        let value = "let label = format!(\"value: {alpha}  /  {beta}\")";
+        let caret = Rc::new(RefCell::new(value.chars().count()));
+        let mut area: Box<dyn Element> = Box::new(
+            TextArea::new()
+                .with_value(value)
+                .with_focused(true)
+                .with_multiline(true)
+                .with_font_size(12.0)
+                .with_line_height(1.2)
+                .with_caret(caret),
+        );
+        let commands = render_element(&mut area, vec2f(900.0, 60.0), &app);
+        let cell = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::FillRect { rect, color, .. } if *color == focus => Some(*rect),
+                _ => None,
+            })
+            .expect("the document row paints its block caret");
+        let expected = advance_width(
+            value,
+            12.0 * 2.0,
+            FontWeight::Regular,
+            FontFamily::Mono,
+            false,
+        ) / 2.0;
+        assert!(
+            (cell.min_x() - expected).abs() < 0.5,
+            "the document caret is at {}; the physical mono pen is at {expected}",
+            cell.min_x()
+        );
     }
 
     /// A press on a folded field lands on the row under the pointer: the row

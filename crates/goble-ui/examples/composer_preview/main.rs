@@ -112,6 +112,8 @@ fn main() -> anyhow::Result<()> {
         "settings-toggle-off" => render_settings_toggle(&options, &assets, false, false)?,
         "settings-toggle-on" => render_settings_toggle(&options, &assets, true, false)?,
         "settings-toggle-hover" => render_settings_toggle(&options, &assets, false, true)?,
+        "composer-caret-mid" => render_composer_caret(&options, &assets, false)?,
+        "composer-caret-end" => render_composer_caret(&options, &assets, true)?,
         "model-chip" => render_composer(&options, &assets)?,
         "model-chip-tall" => {
             render_composer(
@@ -401,8 +403,9 @@ fn print_usage() {
     println!(
         "composer_preview — rasterize goble-ui scenes to PNG\n\
          \n\
-         --scene composer|menus|env-menu|attach-menu|branch-menu|model-menu|model-pane|model-effort|slash-menu|\n\
-         --scene terminal-placeholder|agent-placeholder|terminal-band|agent-band|lane|all\n\
+         --scene composer|composer-caret-mid|composer-caret-end|menus|env-menu|attach-menu|branch-menu|\n\
+         --scene model-menu|model-pane|model-effort|slash-menu|terminal-placeholder|agent-placeholder|\n\
+         --scene terminal-band|agent-band|lane|all\n\
          (default: composer)\n\
          --out PATH        output PNG path (default: /tmp/goble-work/out/<scene>.png)\n\
          --scale N         device pixel ratio to rasterize at (default: 2 for composer/menus, 1 for lane)\n\
@@ -704,6 +707,52 @@ fn render_settings_toggle(
         None,
         cursor,
         &options.out,
+    )
+}
+
+/// A typed composer with the insertion point where the owner reported the
+/// drift: `mid` puts it between two words, `end` after a long draft. The caret
+/// is measured from the same physical glyph grid the preview rasterizes at, so
+/// these shots are the visual half of the caret regression tests.
+fn render_composer_caret(
+    options: &Options,
+    assets: &PreviewAssets,
+    end: bool,
+) -> anyhow::Result<()> {
+    let mut app = AppContext::default();
+    app.theme = options.theme()?;
+    let width = options.width.unwrap_or(REFERENCE_WIDTH);
+    let scale = options.scale(2.0);
+    app.set_render_scale(scale);
+    let value = "Measure the caret against the text pen advance: two  spaces,  three   spaces, and the end.";
+    let at = if end {
+        value.chars().count()
+    } else {
+        value
+            .find("pen")
+            .map(|byte| value[..byte + "pen".len()].chars().count())
+            .unwrap_or(value.chars().count() / 2)
+    };
+    let flags = MenuFlags::new();
+    *flags.caret.borrow_mut() = at;
+
+    let mut probe = composer_with(&flags, true, value).finish();
+    let content = raster::layout_size(&mut probe, vec2f(width, 4000.0), &app);
+    let build_flags = flags.clone();
+    frame_scene(
+        width,
+        scale,
+        &app,
+        assets,
+        &options.out,
+        content.y,
+        move |headroom| {
+            Padding::new(
+                composer_with(&build_flags, true, value).finish(),
+                EdgeInsets::new(0.0, headroom, 0.0, 0.0),
+            )
+            .finish()
+        },
     )
 }
 

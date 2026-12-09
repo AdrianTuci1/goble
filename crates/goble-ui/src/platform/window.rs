@@ -873,6 +873,12 @@ impl ApplicationHandler for App {
                 let scale = window.scale_factor();
                 let zoom = *self.app_context.borrow().ui_zoom.borrow();
                 let render_scale = render_scale_for(scale, zoom);
+                // The text area places its caret on the physical glyph grid the
+                // renderer rasterizes at, so the frame's device-pixel ratio is
+                // published before layout.
+                self.app_context
+                    .borrow()
+                    .set_render_scale(render_scale as f32);
                 let constraint = SizeConstraint::loose(vec2f(
                     logical_dim(width, scale, zoom),
                     logical_dim(height, scale, zoom),

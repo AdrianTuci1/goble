@@ -370,6 +370,10 @@ pub fn render_to_png_with_cursor(
     cursor: Option<Vector2F>,
     out: &Path,
 ) -> anyhow::Result<()> {
+    // The tree lays out against the same device-pixel ratio the rasterizer
+    // draws at, so a caret measured from the physical glyph grid lines up with
+    // the text in the PNG.
+    app.set_render_scale(scale);
     let _ = layout_size(element, canvas, app);
     let renderer = Renderer::new();
     let mut paint_ctx = PaintContext::new(renderer);
@@ -461,6 +465,7 @@ pub fn render_framed_to_png(
     background: Option<ColorU>,
     out: &Path,
 ) -> anyhow::Result<()> {
+    app.set_render_scale(scale);
     let mut probe = build(0.0);
     let probe_commands = render_commands(&mut probe, vec2f(width, 4000.0), app);
     let headroom = (-commands_min_y(&probe_commands)).max(0.0);

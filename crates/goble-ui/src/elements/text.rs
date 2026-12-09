@@ -41,6 +41,13 @@ pub struct Text {
     /// different width than the measurement did, so the line count of the drawn
     /// block follows this number and not the measured size.
     wrap_width: f32,
+    /// Device pixels per logical point to measure the run at, when the caller
+    /// needs the box to match what the renderer rasterizes. The renderer lays
+    /// the run out at `font_size * scale` and rounds every glyph advance up to
+    /// a device pixel, so a box measured at the logical size can reserve a
+    /// different number of rows than the drawn run takes. `1.0` is the plain
+    /// logical measurement every other surface keeps.
+    render_scale: f32,
     /// Where this run records the lines it draws, when its surface supports
     /// selecting text.
     selection: Option<Rc<RefCell<SelectableText>>>,
@@ -59,6 +66,7 @@ impl Text {
             weight: FontWeight::Regular,
             font_family: FontFamily::System,
             wrap_width: f32::INFINITY,
+            render_scale: 1.0,
             selection: None,
             size: None,
             origin: None,
@@ -112,6 +120,20 @@ impl Text {
         self
     }
 
+    /// Measure the box at the device scale the renderer will draw it at.
+    ///
+    /// A text area places its caret from the same physical layout the renderer
+    /// wraps, so its own run has to reserve the rows that drawn run really
+    /// takes rather than the logical-size approximation.
+    pub fn with_render_scale(mut self, scale: f32) -> Self {
+        self.render_scale = if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        };
+        self
+    }
+
     pub fn text(&self) -> &str {
         &self.text
     }
@@ -138,15 +160,21 @@ impl Element for Text {
         _ctx: &mut LayoutContext,
         _app: &AppContext,
     ) -> Vector2F {
-        let mut size = measure_text_atlas(
+        let scale = self.render_scale;
+        let measured = measure_text_atlas(
             &self.text,
-            self.font_size,
+            self.font_size * scale,
             self.line_height,
-            constraint.max.x,
+            constraint.max.x * scale,
             self.weight,
             self.font_family,
             false,
         );
+        let mut size = if scale == 1.0 {
+            measured
+        } else {
+            Vector2F::new(measured.x / scale, measured.y / scale)
+        };
         if let Some(max_lines) = self.max_lines {
             let max_height = self.font_size * self.line_height * max_lines as f32;
             size.y = size.y.min(max_height);

@@ -350,6 +350,15 @@ pub struct AppContext {
     /// real window on a resize instead of the local box a pane gave it. A zero
     /// size means "not known yet" (an element laid out loose in a test).
     pub window_size: Rc<Cell<Vector2F>>,
+    /// Device pixels per logical point for the frame being laid out: the
+    /// display's scale factor times the app zoom. Text is rasterized at
+    /// `font_size * render_scale` and fontdue rounds every glyph's advance up
+    /// to a whole device pixel, so a caret measured in logical points has to
+    /// use that same physical budget to land on the glyph boundary. Published
+    /// by the platform before layout (and by the headless preview rasterizer);
+    /// `1.0` is the logical/1x answer every host that does not publish one
+    /// gets.
+    pub render_scale: Rc<Cell<f32>>,
 }
 
 impl Default for AppContext {
@@ -364,6 +373,7 @@ impl Default for AppContext {
             modal_dismiss_press: Rc::new(Cell::new(false)),
             open_menus: OpenMenus::default(),
             window_size: Rc::new(Cell::new(Vector2F::zero())),
+            render_scale: Rc::new(Cell::new(1.0)),
         }
     }
 }
@@ -386,6 +396,28 @@ impl AppContext {
     pub fn set_window_size(&self, size: Vector2F) {
         if size.x.is_finite() && size.y.is_finite() && size.x > 0.0 && size.y > 0.0 {
             self.window_size.set(size);
+        }
+    }
+
+    /// Device pixels per logical point for the frame being laid out.
+    ///
+    /// The renderer rasterizes text at `font_size * render_scale`, so elements
+    /// that place a caret or chain separately drawn runs must measure their pen
+    /// at that same physical size and divide back. A host that never publishes
+    /// a scale gets the 1x logical answer.
+    pub fn render_scale(&self) -> f32 {
+        let scale = self.render_scale.get();
+        if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        }
+    }
+
+    /// Publish the frame's device-pixel ratio (display scale times app zoom).
+    pub fn set_render_scale(&self, scale: f32) {
+        if scale.is_finite() && scale > 0.0 {
+            self.render_scale.set(scale);
         }
     }
 }

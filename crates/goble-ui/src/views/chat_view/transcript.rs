@@ -879,7 +879,6 @@ impl ScrollDotsRail {
 fn fold_signature(
     tool_fold: &HashMap<String, ToolDisplayMode>,
     card_fold: &HashMap<String, bool>,
-    reasoning_expanded: &HashMap<String, bool>,
 ) -> u64 {
     let mut acc = 0u64;
     for (key, mode) in tool_fold {
@@ -888,7 +887,7 @@ fn fold_signature(
         (*mode as u8).hash(&mut hasher);
         acc ^= hasher.finish();
     }
-    for (key, open) in card_fold.iter().chain(reasoning_expanded.iter()) {
+    for (key, open) in card_fold {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         key.hash(&mut hasher);
         open.hash(&mut hasher);
@@ -1970,11 +1969,7 @@ impl ChatView {
             // The rows the sticky turn header reads: the latest user message and
             // the next prompt after it, recorded as they paint.
             let sticky = StickyTurn::for_messages(&self.messages);
-            let forward = fold_signature(
-                &self.tool_fold.borrow(),
-                &self.card_fold.borrow(),
-                &self.reasoning_expanded.borrow(),
-            );
+            let forward = fold_signature(&self.tool_fold.borrow(), &self.card_fold.borrow());
             // The live chain's first row: the busy turn's current phase and
             // observed age. It is drawn inside the running assistant bubble
             // (or a placeholder bubble when no assistant row exists yet), so
@@ -2011,7 +2006,10 @@ impl ChatView {
                         message.work_started_at.clone(),
                         message.work_finished_at.clone(),
                     )
-                    .with_live_chain(live.map(|(label, _)| label.to_string()), live.and_then(|(_, elapsed)| elapsed))
+                    .with_live_chain(
+                        live.map(|(label, _)| label.to_string()),
+                        live.and_then(|(_, elapsed)| elapsed),
+                    )
                     .with_global_terminal_filter(self.global_terminal_filter.clone())
                     .with_on_copy_terminal(self.on_copy_terminal.clone())
                     .with_on_action(move |action| {
@@ -2071,28 +2069,22 @@ impl ChatView {
                         && Some(index) == last_assistant
                         && live_phase.is_some()
                     {
-                        live_phase.as_ref().map(|(label, elapsed)| {
-                            (label.as_str(), *elapsed)
-                        })
+                        live_phase
+                            .as_ref()
+                            .map(|(label, elapsed)| (label.as_str(), *elapsed))
                     } else {
                         None
                     };
                     if live.is_some() {
                         live_chain_drawn = true;
                     }
-                    let signature = row_signature(
-                        message,
-                        forward,
-                        live_turn,
-                        live.map(|(label, _)| label),
-                    );
+                    let signature =
+                        row_signature(message, forward, live_turn, live.map(|(label, _)| label));
                     let bubble: Box<dyn Element> = match &self.row_cache {
                         Some(cache) => {
-                            let element = cache.borrow_mut().element(
-                                &row_key,
-                                signature,
-                                || build_bubble(message, live_turn, live),
-                            );
+                            let element = cache.borrow_mut().element(&row_key, signature, || {
+                                build_bubble(message, live_turn, live)
+                            });
                             MemoizedElement::new(element).finish()
                         }
                         None => build_bubble(message, live_turn, live),
@@ -2868,16 +2860,6 @@ impl ChatView {
                     }
                 }
             }
-            let mut expanded = self.reasoning_expanded.borrow_mut();
-            for fragment in message.fragments.iter().rev() {
-                let ChatFragmentKind::Reasoning { key, done, .. } = &fragment.kind else {
-                    continue;
-                };
-                if !expanded.get(key).copied().unwrap_or(!*done) {
-                    expanded.insert(key.clone(), true);
-                    return true;
-                }
-            }
         }
         false
     }
@@ -2911,16 +2893,6 @@ impl ChatView {
                             return true;
                         }
                     }
-                }
-            }
-            let mut expanded = self.reasoning_expanded.borrow_mut();
-            for fragment in message.fragments.iter().rev() {
-                let ChatFragmentKind::Reasoning { key, done, .. } = &fragment.kind else {
-                    continue;
-                };
-                if expanded.get(key).copied().unwrap_or(!*done) {
-                    expanded.insert(key.clone(), false);
-                    return true;
                 }
             }
         }

@@ -242,6 +242,41 @@ pub(crate) fn harness_tool_definitions() -> Vec<ToolDefinition> {
             }),
         },
         ToolDefinition {
+            name: "update_plan".to_string(),
+            description: "Record or advance the task plan for this turn. Pass the complete ordered list every time: finished steps as `completed`, the step being worked on as `in_progress`, and the steps still ahead as `pending`. The chat plan card and its progress are driven by these calls, so update the list as each step starts and finishes instead of only planning once.".to_string(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "explanation": { "type": "string", "description": "One line naming why the plan changed." },
+                    "plan": {
+                        "type": "array",
+                        "description": "The complete ordered plan. Replacing the list replaces the card.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "step": { "type": "string", "description": "The step, stated as an action." },
+                                "status": { "type": "string", "enum": ["pending", "in_progress", "completed"] }
+                            },
+                            "required": ["step", "status"]
+                        }
+                    },
+                    "todos": {
+                        "type": "array",
+                        "description": "Alias for `plan`, accepted for harnesses that spell the list `todos`.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "content": { "type": "string" },
+                                "status": { "type": "string", "enum": ["pending", "in_progress", "completed"] }
+                            },
+                            "required": ["content", "status"]
+                        }
+                    }
+                },
+                "required": ["plan"]
+            }),
+        },
+        ToolDefinition {
             name: "read_file".to_string(),
             description: "Read a file from the workspace.".to_string(),
             parameters: serde_json::json!({

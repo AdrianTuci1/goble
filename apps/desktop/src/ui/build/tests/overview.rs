@@ -378,9 +378,8 @@ fn artifacts_list_real_markdown_last_four_in_overview_and_rail() {
 }
 
 /// 1166/1167: a plan tool call is listed in the side panel's Artifacts
-/// section as well as drawn as its own chat card. The shipped plan card is the
-/// compact title/description surface (its steps are no longer painted as body
-/// rows), so the card's evidence is its title; the row keeps the progress mark.
+/// section as well as drawn as its own chat checklist card: the card and the
+/// artifact row state the same live progress and steps.
 #[test]
 fn a_plan_is_listed_in_the_side_panel_artifacts_section_and_drawn_as_a_card() {
     let mut app = AppContext::default();
@@ -421,9 +420,12 @@ fn a_plan_is_listed_in_the_side_panel_artifacts_section_and_drawn_as_a_card() {
     let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
     let texts = drawn_texts(&commands);
     for expected in [
-        // The compact card in the chat draws its title; the steps live in the
-        // artifact, not as body rows on the card.
+        // The chat card draws its title, live progress and step checklist.
         "Ship the plan card",
+        "1/3 · In progress",
+        "Record the plan",
+        "Render the card",
+        "Add tests",
         // The Artifacts row's own progress suffix and the document.
         "1/3",
         "Release notes",

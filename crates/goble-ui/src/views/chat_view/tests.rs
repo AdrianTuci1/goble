@@ -6668,9 +6668,10 @@ fn a_running_turn_stays_compact_and_compresses_on_completion() {
     );
 }
 
-/// 1166/1167: the plan tool becomes its own card with the title and every
-/// step's status. It updates as the plan is rewritten and it stays outside the
-/// collapsed "Worked for …" run after the turn completes.
+/// 1166/1167: the plan tool becomes its own checklist card with the title,
+/// live progress and every step's status. It updates as the plan is rewritten
+/// and it stays outside the collapsed "Worked for …" run after the turn
+/// completes.
 #[test]
 fn the_plan_card_shows_its_steps_updates_live_and_survives_completion() {
     use crate::elements::chat_content::ToolCall;
@@ -6708,10 +6709,19 @@ fn the_plan_card_shows_its_steps_updates_live_and_survives_completion() {
         ),
     ]);
     let first_texts = render(first.clone());
-    for expected in ["Ship the plan card"] {
+    for expected in [
+        "Ship the plan card",
+        "1/3 · In progress",
+        "Parse the call",
+        "Render the card",
+        "Add tests",
+        "Done",
+        "In progress",
+        "Pending",
+    ] {
         assert!(
             first_texts.iter().any(|text| text == expected),
-            "the plan card draws {expected:?}: {first_texts:?}"
+            "the plan checklist draws {expected:?}: {first_texts:?}"
         );
     }
     // The plan call itself is not drawn as a tool row inside the run.
@@ -6737,8 +6747,13 @@ fn the_plan_card_shows_its_steps_updates_live_and_survives_completion() {
         "the card stays live as the plan is rewritten: {updated_texts:?}"
     );
     assert!(
-        !updated_texts.iter().any(|text| text == "Parse the call"),
-        "the compact card keeps its steps out of the body: {updated_texts:?}"
+        updated_texts.iter().any(|text| text == "3/3 · Done"),
+        "the rewritten plan advances its progress: {updated_texts:?}"
+    );
+    assert!(
+        updated_texts.iter().any(|text| text == "Parse the call")
+            && updated_texts.iter().any(|text| text == "Add tests"),
+        "the live checklist keeps every rewritten step: {updated_texts:?}"
     );
 
     // Completed turn: the tool run is compressed, the plan card stays outside
@@ -6767,8 +6782,8 @@ fn the_plan_card_shows_its_steps_updates_live_and_survives_completion() {
     assert!(
         completed_texts
             .iter()
-            .any(|text| text.starts_with("Worked for")),
-        "the completed run is compressed: {completed_texts:?}"
+            .any(|text| text.starts_with("Read files")),
+        "the completed run is compressed to its final action: {completed_texts:?}"
     );
     assert!(
         !completed_texts.iter().any(|text| text == "a.rs"),
@@ -6779,6 +6794,14 @@ fn the_plan_card_shows_its_steps_updates_live_and_survives_completion() {
             .iter()
             .any(|text| text == "Ship the plan card"),
         "the plan card remains after completion: {completed_texts:?}"
+    );
+    assert!(
+        completed_texts.iter().any(|text| text == "2/2 · Done"),
+        "the settled card keeps its real progress: {completed_texts:?}"
+    );
+    assert!(
+        completed_texts.iter().any(|text| text == "Parse the call"),
+        "the settled checklist survives the collapsed run: {completed_texts:?}"
     );
 }
 
@@ -6855,9 +6878,7 @@ fn a_real_running_turn_shows_the_plan_above_the_compact_chain() {
     let header_y = running
         .iter()
         .find_map(|command| match command {
-            RenderCommand::DrawText { text, origin, .. }
-                if text.starts_with("Reading files") =>
-            {
+            RenderCommand::DrawText { text, origin, .. } if text.starts_with("Reading files") => {
                 Some(origin.y)
             }
             _ => None,
@@ -6991,9 +7012,7 @@ fn a_sent_prompt_starts_the_chain_with_thinking_until_the_first_tool_or_answer()
         "the first tool replaces the placeholder: {chained:?}"
     );
     assert!(
-        chained
-            .iter()
-            .any(|text| text.starts_with("Running tests")),
+        chained.iter().any(|text| text.starts_with("Running tests")),
         "the chain's first row updates to the current tool: {chained:?}"
     );
 
@@ -7024,9 +7043,7 @@ fn a_sent_prompt_starts_the_chain_with_thinking_until_the_first_tool_or_answer()
 /// above is untouched.
 #[test]
 fn a_full_width_side_panel_rests_the_main_composer_as_a_floating_mini() {
-    use crate::elements::chat_composer::{
-        AGENT_COMPOSER_PLACEHOLDER, MINI_COMPOSER_CARD_RADIUS,
-    };
+    use crate::elements::chat_composer::{AGENT_COMPOSER_PLACEHOLDER, MINI_COMPOSER_CARD_RADIUS};
     use crate::render::RenderCommand;
     use crate::test_util::render_element;
 
@@ -7117,7 +7134,9 @@ fn a_sent_turn_extends_the_mini_with_context_and_tools() {
         ),
         ChatMessage::new(
             ChatRole::Assistant,
-            vec![ChatFragment::text("Fixed the cent rounding in checkout totals.")],
+            vec![ChatFragment::text(
+                "Fixed the cent rounding in checkout totals.",
+            )],
         ),
     ];
     let base = || {
@@ -7373,6 +7392,30 @@ fn the_live_chain_first_row_updates_in_place_and_settles_with_the_turn() {
                 || text.contains("the build fails on the parser")
         }),
         "the old thinking block and its body are gone: {reasoning_texts:?}"
+    );
+
+    // Completing the reasoning step does not add a Thought summary later: the
+    // chat still shows no reasoning text of any kind.
+    let settled_reasoning = ChatMessage::new(
+        ChatRole::Assistant,
+        vec![ChatFragment::reasoning(
+            "step-0",
+            "Thinking",
+            "the build fails on the parser",
+            true,
+        )],
+    );
+    let settled_texts = texts(&commands(
+        vec![user.clone(), settled_reasoning],
+        TurnStatus::Idle,
+    ));
+    assert!(
+        !settled_texts.iter().any(|text| {
+            text == "Thought"
+                || text == "Thinking…"
+                || text.contains("the build fails on the parser")
+        }),
+        "a settled reasoning step draws no content: {settled_texts:?}"
     );
 
     // The first tool call updates the same first row to its action and clock.

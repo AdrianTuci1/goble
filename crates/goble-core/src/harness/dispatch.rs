@@ -81,6 +81,11 @@ pub(crate) async fn execute_tool_call(
         "deploy_workflow" => text(deploy_workflow(store, deploy_sender, &call.arguments)),
         "schedule_workflow" => text(schedule_workflow(store, &call.arguments)),
         "get_execution_status" => text(get_execution_status(store, &call.arguments)),
+        // The plan tool has no side effect of its own: its arguments are the
+        // plan, and the transcript/Artifacts projection reads the same call.
+        // Running it here makes the tool real to the harness (and returns a
+        // progress summary the model can rely on) instead of a UI-only shape.
+        "update_plan" => text(update_plan(&call.arguments)),
         "delete_agent" => text(delete_agent(store, &call.arguments)),
         "delete_workflow" => text(delete_workflow(store, &call.arguments)),
         "delete_team" => text(delete_team(store, &call.arguments)),
@@ -141,4 +146,80 @@ pub(crate) async fn execute_tool_call(
 /// to show beyond what it returned.
 fn text(output: Result<String>) -> Result<ToolOutcome> {
     output.map(ToolOutcome::text)
+}
+
+/// Validate an `update_plan` call and report its progress. The plan itself is
+/// the call's arguments: the transcript reads them back as the plan card and
+/// the Artifacts list, so the handler must not rewrite or store a second copy.
+/// A malformed list is refused the way any other bad tool argument is, which
+/// keeps an empty card from being drawn.
+fn update_plan(arguments: &serde_json::Value) -> Result<String> {
+    let array = arguments
+        .get("plan")
+        .or_else(|| arguments.get("todos"))
+        .or_else(|| arguments.get("steps"))
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| anyhow::anyhow!("update_plan requires a plan array"))?;
+    if array.is_empty() {
+        anyhow::bail!("update_plan requires at least one step");
+    }
+    let (mut done, mut active) = (0usize, 0usize);
+    for step in array {
+        let status = step
+            .get("status")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("pending")
+            .trim()
+            .to_ascii_lowercase()
+            .replace(['-', ' '], "_");
+        match status.as_str() {
+            "completed" | "complete" | "done" | "finished" | "success" => done += 1,
+            "in_progress" | "inprogress" | "active" | "running" | "started" => active += 1,
+            _ => {}
+        }
+    }
+    let total = array.len();
+    if done == total {
+        Ok(format!(
+            "Plan updated: {done}/{total} steps complete. Plan done."
+        ))
+    } else {
+        Ok(format!(
+            "Plan updated: {done}/{total} steps complete, {active} in progress."
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::update_plan;
+
+    #[test]
+    fn update_plan_validates_the_list_and_reports_live_progress() {
+        let result = update_plan(&serde_json::json!({
+            "plan": [
+                {"step": "Parse", "status": "completed"},
+                {"step": "Render", "status": "in_progress"},
+                {"step": "Test", "status": "pending"}
+            ]
+        }))
+        .expect("a valid plan");
+        assert_eq!(result, "Plan updated: 1/3 steps complete, 1 in progress.");
+
+        let done = update_plan(&serde_json::json!({
+            "todos": [
+                {"content": "Parse", "status": "completed"},
+                {"content": "Render", "status": "done"}
+            ]
+        }))
+        .expect("the todos alias is accepted");
+        assert!(done.contains("2/2"), "{done}");
+        assert!(done.contains("Plan done."), "{done}");
+    }
+
+    #[test]
+    fn update_plan_refuses_malformed_or_empty_lists() {
+        assert!(update_plan(&serde_json::json!({})).is_err());
+        assert!(update_plan(&serde_json::json!({"plan": []})).is_err());
+    }
 }

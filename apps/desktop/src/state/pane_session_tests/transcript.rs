@@ -500,34 +500,28 @@ fn reasoning_events_reach_the_transcript_and_render_recessed_rows() {
             .any(|c| matches!(c, RenderCommand::DrawText { text, .. } if text.contains(needle)))
     };
 
+    // The reasoning state still drives the live turn phase, but its tokens
+    // never reach the transcript: no Thought header, no body, no stream text.
     let collapsed = render(&state);
     assert!(
-        has_text(&collapsed, "Thought"),
-        "the finished reasoning header renders"
+        !has_text(&collapsed, "Thought"),
+        "no reasoning header is drawn"
     );
     assert!(
         !has_text(&collapsed, "weighing options"),
-        "the thinking body is collapsed by default"
-    );
-    let header_color = collapsed.iter().find_map(|c| match c {
-        RenderCommand::DrawText { text, color, .. } if text.contains("Thought") => Some(*color),
-        _ => None,
-    });
-    assert_eq!(
-        header_color,
-        Some(app.theme.color(ColorToken::Muted)),
-        "the reasoning row is recessed (muted)"
+        "the thinking body never reaches the chat"
     );
 
-    // Expanding the app-owned row shows the thinking body.
+    // Opening the app-owned row changes nothing: there is no reasoning body to
+    // reveal.
     state
         .reasoning_expanded
         .borrow_mut()
         .insert(reasoning_row_key("c1", 0), true);
     let expanded = render(&state);
     assert!(
-        has_text(&expanded, "weighing options"),
-        "an expanded reasoning row shows its body"
+        !has_text(&expanded, "weighing options") && !has_text(&expanded, "Thought"),
+        "an app-owned open row never reveals reasoning content"
     );
 }
 
@@ -718,7 +712,10 @@ fn the_work_summary_is_stored_in_both_interface_layouts() {
         Some("Explored 2 files and ran 1 command."),
         "the summary is computed at parse time, in Software Engineering too"
     );
-    assert_eq!(message.work_started_at.as_deref(), Some("2026-09-10T00:00:00Z"));
+    assert_eq!(
+        message.work_started_at.as_deref(),
+        Some("2026-09-10T00:00:00Z")
+    );
     assert_eq!(
         message.work_finished_at.as_deref(),
         Some("2026-09-10T00:00:38Z"),
@@ -739,7 +736,10 @@ fn the_work_summary_is_stored_in_both_interface_layouts() {
     ] {
         state.interface_layout = layout;
         assert_eq!(
-            state.chat_messages.last().and_then(|m| m.work_summary.clone()),
+            state
+                .chat_messages
+                .last()
+                .and_then(|m| m.work_summary.clone()),
             Some(stored.clone()),
             "switching to {} neither recomputes nor drops the stored summary",
             layout.label()

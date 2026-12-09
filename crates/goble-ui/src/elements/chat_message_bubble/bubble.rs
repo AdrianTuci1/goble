@@ -36,14 +36,6 @@ const MESSAGE_FONT_SIZE: f32 = chat_typography::BODY_SIZE;
 const MESSAGE_LINE_HEIGHT: f32 = chat_typography::BODY_LH;
 /// The user's own message: DSH's 14 / 22 bubble line height.
 const USER_MESSAGE_LINE_HEIGHT: f32 = chat_typography::USER_LH;
-/// How much of a still-streaming thought its row draws: its newest lines, and
-/// at most one window of characters, so a thought written as a few long
-/// paragraphs stays about seven wrapped rows. The tail is what the model is
-/// writing now, and bounding it keeps the row's height — and the whole run the
-/// text atlas rasterizes for it — from growing with the whole thought.
-const LIVE_REASONING_LINES: usize = 6;
-const LIVE_REASONING_CHARS: usize = 600;
-
 /// Whether a block is prose (the markdown body, which DSH separates with its
 /// 16 px block gap) or a process step (a reasoning row, a notice, a command
 /// block, which keep the tighter step rhythm).
@@ -157,36 +149,6 @@ impl Element for RightAlignedBubble {
     }
 }
 
-/// The end of a thought that is still streaming, started on a line boundary
-/// and led by an ellipsis row when anything was left out.
-fn reasoning_tail(text: &str) -> String {
-    let by_lines = text
-        .rmatch_indices('\n')
-        .nth(LIVE_REASONING_LINES - 1)
-        .map_or(0, |(index, _)| index + 1);
-    let rest = &text[by_lines..];
-    let by_chars = rest
-        .char_indices()
-        .rev()
-        .nth(LIVE_REASONING_CHARS - 1)
-        .map_or(0, |(index, _)| index);
-    let cut = by_lines + by_chars;
-    if cut == 0 {
-        return text.to_string();
-    }
-    let tail = &text[cut..];
-    if by_chars == 0 {
-        // The window starts a line: the ellipsis takes the row before it.
-        return format!("…\n{tail}");
-    }
-    // The character window may land inside a line: begin at the next whole
-    // one, with the ellipsis above it.
-    match tail.split_once('\n') {
-        Some((_, rest)) if !rest.is_empty() => format!("…\n{rest}"),
-        _ => format!("…{tail}"),
-    }
-}
-
 pub struct ChatMessageBubble {
     role: ChatRole,
     fragments: Vec<ChatFragment>,
@@ -209,9 +171,9 @@ pub struct ChatMessageBubble {
     /// App-owned per-block filter state, keyed by a terminal block's content
     /// key; shared so the tray's open flag + selection persist across frames.
     terminal_filters: Rc<RefCell<HashMap<String, TerminalFilter>>>,
-    /// App-owned collapsed/expanded state per reasoning row, keyed by the
-    /// reasoning fragment's `key`; shared so the row stays expanded across the
-    /// per-frame rebuild instead of resetting to collapsed.
+    /// Kept for the app's existing wiring. Reasoning is never rendered, so the
+    /// map no longer changes what the bubble paints.
+    #[allow(dead_code)]
     reasoning_expanded: Rc<RefCell<HashMap<String, bool>>>,
     /// App-owned three-state fold per tool call, keyed by the call's
     /// [`tool_fold_key`](crate::elements::chat_content::tool_fold_key); shared so a call the user folded stays folded (and one
@@ -463,11 +425,7 @@ impl ChatMessageBubble {
     /// no tool call yet. The bubble draws it as the first row of the tool
     /// chain, so the chain's header is the one live surface and no separate
     /// thinking/Working block is needed.
-    pub fn with_live_chain(
-        mut self,
-        label: Option<String>,
-        elapsed: Option<Duration>,
-    ) -> Self {
+    pub fn with_live_chain(mut self, label: Option<String>, elapsed: Option<Duration>) -> Self {
         self.live_chain_label = label;
         self.live_chain_elapsed = elapsed;
         self
@@ -585,11 +543,11 @@ impl ChatMessageBubble {
             if gap > 0.0 {
                 column = column.with_child(Empty::new().with_size(vec2f(0.0, gap)).finish());
             }
-            // A reasoning step that is still streaming is no longer a block of
-            // its own: the live tool chain's first row carries the phase, so
-            // the old `Thinking…` surface is not drawn. A settled step keeps
-            // its one-line `Thought` disclosure.
-            if matches!(block, ChatBlock::Reasoning { done: false, .. }) {
+            // Reasoning is never drawn in the transcript. The live tool
+            // chain's first row carries the phase while the model thinks, and
+            // the thought's tokens stay out of the chat in every state: no
+            // streaming body, no settled `Thought` disclosure, no block.
+            if matches!(block, ChatBlock::Reasoning { .. }) {
                 continue;
             }
             let mut element = self.render_block(block, app, content_lane);
@@ -1022,99 +980,13 @@ impl ChatMessageBubble {
                 })
                 .finish()
             }
-            ChatBlock::Reasoning {
-                key,
-                mode,
-                text,
-                done,
-            } => self.render_reasoning(key, mode, text, *done, app),
+            // A reasoning block never paints, even nested in another block.
+            ChatBlock::Reasoning { .. } => Empty::new().finish(),
             ChatBlock::Terminal(data) => self.terminal_plumbing().element(data),
             ChatBlock::Questions(card) => self.render_questions_card(card, app),
             ChatBlock::TerminalCommand(card) => self.render_terminal_command_card(card, app),
             ChatBlock::WorkThread(thread) => self.render_work_thread(thread, app),
         }
-    }
-
-    /// A model reasoning (thinking) row, drawn the way grok-build's Thinking
-    /// block is: a bold muted label — `Thought` once the step is over,
-    /// `Thinking…` while it streams. Opening it shows the body behind the
-    /// pager's dim quote rail; the body stays muted, since a thought is a
-    /// quieter record than the commands it led to.
-    fn render_reasoning(
-        &self,
-        key: &str,
-        _mode: &str,
-        text: &str,
-        done: bool,
-        app: &crate::elements::AppContext,
-    ) -> Box<dyn Element> {
-        // A step that is still streaming is open, the way grok-build keeps its
-        // live thinking panel transparent; when it finishes it folds back to
-        // the one-line `Thought` row unless the user opened it. An entry in the
-        // app-owned map always wins, so a manual fold survives both phases.
-        let opened = self.reasoning_expanded.borrow().get(key).copied();
-        let expanded = opened.unwrap_or(!done);
-        let label = if done { "Thought" } else { "Thinking…" };
-
-        let toggle = self.reasoning_expanded.clone();
-        let key = key.to_string();
-        // DSH's disclosure row: 13 / 24 regular, tertiary ink that brightens to
-        // secondary under the pointer; system family. The hover ink is a second
-        // run the chip paints in place of the first while the pointer is over
-        // it — the resting run is built before paint knows where the pointer is.
-        let run = |ink: ColorU| {
-            Text::new(label)
-                .with_color(ink)
-                .with_font_family(chat_typography::chat_font(app))
-                .with_font_size(chat_typography::ROW_SIZE)
-                .with_line_height(chat_typography::ROW_LH)
-                .with_weight(FontWeight::Regular)
-                .finish()
-        };
-        let header = Chip::flat(run(chat_typography::chat_ink_quiet(app)))
-            .with_hover_variant(run(chat_typography::chat_ink(app)))
-            .with_on_click(move || {
-                let mut expanded = toggle.borrow_mut();
-                let entry = expanded.entry(key.clone()).or_insert(false);
-                *entry = !*entry;
-            })
-            .finish();
-
-        let mut column = Flex::column()
-            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-            .with_spacing(2.0)
-            .with_child(header);
-        if expanded {
-            // A thought that is still streaming draws its tail only, bounded
-            // to a few rows: grok-build draws a running thinking block
-            // truncated to its last lines the same way, so the block keeps one
-            // height while the model writes instead of growing to the whole
-            // transcript. A body the user opened, and a finished one, draw in
-            // full.
-            let body = if done || opened == Some(true) {
-                text.to_string()
-            } else {
-                reasoning_tail(text)
-            };
-            // The body is DSH's compact markdown: 13 / 20, system family, the
-            // row's quiet ink, indented 22 px from the row's text origin (the
-            // quote rail's own 2 px stroke plus the gap below).
-            column = column.with_child(
-                QuoteRail::new(
-                    self.recorded_text(
-                        Text::new(body)
-                            .with_color(chat_typography::chat_ink_quiet(app))
-                            .with_font_family(chat_typography::chat_font(app))
-                            .with_font_size(chat_typography::ROW_SIZE)
-                            .with_line_height(chat_typography::ROW_TIGHT_LH),
-                    )
-                    .finish(),
-                    chat_typography::BODY_INDENT - QUOTE_RAIL_WIDTH,
-                )
-                .finish(),
-            );
-        }
-        column.finish()
     }
 
     /// Render a nested block stack (a blockquote's or list item's content) in a

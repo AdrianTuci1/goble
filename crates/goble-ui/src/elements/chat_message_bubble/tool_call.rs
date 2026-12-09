@@ -12,9 +12,10 @@ use crate::elements::chat_content::{
 };
 use crate::elements::chat_typography;
 use crate::elements::{
-    resolve_inline_span, Chip, ConstrainedBox, CrossAxisAlignment, EdgeInsets, Element, Empty,
-    EventContext, Expanded, Flex, HoverRow, Icon, InlineText, LayoutContext, MainAxisSize, Padding,
-    PaintContext, Point, SizeConstraint, TextSpan, TurnActivity,
+    file_icon_name, resolve_inline_span, Chip, ConstrainedBox, Container, CrossAxisAlignment,
+    EdgeInsets, Element, Empty, EventContext, Expanded, FileTypeIcon, Fill, Flex, HoverRow, Icon,
+    InlineText, LayoutContext, MainAxisSize, Padding, PaintContext, Point, SizeConstraint,
+    TextSpan, TurnActivity,
 };
 use crate::event::DispatchedEvent;
 use crate::geometry::{rectf, vec2f, RectF, Vector2F};
@@ -147,6 +148,9 @@ pub(super) const TOOL_ACTION_HEIGHT: f32 = TOOL_ROW_FONT_SIZE * TOOL_ROW_LINE_HE
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ToolAction {
     kind: ToolKind,
+    /// The file-type icon a file family draws next to its basename. Every
+    /// non-file family leaves this `None`, so no tool glyph leads a row.
+    file_icon: Option<&'static str>,
     verb: String,
     subject: String,
 }
@@ -292,6 +296,72 @@ impl Element for ActionClip {
     }
 }
 
+/// A child that reserves its place but paints only while its row owns the
+/// pointer. The app's hover cell is written by the row's paint before the row
+/// content paints, so reading it here reveals the chip on the same frame the
+/// pointer enters — no stale one-frame build and no layout shift.
+struct HoverReveal {
+    child: Box<dyn Element>,
+    hover: Rc<RefCell<Option<String>>>,
+    key: String,
+    size: Option<Vector2F>,
+    origin: Option<Point>,
+}
+
+impl HoverReveal {
+    fn new(child: Box<dyn Element>, hover: Rc<RefCell<Option<String>>>, key: String) -> Self {
+        Self {
+            child,
+            hover,
+            key,
+            size: None,
+            origin: None,
+        }
+    }
+}
+
+impl Element for HoverReveal {
+    fn layout(
+        &mut self,
+        constraint: SizeConstraint,
+        ctx: &mut LayoutContext,
+        app: &crate::elements::AppContext,
+    ) -> Vector2F {
+        let size = self.child.layout(constraint, ctx, app);
+        self.size = Some(size);
+        size
+    }
+
+    fn paint(
+        &mut self,
+        origin: Vector2F,
+        ctx: &mut PaintContext,
+        app: &crate::elements::AppContext,
+    ) {
+        self.origin = Some(Point::from_vec2f(origin, Default::default()));
+        if self.hover.borrow().as_deref() == Some(self.key.as_str()) {
+            self.child.paint(origin, ctx, app);
+        }
+    }
+
+    fn size(&self) -> Option<Vector2F> {
+        self.size
+    }
+
+    fn origin(&self) -> Option<Point> {
+        self.origin
+    }
+
+    fn dispatch_event(
+        &mut self,
+        event: &DispatchedEvent,
+        ctx: &mut EventContext,
+        app: &crate::elements::AppContext,
+    ) -> bool {
+        self.child.dispatch_event(event, ctx, app)
+    }
+}
+
 /// The first whitespace-delimited token of a search/query subject.
 fn action_token(text: &str) -> String {
     text.trim()
@@ -343,6 +413,22 @@ fn action_host(url: &str) -> Option<String> {
     }
 }
 
+/// The basename of a path: what a file ACTION names, never the directories.
+fn action_basename(path: &str) -> String {
+    path.rsplit(['/', '\\'])
+        .find(|part| !part.is_empty())
+        .unwrap_or(path)
+        .to_string()
+}
+
+/// The path a call's arguments name, when they carry one.
+fn call_file_path(call: &ToolCall) -> Option<String> {
+    let arguments: serde_json::Value = serde_json::from_str(&call.arguments).ok()?;
+    argument_str(&arguments, "path")
+        .or_else(|| argument_str(&arguments, "file_path"))
+        .map(str::to_string)
+}
+
 /// The per-tool ACTION mapping. This is the single table the row and the design
 /// documentation share; it reads the same parsed family [`tool_row`] uses, so a
 /// skill read stays a skill and an unclaimed tool keeps its own name.
@@ -350,6 +436,7 @@ fn tool_action(call: &ToolCall, running: bool) -> ToolAction {
     if ChatPlan::is_plan_tool(&call.name) {
         return ToolAction {
             kind: ToolKind::Other,
+            file_icon: None,
             verb: "Plan".to_string(),
             subject: String::new(),
         };
@@ -358,6 +445,14 @@ fn tool_action(call: &ToolCall, running: bool) -> ToolAction {
         serde_json::from_str(&call.arguments).unwrap_or(serde_json::Value::Null);
     let parsed = tool_row(&call.name, &arguments, call.result.as_deref());
     let kind = parsed.kind;
+    let path = call_file_path(call).unwrap_or_default();
+    // A file family draws the file's own type icon next to its basename. Every
+    // other family draws no icon at all: no tool-type glyph leads a row.
+    let file_icon = matches!(
+        kind,
+        ToolKind::Read | ToolKind::Create | ToolKind::Edit | ToolKind::Delete
+    )
+    .then(|| file_icon_name(&path));
     let verb = match kind {
         ToolKind::Read if running => "Reading file",
         ToolKind::Read => "Read file",
@@ -394,14 +489,13 @@ fn tool_action(call: &ToolCall, running: bool) -> ToolAction {
         verb.to_string()
     };
     let subject = match kind {
-        // A file row is the verb alone. Its name, path and content belong to
-        // the expanded detail, never to the compact chat ACTION.
-        ToolKind::Read
-        | ToolKind::Create
-        | ToolKind::Edit
-        | ToolKind::Delete
-        | ToolKind::List
-        | ToolKind::Skill => String::new(),
+        // A file row names itself with the file: the verb, the file's own type
+        // icon and its basename. The full path, diff and content belong to the
+        // side-panel tab the row opens.
+        ToolKind::Read | ToolKind::Create | ToolKind::Edit | ToolKind::Delete => {
+            action_basename(&path)
+        }
+        ToolKind::List | ToolKind::Skill => String::new(),
         ToolKind::Execute => {
             action_command(argument_str(&arguments, "command").unwrap_or(parsed.subject.as_str()))
         }
@@ -434,6 +528,7 @@ fn tool_action(call: &ToolCall, running: bool) -> ToolAction {
     };
     ToolAction {
         kind,
+        file_icon,
         verb,
         subject,
     }
@@ -454,9 +549,11 @@ fn row_span(text: String, color: ColorU, app: &crate::elements::AppContext) -> T
         .with_family(chat_typography::chat_font(app))
 }
 
-/// 1412: the disclosure glyph sits this far above the row's optical centre.
-/// The nudge is painted only; the row's text and chip keep the layout they had.
-const CHEVRON_NUDGE_Y: f32 = 2.0;
+/// The disclosure glyph is set at the row's font size: its tight SVG geometry
+/// then fills that square, so the arrow reads at the text's own scale instead
+/// of as a tiny mark in a larger box. The glyph is centred by its geometry, so
+/// no usage adds a paint offset.
+pub(super) const DISCLOSURE_CHEVRON_SIZE: f32 = TOOL_ROW_FONT_SIZE;
 
 /// The state a disclosure chevron reports. Direction follows the segment
 /// (right closed, down open); the ink follows what the segment is doing.
@@ -500,70 +597,10 @@ impl ChevronState {
     }
 }
 
-/// A child painted at a fixed vertical offset. Layout, size and hit-testing are
-/// the child's own; only the glyph's paint origin moves, which is exactly what
-/// the chevron nudge needs: the row, the text and its baseline stay put.
-struct Nudged {
-    child: Box<dyn Element>,
-    dy: f32,
-    size: Option<Vector2F>,
-    origin: Option<Point>,
-}
-
-impl Nudged {
-    fn new(child: Box<dyn Element>, dy: f32) -> Self {
-        Self {
-            child,
-            dy,
-            size: None,
-            origin: None,
-        }
-    }
-}
-
-impl Element for Nudged {
-    fn layout(
-        &mut self,
-        constraint: SizeConstraint,
-        ctx: &mut LayoutContext,
-        app: &crate::elements::AppContext,
-    ) -> Vector2F {
-        let size = self.child.layout(constraint, ctx, app);
-        self.size = Some(size);
-        size
-    }
-
-    fn paint(
-        &mut self,
-        origin: Vector2F,
-        ctx: &mut PaintContext,
-        app: &crate::elements::AppContext,
-    ) {
-        self.origin = Some(Point::from_vec2f(origin, Default::default()));
-        self.child.paint(origin + vec2f(0.0, self.dy), ctx, app);
-    }
-
-    fn size(&self) -> Option<Vector2F> {
-        self.size
-    }
-
-    fn origin(&self) -> Option<Point> {
-        self.origin
-    }
-
-    fn dispatch_event(
-        &mut self,
-        event: &DispatchedEvent,
-        ctx: &mut EventContext,
-        app: &crate::elements::AppContext,
-    ) -> bool {
-        self.child.dispatch_event(event, ctx, app)
-    }
-}
-
 /// The one disclosure glyph every process row shares: direction from the fold,
-/// ink from the segment state, and the 2 px upward nudge. The caller owns the
-/// gap before it (`with_spacing`) and can place it in a `Container` for the
+/// ink from the segment state. Its SVG is tight to the arrow and centred in the
+/// icon square, so it needs no paint-time offset at any size. The caller owns
+/// the gap before it (`with_spacing`) and can place it in a `Container` for the
 /// row's own inset.
 fn disclosure_chevron(
     open: bool,
@@ -573,11 +610,10 @@ fn disclosure_chevron(
     app: &crate::elements::AppContext,
 ) -> Box<dyn Element> {
     let state = ChevronState::of(open, running, failed, complete);
-    let icon = Icon::new(state.direction())
-        .with_size(12.0)
+    Icon::new(state.direction())
+        .with_size(DISCLOSURE_CHEVRON_SIZE)
         .with_color(state.ink(app))
-        .finish();
-    Nudged::new(icon, -CHEVRON_NUDGE_Y).finish()
+        .finish()
 }
 
 /// The buckets a chain's header summarises, using grok-build's vocabulary. A
@@ -1540,7 +1576,12 @@ fn single_call_column(
     // collapsed, and the card's own controls are what enter and stop the
     // child. A stale fold entry is ignored rather than opening a body the card
     // no longer has.
-    let mode = if record.is_some() {
+    //
+    // A file tool row is not a fold either: it opens the file in the side
+    // panel, never an inline body. Ignoring a stale expanded entry keeps an
+    // older persisted fold from resurrecting the detail card here.
+    let file_action = file_action_kind(call);
+    let mode = if record.is_some() || file_action.is_some() {
         ToolDisplayMode::Collapsed
     } else {
         fold.borrow().get(&key).copied().unwrap_or(fallback)
@@ -1569,7 +1610,7 @@ fn single_call_column(
         .with_spacing(4.0)
         .with_child(header);
 
-    if record.is_none() && mode != ToolDisplayMode::Collapsed {
+    if record.is_none() && file_action.is_none() && mode != ToolDisplayMode::Collapsed {
         // The expanded detail is a separate area under the ACTION: request,
         // content, stderr and status, each in its own block and scroll. It
         // never widens or grows the action row above it.
@@ -2186,6 +2227,102 @@ pub(super) fn clipped_line(child: Box<dyn Element>, height: f32) -> Box<dyn Elem
     ActionClip::fill(child, height).finish()
 }
 
+/// The file family a call belongs to, when it is one of the rows that name a
+/// file. A skill read and a directory listing stay out: the first is named by
+/// its skill and the second is not a file the side panel opens.
+fn file_action_kind(call: &ToolCall) -> Option<ToolKind> {
+    let arguments: serde_json::Value =
+        serde_json::from_str(&call.arguments).unwrap_or(serde_json::Value::Null);
+    match tool_row(&call.name, &arguments, call.result.as_deref()).kind {
+        kind @ (ToolKind::Read | ToolKind::Create | ToolKind::Edit | ToolKind::Delete) => {
+            Some(kind)
+        }
+        _ => None,
+    }
+}
+
+/// The file's own coloured type icon, drawn immediately before its basename.
+/// It is the only glyph a file ACTION carries; no tool-type glyph leads a row.
+fn file_action_icon(name: &'static str) -> Box<dyn Element> {
+    FileTypeIcon::new(name)
+        .with_size(TOOL_ROW_FONT_SIZE)
+        .finish()
+}
+
+/// The absolute lines an inspect call read, when its result is addressable:
+/// `#12–48` in the chip, or `#12` for a single-line read. A call whose result
+/// carries no usable line information draws no chip rather than an invented
+/// range.
+fn inspect_line_range(call: &ToolCall) -> Option<(usize, usize)> {
+    if file_action_kind(call) != Some(ToolKind::Read) {
+        return None;
+    }
+    let arguments: serde_json::Value = serde_json::from_str(&call.arguments).ok()?;
+    let excerpt = super::read_excerpt::read_excerpt(&arguments, call)?;
+    let lines = excerpt.lines.len();
+    (lines > 0).then(|| (excerpt.base_line, excerpt.base_line + lines - 1))
+}
+
+/// A compact chip in the row's meta type: the fill is the selected step, so it
+/// stays legible over the row's raised hover band in both themes.
+fn compact_chip(spans: Vec<TextSpan>, app: &crate::elements::AppContext) -> Box<dyn Element> {
+    Container::new(
+        InlineText::new(spans)
+            .with_font_size(chat_typography::CODE_SIZE)
+            .with_line_height(chat_typography::CODE_SMALL_LH)
+            .with_fit_content(true)
+            .finish(),
+    )
+    .with_background(Fill::Solid(app.theme.color(ColorToken::Selected)))
+    .with_corner_radius(6.0)
+    .with_padding(EdgeInsets::new(5.0, 1.0, 5.0, 1.0))
+    .finish()
+}
+
+fn chip_span(text: String, color: ColorU) -> TextSpan {
+    TextSpan::plain(text)
+        .with_color(color)
+        .with_family(FontFamily::Mono)
+}
+
+/// The hover-only `#first–last` chip an inspect row shows at its trailing edge.
+fn line_range_chip(
+    first: usize,
+    last: usize,
+    app: &crate::elements::AppContext,
+) -> Box<dyn Element> {
+    let label = if first == last {
+        format!("#{first}")
+    } else {
+        format!("#{first}\u{2013}{last}")
+    };
+    compact_chip(
+        vec![chip_span(label, app.theme.color(ColorToken::Muted))],
+        app,
+    )
+}
+
+/// The `+added −removed` chip a modified row carries next to its name. The
+/// counts are the same lines the expanded diff and the run header total; the
+/// chip only makes each file's own change visible in the compact row.
+fn changed_chip(call: &ToolCall, app: &crate::elements::AppContext) -> Option<Box<dyn Element>> {
+    let (added, removed) = call_diff_totals(call);
+    if added == 0 && removed == 0 {
+        return None;
+    }
+    Some(compact_chip(
+        vec![
+            chip_span(format!("+{added}"), app.theme.color(ColorToken::Success)),
+            chip_span(" ".to_string(), app.theme.color(ColorToken::Muted)),
+            chip_span(
+                format!("\u{2212}{removed}"),
+                app.theme.color(ColorToken::Error),
+            ),
+        ],
+        app,
+    ))
+}
+
 /// The call's fold toggle, shared by the row and its disclosure chevron.
 fn toggle_call_fold(
     fold: &Rc<RefCell<HashMap<String, ToolDisplayMode>>>,
@@ -2201,10 +2338,12 @@ fn toggle_call_fold(
     }
 }
 
-/// The tool ACTION: one fixed-height row with the short verb and, for non-file
-/// families, at most one short subject, clipped on the right inside the hover
-/// chip. A file row is verb-only; its click still opens the file, and its
-/// chevron opens the expanded detail without stealing the open action.
+/// The tool ACTION: one fixed-height row with the short verb and, for file
+/// families, the file's own type icon and basename. A file row cannot expand
+/// in chat, so it draws no chevron: an inspect row reveals its line-range chip
+/// under the pointer, a modified row keeps its `+A −D` chip beside the name,
+/// and a click opens the file in the side panel. Every other family keeps its
+/// fold chevron after the visible text.
 #[allow(clippy::too_many_arguments)]
 fn tool_action_header(
     call: &ToolCall,
@@ -2236,60 +2375,112 @@ fn tool_action_header(
             .with_fit_content(true)
             .finish()
     };
-    // The ACTION is one plain text run: no tool glyph, and no file chip or
-    // basename (the expanded detail owns those).
-    let words: Box<dyn Element> = text_run(action.line());
+    let is_file_action = matches!(
+        action.kind,
+        ToolKind::Read | ToolKind::Create | ToolKind::Edit | ToolKind::Delete
+    );
+    // A file family draws its verb, its coloured type icon and the basename;
+    // every other family is one plain text run with no glyph before it.
+    let words: Box<dyn Element> = match action.file_icon {
+        Some(icon) if !action.subject.is_empty() => Flex::row()
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(6.0)
+            .with_child(text_run(action.verb.clone()))
+            .with_child(file_action_icon(icon))
+            .with_child(text_run(action.subject.clone()))
+            .finish(),
+        _ => text_run(action.line()),
+    };
     let words = shimmer_if(words, running, spinner_phase, animations);
-    let chevron = Chip::flat(disclosure_chevron(
-        mode != ToolDisplayMode::Collapsed,
-        running,
-        failed,
-        !running,
-        app,
-    ))
-    .with_on_click(toggle_call_fold(fold, key, fallback))
-    .finish();
-    let row = Flex::row()
+    let mut row = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_spacing(6.0)
+        .with_spacing(6.0);
+    if is_file_action {
+        // The line-range chip belongs at the row's trailing edge and exists
+        // only under the pointer. It reserves its slot, so the name clips
+        // against the same edge in both states and nothing moves on hover.
+        if let Some((first, last)) = inspect_line_range(call) {
+            row = row
+                .with_child(
+                    Expanded::new(ActionClip::fill(words, TOOL_ACTION_HEIGHT).finish())
+                        .with_flex(1.0)
+                        .finish(),
+                )
+                .with_child(
+                    HoverReveal::new(
+                        line_range_chip(first, last, app),
+                        hover.clone(),
+                        key.to_string(),
+                    )
+                    .finish(),
+                );
+        } else {
+            row = row.with_child(ActionClip::new(words).finish());
+        }
+        if matches!(
+            action.kind,
+            ToolKind::Create | ToolKind::Edit | ToolKind::Delete
+        ) {
+            if let Some(chip) = changed_chip(call, app) {
+                row = row.with_child(chip);
+            }
+        }
+    } else {
+        let chevron = Chip::flat(disclosure_chevron(
+            mode != ToolDisplayMode::Collapsed,
+            running,
+            failed,
+            !running,
+            app,
+        ))
+        .with_on_click(toggle_call_fold(fold, key, fallback))
+        .finish();
         // Not `Expanded`: the clip must report the text's own width so the
         // chevron can sit immediately after it, while the row itself still
         // fills the available width through `MainAxisSize::Max`.
-        .with_child(ActionClip::new(words).finish())
-        .with_child(chevron)
-        .finish();
+        row = row
+            .with_child(ActionClip::new(words).finish())
+            .with_child(chevron);
+    }
+    let row = row.finish();
     // The fixed 24 pt box is what keeps the row from growing for a long
     // action, hovering, or opening its detail underneath.
     let row = ConstrainedBox::new(row)
         .with_height(TOOL_ACTION_HEIGHT)
         .finish();
+    if is_file_action {
+        file_row_with_path(call, row, hover, key, on_action)
+    } else {
+        HoverRow::new(row)
+            .with_corner_radius(6.0)
+            .with_hover_token(ColorToken::SurfaceRaised)
+            .with_hover_inset(tool_row_hover_inset())
+            .with_hover_key(hover.clone(), key.to_string())
+            .with_on_click(toggle_call_fold(fold, key, fallback))
+            .finish()
+    }
+}
 
-    let path = serde_json::from_str::<serde_json::Value>(&call.arguments)
-        .ok()
-        .and_then(|arguments| {
-            argument_str(&arguments, "path")
-                .or_else(|| argument_str(&arguments, "file_path"))
-                .map(str::to_string)
-        });
-    let is_file_action = matches!(
-        action.kind,
-        ToolKind::Read | ToolKind::Create | ToolKind::Edit | ToolKind::Delete
-    );
+/// Wrap a file ACTION in its hover row: the whole row is a card and a click
+/// opens the argument's path in the side panel. A file row has no fold, so it
+/// never toggles the expanded body.
+fn file_row_with_path(
+    call: &ToolCall,
+    row: Box<dyn Element>,
+    hover: &Rc<RefCell<Option<String>>>,
+    key: &str,
+    on_action: &Option<Rc<RefCell<dyn FnMut(ChatAction) + 'static>>>,
+) -> Box<dyn Element> {
     let mut hover_row = HoverRow::new(row)
         .with_corner_radius(6.0)
         .with_hover_token(ColorToken::SurfaceRaised)
         .with_hover_inset(tool_row_hover_inset())
         .with_hover_key(hover.clone(), key.to_string());
-    if is_file_action {
-        let open = path.clone().zip(on_action.clone());
-        if let Some((path, callback)) = open {
-            hover_row = hover_row.with_on_click(move || {
-                (callback.borrow_mut())(ChatAction::OpenFile(path.clone()));
-            });
-        }
-    } else {
-        hover_row = hover_row.with_on_click(toggle_call_fold(fold, key, fallback));
+    if let Some((path, callback)) = call_file_path(call).zip(on_action.clone()) {
+        hover_row = hover_row.with_on_click(move || {
+            (callback.borrow_mut())(ChatAction::OpenFile(path.clone()));
+        });
     }
     hover_row.finish()
 }
@@ -2343,9 +2534,13 @@ pub(super) fn tool_call_header(
         on_action,
         app,
     );
-    header = ToolBlockGesture::new(header)
-        .with_on_double_click(collapse_on_double_click(fold, key.to_string()))
-        .finish();
+    // A file row has no fold body, so it has no double-click-to-collapse
+    // gesture either; its single click opens the file.
+    if file_action_kind(call).is_none() {
+        header = ToolBlockGesture::new(header)
+            .with_on_double_click(collapse_on_double_click(fold, key.to_string()))
+            .finish();
+    }
     header
 }
 

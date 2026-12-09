@@ -402,11 +402,11 @@ fn a_users_command_is_still_the_terminal_block() {
     );
 }
 
-/// A read row is the verb only: the run's header counts the read, opening the
-/// run draws `Read file` with no file name, icon or arguments blob, and the
-/// file's path/content live in the expanded detail underneath.
+/// A read row names the file: the verb, the file's own coloured type icon and
+/// the basename. The row has no fold, so no chevron and no inline detail; a
+/// click opens the file in the side panel.
 #[test]
-fn read_call_shows_the_verb_without_the_filename_or_arguments() {
+fn read_call_shows_the_icon_and_filename_without_an_inline_detail() {
     let calls = vec![call(
         "read_file",
         r#"{"path":"src/lib.rs"}"#,
@@ -427,41 +427,70 @@ fn read_call_shows_the_verb_without_the_filename_or_arguments() {
 
     let (commands, _) = paint_tool_calls_with_run_open(calls.clone(), 0);
     let texts = drawn_texts(&commands);
-    assert_eq!(
-        texts,
-        vec!["Read 1 file".to_string(), "Read file".to_string()],
-        "the opened run's ACTION is the verb alone, got {texts:?}"
+    assert!(
+        texts.iter().any(|t| t == "Read file"),
+        "the opened run's ACTION keeps its verb, got {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "lib.rs"),
+        "the opened ACTION names the basename, got {texts:?}"
     );
     assert!(
         !texts.iter().any(|t| t.contains(r#"{"path""#)),
         "the raw argument JSON is still not shown, got {texts:?}"
     );
-    assert!(
-        !commands.iter().any(|command| matches!(
-            command,
-            RenderCommand::DrawImage { source, .. } if source.starts_with("file-type:")
-        )),
-        "a file ACTION draws no file-type icon, got {commands:?}"
+    let icons: Vec<String> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawImage { source, .. } if source.starts_with("file-type:") => {
+                Some(source.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        icons,
+        vec!["file-type:file-rust".to_string()],
+        "the file ACTION draws the file's own type icon"
     );
 
-    // Opening the call's own detail reveals the path and content there.
+    // The file row has no chevron: only the run header owns a disclosure, and
+    // it sits on the header's line above the row.
+    let row = run_origin(&commands, "Read file");
+    let row_arrows: Vec<f32> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawIcon { name, origin, .. } if name.starts_with("chevron-") => {
+                Some(origin.y)
+            }
+            _ => None,
+        })
+        .filter(|y| (*y - row.y).abs() < 12.0)
+        .collect();
+    assert!(
+        row_arrows.is_empty(),
+        "a file ACTION draws no chevron, found one at the row: {row_arrows:?}"
+    );
+
+    // A stale expanded fold cannot resurrect the detail: file rows never open
+    // a body in chat.
     let (commands, _) = paint_tool_calls_with_fold(calls, Some(ToolDisplayMode::Expanded));
     let rows = drawn_row_texts(&commands);
     assert!(
-        rows.iter().any(|row| row.contains("src/lib.rs")),
-        "the expanded detail states the full path, got {rows:?}"
+        !rows.iter().any(|row| row.contains("src/lib.rs")),
+        "the file path stays out of the chat row, got {rows:?}"
     );
     assert!(
-        rows.iter().any(|row| row.contains("fn main()")),
-        "the expanded detail states the file content, got {rows:?}"
+        !rows.iter().any(|row| row.contains("fn main()")),
+        "the file content never opens inline, got {rows:?}"
     );
 }
 
-/// The owner's file-row contract holds in both themes: the compact ACTION
-/// carries no file name, icon or content, while opening the call's detail shows
-/// the full path and the file content there.
+/// The file-row contract holds in both themes: the compact ACTION names the
+/// file with its own icon and basename, draws no chevron, and never opens the
+/// path or content inline.
 #[test]
-fn file_row_hides_the_file_in_both_themes_and_the_detail_carries_it() {
+fn file_row_shows_its_icon_and_name_in_both_themes() {
     use crate::theme::Theme;
 
     for theme in [Theme::dark(), Theme::light()] {
@@ -488,47 +517,59 @@ fn file_row_hides_the_file_in_both_themes_and_the_detail_carries_it() {
         let compact = paint(HashMap::from([(run.clone(), ToolDisplayMode::Expanded)]));
         let compact_texts = drawn_texts(&compact);
         assert!(
-            compact_texts.iter().any(|text| text == "Read file"),
-            "the compact ACTION is the verb alone in {theme:?}: {compact_texts:?}"
+            compact_texts
+                .iter()
+                .any(|text| text == "Read file" || text == "panel.rs"),
+            "the compact ACTION names the file in {theme:?}: {compact_texts:?}"
         );
-        for hidden in [
-            "panel.rs",
-            "src/deep/panel.rs",
-            "pub fn panel()",
-            "rows = 2",
-        ] {
+        assert!(
+            compact_texts.iter().any(|text| text == "panel.rs"),
+            "the compact ACTION shows the basename in {theme:?}: {compact_texts:?}"
+        );
+        for hidden in ["src/deep/panel.rs", "pub fn panel()", "rows = 2"] {
             assert!(
                 !compact_texts.iter().any(|text| text.contains(hidden)),
                 "the compact ACTION hides {hidden:?} in {theme:?}: {compact_texts:?}"
             );
         }
         assert!(
+            compact.iter().any(|command| matches!(
+                command,
+                RenderCommand::DrawImage { source, .. }
+                    if source == "file-type:file-rust"
+            )),
+            "the compact ACTION draws the file icon in {theme:?}"
+        );
+        let row = run_origin(&compact, "panel.rs");
+        assert!(
             !compact.iter().any(|command| matches!(
                 command,
-                RenderCommand::DrawImage { source, .. } if source.starts_with("file-type:")
+                RenderCommand::DrawIcon { name, origin, .. }
+                    if name.starts_with("chevron-") && (origin.y - row.y).abs() < 12.0
             )),
-            "the compact ACTION draws no file icon in {theme:?}"
+            "a file ACTION draws no chevron in {theme:?}"
         );
 
+        // A stale expanded fold cannot open an inline body for a file row.
         let expanded = paint(HashMap::from([
             (run, ToolDisplayMode::Expanded),
             (call_key, ToolDisplayMode::Expanded),
         ]));
         let rows = drawn_row_texts(&expanded);
         assert!(
-            rows.iter().any(|row| row.contains("src/deep/panel.rs")),
-            "the expanded detail carries the full path in {theme:?}: {rows:?}"
+            !rows.iter().any(|row| row.contains("src/deep/panel.rs")),
+            "the full path stays in the side panel in {theme:?}: {rows:?}"
         );
         assert!(
-            rows.iter().any(|row| row.contains("pub fn panel()")),
-            "the expanded detail carries the file content in {theme:?}: {rows:?}"
+            !rows.iter().any(|row| row.contains("pub fn panel()")),
+            "the file content never opens inline in {theme:?}: {rows:?}"
         );
     }
 }
 
 /// A read starts folded: one aggregated header row, nothing else. Opening the
-/// run shows its ACTION line — the verb alone, no file name or icon — while the
-/// path and contents stay in the expanded detail, not in the collapsed row.
+/// run shows its ACTION line with the file's icon and basename, and no chevron:
+/// the row itself cannot expand in chat.
 #[test]
 fn folded_read_draws_one_line_then_its_action_row() {
     let calls = vec![call(
@@ -552,30 +593,29 @@ fn folded_read_draws_one_line_then_its_action_row() {
 
     let (commands, _) = paint_tool_calls_with_run_open(calls.clone(), 0);
     let texts = drawn_texts(&commands);
-    assert_eq!(
-        texts,
-        vec!["Read 1 file".to_string(), "Read file".to_string()],
-        "the opened run's ACTION is the verb alone, got {texts:?}"
+    assert!(
+        texts.iter().any(|text| text == "Read file") && texts.iter().any(|text| text == "lib.rs"),
+        "the opened run's ACTION names the file, got {texts:?}"
     );
     assert!(
-        !texts
-            .iter()
-            .any(|t| t.contains("line 1") || t.contains("lib.rs")),
-        "the compact ACTION draws neither the file name nor its contents, got {texts:?}"
+        !texts.iter().any(|t| t.contains("line 1")),
+        "the compact ACTION draws no file content, got {texts:?}"
     );
+    let row = run_origin(&commands, "Read file");
     let arrows = commands
         .iter()
         .filter(|command| {
             matches!(
                 command,
-                RenderCommand::DrawIcon { name, .. }
-                    if name == "chevron-right" || name == "chevron-down"
+                RenderCommand::DrawIcon { name, origin, .. }
+                    if (name == "chevron-right" || name == "chevron-down")
+                        && (origin.y - row.y).abs() >= 12.0
             )
         })
         .count();
     assert_eq!(
-        arrows, 2,
-        "the cluster header and the file's own detail chevron each have an arrow, got {commands:?}"
+        arrows, 1,
+        "only the cluster header has a disclosure, not the file row, got {commands:?}"
     );
 
     // A member of the opened run reads primary.
@@ -665,10 +705,11 @@ fn source_lines(count: usize) -> String {
     (1..=count).map(|i| format!("fn f{i}() {{}}\n")).collect()
 }
 
-/// A file ACTION is one line in every fold; only the expanded detail opens the
-/// file's content, diff or path — never the action row itself.
+/// File TOOL rows are one fixed line in every fold: the file's type icon and
+/// basename, plus the modified row's diff chip. They never draw a chevron or an
+/// inline body in chat; a click opens the file in the side panel.
 #[test]
-fn file_rows_keep_a_one_line_action_and_open_their_detail() {
+fn file_rows_name_the_file_and_never_open_an_inline_body() {
     let app = AppContext::default();
     let calls = vec![
         call(
@@ -690,7 +731,7 @@ fn file_rows_keep_a_one_line_action_and_open_their_detail() {
             Some("edited src/edit.rs"),
         ),
     ];
-    // Collapsed: the three ACTION rows only, no file body.
+    // Collapsed: the run header only, no file body.
     let (commands, _) = paint_tool_calls(calls.clone());
     let texts = drawn_texts(&commands);
     for hidden in ["line 1", "fn new()", "let x = 1;", "let x = 2;"] {
@@ -700,47 +741,54 @@ fn file_rows_keep_a_one_line_action_and_open_their_detail() {
         );
     }
 
-    // Expanded: each file's detail block carries its content or diff; the
-    // ACTION above keeps one fixed row.
+    // A stale expanded fold cannot open a file body: the row has no detail.
     let (expanded, _) = paint_tool_calls_with_fold(calls.clone(), Some(ToolDisplayMode::Expanded));
     let rows = drawn_row_texts(&expanded);
-    assert!(
-        rows.iter().any(|row| row.contains("line 1")),
-        "the read's detail draws its file content, got {rows:?}"
-    );
-    assert!(
-        rows.iter().any(|row| row.contains("wrote src/new.rs")),
-        "the write's detail draws its recorded result, got {rows:?}"
-    );
-    assert!(
-        rows.iter()
-            .any(|row| row.contains("let x = 1;") || row.contains("let x = 2;")),
-        "the edit's detail draws its diff, got {rows:?}"
-    );
-
-    // Opening the run leaves three verb-only ACTION rows: no file name and no
-    // file-type icon, each still owning its own disclosure.
-    let (commands, _) = paint_tool_calls_with_run_open(calls, 0);
-    let images = commands
-        .iter()
-        .filter(|command| matches!(command, RenderCommand::DrawImage { source, .. } if source.starts_with("file-type:")))
-        .count();
-    assert_eq!(images, 0, "a file ACTION draws no file-type icon");
-    let compact_texts = drawn_texts(&commands);
-    for hidden in ["lib.rs", "new.rs", "edit.rs"] {
+    for hidden in ["line 1", "wrote src/new.rs", "let x = 1;", "let x = 2;"] {
         assert!(
-            !compact_texts.iter().any(|text| text.contains(hidden)),
-            "a compact file ACTION hides {hidden:?}, got {compact_texts:?}"
+            !rows.iter().any(|row| row.contains(hidden)),
+            "a file row never opens {hidden:?} inline, got {rows:?}"
         );
     }
+
+    // Opening the run leaves three file rows: each names its basename and draws
+    // its own type icon, and the edit carries a separate diff chip.
+    let (commands, _) = paint_tool_calls_with_run_open(calls, 0);
+    let images: Vec<String> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawImage { source, .. } if source.starts_with("file-type:") => {
+                Some(source.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        images,
+        vec![
+            "file-type:file-rust".to_string(),
+            "file-type:file-rust".to_string(),
+            "file-type:file-rust".to_string(),
+        ],
+        "each file ACTION draws its file-type icon"
+    );
+    let compact_texts = drawn_texts(&commands);
+    for shown in ["lib.rs", "new.rs", "edit.rs"] {
+        assert!(
+            compact_texts.iter().any(|text| text.contains(shown)),
+            "a compact file ACTION names {shown:?}, got {compact_texts:?}"
+        );
+    }
+    assert!(
+        compact_texts.iter().any(|text| text.contains("+1"))
+            && compact_texts.iter().any(|text| text.contains("\u{2212}1")),
+        "the modified row carries its separate +A/-D chip, got {compact_texts:?}"
+    );
     let arrows = commands
         .iter()
         .filter(|command| matches!(command, RenderCommand::DrawIcon { name, .. } if name.starts_with("chevron-")))
         .count();
-    assert_eq!(
-        arrows, 4,
-        "the run header and each file action own a disclosure"
-    );
+    assert_eq!(arrows, 1, "only the run header owns a disclosure");
     assert!(
         !commands.iter().any(|command| matches!(
             command,
@@ -814,10 +862,11 @@ fn drawn_lines_hands_the_highlighter_only_the_text_it_draws() {
     );
 }
 
-/// A mutation's ACTION names the file and its expanded status block carries the
-/// recorded diffstat. The changed lines live in the detail, never in the row.
+/// A mutation's row names the file and carries its own `+A −D` chip beside the
+/// name. The recorded diff (and its totals) stays in the side-panel file tab,
+/// not in an inline body.
 #[test]
-fn file_actions_state_the_diffstat_in_their_detail() {
+fn file_actions_state_the_diffstat_in_a_changed_chip() {
     let mut write = call(
         "write_file",
         r#"{"path":"src/new.rs","content":"fn main() {}\nlet x = 1;\n"}"#,
@@ -832,43 +881,43 @@ fn file_actions_state_the_diffstat_in_their_detail() {
         Some("edited src/edit.rs"),
     );
 
-    let (commands, _) = paint_tool_calls_with_fold(vec![write], Some(ToolDisplayMode::Expanded));
-    let rows = drawn_row_texts(&commands);
+    // A recorded write states its added lines in the compact chip.
+    let (commands, _) = paint_tool_calls_with_run_open(vec![write.clone()], 0);
+    let texts = drawn_texts(&commands);
     assert!(
-        rows.iter().any(|row| row.contains("src/new.rs")),
-        "the expanded detail names the full path, got {rows:?}"
+        texts.iter().any(|text| text == "new.rs"),
+        "the compact row names the basename, got {texts:?}"
     );
     assert!(
-        rows.iter().any(|row| row.contains("+2/-0")),
-        "the status block states the recorded write's added lines, got {rows:?}"
+        texts.iter().any(|text| text == "+2")
+            && texts.iter().any(|text| text.contains("\u{2212}0")),
+        "the changed chip states +2/−0, got {texts:?}"
     );
     assert!(
-        rows.iter().any(|row| row.contains("fn main()")),
-        "the expanded detail draws the recorded change, got {rows:?}"
+        !drawn_row_texts(&commands)
+            .iter()
+            .any(|row| row.contains("fn main()")),
+        "the recorded diff never opens inline"
     );
 
-    // An edit whose arguments spell the replacement states its own diffstat
-    // even when no unified diff was recorded. The compact ACTION stays the verb
-    // alone; the basename appears only in the expanded detail.
+    // An edit whose arguments spell the replacement states its own chip even
+    // when no unified diff was recorded.
     let (compact, _) = paint_tool_calls_with_run_open(vec![edit.clone()], 0);
     let compact_texts = drawn_texts(&compact);
     assert!(
-        compact_texts.iter().any(|text| text == "Edited file"),
-        "the edit ACTION is the verb alone, got {compact_texts:?}"
+        compact_texts.iter().any(|text| text == "edit.rs"),
+        "the edit ACTION names the basename, got {compact_texts:?}"
     );
     assert!(
-        !compact_texts.iter().any(|text| text.contains("edit.rs")),
-        "the compact ACTION carries no basename, got {compact_texts:?}"
-    );
-    let (commands, _) = paint_tool_calls_with_fold(vec![edit], Some(ToolDisplayMode::Expanded));
-    let rows = drawn_row_texts(&commands);
-    assert!(
-        rows.iter().any(|row| row.contains("src/edit.rs")),
-        "the expanded detail carries the full path, got {rows:?}"
+        compact_texts.iter().any(|text| text == "+1")
+            && compact_texts.iter().any(|text| text.contains("\u{2212}1")),
+        "the changed chip carries the replacement's +1/−1, got {compact_texts:?}"
     );
     assert!(
-        rows.iter().any(|row| row.contains("+1/-1")),
-        "the status block carries the replacement's +N/-M, got {rows:?}"
+        !drawn_row_texts(&compact)
+            .iter()
+            .any(|row| row.contains("let x = 1;") || row.contains("let x = 2;")),
+        "the edit diff never opens inline"
     );
 }
 
@@ -1035,16 +1084,17 @@ fn clicking_a_file_row_opens_the_file() {
     );
 }
 
-/// Hovering a file row queues no path chip: the compact ACTION carries no
-/// file detail, so the pointer must not resurrect the path as a hover overlay.
+/// Hovering a file row reveals its `#first–last` line-range chip in the row,
+/// not as an overlay above the transcript. At rest the chip is absent. A
+/// modified row's `+A −D` chip is always present instead.
 #[test]
-fn hovering_a_file_row_queues_no_path_chip() {
+fn hovering_a_file_row_shows_its_line_range_chip() {
     let app = AppContext::default();
     let read = call(
         "read_file",
-        r#"{"path":"src/lib.rs"}"#,
+        r#"{"path":"src/lib.rs","offset":12}"#,
         ToolCallStatus::Finished,
-        Some("fn main() {}"),
+        Some("fn one() {}\nfn two() {}\nfn three() {}\n"),
     );
     let key = tool_fold_key(&read, 0);
     let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, Vec::new())
@@ -1056,7 +1106,7 @@ fn hovering_a_file_row_queues_no_path_chip() {
         .with_tool_hover(Rc::new(RefCell::new(None)));
 
     // The first paint measures where the row landed; the second paints with
-    // the pointer over the verb. A file row has no path chip to queue.
+    // the pointer over the verb. The row's own layout reveals the chip.
     bubble.layout(
         SizeConstraint::loose(vec2f(400.0, 400.0)),
         &mut LayoutContext::default(),
@@ -1064,19 +1114,19 @@ fn hovering_a_file_row_queues_no_path_chip() {
     );
     let mut first = PaintContext::new(Renderer::new());
     bubble.paint(vec2f(0.0, 0.0), &mut first, &app);
-    let origin = first
-        .renderer
-        .take()
-        .and_then(|renderer| {
-            renderer
-                .commands()
-                .iter()
-                .find_map(|command| match command {
-                    RenderCommand::DrawText { text, origin, .. } if text == "Read file" => {
-                        Some(*origin)
-                    }
-                    _ => None,
-                })
+    let commands = first.renderer.take().expect("the first frame paints");
+    let commands = commands.commands();
+    assert!(
+        !drawn_texts(commands)
+            .iter()
+            .any(|text| text.contains("#12")),
+        "the line-range chip stays hidden at rest"
+    );
+    let origin = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. } if text == "Read file" => Some(*origin),
+            _ => None,
         })
         .expect("the file row is drawn");
 
@@ -1089,10 +1139,18 @@ fn hovering_a_file_row_queues_no_path_chip() {
     pointer.cursor_inside = true;
     pointer.cursor_position = origin + vec2f(4.0, 4.0);
     bubble.paint(vec2f(0.0, 0.0), &mut pointer, &app);
+    let hovered = pointer.renderer.take().expect("the hover frame paints");
+    assert!(
+        drawn_texts(hovered.commands())
+            .iter()
+            .any(|text| text.contains("#12\u{2013}14")),
+        "the hovered inspect row shows its #12–14 chip, got {:?}",
+        drawn_texts(hovered.commands())
+    );
     assert_eq!(
         app.hover_chips.borrow().len(),
         0,
-        "a file ACTION never queues a path chip above the transcript"
+        "the line chip lives in the row, not as an overlay above the transcript"
     );
 }
 
@@ -2335,13 +2393,13 @@ fn a_hovered_tool_row_paints_a_rounded_card_hover() {
     );
 }
 
-/// 1412: every process-row disclosure arrow is nudged two pixels above the
-/// row's optical centre. The text, chip and baseline are untouched, so only the
-/// glyph's paint origin moves.
+/// The disclosure arrow's geometry, not a paint offset, puts it on the text's
+/// vertical middle. Its rendered size is the row's font size, and the icon box
+/// centre is exactly the text line's centre.
 #[test]
-fn disclosure_arrows_are_nudged_two_pixels_up() {
+fn disclosure_arrows_sit_on_the_font_centre_at_the_font_size() {
     let app = AppContext::default();
-    let icon_centre = |commands: &[RenderCommand], name: &str| {
+    let icon = |commands: &[RenderCommand], name: &str| {
         commands
             .iter()
             .find_map(|command| match command {
@@ -2350,7 +2408,7 @@ fn disclosure_arrows_are_nudged_two_pixels_up() {
                     name: drawn,
                     size,
                     ..
-                } if drawn == name => Some(origin.y + size / 2.0),
+                } if drawn == name => Some((origin.y + size / 2.0, *size)),
                 _ => None,
             })
             .unwrap_or_else(|| panic!("the {name} arrow is drawn"))
@@ -2371,46 +2429,45 @@ fn disclosure_arrows_are_nudged_two_pixels_up() {
             .unwrap_or_else(|| panic!("{needle:?} is drawn"))
     };
 
-    let (call_commands, _) = paint_tool_calls(vec![call(
-        "read_file",
-        r#"{"path":"src/lib.rs"}"#,
-        ToolCallStatus::Finished,
-        Some("fn main() {}"),
-    )]);
-    let nudge = 2.0;
+    let (call_commands, _) = paint_tool_calls_with_run_open(
+        vec![call(
+            "run_command",
+            r#"{"command":"cargo test"}"#,
+            ToolCallStatus::Finished,
+            Some("ok"),
+        )],
+        0,
+    );
+    let (icon_centre, icon_size) = icon(&call_commands, "chevron-right");
     assert!(
-        (text_centre(&call_commands, "Read")
-            - icon_centre(&call_commands, "chevron-right")
-            - nudge)
-            .abs()
-            < 0.75,
-        "the call's arrow is two pixels above its text's centre: icon {} text {}",
-        icon_centre(&call_commands, "chevron-right"),
-        text_centre(&call_commands, "Read")
+        (icon_size - super::super::tool_call::DISCLOSURE_CHEVRON_SIZE).abs() < 0.01,
+        "the arrow is set at the row's font size, got {icon_size}"
+    );
+    assert!(
+        (icon_centre - text_centre(&call_commands, "Ran command")).abs() < 0.75,
+        "the call's arrow sits on its text's centre: icon {icon_centre} text {}",
+        text_centre(&call_commands, "Ran command")
     );
 
     let calls = vec![
         call(
-            "read_file",
-            r#"{"path":"src/a.rs"}"#,
+            "run_command",
+            r#"{"command":"cargo test"}"#,
             ToolCallStatus::Finished,
-            Some("fn a() {}"),
+            Some("ok"),
         ),
         call(
-            "read_file",
-            r#"{"path":"src/b.rs"}"#,
+            "run_command",
+            r#"{"command":"cargo build"}"#,
             ToolCallStatus::Finished,
-            Some("fn b() {}"),
+            Some("ok"),
         ),
     ];
     let (cluster_commands, _) = paint_tool_calls_with_run_open(calls, 0);
+    let (cluster_icon, _) = icon(&cluster_commands, "chevron-down");
     assert!(
-        (text_centre(&cluster_commands, "Read 2 files")
-            - icon_centre(&cluster_commands, "chevron-down")
-            - nudge)
-            .abs()
-            < 0.75,
-        "the cluster's arrow is two pixels above its text's centre"
+        (cluster_icon - text_centre(&cluster_commands, "Ran 2 commands")).abs() < 0.75,
+        "the cluster's arrow sits on its text's centre"
     );
 
     let thread = ChatFragment::work_thread(crate::elements::chat_content::WorkThread::new(
@@ -2420,9 +2477,9 @@ fn disclosure_arrows_are_nudged_two_pixels_up() {
     ));
     let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, vec![thread]);
     let worked = paint_bubble(&mut bubble, &app);
+    let (worked_icon, _) = icon(&worked, "chevron-right");
     assert!(
-        (icon_centre(&worked, "chevron-right") - text_centre(&worked, "Worked for 10m")).abs()
-            < 1.0,
+        (worked_icon - text_centre(&worked, "Worked for 10m")).abs() < 1.0,
         "the Worked row's arrow sits on its text's centre"
     );
 }
@@ -3232,11 +3289,11 @@ fn a_combined_phase_line_groups_reads_and_searches() {
         .collect();
     assert!(
         opened_texts.iter().any(|text| *text == "Read file")
-            && !opened_texts.iter().any(|text| *text == "a.rs")
+            && opened_texts.iter().any(|text| *text == "a.rs")
             && opened_texts
                 .iter()
                 .any(|text| text.starts_with("Searched fn")),
-        "opening the phase reveals its verb-only L3 file row: {opened_texts:?}"
+        "opening the phase reveals its file and search L3 rows: {opened_texts:?}"
     );
     // Keep the key binding compiled as the app-owned phase identity.
     let _ = phase_key;
@@ -3254,26 +3311,26 @@ fn every_tool_family_maps_to_its_short_action_line() {
         (
             "read_file",
             serde_json::json!({ "path": "/home/u/project/src/panel.rs" }),
-            "Reading file",
-            "Read file",
+            "Reading file panel.rs",
+            "Read file panel.rs",
         ),
         (
             "write_file",
             serde_json::json!({ "path": "crates/goble-ui/src/theme.rs", "content": "x" }),
-            "Editing file",
-            "Edited file",
+            "Editing file theme.rs",
+            "Edited file theme.rs",
         ),
         (
             "edit_file",
             serde_json::json!({ "path": "theme.rs", "old_text": "a", "new_text": "b" }),
-            "Editing file",
-            "Edited file",
+            "Editing file theme.rs",
+            "Edited file theme.rs",
         ),
         (
             "delete_file",
             serde_json::json!({ "path": "src/old.rs" }),
-            "Deleting file",
-            "Deleted file",
+            "Deleting file old.rs",
+            "Deleted file old.rs",
         ),
         (
             "run_command",
@@ -3462,8 +3519,8 @@ fn action_rows_drop_the_tool_glyph_and_dot_and_place_the_chevron_after_the_text(
         "a short action's chevron is not pinned to the far right, got x {chevron_x}"
     );
 
-    // A file family: the ACTION is the verb alone. No filename and no
-    // file-type icon; the path/content belong to the expanded detail.
+    // A file family: the ACTION is the verb, the file-type icon and the
+    // basename. It carries no chevron: the row cannot expand in chat.
     let (commands, _) = paint_tool_calls_with_run_open(
         vec![call(
             "read_file",
@@ -3476,18 +3533,27 @@ fn action_rows_drop_the_tool_glyph_and_dot_and_place_the_chevron_after_the_text(
     let texts = drawn_texts(&commands);
     assert!(
         texts.iter().any(|text| text == "Read file"),
-        "the file ACTION is the verb alone, got {texts:?}"
+        "the file ACTION keeps its verb, got {texts:?}"
     );
     assert!(
-        !texts.iter().any(|text| text.contains("lib.rs")),
-        "the compact file ACTION carries no filename, got {texts:?}"
+        texts.iter().any(|text| text.contains("lib.rs")),
+        "the compact file ACTION names the file, got {texts:?}"
     );
     assert!(
-        !commands.iter().any(|command| matches!(
+        commands.iter().any(|command| matches!(
             command,
             RenderCommand::DrawImage { source, .. } if source.starts_with("file-type:")
         )),
-        "a file ACTION draws no file-type icon, got {commands:?}"
+        "a file ACTION draws its file-type icon, got {commands:?}"
+    );
+    let row = run_origin(&commands, "Read file");
+    assert!(
+        !commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawIcon { name, origin, .. }
+                if name.starts_with("chevron-") && (origin.y - row.y).abs() < 12.0
+        )),
+        "a file ACTION draws no chevron, got {commands:?}"
     );
 }
 

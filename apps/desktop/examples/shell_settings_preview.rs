@@ -226,6 +226,14 @@ fn main() -> anyhow::Result<()> {
         .canonicalize()?;
     let assets = raster::PreviewAssets::load(&assets_dir)?;
     let repo = tempfile::tempdir()?;
+    // The settings file links read a real settings editor. The other scenes
+    // render the settings sheet from its cached defaults, but a link preview
+    // needs DesktopState to resolve the same `config.toml` the page names.
+    let preview_config = repo.path().join("config.toml");
+    std::fs::write(
+        &preview_config,
+        "[app]\nfriendly_name = \"Ada\"\ntelemetry = false\n\n[theme]\ndark = true\n",
+    )?;
     // A deterministic git working tree for the split Review previews: one
     // committed file changed on disk, so the panel shows real git output.
     let review_repo = tempfile::tempdir()?;
@@ -1107,6 +1115,9 @@ fn main() -> anyhow::Result<()> {
                 Store::open_in_memory()?,
                 ThreadStore::new(repo.path())?,
             ));
+            if name.starts_with("settings-file-") {
+                desktop.set_config_path(preview_config.clone());
+            }
             let view = RootView::new(&app, &desktop, None);
             let state = view.state_rc();
             {

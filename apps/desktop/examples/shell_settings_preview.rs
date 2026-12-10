@@ -1089,6 +1089,12 @@ fn main() -> anyhow::Result<()> {
                 SettingsCategory::General,
             ),
             (
+                "more-split",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
                 "floating-file",
                 vec2f(1600.0, 1000.0),
                 false,
@@ -1207,18 +1213,25 @@ fn main() -> anyhow::Result<()> {
                         }
                     }
                 }
-                if name == "split-right" || name == "split-right-closed" {
+                if name == "split-right" || name == "split-right-closed" || name == "more-split" {
                     // The state More → Split right leaves: the side panel is
                     // replaced by a second pane, both flush on the 1 px seam.
                     let space_index = s.active_space;
                     let pane = s.active_pane_id;
                     let mut next = s.next_pane_id;
+                    let kind = if name == "more-split" {
+                        // The post-More split opens a shell-backed pane, like
+                        // the real Split right action does.
+                        goble_app::state::PaneKind::Terminal
+                    } else {
+                        goble_app::state::PaneKind::Chat
+                    };
                     let second = s.spaces.get_mut(space_index).and_then(|space| {
                         space.split_with_kind(
                             pane,
                             goble_app::ui::SplitDir::Horizontal,
                             &mut next,
-                            goble_app::state::PaneKind::Chat,
+                            kind,
                         )
                     });
                     if let Some(second) = second {
@@ -1226,33 +1239,47 @@ fn main() -> anyhow::Result<()> {
                         s.right_sidebar_open = false;
                         s.side_panel_maximized = false;
                         s.side_panel_anim = None;
-                        s.conversations.push(ConversationEntry::new(
-                            "split-right-2",
-                            "Parallel investigation",
-                            "Compare the two pane layouts.",
-                            "now",
-                        ));
-                        s.pane_sessions.entry(second).or_default().conversation_id =
-                            "split-right-2".to_string();
-                        s.pane_runtime.entry(second).or_default().messages = vec![
-                            ChatMessage::new(
-                                ChatRole::User,
-                                vec![ChatFragment::text(
-                                    "Keep this topic in the secondary pane.",
-                                )],
-                            ),
-                            ChatMessage::from_markdown(
-                                ChatRole::Assistant,
-                                "Working beside the first pane.\n\n- The panes meet on one 1 px seam\n- Each pane owns its topbar X\n",
-                            ),
-                        ];
-                        if name == "split-right" {
+                        if name == "more-split" {
+                            // The exact post-More state: the new pane is an
+                            // empty conversation, so the replaced panel leaves
+                            // an X-only general topbar with the two pane Xs.
                             s.focus_pane(second);
-                            s.selected_id = Some("split-right-2".to_string());
+                            s.selected_id = None;
+                            s.terminal.borrow_mut().sessions.insert(
+                                second,
+                                goble_app::terminal::TerminalSession::preview_screen(
+                                    "user@goble ~ % git status\r\nOn branch feat/desktop-redesign\r\nnothing to commit\r\nuser@goble ~ % ",
+                                ),
+                            );
                         } else {
-                            s.close_pane(second, None);
-                            s.focus_pane(pane);
-                            s.selected_id = Some("spot-1".to_string());
+                            s.conversations.push(ConversationEntry::new(
+                                "split-right-2",
+                                "Parallel investigation",
+                                "Compare the two pane layouts.",
+                                "now",
+                            ));
+                            s.pane_sessions.entry(second).or_default().conversation_id =
+                                "split-right-2".to_string();
+                            s.pane_runtime.entry(second).or_default().messages = vec![
+                                ChatMessage::new(
+                                    ChatRole::User,
+                                    vec![ChatFragment::text(
+                                        "Keep this topic in the secondary pane.",
+                                    )],
+                                ),
+                                ChatMessage::from_markdown(
+                                    ChatRole::Assistant,
+                                    "Working beside the first pane.\n\n- The panes meet on one 1 px seam\n- Each pane owns its topbar X\n",
+                                ),
+                            ];
+                            if name == "split-right" {
+                                s.focus_pane(second);
+                                s.selected_id = Some("split-right-2".to_string());
+                            } else {
+                                s.close_pane(second, None);
+                                s.focus_pane(pane);
+                                s.selected_id = Some("spot-1".to_string());
+                            }
                         }
                     }
                 }

@@ -99,7 +99,6 @@ pub(super) fn close_pane_button(
 /// headers' own controls.
 #[derive(Clone, Copy)]
 pub(super) struct TopbarPaneSplit {
-    pub(super) split_id: u64,
     pub(super) first: u64,
     pub(super) second: u64,
     pub(super) ratio: f32,
@@ -114,11 +113,11 @@ pub(super) fn topbar_pane_split(state: &UiSnapshot) -> Option<TopbarPaneSplit> {
     }
     let space = state.spaces.get(state.active_space)?;
     let Pane::Split {
-        id,
         dir: SplitDir::Horizontal,
         ratio,
         first,
         second,
+        ..
     } = &space.root
     else {
         return None;
@@ -127,7 +126,6 @@ pub(super) fn topbar_pane_split(state: &UiSnapshot) -> Option<TopbarPaneSplit> {
         return None;
     }
     Some(TopbarPaneSplit {
-        split_id: *id,
         first: first.first_leaf_id(),
         second: second.first_leaf_id(),
         ratio: *ratio,

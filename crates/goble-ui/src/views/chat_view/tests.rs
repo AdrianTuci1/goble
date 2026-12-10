@@ -1047,12 +1047,20 @@ fn the_agent_transcript_paints_no_pill() {
         .collect();
     for expected in [
         "OK if I run this command and read the output?",
-        "cargo test",
-        "Run",
+        "cargo",
+        " test",
+        "DECISION",
+        "Submit",
     ] {
         assert!(
             drawn.iter().any(|text| text == expected),
             "the transcript closes with the approval card drawing {expected:?}, got {drawn:?}"
+        );
+    }
+    for old in ["Run", "Reject"] {
+        assert!(
+            !drawn.iter().any(|text| text == old),
+            "the old {old:?} button is gone: {drawn:?}"
         );
     }
 }
@@ -1311,6 +1319,15 @@ fn a_pending_command_keeps_the_keys_on_the_card() {
             draft.clone(),
             Rc::new(RefCell::new("cargo test".chars().count())),
             Rc::new(RefCell::new(ScrollState::default())),
+        )
+        // The command block is open: the block is click-to-edit, and an open
+        // editor holds the keys exactly as the old always-open field did.
+        .with_command_proposal_editing(
+            Rc::new(RefCell::new(true)),
+            Rc::default(),
+            Rc::default(),
+            Rc::default(),
+            Rc::default(),
         )
         .finish();
     render_element(&mut view, vec2f(600.0, 500.0), &app);
@@ -4587,7 +4604,6 @@ mod drag_to_copy {
         assert!(!selection.borrow().has_selection());
     }
 
-
     /// A drag parked at the transcript's bottom edge keeps scrolling while
     /// the pointer rests there, and the selection grows from the press anchor
     /// through the rows that scroll into view.
@@ -4687,7 +4703,7 @@ mod drag_to_copy {
     /// The app rebuilds the view every frame and reuses rows through the app's
     /// row cache.
 
-/// The app rebuilds the view every frame and reuses rows through the app's
+    /// The app rebuilds the view every frame and reuses rows through the app's
     /// row cache. A cached row must keep recording into the recording its
     /// current view paints into; otherwise the first frame fills the cache and
     /// every later frame records nothing, which is the regression that made a
@@ -6842,10 +6858,7 @@ fn the_plan_progress_lives_on_the_chain_header_and_unfolds_only_its_steps() {
 
     let render = |open: bool, status: TurnStatus| -> Vec<RenderCommand> {
         let fold = if open {
-            HashMap::from([(
-                "work-run:p1".to_string(),
-                ToolDisplayMode::Expanded,
-            )])
+            HashMap::from([("work-run:p1".to_string(), ToolDisplayMode::Expanded)])
         } else {
             HashMap::new()
         };
@@ -6867,13 +6880,12 @@ fn the_plan_progress_lives_on_the_chain_header_and_unfolds_only_its_steps() {
             .collect()
     };
 
-    let running = render(
-        false,
-        TurnStatus::busy(TurnActivity::Responding, None, 1),
-    );
+    let running = render(false, TurnStatus::busy(TurnActivity::Responding, None, 1));
     let collapsed = texts(&running);
     assert!(
-        collapsed.iter().any(|text| text.starts_with("Reading files")),
+        collapsed
+            .iter()
+            .any(|text| text.starts_with("Reading files")),
         "the header still names the live action: {collapsed:?}"
     );
     assert!(
@@ -6903,10 +6915,7 @@ fn the_plan_progress_lives_on_the_chain_header_and_unfolds_only_its_steps() {
         "the header carries the plan's running mark: {running:?}"
     );
 
-    let expanded = render(
-        true,
-        TurnStatus::busy(TurnActivity::Responding, None, 1),
-    );
+    let expanded = render(true, TurnStatus::busy(TurnActivity::Responding, None, 1));
     let open = texts(&expanded);
     for step in ["Parse the call", "Render the card", "Add tests"] {
         assert!(
@@ -6973,10 +6982,7 @@ fn a_completed_plan_keeps_its_progress_on_the_collapsed_chain_header() {
         );
     let render = |open: bool| -> Vec<RenderCommand> {
         let fold = if open {
-            HashMap::from([(
-                "work-run:p2".to_string(),
-                ToolDisplayMode::Expanded,
-            )])
+            HashMap::from([("work-run:p2".to_string(), ToolDisplayMode::Expanded)])
         } else {
             HashMap::new()
         };
@@ -7061,10 +7067,7 @@ fn a_plan_only_turn_still_draws_the_chain_header_progress() {
         );
     let render = |open: bool| -> Vec<RenderCommand> {
         let fold = if open {
-            HashMap::from([(
-                "work-run:p3".to_string(),
-                ToolDisplayMode::Expanded,
-            )])
+            HashMap::from([("work-run:p3".to_string(), ToolDisplayMode::Expanded)])
         } else {
             HashMap::new()
         };
@@ -7131,10 +7134,7 @@ fn the_plan_card_fits_its_content_in_a_wide_and_a_narrow_chat() {
         .with_tool_calls(vec![plan])
         .with_work_run(String::new(), Some(started), None);
     let card_width = |width: f32| -> f32 {
-        let fold = HashMap::from([(
-            "work-run:p4".to_string(),
-            ToolDisplayMode::Expanded,
-        )]);
+        let fold = HashMap::from([("work-run:p4".to_string(), ToolDisplayMode::Expanded)]);
         let mut view = ChatView::new()
             .without_composer()
             .with_messages(vec![message.clone()])

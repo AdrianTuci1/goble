@@ -51,8 +51,7 @@ pub(super) struct ChatBindings {
     pub on_close_workflow_view: Rc<RefCell<dyn FnMut(u64)>>,
     pub on_answer_ask: Rc<RefCell<dyn FnMut(String, Option<(String, String)>)>>,
     pub on_skip_ask: Rc<RefCell<dyn FnMut()>>,
-    pub on_command_decision:
-        Rc<RefCell<dyn FnMut(u64, goble_ui::elements::DecisionOutcome)>>,
+    pub on_command_decision: Rc<RefCell<dyn FnMut(u64, goble_ui::elements::DecisionOutcome)>>,
     pub on_toggle_auto_approve: Rc<RefCell<dyn FnMut(u64, bool)>>,
     pub on_toggle_agent_teamwork: Rc<RefCell<dyn FnMut(bool)>>,
     pub on_select_approval_mode: Rc<RefCell<dyn FnMut(u64, goble_ui::ApprovalMode)>>,
@@ -460,23 +459,23 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ChatBindings {
     ) -> goble_core::harness::CommandDecision {
         use goble_core::harness::CommandDecision;
         if outcome.dismissed || !outcome.allows() {
-        let follow_up = if outcome.follow_up.trim().is_empty() {
-            outcome.variant.follow_up.clone().unwrap_or_default()
-        } else {
-            outcome.follow_up.clone()
-        };
-        return CommandDecision::Reject(follow_up);
+            let follow_up = if outcome.follow_up.trim().is_empty() {
+                outcome.variant.follow_up.clone().unwrap_or_default()
+            } else {
+                outcome.follow_up.clone()
+            };
+            return CommandDecision::Reject(follow_up);
         }
         let original = state
-        .pane_runtime
-        .get(&pane_id)
-        .and_then(|rt| rt.pending_command.as_ref())
-        .map(goble_ui::CommandProposalUi::command)
-        .unwrap_or_default();
+            .pane_runtime
+            .get(&pane_id)
+            .and_then(|rt| rt.pending_command.as_ref())
+            .map(goble_ui::CommandProposalUi::command)
+            .unwrap_or_default();
         if outcome.command == original {
-        CommandDecision::Approve(outcome.command.clone())
+            CommandDecision::Approve(outcome.command.clone())
         } else {
-        CommandDecision::Edit(outcome.command.clone())
+            CommandDecision::Edit(outcome.command.clone())
         }
     }
 

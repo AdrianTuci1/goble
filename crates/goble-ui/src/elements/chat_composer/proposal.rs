@@ -169,7 +169,11 @@ impl DecisionRequestUi {
 
     /// A question the agent asked, with each quick reply as an allow variant
     /// and the reference's No row closing the list.
-    pub fn question(id: impl Into<String>, question: impl Into<String>, replies: &[String]) -> Self {
+    pub fn question(
+        id: impl Into<String>,
+        question: impl Into<String>,
+        replies: &[String],
+    ) -> Self {
         let question = question.into();
         let mut variants: Vec<DecisionVariant> = replies
             .iter()
@@ -181,7 +185,9 @@ impl DecisionRequestUi {
         variants.push(deny_variant());
         Self {
             id: id.into(),
-            title: question.clone(),
+            // The question itself is the block; the header names what the
+            // card is, so the text is not drawn twice.
+            title: "The agent needs your decision".to_string(),
             block: Some(DecisionBlock::Question { question }),
             variants,
         }
@@ -222,10 +228,7 @@ pub fn command_decision_variants(command: &str) -> Vec<DecisionVariant> {
             "allow-conversation",
             format!("Yes, and always allow '{program}' in this conversation"),
         ),
-        DecisionVariant::allow_always(
-            "allow-always",
-            format!("Yes, and always allow '{program}'"),
-        ),
+        DecisionVariant::allow_always("allow-always", format!("Yes, and always allow '{program}'")),
         deny_variant(),
     ]
 }
@@ -241,7 +244,8 @@ pub fn command_program(command: &str) -> String {
     let command = command.trim();
     let word = command.split_whitespace().next().unwrap_or_default();
     let word = word.rsplit(['/', '\\']).next().unwrap_or(word).trim();
-    word.trim_matches(|c: char| matches!(c, '"' | '\'' | '`')).to_string()
+    word.trim_matches(|c: char| matches!(c, '"' | '\'' | '`'))
+        .to_string()
 }
 
 /// The renderable state of a command the harness proposed and is waiting on
@@ -392,7 +396,13 @@ impl ChatComposer {
                 .next()
                 .and_then(|c| c.to_digit(10))
                 .filter(|digit| (1..=9).contains(digit))
-                .is_some_and(|digit| self.select_decision(digit as usize - 1)),
+                .is_some_and(|digit| {
+                    // A digit is a decision key while the proposal waits: one
+                    // past the last row is swallowed rather than typed into the
+                    // empty composer behind the card.
+                    self.select_decision(digit as usize - 1);
+                    true
+                }),
             _ => false,
         }
     }
@@ -408,15 +418,11 @@ impl ChatComposer {
     }
 
     fn submit_decision(&mut self) -> bool {
-        self.proposal_handles()
-            .map(|h| h.submit())
-            .unwrap_or(false)
+        self.proposal_handles().map(|h| h.submit()).unwrap_or(false)
     }
 
     fn skip_decision(&mut self) -> bool {
-        self.proposal_handles()
-            .map(|h| h.skip())
-            .unwrap_or(false)
+        self.proposal_handles().map(|h| h.skip()).unwrap_or(false)
     }
 
     /// The shared handles a proposal gesture acts on, or `None` in ordinary
@@ -498,7 +504,10 @@ impl ProposalHandles {
         };
         (cb.borrow_mut())(DecisionOutcome {
             request_id: self.id.clone(),
-            command: variant.is_allow().then(|| self.command.clone()).unwrap_or_default(),
+            command: variant
+                .is_allow()
+                .then(|| self.command.clone())
+                .unwrap_or_default(),
             variant,
             follow_up: String::new(),
             dismissed: false,

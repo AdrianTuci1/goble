@@ -69,10 +69,9 @@ impl DesktopState {
     /// Persist the exact thinking level the composer picked for `chat_id`, so
     /// the next turn and the reopened tray read the same level the user chose.
     pub fn set_chat_thinking_level(&self, chat_id: &str, level: &str) -> anyhow::Result<()> {
-        self.store.lock().set_setting(
-            &format!("chat.{chat_id}.thinking"),
-            level.trim(),
-        )?;
+        self.store
+            .lock()
+            .set_setting(&format!("chat.{chat_id}.thinking"), level.trim())?;
         Ok(())
     }
 
@@ -241,7 +240,11 @@ impl DesktopState {
     /// Conversations the reader has opened, as a JSON array, so the sidebar's
     /// unread green dot survives a restart.
     pub fn get_ui_read_chats(&self) -> Option<String> {
-        self.store.lock().get_setting("ui.read_chats").ok().flatten()
+        self.store
+            .lock()
+            .get_setting("ui.read_chats")
+            .ok()
+            .flatten()
     }
 
     pub fn set_ui_read_chats(&self, json: &str) -> anyhow::Result<()> {

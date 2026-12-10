@@ -177,15 +177,11 @@ impl RootView {
                         // A scope granted by a previous decision is the
                         // policy: the same program does not raise the card
                         // again. Resume the suspended turn directly.
-                        let allowed = proposal
-                            .candidates
-                            .first()
-                            .and_then(|command| {
-                                state.allowlisted_command(&proposal.chat_id, command)
-                            });
+                        let allowed = proposal.candidates.first().and_then(|command| {
+                            state.allowlisted_command(&proposal.chat_id, command)
+                        });
                         if let Some(command) = allowed {
-                            let decision =
-                                goble_core::harness::CommandDecision::Approve(command);
+                            let decision = goble_core::harness::CommandDecision::Approve(command);
                             crate::telemetry::approval_decision(&decision);
                             if let Err(e) =
                                 desktop.resume_command_chat_turn(&proposal.chat_id, decision)
@@ -393,5 +389,3 @@ fn worker_status_serving(status: &str) -> bool {
         Ok(WorkerStatus::Online | WorkerStatus::Idle)
     )
 }
-
-

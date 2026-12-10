@@ -1784,7 +1784,10 @@ fn digits_pick_the_decisions() {
             .as_deref(),
         Some("Yes, allow this time")
     );
-    assert!(!press(&mut composer, &app, "5"), "there is no fifth row");
+    assert!(
+        press(&mut composer, &app, "5"),
+        "a past-the-end digit is swallowed, not typed"
+    );
 }
 
 #[test]
@@ -1858,7 +1861,10 @@ fn enter_submits_the_selected_decision_once() {
     let recorded = decisions.borrow();
     assert_eq!(recorded.len(), 1);
     assert_eq!(recorded[0].request_id, "call-1");
-    assert_eq!(recorded[0].variant.scope, crate::elements::DecisionScope::Conversation);
+    assert_eq!(
+        recorded[0].variant.scope,
+        crate::elements::DecisionScope::Conversation
+    );
     assert_eq!(recorded[0].command, "git status");
     assert!(recorded[0].allows());
 }
@@ -1887,14 +1893,14 @@ fn proposal_keys_are_only_taken_with_focus_and_a_proposal() {
     let first_log = decisions.clone();
     let second_log = decisions.clone();
 
-    // No proposal: the keys belong to the ordinary editor.
+    // No proposal: a digit belongs to the ordinary editor, not a decision.
     let mut plain = ChatComposer::new()
         .with_focused(true)
         .with_on_decision(record_into(first_log))
         .with_value("a draft");
     paint_composer(&app, &mut plain);
-    assert!(!press(&mut plain, &app, "1"));
-    assert!(!press(&mut plain, &app, "Escape"));
+    press(&mut plain, &app, "1");
+    assert!(decisions.borrow().is_empty());
 
     // A proposal on an unfocused composer does not swallow keys either.
     let mut blurred = ChatComposer::new()

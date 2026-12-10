@@ -8,7 +8,7 @@ pub use button::{Button, ButtonVariant};
 pub use caption::Caption;
 pub use caret::{caret_beam, CaretShape, CARET_HEIGHT};
 pub use chat_composer::{
-    ChatComposer, CommandProposalUi, DecisionBlock, DecisionKind, DecisionOutcome, command_program,
+    command_program, ChatComposer, CommandProposalUi, DecisionBlock, DecisionKind, DecisionOutcome,
     DecisionRequestUi, DecisionScope, DecisionVariant, DiffFileStat, DiffSummary, QueuedInsertChip,
     AGENT_COMPOSER_BOTTOM_GUTTER, COMPOSER_CARD_GUTTER, COMPOSER_CARD_INSET, COMPOSER_CARD_RADIUS,
     COMPOSER_EDITOR_MAX_HEIGHT, COMPOSER_EDITOR_MIN_HEIGHT, COMPOSER_FOOTER_GAP,
@@ -88,10 +88,10 @@ pub use inline_text::{
 pub use key_handler::KeyHandler;
 pub use label::{Label, LabelSize};
 pub use markdown::parse_markdown;
-pub use memo::MemoizedElement;
 pub use media_preview::{
     format_media_time, VideoCanvas, VideoPlaybackState, VideoSeekBar, VideoStatus,
 };
+pub use memo::MemoizedElement;
 pub use modal::Modal;
 pub use model_tray::{
     level_label, ComposerModelTray, ModelTrayHarness, ModelTrayModel, ModelTrayPane,

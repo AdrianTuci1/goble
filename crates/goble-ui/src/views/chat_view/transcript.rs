@@ -2017,8 +2017,7 @@ impl ChatView {
                             (cb.borrow_mut())(action);
                         }
                     });
-                if let Some(open) = self.on_open_artifact.clone() {
-                }
+                if let Some(open) = self.on_open_artifact.clone() {}
                 if self.transcript_selection.is_some() {
                     bubble = bubble.with_text_selection(self.text_recording.clone());
                 }
@@ -2586,8 +2585,7 @@ impl ChatView {
                 .with_proposal_selection(self.composer_proposal_selection.clone());
         }
         if let Some(cb) = self.on_command_decision.clone() {
-            composer =
-                composer.with_on_decision(move |outcome| (cb.borrow_mut())(outcome));
+            composer = composer.with_on_decision(move |outcome| (cb.borrow_mut())(outcome));
         }
         if let Some(cb) = self.on_select_model_item.clone() {
             composer = composer

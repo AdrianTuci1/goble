@@ -10,9 +10,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::elements::chat_content::{
-    ChatAction, ChatMessage, SubAgentRow, ToolDisplayMode,
-};
+use crate::elements::chat_content::{ChatAction, ChatMessage, SubAgentRow, ToolDisplayMode};
 use crate::elements::{
     ApprovalMode, AskUserUi, CommandProposalUi, DiffSummary, Element, LaneEdge, PanelScroll, Point,
     PopupMenuItem, ScrollState, SelectableText, ShortcutHint, SlashMenuItem, TerminalFilter,

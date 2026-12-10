@@ -277,7 +277,10 @@ impl UiState {
 
     /// Persist the app-wide allowlist after an `Always` decision. The state
     /// keeps the in-memory copy authoritative; the store survives restarts.
-    pub fn persist_approval_allowlist(&self, desktop: Option<&goble_desktop_service::DesktopState>) {
+    pub fn persist_approval_allowlist(
+        &self,
+        desktop: Option<&goble_desktop_service::DesktopState>,
+    ) {
         if let Some(desktop) = desktop {
             if let Err(error) = desktop.set_approval_allowlist(&self.approval_allowlist) {
                 log::warn!("set_approval_allowlist failed: {error}");

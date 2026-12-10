@@ -13,7 +13,7 @@
 //! refusal focuses the follow-up editor, so "No" is an instruction to the
 //! agent, not a dead end.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use crate::elements::{
@@ -31,9 +31,7 @@ use super::chat_composer::{
     DecisionScope, DecisionVariant,
 };
 
-pub use super::chat_composer::{
-    command_decision_variants, command_program, deny_variant,
-};
+pub use super::chat_composer::{command_decision_variants, command_program, deny_variant};
 
 /// The tallest the decision list grows before it scrolls. A long list of
 /// variants is read in place without growing the card past a terminal pane.
@@ -164,6 +162,10 @@ pub fn decision_card(
     let editing = state.editing.clone();
 
     let selected = selected_index(request, &state.selection);
+    // One card instance settles one decision: a double click, or a click after
+    // Enter already fired, cannot report the same choice twice. The app clears
+    // the card on the first outcome, and the next rebuild starts fresh.
+    let decided: Rc<Cell<bool>> = Rc::default();
 
     // Submit reads the live draft and follow-up when the click (or Enter)
     // lands, so an edit made in this same frame is what gets reported. The
@@ -175,17 +177,24 @@ pub fn decision_card(
         let selection = selection.clone();
         let draft = draft.clone();
         let follow_up = follow_up.clone();
+        let decided = decided.clone();
         Rc::new(RefCell::new(move || {
             let Some(cb) = handler.as_ref() else {
                 return;
             };
+            if decided.replace(true) {
+                return;
+            }
             let Some(variant) = variants.get(*selection.borrow() % variants.len().max(1)) else {
                 return;
             };
             let follow_up = follow_up.borrow().trim().to_string();
             (cb.borrow_mut())(DecisionOutcome {
                 request_id: id.clone(),
-                command: variant.is_allow().then(|| draft.borrow().clone()).unwrap_or_default(),
+                command: variant
+                    .is_allow()
+                    .then(|| draft.borrow().clone())
+                    .unwrap_or_default(),
                 variant: variant.clone(),
                 follow_up,
                 dismissed: false,
@@ -198,7 +207,11 @@ pub fn decision_card(
     let skip: Rc<RefCell<dyn FnMut()>> = {
         let handler = on_decision.clone();
         let id = id.clone();
+        let decided = decided.clone();
         Rc::new(RefCell::new(move || {
+            if decided.replace(true) {
+                return;
+            }
             if let Some(cb) = handler.as_ref() {
                 (cb.borrow_mut())(DecisionOutcome {
                     request_id: id.clone(),
@@ -331,9 +344,8 @@ pub fn decision_card(
         .variants
         .get(selected)
         .is_some_and(|variant| variant.is_deny());
-    let follow_up_block = follow_up_open.then(|| {
-        Padding::new(follow_up_editor, EdgeInsets::new(md, 0.0, md, sm)).finish()
-    });
+    let follow_up_block = follow_up_open
+        .then(|| Padding::new(follow_up_editor, EdgeInsets::new(md, 0.0, md, sm)).finish());
 
     let footer = decision_footer(&skip, &submit, app);
 
@@ -521,13 +533,11 @@ fn command_block(
                 *follow_up_focused.borrow_mut() = false;
             }))
         };
-        HoverRow::new(
-            Padding::new(row, EdgeInsets::new(10.0, 8.0, 10.0, 8.0)).finish(),
-        )
-        .with_fill_width()
-        .with_corner_radius(5.0)
-        .with_on_click(move || (click.borrow_mut())())
-        .finish()
+        HoverRow::new(Padding::new(row, EdgeInsets::new(10.0, 8.0, 10.0, 8.0)).finish())
+            .with_fill_width()
+            .with_corner_radius(5.0)
+            .with_on_click(move || (click.borrow_mut())())
+            .finish()
     };
     Container::new(body)
         .with_background(Fill::Solid(app.theme.color(ColorToken::SurfaceRaised)))
@@ -598,21 +608,26 @@ fn decision_row(
 ) -> Box<dyn Element> {
     let number = Container::new(
         Text::new(format!("{}", index + 1))
-            .with_theme_color(if is_selected {
-                ColorToken::Accent
-            } else {
-                ColorToken::Muted
-            }, app)
+            .with_theme_color(
+                if is_selected {
+                    ColorToken::Accent
+                } else {
+                    ColorToken::Muted
+                },
+                app,
+            )
             .with_font_size(10.5)
             .with_weight(FontWeight::Medium)
             .finish(),
     )
     .with_background(Fill::Solid(app.theme.color(ColorToken::Bg)))
-    .with_border(Border::all(1.0).with_border_color(app.theme.color(if is_selected {
-        ColorToken::Accent
-    } else {
-        ColorToken::Border
-    })))
+    .with_border(
+        Border::all(1.0).with_border_color(app.theme.color(if is_selected {
+            ColorToken::Accent
+        } else {
+            ColorToken::Border
+        })),
+    )
     .with_corner_radius(4.0)
     .with_padding(EdgeInsets::new(7.0, 2.0, 7.0, 2.0))
     .finish();
@@ -624,11 +639,14 @@ fn decision_row(
         .with_child(
             Expanded::new(
                 Text::new(variant.label.clone())
-                    .with_theme_color(if is_selected {
-                        ColorToken::Text
-                    } else {
-                        ColorToken::Muted
-                    }, app)
+                    .with_theme_color(
+                        if is_selected {
+                            ColorToken::Text
+                        } else {
+                            ColorToken::Muted
+                        },
+                        app,
+                    )
                     .with_font_size(12.5)
                     .finish(),
             )
@@ -647,25 +665,25 @@ fn decision_row(
         *editing.borrow_mut() = false;
         *follow_up_focused.borrow_mut() = variant.is_deny();
     };
-    let row = HoverRow::new(
-        Padding::new(row, EdgeInsets::new(9.0, 7.0, 9.0, 7.0)).finish(),
-    )
-    .with_fill_width()
-    .with_selected(is_selected)
-    .with_corner_radius(5.0)
-    .with_on_click(on_click)
-    .finish();
+    let row = HoverRow::new(Padding::new(row, EdgeInsets::new(9.0, 7.0, 9.0, 7.0)).finish())
+        .with_fill_width()
+        .with_selected(is_selected)
+        .with_corner_radius(5.0)
+        .with_on_click(on_click)
+        .finish();
     Container::new(row)
         .with_background(Fill::Solid(if is_selected {
             app.theme.color(ColorToken::Selected)
         } else {
             app.theme.color(ColorToken::Surface)
         }))
-        .with_border(Border::all(1.0).with_border_color(app.theme.color(if is_selected {
-            ColorToken::Accent
-        } else {
-            ColorToken::Border
-        })))
+        .with_border(
+            Border::all(1.0).with_border_color(app.theme.color(if is_selected {
+                ColorToken::Accent
+            } else {
+                ColorToken::Border
+            })),
+        )
         .with_corner_radius(5.0)
         .with_padding_uniform(1.0)
         .finish()
@@ -801,7 +819,11 @@ mod tests {
         let origin = commands
             .iter()
             .find_map(|command| match command {
-                RenderCommand::DrawText { text: drawn, origin, .. } if drawn == text => Some(*origin),
+                RenderCommand::DrawText {
+                    text: drawn,
+                    origin,
+                    ..
+                } if drawn == text => Some(*origin),
                 _ => None,
             })
             .unwrap_or_else(|| panic!("{text:?} is drawn"));
@@ -838,7 +860,8 @@ mod tests {
 
         for expected in [
             "OK if I run this command and read the output?",
-            "echo hello",
+            "echo",
+            " hello",
             "DECISION",
             "1",
             "Yes, allow this time",
@@ -864,9 +887,9 @@ mod tests {
             );
         }
         assert!(
-            commands
-                .iter()
-                .any(|command| matches!(command, RenderCommand::DrawIcon { name, .. } if name == "mic")),
+            commands.iter().any(
+                |command| matches!(command, RenderCommand::DrawIcon { name, .. } if name == "mic")
+            ),
             "the footer carries the microphone"
         );
     }
@@ -907,7 +930,12 @@ mod tests {
         let (outcomes, handler) = outcomes();
         let app = AppContext::default();
         for (digit, label, scope, kind) in [
-            ("1", "Yes, allow this time", DecisionScope::Once, DecisionKind::Allow),
+            (
+                "1",
+                "Yes, allow this time",
+                DecisionScope::Once,
+                DecisionKind::Allow,
+            ),
             (
                 "2",
                 "Yes, and always allow 'echo' in this conversation",
@@ -931,7 +959,10 @@ mod tests {
             let mut element = command_approval_card(&proposal, &state, Some(handler.clone()), &app);
             render_element(&mut element, vec2f(640.0, 500.0), &app);
             assert!(key(&mut element, &app, digit), "digit {digit} picks a row");
-            assert_eq!(*state.selection.borrow(), digit.parse::<usize>().unwrap() - 1);
+            assert_eq!(
+                *state.selection.borrow(),
+                digit.parse::<usize>().unwrap() - 1
+            );
             let commands = render_element(&mut element, vec2f(640.0, 500.0), &app);
             click_text(&mut element, &commands, "Submit", &app);
             let recorded = outcomes.borrow();
@@ -950,11 +981,15 @@ mod tests {
         let state = state_for(&proposal);
         let (outcomes, handler) = outcomes();
         let app = AppContext::default();
-        let mut element = command_approval_card(&proposal, &state, Some(handler), &app);
+        let mut element = command_approval_card(&proposal, &state, Some(handler.clone()), &app);
         render_element(&mut element, vec2f(640.0, 500.0), &app);
 
         assert!(key(&mut element, &app, "4"));
         assert!(*state.follow_up_focused.borrow(), "No opens the follow-up");
+        // The next frame rebuilds the card with the follow-up editor; real
+        // frames do this too, and the focused field takes the keystrokes.
+        element = command_approval_card(&proposal, &state, Some(handler), &app);
+        render_element(&mut element, vec2f(640.0, 500.0), &app);
         for ch in "use printf instead".chars() {
             element.dispatch_event(
                 &DispatchedEvent::KeyDown {
@@ -981,10 +1016,12 @@ mod tests {
         let state = state_for(&proposal);
         let (outcomes, handler) = outcomes();
         let app = AppContext::default();
-        let mut element = command_approval_card(&proposal, &state, Some(handler), &app);
+        let mut element = command_approval_card(&proposal, &state, Some(handler.clone()), &app);
         let commands = render_element(&mut element, vec2f(640.0, 500.0), &app);
-        click_text(&mut element, &commands, "echo hello", &app);
+        click_text(&mut element, &commands, "echo", &app);
         assert!(*state.editing.borrow(), "the code block opens on click");
+        element = command_approval_card(&proposal, &state, Some(handler), &app);
+        render_element(&mut element, vec2f(640.0, 500.0), &app);
         for ch in [" ", "w", "o", "r", "l", "d"] {
             element.dispatch_event(
                 &DispatchedEvent::KeyDown {
@@ -1033,7 +1070,9 @@ mod tests {
             commands
                 .iter()
                 .find_map(|command| match command {
-                    RenderCommand::DrawText { text, origin, .. } if text == needle => Some(origin.x),
+                    RenderCommand::DrawText { text, origin, .. } if text == needle => {
+                        Some(origin.x)
+                    }
                     _ => None,
                 })
                 .unwrap_or_else(|| panic!("{needle:?} is drawn"))

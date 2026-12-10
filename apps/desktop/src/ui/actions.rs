@@ -23,8 +23,7 @@ pub type FloatStartHandler = Rc<RefCell<dyn FnMut(u64, FloatingDragMode, Vector2
 /// Answer the inline ask-user card, with an optional credential.
 pub type AnswerAskHandler = Rc<RefCell<dyn FnMut(String, Option<(String, String)>)>>;
 /// Answer a suspended command proposal from a pane.
-pub type CommandDecisionHandler =
-    Rc<RefCell<dyn FnMut(u64, goble_ui::elements::DecisionOutcome)>>;
+pub type CommandDecisionHandler = Rc<RefCell<dyn FnMut(u64, goble_ui::elements::DecisionOutcome)>>;
 /// Move a lifted pane with the pointer: the position, the tab-strip insertion
 /// point it names (`None` off the strip), and the pane it is over in the pane
 /// area (`None` over no other pane).

@@ -4,6 +4,7 @@ use std::rc::Rc;
 use super::band::BandCard;
 use super::hints_row::ComposerHintsRow;
 use super::proposal::CommandProposalUi;
+use super::proposal::DecisionOutcome;
 use crate::elements::conversation_list_item::truncate_with_ellipsis;
 use crate::elements::{
     harness_bar_mark, popover, AppContext, ApprovalMode, Border, ComposerButton, ComposerModelTray,
@@ -18,7 +19,6 @@ use crate::event::{DispatchedEvent, ModifiersState};
 use crate::geometry::{vec2f, PointF, Vector2F};
 use crate::theme::{ColorToken, SpacingToken};
 use crate::vim::{Clipboard, VimMode, VimState};
-use super::proposal::DecisionOutcome;
 /// What the model control reads when the pane has no model configured: the
 /// turn would run on nothing, so naming a model there would be a claim nobody
 /// made. The host's own resolved label says the same thing (its model value is

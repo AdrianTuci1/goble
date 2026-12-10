@@ -731,7 +731,10 @@ impl UiState {
             self.pane_runtime.remove(&super::SIDE_AGENT_PANE_ID);
             self.clear_pane_transcript_selection(super::SIDE_AGENT_PANE_ID);
         }
-        let session = self.pane_sessions.entry(super::SIDE_AGENT_PANE_ID).or_default();
+        let session = self
+            .pane_sessions
+            .entry(super::SIDE_AGENT_PANE_ID)
+            .or_default();
         session.conversation_id = chat_id.unwrap_or_default();
         session.draft = draft;
         self.side_question_origin = origin;
@@ -793,9 +796,7 @@ impl UiState {
         conversation_id: String,
         desktop: Option<&DesktopState>,
     ) {
-        if !self.nav_navigating
-            && self.selected_id.as_deref() != Some(conversation_id.as_str())
-        {
+        if !self.nav_navigating && self.selected_id.as_deref() != Some(conversation_id.as_str()) {
             if let Some(previous) = self.selected_id.clone() {
                 self.nav_back.push(previous);
                 self.nav_forward.clear();
@@ -1117,14 +1118,15 @@ impl UiState {
                     side_origin: (*pane_id == super::SIDE_AGENT_PANE_ID)
                         .then(|| self.side_question_origin.clone())
                         .flatten(),
-                    queued_insert: self.side_inserts.get(&session.conversation_id).map(
-                        |insert| {
+                    queued_insert: self
+                        .side_inserts
+                        .get(&session.conversation_id)
+                        .map(|insert| {
                             goble_ui::elements::QueuedInsertChip::new(
                                 insert.title.clone(),
                                 insert.detail.clone(),
                             )
-                        },
-                    ),
+                        }),
                     reveal: self
                         .reveal_request
                         .as_ref()
@@ -1147,12 +1149,8 @@ impl UiState {
                     command_editor_scroll: rt
                         .map(|r| r.command_editor_scroll.clone())
                         .unwrap_or_else(|| Rc::new(RefCell::new(goble_ui::ScrollState::default()))),
-                    command_editing: rt
-                        .map(|r| r.command_editing.clone())
-                        .unwrap_or_default(),
-                    command_follow_up: rt
-                        .map(|r| r.command_follow_up.clone())
-                        .unwrap_or_default(),
+                    command_editing: rt.map(|r| r.command_editing.clone()).unwrap_or_default(),
+                    command_follow_up: rt.map(|r| r.command_follow_up.clone()).unwrap_or_default(),
                     command_follow_up_caret: rt
                         .map(|r| r.command_follow_up_caret.clone())
                         .unwrap_or_default(),
@@ -1733,7 +1731,10 @@ mod tests {
     #[test]
     fn opening_a_browser_clears_the_previous_page_metadata() {
         let mut state = UiState::mock();
-        state.browser_meta.borrow_mut().start_page("https://old.example/");
+        state
+            .browser_meta
+            .borrow_mut()
+            .start_page("https://old.example/");
         state.browser_meta.borrow_mut().set_title("Old page");
         state.add_side_tab(SideTabKind::Browser);
         assert_eq!(*state.browser_url.borrow(), "https://www.google.com/");
@@ -1742,5 +1743,4 @@ mod tests {
         assert_eq!(meta.title, "");
         assert!(meta.favicon.is_none());
     }
-
 }

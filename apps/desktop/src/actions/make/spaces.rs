@@ -104,15 +104,12 @@ pub(super) fn create_conversation_space(
     state.workspace_routing = Some(WorkspaceRouting::from_routing(routing));
     ensure_pane_hover(state, id);
     // A new conversation starts unbound: the project is chosen explicitly from
-    // the composer's project pill, so it lands in the home workspace until
-    // then (1346). A workspace row's New session sets its path immediately
-    // after, overriding the fallback.
-    let project_id = media.borrow().default_project_for_medium(&medium_id);
-    let path = if title == NEW_CONVERSATION_TITLE {
-        home_workspace_path()
-    } else {
-        default_pane_path(&project_id, desktop_state)
-    };
+    // the composer's project pill, so it always lands in the home workspace
+    // until then (1346). A subject typed into the create row names the
+    // conversation; it does not bind a project or inherit the medium's default
+    // project directory. A workspace row's New session sets its path
+    // immediately after, overriding the fallback.
+    let path = home_workspace_path();
     state.set_active_pane_path(path.clone());
     state.bind_pane_new_conversation_titled(id, title, desktop_state);
     if let Some(conversation_id) = state.pane_conversation_id(id) {

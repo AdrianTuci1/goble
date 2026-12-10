@@ -2205,26 +2205,79 @@ mod tests {
 }
 
 /// The "workspace" group a conversation is listed under: the last segment of
-/// the directory it works in. A conversation that has not run anywhere, one
-/// sitting in the home root (which names no project) and one on the filesystem
-/// root all fall back to `General`, the folder every conversation used to sit
-/// in.
+/// the directory it works in.
+///
+/// A conversation with no project is not a workspace group. "No Project" is
+/// represented by the home fallback workspace (1346), not by a project, so
+/// such a conversation is listed under the plain "Conversations" heading —
+/// flush with the other loose rows — never under a project/default workspace
+/// or a generic "general" group. Choosing a project later writes that project's
+/// directory onto the conversation (`set_chat_working_dir`), so the next
+/// refresh reads it back and moves the row under the project's own group. A
+/// conversation that has not run anywhere is loose too; only a real filesystem
+/// root keeps the `General` fallback.
 pub fn conversation_group(directory: Option<&str>) -> String {
     let Some(directory) = directory.map(str::trim).filter(|d| !d.is_empty()) else {
         // Conversations that have not run in a directory are listed under a
         // plain "Conversations" heading: no folder icon and no workspace menu.
         return "Conversations".to_string();
     };
+    // 1745: the no-project fallback workspace is not a project. Grouping it by
+    // its home directory's last segment would file it under a "General" (or
+    // the user's name) section, which is exactly the generic project group the
+    // owner does not want.
+    if crate::state::is_no_project_workspace(directory) {
+        return "Conversations".to_string();
+    }
     let path = std::path::Path::new(directory);
-    let in_home = std::env::var_os("HOME")
-        .map(std::path::PathBuf::from)
-        .is_some_and(|home| path == home);
-    if in_home || path.parent().is_none() {
+    if path.parent().is_none() {
         return "General".to_string();
     }
     match path.file_name().and_then(|name| name.to_str()) {
         Some(name) if !name.is_empty() => name.to_string(),
         _ => "General".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod conversation_group_tests {
+    use super::conversation_group;
+
+    /// 1745: "No Project" is the home fallback workspace, so it is a loose
+    /// conversation under "Conversations" — never a "General" or project group.
+    #[test]
+    fn a_no_project_conversation_is_a_loose_conversation() {
+        let home = crate::state::home_workspace_path();
+        assert_eq!(conversation_group(None), "Conversations");
+        assert_eq!(conversation_group(Some("")), "Conversations");
+        assert_eq!(conversation_group(Some("   ")), "Conversations");
+        assert_eq!(conversation_group(Some(&home)), "Conversations");
+        assert_eq!(
+            conversation_group(Some(&format!("{}/", home.trim_end_matches('/')))),
+            "Conversations",
+            "a trailing slash is the same home workspace"
+        );
+        assert_ne!(
+            conversation_group(Some(&home)),
+            "General",
+            "no project must not become the generic general section"
+        );
+    }
+
+    /// Choosing a project writes its directory onto the conversation, which is
+    /// what makes the next refresh list the row under the project's group.
+    #[test]
+    fn a_project_directory_keeps_its_last_segment() {
+        assert_eq!(
+            conversation_group(Some("/srv/work/acme-storefront")),
+            "acme-storefront"
+        );
+        assert_eq!(
+            conversation_group(Some("/srv/work/acme-storefront/")),
+            "acme-storefront"
+        );
+        // Only the filesystem root keeps the legacy fallback.
+        assert_eq!(conversation_group(Some("/")), "General");
     }
 }
 

@@ -207,7 +207,13 @@ one remote conversation row carrying exactly one cloud immediately after its
 title (the timer stays right-aligned without one) while a local row carries
 none, over the restored normal project/folder name colour
 (`sidebar-remote-cloud-*`, `sidebar-local-cloud-none-*`; rendered from the real
-`RootView`/sidebar, not a synthetic scene),
+`RootView`/sidebar, not a synthetic scene), and the no-project conversation
+grouping: a conversation created from **No project** sits flush under the plain
+**Conversations** heading, no project/default-workspace or generic **General**
+group is drawn, and the same row moves under its project once one is chosen
+(`sidebar-noproject-conversations-*` and `sidebar-noproject-moved-*`; generator
+`apps/desktop/examples/sidebar_no_project_preview.rs`, real `RootView` and
+persisted `chats.working_dir`),
 topbar with More open (plain, Split flyout, Copy flyout) and
 Overview open, the empty side panel's Start surface with its `+`, the Terminal
 tab, the Side Question conversation, multiple tabs with `+` beside them and a

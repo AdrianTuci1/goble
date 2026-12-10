@@ -332,3 +332,177 @@ fn sidebar_done_dot_pixels_take_the_custom_appearance_accent() {
         );
     }
 }
+
+/// 1745: a conversation created with "No project" is a loose row under the
+/// sidebar's **Conversations** group — flush, with no project/default
+/// workspace and no generic "General" section. The grouping is read back from
+/// the persisted directory, so it survives a rename, a reply and a refresh,
+/// and it moves under the project's group once a project is chosen.
+#[test]
+fn a_no_project_conversation_stays_under_conversations_until_a_project_is_chosen() {
+    use goble_ui::elements::conversation_list_item::SIDEBAR_LEADING_SLOT_W;
+
+    let app = AppContext::default();
+    let (mut root, state, dir, desktop) = app_root_with_desktop();
+    let home = crate::state::home_workspace_path();
+    let project = dir.path().join("Projects").join("acme-storefront");
+    std::fs::create_dir_all(&project).expect("project directory");
+    let project = project.to_string_lossy().to_string();
+
+    // The real persisted conversation the Conversations "+" starts: no
+    // project, so its workspace is the home fallback (1346).
+    let loose = desktop
+        .create_chat(crate::state::NEW_CONVERSATION_TITLE, None, None)
+        .expect("create the no-project conversation");
+    desktop
+        .set_chat_title(&loose, "Sidebar grouping")
+        .expect("give it a subject");
+    desktop
+        .set_chat_working_dir(&loose, &home)
+        .expect("persist the no-project workspace");
+    desktop
+        .add_chat_message(&loose, "user", "Group this one under Conversations")
+        .expect("the user's prompt");
+    desktop
+        .add_chat_message(&loose, "assistant", "Done.")
+        .expect("the agent's reply");
+
+    // A second conversation with a real project gives the sidebar a Projects
+    // group to sit above the loose list.
+    let project_chat = desktop
+        .create_chat("Project conversation", None, None)
+        .expect("create the project conversation");
+    desktop
+        .set_chat_working_dir(&project_chat, &project)
+        .expect("persist the project directory");
+    desktop
+        .add_chat_message(&project_chat, "assistant", "In the project.")
+        .expect("the agent's reply");
+
+    {
+        let mut s = state.borrow_mut();
+        s.conversations_expanded = true;
+        s.selected_id = Some(loose.clone());
+        s.refresh_conversations(&desktop);
+    }
+
+    let origin = |commands: &[RenderCommand], wanted: &str| -> Option<(f32, f32)> {
+        commands.iter().find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. }
+                if text == wanted && origin.x < crate::ui::SIDEBAR_WIDTH =>
+            {
+                Some((origin.x, origin.y))
+            }
+            _ => None,
+        })
+    };
+    let render = |root: &mut Box<dyn Element>| {
+        let commands = render_element(root, vec2f(1200.0, 1400.0), &app);
+        (drawn_texts(&commands), commands)
+    };
+
+    let (texts, commands) = render(&mut root);
+    assert!(
+        texts.iter().any(|text| text == "Conversations"),
+        "the loose row brings the Conversations heading back: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|text| text == "General"),
+        "no project never becomes a generic General section: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|text| text == "acme-storefront"),
+        "the real project still draws its own group: {texts:?}"
+    );
+    let heading = origin(&commands, "Conversations").expect("Conversations heading");
+    let loose_at = origin(&commands, "Sidebar grouping").expect("the loose row");
+    let project_at = origin(&commands, "Project conversation").expect("the project row");
+    assert!(
+        loose_at.1 > heading.1,
+        "the no-project row is under the Conversations heading: {loose_at:?} vs {heading:?}"
+    );
+    assert!(
+        project_at.1 < loose_at.1,
+        "Conversations sits under the Projects groups: {project_at:?} vs {loose_at:?}"
+    );
+    assert!(
+        (loose_at.0 - heading.0).abs() < 0.5,
+        "the no-project row is flush with the Conversations heading, not indented: {loose_at:?} vs {heading:?}"
+    );
+    assert!(
+        project_at.0 > loose_at.0 + SIDEBAR_LEADING_SLOT_W,
+        "the project row keeps its leading indent: {project_at:?} vs {loose_at:?}"
+    );
+
+    // Rename and another reply: the persisted grouping still says no project.
+    desktop
+        .set_chat_title(&loose, "Renamed loose row")
+        .expect("rename the conversation");
+    desktop
+        .add_chat_message(&loose, "assistant", "Still no project.")
+        .expect("a later reply");
+    state.borrow_mut().refresh_conversations(&desktop);
+    let (texts, commands) = render(&mut root);
+    assert!(
+        texts.iter().any(|text| text == "Renamed loose row"),
+        "the renamed row is still listed: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|text| text == "Conversations")
+            && !texts.iter().any(|text| text == "General"),
+        "rename and reply keep it under Conversations, not General: {texts:?}"
+    );
+    assert!(
+        origin(&commands, "Renamed loose row").is_some_and(|(_, y)| origin(
+            &commands,
+            "Conversations"
+        )
+        .is_some_and(|(_, h)| y > h)),
+        "the renamed row stays under the Conversations heading"
+    );
+
+    // A fresh view reads the same durable row and workspace back (a restart).
+    let view = RootView::new(&app, &desktop, None);
+    {
+        let state = view.state_rc();
+        let mut s = state.borrow_mut();
+        s.show_workspace_choice = false;
+        s.show_llm_key_banner = false;
+        s.conversations_expanded = true;
+        s.refresh_conversations(&desktop);
+    }
+    let mut restart: Box<dyn Element> = Box::new(view);
+    let (texts, _commands) = render(&mut restart);
+    assert!(
+        texts.iter().any(|text| text == "Renamed loose row")
+            && texts.iter().any(|text| text == "Conversations")
+            && !texts.iter().any(|text| text == "General"),
+        "the grouping survives a refresh/restart: {texts:?}"
+    );
+
+    // Choosing a project writes its directory onto the conversation; the next
+    // sidebar refresh moves the row out of Conversations and under the project.
+    desktop
+        .set_chat_working_dir(&loose, &project)
+        .expect("choose the project");
+    state.borrow_mut().refresh_conversations(&desktop);
+    let (texts, commands) = render(&mut root);
+    assert!(
+        texts.iter().any(|text| text == "Renamed loose row"),
+        "the moved conversation is still listed: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|text| text == "Conversations"),
+        "the only loose row moved, so its heading disappears: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|text| text == "General"),
+        "no generic General group appears after the move: {texts:?}"
+    );
+    let moved_at = origin(&commands, "Renamed loose row").expect("the moved row");
+    let project_at = origin(&commands, "Project conversation").expect("the project row");
+    assert!(
+        (moved_at.0 - project_at.0).abs() < 0.5,
+        "the moved row takes the project row's indentation: {moved_at:?} vs {project_at:?}"
+    );
+}

@@ -51,13 +51,15 @@ enum Scene {
     SearchPathNarrow420,
     SearchManyTop,
     SearchManyScrolled,
+    ScrollEmpty,
+    ScrollClamped,
     BreadcrumbWide,
     BreadcrumbPopover,
     BreadcrumbLeft,
 }
 
 impl Scene {
-    fn all() -> [Self; 11] {
+    fn all() -> [Self; 13] {
         [
             Self::File,
             Self::TabsFull,
@@ -67,6 +69,8 @@ impl Scene {
             Self::SearchPathNarrow420,
             Self::SearchManyTop,
             Self::SearchManyScrolled,
+            Self::ScrollEmpty,
+            Self::ScrollClamped,
             Self::BreadcrumbWide,
             Self::BreadcrumbPopover,
             Self::BreadcrumbLeft,
@@ -83,6 +87,8 @@ impl Scene {
             Self::SearchPathNarrow420 => "search-path-narrow-420",
             Self::SearchManyTop => "search-results-many-top",
             Self::SearchManyScrolled => "search-results-many-scrolled",
+            Self::ScrollEmpty => "scroll-empty",
+            Self::ScrollClamped => "scroll-clamped",
             Self::BreadcrumbWide => "breadcrumb-wide",
             Self::BreadcrumbPopover => "breadcrumb-popover",
             Self::BreadcrumbLeft => "breadcrumb-left-clip",
@@ -107,6 +113,9 @@ impl Scene {
             | Self::SearchManyScrolled => Some(
                 "RootView -> build_overview_content (real Overview search results; one-line row, path_text right-clipped)",
             ),
+            Self::ScrollEmpty | Self::ScrollClamped => Some(
+                "RootView -> build_overview_content (real Overview list; wheel dispatched after the measuring frame)",
+            ),
             _ => None,
         }
     }
@@ -116,13 +125,29 @@ impl Scene {
     /// the full 1380x920 product window.
     fn size(self) -> Vector2F {
         match self {
-            Self::SearchManyTop | Self::SearchManyScrolled => vec2f(WIDTH, 580.0),
+            Self::SearchManyTop | Self::SearchManyScrolled | Self::ScrollClamped => {
+                vec2f(WIDTH, 580.0)
+            }
             _ => vec2f(WIDTH, HEIGHT),
         }
     }
 
     fn scrolls(self) -> bool {
-        matches!(self, Self::SearchManyScrolled)
+        matches!(
+            self,
+            Self::SearchManyScrolled | Self::ScrollEmpty | Self::ScrollClamped
+        )
+    }
+
+    /// The wheel delta the scroll scenes send after the measuring frame. The
+    /// empty scene proves a fitting panel is a no-op; the clamped scene sends
+    /// far more travel than the content holds, so the shot is the real end of
+    /// the list rather than a number picked to land there.
+    fn wheel_delta(self) -> f32 {
+        match self {
+            Self::ScrollClamped => -100_000.0,
+            _ => -260.0,
+        }
     }
 }
 
@@ -360,6 +385,20 @@ fn seed(state: &mut UiState, scene: Scene, workspace: &Path) {
         // after the wheel has scrolled it (the later rows come into view).
         Scene::SearchManyTop => seed_search(state, 0.32, many_search_rows()),
         Scene::SearchManyScrolled => seed_search(state, 0.32, many_search_rows()),
+        // ID 1754: the side panel's empty/home surface with every row fitting.
+        // The preview frame is taken after a real wheel over the panel, so the
+        // unchanged top position is the no-op itself, not just the first frame.
+        Scene::ScrollEmpty => {
+            state.side_split_ratio = 0.5;
+            state.side_tabs = vec![SideTabKind::Overview];
+            state.active_side_tab = 0;
+            state.global_search_query.clear();
+            state.global_search_rows.clear();
+        }
+        // ID 1754/1759: many results with far more wheel travel than the list
+        // holds. The panel clamps at content height - viewport, so the shot is
+        // the real end of the content with no blank page below it.
+        Scene::ScrollClamped => seed_search(state, 0.32, many_search_rows()),
         // 1684-1686: the same real File-tab breadcrumb builder, wide enough
         // for the workspace-relative folder segments to stay visible. The
         // popover scene clicks the real `src` segment so its sibling menu is
@@ -436,7 +475,8 @@ fn main() -> anyhow::Result<()> {
                 ThreadStore::new(store_dir.path())?,
             ));
             let view = RootView::new(&app, &desktop, None);
-            seed(&mut view.state_rc().borrow_mut(), scene, &workspace);
+            let state = view.state_rc();
+            seed(&mut state.borrow_mut(), scene, &workspace);
             let mut root: Box<dyn Element> = Box::new(view);
             let path = out.join(format!("side-polish-{}-{label}.png", scene.name()));
 
@@ -470,11 +510,40 @@ fn main() -> anyhow::Result<()> {
                 );
                 let _ = root.dispatch_event(
                     &DispatchedEvent::Scroll {
-                        delta: vec2f(0.0, -260.0),
+                        delta: vec2f(0.0, scene.wheel_delta()),
                         precise: false,
                     },
                     &mut ctx,
                     &app,
+                );
+                let (offset, max) = {
+                    let state = state.borrow();
+                    let scroll = state.overview_scroll.borrow();
+                    (scroll.offset(), scroll.max_offset())
+                };
+                assert!(
+                    max.is_finite(),
+                    "{}: the scroll range must be finite ({max})",
+                    scene.name()
+                );
+                match scene {
+                    Scene::ScrollEmpty => assert_eq!(
+                        (offset, max),
+                        (0.0, 0.0),
+                        "{}: a fitting panel must not scroll",
+                        scene.name()
+                    ),
+                    Scene::ScrollClamped => assert_eq!(
+                        offset, max,
+                        "{}: the over-scrolled panel must clamp at the content end",
+                        scene.name()
+                    ),
+                    _ => {}
+                }
+                println!(
+                    "{}: wheel -> offset {offset} / max {max} (clamped: {})",
+                    scene.name(),
+                    offset == max
                 );
             }
 

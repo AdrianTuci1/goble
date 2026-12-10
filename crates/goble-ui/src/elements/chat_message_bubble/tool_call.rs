@@ -2246,8 +2246,17 @@ fn file_action_kind(call: &ToolCall) -> Option<ToolKind> {
 /// The file's own coloured type icon, drawn immediately before its basename.
 /// It is the only glyph a file ACTION carries; no tool-type glyph leads a row.
 fn file_action_icon(name: &'static str) -> Box<dyn Element> {
+    // The icon and the two text runs are children of the same cross-centred
+    // row, so the icon takes the text's whole 24 pt line box and puts its
+    // visible ink on the line's optical centre. Centring a 14 pt square in the
+    // line box instead leaves the glyph two points low (the label's cap-height
+    // centre is above the box's centre), and the miss grows with row height.
     FileTypeIcon::new(name)
         .with_size(TOOL_ROW_FONT_SIZE)
+        .with_line_box(
+            TOOL_ROW_FONT_SIZE * TOOL_ROW_LINE_HEIGHT,
+            chat_typography::text_optical_centre(TOOL_ROW_FONT_SIZE),
+        )
         .finish()
 }
 
@@ -2265,10 +2274,17 @@ fn inspect_line_range(call: &ToolCall) -> Option<(usize, usize)> {
     (lines > 0).then(|| (excerpt.base_line, excerpt.base_line + lines - 1))
 }
 
+/// How far a compact chip's own 11 pt mono baseline sits below the 14 pt row
+/// text's baseline when both boxes are centred in the 24 pt row. The mono line
+/// box is shorter, so its baseline lands two points low; the chip reserves
+/// twice that below itself, which lifts the cross-centred box by the same two
+/// points and puts both runs on one baseline without changing the row height.
+const CHIP_BASELINE_LIFT: f32 = 2.0;
+
 /// A compact chip in the row's meta type: the fill is the selected step, so it
 /// stays legible over the row's raised hover band in both themes.
 fn compact_chip(spans: Vec<TextSpan>, app: &crate::elements::AppContext) -> Box<dyn Element> {
-    Container::new(
+    let chip = Container::new(
         InlineText::new(spans)
             .with_font_size(chat_typography::CODE_SIZE)
             .with_line_height(chat_typography::CODE_SMALL_LH)
@@ -2278,6 +2294,11 @@ fn compact_chip(spans: Vec<TextSpan>, app: &crate::elements::AppContext) -> Box<
     .with_background(Fill::Solid(app.theme.color(ColorToken::Selected)))
     .with_corner_radius(6.0)
     .with_padding(EdgeInsets::new(5.0, 1.0, 5.0, 1.0))
+    .finish();
+    Padding::new(
+        chip,
+        EdgeInsets::new(0.0, 0.0, 0.0, CHIP_BASELINE_LIFT * 2.0),
+    )
     .finish()
 }
 

@@ -538,28 +538,75 @@ impl IconAtlas {
     }
 }
 
+/// The pixel bounds of the ink a rasterised icon actually draws.
+///
+/// Several bundled file-type SVGs carry transparent padding inside their
+/// `viewBox` (the 16×16 set insets its plate by one unit, the 32×32 set by two
+/// or more), and a few leave more room on one side than the other. Centring the
+/// whole SVG box would then centre that padding instead of the visible glyph.
+/// The bounds here are in raster pixels, with `right`/`bottom` exclusive, so a
+/// row can put the glyph's own centre on the line it belongs to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IconInk {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
+impl IconInk {
+    /// The centre of the visible ink, in raster pixels.
+    pub fn centre(&self) -> (f32, f32) {
+        (
+            (self.left + self.right) / 2.0,
+            (self.top + self.bottom) / 2.0,
+        )
+    }
+}
+
+/// A full-colour file-type icon: its RGBA raster plus the bounds of the ink it
+/// draws. The bounds let a file row centre the visible glyph rather than the
+/// asset's own padded box.
+#[derive(Clone, Debug)]
+pub struct ColoredIcon {
+    pub width: u32,
+    pub height: u32,
+    pub data: std::sync::Arc<[u8]>,
+    pub ink: IconInk,
+}
+
 /// 665: full-colour RGBA for the file-type family. The icon element's normal
 /// path draws a tinted alpha silhouette; these assets carry their own brand
 /// colours, so file rows use this instead.
 pub fn colored_icon(name: &str) -> Option<(u32, u32, std::sync::Arc<[u8]>)> {
-    use std::collections::HashMap;
-    use std::sync::{Arc, Mutex, OnceLock};
-    static CACHE: OnceLock<Mutex<HashMap<String, (u32, u32, Arc<[u8]>)>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(hit) = cache.lock().ok()?.get(name) {
-        return Some((hit.0, hit.1, Arc::clone(&hit.2)));
-    }
-    let (_, bytes) = ICON_FILES.iter().find(|(icon, _)| *icon == name)?;
-    let (rgba, width, height) = rasterize_icon_rgba(bytes)?;
-    let data = Arc::<[u8]>::from(rgba);
-    cache
-        .lock()
-        .ok()?
-        .insert(name.to_string(), (width, height, Arc::clone(&data)));
-    Some((width, height, data))
+    let icon = colored_icon_details(name)?;
+    Some((icon.width, icon.height, icon.data))
 }
 
-fn rasterize_icon_rgba(data: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
+/// The full-colour icon plus the visible ink's bounds. Callers that centre a
+/// file glyph must use these bounds: the asset's transparent padding is part of
+/// the raster, not part of the glyph.
+pub fn colored_icon_details(name: &str) -> Option<ColoredIcon> {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<HashMap<String, ColoredIcon>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(hit) = cache.lock().ok()?.get(name) {
+        return Some(hit.clone());
+    }
+    let (_, bytes) = ICON_FILES.iter().find(|(icon, _)| *icon == name)?;
+    let (rgba, width, height, ink) = rasterize_icon_rgba(bytes)?;
+    let icon = ColoredIcon {
+        width,
+        height,
+        data: Arc::<[u8]>::from(rgba),
+        ink,
+    };
+    cache.lock().ok()?.insert(name.to_string(), icon.clone());
+    Some(icon)
+}
+
+fn rasterize_icon_rgba(data: &[u8]) -> Option<(Vec<u8>, u32, u32, IconInk)> {
     let options = resvg::usvg::Options::default();
     let tree = resvg::usvg::Tree::from_data(data, &options).ok()?;
     let size = tree.size();
@@ -573,7 +620,14 @@ fn rasterize_icon_rgba(data: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
         &mut pixmap.as_mut(),
     );
     let mut rgba = Vec::with_capacity((width * height * 4) as usize);
-    for pixel in pixmap.pixels() {
+    let mut ink = IconInk {
+        left: width as f32,
+        top: height as f32,
+        right: 0.0,
+        bottom: 0.0,
+    };
+    let mut any_ink = false;
+    for (index, pixel) in pixmap.pixels().iter().enumerate() {
         let a = pixel.alpha();
         if a == 0 {
             rgba.extend_from_slice(&[0, 0, 0, 0]);
@@ -586,9 +640,50 @@ fn rasterize_icon_rgba(data: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
                 unpremultiply(pixel.blue()),
                 a,
             ]);
+            let x = (index as u32 % width) as f32;
+            let y = (index as u32 / width) as f32;
+            ink.left = ink.left.min(x);
+            ink.top = ink.top.min(y);
+            ink.right = ink.right.max(x + 1.0);
+            ink.bottom = ink.bottom.max(y + 1.0);
+            any_ink = true;
         }
     }
-    Some((rgba, width, height))
+    if !any_ink {
+        ink = IconInk {
+            left: 0.0,
+            top: 0.0,
+            right: width as f32,
+            bottom: height as f32,
+        };
+    }
+    // Normalise the raster so the visible glyph, not the asset's transparent
+    // padding, is what a caller scales and centres. The longest ink side keeps
+    // the 16 px set's one-pixel inset (14/16 of the box), so a 32 px asset with
+    // a different margin still reads at the same visual size as the rest.
+    let content_w = (ink.right - ink.left).round().max(1.0) as u32;
+    let content_h = (ink.bottom - ink.top).round().max(1.0) as u32;
+    let inset = (content_w.max(content_h) as f32 / 0.875).ceil() as u32;
+    let side = inset.max(content_w).max(content_h);
+    let offset_x = (side - content_w) / 2;
+    let offset_y = (side - content_h) / 2;
+    let mut centred = vec![0u8; (side * side * 4) as usize];
+    for row in 0..content_h {
+        let src_x = (ink.left as u32) * 4;
+        let src_y = (ink.top as u32) + row;
+        let src_start = ((src_y * width) * 4 + src_x) as usize;
+        let src_end = src_start + (content_w * 4) as usize;
+        let dst_start = (((offset_y + row) * side + offset_x) * 4) as usize;
+        centred[dst_start..dst_start + (content_w * 4) as usize]
+            .copy_from_slice(&rgba[src_start..src_end]);
+    }
+    let ink = IconInk {
+        left: offset_x as f32,
+        top: offset_y as f32,
+        right: (offset_x + content_w) as f32,
+        bottom: (offset_y + content_h) as f32,
+    };
+    Some((centred, side, side, ink))
 }
 
 fn rasterize_icon(data: &[u8]) -> Option<(Vec<u8>, u32, u32)> {

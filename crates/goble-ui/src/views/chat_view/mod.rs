@@ -125,6 +125,10 @@ pub struct ChatView {
     /// App-owned per-message element cache, so unchanged rows are reused
     /// across frames instead of rebuilt while a turn streams.
     row_cache: Option<Rc<RefCell<crate::elements::ChatRowCache>>>,
+    /// The view that owns this transcript's rows in the shared row cache. The
+    /// app passes the pane id so a split showing the same conversation keeps
+    /// each pane's cached rows (and their text recording) separate.
+    row_cache_scope: u64,
     /// The live sub-agent records the tool-call rows read their status from,
     /// keyed by the id of the tool call that spawned each child; held by the
     /// app from S4's `chat:subagent_*` events and handed down every frame.
@@ -429,6 +433,7 @@ impl ChatView {
             history_status: crate::elements::HistoryLoadStatus::Idle,
             on_load_older: None,
             row_cache: None,
+            row_cache_scope: 0,
             sub_agents: HashMap::new(),
             sub_agent_model: String::new(),
             spinner_phase: 0.0,

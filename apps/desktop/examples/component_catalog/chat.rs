@@ -28,7 +28,8 @@ use flate2::write::ZlibEncoder;
 use flate2::Compression;
 use goble_core::harness::ToolCallStatus;
 use goble_ui::elements::chat_content::{
-    tool_fold_key, ChangedFile, ChangedFiles, ChatFragment, ChatPlan, ChatRole, PlanStep, ToolCall,
+    tool_fold_key, ChangedFile, ChangedFiles, ChatFragment, ChatPlan, ChatRole, PlanStep,
+    PlanStepStatus, ToolCall,
     ToolDisplayMode, WorkStep, WorkStepStatus, WorkThread,
 };
 use goble_ui::elements::chat_message_bubble::build_plan_card;
@@ -435,6 +436,55 @@ fn plan_card(app: &AppContext, plan: &ChatPlan, width: f32) -> Box<dyn Element> 
         Rc::new(RefCell::new(|_: String| {})),
     );
     constrain(card, width)
+}
+
+/// The real plan chain: the harness `update_plan` call in a message whose
+/// chain header states the progress. `open` seeds the app-owned run fold.
+fn plan_chain_bubble(app: &AppContext, plan: &ChatPlan, open: bool, width: f32) -> Box<dyn Element> {
+    let steps = plan
+        .steps
+        .iter()
+        .map(|step| {
+            serde_json::json!({
+                "step": step.content,
+                "status": match step.status {
+                    PlanStepStatus::Done => "completed",
+                    PlanStepStatus::InProgress => "in_progress",
+                    PlanStepStatus::Pending => "pending",
+                },
+            })
+        })
+        .collect::<Vec<_>>();
+    let arguments = serde_json::json!({
+        "explanation": plan.title,
+        "summary": plan.description,
+        "plan": steps,
+    })
+    .to_string();
+    let call = ToolCall {
+        id: plan.key.clone(),
+        name: "update_plan".to_string(),
+        arguments,
+        status: ToolCallStatus::Running,
+        result: None,
+        diff: None,
+    };
+    let key = format!("work-run:{}", plan.key);
+    let fold = if open {
+        HashMap::from([(key, ToolDisplayMode::Expanded)])
+    } else {
+        HashMap::new()
+    };
+    let started = (chrono::Utc::now() - chrono::Duration::seconds(134)).to_rfc3339();
+    let bubble = ChatMessageBubble::new(ChatRole::Assistant, Vec::new())
+        .with_tool_calls(vec![call])
+        .with_tool_fold(Rc::new(RefCell::new(fold)))
+        .with_work_span(Some(started), None)
+        .with_turn_running(true)
+        .with_animations(false)
+        .finish();
+    let _ = app;
+    constrain(bubble, width)
 }
 
 fn work_thread_bubble(app: &AppContext, thread: WorkThread, open: bool, width: f32) -> Box<dyn Element> {
@@ -995,34 +1045,34 @@ fn build_plan_pages(app: &AppContext, pages: &mut Vec<CatalogPage>) {
     let card = || plan_card(app, &plan_sample(), SPEC_WIDTH);
     pages.push(make_page(
         "plan-card",
-        "Plan · artifact card",
-        "Title + description",
-        "The plan artifact card the turn closes with: the real 16 pt glyph, title and description in one text column. It opens the plan's artifact entry; the step checklist is the separate work-thread block on the next two pages.",
+        "Plan · step card",
+        "Fit width · rows only",
+        "The card body is only the step rows: no title, description, status word or separator. It sizes to its longest step (max 560 pt) and stays left-aligned in the transcript; the chain header above owns the progress.",
         PLAN_SOURCES,
         app.theme.name,
-        GuideSpec::full("15 / 700 · 14 / 400")
-            .with_pad(14.0, 12.0)
+        GuideSpec::full("14 / 400")
+            .with_pad(12.0, 4.0)
             .with_edge()
-            .with_radius(12.0),
+            .with_radius(10.0),
         vec![
             bounds_metric("Measured plan card"),
-            metric("Radius", "12 pt"),
+            metric("Width", "content-fit · max 560 pt"),
+            metric("Radius", "10 pt"),
             metric("Border", "1 pt Border"),
-            metric("Padding", "14 horizontal · 12 vertical"),
-            metric("Icon", "16 pt · 8 pt gap"),
-            metric("Title", "15 pt / 700 · line 20"),
-            metric("Body", "14 pt / 400 · line-height 1.5"),
-            metric("Title → body", "6 pt"),
+            metric("Padding", "12 horizontal · 4 vertical"),
+            metric("Step text", "14 pt / 400 · line 22"),
+            metric("Status marks", "16 pt · gap 10"),
+            metric("Separators", "none"),
         ],
         card,
     ));
 
-    let collapsed = || work_thread_bubble(app, work_thread_sample(true), false, SPEC_WIDTH);
+    let collapsed = || plan_chain_bubble(app, &plan_sample(), false, SPEC_WIDTH);
     pages.push(make_page(
         "plan-checklist-collapsed",
-        "Plan · work checklist",
+        "Plan · chain header",
         "Collapsed · progress",
-        "The real step checklist folded to its header: elapsed time, disclosure chevron, live status mark and the done/total step count. This is the in-chat progress surface for a plan.",
+        "The real plan run folded to its chain header: elapsed time, disclosure chevron, live status mark and the done/total step count. Clicking the header toggles the step list; the progress stays visible when collapsed.",
         PLAN_SOURCES,
         app.theme.name,
         GuideSpec::full("14 / 400")
@@ -1032,20 +1082,19 @@ fn build_plan_pages(app: &AppContext, pages: &mut Vec<CatalogPage>) {
             bounds_metric("Measured lane band"),
             metric("Header type", "14 pt / 400 · line 22"),
             metric("Chevron", "12 pt"),
-            metric("Status mark", "15 pt · status-running or check"),
+            metric("Plan mark", "16 pt · spinner/circled check/empty circle"),
             metric("Progress", "14 pt / 500 Text"),
-            metric("Header padding", "4 pt vertical"),
-            metric("Controls", "whole row toggles the checklist"),
+            metric("Controls", "whole chain header toggles the step list"),
         ],
         collapsed,
     ));
 
-    let expanded = || work_thread_bubble(app, work_thread_sample(true), true, SPEC_WIDTH);
+    let expanded = || plan_chain_bubble(app, &plan_sample(), true, SPEC_WIDTH);
     pages.push(make_page(
         "plan-checklist-expanded",
-        "Plan · work checklist",
+        "Plan · steps expanded",
         "Expanded · step rows",
-        "Opening the checklist reveals the real step rows inside the 10 pt card casing: a 16 pt status mark, 14 pt text and 3 pt vertical row padding, separated by 1 pt rules.",
+        "Opening the chain header reveals only the real step rows, with no header, title, description or rules between them: done circled check, active spinner, pending empty circle, all in one 16 pt mark column.",
         PLAN_SOURCES,
         app.theme.name,
         GuideSpec::full("14 / 400")
@@ -1053,13 +1102,12 @@ fn build_plan_pages(app: &AppContext, pages: &mut Vec<CatalogPage>) {
             .with_edge(),
         vec![
             bounds_metric("Measured lane band"),
-            metric("Content width", "728 pt (760 − 2 × 16 band)"),
             metric("Card casing", "1 pt Border · radius 10"),
-            metric("Step row", "padding 14 / 3 · 22 pt line"),
-            metric("Status mark", "16 pt · gap 12"),
-            metric("Rules", "1 pt between rows"),
-            metric("Viewport cap", "300 pt, then scroll"),
-            metric("Marks", "done check · active bars · pending circle"),
+            metric("Card width", "content-fit · max 560 pt"),
+            metric("Step row", "padding 3 · 22 pt line"),
+            metric("Status mark", "16 pt · gap 10"),
+            metric("Rules", "none between rows"),
+            metric("Marks", "done circled check · active spinner · pending circle"),
         ],
         expanded,
     ));

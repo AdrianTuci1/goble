@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
+use super::plan_card::{build_plan_rows, build_plan_status_mark, plan_progress_label};
 use super::shimmer::shimmer_if;
 use super::tool_block_gesture::ToolBlockGesture;
 use crate::color::ColorU;
@@ -15,10 +16,11 @@ use crate::elements::{
     file_icon_name, resolve_inline_span, Chip, ConstrainedBox, Container, CrossAxisAlignment,
     EdgeInsets, Element, Empty, EventContext, Expanded, FileTypeIcon, Fill, Flex, HoverRow, Icon,
     InlineText, LayoutContext, MainAxisSize, Padding, PaintContext, Point, SizeConstraint,
-    TextSpan, TurnActivity,
+    Text, TextSpan, TurnActivity,
 };
 use crate::event::DispatchedEvent;
 use crate::geometry::{rectf, vec2f, RectF, Vector2F};
+use crate::platform::text_atlas::FontWeight;
 use crate::theme::{ColorToken, FontFamily, SpacingToken};
 use chrono::{DateTime, Utc};
 use goble_core::harness::{
@@ -1187,9 +1189,14 @@ fn format_work_duration(seconds: i64) -> String {
 }
 
 /// The app-owned key of the one "Worked for …" parent that owns a message's
-/// whole tool run.
-fn work_run_key(calls: &[ToolCall]) -> String {
-    format!("{WORK_RUN_KEY_PREFIX}{}", tool_fold_key(&calls[0], 0))
+/// whole tool run. A plan-only run is anchored by the plan's own key, so its
+/// open state survives every per-frame rebuild too.
+fn work_run_key(calls: &[ToolCall], plan: Option<&ChatPlan>) -> String {
+    let anchor = plan
+        .map(|plan| plan.key.clone())
+        .or_else(|| calls.first().map(|call| tool_fold_key(call, 0)))
+        .unwrap_or_default();
+    format!("{WORK_RUN_KEY_PREFIX}{anchor}")
 }
 
 /// Whether the run's parent is open. The parent has two states; anything but
@@ -1379,7 +1386,8 @@ pub(crate) fn tool_fold_targets(
     work_run: bool,
 ) -> Vec<ToolFoldTarget> {
     if work_run && !tool_calls.is_empty() {
-        let key = work_run_key(tool_calls);
+        let plan = ChatPlan::from_tool_calls(tool_calls);
+        let key = work_run_key(tool_calls, plan.as_ref());
         let open = fold.get(&key).copied() == Some(ToolDisplayMode::Expanded);
         let mut targets = vec![ToolFoldTarget::Group {
             key,
@@ -1654,6 +1662,7 @@ fn single_call_column(
 #[allow(clippy::too_many_arguments)]
 fn build_work_run_rows(
     tool_calls: &[ToolCall],
+    plan: Option<&ChatPlan>,
     fold: &Rc<RefCell<HashMap<String, ToolDisplayMode>>>,
     hover: &Rc<RefCell<Option<String>>>,
     sub_agents: &HashMap<String, SubAgentRow>,
@@ -1674,12 +1683,17 @@ fn build_work_run_rows(
     // may be writing the next one. The work row's default stays folded in both
     // states: compression is the reader's choice, not a completion effect.
     let running = turn_running || tool_calls.iter().any(member_running);
-    let key = work_run_key(tool_calls);
+    let key = work_run_key(tool_calls, plan);
     let open = !knowledge_work && work_run_open(fold, &key);
     let label = if knowledge_work {
         work_summary
             .map(str::to_string)
             .unwrap_or_else(|| work_parent_label(work_started_at, work_finished_at, running))
+    } else if tool_calls.is_empty() {
+        // A plan-only turn has no action to name; the parent row states the
+        // run itself (`Working for 9m` / `Worked for 9m`) beside the plan's
+        // progress.
+        work_parent_label(work_started_at, work_finished_at, running)
     } else {
         work_run_label(
             work_started_at,
@@ -1697,6 +1711,7 @@ fn build_work_run_rows(
         open,
         knowledge_work,
         failed,
+        plan,
         &key,
         fold,
         hover,
@@ -1712,6 +1727,17 @@ fn build_work_run_rows(
         .with_spacing(2.0)
         .with_child(header);
     if open {
+        // The plan is the first thing the run unfolds: its header is the run's
+        // header, and the rows have no title or description of their own.
+        if let Some(plan) = plan {
+            column = column.with_child(
+                Padding::new(
+                    build_plan_rows(plan, app),
+                    EdgeInsets::new(chat_typography::BODY_INDENT, 2.0, 0.0, 2.0),
+                )
+                .finish(),
+            );
+        }
         for phase in phase_spans(tool_calls) {
             let calls = phase.calls(tool_calls);
             let phase_key = phase_key(tool_calls, phase.start);
@@ -1850,6 +1876,7 @@ fn work_run_header(
     open: bool,
     knowledge_work: bool,
     failed: usize,
+    plan: Option<&ChatPlan>,
     key: &str,
     fold: &Rc<RefCell<HashMap<String, ToolDisplayMode>>>,
     hover: &Rc<RefCell<Option<String>>>,
@@ -1892,6 +1919,19 @@ fn work_run_header(
             .with_padding(crate::elements::EdgeInsets::uniform(0.0))
             .finish(),
         );
+        if let Some(plan) = plan {
+            // The progress is part of the chain header, so it stays readable
+            // when the run is collapsed: `Worked for 9m › ◐ 3/4 steps`.
+            row = row.with_child(build_plan_status_mark(plan, app)).with_child(
+                Text::new(plan_progress_label(plan))
+                    .with_font_family(chat_typography::chat_font(app))
+                    .with_font_size(TOOL_ROW_FONT_SIZE)
+                    .with_line_height(TOOL_ROW_LINE_HEIGHT)
+                    .with_weight(FontWeight::Medium)
+                    .with_theme_color(ColorToken::Text, app)
+                    .finish(),
+            );
+        }
     }
     let row = row.finish();
     let row = ConstrainedBox::new(row)
@@ -1981,6 +2021,7 @@ pub(super) fn build_live_chain_row(
 /// members, and a member the user opened stays visible without splitting it.
 pub(super) fn build_tool_call_rows(
     tool_calls: &[ToolCall],
+    plan: Option<&ChatPlan>,
     fold: &Rc<RefCell<HashMap<String, ToolDisplayMode>>>,
     hover: &Rc<RefCell<Option<String>>>,
     sub_agents: &HashMap<String, SubAgentRow>,
@@ -1998,8 +2039,8 @@ pub(super) fn build_tool_call_rows(
     app: &crate::elements::AppContext,
 ) -> Box<dyn Element> {
     // A plan call is the plan card's source, not a tool row: drawing it here
-    // would show the same work twice and put it inside the run the card is
-    // deliberately outside of.
+    // would show the same work twice. The plan is the run's first content,
+    // under the same header that states its progress.
     let visible: Vec<ToolCall> = tool_calls
         .iter()
         .filter(|call| !ChatPlan::is_plan_tool(&call.name))
@@ -2008,12 +2049,15 @@ pub(super) fn build_tool_call_rows(
     let tool_calls: &[ToolCall] = &visible;
     // A live turn always uses the three-level run, even before the first
     // persisted row stamps a span: the compact header is the live surface, and
-    // "Working…" is honest when the app has not observed the start yet.
-    if !tool_calls.is_empty()
-        && (work_started_at.is_some() || work_summary.is_some() || turn_running)
+    // "Working…" is honest when the app has not observed the start yet. A plan
+    // always opens the run, even when its only call was the plan update.
+    if plan.is_some()
+        || (!tool_calls.is_empty()
+            && (work_started_at.is_some() || work_summary.is_some() || turn_running))
     {
         return build_work_run_rows(
             tool_calls,
+            plan,
             fold,
             hover,
             sub_agents,

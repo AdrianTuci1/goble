@@ -6668,170 +6668,32 @@ fn a_running_turn_stays_compact_and_compresses_on_completion() {
     );
 }
 
-/// 1166/1167: the plan tool becomes its own checklist card with the title,
-/// live progress and every step's status. It updates as the plan is rewritten
-/// and it stays outside the collapsed "Worked for …" run after the turn
-/// completes.
+/// The plan is the first content of the tool chain: its progress lives on the
+/// chain header, its step list unfolds from that header, and the card carries
+/// no title, description, status words or separators of its own.
 #[test]
-fn the_plan_card_shows_its_steps_updates_live_and_survives_completion() {
-    use crate::elements::chat_content::ToolCall;
-    use crate::render::RenderCommand;
-    use crate::test_util::render_element;
-    use goble_core::harness::ToolCallStatus;
+fn the_plan_progress_lives_on_the_chain_header_and_unfolds_only_its_steps() {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::rc::Rc;
 
-    let app = AppContext::default();
-    let plan_call = |id: &str, arguments: &str| ToolCall {
-        id: id.to_string(),
-        name: "update_plan".to_string(),
-        arguments: arguments.to_string(),
-        status: ToolCallStatus::Finished,
-        result: None,
-        diff: None,
-    };
-    let render = |message: ChatMessage| -> Vec<String> {
-        let mut view = ChatView::new()
-            .without_composer()
-            .with_messages(vec![message])
-            .finish();
-        render_element(&mut view, vec2f(760.0, 700.0), &app)
-            .into_iter()
-            .filter_map(|command| match command {
-                RenderCommand::DrawText { text, .. } => Some(text),
-                _ => None,
-            })
-            .collect()
-    };
-
-    let first = ChatMessage::new(ChatRole::Assistant, Vec::new()).with_tool_calls(vec![
-        plan_call(
-            "p1",
-            r#"{"explanation":"Ship the plan card","plan":[{"step":"Parse the call","status":"completed"},{"step":"Render the card","status":"in_progress"},{"step":"Add tests","status":"pending"}]}"#,
-        ),
-    ]);
-    let first_texts = render(first.clone());
-    for expected in [
-        "Ship the plan card",
-        "1/3 · In progress",
-        "Parse the call",
-        "Render the card",
-        "Add tests",
-        "Done",
-        "In progress",
-        "Pending",
-    ] {
-        assert!(
-            first_texts.iter().any(|text| text == expected),
-            "the plan checklist draws {expected:?}: {first_texts:?}"
-        );
-    }
-    // The plan call itself is not drawn as a tool row inside the run.
-    assert!(
-        !first_texts
-            .iter()
-            .any(|text| text == "update_plan" || text == "Update plan"),
-        "the plan is the card, not a duplicated tool row: {first_texts:?}"
-    );
-
-    // A rewritten plan updates the same card (live update).
-    let updated = ChatMessage::new(ChatRole::Assistant, Vec::new()).with_tool_calls(vec![
-        plan_call(
-            "p2",
-            r#"{"explanation":"Ship the plan card","plan":[{"step":"Parse the call","status":"completed"},{"step":"Render the card","status":"completed"},{"step":"Add tests","status":"completed"}]}"#,
-        ),
-    ]);
-    let updated_texts = render(updated);
-    assert!(
-        updated_texts
-            .iter()
-            .any(|text| text == "Ship the plan card"),
-        "the card stays live as the plan is rewritten: {updated_texts:?}"
-    );
-    assert!(
-        updated_texts.iter().any(|text| text == "3/3 · Done"),
-        "the rewritten plan advances its progress: {updated_texts:?}"
-    );
-    assert!(
-        updated_texts.iter().any(|text| text == "Parse the call")
-            && updated_texts.iter().any(|text| text == "Add tests"),
-        "the live checklist keeps every rewritten step: {updated_texts:?}"
-    );
-
-    // Completed turn: the tool run is compressed, the plan card stays outside
-    // it with all statuses readable.
-    let completed = ChatMessage::new(ChatRole::Assistant, Vec::new())
-        .with_tool_calls(vec![
-            plan_call(
-                "p3",
-                r#"{"explanation":"Ship the plan card","plan":[{"step":"Parse the call","status":"completed"},{"step":"Render the card","status":"completed"}]}"#,
-            ),
-            ToolCall {
-                id: "r1".to_string(),
-                name: "read_file".to_string(),
-                arguments: r#"{"path":"src/a.rs"}"#.to_string(),
-                status: ToolCallStatus::Finished,
-                result: None,
-                diff: None,
-            },
-        ])
-        .with_work_run(
-            "Read 1 file.",
-            Some("2026-01-01T00:00:00Z".to_string()),
-            Some("2026-01-01T00:00:04Z".to_string()),
-        );
-    let completed_texts = render(completed);
-    assert!(
-        completed_texts
-            .iter()
-            .any(|text| text.starts_with("Read files")),
-        "the completed run is compressed to its final action: {completed_texts:?}"
-    );
-    assert!(
-        !completed_texts.iter().any(|text| text == "a.rs"),
-        "the compressed run hides its child rows: {completed_texts:?}"
-    );
-    assert!(
-        completed_texts
-            .iter()
-            .any(|text| text == "Ship the plan card"),
-        "the plan card remains after completion: {completed_texts:?}"
-    );
-    assert!(
-        completed_texts.iter().any(|text| text == "2/2 · Done"),
-        "the settled card keeps its real progress: {completed_texts:?}"
-    );
-    assert!(
-        completed_texts.iter().any(|text| text == "Parse the call"),
-        "the settled checklist survives the collapsed run: {completed_texts:?}"
-    );
-}
-
-/// 1411: a real turn shows the plan card while it is planning/executing — not
-/// only after completion and not only in a fixture. The card sits above the
-/// compact work header during the run, then settles with the completed turn.
-#[test]
-fn a_real_running_turn_shows_the_plan_above_the_compact_chain() {
-    use crate::elements::chat_content::ToolCall;
+    use crate::elements::chat_content::{ToolCall, ToolDisplayMode};
     use crate::elements::{TurnActivity, TurnStatus};
     use crate::render::RenderCommand;
     use crate::test_util::render_element;
     use goble_core::harness::ToolCallStatus;
 
     let app = AppContext::default();
-    let plan = ToolCall {
-        id: "plan-live".to_string(),
+    let plan_call = ToolCall {
+        id: "p1".to_string(),
         name: "update_plan".to_string(),
-        arguments: r#"{"explanation":"Ship the plan card","plan":[
-            {"step":"Parse the call","status":"completed"},
-            {"step":"Render the card","status":"in_progress"},
-            {"step":"Add tests","status":"pending"}
-        ]}"#
-        .to_string(),
+        arguments: r#"{"explanation":"Ship the plan card","summary":"The old description must not be drawn above the steps.","plan":[{"step":"Parse the call","status":"completed"},{"step":"Render the card","status":"in_progress"},{"step":"Add tests","status":"pending"}]}"#.to_string(),
         status: ToolCallStatus::Running,
         result: None,
         diff: None,
     };
-    let read = ToolCall {
-        id: "read-live".to_string(),
+    let read_call = ToolCall {
+        id: "r1".to_string(),
         name: "read_file".to_string(),
         arguments: r#"{"path":"src/plan.rs"}"#.to_string(),
         status: ToolCallStatus::Running,
@@ -6840,85 +6702,331 @@ fn a_real_running_turn_shows_the_plan_above_the_compact_chain() {
     };
     let started = chrono::Utc::now().to_rfc3339();
     let message = ChatMessage::new(ChatRole::Assistant, Vec::new())
-        .with_tool_calls(vec![plan, read])
-        .with_work_run("Explored 1 file.", Some(started.clone()), None);
-    let commands = |message: ChatMessage, status: TurnStatus| {
+        .with_tool_calls(vec![plan_call, read_call])
+        .with_work_run("Read 1 file.", Some(started), None);
+
+    let render = |open: bool, status: TurnStatus| -> Vec<RenderCommand> {
+        let fold = if open {
+            HashMap::from([(
+                "work-run:p1".to_string(),
+                ToolDisplayMode::Expanded,
+            )])
+        } else {
+            HashMap::new()
+        };
         let mut view = ChatView::new()
             .without_composer()
-            .with_messages(vec![message])
+            .with_messages(vec![message.clone()])
+            .with_tool_fold(Rc::new(RefCell::new(fold)))
             .with_turn_status(status)
+            .finish();
+        render_element(&mut view, vec2f(760.0, 700.0), &app)
+    };
+    let texts = |commands: &[RenderCommand]| -> Vec<String> {
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+
+    let running = render(
+        false,
+        TurnStatus::busy(TurnActivity::Responding, None, 1),
+    );
+    let collapsed = texts(&running);
+    assert!(
+        collapsed.iter().any(|text| text.starts_with("Reading files")),
+        "the header still names the live action: {collapsed:?}"
+    );
+    assert!(
+        collapsed.iter().any(|text| text == "1/3 steps"),
+        "the chain header states the plan progress: {collapsed:?}"
+    );
+    for hidden in [
+        "Parse the call",
+        "Render the card",
+        "Add tests",
+        "Ship the plan card",
+        "The old description must not be drawn above the steps.",
+        "Done",
+        "In progress",
+        "Pending",
+    ] {
+        assert!(
+            !collapsed.iter().any(|text| text == hidden),
+            "the collapsed run hides the plan body and duplicated title: {hidden:?} in {collapsed:?}"
+        );
+    }
+    assert!(
+        running.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawIcon { name, .. } if name == "status-running"
+        )),
+        "the header carries the plan's running mark: {running:?}"
+    );
+
+    let expanded = render(
+        true,
+        TurnStatus::busy(TurnActivity::Responding, None, 1),
+    );
+    let open = texts(&expanded);
+    for step in ["Parse the call", "Render the card", "Add tests"] {
+        assert!(
+            open.iter().any(|text| text == step),
+            "the opened chain draws {step:?}: {open:?}"
+        );
+    }
+    for absent in [
+        "Ship the plan card",
+        "The old description must not be drawn above the steps.",
+        "Done",
+        "In progress",
+        "Pending",
+    ] {
+        assert!(
+            !open.iter().any(|text| text == absent),
+            "the opened card has no duplicated title/description/status word: {absent:?} in {open:?}"
+        );
+    }
+    assert_eq!(
+        open.iter().filter(|text| *text == "1/3 steps").count(),
+        1,
+        "the progress stays on the chain header when open: {open:?}"
+    );
+}
+
+/// Completion keeps the plan on the same chain header: the run compresses and
+/// the progress (`2/2 steps`) stays readable, with the step list behind the
+/// same disclosure.
+#[test]
+fn a_completed_plan_keeps_its_progress_on_the_collapsed_chain_header() {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::rc::Rc;
+
+    use crate::elements::chat_content::{ToolCall, ToolDisplayMode};
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+    use goble_core::harness::ToolCallStatus;
+
+    let app = AppContext::default();
+    let plan = ToolCall {
+        id: "p2".to_string(),
+        name: "update_plan".to_string(),
+        arguments: r#"{"explanation":"Ship the plan card","plan":[{"step":"Parse the call","status":"completed"},{"step":"Render the card","status":"completed"}]}"#.to_string(),
+        status: ToolCallStatus::Finished,
+        result: None,
+        diff: None,
+    };
+    let read = ToolCall {
+        id: "r2".to_string(),
+        name: "read_file".to_string(),
+        arguments: r#"{"path":"src/plan.rs"}"#.to_string(),
+        status: ToolCallStatus::Finished,
+        result: None,
+        diff: None,
+    };
+    let message = ChatMessage::new(ChatRole::Assistant, Vec::new())
+        .with_tool_calls(vec![plan, read])
+        .with_work_run(
+            "Read 1 file.",
+            Some("2026-01-01T00:00:00Z".to_string()),
+            Some("2026-01-01T00:00:38Z".to_string()),
+        );
+    let render = |open: bool| -> Vec<RenderCommand> {
+        let fold = if open {
+            HashMap::from([(
+                "work-run:p2".to_string(),
+                ToolDisplayMode::Expanded,
+            )])
+        } else {
+            HashMap::new()
+        };
+        let mut view = ChatView::new()
+            .without_composer()
+            .with_messages(vec![message.clone()])
+            .with_tool_fold(Rc::new(RefCell::new(fold)))
             .finish();
         render_element(&mut view, vec2f(720.0, 700.0), &app)
     };
-    let text_origin = |commands: &[RenderCommand], needle: &str| {
-        commands.iter().find_map(|command| match command {
-            RenderCommand::DrawText { text, origin, .. } if text == needle => Some(*origin),
-            _ => None,
-        })
+    let texts = |commands: &[RenderCommand]| -> Vec<String> {
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
     };
 
-    let running = commands(
-        message.clone(),
-        TurnStatus::busy(TurnActivity::Responding, None, 1),
-    );
-    let texts: Vec<&str> = running
-        .iter()
-        .filter_map(|command| match command {
-            RenderCommand::DrawText { text, .. } => Some(text.as_str()),
-            _ => None,
-        })
-        .collect();
+    let collapsed = texts(&render(false));
     assert!(
-        texts.iter().any(|text| *text == "Ship the plan card"),
-        "the live planning turn draws the real plan card: {texts:?}"
-    );
-    let plan_y = text_origin(&running, "Ship the plan card")
-        .expect("the card title")
-        .y;
-    let header_y = running
-        .iter()
-        .find_map(|command| match command {
-            RenderCommand::DrawText { text, origin, .. } if text.starts_with("Reading files") => {
-                Some(origin.y)
-            }
-            _ => None,
-        })
-        .expect("the compact work header follows the live action");
-    assert!(
-        plan_y < header_y,
-        "the plan card sits above the compact chain while the turn runs: {plan_y} against {header_y}"
+        collapsed
+            .iter()
+            .any(|text| text.starts_with("Read files") || text.starts_with("Worked for")),
+        "the settled run states its chain label and span: {collapsed:?}"
     );
     assert!(
-        !texts.iter().any(|text| *text == "src/plan.rs"),
-        "the live chain stays collapsed under the plan: {texts:?}"
+        collapsed.iter().any(|text| text == "2/2 steps"),
+        "the settled header keeps the plan progress: {collapsed:?}"
+    );
+    assert!(
+        !collapsed.iter().any(|text| text == "Parse the call"),
+        "the settled run stays collapsed: {collapsed:?}"
     );
 
-    let mut settled = message;
-    for call in &mut settled.tool_calls {
-        if call.name == "read_file" {
-            call.status = ToolCallStatus::Finished;
-        }
-    }
-    settled.work_finished_at = Some(chrono::Utc::now().to_rfc3339());
-    let completed = commands(settled, TurnStatus::Idle);
-    let completed_texts: Vec<&str> = completed
-        .iter()
-        .filter_map(|command| match command {
-            RenderCommand::DrawText { text, .. } => Some(text.as_str()),
-            _ => None,
-        })
-        .collect();
+    let open = texts(&render(true));
     assert!(
-        completed_texts
-            .iter()
-            .any(|text| *text == "Ship the plan card"),
-        "the plan card settles with the completed turn: {completed_texts:?}"
+        open.iter().any(|text| text == "Parse the call")
+            && open.iter().any(|text| text == "Render the card"),
+        "the settled plan unfolds from the chain header: {open:?}"
+    );
+    assert_eq!(
+        open.iter().filter(|text| *text == "2/2 steps").count(),
+        1,
+        "the progress stays on the chain header: {open:?}"
     );
     assert!(
-        completed_texts
+        !open.iter().any(|text| text == "Ship the plan card"),
+        "the duplicated plan title is gone: {open:?}"
+    );
+}
+
+/// A turn whose only tool call is `update_plan` still owns the chain header: it
+/// is not a detached card and it is not lost when the turn settles.
+#[test]
+fn a_plan_only_turn_still_draws_the_chain_header_progress() {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::rc::Rc;
+
+    use crate::elements::chat_content::{ToolCall, ToolDisplayMode};
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+    use goble_core::harness::ToolCallStatus;
+
+    let app = AppContext::default();
+    let plan = ToolCall {
+        id: "p3".to_string(),
+        name: "update_plan".to_string(),
+        arguments: r#"{"plan":[{"step":"The only step","status":"completed"}]}"#.to_string(),
+        status: ToolCallStatus::Finished,
+        result: None,
+        diff: None,
+    };
+    let message = ChatMessage::new(ChatRole::Assistant, Vec::new())
+        .with_tool_calls(vec![plan])
+        .with_work_run(
+            String::new(),
+            Some("2026-01-01T00:00:00Z".to_string()),
+            Some("2026-01-01T00:00:04Z".to_string()),
+        );
+    let render = |open: bool| -> Vec<RenderCommand> {
+        let fold = if open {
+            HashMap::from([(
+                "work-run:p3".to_string(),
+                ToolDisplayMode::Expanded,
+            )])
+        } else {
+            HashMap::new()
+        };
+        let mut view = ChatView::new()
+            .without_composer()
+            .with_messages(vec![message.clone()])
+            .with_tool_fold(Rc::new(RefCell::new(fold)))
+            .finish();
+        render_element(&mut view, vec2f(640.0, 500.0), &app)
+    };
+    let texts = |commands: &[RenderCommand]| -> Vec<String> {
+        commands
             .iter()
-            .any(|text| text.starts_with("Read files")),
-        "the settled run is compressed to its final action: {completed_texts:?}"
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let collapsed = texts(&render(false));
+    assert!(
+        collapsed.iter().any(|text| text == "1/1 steps"),
+        "the plan-only turn's header states progress: {collapsed:?}"
+    );
+    assert!(
+        collapsed.iter().any(|text| text.starts_with("Worked")),
+        "the chain label survives a plan-only turn: {collapsed:?}"
+    );
+    assert!(
+        !collapsed.iter().any(|text| text == "The only step"),
+        "the plan-only chain starts collapsed: {collapsed:?}"
+    );
+    let open = texts(&render(true));
+    assert!(
+        open.iter().any(|text| text == "The only step"),
+        "the plan-only chain still unfolds its step: {open:?}"
+    );
+}
+
+/// The card sizes to its content: wide it stops short of the chat lane, and
+/// narrow it shrinks to the width the pane actually has.
+#[test]
+fn the_plan_card_fits_its_content_in_a_wide_and_a_narrow_chat() {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::rc::Rc;
+
+    use crate::elements::chat_content::{ToolCall, ToolDisplayMode};
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+    use goble_core::harness::ToolCallStatus;
+
+    let app = AppContext::default();
+    let plan = ToolCall {
+        id: "p4".to_string(),
+        name: "update_plan".to_string(),
+        arguments: r#"{"plan":[{"step":"A deliberately long plan step that cannot possibly fit on one line inside a narrow chat pane","status":"in_progress"}]}"#.to_string(),
+        status: ToolCallStatus::Running,
+        result: None,
+        diff: None,
+    };
+    let started = chrono::Utc::now().to_rfc3339();
+    let message = ChatMessage::new(ChatRole::Assistant, Vec::new())
+        .with_tool_calls(vec![plan])
+        .with_work_run(String::new(), Some(started), None);
+    let card_width = |width: f32| -> f32 {
+        let fold = HashMap::from([(
+            "work-run:p4".to_string(),
+            ToolDisplayMode::Expanded,
+        )]);
+        let mut view = ChatView::new()
+            .without_composer()
+            .with_messages(vec![message.clone()])
+            .with_tool_fold(Rc::new(RefCell::new(fold)))
+            .finish();
+        let commands = render_element(&mut view, vec2f(width, 500.0), &app);
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::StrokeRect {
+                    rect,
+                    corner_radius,
+                    ..
+                } if (*corner_radius - 10.0).abs() < 0.1 => Some(rect.width()),
+                _ => None,
+            })
+            .expect("the plan card casing")
+    };
+    let wide = card_width(760.0);
+    let narrow = card_width(320.0);
+    assert!(
+        wide < 650.0,
+        "the wide chat does not draw a full-width plan block: {wide}"
+    );
+    assert!(
+        narrow < wide && narrow <= 320.0,
+        "the narrow chat shrinks the card: wide {wide}, narrow {narrow}"
     );
 }
 

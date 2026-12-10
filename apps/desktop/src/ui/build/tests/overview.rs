@@ -377,11 +377,11 @@ fn artifacts_list_real_markdown_last_four_in_overview_and_rail() {
     }
 }
 
-/// 1166/1167: a plan tool call is listed in the side panel's Artifacts
-/// section as well as drawn as its own chat checklist card: the card and the
-/// artifact row state the same live progress and steps.
+/// A plan tool call is listed in the side panel's Artifacts section as well as
+/// drawn on its conversation's chain header: the header and the artifact row
+/// state the same live progress, and the steps unfold from that header.
 #[test]
-fn a_plan_is_listed_in_the_side_panel_artifacts_section_and_drawn_as_a_card() {
+fn a_plan_is_listed_in_the_side_panel_artifacts_section_and_drawn_on_the_chain_header() {
     let mut app = AppContext::default();
     let (mut root, state, dir, desktop) = app_root_for_with_desktop(&app);
     let (chat_id, _workspace) = seed_artifact_conversation(
@@ -420,12 +420,9 @@ fn a_plan_is_listed_in_the_side_panel_artifacts_section_and_drawn_as_a_card() {
     let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
     let texts = drawn_texts(&commands);
     for expected in [
-        // The chat card draws its title, live progress and step checklist.
-        "Ship the plan card",
-        "1/3 · In progress",
-        "Record the plan",
-        "Render the card",
-        "Add tests",
+        // The chat chain header states the plan's progress; the card itself is
+        // the step list behind that header, not a duplicated title block.
+        "1/3 steps",
         // The Artifacts row's own progress suffix and the document.
         "1/3",
         "Release notes",

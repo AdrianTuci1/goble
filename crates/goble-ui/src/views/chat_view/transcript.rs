@@ -2018,7 +2018,6 @@ impl ChatView {
                         }
                     });
                 if let Some(open) = self.on_open_artifact.clone() {
-                    bubble = bubble.with_on_open_plan(move |path| (open.borrow_mut())(path));
                 }
                 if self.transcript_selection.is_some() {
                     bubble = bubble.with_text_selection(self.text_recording.clone());
@@ -2168,22 +2167,6 @@ impl ChatView {
                 let on_open = self.on_open_artifact.clone().unwrap_or_else(|| {
                     Rc::new(RefCell::new(|_: String| {})) as Rc<RefCell<dyn FnMut(String)>>
                 });
-                // The plan closes the turn between the final answer and the
-                // files-changed card: it is not part of the collapsed run.
-                if let Some(plan) = turn_messages
-                    .iter()
-                    .rev()
-                    .find_map(|message| message.plan.clone())
-                {
-                    closing = closing.with_child(
-                        crate::elements::chat_message_bubble::plan_card::build_plan_card(
-                            app,
-                            &plan,
-                            Rc::clone(&on_open),
-                        ),
-                    );
-                    has_closing = true;
-                }
                 for artifact in &turn_artifacts {
                     closing =
                         closing.with_child(build_artifact_card(app, artifact, Rc::clone(&on_open)));

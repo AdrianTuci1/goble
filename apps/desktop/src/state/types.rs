@@ -281,6 +281,49 @@ pub struct PaneWorkItem {
     pub description: String,
 }
 
+/// One background task the terminal rail and the Background Task Output tab
+/// list: a tool call the pane started, whether it is still running or has
+/// finished. The record keeps the call's own output so the output tab can show
+/// what a finished run produced instead of only naming it.
+///
+/// Running rows are derived from the pane's in-flight calls on every frame;
+/// finished rows are kept here after the call leaves that map, because the
+/// live map deliberately holds only work that has not ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BackgroundTaskRecord {
+    /// The tool call id, which is the stable row key and the task output
+    /// selection.
+    pub id: String,
+    /// The one-line name the row draws, phrased by the call's tool family.
+    pub description: String,
+    /// The call's lifecycle: `Running` for live work, `Finished`/`Error` once
+    /// it has ended.
+    pub status: ToolCallStatus,
+    /// The call's own output/result text. Empty while a call has produced
+    /// nothing yet.
+    pub output: String,
+    /// How long the call has run so far, or how long it took once finished.
+    /// `None` when the app never observed the start.
+    pub elapsed: Option<Duration>,
+}
+
+impl BackgroundTaskRecord {
+    /// Whether the task is still running.
+    pub fn is_running(&self) -> bool {
+        self.status == ToolCallStatus::Running
+    }
+
+    /// The status word the row states beside the name.
+    pub fn status_label(&self) -> &'static str {
+        match self.status {
+            ToolCallStatus::Running => "Running",
+            ToolCallStatus::Finished => "Completed",
+            ToolCallStatus::Error => "Failed",
+            ToolCallStatus::Pending => "Pending",
+        }
+    }
+}
+
 /// One question the user asked in the side-panel Agent conversation.
 ///
 /// The Side Question tab is a real conversation of its own ([`SIDE_AGENT_PANE_ID`]),
@@ -488,6 +531,11 @@ pub struct PaneRuntime {
     /// The work dock's task rows read their elapsed time from this; a call the
     /// app did not observe starting has no entry and states no elapsed time.
     pub in_flight_since: HashMap<String, std::time::Instant>,
+    /// Background tasks that have finished, newest first, with their output
+    /// and measured duration. A task is moved here when its `chat:tool` event
+    /// stops running, so the terminal rail can still list a completed run and
+    /// its output after the live in-flight map has dropped it.
+    pub task_history: Vec<BackgroundTaskRecord>,
     /// When this pane's work dock first drew live work. The dock's spinner
     /// advances from it, so a child that outlives the turn still turns.
     pub work_started_at: Option<std::time::Instant>,

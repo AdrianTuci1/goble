@@ -286,6 +286,12 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ShellBindings {
                 SideTabAction::ToggleRail => {
                     state.side_rail_open = !state.side_rail_open;
                 }
+                SideTabAction::SelectTerminal(pane_id) => {
+                    state.select_side_terminal(pane_id);
+                }
+                SideTabAction::OpenTaskOutput(task_id) => {
+                    state.open_side_task_output(task_id);
+                }
                 SideTabAction::Reorder(from, to) => state.reorder_side_tab(from, to),
                 SideTabAction::ContinueSideQuestion => {
                     if state
@@ -305,17 +311,12 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ShellBindings {
                     state.insert_side_question_into_main();
                 }
             }
-            // The Terminal tab mounts the live grid: make sure the active
-            // pane's PTY exists before that surface reads it (the dock starts
-            // it on open; a tab can be opened without the dock).
+            // The Terminal tab mounts the live grid: make sure its one
+            // attached terminal exists before that surface reads it. The
+            // attachment is remembered, so re-opening the tab focuses the
+            // same shell instead of starting another.
             if state.active_side_tab_kind() == crate::state::SideTabKind::Terminal {
-                let pane_id = state.active_pane_id;
-                let cwd = state
-                    .pane_sessions
-                    .get(&pane_id)
-                    .map(|session| session.path.clone())
-                    .unwrap_or_default();
-                state.terminal.borrow_mut().ensure_session(pane_id, &cwd);
+                state.ensure_side_terminal();
             }
             if let Some(desktop) = desktop_side_tab.as_deref() {
                 state.persist_current_side_panel(desktop);

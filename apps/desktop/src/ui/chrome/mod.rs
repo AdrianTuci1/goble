@@ -389,14 +389,27 @@ pub fn build_side_panel(
                 )
             }
             SideTabKind::Terminal => {
+                // IC: the tab mounts the one terminal it is attached to, not
+                // whichever pane happens to be active. The attachment is
+                // chosen once from an existing session (see
+                // `ensure_side_terminal`), so focusing Terminal repeatedly
+                // keeps drawing the same shell.
+                let pane_id = state.side_terminal_pane;
                 let cwd = state
                     .pane_chat
-                    .get(&active)
+                    .get(&pane_id)
                     .map(|pane| pane.composer_path.clone())
                     .filter(|cwd| !cwd.trim().is_empty())
+                    .or_else(|| {
+                        state
+                            .pane_chat
+                            .get(&active)
+                            .map(|pane| pane.composer_path.clone())
+                            .filter(|cwd| !cwd.trim().is_empty())
+                    })
                     .unwrap_or_else(|| state.composer_path.clone());
                 let grid = crate::ui::terminal::build_terminal_dock(
-                    app, state, actions, active, cwd, true,
+                    app, state, actions, pane_id, cwd, true,
                 );
                 if state.side_rail_open {
                     side_body_with_rail(app, state, actions, grid)

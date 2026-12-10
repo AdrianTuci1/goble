@@ -790,6 +790,17 @@ impl RootView {
                 .map(|&pane_id| (pane_id, s.pane_live_work(pane_id)))
                 .filter(|(_, items)| !items.is_empty())
                 .collect();
+            // The terminal rail needs the finished runs too, so it reads a
+            // separate per-pane list that keeps completed tasks and output.
+            let pane_background_tasks: HashMap<u64, Vec<crate::state::BackgroundTaskRecord>> = s
+                .pane_runtime
+                .keys()
+                .map(|&pane_id| (pane_id, s.pane_background_tasks(pane_id)))
+                .filter(|(_, tasks)| !tasks.is_empty())
+                .collect();
+            let side_terminal_pane = s.side_terminal_pane_id();
+            let side_terminal_ids = s.side_terminal_ids();
+            let side_task_output = s.side_task_output.clone();
             // The panes a lifted pane can be dropped on are the ones this frame
             // draws: the live registry is cleared and rebuilt by the paint that
             // follows. This copy is the frame before, and it is what a pane's
@@ -860,6 +871,10 @@ impl RootView {
                 live_work_count: live_work.work_count(),
                 live_work_phase: live_work.spinner_phase(),
                 pane_live_work,
+                pane_background_tasks,
+                side_terminal_pane,
+                side_terminal_ids,
+                side_task_output,
                 auto_approve: s.auto_approve,
                 agent_teamwork: s.agent_teamwork,
                 approval_mode: s.approval_mode,

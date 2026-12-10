@@ -4,32 +4,65 @@ use super::controls::{
 };
 use super::*;
 
+/// The text the Background Task Output tab copies: the selected run's own
+/// output, or every run's output when nothing is selected. A task that has not
+/// produced output yet falls back to its name, so the copy is never empty for
+/// a task that exists.
 pub(super) fn task_output_text(state: &UiSnapshot) -> String {
-    state
-        .pane_live_work
-        .get(&state.active_pane_id)
-        .map(|items| {
-            items
-                .iter()
-                .map(|item| item.description.clone())
-                .collect::<Vec<_>>()
-                .join("\n")
-        })
-        .unwrap_or_default()
-}
-
-/// AF: the Task Output body as a monospace, line-numbered code view.
-pub(super) fn task_output_view(app: &AppContext, state: &UiSnapshot) -> Box<dyn Element> {
-    let items = state
-        .pane_live_work
+    let tasks = state
+        .pane_background_tasks
         .get(&state.active_pane_id)
         .cloned()
         .unwrap_or_default();
+    if tasks.is_empty() {
+        return String::new();
+    }
+    let selected = state
+        .side_task_output
+        .as_deref()
+        .and_then(|id| tasks.iter().find(|task| task.id == id));
+    match selected {
+        Some(task) => output_text(task),
+        None => tasks
+            .iter()
+            .map(output_text)
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n"),
+    }
+}
+
+/// One task's output, or its name when the run produced no text.
+fn output_text(task: &crate::state::BackgroundTaskRecord) -> String {
+    if task.output.trim().is_empty() {
+        task.description.clone()
+    } else {
+        task.output.clone()
+    }
+}
+
+/// The one task the output tab draws: the rail's selected run, or the newest
+/// run when nothing is selected.
+fn selected_task(state: &UiSnapshot) -> Option<&crate::state::BackgroundTaskRecord> {
+    let tasks = state.pane_background_tasks.get(&state.active_pane_id)?;
+    state
+        .side_task_output
+        .as_deref()
+        .and_then(|id| tasks.iter().find(|task| task.id == id))
+        .or_else(|| tasks.first())
+}
+
+/// AF/IC: the Background Task Output body. The top line names the run and
+/// states its status and measured time; the body is the run's own output as a
+/// monospace, line-numbered code view. A finished task keeps its output after
+/// the run leaves the live in-flight set.
+pub(super) fn task_output_view(app: &AppContext, state: &UiSnapshot) -> Box<dyn Element> {
+    let task = selected_task(state);
     let mut column = Flex::column()
         .with_main_axis_size(MainAxisSize::Min)
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .with_spacing(2.0);
-    if items.is_empty() {
+        .with_spacing(8.0);
+    let Some(task) = task else {
         column = column.with_child(
             Text::new("No task output")
                 .with_font_family(FontFamily::Mono)
@@ -37,38 +70,73 @@ pub(super) fn task_output_view(app: &AppContext, state: &UiSnapshot) -> Box<dyn 
                 .with_theme_color(ColorToken::Muted, app)
                 .finish(),
         );
+        return Scrollable::new(
+            Container::new(column.finish())
+                .with_padding(EdgeInsets::uniform(10.0))
+                .finish(),
+            Axis::Vertical,
+        )
+        .finish();
+    };
+    // The run's own name, then its status and measured time. The name is the
+    // same line the rail's row draws, so the output can never be mistaken for
+    // a different task's.
+    column = column.with_child(
+        Text::new(format!(
+            "{} · {}{}",
+            task.description,
+            task.status_label(),
+            task.elapsed
+                .map(|elapsed| format!(
+                    " · {}",
+                    goble_ui::elements::chat_content::format_elapsed(elapsed)
+                ))
+                .unwrap_or_default()
+        ))
+        .with_font_size(11.0)
+        .with_theme_color(ColorToken::Muted, app)
+        .with_max_lines(1)
+        .finish(),
+    );
+    let lines: Vec<&str> = if task.output.trim().is_empty() {
+        if task.is_running() {
+            vec!["No output yet"]
+        } else {
+            vec!["No output captured"]
+        }
     } else {
-        for (index, item) in items.iter().enumerate() {
-            column = column.with_child(
-                Flex::row()
-                    .with_main_axis_size(MainAxisSize::Max)
-                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                    .with_spacing(10.0)
-                    .with_child(
-                        ConstrainedBox::new(
-                            Text::new(format!("{}", index + 1))
-                                .with_font_family(FontFamily::Mono)
-                                .with_font_size(11.0)
-                                .with_theme_color(ColorToken::Muted, app)
-                                .finish(),
-                        )
-                        .with_width(28.0)
-                        .finish(),
+        task.output.lines().collect()
+    };
+    for (index, line) in lines.iter().enumerate() {
+        column = column.with_child(
+            Flex::row()
+                .with_main_axis_size(MainAxisSize::Max)
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_spacing(10.0)
+                .with_child(
+                    ConstrainedBox::new(
+                        Text::new(format!("{}", index + 1))
+                            .with_font_family(FontFamily::Mono)
+                            .with_font_size(11.0)
+                            .with_theme_color(ColorToken::Muted, app)
+                            .finish(),
                     )
-                    .with_child(
-                        Expanded::new(
-                            Text::new(item.description.clone())
-                                .with_font_family(FontFamily::Mono)
-                                .with_font_size(11.5)
-                                .with_theme_color(ColorToken::Text, app)
-                                .with_max_lines(1)
-                                .finish(),
-                        )
-                        .finish(),
+                    .with_width(28.0)
+                    .finish(),
+                )
+                .with_child(
+                    Expanded::new(
+                        Text::new((*line).to_string())
+                            .with_font_family(FontFamily::Mono)
+                            .with_font_size(11.5)
+                            .with_theme_color(ColorToken::Text, app)
+                            .with_max_lines(1)
+                            .finish(),
                     )
                     .finish(),
-            );
-        }
+                )
+                .finish(),
+        );
     }
     Scrollable::new(
         Container::new(column.finish())
@@ -108,20 +176,31 @@ pub(super) fn side_body_with_rail(
         .finish()
 }
 
+/// The terminal panes the active space's tree explicitly holds. These are the
+/// only sessions the rail may list besides the panel's own terminal: a dock or
+/// another space's shell is not a second terminal the panel asked for.
+fn active_terminal_leaf_ids(state: &UiSnapshot) -> Vec<u64> {
+    let Some(space) = state.spaces.get(state.active_space) else {
+        return Vec::new();
+    };
+    let mut ids = Vec::new();
+    crate::state::collect_leaf_pane_ids(&space.root, &mut ids);
+    ids.retain(|id| space.root.leaf_kind(*id) == Some(&PaneKind::Terminal));
+    ids
+}
+
 pub(super) fn side_tasks_rail(
     app: &AppContext,
     state: &UiSnapshot,
     actions: &UiActions,
 ) -> Box<dyn Element> {
-    let terminal_ids: Vec<u64> = {
-        let sessions = state.terminal.borrow();
-        let mut ids: Vec<u64> = sessions.sessions.keys().copied().collect();
-        ids.sort_unstable();
-        ids
-    };
+    // IC: exactly the panel's one attached terminal, plus any terminal panes
+    // the active space explicitly holds. Re-opening Terminal cannot grow this
+    // list, and a second entry exists only when the user made a terminal pane.
+    let terminal_ids = state.side_terminal_ids.clone();
     let active_index = terminal_ids
         .iter()
-        .position(|id| *id == state.active_pane_id)
+        .position(|id| *id == state.side_terminal_pane)
         .unwrap_or(0);
     let previous = terminal_ids
         .get(
@@ -133,7 +212,7 @@ pub(super) fn side_tasks_rail(
     let next = terminal_ids
         .get((active_index + 1) % terminal_ids.len().max(1))
         .copied();
-    let activate = actions.on_pane_activate.clone();
+    let on_side = actions.on_side_tab.clone();
     let prev_button = TopbarButton::new(
         Icon::new("chevron-up")
             .with_size(12.0)
@@ -143,11 +222,11 @@ pub(super) fn side_tasks_rail(
     .with_size(20.0)
     .with_on_click(move || {
         if let Some(id) = previous {
-            (activate.borrow_mut())(id);
+            (on_side.borrow_mut())(SideTabAction::SelectTerminal(id));
         }
     })
     .finish();
-    let activate_next = actions.on_pane_activate.clone();
+    let on_side = actions.on_side_tab.clone();
     let next_button = TopbarButton::new(
         Icon::new("chevron-down")
             .with_size(12.0)
@@ -157,11 +236,11 @@ pub(super) fn side_tasks_rail(
     .with_size(20.0)
     .with_on_click(move || {
         if let Some(id) = next {
-            (activate_next.borrow_mut())(id);
+            (on_side.borrow_mut())(SideTabAction::SelectTerminal(id));
         }
     })
     .finish();
-    let mut header = Flex::row()
+    let header = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_child(muted_line(app, "Terminals"))
@@ -174,34 +253,16 @@ pub(super) fn side_tasks_rail(
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
         .with_spacing(1.0)
         .with_child(header);
-    for (index, id) in terminal_ids.iter().enumerate() {
+    let leaf_ids = active_terminal_leaf_ids(state);
+    for id in &terminal_ids {
         let title = state
             .pane_titles
             .get(id)
             .cloned()
             .unwrap_or_else(|| "Terminal".to_string());
-        let on_activate = actions.on_pane_activate.clone();
-        let activate_id = *id;
-        let on_close = actions.on_close_pane.clone();
-        let on_close_activate = actions.on_pane_activate.clone();
-        let close = Tooltip::new(
-            TopbarButton::new(
-                Icon::new("x")
-                    .with_size(10.0)
-                    .with_theme_color(ColorToken::Muted, app)
-                    .finish(),
-            )
-            .with_size(18.0)
-            .with_on_click(move || {
-                (on_close_activate.borrow_mut())(activate_id);
-                (on_close.borrow_mut())();
-            })
-            .finish(),
-            "Close terminal",
-        )
-        .with_position(TooltipPosition::Below)
-        .finish();
-        let row = Flex::row()
+        let on_select = actions.on_side_tab.clone();
+        let select_id = *id;
+        let mut row = Flex::row()
             .with_main_axis_size(MainAxisSize::Max)
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
             .with_child(
@@ -214,126 +275,108 @@ pub(super) fn side_tasks_rail(
                         .finish(),
                 )
                 .finish(),
-            )
-            .with_child(close)
-            .finish();
+            );
+        // Only a real terminal pane owns a pane to close. The panel's own
+        // attached shell may be a chat pane's session and must never close
+        // that chat when the rail's control is pressed.
+        if leaf_ids.contains(id) {
+            let on_close = actions.on_close_pane.clone();
+            let on_select_close = actions.on_pane_activate.clone();
+            let close_id = *id;
+            row = row.with_child(
+                Tooltip::new(
+                    TopbarButton::new(
+                        Icon::new("x")
+                            .with_size(10.0)
+                            .with_theme_color(ColorToken::Muted, app)
+                            .finish(),
+                    )
+                    .with_size(18.0)
+                    .with_on_click(move || {
+                        (on_select_close.borrow_mut())(close_id);
+                        (on_close.borrow_mut())();
+                    })
+                    .finish(),
+                    "Close terminal",
+                )
+                .with_position(TooltipPosition::Below)
+                .finish(),
+            );
+        }
         column = column.with_child(
             HoverRow::new(
-                Container::new(row)
+                Container::new(row.finish())
                     .with_padding(EdgeInsets::new(4.0, 8.0, 4.0, 4.0))
                     .finish(),
             )
-            .with_selected(index == active_index && *id == state.active_pane_id)
-            .with_on_click(move || (on_activate.borrow_mut())(activate_id))
+            .with_selected(*id == state.side_terminal_pane)
+            .with_on_click(move || {
+                (on_select.borrow_mut())(SideTabAction::SelectTerminal(select_id))
+            })
             .finish(),
         );
     }
+    // IC: the rail lists only the terminals and the background tasks that have
+    // run. It deliberately has no Artifacts (or any other Overview) section.
     let tasks = state
-        .pane_live_work
+        .pane_background_tasks
         .get(&state.active_pane_id)
         .cloned()
         .unwrap_or_default();
-    let artifact_total = state.artifacts.len();
-    if !tasks.is_empty() || artifact_total > 0 {
-        let mut body = Flex::column()
-            .with_main_axis_size(MainAxisSize::Max)
-            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-            .with_spacing(SIDEBAR_ROW_GAP);
-        // 359/1423: no tasks means no heading at all; when there are tasks the
-        // rows are the same conversation-card anatomy the Overview uses.
-        if !tasks.is_empty() {
-            body = body.with_child(
-                Container::new(muted_line(app, "Background Tasks"))
-                    .with_padding(EdgeInsets::new(12.0, 8.0, 0.0, 2.0))
-                    .finish(),
-            );
-            let on_side = actions.on_side_tab.clone();
-            for task in &tasks {
-                let icon = if task.description.contains("failed") {
-                    "circle-x"
-                } else if task.description.contains("finished") || task.description.contains("done")
-                {
-                    "check"
-                } else {
-                    "terminal-2"
-                };
-                let on_side = on_side.clone();
-                body = body.with_child(overview_icon_card(
-                    app,
-                    icon,
-                    task.description.clone(),
-                    None,
-                    false,
-                    move || (on_side.borrow_mut())(SideTabAction::Add(SideTabKind::TaskOutput)),
-                ));
-            }
-        } else {
-            body = body.with_child(
-                Container::new(muted_line(app, "No background tasks"))
-                    .with_padding(EdgeInsets::new(12.0, 4.0, 8.0, 4.0))
-                    .finish(),
-            );
+    let mut body = Flex::column()
+        .with_main_axis_size(MainAxisSize::Min)
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .with_spacing(SIDEBAR_ROW_GAP)
+        .with_child(
+            Container::new(section_header(app, "Background Tasks", tasks.len()))
+                .with_padding(EdgeInsets::new(12.0, 8.0, 4.0, 2.0))
+                .finish(),
+        );
+    if tasks.is_empty() {
+        // IC: an honest empty state when nothing has run, instead of an empty
+        // section that looks like a rendering failure.
+        body = body.with_child(
+            Container::new(muted_line(app, "No background tasks"))
+                .with_padding(EdgeInsets::new(12.0, 4.0, 8.0, 4.0))
+                .finish(),
+        );
+    } else {
+        let on_side = actions.on_side_tab.clone();
+        for task in &tasks {
+            let icon = match task.status {
+                goble_core::harness::ToolCallStatus::Error => "circle-x",
+                goble_core::harness::ToolCallStatus::Finished => "check",
+                _ => "terminal-2",
+            };
+            let meta = match task.elapsed {
+                Some(elapsed) => format!(
+                    "{} · {}",
+                    task.status_label(),
+                    goble_ui::elements::chat_content::format_elapsed(elapsed)
+                ),
+                None => task.status_label().to_string(),
+            };
+            let label = if task.description.trim().is_empty() {
+                "Background task".to_string()
+            } else {
+                task.description.clone()
+            };
+            let on_side = on_side.clone();
+            let id = task.id.clone();
+            let selected = state.side_task_output.as_deref() == Some(task.id.as_str());
+            body = body.with_child(overview_icon_card(
+                app,
+                icon,
+                label,
+                Some(meta),
+                selected,
+                move || {
+                    (on_side.borrow_mut())(SideTabAction::OpenTaskOutput(id.clone()));
+                },
+            ));
         }
-        // The conversation's real Markdown documents, the rail's third section.
-        // The same count and last-four rule the Overview applies; the rail only
-        // shows it when there is at least one document.
-        if artifact_total > 0 {
-            body = body.with_child(
-                Container::new(section_header(app, "Artifacts", artifact_total))
-                    .with_padding(EdgeInsets::new(12.0, 8.0, 4.0, 2.0))
-                    .finish(),
-            );
-            let on_open = actions.on_open_artifact.clone();
-            for artifact in state.artifacts.iter().take(4.min(artifact_total)) {
-                let on_open = on_open.clone();
-                let path = artifact.path.clone();
-                let meta = artifact
-                    .plan
-                    .as_ref()
-                    .map(|plan| format!("{}/{}", plan.done_count(), plan.total()));
-                body = body.with_child(overview_icon_card(
-                    app,
-                    if artifact.plan.is_some() {
-                        "flat-list"
-                    } else {
-                        "file"
-                    },
-                    artifact.title.clone(),
-                    meta,
-                    false,
-                    move || (on_open.borrow_mut())(path.clone()),
-                ));
-            }
-            if artifact_total > 4 {
-                let on_open_page = actions.on_open_overview_section_page.clone();
-                let key = OVERVIEW_ARTIFACTS_SEE_ALL.to_string();
-                body = body.with_child(
-                    Padding::new(
-                        OverviewSeeAll::new(app, move || (on_open_page.borrow_mut())(key.clone()))
-                            .with_focused(
-                                state.overview_focus_key.borrow().as_deref()
-                                    == Some(
-                                        overview_see_all_focus_key(OVERVIEW_ARTIFACTS_SEE_ALL)
-                                            .as_str(),
-                                    ),
-                            )
-                            .finish(),
-                        EdgeInsets::new(
-                            SIDEBAR_PAINT_INSET
-                                + SIDEBAR_ROW_PADDING_START
-                                + SIDEBAR_LEADING_SLOT_W
-                                + SIDEBAR_LABEL_GAP,
-                            0.0,
-                            0.0,
-                            0.0,
-                        ),
-                    )
-                    .finish(),
-                );
-            }
-        }
-        column = column.with_child(body.finish());
     }
+    column = column.with_child(body.finish());
     let scroll = Scrollable::new(column.finish(), Axis::Vertical).finish();
     let rail = Flex::column()
         .with_main_axis_size(MainAxisSize::Max)

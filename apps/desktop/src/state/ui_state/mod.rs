@@ -233,7 +233,7 @@ impl SideTabKind {
 /// One interaction in the right side panel's tab strip. The strip is rebuilt
 /// every frame, so every callback sends a value here and the app state machine
 /// answers it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SideTabAction {
     /// Make the tab at this index the panel's surface.
     Select(usize),
@@ -246,6 +246,11 @@ pub enum SideTabAction {
     Cycle(i32),
     /// Show or hide the inner Terminals/Background Tasks rail.
     ToggleRail,
+    /// Point the Terminal tab at this terminal without adding a tab or moving
+    /// the pane tree. The rail's row click sends this.
+    SelectTerminal(u64),
+    /// Open the Background Task Output tab on this finished/running task.
+    OpenTaskOutput(String),
     /// Move the tab at the first index to the second index.
     Reorder(usize, usize),
     /// Take the Side Question conversation's transcript into a new normal
@@ -1068,6 +1073,14 @@ pub struct UiState {
     /// The inner Terminals/Background Tasks rail is open in Terminal and Task
     /// Output. AF: the per-tab topbar toggles it.
     pub side_rail_open: bool,
+    /// The terminal pane the side panel's Terminal tab is attached to. Chosen
+    /// once from the existing session (or the active pane) and kept across
+    /// re-opens, so focusing Terminal never attaches a second shell. An
+    /// explicit New Terminal adds another pane; this stays the panel's own.
+    pub side_terminal_pane: Option<u64>,
+    /// The background task whose output the panel's Background Task Output tab
+    /// shows. `None` asks the tab for the newest run.
+    pub side_task_output: Option<String>,
     /// The pane + working directory a Review side tab shows. The tab reads the
     /// pane's own diff controls and `pane_diffs[pane]`, so opening Review does
     /// not split a diff pane into the layout.

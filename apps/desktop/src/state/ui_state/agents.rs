@@ -79,9 +79,36 @@ impl UiState {
                     .get_or_insert_with(std::time::Instant::now);
                 rt.in_flight_tools
                     .insert(call.id.clone(), tool_call_from_event(call));
+                // A call id that starts again (a retry, a rerun of the same
+                // row) is live now, so its previous finished row is replaced
+                // by the running one instead of both being listed.
+                rt.task_history.retain(|task| task.id != call.id);
             } else {
                 rt.in_flight_tools.remove(&call.id);
-                rt.in_flight_since.remove(&call.id);
+                let elapsed = rt
+                    .in_flight_since
+                    .remove(&call.id)
+                    .map(|started| started.elapsed());
+                // Keep the finished run so the terminal rail's Background
+                // Tasks section and the output tab can list what has already
+                // run, not only what is in flight. The harness's hidden
+                // lookups are not user-facing tasks.
+                if !is_hidden_tool(&call.name) {
+                    let renderable = tool_call_from_event(call);
+                    let description = work_call_description(&renderable);
+                    rt.task_history.retain(|task| task.id != call.id);
+                    rt.task_history.insert(
+                        0,
+                        BackgroundTaskRecord {
+                            id: call.id.clone(),
+                            description,
+                            status: call.status,
+                            output: call.result.clone().unwrap_or_default(),
+                            elapsed,
+                        },
+                    );
+                    rt.task_history.truncate(50);
+                }
             }
             overlay_in_flight(&mut rt.messages, &rt.in_flight_tools);
         }
@@ -1199,6 +1226,66 @@ impl UiState {
                     }),
             )
             .collect()
+    }
+
+    /// Every background task `pane_id` has run or is running, one row per
+    /// call: the live in-flight tasks first, then the finished runs newest
+    /// first. The terminal rail and the Background Task Output tab both read
+    /// this one list, so a completed run keeps its row, status, output and
+    /// measured time after it leaves the in-flight map.
+    ///
+    /// A spawn call whose child this pane records is the child's row, not a
+    /// task of its own — the same rule the pane's work chip applies — and the
+    /// harness's hidden lookups never appear.
+    pub fn pane_background_tasks(&self, pane_id: u64) -> Vec<BackgroundTaskRecord> {
+        let Some(rt) = self.pane_runtime.get(&pane_id) else {
+            return Vec::new();
+        };
+        let spawn_calls: HashSet<&str> = rt
+            .sub_agents
+            .values()
+            .map(|record| record.parent_call_id.as_str())
+            .collect();
+        let now = std::time::Instant::now();
+        let mut calls: Vec<&ToolCall> = rt
+            .in_flight_tools
+            .values()
+            .filter(|call| !is_hidden_tool(&call.name))
+            .filter(|call| !spawn_calls.contains(call.id.as_str()))
+            .collect();
+        calls.sort_by(|a, b| a.id.cmp(&b.id));
+        let mut tasks: Vec<BackgroundTaskRecord> = calls
+            .into_iter()
+            .map(|call| BackgroundTaskRecord {
+                id: call.id.clone(),
+                description: work_call_description(call),
+                status: ToolCallStatus::Running,
+                output: call.result.clone().unwrap_or_default(),
+                elapsed: rt
+                    .in_flight_since
+                    .get(&call.id)
+                    .map(|started| now.saturating_duration_since(*started)),
+            })
+            .collect();
+        tasks.extend(
+            rt.task_history
+                .iter()
+                .filter(|task| !spawn_calls.contains(task.id.as_str()))
+                .cloned(),
+        );
+        tasks
+    }
+
+    /// The background task `pane_id` shows in the output tab: the selected
+    /// finished/running record, or the newest task when nothing is selected.
+    /// `None` when the pane has run nothing.
+    pub fn selected_background_task(&self, pane_id: u64) -> Option<BackgroundTaskRecord> {
+        let tasks = self.pane_background_tasks(pane_id);
+        let selected = self
+            .side_task_output
+            .as_deref()
+            .and_then(|id| tasks.iter().find(|task| task.id == id));
+        selected.cloned().or_else(|| tasks.first().cloned())
     }
 
     /// The live record's row for a child spawned by `pane_id`, if that pane

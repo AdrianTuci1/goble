@@ -13,8 +13,8 @@ use goble_ui::ScrollState;
 
 use crate::state::{
     ArchiveConfirm, BackgroundTaskRecord, InboxItem, PaneAttach, PaneControls, PaneDrag,
-    PaneWorkItem, Responsive, SideTabKind, SidebarRename, SidebarWorkspace,
-    SidebarWorkspaceRename, SpaceMenu, ToastNotice, WorkerPaneSession,
+    PaneWorkItem, Responsive, SideTabKind, SidebarRename, SidebarWorkspace, SidebarWorkspaceRename,
+    SpaceMenu, ToastNotice, WorkerPaneSession,
 };
 use crate::terminal::TerminalRegistry;
 use crate::ui::settings::SettingsUiState;

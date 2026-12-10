@@ -903,7 +903,9 @@ impl UiState {
     /// selected newest first until [`SIDE_QUESTION_CONTEXT_BUDGET`] is spent;
     /// the main conversation itself is only read.
     pub fn ensure_side_question_context(&mut self, desktop: &DesktopState) -> bool {
-        let Some(side_id) = self.pane_chat_id(SIDE_AGENT_PANE_ID).filter(|id| !id.is_empty())
+        let Some(side_id) = self
+            .pane_chat_id(SIDE_AGENT_PANE_ID)
+            .filter(|id| !id.is_empty())
         else {
             return false;
         };

@@ -126,11 +126,12 @@ pub(super) fn task_output_view(app: &AppContext, state: &UiSnapshot) -> Box<dyn 
                 )
                 .with_child(
                     Expanded::new(
+                        // A long output line wraps inside its row rather than
+                        // painting its wrapped remainder over the next line.
                         Text::new((*line).to_string())
                             .with_font_family(FontFamily::Mono)
                             .with_font_size(11.5)
                             .with_theme_color(ColorToken::Text, app)
-                            .with_max_lines(1)
                             .finish(),
                     )
                     .finish(),
@@ -255,11 +256,17 @@ pub(super) fn side_tasks_rail(
         .with_child(header);
     let leaf_ids = active_terminal_leaf_ids(state);
     for id in &terminal_ids {
-        let title = state
-            .pane_titles
-            .get(id)
-            .cloned()
-            .unwrap_or_else(|| "Terminal".to_string());
+        // The panel's attached terminal is the shell itself, named like the
+        // tab's `zsh` label; a terminal pane keeps its own conversation title.
+        let title = if *id == state.side_terminal_pane {
+            "zsh".to_string()
+        } else {
+            state
+                .pane_titles
+                .get(id)
+                .cloned()
+                .unwrap_or_else(|| "Terminal".to_string())
+        };
         let on_select = actions.on_side_tab.clone();
         let select_id = *id;
         let mut row = Flex::row()
@@ -364,16 +371,47 @@ pub(super) fn side_tasks_rail(
             let on_side = on_side.clone();
             let id = task.id.clone();
             let selected = state.side_task_output.as_deref() == Some(task.id.as_str());
-            body = body.with_child(overview_icon_card(
-                app,
-                icon,
-                label,
-                Some(meta),
-                selected,
-                move || {
-                    (on_side.borrow_mut())(SideTabAction::OpenTaskOutput(id.clone()));
-                },
-            ));
+            // The name gets its own line so the 188 pt rail never truncates it
+            // merely to make room for the status/time; the second line states
+            // status and time. The reference's muted row anatomy is kept.
+            let content = Flex::row()
+                .with_main_axis_size(MainAxisSize::Max)
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_spacing(SIDEBAR_LABEL_GAP)
+                .with_child(
+                    Icon::new(icon)
+                        .with_size(SIDEBAR_LEADING_SLOT_W)
+                        .with_theme_color(ColorToken::Muted, app)
+                        .finish(),
+                )
+                .with_child(
+                    Expanded::new(
+                        Flex::column()
+                            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+                            .with_spacing(1.0)
+                            .with_child(
+                                Text::new(label)
+                                    .with_font_size(12.0)
+                                    .with_theme_color(ColorToken::Text, app)
+                                    .with_max_lines(1)
+                                    .finish(),
+                            )
+                            .with_child(
+                                Text::new(meta)
+                                    .with_font_size(SIDEBAR_MUTED_SIZE)
+                                    .with_line_height(SIDEBAR_MUTED_LINE / SIDEBAR_MUTED_SIZE)
+                                    .with_theme_color(ColorToken::Muted, app)
+                                    .with_max_lines(1)
+                                    .finish(),
+                            )
+                            .finish(),
+                    )
+                    .finish(),
+                )
+                .finish();
+            body = body.with_child(overview_card_row(content, selected, move || {
+                (on_side.borrow_mut())(SideTabAction::OpenTaskOutput(id.clone()));
+            }));
         }
     }
     column = column.with_child(body.finish());

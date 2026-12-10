@@ -175,10 +175,17 @@ Every side-panel tab owns a content topbar under the general bar: Terminal
 (`zsh` + rail toggle), Task Output (`Background Task Output` + copy/rail
 toggle), Side Question (`New side question`), Files (path), Agent and Overview;
 Terminal and Task Output share the inner Terminals/Background Tasks rail with a
-full-height 1 px separator. The floating file panel is movable by its titlebar,
-resizes from the bottom-right grip, raises on click, and keeps its dock toggle.
-Previews: `side-terminal-*`, `side-task-output-*`, `side-question-*`,
-`side-origin-*`, `side-insert-chip-*`, `floating-file-*`, `floating-file-small-*`.
+full-height 1 px separator. The rail lists the panel's one attached terminal
+(`zsh`), then the Background Tasks that have run — finished and running, with
+status and time — and it deliberately carries no Artifacts or other Overview
+content; a task row opens that run's output. The floating file panel is movable
+by its titlebar, resizes from the bottom-right grip, raises on click, and keeps
+its dock toggle.
+Previews: `side-terminal-*`, `side-task-output-*`,
+`terminal-side-{tasks,task-output,empty}-{dark,light}` (one terminal, no
+Artifacts, one completed + one running task, task output, empty state),
+`side-question-*`, `side-origin-*`, `side-insert-chip-*`, `floating-file-*`,
+`floating-file-small-*`.
 The dedicated measured side-panel sheets are linked from `side-panels.md`.
 The FULLSCREEN side panel's floating composer is captured in the whole
 real `RootView` window at the production 1280x800 size

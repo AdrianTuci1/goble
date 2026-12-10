@@ -1778,3 +1778,242 @@ fn an_overflowing_side_panel_clamps_the_wheel_to_its_content() {
         "the offset re-clamps to the new content end after resize + tab switch"
     );
 }
+
+
+/// IC: opening/focusing the Terminal tab repeatedly attaches the one existing
+/// terminal. It never spawns a second shell, never adds a second Terminal tab,
+/// and never lists a stray session the active space does not hold.
+#[test]
+fn opening_terminal_repeatedly_keeps_one_terminal_and_no_duplicate_tabs() {
+    let app = AppContext::default();
+    let (mut root, state, _dir) = app_root();
+    {
+        let mut s = state.borrow_mut();
+        s.right_sidebar_open = true;
+        s.side_rail_open = true;
+        s.side_tabs = vec![SideTabKind::Overview];
+        s.active_side_tab = 0;
+        // The one terminal the conversation already has. A second registry
+        // session outside the pane tree must not become a rail row.
+        let pane = s.active_pane_id;
+        s.terminal
+            .borrow_mut()
+            .sessions
+            .insert(pane, crate::terminal::TerminalSession::preview_screen("$ "));
+        s.terminal.borrow_mut().sessions.insert(
+            9_999,
+            crate::terminal::TerminalSession::preview_screen("$ orphan"),
+        );
+    }
+    for _ in 0..4 {
+        let mut s = state.borrow_mut();
+        s.add_side_tab(SideTabKind::Terminal);
+        let attached = s.ensure_side_terminal();
+        assert_eq!(
+            attached, s.active_pane_id,
+            "the panel attaches to the existing session"
+        );
+    }
+    {
+        let s = state.borrow();
+        assert_eq!(
+            s.side_tabs,
+            vec![SideTabKind::Overview, SideTabKind::Terminal],
+            "re-opening Terminal never adds a duplicate tab"
+        );
+        assert_eq!(
+            s.side_tabs
+                .iter()
+                .filter(|kind| **kind == SideTabKind::Terminal)
+                .count(),
+            1
+        );
+        assert_eq!(
+            s.side_terminal_ids(),
+            vec![s.active_pane_id],
+            "the rail lists the panel's one terminal, not an orphan session"
+        );
+    }
+    let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+    let texts = drawn_texts(&commands);
+    assert_eq!(
+        texts.iter().filter(|text| *text == "Terminals").count(),
+        1,
+        "exactly one Terminals heading: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|text| text == "$ orphan"),
+        "a session outside the pane tree is not a rail row: {texts:?}"
+    );
+}
+
+
+/// IC: the terminal rail lists the tasks that have run, not only the ones in
+/// flight: one completed task keeps its name, status, time and output, and one
+/// running task keeps its live row. The rail carries no Artifacts section even
+/// when the conversation has a real artifact.
+#[test]
+fn terminal_rail_shows_completed_and_running_tasks_without_artifacts() {
+    use crate::state::{Artifact, ArtifactSource, BackgroundTaskRecord};
+    use goble_core::harness::ToolCallStatus;
+    use std::time::Duration;
+
+    for (theme_name, theme) in [
+        ("dark", goble_ui::theme::Theme::dark()),
+        ("light", goble_ui::theme::Theme::light()),
+    ] {
+        let app = AppContext {
+            theme,
+            ..AppContext::default()
+        };
+        let (mut root, state, _dir) = app_root_for(&app);
+        let completed_output = "Finished dev profile [unoptimized] target(s) in 3.2s";
+        {
+            let mut s = state.borrow_mut();
+            s.right_sidebar_open = true;
+            s.side_rail_open = true;
+            s.side_task_output = None;
+            let pane = s.active_pane_id;
+            s.terminal
+                .borrow_mut()
+                .sessions
+                .insert(pane, crate::terminal::TerminalSession::preview_screen("$ "));
+            s.side_tabs = vec![SideTabKind::Terminal];
+            s.active_side_tab = 0;
+            {
+                let runtime = s.pane_runtime.entry(pane).or_default();
+                runtime.in_flight_tools.insert(
+                    "task-running".to_string(),
+                    goble_ui::ToolCall {
+                        id: "task-running".to_string(),
+                        name: "Shell".to_string(),
+                        arguments: r#"{"command":"cargo test --lib"}"#.to_string(),
+                        status: ToolCallStatus::Running,
+                        result: None,
+                        diff: None,
+                    },
+                );
+                runtime.in_flight_since.insert(
+                    "task-running".to_string(),
+                    std::time::Instant::now() - Duration::from_secs(1),
+                );
+                runtime.task_history.push(BackgroundTaskRecord {
+                    id: "task-done".to_string(),
+                    description: "Run cargo build".to_string(),
+                    status: ToolCallStatus::Finished,
+                    output: completed_output.to_string(),
+                    elapsed: Some(Duration::from_millis(3200)),
+                });
+            }
+            // A real artifact in the conversation must still stay out of the
+            // terminal panel: it belongs to Overview, not this rail.
+            let conversation = "terminal-rail-conversation".to_string();
+            s.pane_sessions.entry(pane).or_default().conversation_id = conversation.clone();
+            s.selected_id = Some(conversation.clone());
+            s.conversation_artifacts.insert(
+                conversation.clone(),
+                vec![Artifact {
+                    path: "/tmp/terminal-rail-design.md".to_string(),
+                    display_path: "docs/terminal-rail-design.md".to_string(),
+                    conversation_id: conversation,
+                    title: "Terminal rail design".to_string(),
+                    preview: String::new(),
+                    created_at: "2026-01-01T00:00:00Z".to_string(),
+                    updated_at: "2026-01-01T00:00:00Z".to_string(),
+                    source: ArtifactSource::Workspace,
+                    plan: None,
+                    message_id: None,
+                }],
+            );
+            s.ensure_side_terminal();
+        }
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+        let texts = drawn_texts(&commands);
+        for expected in [
+            "Terminals",
+            "Background Tasks",
+            "Run cargo build",
+            "Completed · 3.2s",
+            "Run cargo test --lib",
+            "Running · 1.0s",
+        ] {
+            assert!(
+                texts.iter().any(|text| text == expected),
+                "{theme_name}: the task rail draws {expected:?}: {texts:?}"
+            );
+        }
+        for absent in ["Artifacts", "Terminal rail design", "No background tasks"] {
+            assert!(
+                !texts.iter().any(|text| text == absent),
+                "{theme_name}: the task rail does not draw {absent:?}: {texts:?}"
+            );
+        }
+
+        // The completed row is a real click target: it opens the task's own
+        // output, with the result the run produced.
+        let completed = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == "Run cargo build" => {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{theme_name}: the completed row is drawn: {texts:?}"));
+        click(&mut root, &app, completed + vec2f(14.0, 6.0));
+        assert_eq!(
+            state.borrow().active_side_tab_kind(),
+            SideTabKind::TaskOutput,
+            "{theme_name}: the task row opens the output tab"
+        );
+        assert_eq!(
+            state.borrow().side_task_output.as_deref(),
+            Some("task-done")
+        );
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+        let texts = drawn_texts(&commands);
+        assert!(
+            texts.iter().any(|text| text == completed_output),
+            "{theme_name}: the output view shows the completed run's output: {texts:?}"
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|text| text == "Run cargo build · Completed · 3.2s"),
+            "{theme_name}: the output view names the run, status and time: {texts:?}"
+        );
+    }
+}
+
+
+/// IC: an honest empty state when nothing has run, and no overview search or
+/// artifact content in its place.
+#[test]
+fn terminal_rail_states_that_no_background_task_has_run() {
+    let app = AppContext::default();
+    let (mut root, state, _dir) = app_root();
+    {
+        let mut s = state.borrow_mut();
+        s.right_sidebar_open = true;
+        s.side_rail_open = true;
+        s.side_tabs = vec![SideTabKind::Terminal];
+        s.active_side_tab = 0;
+        let pane = s.active_pane_id;
+        s.terminal
+            .borrow_mut()
+            .sessions
+            .insert(pane, crate::terminal::TerminalSession::preview_screen("$ "));
+        s.ensure_side_terminal();
+    }
+    let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+    let texts = drawn_texts(&commands);
+    assert!(
+        texts.iter().any(|text| text == "No background tasks"),
+        "the rail states that nothing has run: {texts:?}"
+    );
+    assert!(!texts.iter().any(|text| text == "Artifacts"), "{texts:?}");
+    assert!(
+        !texts.iter().any(|text| text == "Search or enter a URL"),
+        "the Overview search stays out of the terminal rail: {texts:?}"
+    );
+}

@@ -221,6 +221,15 @@ impl ChatView {
         self
     }
 
+    /// Name the view that owns this transcript's rows in the shared row cache
+    /// (the app passes its pane id). The scope also selects the text recording
+    /// the cached rows paint into, so a split pane showing the same
+    /// conversation never steals the other pane's selection text.
+    pub fn with_row_cache_scope(mut self, scope: u64) -> Self {
+        self.row_cache_scope = scope;
+        self
+    }
+
     /// Set the app-owned three-state fold map for the transcript's tool calls,
     /// keyed by [`tool_fold_key`], so a fold survives the rebuild.
     pub fn with_tool_fold(

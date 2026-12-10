@@ -4685,7 +4685,9 @@ mod drag_to_copy {
     }
 
     /// The app rebuilds the view every frame and reuses rows through the app's
-    /// row cache.    /// The app rebuilds the view every frame and reuses rows through the app's
+    /// row cache.
+
+/// The app rebuilds the view every frame and reuses rows through the app's
     /// row cache. A cached row must keep recording into the recording its
     /// current view paints into; otherwise the first frame fills the cache and
     /// every later frame records nothing, which is the regression that made a

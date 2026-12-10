@@ -523,6 +523,9 @@ pub fn build_agent_chat(
         })
         .with_turn_fold(state.turn_fold.clone())
         .with_row_cache(state.chat_row_cache.clone())
+        // Rows are cached per pane: a split showing the same conversation must
+        // not hand one pane's cached row (and its text recording) to another.
+        .with_row_cache_scope(pane_id)
         // The transcript scrolls and follows the stream; the state is
         // app-owned per pane so a chosen scrollback position is held.
         .with_scroll_state(session.scroll.clone())

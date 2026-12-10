@@ -90,7 +90,6 @@ impl Element for ChatView {
         ctx: &mut LayoutContext,
         app: &AppContext,
     ) -> Vector2F {
-
         // A cached row records into one recording for the life of its view
         // scope. Adopt that recording before the rebuild builds (or reuses)
         // the rows, so the frame that reuses a cached row still records the

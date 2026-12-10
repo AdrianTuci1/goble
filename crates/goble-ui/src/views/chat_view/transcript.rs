@@ -2081,9 +2081,12 @@ impl ChatView {
                         row_signature(message, forward, live_turn, live.map(|(label, _)| label));
                     let bubble: Box<dyn Element> = match &self.row_cache {
                         Some(cache) => {
-                            let element = cache.borrow_mut().element(&row_key, signature, || {
-                                build_bubble(message, live_turn, live)
-                            });
+                            let element = cache.borrow_mut().element_scoped(
+                                self.row_cache_scope,
+                                &row_key,
+                                signature,
+                                || build_bubble(message, live_turn, live),
+                            );
                             MemoizedElement::new(element).finish()
                         }
                         None => build_bubble(message, live_turn, live),
@@ -2107,7 +2110,9 @@ impl ChatView {
                 }
             }
             if let Some(cache) = &self.row_cache {
-                cache.borrow_mut().retain(&retained_keys);
+                cache
+                    .borrow_mut()
+                    .retain_scoped(self.row_cache_scope, &retained_keys);
             }
             // A prompt whose turn has not drawn an assistant row yet still
             // gets the chain's first row: a placeholder assistant bubble with

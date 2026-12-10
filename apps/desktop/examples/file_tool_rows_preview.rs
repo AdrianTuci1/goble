@@ -238,7 +238,7 @@ fn origin_of(commands: &[RenderCommand], label: &str) -> Option<Vector2F> {
 /// alignment can be checked at device pixels rather than in a full-window shot.
 fn crop_rows(input: &Path, out: &Path, first_row: Vector2F, scale: f32) -> anyhow::Result<()> {
     let image = image::open(input)?;
-    let x = (((first_row.x - 12.0) * scale).round().max(0.0) as u32)
+    let x = (((first_row.x - 24.0) * scale).round().max(0.0) as u32)
         .min(image.width().saturating_sub(1));
     let y = (((first_row.y - 28.0) * scale).round().max(0.0) as u32)
         .min(image.height().saturating_sub(1));

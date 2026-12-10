@@ -311,7 +311,7 @@ pub(super) fn window_rule(
 pub(super) fn raster_frame(app: &AppContext, two_panes: bool) -> (image::RgbaImage, Vec<RectF>) {
     let (mut root, state, _dir) = app_root_for(app);
     if two_panes {
-        install_two_panes(&state, 0.5);
+        install_vertical_split(&state, 0.5);
     }
     let assets = raster::PreviewAssets::load(
         &Path::new(env!("CARGO_MANIFEST_DIR"))

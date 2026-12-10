@@ -174,7 +174,7 @@ fn build_space(
         // A lifted pane leaves the tree while it is in flight (see
         // [`build_pane`]); a space whose only pane is in flight has nothing
         // left to draw until the drop lands.
-        LayoutKind::Bsp => match build_pane(app, state, actions, &space.root) {
+        LayoutKind::Bsp => match build_pane(app, state, actions, &space.root, false) {
             Some(content) => content,
             None => Empty::new().finish(),
         },
@@ -197,7 +197,7 @@ fn build_space(
                     Some(RegionChild::new(
                         id,
                         rect,
-                        build_leaf_with_lift(app, state, actions, id, kind, false),
+                        build_leaf_with_lift(app, state, actions, id, kind, false, false),
                     ))
                 })
                 .collect();
@@ -421,6 +421,7 @@ fn build_pane(
     state: &UiSnapshot,
     actions: &UiActions,
     pane: &Pane,
+    seamless: bool,
 ) -> Option<Box<dyn Element>> {
     match pane {
         Pane::Leaf { id, kind } => {
@@ -429,6 +430,20 @@ fn build_pane(
             // exactly the panes a drop can land on.
             if is_lifted(state, *id) {
                 return None;
+            }
+            if seamless {
+                // A split-right pane fills its slot edge to edge: the split
+                // paints one 1 px hairline between it and its neighbour, with
+                // no visual gutter.
+                return Some(build_leaf_with_lift(
+                    app,
+                    state,
+                    actions,
+                    *id,
+                    kind.clone(),
+                    true,
+                    true,
+                ));
             }
             let leaf = build_leaf(app, state, actions, *id, kind.clone());
             // The frame sits a few pixels inside its split slot, so the panel
@@ -454,8 +469,11 @@ fn build_pane(
             let min_first = pane_min_width(first, slot_min);
             let min_second = pane_min_width(second, slot_min);
             let second_leaf_id = second.first_leaf_id();
-            let first = build_pane(app, state, actions, first);
-            let second = build_pane(app, state, actions, second);
+            // Side-by-side children meet flush and share one 1 px seam; stacked
+            // children keep their inset cards and the gap band with its X.
+            let child_seamless = matches!(dir, SplitDir::Horizontal);
+            let first = build_pane(app, state, actions, first, child_seamless);
+            let second = build_pane(app, state, actions, second, child_seamless);
             // A split with one side lifted collapses onto the side that stays:
             // the survivor fills the slot both used to share.
             let (first, second) = match (first, second) {
@@ -487,6 +505,10 @@ fn build_pane(
                         (on_close.borrow_mut())();
                     })
                 }
+            };
+            let node = match dir {
+                SplitDir::Horizontal => node.with_divider(),
+                SplitDir::Vertical => node,
             };
             Some(Box::new(node))
         }
@@ -856,6 +878,10 @@ struct PaneCard {
     /// The panel surface the card sits on, painted over the content that spills
     /// past the card's rounded path.
     backdrop: goble_ui::ColorU,
+    /// A split-right pane meets its neighbour flush: its slot is filled square
+    /// and no corner-cut band is painted, so the split's 1 px seam is the only
+    /// separation between the two panes.
+    flat: bool,
     size: Option<Vector2F>,
     origin: Option<Point>,
 }
@@ -865,9 +891,22 @@ impl PaneCard {
         Self {
             content,
             fill: pane_surface(app),
-            backdrop: app.theme.secondary.unwrap_or_else(|| app.theme.color(ColorToken::Surface)),
+            backdrop: app
+                .theme
+                .secondary
+                .unwrap_or_else(|| app.theme.color(ColorToken::Surface)),
+            flat: false,
             size: None,
             origin: None,
+        }
+    }
+
+    /// A flat pane fills its whole slot and keeps square edges: used inside a
+    /// side-by-side split, where the split's own hairline is the only seam.
+    fn flat(content: Box<dyn Element>, app: &AppContext) -> Self {
+        Self {
+            flat: true,
+            ..Self::new(content, app)
         }
     }
 }
@@ -888,6 +927,18 @@ impl Element for PaneCard {
         self.origin = Some(Point::from_vec2f(origin, Default::default()));
         let Some(size) = self.size else { return };
         let card = rectf(origin.x, origin.y, size.x, size.y);
+
+        if self.flat {
+            // Flush pane: fill the slot squarely and never cut into the
+            // neighbour. The split paints the single 1 px seam after both
+            // panes, so there is no gutter to hide.
+            if let Some(renderer) = ctx.renderer.as_mut() {
+                renderer.fill_rect(card, self.fill);
+            }
+            self.content.paint(origin, ctx, app);
+            return;
+        }
+
         let radius = card_radius(size);
 
         // The card's own fill, under the content, so a pane whose surface does
@@ -1327,9 +1378,9 @@ fn build_window(
     let titlebar = build_window_titlebar(app, actions, id, &kind, active, minimize, overlay);
     let body = if overlay {
         match &kind {
-            PaneKind::File { path } => crate::ui::file_view::build_file_view_without_header(
-                app, state, actions, id, path,
-            ),
+            PaneKind::File { path } => {
+                crate::ui::file_view::build_file_view_without_header(app, state, actions, id, path)
+            }
             _ => build_leaf_column(app, state, actions, id, kind, false),
         }
     } else {
@@ -1504,7 +1555,7 @@ fn build_leaf(
     id: u64,
     kind: PaneKind,
 ) -> Box<dyn Element> {
-    build_leaf_with_lift(app, state, actions, id, kind, true)
+    build_leaf_with_lift(app, state, actions, id, kind, true, false)
 }
 
 fn build_leaf_with_lift(
@@ -1514,15 +1565,20 @@ fn build_leaf_with_lift(
     id: u64,
     kind: PaneKind,
     lift: bool,
+    seamless: bool,
 ) -> Box<dyn Element> {
-    let active = state.active_pane_id == id;
     let column = build_leaf_column(app, state, actions, id, kind, lift);
     // The card's own edge is the ordinary `Border`: the focused pane is marked
     // by its accent corner triangle, inside the card's rounded top-left corner
     // (see [`PaneCard`]). The fill is the panel's own darker surface (see
     // [`pane_surface`]): every pane card — an agent pane's included — is `Bg` on
-    // the panel area's `Surface`.
-    let framed = PaneCard::new(column, app).finish();
+    // the panel area's `Surface`. A split-right pane is flat so it can meet its
+    // neighbour on the split's 1 px seam.
+    let framed = if seamless {
+        PaneCard::flat(column, app).finish()
+    } else {
+        PaneCard::new(column, app).finish()
+    };
     // A lifted pane paints nothing where it stood. The tiled tree has already
     // left it out (see `build_pane`); a maximized pane or a region layout keeps
     // its slot, so cancelling the drag puts it back exactly there.

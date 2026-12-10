@@ -102,18 +102,18 @@ fn the_panel_wears_no_tab_outline_only_the_focused_corner() {
     );
 }
 
-/// Every pane card is one rounded shape: a rounded `Bg` fill on all four
-/// corners at the pane card radius, and a `Border` edge traced on the same
-/// rounded rect over the content, so the card's own edge rounds with it. One
-/// pane and two, dark and light. The frame is common to every pane kind
-/// (`build_leaf` builds it around whatever the leaf holds), so the kind does
-/// not change the card's shape.
+/// Every stacked/ordinary pane card is one rounded shape: a rounded `Bg` fill
+/// on all four corners at the pane card radius, and a `Border` edge traced on
+/// the same rounded rect over the content, so the card's own edge rounds with
+/// it. One pane and a two-pane stacked split, dark and light. A split-right
+/// pair is deliberately flat instead (the 1 px seam is its only separation),
+/// so the two-card case here uses the stacked split.
 #[test]
 fn every_pane_card_is_rounded_on_all_four_corners() {
     fn assert_cards_are_rounded(app: &AppContext, two_panes: bool) {
         let (mut root, state, _dir) = app_root_for(app);
         if two_panes {
-            install_two_panes(&state, 0.5);
+            install_vertical_split(&state, 0.5);
         }
         let commands = render_element(&mut root, window(), app);
         let frames = pane_frames(&state);
@@ -187,7 +187,7 @@ fn the_panel_has_no_corner_ornament() {
     for two_panes in [false, true] {
         let (mut root, state, _dir) = app_root();
         if two_panes {
-            install_two_panes(&state, 0.5);
+            install_vertical_split(&state, 0.5);
         }
         let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let frames = pane_frames(&state);

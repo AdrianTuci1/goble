@@ -51,6 +51,10 @@ pub struct SplitNode {
     dragging: bool,
     /// Extra main-axis space between the children, drawn as a gutter band.
     gap: f32,
+    /// Draw the 1 px separator on a side-by-side boundary. The app turns this
+    /// on for a split-right seam: the panes meet flush and the one hairline is
+    /// the only separation, with no gutter.
+    divider: bool,
     on_close: Option<Rc<RefCell<dyn FnMut()>>>,
     on_drag_start: Option<Rc<RefCell<dyn FnMut()>>>,
     on_drag_move: Option<Rc<RefCell<dyn FnMut(f32)>>>,
@@ -70,6 +74,7 @@ impl SplitNode {
             min_second_px: MIN_PANE_PX,
             dragging: false,
             gap: 0.0,
+            divider: false,
             on_close: None,
             on_drag_start: None,
             on_drag_move: None,
@@ -101,6 +106,13 @@ impl SplitNode {
     /// children's share along the main axis and painted between them.
     pub fn with_gap(mut self, gap: f32) -> Self {
         self.gap = gap.max(0.0);
+        self
+    }
+
+    /// Paint the boundary as a 1 px rule. Used by a side-by-side split whose
+    /// panes meet flush (no `with_gap`): the rule is the only visual seam.
+    pub fn with_divider(mut self) -> Self {
+        self.divider = true;
         self
     }
 
@@ -296,6 +308,15 @@ impl Element for SplitNode {
             app,
         );
 
+        if self.divider && self.gap == 0.0 && self.axis == Axis::Horizontal {
+            let cross = self.size.map(|s| s.y).unwrap_or(0.0);
+            if let Some(renderer) = ctx.renderer.as_mut() {
+                renderer.fill_rect(
+                    rectf(origin.x + boundary, origin.y, 1.0, cross),
+                    app.theme.color(crate::theme::ColorToken::Border),
+                );
+            }
+        }
         if self.gap > 0.0 && self.axis == Axis::Vertical {
             let cross = self.size.map(|s| s.x).unwrap_or(0.0);
             // The gutter is the empty background left between the two rounded
@@ -320,12 +341,9 @@ impl Element for SplitNode {
                 );
             }
         }
-        // A split paints no divider, neither at rest nor while dragging: the
-        // panes keep their own separation (the app wears one outline around
-        // each tab and leaves the window's `Bg` between them), and a rule here
-        // would be a third line inside that gutter. The boundary reads through
-        // the resize cursor over its grab band, the same cursor-only affordance
-        // the agent content-lane handles use.
+        // A split without `with_divider` paints no rule: the panes keep their
+        // own separation, and the boundary reads through the resize cursor over
+        // its grab band. A split-right seam opts in to the one hairline above.
         self.request_cursor(ctx, app);
     }
 
@@ -466,8 +484,11 @@ mod tests {
     /// Lay the split out in a 600x400 box and paint it, returning the frame's
     /// commands. `pointer` is the cursor position the frame is painted with.
     fn frame_at(axis: Axis, dragging: bool, pointer: Vector2F) -> Vec<RenderCommand> {
+        frame_with(split(axis, dragging), pointer)
+    }
+
+    fn frame_with(mut node: SplitNode, pointer: Vector2F) -> Vec<RenderCommand> {
         let app = AppContext::default();
-        let mut node = split(axis, dragging);
         let _ = node.layout(
             SizeConstraint::loose(vec2f(600.0, 400.0)),
             &mut LayoutContext::default(),
@@ -483,11 +504,11 @@ mod tests {
             .unwrap_or_default()
     }
 
-    /// No rule is ever drawn at the split boundary — idle or dragging. The
-    /// gutter between the panes is the window's `Bg`, and the resize cursor is
-    /// the boundary's whole affordance.
+    /// By default no rule is drawn at the split boundary — idle or dragging.
+    /// The gutter between the panes is the window's `Bg`, and the resize cursor
+    /// is the boundary's whole affordance.
     #[test]
-    fn a_split_never_paints_a_divider() {
+    fn a_plain_split_never_paints_a_divider() {
         for axis in [Axis::Horizontal, Axis::Vertical] {
             for dragging in [false, true] {
                 let commands = frame_at(axis, dragging, vec2f(299.0, 199.0));
@@ -497,6 +518,37 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A seam split opts in to exactly one 1 px vertical rule at the boundary;
+    /// the rule is the whole visual separation (no gutter band).
+    #[test]
+    fn a_seam_split_paints_one_pixel_at_the_boundary() {
+        let app = AppContext::default();
+        let node = split(Axis::Horizontal, false).with_divider();
+        let commands = frame_with(node, vec2f(0.0, 0.0));
+        let border = app.theme.color(crate::theme::ColorToken::Border);
+        let rules: Vec<RectF> = commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::FillRect { rect, color, .. } if *color == border => Some(*rect),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(rules.len(), 1, "one seam rule: {rules:?}");
+        let rule = rules[0];
+        assert!(
+            (rule.width() - 1.0).abs() < 1e-6,
+            "the seam is exactly 1 px: {rule:?}"
+        );
+        assert!(
+            (rule.min_x() - 300.0).abs() < 1e-6,
+            "the seam sits on the 0.5 boundary: {rule:?}"
+        );
+        assert!(
+            (rule.height() - 400.0).abs() < 1e-6,
+            "the seam runs the full split height: {rule:?}"
+        );
     }
 
     /// The resize cursor over the invisible grab band is the boundary's only

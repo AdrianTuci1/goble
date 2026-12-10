@@ -1,6 +1,7 @@
 use super::controls::{build_overview_popover_content, OverviewPopover, TopLayer};
 use super::pills::{truncate_label, AnchorProbe, TabStripScroller};
 use super::*;
+use crate::ui::{AppTab, Pane, SplitDir};
 
 pub(super) fn glyph(app: &AppContext, name: &'static str) -> Box<dyn Element> {
     // The topbar's own controls read in primary ink: the More dots, Overview
@@ -62,6 +63,77 @@ pub(super) fn button_click<F: FnMut() + 'static>(
     .finish()
 }
 
+/// A split-right pane's close control in the general topbar. It focuses the
+/// pane it names before closing it, so the action closes exactly that pane even
+/// when the keyboard focus was in the other one.
+pub(super) fn close_pane_button(
+    app: &AppContext,
+    actions: &UiActions,
+    pane_id: u64,
+) -> Box<dyn Element> {
+    let activate = actions.on_pane_activate.clone();
+    let close = actions.on_close_pane.clone();
+    Tooltip::new(
+        TopbarButton::new(
+            Icon::new("x")
+                .with_size(CONTROL_ICON_SIZE)
+                .with_theme_color(ColorToken::Muted, app)
+                .finish(),
+        )
+        .with_size(CONTROL_BUTTON_SIZE)
+        .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
+        .with_on_click(move || {
+            (activate.borrow_mut())(pane_id);
+            (close.borrow_mut())();
+        })
+        .finish(),
+        "Close pane",
+    )
+    .with_position(TooltipPosition::Below)
+    .finish()
+}
+
+/// The split a split-right puts in the general topbar: two side-by-side leaves
+/// with one X each, and the ratio that places the boundary. Only the plain
+/// two-leaf split right is handled here; nested trees keep their per-pane
+/// headers' own controls.
+#[derive(Clone, Copy)]
+pub(super) struct TopbarPaneSplit {
+    pub(super) split_id: u64,
+    pub(super) first: u64,
+    pub(super) second: u64,
+    pub(super) ratio: f32,
+}
+
+pub(super) fn topbar_pane_split(state: &UiSnapshot) -> Option<TopbarPaneSplit> {
+    if state.current_tab != AppTab::Chat
+        || state.maximized_pane.is_some()
+        || state.responsive.focused_only
+    {
+        return None;
+    }
+    let space = state.spaces.get(state.active_space)?;
+    let Pane::Split {
+        id,
+        dir: SplitDir::Horizontal,
+        ratio,
+        first,
+        second,
+    } = &space.root
+    else {
+        return None;
+    };
+    if first.leaf_count() != 1 || second.leaf_count() != 1 {
+        return None;
+    }
+    Some(TopbarPaneSplit {
+        split_id: *id,
+        first: first.first_leaf_id(),
+        second: second.first_leaf_id(),
+        ratio: *ratio,
+    })
+}
+
 /// The single top row, partitioned left to right: the sidebar section (lights,
 /// sidebar toggle and navigation), the main section (the active conversation
 /// name, More and the side-panel toggle), and — while the side panel is open —
@@ -81,6 +153,12 @@ pub fn build_chrome_row(
     } else {
         sidebar_controls_width()
     };
+
+    // A split-right and the side panel never coexist: while the panel owns the
+    // trailing column it draws its own section, and the two pane Xs are only
+    // shown once the split owns that column.
+    let panel_open_for_split = state.right_sidebar_open || state.side_panel_fraction > 0.0001;
+    let pane_split = topbar_pane_split(state).filter(|_| !panel_open_for_split);
 
     // `traffic_lights` owns the whole leading band (the reserved inset plus the
     // lights' width), so the sidebar toggle and every nav control after it start
@@ -324,7 +402,11 @@ pub fn build_chrome_row(
         // The title gets only the width the trailing controls leave it; it
         // truncates (and then disappears) before it could run under them.
         let panel_open_now = state.right_sidebar_open || state.side_panel_fraction > 0.0001;
-        let mut controls = if !state.active_conversation_empty {
+        let mut controls = if pane_split.is_some() {
+            // The split keeps the global More and Overview in panel 1 and adds
+            // its own X; the secondary pane's section holds its X at the end.
+            usize::from(!state.active_conversation_empty) * 2 + 1
+        } else if !state.active_conversation_empty {
             2 + usize::from(!panel_open_now)
         } else {
             0
@@ -635,10 +717,16 @@ pub fn build_chrome_row(
             .with_child(more.take().expect("the More menu"))
             .with_child(overview_button);
     }
+    // Split-right: panel 1's own X closes the main pane and keeps the other.
+    if let Some(split) = pane_split {
+        main_section = main_section.with_child(close_pane_button(app, actions, split.first));
+    }
     // Panel 1 keeps the control that OPENS the side panel: with the panel
     // closed nothing in the strip could bring it back (the close control lives
-    // in panel 2's section, which is only built while the panel is open).
-    if !panel_open && !state.active_conversation_empty {
+    // in panel 2's section, which is only built while the panel is open). A
+    // split-right replaces that panel, so its column carries the pane Xs
+    // instead of a side-panel launcher.
+    if !panel_open && pane_split.is_none() && !state.active_conversation_empty {
         let on_open = actions.on_toggle_right_sidebar.clone();
         let open_button = Tooltip::new(
             TopbarButton::new(
@@ -857,6 +945,43 @@ pub fn build_chrome_row(
         }
     } else {
         strip = strip.with_child(Expanded::new(main_section).finish());
+        if let Some(split) = pane_split {
+            // The secondary pane replaces the side panel: its column starts on
+            // the body's split seam and its only general-topbar control is its
+            // own X — no maximize and no side-panel toggle.
+            let window_width = state.window_size.x;
+            let strip_left = if sidebar_shown {
+                state.sidebar_width
+            } else {
+                sidebar_controls_width()
+            };
+            let area_width =
+                (window_width - strip_left - crate::ui::shell::WORKSPACE_MARGIN).max(0.0);
+            let boundary_x = strip_left + area_width * split.ratio.clamp(0.0, 1.0);
+            let secondary_width = (window_width - boundary_x).max(0.0);
+            let secondary = Flex::row()
+                .with_main_axis_size(MainAxisSize::Max)
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_child(Expanded::new(Empty::new().finish()).finish())
+                .with_child(close_pane_button(app, actions, split.second))
+                .finish();
+            let secondary = Container::new(secondary)
+                .with_padding(EdgeInsets::new(
+                    SIDE_SECTION_PADDING,
+                    SECTION_TOP_PADDING,
+                    SIDE_SECTION_PADDING,
+                    SECTION_VERTICAL_PADDING,
+                ))
+                .finish();
+            let secondary: Box<dyn Element> = if window_width > 0.0 {
+                ConstrainedBox::new(secondary)
+                    .with_width(secondary_width)
+                    .finish()
+            } else {
+                Expanded::new(secondary).finish()
+            };
+            strip = strip.with_child(secondary);
+        }
     }
     // The strip is the full bar height; each section carries the 2 pt quiet band
     // as its own top inset, so its controls center in the 40 pt content band.

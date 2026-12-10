@@ -1330,3 +1330,303 @@ fn the_maximized_panel_topbar_hides_the_panel_one_title() {
         "the maximized chrome draws no sidebar rule: {rules:?}"
     );
 }
+
+/// 1755/1756/1758: a split-right draws one X per pane in the general topbar
+/// and a single 1 px seam between two flush panes. Closing either X removes the
+/// split and leaves the other pane working, with no orphan split section or
+/// dead handle. Runs in both themes so the Xs and the seam are proven in each.
+#[test]
+fn split_right_draws_one_x_per_pane_over_a_one_pixel_seam() {
+    for theme in [
+        goble_ui::theme::Theme::dark(),
+        goble_ui::theme::Theme::light(),
+    ] {
+        let mut app = AppContext::default();
+        app.theme = theme.clone();
+        let (mut root, state, _dir) = app_root_for(&app);
+        install_two_panes(&state, 0.5);
+        let size = vec2f(1200.0, 800.0);
+        let commands = render_element(&mut root, size, &app);
+
+        // The two panes meet on one 1 px seam: no PANE_INSET gutter remains.
+        let border = app.theme.color(ColorToken::Border);
+        let seam = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::FillRect { rect, color, .. }
+                    if *color == border
+                        && rect.width() <= 1.01
+                        && rect.height() > size.y * 0.4
+                        && rect.min_x() > size.x * 0.4 =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the split draws its 1 px seam ({theme:?})"));
+        assert!(
+            (seam.width() - 1.0).abs() < 0.01,
+            "the seam is exactly 1 px ({theme:?}): {seam:?}"
+        );
+        let frames = pane_frames(&state);
+        assert_eq!(frames.len(), 2, "both panes draw ({theme:?})");
+        assert!(
+            frames[0].max_x() <= seam.min_x() + 0.01
+                && frames[1].min_x() >= seam.min_x()
+                && (frames[1].min_x() - frames[0].max_x()) <= 1.01,
+            "the two panes are flush on the seam, no gutter ({theme:?}): {frames:?} seam {seam:?}"
+        );
+
+        // Panel 1 owns one X, panel 2 one X; no maximize / side-panel toggle.
+        let topbar_x: Vec<Vector2F> = commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawIcon {
+                    name, origin, size, ..
+                } if name == "x-close" && origin.y < crate::ui::chrome::CHROME_HEIGHT => {
+                    Some(*origin + vec2f(*size / 2.0, *size / 2.0))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            topbar_x.len(),
+            2,
+            "one X per pane in the general topbar ({theme:?}): {topbar_x:?}"
+        );
+        assert!(
+            (topbar_x[0].x - seam.min_x()).abs() < 40.0,
+            "the main pane's X ends at the seam ({theme:?}): {topbar_x:?} vs {seam:?}"
+        );
+        assert!(
+            topbar_x[1].x > size.x - 40.0,
+            "the secondary pane's X sits at the window's end ({theme:?}): {topbar_x:?}"
+        );
+        for forbidden in ["fullscreen-enter", "fullscreen-exit"] {
+            assert!(
+                !commands.iter().any(|command| matches!(
+                    command,
+                    RenderCommand::DrawIcon { name, origin, .. }
+                        if name == forbidden && origin.y < crate::ui::chrome::CHROME_HEIGHT
+                )),
+                "the split topbar has no maximize ({theme:?})"
+            );
+        }
+        for forbidden in ["panel-right-filled", "panel-right-outline"] {
+            assert!(
+                !commands.iter().any(|command| matches!(
+                    command,
+                    RenderCommand::DrawIcon { name, origin, .. }
+                        if name == forbidden && origin.y < crate::ui::chrome::CHROME_HEIGHT
+                )),
+                "the split topbar has no side-panel toggle ({theme:?})"
+            );
+        }
+
+        // The main pane's X closes exactly the main pane and keeps the other.
+        click(&mut root, &app, topbar_x[0]);
+        let _ = render_element(&mut root, size, &app);
+        let s = state.borrow();
+        let mut leaves = Vec::new();
+        s.spaces[s.active_space].root.leaves(&mut leaves);
+        let remaining: Vec<u64> = leaves.iter().map(|(id, _)| *id).collect();
+        assert_eq!(
+            remaining.len(),
+            1,
+            "closing one X leaves one pane ({theme:?})"
+        );
+        assert_eq!(remaining[0], 8, "the secondary pane survives ({theme:?})");
+        assert!(
+            !s.right_sidebar_open,
+            "closing the split does not resurrect the panel ({theme:?})"
+        );
+        drop(s);
+        let after = render_element(&mut root, size, &app);
+        let split_xs = after
+            .iter()
+            .filter(|command| {
+                matches!(
+                    command,
+                    RenderCommand::DrawIcon { name, origin, .. }
+                        if name == "x-close" && origin.y < crate::ui::chrome::CHROME_HEIGHT
+                )
+            })
+            .count();
+        assert_eq!(
+            split_xs, 0,
+            "the closed split leaves no orphan topbar X or handle ({theme:?})"
+        );
+    }
+}
+
+/// 1758: the secondary pane's X closes only the secondary pane; the main pane
+/// and its own topbar X survive, and the split section is gone.
+#[test]
+fn split_right_secondary_x_closes_only_the_secondary_pane() {
+    let app = AppContext::default();
+    let (mut root, state, _dir) = app_root();
+    install_two_panes(&state, 0.5);
+    let size = vec2f(1200.0, 800.0);
+    let commands = render_element(&mut root, size, &app);
+    let topbar_x: Vec<Vector2F> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawIcon {
+                name, origin, size, ..
+            } if name == "x-close" && origin.y < crate::ui::chrome::CHROME_HEIGHT => {
+                Some(*origin + vec2f(*size / 2.0, *size / 2.0))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(topbar_x.len(), 2, "one X per pane: {topbar_x:?}");
+    click(&mut root, &app, topbar_x[1]);
+    let after = render_element(&mut root, size, &app);
+    let s = state.borrow();
+    let mut leaves = Vec::new();
+    s.spaces[s.active_space].root.leaves(&mut leaves);
+    assert_eq!(
+        leaves.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+        vec![7],
+        "only the secondary pane closes"
+    );
+    drop(s);
+    assert!(
+        !after.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawIcon { name, origin, .. }
+                if name == "x-close" && origin.y < crate::ui::chrome::CHROME_HEIGHT
+        )),
+        "the split topbar X section is gone with the split"
+    );
+    let border = app.theme.color(ColorToken::Border);
+    assert!(
+        !after.iter().any(|command| matches!(
+            command,
+            RenderCommand::FillRect { rect, color, .. }
+                if *color == border
+                    && rect.width() <= 1.01
+                    && rect.height() > size.y * 0.4
+                    && rect.min_x() > size.x * 0.4
+        )),
+        "the closed split leaves no seam or dead resize handle"
+    );
+}
+
+/// 1757: More → Split right on an open side panel replaces the panel instead of
+/// coexisting with it. The general topbar then has the two pane Xs and neither
+/// the panel's maximize nor its side-panel toggle.
+#[test]
+fn more_split_right_replaces_the_open_side_panel_with_x_only_topbar() {
+    let app = AppContext::default();
+    let (mut root, state, _dir) = app_root();
+    seed_active_conversation(&state);
+    {
+        let mut s = state.borrow_mut();
+        s.right_sidebar_open = true;
+        s.side_tabs = vec![SideTabKind::Review];
+        s.active_side_tab = 0;
+    }
+    let size = vec2f(1400.0, 1000.0);
+    let mut ctx = EventContext;
+    let _ = render_element(&mut root, size, &app);
+    let more = {
+        let commands = render_element(&mut root, size, &app);
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawIcon {
+                    origin, name, size, ..
+                } if name == "ellipsis-vertical" => Some(*origin + vec2f(*size / 2.0, *size / 2.0)),
+                _ => None,
+            })
+            .expect("the general topbar More control")
+    };
+    click(&mut root, &app, more);
+    let _ = render_element(&mut root, size, &app);
+    for name in [
+        "ArrowDown",
+        "ArrowDown",
+        "ArrowDown",
+        "ArrowDown",
+        "ArrowRight",
+    ] {
+        let _ = root.dispatch_event(
+            &DispatchedEvent::KeyDown {
+                key: name.to_string(),
+                modifiers: Default::default(),
+            },
+            &mut ctx,
+            &app,
+        );
+    }
+    let commands = render_element(&mut root, size, &app);
+    let split = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. } if text == "Split right" => {
+                Some(*origin + vec2f(6.0, 6.0))
+            }
+            _ => None,
+        })
+        .expect("the Split flyout row");
+    click(&mut root, &app, split);
+
+    {
+        let s = state.borrow();
+        assert!(
+            !s.right_sidebar_open,
+            "Split right closes the panel it replaces"
+        );
+        assert!(
+            !s.side_panel_maximized,
+            "the maximized panel flag is cleared"
+        );
+        assert_eq!(
+            s.spaces[s.active_space].root.leaf_count(),
+            2,
+            "the split pane is created"
+        );
+    }
+    let after = render_element(&mut root, size, &app);
+    let texts: Vec<&str> = after
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !texts.iter().any(|text| *text == "Uncommitted"
+            || *text == "Files Changed"
+            || *text == "Search or enter a URL"),
+        "the replaced panel draws no panel content: {texts:?}"
+    );
+    let topbar: Vec<&str> = after
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawIcon { name, origin, .. }
+                if origin.y < crate::ui::chrome::CHROME_HEIGHT =>
+            {
+                Some(name.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        topbar.iter().filter(|name| **name == "x-close").count(),
+        2,
+        "the split topbar has one X per pane: {topbar:?}"
+    );
+    for forbidden in [
+        "fullscreen-enter",
+        "fullscreen-exit",
+        "panel-right-filled",
+        "panel-right-outline",
+    ] {
+        assert!(
+            !topbar.contains(&forbidden),
+            "no {forbidden} in the split topbar: {topbar:?}"
+        );
+    }
+}

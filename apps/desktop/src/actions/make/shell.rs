@@ -699,6 +699,15 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ShellBindings {
         })),
         on_split_right: Rc::new(RefCell::new(move || {
             let (mut state, media) = (on_split_right.borrow_mut(), media_split_right.borrow());
+            // Split-right REPLACES the side panel: the two never coexist. The
+            // panel closes in the same frame the split opens, so the topbar's
+            // trailing column belongs to the secondary pane (X only), not to
+            // the panel's tab strip/maximize/toggle.
+            if state.right_sidebar_open || state.side_panel_anim.is_some() {
+                state.right_sidebar_open = false;
+                state.side_panel_maximized = false;
+                state.side_panel_anim = None;
+            }
             // The new pane is an agent *and* a terminal: a terminal leaf whose
             // harness is open. A chat leaf has no shell to return to, so the
             // pane would have no way back to the terminal mode (Esc, and the

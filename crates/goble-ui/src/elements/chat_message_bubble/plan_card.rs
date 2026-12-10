@@ -18,7 +18,7 @@ use std::rc::Rc;
 use crate::elements::chat_content::{ChatPlan, PlanStep, PlanStepStatus};
 use crate::elements::chat_typography;
 use crate::elements::{
-    Border, ConstrainedBox, Container, CrossAxisAlignment, EdgeInsets, Element, Empty, Expanded,
+    Border, ConstrainedBox, Container, CrossAxisAlignment, EdgeInsets, Element, Expanded,
     Flex, HoverRow, LayoutContext, MainAxisSize, PaintContext, Padding, Point, SizeConstraint,
     Text,
 };

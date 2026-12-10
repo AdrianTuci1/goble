@@ -66,9 +66,9 @@ work-thread casing **10**, hover band **6**, Review pill **7**.
 | 14 / 35 | **Bash output — multi-line** | One-line command header, stdout below it, done/exit footer. | [dark](chat-components/bash-output-multiline-dark.png) · [light](chat-components/bash-output-multiline-light.png) | 1000 × 1090 |
 | 15 / 36 | **Bash output — wrapping** | One over-wide stdout line wraps in the output block. | [dark](chat-components/bash-output-wrapping-dark.png) · [light](chat-components/bash-output-wrapping-light.png) | 1000 × 1038 |
 | 16 / 37 | **Bash output — stderr** | stdout + stderr in one block, failed/exit footer. | [dark](chat-components/bash-output-stderr-dark.png) · [light](chat-components/bash-output-stderr-light.png) | 1000 × 1018 |
-| 17 / 38 | **Plan — artifact card** | Real plan card: glyph, title, live progress, description and the step checklist. | [dark](chat-components/plan-card-dark.png) · [light](chat-components/plan-card-light.png) | 1000 × 790 |
-| 18 / 39 | **Plan — checklist folded** | Elapsed, status mark and `done / total steps`. | [dark](chat-components/plan-checklist-collapsed-dark.png) · [light](chat-components/plan-checklist-collapsed-light.png) | 1000 × 684 |
-| 19 / 40 | **Plan — checklist expanded** | Real step rows with done / active / pending marks. | [dark](chat-components/plan-checklist-expanded-dark.png) · [light](chat-components/plan-checklist-expanded-light.png) | 1000 × 946 |
+| 17 / 38 | **Plan — chain header** | Elapsed, disclosure chevron, status mark and `done / total steps` on the tool-chain header. | [dark](previews/plan-3of4-collapsed-dark.png) · [light](previews/plan-3of4-collapsed-light.png) | 920 × 680 |
+| 18 / 39 | **Plan — steps expanded** | Headerless step rows (done / active / pending), no title, description or rules. | [dark](previews/plan-3of4-expanded-dark.png) · [light](previews/plan-3of4-expanded-light.png) | 920 × 680 |
+| 19 / 40 | **Plan — narrow chat** | The same card shrinks to the pane instead of spanning it. | [dark](previews/plan-4of4-expanded-narrow-dark.png) · [light](previews/plan-4of4-expanded-narrow-light.png) | 460 × 760 |
 | 20 / 41 | **Changes — collapsed** | `N files changed`, +/− counts, Review action. | [dark](chat-components/changes-card-collapsed-dark.png) · [light](chat-components/changes-card-collapsed-light.png) | 1000 × 672 |
 | 21 / 42 | **Changes — expanded** | One real file row per changed file, both counts. | [dark](chat-components/changes-card-expanded-dark.png) · [light](chat-components/changes-card-expanded-light.png) | 1000 × 890 |
 
@@ -286,36 +286,29 @@ States: [multi-line stdout](chat-components/bash-output-multiline-dark.png),
 Sources: `crates/goble-ui/src/elements/chat_message_bubble/plan_card.rs`,
 `bubble.rs`, `crates/goble-ui/src/elements/chat_content/{plan,cards}.rs`.
 
-The plan family has two live surfaces driven by the same three-state steps:
-
-- the **plan artifact card** (`build_plan_card`) with its glyph, title, live
-  progress and the step checklist (done / active / pending); the harness
-  `update_plan` tool writes the list it renders, and the card opens the plan's
-  entry in the Artifacts list;
-- the **work-thread checklist** (`ChatFragment::work_thread`) with elapsed time,
-  status mark, progress count and the same step rows.
+The plan is the first content of the tool chain. Its progress lives on the
+chain header, so it stays readable when the run is folded:
+`Working for 9m 00s › ◐ 3/4 steps`. The harness `update_plan` tool writes the
+list the header and card render; opening the header reveals only the step rows
+(done circled check, active spinner, pending empty circle) with no title,
+description, status word or separator of its own.
 
 | Measurement | Value | Source |
 | --- | --- | --- |
-| Plan card radius / border | **12 pt** / **1 pt** | `plan_card.rs` |
-| Plan card padding | **14 × 12 pt** | `CARD_PAD_X` / `CARD_PAD_Y` |
-| Plan glyph | **16 pt**, **8 pt** gap | `ICON_SIZE` / `ICON_GAP` |
-| Plan title | **15 pt / 700**, line **20** | `TITLE_SIZE` / `TITLE_LINE` |
-| Plan body | **14 pt / 400**, line-height **1.5** | `BODY_SIZE` / `BODY_LINE` |
-| Title → body | **6 pt** | `TEXT_GAP` |
-| Checklist header | **14 pt / 400**, line **22** | `bubble.rs` work thread |
-| Checklist chevron / mark | **12 pt** / **15 pt** | work thread |
-| Checklist progress | **14 pt / 500** | work thread |
-| Checklist header padding | **4 pt** vertical | work thread |
-| Checklist casing | border **1 pt**, radius **10 pt** | `card_shell` |
-| Step row | padding **14 / 3 pt**, **22 pt** line | `work_step_row` |
-| Step mark / gap | **16 pt** / **12 pt** | `StepMark::SIZE` |
-| Step rules | **1 pt** | work thread |
-| Checklist viewport | **300 pt** then scroll | `CARD_MAX_STEPS_HEIGHT` |
+| Card width | content-fit, max **560 pt** | `PLAN_MAX_WIDTH` |
+| Card radius / border | **10 pt** / **1 pt Border** | `plan_card.rs` |
+| Card padding | **12 × 4 pt** | `CARD_PAD_X` / `CARD_PAD_Y` |
+| Chain label / progress | **14 pt / 400** / **14 pt / 500** | `tool_call.rs` |
+| Chain mark / chevron | **16 pt** / **12 pt** | `plan_card.rs`, `tool_call.rs` |
+| Step row | padding **3 pt** vertical, **22 pt** line | `build_step_row` |
+| Step text | **14 pt / 400** (active **500**) | `STEP_SIZE` / `STEP_LINE` |
+| Step mark / gap | **16 pt** / **10 pt** | `MARK_SIZE` / `MARK_GAP` |
+| Step rules | **none** — the rows are contiguous | `build_plan_rows` |
 
-States: [plan card](chat-components/plan-card-dark.png),
-[checklist folded](chat-components/plan-checklist-collapsed-dark.png),
-[checklist expanded](chat-components/plan-checklist-expanded-dark.png).
+States: [chain header](previews/plan-3of4-collapsed-dark.png),
+[steps expanded](previews/plan-3of4-expanded-dark.png),
+[narrow chat](previews/plan-4of4-expanded-narrow-dark.png),
+[completion](previews/plan-complete-4of4-expanded-dark.png).
 
 ## 5. Changes card
 

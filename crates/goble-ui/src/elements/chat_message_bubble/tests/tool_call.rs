@@ -43,6 +43,77 @@ fn tool_call_draws_no_border_or_card() {
     );
 }
 
+/// The plan's progress is the chain header's, and clicking that header opens
+/// and closes only the step list. The collapsed header keeps `N/M steps`.
+#[test]
+fn clicking_the_plan_header_toggles_its_step_list() {
+    let app = AppContext::default();
+    let plan = ToolCall {
+        id: "plan-click".to_string(),
+        name: "update_plan".to_string(),
+        arguments: r#"{"explanation":"Ship the plan card","summary":"Do not repeat this body.","plan":[{"step":"Parse the call","status":"completed"},{"step":"Render the card","status":"in_progress"},{"step":"Add tests","status":"pending"}]}"#.to_string(),
+        status: ToolCallStatus::Running,
+        result: None,
+        diff: None,
+    };
+    let read = call(
+        "read-click",
+        r#"{"path":"src/plan.rs"}"#,
+        ToolCallStatus::Finished,
+        Some("fn plan() {}"),
+    );
+    let fold = Rc::new(RefCell::new(HashMap::new()));
+    let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, Vec::new())
+        .with_tool_calls(vec![plan, read])
+        .with_tool_fold(fold.clone())
+        .with_work_span(
+            Some("2026-01-01T00:00:00Z".to_string()),
+            Some("2026-01-01T00:00:04Z".to_string()),
+        );
+
+    let commands = paint_bubble_at(&mut bubble, &app, 760.0);
+    let texts = drawn_texts(&commands);
+    assert!(
+        texts.iter().any(|text| text == "1/3 steps"),
+        "the collapsed chain header states the plan progress: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|text| text == "Parse the call"),
+        "the collapsed header hides the step list: {texts:?}"
+    );
+    let header = run_origin(&commands, "1/3 steps");
+    click_at(&mut bubble, &app, header + vec2f(10.0, 8.0));
+
+    let commands = paint_bubble_at(&mut bubble, &app, 760.0);
+    let texts = drawn_texts(&commands);
+    for step in ["Parse the call", "Render the card", "Add tests"] {
+        assert!(
+            texts.iter().any(|text| text == step),
+            "clicking the chain header opens {step:?}: {texts:?}"
+        );
+    }
+    assert!(
+        texts.iter().any(|text| text == "1/3 steps"),
+        "the progress stays on the open chain header: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|text| text == "Ship the plan card")
+            && !texts.iter().any(|text| text == "Do not repeat this body."),
+        "the open card has no duplicate title or description: {texts:?}"
+    );
+
+    click_at(&mut bubble, &app, header + vec2f(10.0, 8.0));
+    let texts = drawn_texts(&paint_bubble_at(&mut bubble, &app, 760.0));
+    assert!(
+        !texts.iter().any(|text| text == "Parse the call"),
+        "clicking the header again closes the step list: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|text| text == "1/3 steps"),
+        "the collapsed header keeps the progress: {texts:?}"
+    );
+}
+
 /// DSH's tool row: the whole row reads in one tertiary ink at the row's
 /// regular weight. The verb is no longer bold and the operand no longer takes
 /// grok-build's per-kind colour — `tool_subject_color` stays as the revert

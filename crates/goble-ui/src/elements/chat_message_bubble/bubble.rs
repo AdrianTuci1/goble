@@ -4,7 +4,6 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use super::image::{decoded_image, resolve_image_target, ChatImage, ImageFigure};
-use super::plan_card::build_plan_card;
 use super::quote_rail::{QuoteRail, QUOTE_RAIL_WIDTH};
 use super::tool_call::{build_live_chain_row, build_tool_call_rows, clipped_line, to_text_span};
 use crate::color::ColorU;
@@ -153,13 +152,11 @@ pub struct ChatMessageBubble {
     role: ChatRole,
     fragments: Vec<ChatFragment>,
     tool_calls: Vec<ToolCall>,
-    /// The plan this turn produced, when it produced one. Drawn as its own card
-    /// ahead of the tool chain, so it stays visible while the run is live and
-    /// after the completed run collapses.
+    /// The plan this turn produced, when it produced one. It is the first
+    /// content of the tool chain, under the chain header that states its
+    /// progress, so it stays visible while the run is live and after it
+    /// settles.
     plan: Option<ChatPlan>,
-    /// Opens the plan's entry in the side panel's Artifacts section. The
-    /// callback receives the plan's artifact path.
-    on_open_plan: Option<Rc<RefCell<dyn FnMut(String)>>>,
     /// Whether this message belongs to the turn that is running right now. The
     /// live run parent stays expanded (and its Working tail stays visible)
     /// until the turn completes, not merely until its last call finishes.
@@ -233,7 +230,6 @@ impl ChatMessageBubble {
             fragments,
             tool_calls: Vec::new(),
             plan: None,
-            on_open_plan: None,
             turn_running: false,
             on_action: None,
             text_selection: None,
@@ -292,12 +288,6 @@ impl ChatMessageBubble {
     /// caller passes the same value the message carries.
     pub fn with_plan(mut self, plan: Option<ChatPlan>) -> Self {
         self.plan = plan;
-        self
-    }
-
-    /// The plan card's open action: focus the plan in the Artifacts section.
-    pub fn with_on_open_plan<F: FnMut(String) + 'static>(mut self, callback: F) -> Self {
-        self.on_open_plan = Some(Rc::new(RefCell::new(callback)));
         self
     }
 
@@ -576,43 +566,17 @@ impl ChatMessageBubble {
             previous = Some(flow);
         }
 
-        // A live turn keeps the plan card visible while it runs; once the turn
-        // completes the transcript's closing stack owns it, so it stays after
-        // the final answer and before the files-changed card.
-        if self.turn_running {
-            if let Some(plan) = self.plan.clone() {
-                let gap = match previous {
-                    Some(BlockFlow::Prose) => prose_gap,
-                    Some(BlockFlow::Process) => process_gap,
-                    None => 0.0,
-                };
-                if gap > 0.0 {
-                    column = column.with_child(Empty::new().with_size(vec2f(0.0, gap)).finish());
-                }
-                let on_open = self.on_open_plan.clone().unwrap_or_else(|| {
-                    Rc::new(RefCell::new(|_: String| {})) as Rc<RefCell<dyn FnMut(String)>>
-                });
-                let card = build_plan_card(app, &plan, on_open);
-                let card = if user && content_max.is_finite() {
-                    ConstrainedBox::new(card)
-                        .with_max_width(content_max)
-                        .finish()
-                } else {
-                    card
-                };
-                column = column.with_child(card);
-                previous = Some(BlockFlow::Process);
-            }
-        }
-
         // A running message with no call yet still owns the chain's first row:
         // the phase (`Thinking`, `Reading files`, `Running tests`) and the
         // observed clock. It sits exactly where the calls will be drawn, so the
         // chain starts in place instead of being pinned to the chat's bottom.
-        let has_chain_call = self
-            .tool_calls
-            .iter()
-            .any(|call| !ChatPlan::is_plan_tool(&call.name));
+        // A plan is chain content: the header that states its progress is the
+        // same header the calls fold under.
+        let has_chain_call = self.plan.is_some()
+            || self
+                .tool_calls
+                .iter()
+                .any(|call| !ChatPlan::is_plan_tool(&call.name));
         if self.turn_running && !has_chain_call {
             if let Some(label) = self.live_chain_label.as_deref() {
                 let gap = match previous {
@@ -653,6 +617,7 @@ impl ChatMessageBubble {
             }
             let mut calls = build_tool_call_rows(
                 &self.tool_calls,
+                self.plan.as_ref(),
                 &self.tool_fold,
                 &self.tool_hover,
                 &self.sub_agents,

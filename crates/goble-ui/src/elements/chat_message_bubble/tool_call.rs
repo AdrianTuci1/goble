@@ -555,7 +555,9 @@ fn row_span(text: String, color: ColorU, app: &crate::elements::AppContext) -> T
 /// then fills that square, so the arrow reads at the text's own scale instead
 /// of as a tiny mark in a larger box. The glyph is centred by its geometry, so
 /// no usage adds a paint offset.
-pub(super) const DISCLOSURE_CHEVRON_SIZE: f32 = TOOL_ROW_FONT_SIZE;
+/// The chevron sits a little under the text size: its glyph fills the square,
+/// so drawing it at 1.0× the font made it read larger than the label.
+pub(super) const DISCLOSURE_CHEVRON_SIZE: f32 = TOOL_ROW_FONT_SIZE * 0.75;
 
 /// The state a disclosure chevron reports. Direction follows the segment
 /// (right closed, down open); the ink follows what the segment is doing.

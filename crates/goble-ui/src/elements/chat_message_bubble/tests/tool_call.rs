@@ -4,6 +4,7 @@ use std::rc::Rc;
 
 use super::super::read_excerpt::{drawn_lines, EXPANDED_LINE_CAP};
 use super::super::tool_body::READ_TRUNCATION;
+use super::super::tool_call::{TOOL_ACTION_HEIGHT, TOOL_ROW_FONT_SIZE};
 use super::super::{read_excerpt, ChatMessageBubble};
 use super::*;
 use crate::color::ColorU;
@@ -565,6 +566,280 @@ fn file_row_shows_its_icon_and_name_in_both_themes() {
             "the file content never opens inline in {theme:?}: {rows:?}"
         );
     }
+}
+
+/// A file row's icon and its words share the text's optical centre, not the
+/// line box's centre. The visible glyph is what is centred: the raster is
+/// normalised around the ink, so a Rust plate and a Python plate land alike.
+/// The same rule holds for read, create and edit rows and at every extension.
+#[test]
+fn file_icons_sit_on_the_text_optical_centre_for_every_extension() {
+    let calls = vec![
+        call(
+            "read_file",
+            r#"{"path":"src/lib.rs"}"#,
+            ToolCallStatus::Finished,
+            Some("fn main() {}\n"),
+        ),
+        call(
+            "read_file",
+            r#"{"path":"src/app.py"}"#,
+            ToolCallStatus::Finished,
+            Some("print('hi')\n"),
+        ),
+        call(
+            "write_file",
+            r#"{"path":"web/view.ts","content":"export const view = 1;\n"}"#,
+            ToolCallStatus::Finished,
+            Some("wrote web/view.ts"),
+        ),
+        call(
+            "edit_file",
+            r#"{"path":"include/header.h","old_text":"int x;","new_text":"int y;"}"#,
+            ToolCallStatus::Finished,
+            Some("edited include/header.h"),
+        ),
+    ];
+    let (commands, _) = paint_tool_calls_with_run_open(calls, 0);
+    let icons: Vec<(String, f32)> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawImage { source, rect, .. } if source.starts_with("file-type:") => {
+                Some((source.clone(), rect.center().y))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        icons
+            .iter()
+            .map(|(source, _)| source.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            "file-type:file-rust",
+            "file-type:file-python",
+            "file-type:file-typescript",
+            "file-type:file-c"
+        ],
+        "each extension draws its own type icon"
+    );
+
+    let text_tops: Vec<f32> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText {
+                origin, font_size, ..
+            } if (*font_size - TOOL_ROW_FONT_SIZE).abs() < 0.01 => Some(origin.y),
+            _ => None,
+        })
+        .collect();
+    let optical = crate::elements::chat_typography::text_optical_centre(TOOL_ROW_FONT_SIZE);
+    let line_centre = TOOL_ACTION_HEIGHT / 2.0;
+    for (source, centre) in &icons {
+        let row_top = text_tops
+            .iter()
+            .copied()
+            .min_by(|a, b| {
+                (centre - a - optical)
+                    .abs()
+                    .total_cmp(&(centre - b - optical).abs())
+            })
+            .expect("the file row draws its words");
+        assert!(
+            (centre - row_top - optical).abs() < 0.01,
+            "{source} is centred at {centre}, but the row at {row_top} has its optical \
+             centre at {}",
+            row_top + optical
+        );
+        assert!(
+            (centre - row_top - line_centre).abs() > 0.5,
+            "{source} is still centred on the 24 pt line box, not the text"
+        );
+    }
+
+    // The icon's line box did not grow the row: consecutive file rows remain
+    // one 24 pt ACTION line plus the opened run's 2 pt inter-row gap apart.
+    let mut file_tops: Vec<f32> = text_tops
+        .iter()
+        .copied()
+        .filter(|top| {
+            icons
+                .iter()
+                .any(|(_, centre)| (centre - top - optical).abs() < 0.01)
+        })
+        .collect();
+    file_tops.sort_by(f32::total_cmp);
+    file_tops.dedup_by(|a, b| (*a - *b).abs() < 0.01);
+    assert_eq!(file_tops.len(), icons.len(), "one text row per file icon");
+    for pair in file_tops.windows(2) {
+        assert!(
+            (pair[1] - pair[0] - (TOOL_ACTION_HEIGHT + 2.0)).abs() < 0.01,
+            "file row height drifted: {:?}",
+            pair[1] - pair[0]
+        );
+    }
+}
+
+/// The hover band and the chips paint under the row content, the line-range and
+/// diffstat chips put their 11 pt mono text on the row's 14 pt baseline, and
+/// neither the icon nor the layout moves when the pointer enters.
+#[test]
+fn file_row_hover_and_chips_keep_the_text_baseline_without_moving() {
+    let read = call(
+        "read_file",
+        r#"{"path":"src/lib.rs","offset":12}"#,
+        ToolCallStatus::Finished,
+        Some("fn one() {}\nfn two() {}\nfn three() {}\n"),
+    );
+    let mut edit = call(
+        "edit_file",
+        r#"{"path":"src/panes.rs","old_text":"let panes = 2;","new_text":"let panes = 3;"}"#,
+        ToolCallStatus::Finished,
+        Some("edited src/panes.rs"),
+    );
+    edit.diff = Some(
+        "--- a/src/panes.rs\n+++ b/src/panes.rs\n@@ -1 +1 @@\n-let panes = 2;\n+let panes = 3;\n"
+            .to_string(),
+    );
+    let calls = vec![read, edit];
+    let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, Vec::new())
+        .with_tool_calls(calls.clone())
+        .with_tool_fold(Rc::new(RefCell::new(HashMap::from([(
+            run_key(&calls, 0),
+            ToolDisplayMode::Expanded,
+        )]))))
+        .with_tool_hover(Rc::new(RefCell::new(None)));
+    let constraint = SizeConstraint::loose(vec2f(500.0, 400.0));
+    let app = AppContext::default();
+    let rest_height = bubble
+        .layout(constraint, &mut LayoutContext::default(), &app)
+        .y;
+    let mut first = PaintContext::new(Renderer::new());
+    bubble.paint(vec2f(0.0, 0.0), &mut first, &app);
+    let commands = first.renderer.take().expect("the first frame paints");
+    let commands = commands.commands();
+    let row_origin = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. } if text == "Read file" => Some(*origin),
+            _ => None,
+        })
+        .expect("the read row is drawn");
+    let rest_icon = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawImage { source, rect, .. } if source == "file-type:file-rust" => {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .expect("the read row draws its icon");
+
+    bubble.layout(constraint, &mut LayoutContext::default(), &app);
+    let hover_height = bubble.size().map_or(rest_height, |size| size.y);
+    assert_eq!(
+        rest_height, hover_height,
+        "hovering must not change the layout height"
+    );
+    let mut pointer = PaintContext::new(Renderer::new());
+    pointer.cursor_inside = true;
+    pointer.cursor_position = row_origin + vec2f(4.0, 4.0);
+    bubble.paint(vec2f(0.0, 0.0), &mut pointer, &app);
+    let hovered = pointer.renderer.take().expect("the hover frame paints");
+    let hovered = hovered.commands();
+
+    let text_origin = |commands: &[RenderCommand], label: &str| {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == label => Some(*origin),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the row draws {label:?}: {commands:?}"))
+    };
+    let edited_origin = text_origin(hovered, "Edited file");
+    let range_origin = text_origin(hovered, "#12\u{2013}14");
+    let plus_origin = text_origin(hovered, "+1");
+    let minus_origin = text_origin(hovered, "\u{2212}1");
+    assert!(
+        (range_origin.y - row_origin.y - (13.0 - 11.0)).abs() < 0.01,
+        "the range chip text sits at {}, {} points below the row text",
+        range_origin.y,
+        range_origin.y - row_origin.y
+    );
+    assert!(
+        (plus_origin.y - edited_origin.y - (13.0 - 11.0)).abs() < 0.01,
+        "the diffstat chip text sits at {}, {} points below the edited row",
+        plus_origin.y,
+        plus_origin.y - edited_origin.y
+    );
+    assert_eq!(
+        plus_origin.y, minus_origin.y,
+        "the + and - runs share one baseline"
+    );
+
+    let image_at = |commands: &[RenderCommand]| -> usize {
+        commands
+            .iter()
+            .position(|command| {
+                matches!(
+                    command,
+                    RenderCommand::DrawImage { source, .. } if source == "file-type:file-rust"
+                )
+            })
+            .expect("the icon is painted")
+    };
+    let hover_band_at = hovered
+        .iter()
+        .position(|command| {
+            matches!(
+                command,
+                RenderCommand::FillRect { color, .. }
+                    if *color == app.theme.color(ColorToken::SurfaceRaised)
+            )
+        })
+        .expect("the hover band is painted");
+    assert!(
+        hover_band_at < image_at(hovered),
+        "the hover band must paint below the file icon"
+    );
+    let hovered_icon = hovered
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawImage { source, rect, .. } if source == "file-type:file-rust" => {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .expect("the hovered read row draws its icon");
+    assert_eq!(
+        rest_icon, hovered_icon,
+        "hovering must not move the file icon"
+    );
+
+    let chip_fill_at = hovered
+        .iter()
+        .position(|command| {
+            matches!(
+                command,
+                RenderCommand::FillRect { color, .. }
+                    if *color == app.theme.color(ColorToken::Selected)
+            )
+        })
+        .expect("the chip fill is painted");
+    let chip_text_at = hovered
+        .iter()
+        .position(|command| {
+            matches!(
+                command,
+                RenderCommand::DrawText { text, .. } if text == "#12\u{2013}14"
+            )
+        })
+        .expect("the chip text is painted");
+    assert!(
+        chip_fill_at < chip_text_at,
+        "the chip fill must paint below its text"
+    );
 }
 
 /// A read starts folded: one aggregated header row, nothing else. Opening the

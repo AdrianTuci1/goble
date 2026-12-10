@@ -98,8 +98,8 @@ no fifth status value, so there is no separate stopped glyph or colour.
 | Body padding | **12 / 12 / 16 / 12** | `chat_typography::CARD_PADDING` |
 | Body type | **11 pt mono**, line **16** | `CODE_SIZE 11`, `CODE_SMALL_LH 16/11` |
 | Body viewport cap | **236 pt** inner | `CARD_MAX_INNER_HEIGHT` |
-| File row icon | **14 pt** coloured type icon | `FileTypeIcon` |
-| File row chips | **11 pt mono**, fill `Selected`, radius **6**, padding **5 / 1** | `compact_chip` |
+| File row icon | **14 pt** coloured type icon in the label's **24 pt** line box | `FileTypeIcon` |
+| File row chips | **11 pt mono**, fill `Selected`, radius **6**, padding **5 / 1**, on the row baseline | `compact_chip` |
 | File diffstat | `+` = `Success`, `−` = `Error` | `changed_chip` |
 
 States: [preparing](chat-components/tool-run-preparing-dark.png),
@@ -112,6 +112,10 @@ States: [preparing](chat-components/tool-run-preparing-dark.png),
 [expanded body](chat-components/tool-call-expanded-dark.png),
 [file row](chat-components/tool-call-file-dark.png). Light variants use the
 same slugs with `-light`.
+Close-ups of the typed file rows: [rest](previews/file-tool-rows-closeup-dark.png),
+[hover](previews/file-tool-rows-hover-closeup-dark.png); the light variants
+are `file-tool-rows-closeup-light.png` and
+`file-tool-rows-hover-closeup-light.png`.
 
 ### ACTION line contract
 
@@ -122,7 +126,11 @@ Every tool call draws one **ACTION** line with a fixed **24 pt** row height:
 - a **file family** (`read_file`, `write_file`, `edit_file`, `delete_file`)
   names the file with its **coloured file-type icon and basename** after the
   verb (`Read file  lib.rs`); the full path, diff and content stay out of chat.
-  A file row **cannot expand**: it draws **no chevron and no inline body**, and
+  The icon takes the label's whole 24 pt line box and its visible ink sits on
+  the text's optical centre (the cap-height band's middle), not the line box's
+  centre; every extension uses the same rule, and the asset's intrinsic SVG
+  padding is normalised away so one file type cannot sit off the others. A file
+  row **cannot expand**: it draws **no chevron and no inline body**, and
   a click opens that file in the side panel's real file tab;
 - an **inspect** row (`read_file`) reveals a trailing **`#first–last`**
   line-range chip under the pointer (the rows its result addresses, e.g.
@@ -130,7 +138,9 @@ Every tool call draws one **ACTION** line with a fixed **24 pt** row height:
   the row does not move on hover;
 - a **modified** row (`write_file`, `edit_file`, `delete_file`) carries a
   separate **`+A −D`** chip immediately beside the name, the same counts the
-  changed-files card totals;
+  changed-files card totals. The range and diffstat chips share the row text's
+  baseline and keep their fill under the glyphs, so hover and selection never
+  move the row;
 - `list_dir` and a skill read are not file rows: they keep their subject-less
   verb (`Listed`, `Read skill`) and their fold chevron;
 - no tool-type glyph leads any row;

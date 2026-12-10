@@ -61,6 +61,15 @@ pub fn file_icon(name: &str) -> Icon {
 pub struct FileTypeIcon {
     name: IconName,
     size: f32,
+    /// The vertical box the icon occupies. For a row that names a file this is
+    /// the label's line box, not the glyph's own square: the two children then
+    /// share one vertical extent and cannot drift apart at a different row
+    /// height. `None` keeps the icon's square box for chrome uses.
+    line_height: Option<f32>,
+    /// The y the glyph's visible centre takes inside that box. File rows pass
+    /// the text's optical centre (the middle of its cap-height band); `None`
+    /// centres the glyph in the box.
+    optical_centre: Option<f32>,
     size_out: Option<Vector2F>,
     origin: Option<Point>,
 }
@@ -70,6 +79,8 @@ impl FileTypeIcon {
         Self {
             name,
             size: 14.0,
+            line_height: None,
+            optical_centre: None,
             size_out: None,
             origin: None,
         }
@@ -77,6 +88,15 @@ impl FileTypeIcon {
 
     pub fn with_size(mut self, size: f32) -> Self {
         self.size = size;
+        self
+    }
+
+    /// Put the icon in the same vertical box as a text line and centre its
+    /// visible ink on `optical_centre` within that box. The box is the label's
+    /// line height; `optical_centre` is measured down from the label's top.
+    pub fn with_line_box(mut self, line_height: f32, optical_centre: f32) -> Self {
+        self.line_height = Some(line_height.max(0.0));
+        self.optical_centre = Some(optical_centre.max(0.0));
         self
     }
 }
@@ -88,24 +108,31 @@ impl Element for FileTypeIcon {
         _ctx: &mut LayoutContext,
         _app: &AppContext,
     ) -> Vector2F {
-        self.size_out = Some(vec2f(self.size, self.size));
-        vec2f(self.size, self.size)
+        let height = self.line_height.unwrap_or(self.size);
+        self.size_out = Some(vec2f(self.size, height));
+        vec2f(self.size, height)
     }
 
     fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, _app: &AppContext) {
         self.origin = Some(Point::from_vec2f(origin, Default::default()));
-        let Some((width, height, data)) = crate::platform::icon_atlas::colored_icon(self.name)
-        else {
+        let Some(icon) = crate::platform::icon_atlas::colored_icon_details(self.name) else {
             return;
         };
+        // `colored_icon_details` hands back a square raster whose visible ink is
+        // centred and keeps a uniform inset, so the image's centre is the
+        // glyph's centre. Put that on the text's optical centre; the SVG's own
+        // padding no longer has a say in where the mark sits.
+        let box_height = self.line_height.unwrap_or(self.size);
+        let target_y = origin.y + self.optical_centre.unwrap_or(box_height / 2.0);
+        let rect = rectf(origin.x, target_y - self.size / 2.0, self.size, self.size);
         if let Some(renderer) = ctx.renderer.as_mut() {
             renderer.draw_image(
-                rectf(origin.x, origin.y, self.size, self.size),
+                rect,
                 format!("file-type:{}", self.name),
-                width,
-                height,
+                icon.width,
+                icon.height,
                 1,
-                data,
+                icon.data,
             );
         }
     }
@@ -149,6 +176,56 @@ mod tests {
             ".gitignore",
         ] {
             assert_eq!(file_icon_name(name), "file", "{name}");
+        }
+    }
+
+    /// Every file icon is normalised around the glyph it actually draws: the
+    /// transparent padding some SVGs carry must not move the mark off the
+    /// centre of the box the row lays out. The visible long side keeps the
+    /// 16 px set's 14/16 inset, so a 32 px asset reads at the same size.
+    #[test]
+    fn every_file_icon_centres_its_ink_in_a_normalised_square() {
+        use crate::platform::icon_atlas::colored_icon_details;
+        for name in [
+            "a.rs",
+            "a.py",
+            "a.ts",
+            "a.js",
+            "a.cpp",
+            "a.c",
+            "a.h",
+            "a.go",
+            "a.md",
+            "a.toml",
+            "a.yaml",
+            "a.sh",
+            "a.html",
+            "a.css",
+            "a.json",
+            "a.unknown",
+        ] {
+            let icon_name = file_icon_name(name);
+            let icon = colored_icon_details(icon_name)
+                .unwrap_or_else(|| panic!("{icon_name} is not in the icon atlas"));
+            assert_eq!(
+                icon.width, icon.height,
+                "{icon_name} should be a square raster so a square row box centres it"
+            );
+            let (cx, cy) = icon.ink.centre();
+            assert!(
+                (cx - icon.width as f32 / 2.0).abs() <= 0.5,
+                "{icon_name}'s ink centre x is {cx}, not the box centre"
+            );
+            assert!(
+                (cy - icon.height as f32 / 2.0).abs() <= 0.5,
+                "{icon_name}'s ink centre y is {cy}, not the box centre"
+            );
+            let visible = (icon.ink.right - icon.ink.left).max(icon.ink.bottom - icon.ink.top)
+                / icon.width as f32;
+            assert!(
+                (visible - 0.875).abs() < 0.03,
+                "{icon_name}'s visible long side is {visible} of its box, not the 14/16 inset"
+            );
         }
     }
 

@@ -1772,18 +1772,22 @@ impl Element for FileTypeIcon {
     }
     fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, _app: &AppContext) {
         self.origin = Some(Point::from_vec2f(origin, Default::default()));
-        if let Some((width, height, data)) = goble_ui::platform::icon_atlas::colored_icon(self.name)
-        {
-            if let Some(renderer) = ctx.renderer.as_mut() {
-                renderer.draw_image(
-                    rectf(origin.x, origin.y, self.size, self.size),
-                    format!("file-type:{}", self.name),
-                    width,
-                    height,
-                    1,
-                    data,
-                );
-            }
+        let Some(icon) = goble_ui::platform::icon_atlas::colored_icon_details(self.name) else {
+            return;
+        };
+        // The RGBA raster is normalised around its visible ink, so its square
+        // centre is the glyph's centre; the asset's transparent padding no
+        // longer moves the mark inside the control.
+        let rect = rectf(origin.x, origin.y, self.size, self.size);
+        if let Some(renderer) = ctx.renderer.as_mut() {
+            renderer.draw_image(
+                rect,
+                format!("file-type:{}", self.name),
+                icon.width,
+                icon.height,
+                1,
+                icon.data,
+            );
         }
     }
     fn size(&self) -> Option<Vector2F> {

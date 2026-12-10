@@ -884,8 +884,12 @@ fn every_side_tab_renders_its_own_topbar() {
                 "{kind:?} draws the inner rail's Terminals heading: {texts:?}"
             );
             assert!(
-                !texts.iter().any(|text| *text == "Background Tasks"),
-                "{kind:?} hides the empty Background Tasks heading: {texts:?}"
+                texts.iter().any(|text| *text == "Background Tasks"),
+                "{kind:?} shows the Background Tasks history heading: {texts:?}"
+            );
+            assert!(
+                !texts.iter().any(|text| *text == "Artifacts"),
+                "{kind:?} keeps Artifacts out of the terminal rail: {texts:?}"
             );
         }
     }
@@ -1621,7 +1625,8 @@ fn the_empty_side_panel_wheel_does_not_scroll() {
     let size = vec2f(1200.0, 1400.0);
     let _ = render_element(&mut root, size, &app);
     let (max, viewport) = {
-        let scroll = state.borrow().overview_scroll.borrow();
+        let state_ref = state.borrow();
+        let scroll = state_ref.overview_scroll.borrow();
         (scroll.max_offset(), scroll.painted_viewport())
     };
     let viewport = viewport.expect("the Overview list painted a viewport");
@@ -1652,7 +1657,8 @@ fn the_empty_side_panel_wheel_does_not_scroll() {
         &app,
     );
     assert!(consumed, "the wheel belongs to the side panel");
-    let scroll = state.borrow().overview_scroll.borrow();
+    let state_ref = state.borrow();
+    let scroll = state_ref.overview_scroll.borrow();
     assert_eq!(scroll.offset(), 0.0, "the empty panel must not scroll");
     assert_eq!(scroll.max_offset(), 0.0);
 }
@@ -1689,8 +1695,10 @@ fn an_overflowing_side_panel_clamps_the_wheel_to_its_content() {
     }
     let size = vec2f(1200.0, 520.0);
     let _ = render_element(&mut root, size, &app);
+    let _ = render_element(&mut root, size, &app);
     let (max, viewport) = {
-        let scroll = state.borrow().overview_scroll.borrow();
+        let state_ref = state.borrow();
+        let scroll = state_ref.overview_scroll.borrow();
         (scroll.max_offset(), scroll.painted_viewport())
     };
     let viewport = viewport.expect("the Overview list painted a viewport");
@@ -1703,7 +1711,7 @@ fn an_overflowing_side_panel_clamps_the_wheel_to_its_content() {
         viewport.min_x() + viewport.width() / 2.0,
         viewport.min_y() + viewport.height() / 2.0,
     );
-    let wheel = |delta: f32| {
+    let mut wheel = |delta: f32| {
         let mut ctx = EventContext;
         let _ = root.dispatch_event(
             &DispatchedEvent::MouseMove {
@@ -1746,9 +1754,24 @@ fn an_overflowing_side_panel_clamps_the_wheel_to_its_content() {
             _ => None,
         })
         .expect("the last result row is drawn at the clamped end");
+    // The bottom of the painted content hugs the viewport's bottom: no text
+    // is left above a phantom blank tail. Search rows deliberately cap at 12,
+    // so there may be sections below the last report row; the check is against
+    // the lowest painted line, not against a hard-coded result name.
+    let lowest = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { origin, .. }
+                if origin.y >= viewport.min_y() && origin.y < viewport.max_y() =>
+            {
+                Some(origin.y)
+            }
+            _ => None,
+        })
+        .fold(f32::MIN, f32::max);
     assert!(
-        last.y < viewport.max_y() && last.y > viewport.max_y() - 80.0,
-        "the last row sits at the panel's bottom edge, not above a blank tail: {last:?} in {viewport:?}"
+        lowest > viewport.max_y() - 80.0,
+        "the painted content reaches the panel's bottom edge, not a blank tail: lowest={lowest:?} in {viewport:?}, max={max}"
     );
 
     // Resize while another tab is active, then switch back: the remembered
@@ -1766,7 +1789,8 @@ fn an_overflowing_side_panel_clamps_the_wheel_to_its_content() {
     }
     let _ = render_element(&mut root, taller, &app);
     let (offset, max) = {
-        let scroll = state.borrow().overview_scroll.borrow();
+        let state_ref = state.borrow();
+        let scroll = state_ref.overview_scroll.borrow();
         (scroll.offset(), scroll.max_offset())
     };
     assert!(

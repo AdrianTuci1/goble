@@ -44,7 +44,9 @@ const SELECT_TRIGGER_HEIGHT: f32 = SETTINGS_CONTROL_HEIGHT;
 /// The trigger's horizontal inset around its value and chevron.
 const SELECT_INSET: f32 = 10.0;
 /// The chevron's box at the trigger's trailing edge.
-const SELECT_CHEVRON: f32 = 12.0;
+/// The chevron reads as a glyph of the label, not an icon beside it: keep it
+/// under the font size and its tight SVG centred in that square.
+const SELECT_CHEVRON: f32 = 9.0;
 /// The size of a leading colour chip on a select trigger.
 const SELECT_SWATCH: f32 = 14.0;
 

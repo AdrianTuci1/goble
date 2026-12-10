@@ -48,9 +48,9 @@ fn canvas(app: &AppContext) -> Box<dyn Element> {
         .with_main_axis_size(MainAxisSize::Min)
         .with_cross_axis_alignment(CrossAxisAlignment::Start)
         .with_spacing(18.0)
-        .with_child(label("normal control chip (16 pt chevron)", app))
+        .with_child(label("normal control chip (9 pt chevron)", app))
         .with_child(normal)
-        .with_child(label("compact composer chip (12 pt chevron)", app))
+        .with_child(label("compact composer chip (9 pt chevron)", app))
         .with_child(compact)
         .finish();
     Padding::new(rows, EdgeInsets::uniform(28.0)).finish()

@@ -1842,7 +1842,7 @@ impl ChatComposer {
             )
             .with_child(
                 Icon::new("chevron-down")
-                    .with_size(12.0)
+                    .with_size(CONTEXT_PILL_LABEL_SIZE * 0.75)
                     .with_theme_color(ColorToken::Muted, app)
                     .finish(),
             );

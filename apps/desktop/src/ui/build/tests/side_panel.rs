@@ -1600,3 +1600,181 @@ fn a_workspace_file_breadcrumb_draws_segments_and_a_popover() {
         );
     }
 }
+
+/// ID 1754: the side panel's Overview/empty surface is measured against the
+/// content it holds. With every row fitting, the wheel is consumed by the
+/// panel but nothing moves — there is no blank space below the content. The
+/// root cause was a `MainAxisSize::Max` column measured on the scroll region's
+/// unbounded axis reporting an infinite height, which made the range endless.
+#[test]
+fn the_empty_side_panel_wheel_does_not_scroll() {
+    let app = AppContext::default();
+    let (mut root, state, _dir) = app_root();
+    {
+        let mut s = state.borrow_mut();
+        s.right_sidebar_open = true;
+        s.side_tabs = vec![SideTabKind::Overview];
+        s.active_side_tab = 0;
+        s.global_search_query.clear();
+        s.global_search_rows.clear();
+    }
+    let size = vec2f(1200.0, 1400.0);
+    let _ = render_element(&mut root, size, &app);
+    let (max, viewport) = {
+        let scroll = state.borrow().overview_scroll.borrow();
+        (scroll.max_offset(), scroll.painted_viewport())
+    };
+    let viewport = viewport.expect("the Overview list painted a viewport");
+    assert!(
+        max.is_finite(),
+        "an empty/short panel has a finite range: {max}"
+    );
+    assert_eq!(max, 0.0, "the empty panel content fits its viewport");
+
+    let over_panel = vec2f(
+        viewport.min_x() + viewport.width() / 2.0,
+        viewport.min_y() + viewport.height() / 2.0,
+    );
+    let mut ctx = EventContext;
+    let _ = root.dispatch_event(
+        &DispatchedEvent::MouseMove {
+            position: over_panel,
+        },
+        &mut ctx,
+        &app,
+    );
+    let consumed = root.dispatch_event(
+        &DispatchedEvent::Scroll {
+            delta: vec2f(0.0, -480.0),
+            precise: false,
+        },
+        &mut ctx,
+        &app,
+    );
+    assert!(consumed, "the wheel belongs to the side panel");
+    let scroll = state.borrow().overview_scroll.borrow();
+    assert_eq!(scroll.offset(), 0.0, "the empty panel must not scroll");
+    assert_eq!(scroll.max_offset(), 0.0);
+}
+
+/// ID 1754/1759: an overflowing side panel clamps at
+/// `content height - viewport`; further wheel travel changes nothing and the
+/// last row stays at the bottom, with no blank page below it. The clamp holds
+/// across a resize and a tab switch back to the same surface.
+#[test]
+fn an_overflowing_side_panel_clamps_the_wheel_to_its_content() {
+    let app = AppContext::default();
+    let (mut root, state, _dir) = app_root();
+    {
+        let mut s = state.borrow_mut();
+        s.right_sidebar_open = true;
+        s.side_tabs = vec![SideTabKind::Overview, SideTabKind::Files];
+        s.active_side_tab = 0;
+        s.side_split_ratio = 0.32;
+        s.global_search_query = "report".to_string();
+        s.global_search_searched = true;
+        s.global_search_rows = (0..30)
+            .map(|index| {
+                let name = format!("report_{index:02}.rs");
+                crate::ui::SearchRow {
+                    path: format!(
+                        "/Users/adrian/Projects/goble/workspaces/team-notes/2026/q2/src/{name}"
+                    ),
+                    name: name.clone(),
+                    line: None,
+                    text: name,
+                }
+            })
+            .collect();
+    }
+    let size = vec2f(1200.0, 520.0);
+    let _ = render_element(&mut root, size, &app);
+    let (max, viewport) = {
+        let scroll = state.borrow().overview_scroll.borrow();
+        (scroll.max_offset(), scroll.painted_viewport())
+    };
+    let viewport = viewport.expect("the Overview list painted a viewport");
+    assert!(
+        max.is_finite(),
+        "an overflowing panel reports a finite content height: {max}"
+    );
+    assert!(max > 0.0, "the many-result panel overflows: {max}");
+    let over_panel = vec2f(
+        viewport.min_x() + viewport.width() / 2.0,
+        viewport.min_y() + viewport.height() / 2.0,
+    );
+    let wheel = |delta: f32| {
+        let mut ctx = EventContext;
+        let _ = root.dispatch_event(
+            &DispatchedEvent::MouseMove {
+                position: over_panel,
+            },
+            &mut ctx,
+            &app,
+        );
+        let consumed = root.dispatch_event(
+            &DispatchedEvent::Scroll {
+                delta: vec2f(0.0, delta),
+                precise: false,
+            },
+            &mut ctx,
+            &app,
+        );
+        consumed
+    };
+    assert!(wheel(-100_000.0), "the wheel belongs to the side panel");
+    assert_eq!(
+        state.borrow().overview_scroll.borrow().offset(),
+        max,
+        "one huge wheel lands exactly at content height - viewport"
+    );
+    // A second wheel at the end is still consumed and still changes nothing.
+    assert!(wheel(-100_000.0));
+    assert_eq!(
+        state.borrow().overview_scroll.borrow().offset(),
+        max,
+        "the end is stable, not an unbounded blank page"
+    );
+
+    // At the clamped end the last search result hugs the viewport's bottom;
+    // nothing is painted in a phantom region below the content.
+    let commands = render_element(&mut root, size, &app);
+    let last = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. } if text == "report_11.rs" => Some(*origin),
+            _ => None,
+        })
+        .expect("the last result row is drawn at the clamped end");
+    assert!(
+        last.y < viewport.max_y() && last.y > viewport.max_y() - 80.0,
+        "the last row sits at the panel's bottom edge, not above a blank tail: {last:?} in {viewport:?}"
+    );
+
+    // Resize while another tab is active, then switch back: the remembered
+    // offset is measured again against the new viewport and clamps, just as
+    // it does after a content change.
+    {
+        let mut s = state.borrow_mut();
+        s.active_side_tab = 1;
+    }
+    let taller = vec2f(1200.0, 1600.0);
+    let _ = render_element(&mut root, taller, &app);
+    {
+        let mut s = state.borrow_mut();
+        s.active_side_tab = 0;
+    }
+    let _ = render_element(&mut root, taller, &app);
+    let (offset, max) = {
+        let scroll = state.borrow().overview_scroll.borrow();
+        (scroll.offset(), scroll.max_offset())
+    };
+    assert!(
+        max >= 0.0 && max.is_finite(),
+        "the resized panel still has a finite range: {max}"
+    );
+    assert_eq!(
+        offset, max,
+        "the offset re-clamps to the new content end after resize + tab switch"
+    );
+}

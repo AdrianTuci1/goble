@@ -462,6 +462,13 @@ pub struct UiState {
     /// store and copied into every pane, so the composer, the proposal path and
     /// a restart all read the same mode.
     pub approval_mode: ApprovalMode,
+    /// Programs a prior "always allow" decision put in the app-wide policy.
+    /// A later proposal whose command starts with one runs without asking.
+    pub approval_allowlist: Vec<String>,
+    /// Programs a prior "allow in this conversation" decision put in a pane's
+    /// policy, keyed by pane id. Kept apart from the global list so one
+    /// conversation's grant never leaks into another's.
+    pub pane_approval_allowlist: std::collections::HashMap<u64, Vec<String>>,
     /// Whether the first-run onboarding overlay is up.
     pub onboarding_open: bool,
     /// Which of the three onboarding steps is up: usage, name, telemetry.

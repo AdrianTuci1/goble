@@ -1,7 +1,6 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use goble_core::harness::CommandDecision;
 use goble_ui::elements::{
     slash_menu_open, AppContext, CrossAxisAlignment, Element, Flex, ShortcutHint, SlashMenu,
 };
@@ -206,8 +205,8 @@ pub(crate) fn build_terminal_composer(
     }
     composer = composer
         .with_proposal_selection(session.command_selection.clone())
-        .with_on_decision(move |id, decision| {
-            (on_command_decision.borrow_mut())(pane_id, id, decision)
+        .with_on_decision(move |outcome| {
+            (on_command_decision.borrow_mut())(pane_id, outcome)
         });
 
     // The bar's own band: `/` lists the harness's commands, `$` its skills and
@@ -381,11 +380,10 @@ pub(crate) fn build_pending_approval(
     let session = pane_session_snapshot(state, pane_id);
     let proposal = session.pending_command.as_ref()?;
     let on_command_decision = actions.on_command_decision.clone();
-    let handler: goble_ui::elements::DecisionHandler = Rc::new(RefCell::new(
-        move |id: String, decision: CommandDecision| {
-            (on_command_decision.borrow_mut())(pane_id, id, decision);
-        },
-    ));
+    let handler: goble_ui::elements::DecisionHandler =
+        Rc::new(RefCell::new(move |outcome: goble_ui::elements::DecisionOutcome| {
+            (on_command_decision.borrow_mut())(pane_id, outcome);
+        }));
     let element = goble_ui::elements::command_approval_card(
         proposal,
         &goble_ui::elements::CommandApprovalState {
@@ -394,6 +392,11 @@ pub(crate) fn build_pending_approval(
             editor_scroll: session.command_editor_scroll.clone(),
             draft: session.command_draft.clone(),
             caret: session.command_caret.clone(),
+            editing: session.command_editing.clone(),
+            follow_up: session.command_follow_up.clone(),
+            follow_up_caret: session.command_follow_up_caret.clone(),
+            follow_up_scroll: session.command_follow_up_scroll.clone(),
+            follow_up_focused: session.command_follow_up_focused.clone(),
             // A terminal pane has no follow-up input of its own while the
             // command waits, so the card always holds the keyboard.
             field_focused: true,

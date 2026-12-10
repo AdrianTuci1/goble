@@ -174,7 +174,35 @@ impl RootView {
                         goble_desktop_service::CommandProposedEvent,
                     >(payload)
                     {
-                        state.apply_command_proposed(&proposal);
+                        // A scope granted by a previous decision is the
+                        // policy: the same program does not raise the card
+                        // again. Resume the suspended turn directly.
+                        let allowed = proposal
+                            .candidates
+                            .first()
+                            .and_then(|command| {
+                                state.allowlisted_command(&proposal.chat_id, command)
+                            });
+                        if let Some(command) = allowed {
+                            let decision =
+                                goble_core::harness::CommandDecision::Approve(command);
+                            crate::telemetry::approval_decision(&decision);
+                            if let Err(e) =
+                                desktop.resume_command_chat_turn(&proposal.chat_id, decision)
+                            {
+                                log::warn!("auto-approved command failed to resume: {e}");
+                                state.apply_command_proposed(&proposal);
+                            } else if let Some(pane_id) =
+                                state.pane_for_chat_event(&proposal.chat_id)
+                            {
+                                if let Some(rt) = state.pane_runtime.get_mut(&pane_id) {
+                                    rt.busy = true;
+                                    rt.agent_state = crate::state::PaneAgentState::Working;
+                                }
+                            }
+                        } else {
+                            state.apply_command_proposed(&proposal);
+                        }
                         // The harness already applied the pane's mode: a
                         // proposal only reaches here when the selected mode
                         // (Default for a sensitive command, Auto after a

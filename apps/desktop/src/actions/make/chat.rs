@@ -52,7 +52,7 @@ pub(super) struct ChatBindings {
     pub on_answer_ask: Rc<RefCell<dyn FnMut(String, Option<(String, String)>)>>,
     pub on_skip_ask: Rc<RefCell<dyn FnMut()>>,
     pub on_command_decision:
-        Rc<RefCell<dyn FnMut(u64, String, goble_core::harness::CommandDecision)>>,
+        Rc<RefCell<dyn FnMut(u64, goble_ui::elements::DecisionOutcome)>>,
     pub on_toggle_auto_approve: Rc<RefCell<dyn FnMut(u64, bool)>>,
     pub on_toggle_agent_teamwork: Rc<RefCell<dyn FnMut(bool)>>,
     pub on_select_approval_mode: Rc<RefCell<dyn FnMut(u64, goble_ui::ApprovalMode)>>,
@@ -449,6 +449,37 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ChatBindings {
             },
         )) as Rc<RefCell<dyn FnMut(crate::ui::spotlight::SpotlightAction)>>
     };
+    // The decision card reports variants, not raw commands: an allow maps
+    // to Approve/Edit (an edited command is an edit), a refusal to Reject
+    // with the user's follow-up text, and Skip to a bare refusal so the
+    // suspended harness turn resumes instead of waiting forever.
+    fn command_decision_for(
+        state: &UiState,
+        pane_id: u64,
+        outcome: &goble_ui::elements::DecisionOutcome,
+    ) -> goble_core::harness::CommandDecision {
+        use goble_core::harness::CommandDecision;
+        if outcome.dismissed || !outcome.allows() {
+        let follow_up = if outcome.follow_up.trim().is_empty() {
+            outcome.variant.follow_up.clone().unwrap_or_default()
+        } else {
+            outcome.follow_up.clone()
+        };
+        return CommandDecision::Reject(follow_up);
+        }
+        let original = state
+        .pane_runtime
+        .get(&pane_id)
+        .and_then(|rt| rt.pending_command.as_ref())
+        .map(goble_ui::CommandProposalUi::command)
+        .unwrap_or_default();
+        if outcome.command == original {
+        CommandDecision::Approve(outcome.command.clone())
+        } else {
+        CommandDecision::Edit(outcome.command.clone())
+        }
+    }
+
     ChatBindings {
         on_search_change: Rc::new(RefCell::new(move |value: String| {
             on_search_change.borrow_mut().search_query = value;
@@ -1313,13 +1344,22 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ChatBindings {
         // fails the tool call. Either way the turn resumes and settles, so the
         // pane cannot be left busy on a suspension with no path back.
         on_command_decision: Rc::new(RefCell::new(
-            move |pane_id: u64,
-                  proposal_id: String,
-                  decision: goble_core::harness::CommandDecision| {
+            move |pane_id: u64, outcome: goble_ui::elements::DecisionOutcome| {
                 let mut state = on_command_decision.borrow_mut();
                 let chat_id = state.pane_conversation_id(pane_id);
+                let proposal_id = outcome.request_id.clone();
+                let decision = command_decision_for(&state, pane_id, &outcome);
                 if let (Some(desktop), Some(chat_id)) = (&desktop_command, chat_id) {
                     crate::telemetry::approval_decision(&decision);
+                    // The allow scopes are the decision's footprint: write the
+                    // program into the conversation or the app-wide policy
+                    // before the resumed turn can propose its next command.
+                    state.apply_decision_scope(pane_id, &outcome);
+                    if outcome.allows()
+                        && outcome.variant.scope == goble_ui::elements::DecisionScope::Always
+                    {
+                        state.persist_approval_allowlist(Some(desktop.as_ref()));
+                    }
                     match desktop.resume_command_chat_turn(&chat_id, decision) {
                         Ok(_) => {
                             // The decision resumes the suspended turn: record

@@ -128,6 +128,28 @@ impl DesktopState {
         Ok(())
     }
 
+    /// The programs a prior "always allow" decision put in the app-wide
+    /// policy. Stored as a JSON array under `approval_allowlist`.
+    pub fn get_approval_allowlist(&self) -> Vec<String> {
+        self.store
+            .lock()
+            .get_setting("approval_allowlist")
+            .ok()
+            .flatten()
+            .and_then(|value| serde_json::from_str::<Vec<String>>(&value).ok())
+            .unwrap_or_default()
+    }
+
+    /// Persist the app-wide always-allow policy, so the programs a user chose
+    /// stop asking on the next launch too.
+    pub fn set_approval_allowlist(&self, programs: &[String]) -> anyhow::Result<()> {
+        let value = serde_json::to_string(programs)?;
+        self.store
+            .lock()
+            .set_setting("approval_allowlist", &value)?;
+        Ok(())
+    }
+
     /// The friendly name the onboarding flow asked for. Empty until the user
     /// gives one.
     pub fn get_friendly_name(&self) -> String {

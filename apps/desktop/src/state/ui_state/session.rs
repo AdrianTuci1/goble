@@ -1147,6 +1147,21 @@ impl UiState {
                     command_editor_scroll: rt
                         .map(|r| r.command_editor_scroll.clone())
                         .unwrap_or_else(|| Rc::new(RefCell::new(goble_ui::ScrollState::default()))),
+                    command_editing: rt
+                        .map(|r| r.command_editing.clone())
+                        .unwrap_or_default(),
+                    command_follow_up: rt
+                        .map(|r| r.command_follow_up.clone())
+                        .unwrap_or_default(),
+                    command_follow_up_caret: rt
+                        .map(|r| r.command_follow_up_caret.clone())
+                        .unwrap_or_default(),
+                    command_follow_up_scroll: rt
+                        .map(|r| r.command_follow_up_scroll.clone())
+                        .unwrap_or_default(),
+                    command_follow_up_focused: rt
+                        .map(|r| r.command_follow_up_focused.clone())
+                        .unwrap_or_default(),
                     queued_prompt: rt.and_then(|r| r.queued_prompt.clone()),
                     agent_busy: rt.map(|r| r.busy).unwrap_or(false),
                     turn_status: pane_turn_status(

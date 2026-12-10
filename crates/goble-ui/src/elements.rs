@@ -8,7 +8,8 @@ pub use button::{Button, ButtonVariant};
 pub use caption::Caption;
 pub use caret::{caret_beam, CaretShape, CARET_HEIGHT};
 pub use chat_composer::{
-    ChatComposer, CommandProposalUi, DiffFileStat, DiffSummary, QueuedInsertChip,
+    ChatComposer, CommandProposalUi, DecisionBlock, DecisionKind, DecisionOutcome, command_program,
+    DecisionRequestUi, DecisionScope, DecisionVariant, DiffFileStat, DiffSummary, QueuedInsertChip,
     AGENT_COMPOSER_BOTTOM_GUTTER, COMPOSER_CARD_GUTTER, COMPOSER_CARD_INSET, COMPOSER_CARD_RADIUS,
     COMPOSER_EDITOR_MAX_HEIGHT, COMPOSER_EDITOR_MIN_HEIGHT, COMPOSER_FOOTER_GAP,
     COMPOSER_FOOTER_HEIGHT, COMPOSER_INPUT_MIN_HEIGHT, COMPOSER_INPUT_RADIUS, COMPOSER_SEND_SIZE,
@@ -50,8 +51,8 @@ pub use chip::Chip;
 pub use clipped::Clipped;
 pub use code::Code;
 pub use command_approval::{
-    command_approval_card, CommandApprovalState, DecisionHandler, APPROVAL_BODY_MAX_HEIGHT,
-    APPROVAL_EDITOR_MAX_HEIGHT,
+    command_approval_card, decision_card, CommandApprovalState, DecisionHandler,
+    APPROVAL_BODY_MAX_HEIGHT, APPROVAL_EDITOR_MAX_HEIGHT, APPROVAL_FOLLOW_UP_MAX_HEIGHT,
 };
 pub use composer_button::{ComposerButton, COMPOSER_CONTROL_RADIUS};
 pub use connector_card::ConnectorCard;

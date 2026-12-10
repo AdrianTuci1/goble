@@ -850,6 +850,11 @@ impl ChatView {
                 *self.composer_proposal_selection.borrow_mut() = 0;
                 *self.composer_proposal_scroll.borrow_mut() = ScrollState::default();
                 *self.composer_proposal_editor_scroll.borrow_mut() = ScrollState::default();
+                *self.composer_proposal_editing.borrow_mut() = false;
+                *self.composer_proposal_follow_up.borrow_mut() = String::new();
+                *self.composer_proposal_follow_up_caret.borrow_mut() = 0;
+                *self.composer_proposal_follow_up_scroll.borrow_mut() = ScrollState::default();
+                *self.composer_proposal_follow_up_focused.borrow_mut() = false;
             }
         }
         self.composer_proposal = proposal;
@@ -880,6 +885,24 @@ impl ChatView {
         self.composer_proposal_draft = draft;
         self.composer_proposal_caret = caret;
         self.composer_proposal_editor_scroll = editor_scroll;
+        self
+    }
+
+    /// The app-owned decision-card editing state: whether the command block is
+    /// open, and the follow-up text/beam/viewport its No variants carry.
+    pub fn with_command_proposal_editing(
+        mut self,
+        editing: Rc<RefCell<bool>>,
+        follow_up: Rc<RefCell<String>>,
+        follow_up_caret: Rc<RefCell<usize>>,
+        follow_up_scroll: Rc<RefCell<ScrollState>>,
+        follow_up_focused: Rc<RefCell<bool>>,
+    ) -> Self {
+        self.composer_proposal_editing = editing;
+        self.composer_proposal_follow_up = follow_up;
+        self.composer_proposal_follow_up_caret = follow_up_caret;
+        self.composer_proposal_follow_up_scroll = follow_up_scroll;
+        self.composer_proposal_follow_up_focused = follow_up_focused;
         self
     }
 
@@ -916,7 +939,7 @@ impl ChatView {
 
     /// Fired with `(proposal id, decision)` when the user approves, edits or
     /// rejects a proposed command, so the host can resume the suspended turn.
-    pub fn with_on_command_decision<F: FnMut(String, CommandDecision) + 'static>(
+    pub fn with_on_command_decision<F: FnMut(crate::elements::DecisionOutcome) + 'static>(
         mut self,
         callback: F,
     ) -> Self {

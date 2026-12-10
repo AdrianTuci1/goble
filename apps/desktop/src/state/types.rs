@@ -512,6 +512,13 @@ pub struct PaneRuntime {
     pub command_draft: Rc<RefCell<String>>,
     pub command_caret: Rc<RefCell<usize>>,
     pub command_editor_scroll: Rc<RefCell<goble_ui::ScrollState>>,
+    /// Whether the command block is open for editing.
+    pub command_editing: Rc<RefCell<bool>>,
+    /// The follow-up text a No variant carries, and where it is edited.
+    pub command_follow_up: Rc<RefCell<String>>,
+    pub command_follow_up_caret: Rc<RefCell<usize>>,
+    pub command_follow_up_scroll: Rc<RefCell<goble_ui::ScrollState>>,
+    pub command_follow_up_focused: Rc<RefCell<bool>>,
     pub queued_prompt: Option<String>,
     pub busy: bool,
     /// What this pane's agent is doing, derived from the real turn/approval/ask
@@ -666,6 +673,11 @@ impl PaneRuntime {
         *self.command_draft.borrow_mut() = String::new();
         *self.command_caret.borrow_mut() = 0;
         *self.command_editor_scroll.borrow_mut() = goble_ui::ScrollState::default();
+        *self.command_editing.borrow_mut() = false;
+        *self.command_follow_up.borrow_mut() = String::new();
+        *self.command_follow_up_caret.borrow_mut() = 0;
+        *self.command_follow_up_scroll.borrow_mut() = goble_ui::ScrollState::default();
+        *self.command_follow_up_focused.borrow_mut() = false;
     }
 
     /// Fold one live reasoning transition into the pane's accumulated steps.

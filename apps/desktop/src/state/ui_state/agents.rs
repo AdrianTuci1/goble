@@ -161,6 +161,11 @@ impl UiState {
             *rt.command_caret.borrow_mut() = first.chars().count();
             *rt.command_draft.borrow_mut() = first;
             *rt.command_editor_scroll.borrow_mut() = goble_ui::ScrollState::default();
+            *rt.command_editing.borrow_mut() = false;
+            *rt.command_follow_up.borrow_mut() = String::new();
+            *rt.command_follow_up_caret.borrow_mut() = 0;
+            *rt.command_follow_up_scroll.borrow_mut() = goble_ui::ScrollState::default();
+            *rt.command_follow_up_focused.borrow_mut() = false;
             rt.agent_state = PaneAgentState::NeedsInput;
         }
         // The card takes the keyboard when it appears: Enter approves the
@@ -212,6 +217,72 @@ impl UiState {
             rt.turn_error = Some(message.to_string());
         }
         self.finish_turn(pane_id, TurnOutcome::Failed(Some(message.to_string())));
+    }
+
+    /// Write an allow decision's scope into the policy it names. A `Once`
+    /// decision changes nothing; `Conversation` remembers the program for this
+    /// pane only; `Always` remembers it app-wide. A refusal never grants.
+    pub fn apply_decision_scope(
+        &mut self,
+        pane_id: u64,
+        outcome: &goble_ui::elements::DecisionOutcome,
+    ) {
+        use goble_ui::elements::DecisionScope;
+        if !outcome.allows() || outcome.dismissed {
+            return;
+        }
+        let program = goble_ui::elements::command_program(&outcome.command);
+        if program.is_empty() {
+            return;
+        }
+        match outcome.variant.scope {
+            DecisionScope::Once => {}
+            DecisionScope::Conversation => {
+                let programs = self.pane_approval_allowlist.entry(pane_id).or_default();
+                if !programs.iter().any(|known| known == &program) {
+                    programs.push(program);
+                }
+            }
+            DecisionScope::Always => {
+                if !self
+                    .approval_allowlist
+                    .iter()
+                    .any(|known| known == &program)
+                {
+                    self.approval_allowlist.push(program);
+                }
+            }
+        }
+    }
+
+    /// Whether a proposal's command is already allowed by the pane's
+    /// conversation policy or the app-wide one. Returns the command text the
+    /// caller should approve, so the card is not raised for a granted program.
+    pub fn allowlisted_command(&self, chat_id: &str, command: &str) -> Option<String> {
+        let pane_id = self.pane_for_chat_event(chat_id)?;
+        let program = goble_ui::elements::command_program(command);
+        if program.is_empty() {
+            return None;
+        }
+        let global = self
+            .approval_allowlist
+            .iter()
+            .any(|known| known == &program);
+        let conversation = self
+            .pane_approval_allowlist
+            .get(&pane_id)
+            .is_some_and(|programs| programs.iter().any(|known| known == &program));
+        (global || conversation).then(|| command.to_string())
+    }
+
+    /// Persist the app-wide allowlist after an `Always` decision. The state
+    /// keeps the in-memory copy authoritative; the store survives restarts.
+    pub fn persist_approval_allowlist(&self, desktop: Option<&goble_desktop_service::DesktopState>) {
+        if let Some(desktop) = desktop {
+            if let Err(error) = desktop.set_approval_allowlist(&self.approval_allowlist) {
+                log::warn!("set_approval_allowlist failed: {error}");
+            }
+        }
     }
 
     /// Settle a command decision the user made: the resumed turn is running, so

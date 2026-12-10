@@ -538,6 +538,8 @@ impl UiState {
             auto_approve: false,
             agent_teamwork: false,
             approval_mode: ApprovalMode::Manual,
+            approval_allowlist: Vec::new(),
+            pane_approval_allowlist: std::collections::HashMap::new(),
             onboarding_open: false,
             onboarding_step: 0,
             onboarding_usage: String::new(),
@@ -887,6 +889,7 @@ impl UiState {
                 ApprovalMode::Manual
             });
         self.apply_approval_mode(mode);
+        self.approval_allowlist = desktop.get_approval_allowlist();
         self.refresh_observability(desktop);
     }
 

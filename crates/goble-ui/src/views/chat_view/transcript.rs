@@ -2242,6 +2242,11 @@ impl ChatView {
                     // The rich input is not built while the card waits, so the
                     // card is the pane's only typing surface and always holds
                     // the keys.
+                    editing: self.composer_proposal_editing.clone(),
+                    follow_up: self.composer_proposal_follow_up.clone(),
+                    follow_up_caret: self.composer_proposal_follow_up_caret.clone(),
+                    follow_up_scroll: self.composer_proposal_follow_up_scroll.clone(),
+                    follow_up_focused: self.composer_proposal_follow_up_focused.clone(),
                     field_focused: true,
                 };
                 message_column = message_column.with_child(command_approval_card(
@@ -2582,7 +2587,7 @@ impl ChatView {
         }
         if let Some(cb) = self.on_command_decision.clone() {
             composer =
-                composer.with_on_decision(move |id, decision| (cb.borrow_mut())(id, decision));
+                composer.with_on_decision(move |outcome| (cb.borrow_mut())(outcome));
         }
         if let Some(cb) = self.on_select_model_item.clone() {
             composer = composer

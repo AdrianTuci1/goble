@@ -18,7 +18,7 @@ use crate::event::{DispatchedEvent, ModifiersState};
 use crate::geometry::{vec2f, PointF, Vector2F};
 use crate::theme::{ColorToken, SpacingToken};
 use crate::vim::{Clipboard, VimMode, VimState};
-use goble_core::harness::CommandDecision;
+use super::proposal::DecisionOutcome;
 /// What the model control reads when the pane has no model configured: the
 /// turn would run on nothing, so naming a model there would be a claim nobody
 /// made. The host's own resolved label says the same thing (its model value is
@@ -350,7 +350,7 @@ pub struct ChatComposer {
     /// Which candidate is selected. App-owned, like the footer menus' `open`
     /// flags, because the composer element is rebuilt every frame.
     pub(super) proposal_selected: Rc<RefCell<usize>>,
-    pub(super) on_decision: Option<Rc<RefCell<dyn FnMut(String, CommandDecision) + 'static>>>,
+    pub(super) on_decision: Option<Rc<RefCell<dyn FnMut(DecisionOutcome) + 'static>>>,
     /// The pane's approval mode, when the host draws its control here. `None`
     /// on a surface that has no agent turn to police (the shell bar).
     approval_mode: Option<ApprovalMode>,

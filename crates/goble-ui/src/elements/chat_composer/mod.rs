@@ -32,4 +32,7 @@ pub use composer::{
     MINI_COMPOSER_PAD_Y, TERMINAL_COMPOSER_PLACEHOLDER,
 };
 pub use diff::{DiffFileStat, DiffSummary};
-pub use proposal::CommandProposalUi;
+pub use proposal::{
+    command_decision_variants, command_program, deny_variant, CommandProposalUi, DecisionBlock,
+    DecisionKind, DecisionOutcome, DecisionRequestUi, DecisionScope, DecisionVariant,
+};

@@ -683,11 +683,18 @@ pub fn build_agent_chat(
             session.command_caret.clone(),
             session.command_editor_scroll.clone(),
         )
+        .with_command_proposal_editing(
+            session.command_editing.clone(),
+            session.command_follow_up.clone(),
+            session.command_follow_up_caret.clone(),
+            session.command_follow_up_scroll.clone(),
+            session.command_follow_up_focused.clone(),
+        )
         .with_on_select_approval_mode(move |mode| {
             (on_select_approval_mode.borrow_mut())(pane_id, mode)
         })
-        .with_on_command_decision(move |id, decision| {
-            (on_command_decision.borrow_mut())(pane_id, id, decision)
+        .with_on_command_decision(move |outcome| {
+            (on_command_decision.borrow_mut())(pane_id, outcome)
         })
         .with_queued_prompt(session.queued_prompt.clone())
         // A Side Question queued into this MAIN conversation rides above the

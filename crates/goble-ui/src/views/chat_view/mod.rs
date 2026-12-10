@@ -328,7 +328,14 @@ pub struct ChatView {
     composer_proposal_draft: Rc<RefCell<String>>,
     composer_proposal_caret: Rc<RefCell<usize>>,
     composer_proposal_editor_scroll: Rc<RefCell<ScrollState>>,
-    on_command_decision: Option<Rc<RefCell<dyn FnMut(String, CommandDecision) + 'static>>>,
+    /// Whether the command block is open for editing, and the refusal editor
+    /// the No variants carry. App-owned like the command draft.
+    composer_proposal_editing: Rc<RefCell<bool>>,
+    composer_proposal_follow_up: Rc<RefCell<String>>,
+    composer_proposal_follow_up_caret: Rc<RefCell<usize>>,
+    composer_proposal_follow_up_scroll: Rc<RefCell<ScrollState>>,
+    composer_proposal_follow_up_focused: Rc<RefCell<bool>>,
+    on_command_decision: Option<Rc<RefCell<dyn FnMut(crate::elements::DecisionOutcome) + 'static>>>,
     /// A prompt the user sent while the agent was running, queued (not
     /// interrupted) and shown inline as a pending block (warp-new model).
     queued_prompt: Option<String>,
@@ -529,6 +536,11 @@ impl ChatView {
             composer_proposal_draft: Rc::new(RefCell::new(String::new())),
             composer_proposal_caret: Rc::new(RefCell::new(0)),
             composer_proposal_editor_scroll: Rc::new(RefCell::new(ScrollState::default())),
+            composer_proposal_editing: Rc::default(),
+            composer_proposal_follow_up: Rc::default(),
+            composer_proposal_follow_up_caret: Rc::default(),
+            composer_proposal_follow_up_scroll: Rc::default(),
+            composer_proposal_follow_up_focused: Rc::default(),
             on_command_decision: None,
             queued_prompt: None,
             on_send_queued: None,

@@ -38,6 +38,8 @@ fn workspace() -> anyhow::Result<PathBuf> {
         std::fs::remove_dir_all(&root)?;
     }
     std::fs::create_dir_all(root.join("src"))?;
+    std::fs::create_dir_all(root.join("web"))?;
+    std::fs::create_dir_all(root.join("include"))?;
     // Lines 12..48 of lib.rs are the inspected range the row's hover chip names.
     let lib: String = (12..=48)
         .map(|line| format!("pub fn pane_{line}() {{\n    let row = {line};\n}}\n"))
@@ -46,6 +48,15 @@ fn workspace() -> anyhow::Result<PathBuf> {
     std::fs::write(
         root.join("src/panes.rs"),
         "pub fn layout() {\n    let panes = 2;\n}\n",
+    )?;
+    std::fs::write(root.join("src/app.py"), "def main():\n    print('hello')\n")?;
+    std::fs::write(
+        root.join("web/view.ts"),
+        "export const view = () => 'ready';\n",
+    )?;
+    std::fs::write(
+        root.join("include/header.h"),
+        "#pragma once\nint rows(void);\n",
     )?;
     Ok(root)
 }
@@ -63,6 +74,9 @@ fn call(id: &str, name: &str, arguments: &str, status: ToolCallStatus, result: &
 
 fn file_calls(root: &Path) -> Vec<ToolCall> {
     let lib = root.join("src/lib.rs");
+    let app = root.join("src/app.py");
+    let view = root.join("web/view.ts");
+    let header = root.join("include/header.h");
     let panes = root.join("src/panes.rs");
     let mut edit = call(
         "preview-edit",
@@ -80,7 +94,7 @@ fn file_calls(root: &Path) -> Vec<ToolCall> {
     );
     vec![
         call(
-            "preview-read",
+            "preview-read-rust",
             "read_file",
             &format!(
                 r#"{{"path":{},"offset":12}}"#,
@@ -90,6 +104,36 @@ fn file_calls(root: &Path) -> Vec<ToolCall> {
             &(12..=48)
                 .map(|line| format!("pub fn pane_{line}() {{ let row = {line}; }}\n"))
                 .collect::<String>(),
+        ),
+        call(
+            "preview-read-python",
+            "read_file",
+            &format!(
+                r#"{{"path":{},"offset":1}}"#,
+                serde_json::to_string(&app.to_string_lossy()).unwrap()
+            ),
+            ToolCallStatus::Finished,
+            "def main():\n    print('hello')\n",
+        ),
+        call(
+            "preview-read-header",
+            "read_file",
+            &format!(
+                r#"{{"path":{},"offset":1}}"#,
+                serde_json::to_string(&header.to_string_lossy()).unwrap()
+            ),
+            ToolCallStatus::Finished,
+            "#pragma once\nint rows(void);\n",
+        ),
+        call(
+            "preview-write-typescript",
+            "write_file",
+            &format!(
+                r#"{{"path":{},"content":"export const view = () => 'ready';\n"}}"#,
+                serde_json::to_string(&view.to_string_lossy()).unwrap()
+            ),
+            ToolCallStatus::Finished,
+            "wrote web/view.ts",
         ),
         edit,
     ]
@@ -190,6 +234,22 @@ fn origin_of(commands: &[RenderCommand], label: &str) -> Option<Vector2F> {
     })
 }
 
+/// Crop the rendered window down to the file rows and their chips, so the
+/// alignment can be checked at device pixels rather than in a full-window shot.
+fn crop_rows(input: &Path, out: &Path, first_row: Vector2F, scale: f32) -> anyhow::Result<()> {
+    let image = image::open(input)?;
+    let x = (((first_row.x - 12.0) * scale).round().max(0.0) as u32)
+        .min(image.width().saturating_sub(1));
+    let y = (((first_row.y - 28.0) * scale).round().max(0.0) as u32)
+        .min(image.height().saturating_sub(1));
+    let width = ((800.0 * scale).round() as u32).min(image.width().saturating_sub(x));
+    let height = ((156.0 * scale).round() as u32).min(image.height().saturating_sub(y));
+    let crop = image::imageops::crop_imm(&image, x, y, width, height).to_image();
+    crop.save(out)?;
+    println!("wrote {}", out.display());
+    Ok(())
+}
+
 fn main() -> anyhow::Result<()> {
     let out_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/design/previews");
     std::fs::create_dir_all(&out_dir)?;
@@ -210,9 +270,12 @@ fn main() -> anyhow::Result<()> {
             ..AppContext::default()
         };
 
-        // The inspect and modified rows: file icon + basename, no chevron. The
-        // modified row carries its separate +3/-1 chip beside the name.
+        // The read, write and edit rows: each file's own type icon and
+        // basename, no chevron. The modified row carries its separate +3/-1
+        // chip beside the name, and the two reads exercise different SVGs.
         let (mut rows, _) = seeded_view(&app, &desktop, &root, file_calls(&root), false);
+        let probe = raster::render_commands(&mut rows, window(), &app);
+        let first_row = origin_of(&probe, "Read file").expect("the read row is drawn");
         let rows_path = out_dir.join(format!("file-tool-rows-read-edit-{label}.png"));
         raster::render_element_to_png(
             &assets,
@@ -225,6 +288,8 @@ fn main() -> anyhow::Result<()> {
             &rows_path,
         )?;
         println!("wrote {}", rows_path.display());
+        let closeup_path = out_dir.join(format!("file-tool-rows-closeup-{label}.png"));
+        crop_rows(&rows_path, &closeup_path, first_row, 2.0)?;
 
         // The same rows under the pointer: the inspect row reveals its
         // trailing #12-48 line-range chip without moving the row's layout.
@@ -244,6 +309,8 @@ fn main() -> anyhow::Result<()> {
             &hover_path,
         )?;
         println!("wrote {}", hover_path.display());
+        let hover_closeup_path = out_dir.join(format!("file-tool-rows-hover-closeup-{label}.png"));
+        crop_rows(&hover_path, &hover_closeup_path, row_origin, 2.0)?;
 
         // The command body, scrolled to its middle under the sticky header.
         // `row_007` is visible both before the first scroll and after it (the

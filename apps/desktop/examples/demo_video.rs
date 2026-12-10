@@ -570,7 +570,6 @@ struct Demo {
     orbit: String,
     atlas: String,
     totals: String,
-    checkout_started: String,
     refund_written: bool,
     review_opened: bool,
     refund_selected: bool,
@@ -584,7 +583,6 @@ impl Demo {
             orbit: orbit.to_string_lossy().to_string(),
             atlas: atlas.to_string_lossy().to_string(),
             totals: totals.to_string_lossy().to_string(),
-            checkout_started: (Utc::now() - ChronoDuration::seconds(72)).to_rfc3339(),
             refund_written: false,
             review_opened: false,
             refund_selected: false,
@@ -718,7 +716,11 @@ fn apply_timeline(state: &mut UiState, demo: &mut Demo, t: f32) {
         }
         state.chat_messages = messages;
     } else if t < 10.0 {
-        let messages = base_checkout_messages(demo.checkout_started.clone(), true);
+        // The turn clock is simulated, not the generator's wall clock: the
+        // frame must say 1m 18s at 6s, not 2m 25s because rendering is slow.
+        let elapsed_ms = ((72.0 + (t - 1.8).max(0.0)) * 1000.0) as i64;
+        let started = (Utc::now() - ChronoDuration::milliseconds(elapsed_ms)).to_rfc3339();
+        let messages = base_checkout_messages(started, true);
         if let Some(runtime) = state.pane_runtime.get_mut(&PANE_ID) {
             runtime.messages = messages.clone();
             runtime.busy = true;
@@ -803,7 +805,8 @@ fn apply_timeline(state: &mut UiState, demo: &mut Demo, t: f32) {
                 .to_rfc3339(),
             )
         };
-        let mut messages = base_checkout_messages(demo.checkout_started.clone(), false);
+        let finished_start = (Utc::now() - ChronoDuration::seconds(80)).to_rfc3339();
+        let mut messages = base_checkout_messages(finished_start, false);
         messages.extend(followup_messages(
             t,
             step_statuses,

@@ -3169,3 +3169,179 @@ fn appearance_width_and_toggles_persist_and_apply() {
     assert!(fixture.state.borrow().context_quota_indicator);
     assert!(fixture.state.borrow().screen_reader_mode);
 }
+
+// ---- IE (1762-1764): Settings file links open the side-panel file tab ----
+
+/// The pane ids under one space's root, left to right. A settings file open
+/// must leave this list exactly as it was, split included.
+fn leaf_ids(pane: &crate::ui::Pane) -> Vec<u64> {
+    match pane {
+        crate::ui::Pane::Leaf { id, .. } => vec![*id],
+        crate::ui::Pane::Split { first, second, .. } => {
+            let mut ids = leaf_ids(first);
+            ids.extend(leaf_ids(second));
+            ids
+        }
+    }
+}
+
+fn add_split(state: &mut UiState) -> u64 {
+    let space_index = state.active_space;
+    let pane = state.active_pane_id;
+    let mut next = state.next_pane_id;
+    let new_id = state.spaces[space_index]
+        .split_with_kind(
+            pane,
+            crate::ui::SplitDir::Horizontal,
+            &mut next,
+            crate::state::PaneKind::Terminal,
+        )
+        .expect("the layout splits");
+    state.next_pane_id = next;
+    state.focus_pane(new_id);
+    new_id
+}
+
+/// 1762: opening the config file from Settings opens the ordinary side-panel
+/// file tab with no pane split. The file tab is the same one a chat link or the
+/// Review rail opens: its own chip, breadcrumbs, close control and context menu.
+#[test]
+fn opening_the_config_file_from_settings_uses_the_side_panel_file_tab() {
+    use goble_core::config::ConfigFile;
+
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    let path = fixture.config_path();
+    let path = path.to_string_lossy().to_string();
+    let leaves_before = {
+        let state = fixture.state.borrow();
+        leaf_ids(&state.spaces[state.active_space].root)
+    };
+    let active_before = fixture.state.borrow().active_pane_id;
+    assert!(!fixture.state.borrow().right_sidebar_open);
+    assert!(fixture.state.borrow().side_tabs.is_empty());
+
+    fixture.dispatch(SettingsAction::OpenFile(ConfigFile::Config));
+
+    let state = fixture.state.borrow();
+    assert_eq!(
+        leaf_ids(&state.spaces[state.active_space].root),
+        leaves_before,
+        "no pane was split or replaced"
+    );
+    assert_eq!(
+        state.active_pane_id, active_before,
+        "the main pane kept focus"
+    );
+    assert!(state.right_sidebar_open, "the side panel opened");
+    assert_eq!(
+        state.active_side_tab_kind(),
+        crate::state::SideTabKind::FileTab,
+        "the file tab is selected: {:?}",
+        state.side_tabs
+    );
+    assert_eq!(state.side_file_tab.as_deref(), Some(path.as_str()));
+    assert_eq!(state.side_file.as_deref(), Some(path.as_str()));
+    assert!(
+        state.side_file_tree_open,
+        "the file tab carries its normal tree"
+    );
+    assert_eq!(
+        state
+            .side_tabs
+            .iter()
+            .filter(|tab| **tab == crate::state::SideTabKind::FileTab)
+            .count(),
+        1,
+        "one file tab: {:?}",
+        state.side_tabs
+    );
+}
+
+/// 1762/1764: a file opened from a nested Settings page while an existing side
+/// panel tab is up keeps that tab and adds/selects the file tab. The page and
+/// the search state do not change the route.
+#[test]
+fn opening_a_file_from_a_nested_settings_page_keeps_the_open_side_panel() {
+    use goble_core::config::ConfigFile;
+
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    {
+        let mut state = fixture.state.borrow_mut();
+        state.settings_overlay_open = true;
+        state.settings_set_page(SettingsCategory::Advanced);
+        state.settings.region = crate::ui::settings::SettingsRegion::Page;
+        state.settings.search = "config".to_string();
+        state.settings.search_focused = true;
+        state.right_sidebar_open = true;
+        state.side_tabs = vec![crate::state::SideTabKind::Terminal];
+        state.active_side_tab = 0;
+    }
+    let path = fixture.config_path().to_string_lossy().to_string();
+
+    fixture.dispatch(SettingsAction::OpenFile(ConfigFile::Config));
+
+    let state = fixture.state.borrow();
+    assert!(
+        state.settings_overlay_open,
+        "the settings sheet itself is not dismissed by the file link"
+    );
+    assert_eq!(
+        state.side_tabs,
+        vec![
+            crate::state::SideTabKind::Terminal,
+            crate::state::SideTabKind::FileTab
+        ],
+        "the existing panel tab survives and the file tab is appended"
+    );
+    assert_eq!(
+        state.active_side_tab_kind(),
+        crate::state::SideTabKind::FileTab
+    );
+    assert_eq!(state.side_file_tab.as_deref(), Some(path.as_str()));
+}
+
+/// 1764: a file opened from Settings while a split exists leaves the split
+/// completely alone: same leaves, same order, same focused pane.
+#[test]
+fn opening_a_settings_file_never_touches_an_existing_split() {
+    use goble_core::config::ConfigFile;
+
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    let split_pane = {
+        let mut state = fixture.state.borrow_mut();
+        add_split(&mut state)
+    };
+    let (leaves_before, active_before, root_before) = {
+        let state = fixture.state.borrow();
+        (
+            leaf_ids(&state.spaces[state.active_space].root),
+            state.active_pane_id,
+            format!("{:?}", state.spaces[state.active_space].root),
+        )
+    };
+    assert_eq!(leaves_before.len(), 2, "the fixture really has a split");
+    assert_eq!(active_before, split_pane);
+
+    fixture.dispatch(SettingsAction::OpenFile(ConfigFile::Config));
+
+    let state = fixture.state.borrow();
+    assert_eq!(
+        leaf_ids(&state.spaces[state.active_space].root),
+        leaves_before,
+        "the split's leaves are untouched"
+    );
+    assert_eq!(
+        format!("{:?}", state.spaces[state.active_space].root),
+        root_before,
+        "the split's shape and order are untouched"
+    );
+    assert_eq!(
+        state.active_pane_id, active_before,
+        "the focused split pane is untouched"
+    );
+    assert!(state.right_sidebar_open);
+    assert_eq!(
+        state.active_side_tab_kind(),
+        crate::state::SideTabKind::FileTab
+    );
+}

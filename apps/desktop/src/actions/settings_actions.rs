@@ -524,11 +524,12 @@ fn handle(
                 return;
             };
             if let Some(path) = desktop.settings_path(file) {
-                crate::actions::pane_ops::open_file_pane(
-                    state,
-                    path.to_string_lossy().to_string(),
-                    Some(desktop),
-                );
+                // 1762: a Settings file link opens the ordinary side-panel file
+                // tab (its own chip, breadcrumbs, close control and context
+                // menu). It never splits the layout or replaces an existing
+                // split, so the file appears beside the conversation instead
+                // of stealing half of it.
+                state.open_file_tab(path.to_string_lossy().to_string());
             } else {
                 state.settings.notice(
                     StatusKind::Error,
@@ -538,11 +539,11 @@ fn handle(
         }
         SettingsAction::OpenSettingsFolder => {
             if let Some(path) = state.settings.paths.home.clone() {
-                crate::actions::pane_ops::open_file_pane(
-                    state,
-                    path.to_string_lossy().to_string(),
-                    desktop,
-                );
+                // 1762: a folder is not a file tab. "Open settings folder"
+                // reveals it in the platform file manager, exactly like the
+                // workspace row's "Show in Finder": no pane split, no file
+                // pane and no change to an existing split.
+                state.reveal_workspace_in_file_manager(&path.to_string_lossy());
             }
         }
         // ---- models ----------------------------------------------------

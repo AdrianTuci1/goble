@@ -6,7 +6,9 @@
 #[path = "../../../crates/goble-ui/examples/composer_preview/raster.rs"]
 mod raster;
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use goble_app::root_view::RootView;
@@ -891,6 +893,28 @@ fn main() -> anyhow::Result<()> {
                 vec2f(1600.0, 1000.0),
                 true,
                 SettingsCategory::Connectors,
+            ),
+            // IE (1762-1764): a file link opened from Settings lands in the
+            // side panel's file tab. The three scenes are no panel, an open
+            // panel (with another tab already up), and an existing split that
+            // must stay exactly as it is.
+            (
+                "settings-file-no-panel",
+                vec2f(1600.0, 1000.0),
+                true,
+                SettingsCategory::General,
+            ),
+            (
+                "settings-file-panel-open",
+                vec2f(1600.0, 1000.0),
+                true,
+                SettingsCategory::Advanced,
+            ),
+            (
+                "settings-file-split",
+                vec2f(1600.0, 1000.0),
+                true,
+                SettingsCategory::General,
             ),
             // A long page for the scroll evidence. Environment is the longest
             // page the rail still lists; Updates/Advanced are no longer rows.
@@ -1836,6 +1860,37 @@ fn main() -> anyhow::Result<()> {
                     *s.settings.color_preview.borrow_mut() =
                         Some((0, goble_ui::color::ColorU::new(42, 156, 218, 255)));
                 }
+                if name == "settings-file-panel-open" {
+                    // A panel is already up with another surface; the Settings
+                    // file link must add/select its file tab, not replace it.
+                    s.right_sidebar_open = true;
+                    s.side_tabs = vec![goble_app::state::SideTabKind::Agent];
+                    s.active_side_tab = 0;
+                }
+                if name == "settings-file-split" {
+                    // An existing split-right: the Settings file link must not
+                    // replace, close or re-ratio it.
+                    let space_index = s.active_space;
+                    let pane = s.active_pane_id;
+                    let mut next = s.next_pane_id;
+                    if let Some(space) = s.spaces.get_mut(space_index) {
+                        if let Some(second) = space.split_with_kind(
+                            pane,
+                            goble_app::ui::SplitDir::Horizontal,
+                            &mut next,
+                            goble_app::state::PaneKind::Terminal,
+                        ) {
+                            s.next_pane_id = next;
+                            s.focus_pane(second);
+                            s.terminal.borrow_mut().sessions.insert(
+                                second,
+                                goble_app::terminal::TerminalSession::preview_screen(
+                                    "user@goble ~ % echo split-kept\r\nsplit-kept\r\nuser@goble ~ % ",
+                                ),
+                            );
+                        }
+                    }
+                }
                 if name == "overview-popover" {
                     s.right_sidebar_open = true;
                     *s.chrome_overview_open.borrow_mut() = true;
@@ -2370,6 +2425,22 @@ fn main() -> anyhow::Result<()> {
                         );
                     }
                 }
+            }
+            if name.starts_with("settings-file-") {
+                // Drive the real Settings dispatch, exactly as the page's "Open
+                // file" row does, then close the sheet so the resulting side
+                // panel (and the untouched split) are visible in the shot.
+                let settings_actions = goble_app::actions::settings_actions::make_settings_actions(
+                    Rc::clone(&state),
+                    Some(Arc::clone(&desktop)),
+                    Rc::new(RefCell::new(goble_app::media::MediaState::mock())),
+                );
+                (settings_actions.dispatch.borrow_mut())(
+                    goble_app::ui::settings::SettingsAction::OpenFile(
+                        goble_core::config::ConfigFile::Config,
+                    ),
+                );
+                state.borrow_mut().settings_overlay_open = false;
             }
             let mut root: Box<dyn Element> = Box::new(view);
             let path = dir.join(format!("{name}-{label}.png"));

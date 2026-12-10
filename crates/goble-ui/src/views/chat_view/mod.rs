@@ -357,8 +357,13 @@ pub struct ChatView {
     /// keeps reading the text the user pressed on while the stream moves.
     text_recording: Rc<RefCell<SelectableText>>,
     /// The transcript viewport from the last paint. Mouse events are read
-    /// against it: a press inside starts a selection, one outside clears it.
+    /// against it: a press inside starts a selection, one outside clears it,
+    /// and autoscroll starts when a drag reaches its top or bottom edge.
     transcript_viewport: Rc<RefCell<Option<RectF>>>,
+    /// Where the pointer is while a transcript drag is live. The pointer can
+    /// rest at the viewport's edge after the last move; the frame clock reads
+    /// this to keep scrolling and extending the selection.
+    drag_pointer: Option<Vector2F>,
     /// Whether this chat pane is the workspace's active pane. Only the active
     /// pane's transcript takes the fold key (`e`), so a sibling pane sharing the
     /// tree cannot swallow it. A standalone view is active.
@@ -533,6 +538,7 @@ impl ChatView {
             transcript_selection: None,
             text_recording: Rc::new(RefCell::new(SelectableText::default())),
             transcript_viewport: Rc::new(RefCell::new(None)),
+            drag_pointer: None,
             pane_active: true,
             show_composer: true,
             on_escape: None,

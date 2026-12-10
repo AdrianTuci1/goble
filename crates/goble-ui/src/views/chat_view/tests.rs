@@ -4587,6 +4587,139 @@ mod drag_to_copy {
         assert!(!selection.borrow().has_selection());
     }
 
+
+    /// A drag parked at the transcript's bottom edge keeps scrolling while
+    /// the pointer rests there, and the selection grows from the press anchor
+    /// through the rows that scroll into view.
+    #[test]
+    fn a_drag_at_the_bottom_edge_autoscrolls_and_extends_the_selection() {
+        let app = AppContext::default();
+        let (copied, on_copy) = copy_sink();
+        let selection = Rc::new(RefCell::new(TranscriptSelection::default()));
+        let scroll = Rc::new(RefCell::new(crate::elements::ScrollState::following()));
+        let messages: Vec<ChatMessage> = (0..30)
+            .map(|index| {
+                ChatMessage::new(
+                    ChatRole::Assistant,
+                    vec![ChatFragment::text(format!(
+                        "autoscroll marker line {index}: this row is long enough to fill the width"
+                    ))],
+                )
+            })
+            .collect();
+        let mut view = ChatView::new()
+            .without_composer()
+            .with_messages(messages)
+            .with_scroll_state(scroll.clone())
+            .with_transcript_selection(selection.clone())
+            .with_on_copy_terminal(Some(on_copy));
+
+        paint(&mut view, vec2f(600.0, 280.0), &app);
+        // Start at the top so the drag has somewhere to travel.
+        scroll.borrow_mut().scroll_by(-100_000.0);
+        paint(&mut view, vec2f(600.0, 280.0), &app);
+        let viewport = view
+            .transcript_viewport
+            .borrow()
+            .expect("the transcript painted its viewport");
+        let recording = view.text_recording.borrow().clone();
+        let first = recording
+            .lines
+            .iter()
+            .find(|line| line.top >= viewport.min_y() - 1.0)
+            .expect("a row starts at the top of the transcript");
+        let start = vec2f(first.left + 2.0, first.top + first.height / 2.0);
+        let bottom = vec2f(first.left + 40.0, viewport.max_y() - 1.0);
+
+        let mut ctx = crate::elements::EventContext;
+        view.dispatch_event(
+            &DispatchedEvent::MouseDown {
+                position: start,
+                button: 0,
+            },
+            &mut ctx,
+            &app,
+        );
+        view.dispatch_event(
+            &DispatchedEvent::MouseMove { position: bottom },
+            &mut ctx,
+            &app,
+        );
+        assert!(
+            selection.borrow().is_dragging(),
+            "the press over the first row starts the drag"
+        );
+        let parked = scroll.borrow().offset();
+
+        // No further pointer events: the frames alone must keep the scroll
+        // moving and the selection growing.
+        for _ in 0..20 {
+            paint(&mut view, vec2f(600.0, 280.0), &app);
+        }
+        assert!(
+            scroll.borrow().offset() > parked + 100.0,
+            "the drag scrolls while the pointer rests at the bottom edge"
+        );
+
+        view.dispatch_event(
+            &DispatchedEvent::MouseUp {
+                position: bottom,
+                button: 0,
+            },
+            &mut ctx,
+            &app,
+        );
+        let copied = copied.borrow();
+        assert_eq!(copied.len(), 1, "the release copies once");
+        assert!(
+            copied[0].contains("line 0"),
+            "the selection starts at the press anchor: {:?}",
+            copied[0]
+        );
+        assert!(
+            copied[0].contains("line 10") || copied[0].contains("line 20"),
+            "autoscroll pulls the later rows into the selection: {:?}",
+            copied[0]
+        );
+        assert!(selection.borrow().has_selection());
+    }
+
+    /// The app rebuilds the view every frame and reuses rows through the app's
+    /// row cache.    /// The app rebuilds the view every frame and reuses rows through the app's
+    /// row cache. A cached row must keep recording into the recording its
+    /// current view paints into; otherwise the first frame fills the cache and
+    /// every later frame records nothing, which is the regression that made a
+    /// drag over the transcript select nothing.
+    #[test]
+    fn a_cached_row_records_into_the_frame_that_paints_it() {
+        let app = AppContext::default();
+        let cache = Rc::new(RefCell::new(crate::elements::ChatRowCache::default()));
+        let selection = Rc::new(RefCell::new(TranscriptSelection::default()));
+        let messages = two_messages();
+
+        // Frame one: the rows are built and cached while the first view's
+        // recording is current.
+        let mut first = ChatView::new()
+            .with_messages(messages.clone())
+            .with_transcript_selection(selection.clone())
+            .with_row_cache(cache.clone());
+        paint(&mut first, vec2f(600.0, 480.0), &app);
+        assert!(!first.text_recording.borrow().is_empty());
+
+        // Frame two: a fresh view paints the same cached rows. Its own
+        // recording is the one a press will read.
+        let mut second = ChatView::new()
+            .with_messages(messages)
+            .with_transcript_selection(selection.clone())
+            .with_row_cache(cache.clone());
+        paint(&mut second, vec2f(600.0, 480.0), &app);
+        let recording = second.text_recording.borrow().clone();
+        assert!(
+            !recording.is_empty(),
+            "a reused row still records into the painting frame"
+        );
+    }
+
     #[test]
     fn a_bulleted_reply_wraps_inside_the_pane_at_every_width() {
         use crate::elements::chat_content::ListItem;

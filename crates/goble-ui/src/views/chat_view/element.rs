@@ -8,6 +8,81 @@ use goble_core::harness::ToolCallStatus;
 
 use super::ChatView;
 
+/// How close to the transcript's top or bottom edge a drag scrolls, in points.
+const DRAG_AUTOSCROLL_EDGE: f32 = 28.0;
+/// The fastest autoscroll, in points per frame, reached at the edge itself.
+const DRAG_AUTOSCROLL_STEP: f32 = 22.0;
+
+impl ChatView {
+    /// The scroll step a live transcript drag asks for: positive when the
+    /// pointer is at the bottom edge (content moves up), negative at the top.
+    /// `None` when no drag is live, the pointer is away from both edges, or
+    /// the region is already at the end it would travel toward.
+    fn drag_autoscroll_step(&self) -> Option<f32> {
+        let pointer = self.drag_pointer?;
+        let selection = self.transcript_selection.as_ref()?;
+        if !selection.borrow().is_dragging() {
+            return None;
+        }
+        let viewport = (*self.transcript_viewport.borrow())?;
+        // A pointer that wandered into the sidebar or the composer is not
+        // dragging the transcript's edge any more.
+        if pointer.x < viewport.min_x() - 32.0 || pointer.x > viewport.max_x() + 32.0 {
+            return None;
+        }
+        let top_edge = viewport.min_y() + DRAG_AUTOSCROLL_EDGE;
+        let bottom_edge = viewport.max_y() - DRAG_AUTOSCROLL_EDGE;
+        let (direction, depth) = if pointer.y < top_edge {
+            (-1.0, (top_edge - pointer.y).min(DRAG_AUTOSCROLL_EDGE))
+        } else if pointer.y > bottom_edge {
+            (1.0, (pointer.y - bottom_edge).min(DRAG_AUTOSCROLL_EDGE))
+        } else {
+            return None;
+        };
+        let scroll = self.scroll.borrow();
+        let max = scroll.max_offset();
+        if direction < 0.0 && scroll.offset() <= 0.5 {
+            return None;
+        }
+        if direction > 0.0 && scroll.offset() >= max - 0.5 {
+            return None;
+        }
+        // The last pixels before the edge scroll at full speed; the middle of
+        // the edge band is proportionally slower, so the pointer can be parked
+        // where the reader wants it.
+        let strength = (depth / DRAG_AUTOSCROLL_EDGE).clamp(0.2, 1.0);
+        Some(direction * strength * DRAG_AUTOSCROLL_STEP)
+    }
+
+    /// Apply the frame's autoscroll and keep the frozen selection on the text
+    /// that scrolled under the pointer. The scroll delta comes back from the
+    /// region (it clamps at the content ends), and the same delta moves the
+    /// recorded rows, so the selection band stays on its glyphs while the new
+    /// rows answer the pointer.
+    fn apply_drag_autoscroll(&mut self) {
+        let Some(step) = self.drag_autoscroll_step() else {
+            return;
+        };
+        let Some(pointer) = self.drag_pointer else {
+            return;
+        };
+        let before = self.scroll.borrow().offset();
+        self.scroll.borrow_mut().scroll_by(step);
+        let moved = self.scroll.borrow().offset() - before;
+        if moved.abs() < 0.01 {
+            return;
+        }
+        let Some(selection) = self.transcript_selection.as_ref() else {
+            return;
+        };
+        let mut selection = selection.borrow_mut();
+        selection.translate(-moved);
+        if let Some(point) = selection.point_at_if_over_text(pointer) {
+            selection.extend(point);
+        }
+    }
+}
+
 impl Element for ChatView {
     fn layout(
         &mut self,
@@ -15,6 +90,20 @@ impl Element for ChatView {
         ctx: &mut LayoutContext,
         app: &AppContext,
     ) -> Vector2F {
+
+        // A cached row records into one recording for the life of its view
+        // scope. Adopt that recording before the rebuild builds (or reuses)
+        // the rows, so the frame that reuses a cached row still records the
+        // text a press will read.
+        if let Some(cache) = self.row_cache.clone() {
+            let recording = cache.borrow_mut().recording(self.row_cache_scope);
+            if !std::rc::Rc::ptr_eq(&recording, &self.text_recording) {
+                self.text_recording = recording;
+            }
+        }
+        // A drag parked at the edge keeps scrolling and extending its
+        // selection on every frame, not only when a pointer move arrives.
+        self.apply_drag_autoscroll();
         // The topbar floats above the transcript (its tray must paint over the
         // messages), so its height is measured first and reserved in the column
         // the rebuild lays out under it.
@@ -69,7 +158,8 @@ impl Element for ChatView {
     /// mounted — the sub-agent takeover draws none — so the transcript asks for
     /// frames itself while a child is still working.
     fn wants_animation(&self) -> bool {
-        self.sub_agents.values().any(|row| row.is_running())
+        self.drag_autoscroll_step().is_some()
+            || self.sub_agents.values().any(|row| row.is_running())
             || (self.animations
                 && (self.has_live_chain_row()
                     || self.messages.iter().any(|message| {
@@ -217,6 +307,7 @@ impl Element for ChatView {
                         let recording = self.text_recording.borrow().clone();
                         if let Some(point) = recording.point_at_if_over_text(*position) {
                             selection.borrow_mut().begin(recording, point);
+                            self.drag_pointer = Some(*position);
                         } else {
                             // A press in the transcript's gap — or on a terminal
                             // block, which draws its own grid and its own cursor
@@ -224,15 +315,20 @@ impl Element for ChatView {
                             // text gesture. It puts an older highlight away and
                             // starts no second selection.
                             selection.borrow_mut().cancel();
+                            self.drag_pointer = None;
                         }
                     } else {
                         // A press anywhere else (the composer, the filter bar)
                         // is not a text gesture: put the highlight away.
                         selection.borrow_mut().cancel();
+                        self.drag_pointer = None;
                     }
                 }
                 DispatchedEvent::MouseMove { position } => {
                     if selection.borrow().is_dragging() {
+                        // Keep the pointer even when it is in the gap between
+                        // rows: parked at an edge it is the autoscroll handle.
+                        self.drag_pointer = Some(*position);
                         let point = selection.borrow().point_at_if_over_text(*position);
                         if let Some(point) = point {
                             selection.borrow_mut().extend(point);
@@ -240,25 +336,32 @@ impl Element for ChatView {
                     }
                 }
                 DispatchedEvent::MouseUp { position, .. } => {
-                    if selection.borrow().is_dragging() {
+                    let copied = if selection.borrow().is_dragging() {
                         // The release point is the end even when the last move
                         // did not arrive.
                         let point = selection.borrow().point_at_if_over_text(*position);
                         if let Some(point) = point {
                             selection.borrow_mut().extend(point);
                         }
-                        let copied = selection.borrow_mut().finish();
-                        if let Some(text) = copied {
-                            if let Some(copy) = self.on_copy_terminal.as_ref() {
-                                (copy.borrow_mut())(text);
-                            }
-                            return true;
+                        selection.borrow_mut().finish()
+                    } else {
+                        None
+                    };
+                    self.drag_pointer = None;
+                    if let Some(text) = copied {
+                        if let Some(copy) = self.on_copy_terminal.as_ref() {
+                            (copy.borrow_mut())(text);
                         }
+                        return true;
                     }
                 }
                 // The frozen rows do not follow the scroll, so a selection that
-                // stayed would point at text that moved away.
-                DispatchedEvent::Scroll { .. } => selection.borrow_mut().cancel(),
+                // stayed would point at text that moved away. Autoscroll is the
+                // one scroll that keeps it: it moves the frozen rows itself.
+                DispatchedEvent::Scroll { .. } => {
+                    selection.borrow_mut().cancel();
+                    self.drag_pointer = None;
+                }
                 _ => {}
             }
         }

@@ -71,16 +71,12 @@ impl Element for TranscriptSurface {
         }
         self.child.paint(origin, ctx, app);
 
-        // Keep only the rows inside the viewport. The scrollable paints every
-        // child, including the ones above and below the clip, and a pointer in
-        // the gap between two visible rows must not fall back to one of them.
-        {
-            let mut recording = self.recording.borrow_mut();
-            recording.lines.retain(|line| {
-                line.top + line.height > bounds.min().y && line.top < bounds.max().y
-            });
-        }
-
+        // The recording keeps every row the transcript painted, including the
+        // ones the scrollable clipped away. Autoscroll needs the rows just
+        // outside the viewport ready to be selected as they come in, and
+        // `point_at_if_over_text` still only answers a pointer that is actually
+        // on a recorded row, so a clip-hidden row cannot catch a press in a
+        // gap.
         let selection = self.selection.borrow();
         let rects = selection.highlight_rects();
         if rects.is_empty() {

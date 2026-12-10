@@ -32,13 +32,29 @@ use goble_ui::{ChatMessage, ChatRole, ChatView, ColorU};
 const WIDTH: f32 = 820.0;
 const HEIGHT: f32 = 520.0;
 
-fn selection_message() -> ChatMessage {
-    ChatMessage::from_markdown(
-        ChatRole::Assistant,
-        "Drag across this paragraph with the pointer and release. The highlight stays \
-         after the button comes up, and the release puts the selected words on the \
-         clipboard through the app's real copy path.",
-    )
+/// The transcript the preview drags across: a user turn and two assistant
+/// replies, so the selection band, the copied body and the highlight all have
+/// to cross message boundaries rather than stay inside one paragraph.
+fn selection_messages() -> Vec<ChatMessage> {
+    vec![
+        ChatMessage::new(
+            ChatRole::User,
+            vec![goble_ui::ChatFragment::text(
+                "USER START: drag from this sentence down across the assistant replies.",
+            )],
+        ),
+        ChatMessage::from_markdown(
+            ChatRole::Assistant,
+            "The press anchors the selection on the character under the pointer. Moving \
+             extends the band through this paragraph, across the message boundary, and \
+             into the reply below without dropping the first glyphs.",
+        ),
+        ChatMessage::from_markdown(
+            ChatRole::Assistant,
+            "ASSISTANT END: release here and every row in between stays highlighted; the \
+             same release copies that text through the app's real clipboard path.",
+        ),
+    ]
 }
 
 fn bold_message() -> ChatMessage {
@@ -87,23 +103,34 @@ fn main() -> anyhow::Result<()> {
             ..AppContext::default()
         };
 
-        // --- Drag selection: press, drag, release, copy, keep the highlight.
+        // --- Drag selection across multiple messages: press, drag, release,
+        // copy, keep the highlight. The caption reserves its row from the first
+        // paint, so the transcript records the same geometry the committed
+        // image uses; a caption added after the drag would shift the highlight
+        // off the text it belongs to.
         let copied = Rc::new(RefCell::new(Vec::<String>::new()));
         let sink = copied.clone();
         let on_copy: Rc<RefCell<dyn FnMut(String) + 'static>> =
             Rc::new(RefCell::new(move |text: String| {
                 sink.borrow_mut().push(text);
             }));
+        let messages = selection_messages();
+        let placeholder = "Copied on release: (drag across the USER and ASSISTANT rows)";
         let selection = Rc::new(RefCell::new(TranscriptSelection::default()));
-        let mut chat = ChatView::new()
-            .without_composer()
-            .with_messages(vec![selection_message()])
-            .with_transcript_selection(selection.clone())
-            .with_on_copy_terminal(Some(on_copy))
-            .finish();
+        let build_scene = |caption: String| -> Box<dyn Element> {
+            let chat = ChatView::new()
+                .without_composer()
+                .with_messages(messages.clone())
+                .with_transcript_selection(selection.clone())
+                .with_on_copy_terminal(Some(on_copy.clone()))
+                .finish();
+            with_caption(chat, caption, &app)
+        };
 
-        // First paint records the visual rows the pointer will read.
-        let commands = raster::render_commands(&mut chat, vec2f(WIDTH, HEIGHT), &app);
+        // Probe frame: find the first and last markers in the real layout and
+        // drive the production drag.
+        let mut probe = build_scene(placeholder.to_string());
+        let commands = raster::render_commands(&mut probe, vec2f(WIDTH, HEIGHT), &app);
         let runs: Vec<_> = commands
             .iter()
             .filter_map(|command| match command {
@@ -113,20 +140,17 @@ fn main() -> anyhow::Result<()> {
             .collect();
         let first = runs
             .iter()
-            .find(|(_, text)| text.starts_with("Drag"))
-            .expect("the selection paragraph paints its first run");
+            .find(|(_, text)| text.starts_with("USER START:"))
+            .expect("the user row paints its first run");
         let last = runs
             .iter()
-            .filter(|(origin, _)| origin.y >= first.0.y - 1.0)
-            .max_by(|a, b| a.0.y.total_cmp(&b.0.y))
-            .expect("the paragraph paints its last line");
+            .find(|(_, text)| text.starts_with("ASSISTANT END:"))
+            .expect("the last assistant row paints its marker");
         let start = first.0 + vec2f(2.0, 6.0);
-        // End past the last line's ink: a point past the run still belongs to
-        // that row, so the whole paragraph is selected without needing its
-        // measured width.
-        let end = last.0 + vec2f(700.0, 6.0);
-        let mut ctx = goble_ui::EventContext;
-        for event in [
+        // End past the last marker's ink but still on its row: a point past the
+        // run belongs to that row, so the whole reply is selected.
+        let end = last.0 + vec2f(520.0, 6.0);
+        let drag = [
             DispatchedEvent::MouseDown {
                 position: start,
                 button: 0,
@@ -136,8 +160,10 @@ fn main() -> anyhow::Result<()> {
                 position: end,
                 button: 0,
             },
-        ] {
-            chat.dispatch_event(&event, &mut ctx, &app);
+        ];
+        let mut ctx = goble_ui::EventContext;
+        for event in &drag {
+            probe.dispatch_event(event, &mut ctx, &app);
         }
         let captured = copied
             .borrow()
@@ -145,16 +171,27 @@ fn main() -> anyhow::Result<()> {
             .cloned()
             .expect("the release copies the dragged text");
         assert!(
-            !captured.trim().is_empty(),
-            "the preview drag must leave a non-empty selection"
+            captured.contains("USER START:")
+                && captured.contains("ASSISTANT END:"),
+            "the preview drag selects across both messages: {captured:?}"
         );
 
-        let caption = if captured.chars().count() > 96 {
-            format!("Copied on release: {}…", captured.chars().take(96).collect::<String>())
+        // Committed frame: the same layout, with the caption naming the copy.
+        // Replaying the drag records the selection against this frame's rows.
+        let one_line = captured.split_whitespace().collect::<Vec<_>>().join(" ");
+        let caption = if one_line.chars().count() > 110 {
+            format!(
+                "Copied on release: {}…",
+                one_line.chars().take(110).collect::<String>()
+            )
         } else {
-            format!("Copied on release: {captured}")
+            format!("Copied on release: {one_line}")
         };
-        let mut scene = with_caption(chat, caption, &app);
+        let mut scene = build_scene(caption);
+        let _ = raster::render_commands(&mut scene, vec2f(WIDTH, HEIGHT), &app);
+        for event in &drag {
+            scene.dispatch_event(event, &mut ctx, &app);
+        }
         let commands = raster::render_commands(&mut scene, vec2f(WIDTH, HEIGHT), &app);
         let path = out_dir.join(format!("chat-selection-{label}.png"));
         raster::rasterize_to_png(&assets, &app, &commands, vec2f(WIDTH, HEIGHT), 2.0, None, &path)?;

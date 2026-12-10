@@ -328,51 +328,8 @@ fn artifacts_list_real_markdown_last_four_in_overview_and_rail() {
             .expect("the Artifacts page Back control");
         click(&mut root, &app, back);
 
-        // The tasks rail is the third surface: same count and last-four
-        // rule; its See all opens the same full page.
-        {
-            let mut s = state.borrow_mut();
-            s.side_tabs = vec![SideTabKind::TaskOutput];
-            s.active_side_tab = 0;
-            s.side_rail_open = true;
-            let active = s.active_pane_id;
-            s.terminal.borrow_mut().sessions.insert(
-                active,
-                crate::terminal::TerminalSession::preview_screen("hi"),
-            );
-        }
-        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
-        let texts = drawn_texts(&commands);
-        for expected in ["Artifacts", "6", "Artifact 03", "Artifact 06", "See all"] {
-            assert!(
-                texts.iter().any(|text| text == expected),
-                "the tasks rail draws {expected:?}: {texts:?}"
-            );
-        }
-        for folded in ["Artifact 01", "Artifact 02"] {
-            assert!(
-                !texts.iter().any(|text| text == folded),
-                "the tasks rail keeps the last four only, without {folded:?}: {texts:?}"
-            );
-        }
-        let rail_see_all = commands
-            .iter()
-            .find_map(|command| match command {
-                RenderCommand::DrawText { text, origin, .. } if text == "See all" => {
-                    Some(*origin + vec2f(10.0, 5.0))
-                }
-                _ => None,
-            })
-            .expect("the rail's Artifacts See all control");
-        click(&mut root, &app, rail_see_all);
-        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
-        let texts = drawn_texts(&commands);
-        for expected in ["Back", "Artifact 01", "Artifact 02", "Artifact 06"] {
-            assert!(
-                texts.iter().any(|text| text == expected),
-                "the tasks rail's See all opens the full page and draws {expected:?}: {texts:?}"
-            );
-        }
+        // The old tasks rail is retired; the terminal panel now owns
+        // terminals and background tasks (covered by the terminal tests).
         let _ = workspace;
     }
 }

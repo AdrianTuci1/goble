@@ -384,6 +384,33 @@ impl ChatView {
     /// details panel; accounting only, never a price.
     /// The changed-files card's fold, shared with the app so opening it
     /// survives the per-frame element rebuild.
+    /// Tell the transcript which credentials the host already stores, so a
+    /// request card whose value is present draws its done state (check plus
+    /// `Added`/`Connected`) and drops its request action.
+    pub fn with_credential_environment(
+        mut self,
+        environment: crate::elements::CredentialEnvironment,
+    ) -> Self {
+        self.credential_environment = environment;
+        self
+    }
+
+    /// The app's handler for an inline credential card's Add/Connect action.
+    pub fn with_on_credential_action<F: FnMut(crate::elements::CredentialAction) + 'static>(
+        mut self,
+        callback: F,
+    ) -> Self {
+        self.on_credential_action = Some(Rc::new(RefCell::new(callback)));
+        self
+    }
+
+    /// Attach the app-owned keyboard focus for credential cards. The app owns
+    /// the cell so Tab/Enter keep working across the per-frame rebuild.
+    pub fn with_credential_focus(mut self, focus: Rc<RefCell<Option<String>>>) -> Self {
+        self.credential_focus = focus;
+        self
+    }
+
     pub fn with_changed_files_open(mut self, open: Rc<RefCell<bool>>) -> Self {
         self.changed_files_open = open;
         self

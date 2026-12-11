@@ -25,8 +25,9 @@ use goble_ui::theme::ColorToken;
 
 use crate::ui::settings::model::{PageBody, PageModel};
 use crate::ui::settings::state::{
-    EnvironmentField, EnvironmentModal, EnvironmentVariableForm, NetworkSecretForm, SettingsAction,
-    SettingsActions, SettingsUiState, NETWORK_SECRET_AUTH_FORMATS,
+    EnvironmentField, EnvironmentModal, EnvironmentVariableForm, GithubConnectForm,
+    NetworkSecretForm, SettingsAction, SettingsActions, SettingsUiState,
+    NETWORK_SECRET_AUTH_FORMATS,
 };
 
 /// The page title's muted orientation line (the reference copy, verbatim). The
@@ -402,6 +403,11 @@ pub fn render_modal(
             "Add Environment Variable",
             "Code in the environment can read this value directly. Use Network Secrets for API keys instead.",
             variable_form(app, settings, form, actions),
+        ),
+        EnvironmentModal::Github(form) => (
+            "Connect GitHub",
+            "Paste a GitHub personal access token. It is stored as GITHUB_TOKEN for your environments, so the agent can clone and push private repositories.",
+            github_form(app, settings, form, actions),
         ),
         EnvironmentModal::DeleteSecret(_) | EnvironmentModal::DeleteVariable { .. } => {
             unreachable!("delete confirmations returned above")
@@ -800,6 +806,45 @@ fn variable_form(
         .finish()
 }
 
+fn github_form(
+    app: &AppContext,
+    settings: &SettingsUiState,
+    form: &GithubConnectForm,
+    actions: &SettingsActions,
+) -> Box<dyn Element> {
+    let mut children: Vec<Box<dyn Element>> = vec![
+        field_block(
+            app,
+            "Personal access token",
+            text_field(
+                settings,
+                actions,
+                EnvironmentField::GithubToken,
+                &form.token,
+                "ghp_… or github_pat_…",
+            ),
+        ),
+        gap(8.0),
+        helper_text(
+            app,
+            "Stored as GITHUB_TOKEN · Used only by your environments, never shown in the transcript.",
+        ),
+    ];
+    if let Some(error) = form.error.as_ref() {
+        children.push(gap(10.0));
+        children.push(
+            Text::new(error.clone())
+                .with_font_size(12.0)
+                .with_color(app.theme.color(ColorToken::Error))
+                .finish(),
+        );
+    }
+    Flex::column()
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .with_children(children)
+        .finish()
+}
+
 fn footer(
     app: &AppContext,
     modal: &EnvironmentModal,
@@ -810,6 +855,7 @@ fn footer(
     let save_label = match modal {
         EnvironmentModal::Secret(_) => "Save Secret",
         EnvironmentModal::Variable(_) => "Save Variable",
+        EnvironmentModal::Github(_) => "Connect",
         EnvironmentModal::DeleteSecret(_) | EnvironmentModal::DeleteVariable { .. } => {
             unreachable!("delete confirmations use delete_footer")
         }

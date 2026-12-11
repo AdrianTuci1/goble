@@ -2560,6 +2560,90 @@ fn adding_an_environment_variable_updates_the_list() {
     );
 }
 
+/// A credential request's `Add env secret` opens the Environment variable
+/// flow with the request's key and title prefilled, and the GitHub card's
+/// `Add` opens the Connect GitHub flow that stores `GITHUB_TOKEN`.
+#[test]
+fn credential_request_flows_prefill_the_variable_and_connect_github() {
+    use crate::ui::settings::state::EnvironmentField;
+
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    fixture.dispatch(SettingsAction::EnvOpenVariableNamed {
+        variable: Some("MODAL_TOKEN_ID".to_string()),
+        title: "Modal Token ID".to_string(),
+    });
+    {
+        let state = fixture.state.borrow();
+        match state.settings.environment_modal.as_ref() {
+            Some(crate::ui::settings::state::EnvironmentModal::Variable(form)) => {
+                assert_eq!(form.name, "Modal Token ID");
+                assert_eq!(form.key, "MODAL_TOKEN_ID");
+            }
+            other => panic!("the request opens the variable flow: {other:?}"),
+        }
+        assert_eq!(
+            state.settings.focused_field.as_deref(),
+            Some(EnvironmentField::VariableValue.id()),
+            "the request focuses the value it needs"
+        );
+    }
+    fixture.dispatch(SettingsAction::EnvModalField {
+        field: EnvironmentField::VariableValue,
+        value: "tok-123".to_string(),
+    });
+    fixture.dispatch(SettingsAction::EnvSaveModal);
+    {
+        let state = fixture.state.borrow();
+        assert!(state.settings.environment_modal.is_none());
+        assert_eq!(state.settings.environment_variables.len(), 1);
+        assert_eq!(
+            state.settings.environment_variables[0].key,
+            "MODAL_TOKEN_ID"
+        );
+    }
+
+    fixture.dispatch(SettingsAction::EnvOpenGithub);
+    {
+        let state = fixture.state.borrow();
+        assert!(matches!(
+            state.settings.environment_modal,
+            Some(crate::ui::settings::state::EnvironmentModal::Github(_))
+        ));
+        assert_eq!(
+            state.settings.focused_field.as_deref(),
+            Some(EnvironmentField::GithubToken.id())
+        );
+    }
+    // An empty token is refused with a visible sentence.
+    fixture.dispatch(SettingsAction::EnvSaveModal);
+    {
+        let state = fixture.state.borrow();
+        match state.settings.environment_modal.as_ref() {
+            Some(crate::ui::settings::state::EnvironmentModal::Github(form)) => {
+                assert!(form.error.is_some());
+            }
+            other => panic!("the flow stays open: {other:?}"),
+        }
+    }
+    fixture.dispatch(SettingsAction::EnvModalField {
+        field: EnvironmentField::GithubToken,
+        value: "ghp_test_token".to_string(),
+    });
+    fixture.dispatch(SettingsAction::EnvSaveModal);
+    {
+        let state = fixture.state.borrow();
+        assert!(state.settings.environment_modal.is_none());
+        let github = state
+            .settings
+            .environment_variables
+            .iter()
+            .find(|entry| entry.key == "GITHUB_TOKEN")
+            .expect("the connection stores GITHUB_TOKEN");
+        assert_eq!(github.name, "GitHub");
+        assert_eq!(github.value, "ghp_test_token");
+    }
+}
+
 /// Both overlays are the real primitives: a scrim, a rounded-16 card and a 1px
 /// border. Each draws its reference title, fields and blue save action.
 #[test]

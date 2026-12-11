@@ -165,6 +165,22 @@ pub(crate) fn harness_tool_definitions() -> Vec<ToolDefinition> {
             }),
         },
         ToolDefinition {
+            name: "request_credential".to_string(),
+            description: "Ask the user for a credential the task needs. Use kind `environment_variable` with `variable` for an environment variable (e.g. MODAL_TOKEN_ID), or kind `github` to request repository access. The app draws an inline card that opens the add/connect flow; the turn continues with the call's result, so do not call this again for the same key in the same conversation. Never ask for the secret value in prose.".to_string(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "kind": { "type": "string", "enum": ["environment_variable", "github"] },
+                    "title": { "type": "string", "description": "Short card title, e.g. `Modal Token ID` or `GitHub`." },
+                    "variable": { "type": "string", "description": "Environment variable name for kind=environment_variable, e.g. MODAL_TOKEN_ID." },
+                    "scope": { "type": "string", "enum": ["global", "project"], "description": "Where the variable belongs; defaults to global." },
+                    "project": { "type": "string", "description": "Project/environment group name when scope=project." },
+                    "description": { "type": "string", "description": "One or two sentences telling the user why this is needed." }
+                },
+                "required": ["kind"]
+            }),
+        },
+        ToolDefinition {
             name: "principals".to_string(),
             description: "List every principal with access to this workspace, their kind/name and the grants (grant:scope) each holds.".to_string(),
             parameters: serde_json::json!({

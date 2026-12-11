@@ -902,6 +902,7 @@ impl RootView {
                 tool_fold: s.tool_fold.clone(),
                 card_fold: s.card_fold.clone(),
                 tool_hover: s.tool_hover.clone(),
+                credential_focus: s.credential_focus.clone(),
                 terminal_global_filters: s.terminal_global_filters.clone(),
                 pane_terminal_scroll: s.pane_terminal_scroll.clone(),
                 crons_open: s.crons_open,

@@ -153,6 +153,7 @@ impl UiState {
             chat_pages: HashMap::new(),
             conversation_scroll: HashMap::new(),
             tool_hover: Rc::new(RefCell::new(None)),
+            credential_focus: Rc::new(RefCell::new(None)),
             terminal_global_filters: HashMap::new(),
             crons_open: false,
             workflow_views: HashMap::new(),

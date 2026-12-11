@@ -49,7 +49,17 @@ pub enum ToolKind {
 /// lookups — a stored record, a credential's name, a page of the guide — and
 /// would be noise in the reply. Hidden here rather than from the model: the
 /// call still runs and its result still reaches the model.
-const HIDDEN_TOOLS: &[&str] = &["search_store", "credentials", "user_guide"];
+const HIDDEN_TOOLS: &[&str] = &[
+    "search_store",
+    "credentials",
+    "user_guide",
+    "request_credential",
+    "request_env_secret",
+    "request_environment_secret",
+    "request_github_access",
+    "request_github",
+    "connect_github",
+];
 
 /// Whether a call of this tool is left out of the transcript. Matched
 /// case-insensitively, like [`tool_kind_for`].

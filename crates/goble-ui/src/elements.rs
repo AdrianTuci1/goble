@@ -67,6 +67,10 @@ pub use content_lane::{
 };
 pub use context_pill::{ContextPill, PillTraySide, CONTEXT_PILL_HEIGHT, CONTEXT_PILL_LABEL_SIZE};
 pub use conversation_card::{ConversationCard, ConversationCardStatus, CARD_RAIL_WIDTH};
+pub use credential_card::{
+    CredentialAction, CredentialActionCallback, CredentialCard, CredentialEnvironment,
+    CredentialKind, CredentialRequest, CredentialScope, CREDENTIAL_CARD_MAX_WIDTH,
+};
 pub use divider::Divider;
 pub use drawer::{Drawer, DrawerAnchor};
 pub use dropdown_menu::{DropdownItem, DropdownMenu};
@@ -828,6 +832,7 @@ pub mod context_pill;
 pub mod conversation_card;
 pub mod conversation_list_item;
 pub mod conversation_sidebar;
+pub mod credential_card;
 pub mod dialog;
 pub mod diff;
 pub mod divider;

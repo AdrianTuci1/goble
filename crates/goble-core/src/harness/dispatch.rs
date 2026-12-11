@@ -12,7 +12,7 @@ use super::agents::{
     create_agent, delete_agent, memory_read, memory_write, run_agent, spawn_subagent, update_agent,
 };
 use super::commands::run_command;
-use super::credentials::{list_credentials, list_principals};
+use super::credentials::{list_credentials, list_principals, request_credential};
 use super::entities::{list_entities, search_store};
 use super::files::{
     codebase_search, delete_file, edit_file, git_commit, git_diff, git_status, read_file,
@@ -73,6 +73,12 @@ pub(crate) async fn execute_tool_call(
         "update_team" => text(update_team(store, &call.arguments)),
         "run_command" => text(run_command(store, runner, &call.arguments).await),
         "credentials" => text(list_credentials(store)),
+        "request_credential"
+        | "request_env_secret"
+        | "request_environment_secret"
+        | "request_github_access"
+        | "request_github"
+        | "connect_github" => text(request_credential(&call.arguments)),
         "principals" => text(list_principals(store)),
         "user_guide" => text(user_guide(&call.arguments, docs_dir)),
         "list_entities" => text(list_entities(store, &call.arguments)),

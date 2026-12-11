@@ -1328,6 +1328,10 @@ pub struct EnvironmentVariableForm {
 pub enum EnvironmentModal {
     Secret(NetworkSecretForm),
     Variable(EnvironmentVariableForm),
+    /// Connect GitHub with a personal access token. The token is stored as
+    /// `GITHUB_TOKEN` in the same environment-variable list the rest of the
+    /// Environment page shows, so it reaches a remote session.
+    Github(GithubConnectForm),
     /// The confirmation for deleting a saved network secret by name. The
     /// entry is untouched until `EnvConfirmDelete`.
     DeleteSecret(String),
@@ -1337,6 +1341,13 @@ pub enum EnvironmentModal {
         key: String,
         name: String,
     },
+}
+
+/// The Connect GitHub flow's typed field.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GithubConnectForm {
+    pub token: String,
+    pub error: Option<String>,
 }
 
 /// The auth formats the Add Network Secret select offers, in order.
@@ -1353,6 +1364,7 @@ pub enum EnvironmentField {
     VariableName,
     VariableKey,
     VariableValue,
+    GithubToken,
 }
 
 impl EnvironmentField {
@@ -1365,6 +1377,7 @@ impl EnvironmentField {
             EnvironmentField::VariableName => "environment-variable.name",
             EnvironmentField::VariableKey => "environment-variable.key",
             EnvironmentField::VariableValue => "environment-variable.value",
+            EnvironmentField::GithubToken => "environment-github.token",
         }
     }
 
@@ -1383,6 +1396,7 @@ impl EnvironmentField {
                 EnvironmentField::VariableKey,
                 EnvironmentField::VariableValue,
             ],
+            EnvironmentModal::Github(_) => &[EnvironmentField::GithubToken],
             // The confirmation has no editable field: x/Cancel dismiss and
             // Delete confirms, so Tab must not move a caret behind the modal.
             EnvironmentModal::DeleteSecret(_) | EnvironmentModal::DeleteVariable { .. } => &[],
@@ -2077,7 +2091,9 @@ pub enum SettingsAction {
     /// Tab/Shift+Tab inside the model overlay: Step the caret to the next
     /// editable field in the form's own order. The handler reads the live focus
     /// so repeated presses work without a frame between them.
-    ModelFocusStep { backwards: bool },
+    ModelFocusStep {
+        backwards: bool,
+    },
     /// A caret in a dynamically named field (an editable model row).
     FocusField(Option<String>),
     /// Add an empty editable model row at the end of the provider's list.
@@ -2183,6 +2199,14 @@ pub enum SettingsAction {
     EnvDeleteSecret(String),
     /// Open the Add Environment Variable overlay with empty fields.
     EnvOpenVariable,
+    /// Open the Add Environment Variable overlay prefilled from a credential
+    /// request: the variable key and the display title the card showed.
+    EnvOpenVariableNamed {
+        variable: Option<String>,
+        title: String,
+    },
+    /// Open the GitHub connection flow: a token field stored as `GITHUB_TOKEN`.
+    EnvOpenGithub,
     /// Open the Add Environment Variable overlay prefilled for editing `key`.
     EnvEditVariable(String),
     /// Ask to delete one saved environment variable: opens the confirmation

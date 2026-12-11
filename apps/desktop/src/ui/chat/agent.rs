@@ -547,6 +547,55 @@ pub fn build_agent_chat(
         .with_tool_fold(state.tool_fold.clone())
         .with_tool_hover(state.tool_hover.clone())
         .with_changed_files_open(session.changed_files_open.clone())
+        // Inline credential cards: the app's stored environment variables and
+        // GitHub token decide whether each card still asks or already shows
+        // its done state, and the card's action opens the real add/connect
+        // flow on the Environment settings page.
+        .with_credential_environment(credential_environment(state))
+        .with_on_credential_action({
+            let settings = actions.settings.clone();
+            let open_settings = actions.on_settings.clone();
+            move |action: goble_ui::elements::CredentialAction| {
+                (open_settings.borrow_mut())();
+                match action {
+                    goble_ui::elements::CredentialAction::AddEnvironmentSecret {
+                        variable,
+                        title,
+                        scope,
+                    } => match scope {
+                        goble_ui::elements::CredentialScope::Global => {
+                            settings.dispatch(crate::ui::settings::SettingsAction::Navigate(
+                                crate::ui::SettingsCategory::Secrets,
+                            ));
+                            settings.dispatch(
+                                crate::ui::settings::SettingsAction::EnvOpenVariableNamed {
+                                    variable,
+                                    title,
+                                },
+                            );
+                        }
+                        goble_ui::elements::CredentialScope::Project(group) => {
+                            settings.dispatch(crate::ui::settings::SettingsAction::Navigate(
+                                crate::ui::SettingsCategory::Environments,
+                            ));
+                            if !group.is_empty() {
+                                settings.dispatch(
+                                    crate::ui::settings::SettingsAction::EnvOpenGroup(group),
+                                );
+                            }
+                        }
+                    },
+                    goble_ui::elements::CredentialAction::ConnectGitHub => {
+                        settings.dispatch(crate::ui::settings::SettingsAction::Navigate(
+                            crate::ui::SettingsCategory::Secrets,
+                        ));
+                        settings.dispatch(crate::ui::settings::SettingsAction::EnvOpenGithub);
+                    }
+                }
+            }
+        })
+        .with_credential_focus(state.credential_focus.clone())
+        .with_changed_files_open(session.changed_files_open.clone())
         // The changed-files card's Review opens the SIDE PANEL's Review tab,
         // not a pane beside the conversation; a hidden panel is expanded first.
         .with_on_review_changes({
@@ -1005,6 +1054,35 @@ pub fn build_agent_chat(
     } else {
         chat
     }
+}
+
+/// The credentials the app's settings and vault already hold, in the shape the
+/// transcript's inline request cards read this frame. A saved environment
+/// variable (or a network secret's placeholder) satisfies an env request; a
+/// stored `GITHUB_TOKEN` satisfies the GitHub connection card.
+fn credential_environment(state: &UiSnapshot) -> goble_ui::elements::CredentialEnvironment {
+    let mut keys: Vec<String> = Vec::new();
+    for variable in &state.settings.environment_variables {
+        keys.push(variable.key.clone());
+        keys.push(variable.name.clone());
+    }
+    for secret in &state.settings.network_secrets {
+        if !secret.placeholder_env.trim().is_empty() {
+            keys.push(secret.placeholder_env.clone());
+        }
+        keys.push(secret.name.clone());
+    }
+    for (key, _) in &state.settings.vault.secrets {
+        keys.push(key.clone());
+    }
+    let is_github = |key: &str| {
+        key.trim()
+            .trim_start_matches('$')
+            .eq_ignore_ascii_case("GITHUB_TOKEN")
+            || key.trim().eq_ignore_ascii_case("github_token")
+    };
+    let github_connected = keys.iter().any(|key| is_github(key));
+    goble_ui::elements::CredentialEnvironment::new(keys, github_connected)
 }
 
 #[cfg(test)]

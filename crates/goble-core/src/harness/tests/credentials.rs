@@ -58,3 +58,41 @@ fn test_principals_lists_grants() {
     let harness = Harness::new(store);
     assert!(harness.list_tools().iter().any(|t| t.name == "principals"));
 }
+
+#[test]
+fn request_credential_is_advertised_and_returns_a_waiting_request() {
+    let store = Store::open_in_memory().unwrap();
+    let harness = Harness::new(store);
+    let definition = harness
+        .list_tools()
+        .into_iter()
+        .find(|tool| tool.name == "request_credential")
+        .expect("the model is offered the credential request tool");
+    assert!(
+        definition.description.contains("inline card"),
+        "the description tells the model what the tool does: {}",
+        definition.description
+    );
+
+    let env = crate::harness::credentials::request_credential(&serde_json::json!({
+        "kind": "environment_variable",
+        "variable": "MODAL_TOKEN_ID"
+    }))
+    .unwrap();
+    assert!(env.contains("MODAL_TOKEN_ID"));
+    assert!(env.contains("credential request card"));
+    assert!(
+        !env.contains("ghs_secret"),
+        "the tool's own result carries no value"
+    );
+
+    let github = crate::harness::credentials::request_credential(&serde_json::json!({
+        "kind": "github"
+    }))
+    .unwrap();
+    assert!(github.contains("credential request card"));
+    assert!(crate::harness::credentials::request_credential(
+        &serde_json::json!({ "kind": "spaceship" })
+    )
+    .is_err());
+}

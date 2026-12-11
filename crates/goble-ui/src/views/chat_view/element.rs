@@ -1,3 +1,4 @@
+use crate::elements::credential_card::{CredentialAction, CredentialRequest};
 use crate::elements::{
     AppContext, Element, LayoutContext, PaintContext, Point, SelectionMove, SelectionPoint,
     SizeConstraint,
@@ -205,6 +206,61 @@ impl Element for ChatView {
                 // behind it reacts to the same press.
                 panel.borrow_mut().dispatch_event(event, ctx, app);
                 return true;
+            }
+        }
+
+        // Inline credential cards are keyboard reachable without a pointer:
+        // Tab walks the cards in transcript order, Enter/Space fires the
+        // focused card's Add/Connect, and Escape puts the focus away. The
+        // composer, a pending question and a command proposal all own the
+        // keyboard themselves, so the cards only take it when none do.
+        if let DispatchedEvent::KeyDown { key, modifiers } = event {
+            let transcript_keyboard = self.pane_active
+                && !self.composer_focused
+                && self.composer_proposal.is_none()
+                && self.pending_ask.is_none();
+            if transcript_keyboard && !modifiers.ctrl && !modifiers.command && !modifiers.alt {
+                let requests: Vec<CredentialRequest> = self
+                    .messages
+                    .iter()
+                    .flat_map(super::transcript::credential_requests_for)
+                    .collect();
+                if key == "Tab" && !requests.is_empty() {
+                    let current = self.credential_focus.borrow().clone();
+                    let position = current
+                        .as_deref()
+                        .and_then(|id| requests.iter().position(|request| request.id == id));
+                    let next = match position {
+                        Some(index) if modifiers.shift => {
+                            (index + requests.len() - 1) % requests.len()
+                        }
+                        Some(index) => (index + 1) % requests.len(),
+                        None if modifiers.shift => requests.len() - 1,
+                        None => 0,
+                    };
+                    *self.credential_focus.borrow_mut() = Some(requests[next].id.clone());
+                    return true;
+                }
+                if matches!(key.as_str(), "Enter" | " " | "Space") {
+                    let focused = self.credential_focus.borrow().clone();
+                    if let Some(request) = focused
+                        .as_deref()
+                        .and_then(|id| requests.iter().find(|request| request.id == id))
+                    {
+                        let satisfied = request.is_satisfied(&self.credential_environment);
+                        if !satisfied {
+                            let action: CredentialAction = request.action();
+                            if let Some(callback) = self.on_credential_action.as_ref() {
+                                (callback.borrow_mut())(action);
+                                return true;
+                            }
+                        }
+                    }
+                }
+                if key == "Escape" && self.credential_focus.borrow().is_some() {
+                    *self.credential_focus.borrow_mut() = None;
+                    return true;
+                }
             }
         }
 

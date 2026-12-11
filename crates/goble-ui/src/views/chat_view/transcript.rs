@@ -11,16 +11,17 @@ use crate::elements::chat_message_bubble::{
     live_activity_label, tool_fold_targets, ToolFoldTarget,
 };
 use crate::elements::chat_typography;
+use crate::elements::credential_card::CredentialRequest;
 use crate::elements::popover;
 use crate::elements::terminal_block::{terminal_filter_bar, TerminalFilter};
 use crate::elements::{
-    command_approval_card, slash_menu_open, AppContext, AppMark, AskUserCard, Axis, Border, Button,
-    ButtonVariant, ChatComposer, ChatMessageBubble, CommandApprovalState, ConstrainedBox,
-    Container, ContentLane, CrossAxisAlignment, Divider, EdgeInsets, Element, Empty, Expanded,
-    Fill, Flex, HistoryLoadStatus, HoverRow, Icon, MainAxisAlignment, MainAxisSize,
-    MemoizedElement, ModelMenu, Padding, Point, QuickActionButton, RunningIndicator, ScrollState,
-    Scrollable, SlashMenu, Spacer, Stack, Text, Tooltip, TooltipPosition, TurnActivity, TurnStatus,
-    TurnStatusFooter,
+    command_approval_card, slash_menu_open, Align, Alignment, AppContext, AppMark, AskUserCard,
+    Axis, Border, Button, ButtonVariant, ChatComposer, ChatMessageBubble, CommandApprovalState,
+    ConstrainedBox, Container, ContentLane, CredentialCard, CrossAxisAlignment, Divider,
+    EdgeInsets, Element, Empty, Expanded, Fill, Flex, HistoryLoadStatus, HoverRow, Icon,
+    MainAxisAlignment, MainAxisSize, MemoizedElement, ModelMenu, Padding, Point, QuickActionButton,
+    RunningIndicator, ScrollState, Scrollable, SlashMenu, Spacer, Stack, Text, Tooltip,
+    TooltipPosition, TurnActivity, TurnStatus, TurnStatusFooter, CREDENTIAL_CARD_MAX_WIDTH,
 };
 use crate::geometry::{rectf, vec2f, Vector2F};
 use crate::platform::text_atlas::FontWeight;
@@ -1987,8 +1988,17 @@ impl ChatView {
              -> Box<dyn Element> {
                 let on_action = self.on_action.clone();
                 let fragments = message.fragments.clone();
+                // A credential request is drawn as its own inline card below
+                // the row, not as a tool row: the call is the card's data, so
+                // leaving it in the chain would ask twice for the same thing.
+                let visible_calls: Vec<_> = message
+                    .tool_calls
+                    .iter()
+                    .filter(|call| CredentialRequest::from_tool_call(call).is_none())
+                    .cloned()
+                    .collect();
                 let mut bubble = ChatMessageBubble::new(message.role, fragments)
-                    .with_tool_calls(message.tool_calls.clone())
+                    .with_tool_calls(visible_calls)
                     .with_plan(message.plan.clone())
                     .with_turn_running(live_turn)
                     .with_terminal_filters(self.terminal_filters.clone())
@@ -2106,6 +2116,33 @@ impl ChatView {
                         turn_index += 1;
                     }
                     message_column = message_column.with_child(sticky.probe(index, bubble));
+                    // A credential request is an inline card under the row
+                    // that made it: left aligned, content-sized and capped at
+                    // the reference's card width, never the chat/composer
+                    // width. The app's stored credentials decide whether it
+                    // still asks or already shows its done state.
+                    let focus = self.credential_focus.borrow().clone();
+                    for request in credential_requests_for(message) {
+                        let satisfied = request.is_satisfied(&self.credential_environment);
+                        let focused = focus.as_deref() == Some(request.id.as_str());
+                        let mut card = CredentialCard::new(request.clone(), satisfied)
+                            .with_focused(focused)
+                            .with_keys_enabled(self.pane_active && !self.composer_focused);
+                        if !satisfied {
+                            if let Some(callback) = self.on_credential_action.clone() {
+                                let action = request.action();
+                                card = card.with_on_action(move || {
+                                    (callback.borrow_mut())(action.clone())
+                                });
+                            }
+                        }
+                        let card = ConstrainedBox::new(card.finish())
+                            .with_max_width(CREDENTIAL_CARD_MAX_WIDTH)
+                            .finish();
+                        message_column = message_column.with_child(
+                            Align::new(card).with_alignment(Alignment::TopLeft).finish(),
+                        );
+                    }
                 }
             }
             if let Some(cache) = &self.row_cache {
@@ -2889,6 +2926,16 @@ impl ChatView {
         }
         false
     }
+}
+
+/// Every credential-request call on one message, in call order. Only the
+/// request tool yields a card; ordinary calls are left to the tool row.
+pub(super) fn credential_requests_for(message: &ChatMessage) -> Vec<CredentialRequest> {
+    message
+        .tool_calls
+        .iter()
+        .filter_map(CredentialRequest::from_tool_call)
+        .collect()
 }
 
 #[cfg(test)]

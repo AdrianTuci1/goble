@@ -540,6 +540,9 @@ pub struct UiState {
     /// over, reported by the row's own paint. The next frame reads it to draw
     /// the row's arrow and its white label without a hover band behind it.
     pub tool_hover: Rc<RefCell<Option<String>>>,
+    /// The inline credential card the keyboard focused, by the request tool
+    /// call's id. App-owned so Tab focus survives the per-frame rebuild.
+    pub credential_focus: Rc<RefCell<Option<String>>>,
     /// Whole-transcript terminal filter (open flag + selected filter) per pane,
     /// so the filter bar of one pty/agent pane does not open in its sibling.
     pub terminal_global_filters: HashMap<u64, TerminalFilter>,

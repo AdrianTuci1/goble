@@ -7716,3 +7716,212 @@ fn the_live_chain_first_row_updates_in_place_and_settles_with_the_turn() {
         "the completed turn keeps the final chain: {completed_texts:?}"
     );
 }
+
+/// One assistant turn that called `request_credential`, plus a short reply so
+/// the transcript has a normal row around the card.
+fn credential_request_messages(kind: &str, variable: Option<&str>) -> Vec<ChatMessage> {
+    let arguments = match variable {
+        Some(variable) => format!(
+            r#"{{"kind":"{kind}","title":"Modal Token ID","variable":"{variable}","scope":"global","description":"Modal needs this token to run the training job on a GPU. Add it once so the agent can continue."}}"#
+        ),
+        None => format!(
+            r#"{{"kind":"{kind}","title":"GitHub","description":"Access and clone GitHub repositories in remote projects. Connect your account to continue."}}"#
+        ),
+    };
+    let request = crate::elements::ToolCall {
+        id: "req-1".to_string(),
+        name: "request_credential".to_string(),
+        arguments,
+        status: goble_core::harness::ToolCallStatus::Finished,
+        result: Some("A credential request card is now shown in the conversation.".to_string()),
+        diff: None,
+    };
+    vec![
+        ChatMessage::new(ChatRole::User, vec![ChatFragment::text("Run the job.")]),
+        ChatMessage::new(ChatRole::Assistant, Vec::new()).with_tool_calls(vec![request]),
+    ]
+}
+
+fn card_border(commands: &[crate::render::RenderCommand]) -> crate::geometry::RectF {
+    commands
+        .iter()
+        .filter_map(|command| match command {
+            crate::render::RenderCommand::StrokeRect {
+                rect,
+                corner_radius,
+                ..
+            } if (*corner_radius - 12.0).abs() < 0.1 => Some(*rect),
+            _ => None,
+        })
+        .max_by(|a, b| (a.width() * a.height()).total_cmp(&(b.width() * b.height())))
+        .expect("the credential card has a 12 pt border")
+}
+
+#[test]
+fn a_credential_request_is_an_inline_left_aligned_card_not_the_chat_width() {
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+
+    let app = AppContext::default();
+    let messages = credential_request_messages("environment_variable", Some("MODAL_TOKEN_ID"));
+    let mut view = ChatView::new()
+        .without_composer()
+        .with_messages(messages)
+        .finish();
+    let commands = render_element(&mut view, vec2f(900.0, 620.0), &app);
+    let texts: Vec<&str> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    for expected in [
+        "Modal Token ID",
+        "Environment Variable · $MODAL_TOKEN_ID · Global",
+        "Add env secret",
+    ] {
+        assert!(
+            texts.iter().any(|text| *text == expected),
+            "draws {expected:?}: {texts:?}"
+        );
+    }
+    let card = card_border(&commands);
+    assert!(
+        card.width() <= crate::elements::CREDENTIAL_CARD_MAX_WIDTH + 0.5,
+        "the card is capped at the reference width: {card:?}"
+    );
+    assert!(
+        card.width() < 900.0 * 0.8,
+        "the card never stretches to the chat width: {card:?}"
+    );
+    assert!(
+        card.min_x() < 40.0,
+        "the card is left aligned in the transcript: {card:?}"
+    );
+}
+
+#[test]
+fn a_narrow_transcript_keeps_the_card_inside_its_lane() {
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+
+    let app = AppContext::default();
+    let messages = credential_request_messages("environment_variable", Some("MODAL_TOKEN_ID"));
+    let mut view = ChatView::new()
+        .without_composer()
+        .with_messages(messages)
+        .finish();
+    let commands = render_element(&mut view, vec2f(380.0, 620.0), &app);
+    let card = card_border(&commands);
+    assert!(
+        card.width() <= 350.5,
+        "a narrow chat keeps the card inside the lane: {card:?}"
+    );
+    let texts: Vec<&str> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts.iter().any(|text| *text == "Add env secret"),
+        "the narrow card keeps its action: {texts:?}"
+    );
+}
+
+#[test]
+fn stored_credentials_switch_the_card_to_its_done_state() {
+    use crate::elements::CredentialEnvironment;
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+
+    let app = AppContext::default();
+    let env_messages = credential_request_messages("environment_variable", Some("MODAL_TOKEN_ID"));
+    let mut env_view = ChatView::new()
+        .without_composer()
+        .with_messages(env_messages)
+        .with_credential_environment(CredentialEnvironment::new(["MODAL_TOKEN_ID"], false))
+        .finish();
+    let env_commands = render_element(&mut env_view, vec2f(760.0, 620.0), &app);
+    let env_texts: Vec<&str> = env_commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        env_texts.iter().any(|text| *text == "Added"),
+        "the env card shows Added: {env_texts:?}"
+    );
+    assert!(
+        !env_texts.iter().any(|text| *text == "Add env secret"),
+        "the env card stops requesting: {env_texts:?}"
+    );
+
+    let github_messages = credential_request_messages("github", None);
+    let mut github_view = ChatView::new()
+        .without_composer()
+        .with_messages(github_messages)
+        .with_credential_environment(CredentialEnvironment::new(Vec::<String>::new(), true))
+        .finish();
+    let github_commands = render_element(&mut github_view, vec2f(760.0, 620.0), &app);
+    let github_texts: Vec<&str> = github_commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        github_texts.iter().any(|text| *text == "Connected"),
+        "the GitHub card shows Connected: {github_texts:?}"
+    );
+    assert!(
+        github_texts.iter().any(|text| *text == "GitHub"),
+        "the GitHub card keeps its title: {github_texts:?}"
+    );
+}
+
+#[test]
+fn tab_focuses_a_credential_card_and_enter_opens_its_flow() {
+    use crate::elements::{CredentialAction, CredentialScope};
+    use crate::event::ModifiersState;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let app = AppContext::default();
+    let focus = Rc::new(RefCell::new(None));
+    let seen: Rc<RefCell<Vec<CredentialAction>>> = Rc::new(RefCell::new(Vec::new()));
+    let seen_clone = seen.clone();
+    let mut view = ChatView::new()
+        .without_composer()
+        .with_messages(credential_request_messages(
+            "environment_variable",
+            Some("MODAL_TOKEN_ID"),
+        ))
+        .with_credential_focus(focus.clone())
+        .with_on_credential_action(move |action| seen_clone.borrow_mut().push(action));
+    let mut ctx = crate::elements::EventContext::default();
+    let tab = DispatchedEvent::KeyDown {
+        key: "Tab".to_string(),
+        modifiers: ModifiersState::none(),
+    };
+    assert!(view.dispatch_event(&tab, &mut ctx, &app));
+    assert_eq!(*focus.borrow(), Some("req-1".to_string()));
+    let enter = DispatchedEvent::KeyDown {
+        key: "Enter".to_string(),
+        modifiers: ModifiersState::none(),
+    };
+    assert!(view.dispatch_event(&enter, &mut ctx, &app));
+    assert_eq!(
+        *seen.borrow(),
+        vec![CredentialAction::AddEnvironmentSecret {
+            variable: Some("MODAL_TOKEN_ID".to_string()),
+            title: "Modal Token ID".to_string(),
+            scope: CredentialScope::Global,
+        }]
+    );
+}

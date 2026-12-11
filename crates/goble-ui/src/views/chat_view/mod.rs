@@ -12,9 +12,9 @@ use std::rc::Rc;
 
 use crate::elements::chat_content::{ChatAction, ChatMessage, SubAgentRow, ToolDisplayMode};
 use crate::elements::{
-    ApprovalMode, AskUserUi, CommandProposalUi, DiffSummary, Element, LaneEdge, PanelScroll, Point,
-    PopupMenuItem, ScrollState, SelectableText, ShortcutHint, SlashMenuItem, TerminalFilter,
-    TranscriptSelection, TurnStatus,
+    ApprovalMode, AskUserUi, CommandProposalUi, CredentialActionCallback, CredentialEnvironment,
+    DiffSummary, Element, LaneEdge, PanelScroll, Point, PopupMenuItem, ScrollState, SelectableText,
+    ShortcutHint, SlashMenuItem, TerminalFilter, TranscriptSelection, TurnStatus,
 };
 use crate::geometry::{RectF, Vector2F};
 use crate::vim::{Clipboard, VimState};
@@ -92,6 +92,14 @@ pub struct ChatView {
     /// "cloud" means, so the view only reports the chord.
     on_send_to_cloud: Option<Rc<RefCell<dyn FnMut(String) + 'static>>>,
     on_action: Option<Rc<RefCell<dyn FnMut(ChatAction) + 'static>>>,
+    /// The host's stored credentials this frame, so a request whose value is
+    /// already saved draws its done state instead of asking again.
+    credential_environment: CredentialEnvironment,
+    /// The app's one handler for a credential card's Add/Connect action.
+    on_credential_action: Option<CredentialActionCallback>,
+    /// The credential card the keyboard has focused, app-owned so a Tab focus
+    /// survives the per-frame rebuild. The id is the request's tool-call id.
+    credential_focus: Rc<RefCell<Option<String>>>,
     /// App-owned per-block filter state, keyed by a terminal block's content
     /// key; shared down to each `ChatMessageBubble` so the filter tray's open
     /// flag + selection persist across the per-frame rebuild.
@@ -428,6 +436,9 @@ impl ChatView {
             on_cmd_enter: None,
             on_send_to_cloud: None,
             on_action: None,
+            credential_environment: CredentialEnvironment::default(),
+            on_credential_action: None,
+            credential_focus: Rc::new(RefCell::new(None)),
             terminal_filters: Rc::new(RefCell::new(HashMap::new())),
             reasoning_expanded: Rc::new(RefCell::new(HashMap::new())),
             tool_fold: Rc::new(RefCell::new(HashMap::new())),

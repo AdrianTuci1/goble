@@ -37,10 +37,10 @@ use crate::ui::settings::model::ControlModel;
 use crate::ui::settings::pages;
 use crate::ui::settings::state::{
     BrowserRulesForm, CatalogProvider, ConnectorForm, EnvironmentField, EnvironmentModal,
-    EnvironmentVariableForm, HarnessForm, HarnessFormField, HostForm, InterfaceLayout,
-    ModelAddMode, ModelCandidate, ModelFetchState, ModelForm, ModelFormField, ModelFormToggle,
-    ModelProtocol, ModelRowDraft, ModelRowField, NetworkSecretForm, SettingsAction,
-    SettingsActions, SettingsForm, SettingsUiState, StatusKind,
+    EnvironmentVariableForm, GithubConnectForm, HarnessForm, HarnessFormField, HostForm,
+    InterfaceLayout, ModelAddMode, ModelCandidate, ModelFetchState, ModelForm, ModelFormField,
+    ModelFormToggle, ModelProtocol, ModelRowDraft, ModelRowField, NetworkSecretForm,
+    SettingsAction, SettingsActions, SettingsForm, SettingsUiState, StatusKind,
 };
 use crate::ui::SettingsCategory;
 
@@ -1293,6 +1293,34 @@ fn handle(
             state.settings.focused_field = Some(EnvironmentField::VariableName.id().to_string());
             state.settings.close_select_menus();
         }
+        SettingsAction::EnvOpenVariableNamed { variable, title } => {
+            let key = variable.unwrap_or_default().trim().to_string();
+            let name = if title.trim().is_empty() {
+                if key.is_empty() {
+                    String::new()
+                } else {
+                    key.clone()
+                }
+            } else {
+                title.trim().to_string()
+            };
+            state.settings.environment_modal =
+                Some(EnvironmentModal::Variable(EnvironmentVariableForm {
+                    editing: None,
+                    name,
+                    key,
+                    value: String::new(),
+                    error: None,
+                }));
+            state.settings.focused_field = Some(EnvironmentField::VariableValue.id().to_string());
+            state.settings.close_select_menus();
+        }
+        SettingsAction::EnvOpenGithub => {
+            state.settings.environment_modal =
+                Some(EnvironmentModal::Github(GithubConnectForm::default()));
+            state.settings.focused_field = Some(EnvironmentField::GithubToken.id().to_string());
+            state.settings.close_select_menus();
+        }
         SettingsAction::EnvEditVariable(key) => {
             let existing = state
                 .settings
@@ -1396,6 +1424,10 @@ fn handle(
                     form.value = value;
                     form.error = None;
                 }
+                (EnvironmentModal::Github(form), EnvironmentField::GithubToken) => {
+                    form.token = value;
+                    form.error = None;
+                }
                 _ => {}
             }
         }
@@ -1428,6 +1460,10 @@ fn handle(
                             form.error =
                                 Some("The clipboard has no KEY=VALUE line to paste.".to_string())
                         }
+                        EnvironmentModal::Github(form) => {
+                            form.error =
+                                Some("Paste a GitHub token, not a KEY=VALUE line.".to_string())
+                        }
                         EnvironmentModal::DeleteSecret(_)
                         | EnvironmentModal::DeleteVariable { .. } => {}
                     }
@@ -1453,6 +1489,15 @@ fn handle(
                         live.name = key.clone();
                         live.key = key;
                         live.value = value;
+                        live.error = None;
+                    }
+                    let _ = form;
+                }
+                EnvironmentModal::Github(form) => {
+                    if let Some(EnvironmentModal::Github(live)) =
+                        state.settings.environment_modal.as_mut()
+                    {
+                        live.token = value;
                         live.error = None;
                     }
                     let _ = form;
@@ -1508,6 +1553,39 @@ fn handle(
                     state
                         .settings
                         .set_status(StatusKind::Success, format!("Saved the secret {name}."));
+                }
+                EnvironmentModal::Github(form) => {
+                    let token = form.token.trim().to_string();
+                    if token.is_empty() {
+                        if let Some(EnvironmentModal::Github(live)) =
+                            state.settings.environment_modal.as_mut()
+                        {
+                            live.error = Some("A GitHub token is required.".to_string());
+                        }
+                        return;
+                    }
+                    let entry = crate::ui::settings::state::EnvironmentVariableEntry {
+                        name: "GitHub".to_string(),
+                        key: "GITHUB_TOKEN".to_string(),
+                        value: token,
+                    };
+                    if let Some(existing) = state
+                        .settings
+                        .environment_variables
+                        .iter_mut()
+                        .find(|entry| entry.key == "GITHUB_TOKEN")
+                    {
+                        *existing = entry;
+                    } else {
+                        state.settings.environment_variables.push(entry);
+                    }
+                    state.settings.environment_modal = None;
+                    state.settings.focused_field = None;
+                    state.settings.close_select_menus();
+                    state.settings.set_status(
+                        StatusKind::Success,
+                        "GitHub connected · the token is stored as GITHUB_TOKEN.",
+                    );
                 }
                 EnvironmentModal::Variable(form) => {
                     let name = form.name.trim().to_string();

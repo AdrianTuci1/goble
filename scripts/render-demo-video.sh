@@ -7,7 +7,7 @@
 # at 1600x1000. This script encodes those frames to H.264 and keeps the poster
 # frame.
 #
-#   scripts/render-demo-video.sh [--debug] [--skip-render]
+#   scripts/render-demo-video.sh [--debug] [--no-lto] [--skip-render]
 #
 # Outputs:
 #   docs/design/demo/goble-demo.mp4
@@ -21,12 +21,25 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
 
 profile=(--release)
-if [[ "${1:-}" == "--debug" ]]; then
-  profile=()
-fi
 skip_render=false
-if [[ "${1:-}" == "--skip-render" || "${2:-}" == "--skip-render" ]]; then
-  skip_render=true
+no_lto=false
+for arg in "$@"; do
+  case "$arg" in
+    --debug) profile=() ;;
+    --skip-render) skip_render=true ;;
+    --no-lto) no_lto=true ;;
+    *)
+      echo "render-demo-video: unknown option $arg" >&2
+      exit 2
+      ;;
+  esac
+done
+# The repository's release profile enables fat LTO. That needs several GB of
+# memory for the final link; a small headless worker can run out. `--no-lto`
+# keeps the optimized build and renders at the same speed without the LTO peak.
+if [[ "$no_lto" == true ]]; then
+  export CARGO_PROFILE_RELEASE_LTO=false
+  export CARGO_PROFILE_RELEASE_DEBUG=0
 fi
 
 frames="${GOBLE_DEMO_FRAMES:-/tmp/goble-demo/frames}"

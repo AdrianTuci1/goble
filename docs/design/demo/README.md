@@ -21,13 +21,17 @@ screen:
 
 ```bash
 scripts/render-demo-video.sh              # release build + encode
+scripts/render-demo-video.sh --no-lto     # optimized, low-memory final link
 scripts/render-demo-video.sh --debug      # faster build, slower render
 scripts/render-demo-video.sh --skip-render
 ```
 
 `ffmpeg`/`ffprobe` must be on `PATH` (Debian/Ubuntu: `apt-get install ffmpeg`).
-No repository dependency is added: the example uses the previews' existing
-dev-dependencies (`fontdue`, `resvg`, `image`, `tempfile`, `anyhow`).
+Use `--no-lto` on a low-memory host: the repo's release profile uses fat LTO,
+whose final link can exceed 4 GB; turning LTO off for this render does not
+change the output. No repository dependency is added: the example uses the
+previews' existing dev-dependencies (`fontdue`, `resvg`, `image`, `tempfile`,
+`anyhow`).
 
 ## Poster
 

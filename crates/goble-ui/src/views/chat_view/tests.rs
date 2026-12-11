@@ -7786,6 +7786,13 @@ fn a_credential_request_is_an_inline_left_aligned_card_not_the_chat_width() {
             "draws {expected:?}: {texts:?}"
         );
     }
+    assert!(
+        !texts
+            .iter()
+            .any(|text| text.starts_with("Request Credential")
+                || text.contains("request_credential")),
+        "the request tool call is the card's data, not a second tool row: {texts:?}"
+    );
     let card = card_border(&commands);
     assert!(
         card.width() <= crate::elements::CREDENTIAL_CARD_MAX_WIDTH + 0.5,

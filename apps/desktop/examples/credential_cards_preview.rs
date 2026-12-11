@@ -1,8 +1,11 @@
 //! Headless previews for the inline credential-request cards.
 //!
 //! Usage: cargo run -p goble-app --example credential_cards_preview
-//! Output: docs/design/previews/chat-credential-cards-{dark,light}.png and
-//!         chat-credential-cards-narrow-{dark,light}.png
+//! Output: docs/design/previews/chat-credential-cards-{dark,light}.png,
+//!         chat-credential-cards-orange-{dark,light}.png and their
+//!         chat-credential-cards-narrow-* variants. The default names use the
+//!         purple Appearance accent; the `-orange` pair proves the action fill
+//!         follows the chosen `custom_accent` rather than a hardcoded blue.
 
 #[path = "../../../crates/goble-ui/examples/composer_preview/raster.rs"]
 mod raster;
@@ -96,34 +99,51 @@ fn main() -> anyhow::Result<()> {
         .canonicalize()?;
     let assets = raster::PreviewAssets::load(&assets_dir)?;
 
-    for (label, base, accent) in [
-        ("dark", Theme::dark(), ColorU::hex(0x6c8cff)),
-        ("light", Theme::light(), ColorU::hex(0x3a62d8)),
+    // Two different Appearance accents, each in both themes: the purple pair
+    // keeps the historical preview names, the orange pair is the second proof.
+    for (accent_name, accent) in [
+        ("", ColorU::hex(0x8b5cf6)),
+        ("-orange", ColorU::hex(0xf97316)),
     ] {
-        let app = AppContext {
-            theme: base.with_overrides(None, None, Some(accent), None, None),
-            ..AppContext::default()
-        };
+        for (label, base) in [("dark", Theme::dark()), ("light", Theme::light())] {
+            let app = AppContext {
+                theme: base.with_overrides(None, None, Some(accent), None, None),
+                ..AppContext::default()
+            };
 
-        let mut all = requested_cards();
-        all.extend(added_cards());
-        let mut wide = ChatView::new()
-            .without_composer()
-            .with_messages(messages(&all))
-            .with_on_credential_action(|_| {})
-            .finish();
-        let path = out_dir.join(format!("chat-credential-cards-{label}.png"));
-        raster::render_element_to_png(&assets, &app, &mut wide, 900.0, 860.0, 2.0, None, &path)?;
-        println!("wrote {}", path.display());
+            let mut all = requested_cards();
+            all.extend(added_cards());
+            let mut wide = ChatView::new()
+                .without_composer()
+                .with_messages(messages(&all))
+                .with_on_credential_action(|_| {})
+                .finish();
+            let path = out_dir.join(format!("chat-credential-cards{accent_name}-{label}.png"));
+            raster::render_element_to_png(
+                &assets, &app, &mut wide, 900.0, 860.0, 2.0, None, &path,
+            )?;
+            println!("wrote {}", path.display());
 
-        let mut narrow = ChatView::new()
-            .without_composer()
-            .with_messages(messages(&requested_cards()))
-            .with_on_credential_action(|_| {})
-            .finish();
-        let path = out_dir.join(format!("chat-credential-cards-narrow-{label}.png"));
-        raster::render_element_to_png(&assets, &app, &mut narrow, 420.0, 760.0, 2.0, None, &path)?;
-        println!("wrote {}", path.display());
+            let mut narrow = ChatView::new()
+                .without_composer()
+                .with_messages(messages(&all))
+                .with_on_credential_action(|_| {})
+                .finish();
+            let path = out_dir.join(format!(
+                "chat-credential-cards-narrow{accent_name}-{label}.png"
+            ));
+            raster::render_element_to_png(
+                &assets,
+                &app,
+                &mut narrow,
+                420.0,
+                1040.0,
+                2.0,
+                None,
+                &path,
+            )?;
+            println!("wrote {}", path.display());
+        }
     }
     Ok(())
 }

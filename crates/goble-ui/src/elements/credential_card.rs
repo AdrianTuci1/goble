@@ -24,8 +24,8 @@ use crate::elements::chat_typography;
 use crate::elements::conversation_list_item::clamp_to_lines;
 use crate::elements::{
     AppContext, Border, Button, ButtonVariant, Container, CrossAxisAlignment, EdgeInsets, Element,
-    EventContext, Expanded, Flex, Icon, LayoutContext, MainAxisAlignment, MainAxisSize,
-    PaintContext, Point, SizeConstraint, Text,
+    EventContext, Expanded, Flex, Icon, LayoutContext, MainAxisSize, PaintContext, Point,
+    SizeConstraint, Text,
 };
 use crate::event::DispatchedEvent;
 use crate::geometry::{vec2f, Vector2F};
@@ -43,7 +43,7 @@ const PAD_Y: f32 = 14.0;
 const ICON_SIZE: f32 = 18.0;
 const ICON_GAP: f32 = 10.0;
 const ROW_GAP: f32 = 6.0;
-const FOOTER_GAP: f32 = 12.0;
+const ACTION_GAP: f32 = 16.0;
 const TITLE_SIZE: f32 = 14.0;
 const TITLE_LINE: f32 = 20.0;
 const META_SIZE: f32 = 12.0;
@@ -81,7 +81,7 @@ impl CredentialKind {
     fn action_label(self) -> &'static str {
         match self {
             Self::EnvSecret => "Add env secret",
-            Self::GitHub => "Add",
+            Self::GitHub => "Add GitHub",
         }
     }
 }
@@ -410,12 +410,8 @@ impl CredentialCard {
     }
 
     fn build(&self, app: &AppContext) -> Box<dyn Element> {
-        let icon_color = app.theme.color(if self.satisfied {
-            ColorToken::Success
-        } else {
-            ColorToken::Muted
-        });
-        let mut header = Flex::row()
+        let icon_color = app.theme.color(ColorToken::Muted);
+        let header = Flex::row()
             .with_main_axis_size(MainAxisSize::Max)
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
             .with_spacing(ICON_GAP)
@@ -439,20 +435,21 @@ impl CredentialCard {
                     .finish(),
                 )
                 .finish(),
-            );
-        if self.satisfied {
-            header = header.with_child(done_badge(&self.request, app));
-        }
-        let header = header.finish();
+            )
+            .finish();
 
-        let mut column = Flex::column()
+        // The LEFT column owns the whole request: the icon + title row, the
+        // meta line and the description. The action lives in its own RIGHT
+        // column, aligned to the top of the card beside the title row, so it
+        // never sits under the description.
+        let mut details = Flex::column()
             .with_main_axis_size(MainAxisSize::Min)
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
             .with_spacing(ROW_GAP)
             .with_child(header);
 
         if let Some(meta) = self.request.meta() {
-            column = column.with_child(
+            details = details.with_child(
                 ClampedText::new(
                     meta,
                     META_SIZE,
@@ -470,7 +467,7 @@ impl CredentialCard {
             CredentialKind::EnvSecret => 3,
             CredentialKind::GitHub => 1,
         };
-        column = column.with_child(
+        details = details.with_child(
             ClampedText::new(
                 self.request.description.clone(),
                 DESCRIPTION_SIZE,
@@ -483,9 +480,22 @@ impl CredentialCard {
             .finish(),
         );
 
-        if !self.satisfied {
+        let left = Expanded::new(details.finish()).finish();
+
+        // The done state is the second column's only content: a quiet muted
+        // label, no check glyph or success colour, and no second "Added"
+        // anywhere else on the card.
+        let action = if self.satisfied {
+            Text::new(self.request.done_label())
+                .with_font_family(chat_typography::chat_font(app))
+                .with_font_size(12.0)
+                .with_line_height(1.4)
+                .with_weight(FontWeight::Medium)
+                .with_theme_color(ColorToken::Muted, app)
+                .finish()
+        } else {
             let action = self.on_action.clone();
-            let button = Button::new(
+            Button::new(
                 Text::new(self.request.action_label())
                     .with_color(ACTION_INK)
                     .with_font_family(chat_typography::chat_font(app))
@@ -494,23 +504,30 @@ impl CredentialCard {
                     .finish(),
             )
             .with_variant(ButtonVariant::Primary)
-            .with_corner_radius(8.0)
+            .with_pill_radius()
+            .with_primary_color(crate::elements::live_accent(app))
             .with_on_click(move || {
                 if let Some(callback) = action.as_ref() {
                     (callback.borrow_mut())();
                 }
             })
+            .finish()
+        };
+        let right = Flex::column()
+            .with_main_axis_size(MainAxisSize::Min)
+            .with_cross_axis_alignment(CrossAxisAlignment::End)
+            .with_child(action)
             .finish();
-            let footer = Flex::row()
-                .with_main_axis_size(MainAxisSize::Max)
-                .with_main_axis_alignment(MainAxisAlignment::End)
-                .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                .with_child(button)
-                .finish();
-            column = column.with_child(footer);
-        }
 
-        let body = Container::new(column.finish())
+        let column = Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_cross_axis_alignment(CrossAxisAlignment::Start)
+            .with_spacing(ACTION_GAP)
+            .with_child(left)
+            .with_child(right)
+            .finish();
+
+        let body = Container::new(column)
             .with_padding(EdgeInsets::new(PAD_X, PAD_Y, PAD_X, PAD_Y))
             .finish();
 
@@ -547,28 +564,6 @@ impl CredentialCard {
             (callback.borrow_mut())();
         }
     }
-}
-
-fn done_badge(request: &CredentialRequest, app: &AppContext) -> Box<dyn Element> {
-    Flex::row()
-        .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_spacing(4.0)
-        .with_child(
-            Icon::new("check")
-                .with_size(13.0)
-                .with_theme_color(ColorToken::Success, app)
-                .finish(),
-        )
-        .with_child(
-            Text::new(request.done_label())
-                .with_font_family(chat_typography::chat_font(app))
-                .with_font_size(12.0)
-                .with_line_height(1.4)
-                .with_weight(FontWeight::Medium)
-                .with_theme_color(ColorToken::Success, app)
-                .finish(),
-        )
-        .finish()
 }
 
 impl Element for CredentialCard {
@@ -736,7 +731,7 @@ impl Element for ClampedText {
 mod tests {
     use super::*;
     use crate::elements::EventContext;
-    use crate::render::RenderCommand;
+    use crate::render::{RenderCommand, Renderer};
     use crate::test_util::render_element;
     use crate::theme::Theme;
     use goble_core::harness::ToolCallStatus;
@@ -857,8 +852,9 @@ mod tests {
     }
 
     #[test]
-    fn the_env_card_draws_the_shield_title_meta_description_and_blue_action() {
-        let app = AppContext::default();
+    fn the_env_card_draws_the_shield_title_meta_description_and_accent_action() {
+        let mut app = AppContext::default();
+        app.theme.custom_accent = Some(ColorU::hex(0x8b5cf6));
         let mut card = CredentialCard::new(env_request(), false);
         let commands = render_element(&mut card.finish(), vec2f(540.0, 500.0), &app);
         let texts = texts(&commands);
@@ -883,20 +879,23 @@ mod tests {
             "the env card leads with the shield: {:?}",
             icons(&commands)
         );
-        let has_primary = commands.iter().any(|command| matches!(
-            command,
-            RenderCommand::FillRect { color, .. } if *color == app.theme.color(ColorToken::Accent)
-        ));
-        assert!(has_primary, "the action is the accent primary button");
+        let accent = crate::elements::live_accent(&app);
+        assert!(
+            commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::FillRect { color, .. } if *color == accent
+            )),
+            "the action uses the live Appearance accent, not a hardcoded colour"
+        );
     }
 
     #[test]
-    fn the_github_card_draws_the_mark_title_subtitle_and_add() {
+    fn the_github_card_draws_the_mark_title_subtitle_and_add_github() {
         let app = AppContext::default();
         let mut card = CredentialCard::new(github_request(), false);
         let commands = render_element(&mut card.finish(), vec2f(540.0, 500.0), &app);
         let texts = texts(&commands);
-        for expected in ["GitHub", "Add"] {
+        for expected in ["GitHub", "Add GitHub"] {
             assert!(
                 texts.iter().any(|text| text == expected),
                 "draws {expected:?}: {texts:?}"
@@ -1041,24 +1040,32 @@ mod tests {
                         "{label}/{theme_name}: the description keeps the card's typography"
                     );
 
-                    // The action stays the same blue primary control while the
+                    // The action stays the same live-accent pill while the
                     // request is open, and disappears once it is satisfied.
-                    let action_fills = commands
+                    let accent = crate::elements::live_accent(&app);
+                    let action_fills: Vec<(crate::geometry::RectF, f32)> = commands
                         .iter()
-                        .filter(|command| {
-                            matches!(
-                                command,
-                                RenderCommand::FillRect { color, corner_radius, .. }
-                                    if *color == app.theme.color(ColorToken::Accent)
-                                        && (*corner_radius - 8.0).abs() < 0.01
-                            )
+                        .filter_map(|command| match command {
+                            RenderCommand::FillRect {
+                                rect,
+                                color,
+                                corner_radius,
+                            } if *color == accent => Some((*rect, *corner_radius)),
+                            _ => None,
                         })
-                        .count();
+                        .collect();
                     assert_eq!(
-                        action_fills,
+                        action_fills.len(),
                         usize::from(!satisfied),
-                        "{label}/{theme_name}: the blue action is unchanged by the fill"
+                        "{label}/{theme_name}: the accent action is unchanged by the fill"
                     );
+                    if let Some((rect, radius)) = action_fills.first() {
+                        assert!(
+                            (radius - rect.height() / 2.0).abs() < 0.01,
+                            "{label}/{theme_name}: the action is a full pill ({radius} vs half of {})",
+                            rect.height()
+                        );
+                    }
                 }
             }
         }
@@ -1092,10 +1099,10 @@ mod tests {
     }
 
     #[test]
-    fn done_cards_show_a_check_and_label_and_drop_the_action() {
+    fn done_cards_show_only_the_muted_label_in_the_second_column() {
         for (mut request, label, absent) in [
             (env_request(), "Added", "Add env secret"),
-            (github_request(), "Connected", "Add"),
+            (github_request(), "Connected", "Add GitHub"),
         ] {
             request.satisfied = true;
             let app = AppContext::default();
@@ -1107,14 +1114,250 @@ mod tests {
                 "the done label {label:?} is drawn: {texts:?}"
             );
             assert!(
-                icons(&commands).iter().any(|icon| icon == "check"),
-                "the done state draws a check: {:?}",
+                !icons(&commands).iter().any(|icon| icon == "check"),
+                "the done state has no check glyph: {:?}",
                 icons(&commands)
+            );
+            assert!(
+                !commands.iter().any(|command| match command {
+                    RenderCommand::DrawIcon { color, .. }
+                    | RenderCommand::DrawText { color, .. } => {
+                        *color == app.theme.color(ColorToken::Success)
+                    }
+                    RenderCommand::FillRect { color, .. }
+                    | RenderCommand::StrokeRect { color, .. } => {
+                        *color == app.theme.color(ColorToken::Success)
+                    }
+                    _ => false,
+                }),
+                "the done state uses no success/green colour"
             );
             assert!(
                 !texts.iter().any(|text| text == absent),
                 "the request action is gone: {texts:?}"
             );
+            let card = card_rect(&commands);
+            let (done_origin, done_color) = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText {
+                        origin,
+                        text,
+                        color,
+                        ..
+                    } if text == label => Some((*origin, *color)),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{label:?} is drawn"));
+            assert_eq!(
+                done_color,
+                app.theme.color(ColorToken::Muted),
+                "the done label is muted, not accent/green"
+            );
+            assert!(
+                done_origin.x > card.min_x() + card.width() / 2.0,
+                "the done label sits in the right column: {done_origin:?} in {card:?}"
+            );
+            assert!(
+                (done_origin.y - (card.min_y() + PAD_Y)).abs() < 0.01,
+                "the done label is aligned to the title row: {done_origin:?} vs {}",
+                card.min_y() + PAD_Y
+            );
+        }
+    }
+
+    /// The action is the card's second column: it starts at the title row's
+    /// top and sits to the right of the whole left block, never under the
+    /// description. It is flush with the card's right padding.
+    #[test]
+    fn the_action_is_a_top_aligned_right_column_beside_the_text() {
+        let mut app = AppContext::default();
+        app.theme.custom_accent = Some(ColorU::hex(0xf97316));
+        for (request, label) in [
+            (env_request(), "Add env secret"),
+            (github_request(), "Add GitHub"),
+        ] {
+            let mut card = CredentialCard::new(request.clone(), false);
+            let commands = render_element(&mut card.finish(), vec2f(540.0, 500.0), &app);
+            let card = card_rect(&commands);
+            let title = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText { origin, text, .. } if text == &request.title => {
+                        Some(*origin)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{}: title is drawn", request.title));
+            let description_prefix: String = request.description.chars().take(20).collect();
+            let description = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText { origin, text, .. }
+                        if text.starts_with(&description_prefix) =>
+                    {
+                        Some(*origin)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{}: description is drawn", request.title));
+            let accent = crate::elements::live_accent(&app);
+            let (action, radius) = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::FillRect {
+                        rect,
+                        color,
+                        corner_radius,
+                    } if *color == accent => Some((*rect, *corner_radius)),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{}: accent action is drawn", request.title));
+
+            assert!(
+                texts(&commands).iter().any(|text| text == label),
+                "{}: the action label is {label:?}",
+                request.title
+            );
+            assert!(
+                (action.height() / 2.0 - radius).abs() < 0.01,
+                "{}: the pill radius is half its height: {action:?} r{radius}",
+                request.title
+            );
+            assert!(
+                (action.min_y() - title.y).abs() < 0.01,
+                "{}: the action aligns to the title row top: {:?} vs {title:?}",
+                request.title,
+                action
+            );
+            assert!(
+                action.min_y() <= description.y,
+                "{}: the action starts no lower than the description, so it is not pushed under it: {action:?} vs {description:?}",
+                request.title
+            );
+            assert!(
+                action.min_x() > title.x && action.min_x() > card.min_x() + card.width() / 2.0,
+                "{}: the action is the right column: {action:?} vs title {title:?}",
+                request.title
+            );
+            assert!(
+                (action.max_x() - (card.max_x() - PAD_X)).abs() < 0.01,
+                "{}: the action is flush to the card's right padding: {action:?} in {card:?}",
+                request.title
+            );
+            assert!(
+                (description.x - (card.min_x() + PAD_X)).abs() < 0.01,
+                "{}: the description stays in the left column at the card padding",
+                request.title
+            );
+        }
+    }
+
+    fn action_pill(commands: &[RenderCommand]) -> Option<(crate::geometry::RectF, ColorU)> {
+        commands.iter().find_map(|command| match command {
+            RenderCommand::FillRect {
+                rect,
+                color,
+                corner_radius,
+            } if rect.height() > 20.0 && (corner_radius - rect.height() / 2.0).abs() < 0.01 => {
+                Some((*rect, *color))
+            }
+            _ => None,
+        })
+    }
+
+    /// The button is the live Appearance accent in every palette, and both its
+    /// hover and pressed fills are derived from that same accent.
+    #[test]
+    fn the_action_takes_the_live_accent_and_shifts_on_hover_and_press() {
+        for base in [Theme::dark(), Theme::light()] {
+            let theme_name = base.name;
+            for accent in [0x2f71e3, 0x8b5cf6, 0xf97316, 0x10b981] {
+                let accent = ColorU::hex(accent);
+                let app = AppContext {
+                    theme: base
+                        .clone()
+                        .with_overrides(None, None, Some(accent), None, None),
+                    ..AppContext::default()
+                };
+                let mut card = CredentialCard::new(env_request(), false).finish();
+                card.layout(
+                    SizeConstraint::loose(vec2f(540.0, 500.0)),
+                    &mut LayoutContext::default(),
+                    &app,
+                );
+
+                let paint = |card: &mut Box<dyn Element>, ctx: &mut PaintContext| {
+                    card.paint(vec2f(0.0, 0.0), ctx, &app);
+                    ctx.renderer
+                        .take()
+                        .map(|renderer| renderer.commands().to_vec())
+                        .unwrap_or_default()
+                };
+
+                let mut ctx = PaintContext::new(Renderer::new());
+                let commands = paint(&mut card, &mut ctx);
+                let (action, fill) = action_pill(&commands)
+                    .unwrap_or_else(|| panic!("{theme_name}/{accent:?}: the action pill is drawn"));
+                assert_eq!(
+                    fill, accent,
+                    "{theme_name}/{accent:?}: the resting fill is the custom Appearance accent"
+                );
+
+                let center = vec2f(
+                    (action.min_x() + action.max_x()) / 2.0,
+                    (action.min_y() + action.max_y()) / 2.0,
+                );
+                let mut hover_ctx = PaintContext::new(Renderer::new());
+                hover_ctx.cursor_inside = true;
+                hover_ctx.cursor_position = center;
+                let hovered = paint(&mut card, &mut hover_ctx);
+                let hover_fill = action_pill(&hovered)
+                    .unwrap_or_else(|| {
+                        panic!("{theme_name}/{accent:?}: the hovered action is drawn")
+                    })
+                    .1;
+                assert_ne!(
+                    hover_fill, accent,
+                    "{theme_name}/{accent:?}: hover shifts the fill"
+                );
+                assert_eq!(
+                    hover_fill,
+                    accent.mix(&app.theme.color(ColorToken::Text), 0.08),
+                    "{theme_name}/{accent:?}: hover lifts the accent"
+                );
+
+                let mut event_ctx = EventContext::default();
+                assert!(
+                    card.dispatch_event(
+                        &DispatchedEvent::MouseDown {
+                            position: center,
+                            button: 0,
+                        },
+                        &mut event_ctx,
+                        &app,
+                    ),
+                    "{theme_name}/{accent:?}: the action takes the press"
+                );
+                let mut pressed_ctx = PaintContext::new(Renderer::new());
+                pressed_ctx.cursor_inside = true;
+                pressed_ctx.cursor_position = center;
+                let pressed = paint(&mut card, &mut pressed_ctx);
+                let pressed_fill = action_pill(&pressed)
+                    .unwrap_or_else(|| {
+                        panic!("{theme_name}/{accent:?}: the pressed action is drawn")
+                    })
+                    .1;
+                assert_ne!(
+                    pressed_fill, hover_fill,
+                    "{theme_name}/{accent:?}: press deepens the hovered fill"
+                );
+                assert_eq!(
+                    pressed_fill,
+                    accent.mix(&app.theme.color(ColorToken::Bg), 0.18),
+                    "{theme_name}/{accent:?}: press sinks the accent toward the background"
+                );
+            }
         }
     }
 

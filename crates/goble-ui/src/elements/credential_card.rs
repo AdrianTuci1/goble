@@ -24,7 +24,7 @@ use crate::elements::chat_typography;
 use crate::elements::conversation_list_item::clamp_to_lines;
 use crate::elements::{
     AppContext, Border, Button, ButtonVariant, Container, CrossAxisAlignment, EdgeInsets, Element,
-    EventContext, Expanded, Flex, Icon, LayoutContext, MainAxisSize, PaintContext, Point,
+    EventContext, Expanded, Flex, Icon, LayoutContext, MainAxisSize, Padding, PaintContext, Point,
     SizeConstraint, Text,
 };
 use crate::event::DispatchedEvent;
@@ -407,124 +407,99 @@ impl CredentialCard {
     }
 
     fn build(&self, app: &AppContext) -> Box<dyn Element> {
-        let icon_color = app.theme.color(ColorToken::Muted);
-        let header = Flex::row()
-            .with_main_axis_size(MainAxisSize::Max)
-            .with_cross_axis_alignment(CrossAxisAlignment::Center)
-            .with_spacing(ICON_GAP)
-            .with_child(
-                Icon::new(self.request.kind.icon())
-                    .with_size(ICON_SIZE)
-                    .with_color(icon_color)
-                    .finish(),
-            )
-            .with_child(
-                Expanded::new(
-                    ClampedText::new(
-                        self.request.title.clone(),
-                        TITLE_SIZE,
-                        TITLE_LINE / TITLE_SIZE,
-                        1,
-                        FontWeight::SemiBold,
-                        chat_typography::chat_font(app),
-                        app.theme.color(ColorToken::Text),
+        let title = self.title_element(app);
+        let description = self.description_element(app);
+        let action = self.action_element(app);
+
+        // The environment secret keeps the established two-column card: the
+        // action sits at the top right of the title row, while the meta line
+        // and description get the full inner width on their own rows below it.
+        // The compact GitHub card is different: it has no meta line, so the
+        // action is centred vertically against the title + wrapping subtitle
+        // and the subtitle takes every point the pill does not occupy.
+        let body: Box<dyn Element> = match self.request.kind {
+            CredentialKind::EnvSecret => {
+                let title_row = Flex::row()
+                    .with_main_axis_size(MainAxisSize::Max)
+                    .with_cross_axis_alignment(CrossAxisAlignment::Start)
+                    .with_spacing(ICON_GAP)
+                    .with_child(
+                        Icon::new(self.request.kind.icon())
+                            .with_size(ICON_SIZE)
+                            .with_color(app.theme.color(ColorToken::Muted))
+                            .finish(),
                     )
-                    .finish(),
-                )
-                .finish(),
-            )
-            .finish();
+                    .with_child(Expanded::new(title).finish())
+                    .with_child(
+                        Padding::new(action, EdgeInsets::new(ACTION_GAP, 0.0, 0.0, 0.0)).finish(),
+                    )
+                    .finish();
 
-        // The LEFT column owns the whole request: the icon + title row, the
-        // meta line and the description. The action lives in its own RIGHT
-        // column, aligned to the top of the card beside the title row, so it
-        // never sits under the description.
-        let mut details = Flex::column()
-            .with_main_axis_size(MainAxisSize::Min)
-            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-            .with_spacing(ROW_GAP)
-            .with_child(header);
-
-        if let Some(meta) = self.request.meta() {
-            details = details.with_child(
-                ClampedText::new(
-                    meta,
-                    META_SIZE,
-                    META_LINE / META_SIZE,
-                    1,
-                    FontWeight::Regular,
-                    chat_typography::chat_font(app),
-                    app.theme.color(ColorToken::Muted),
-                )
-                .finish(),
-            );
-        }
-
-        let description_lines = match self.request.kind {
-            CredentialKind::EnvSecret => 3,
-            CredentialKind::GitHub => 1,
-        };
-        details = details.with_child(
-            ClampedText::new(
-                self.request.description.clone(),
-                DESCRIPTION_SIZE,
-                DESCRIPTION_LINE / DESCRIPTION_SIZE,
-                description_lines,
-                FontWeight::Regular,
-                chat_typography::chat_font(app),
-                app.theme.color(ColorToken::Muted),
-            )
-            .finish(),
-        );
-
-        let left = Expanded::new(details.finish()).finish();
-
-        // The done state is the second column's only content: a quiet muted
-        // label, no check glyph or success colour, and no second "Added"
-        // anywhere else on the card.
-        let action = if self.satisfied {
-            Text::new(self.request.done_label())
-                .with_font_family(chat_typography::chat_font(app))
-                .with_font_size(12.0)
-                .with_line_height(1.4)
-                .with_weight(FontWeight::Medium)
-                .with_theme_color(ColorToken::Muted, app)
-                .finish()
-        } else {
-            let action = self.on_action.clone();
-            Button::new(
-                Text::new(self.request.action_label())
-                    .with_color(ACTION_INK)
-                    .with_font_family(chat_typography::chat_font(app))
-                    .with_font_size(13.0)
-                    .with_weight(FontWeight::Medium)
-                    .finish(),
-            )
-            .with_variant(ButtonVariant::Primary)
-            .with_pill_radius()
-            .with_primary_color(crate::elements::live_accent(app))
-            .with_on_click(move || {
-                if let Some(callback) = action.as_ref() {
-                    (callback.borrow_mut())();
+                let mut details = Flex::column()
+                    .with_main_axis_size(MainAxisSize::Min)
+                    .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+                    .with_spacing(ROW_GAP)
+                    .with_child(title_row);
+                if let Some(meta) = self.request.meta() {
+                    details = details.with_child(
+                        ClampedText::new(
+                            meta,
+                            META_SIZE,
+                            META_LINE / META_SIZE,
+                            1,
+                            FontWeight::Regular,
+                            chat_typography::chat_font(app),
+                            app.theme.color(ColorToken::Muted),
+                        )
+                        .finish(),
+                    );
                 }
-            })
-            .finish()
+                details = details.with_child(description);
+                details.finish()
+            }
+            CredentialKind::GitHub => {
+                let header = Flex::row()
+                    .with_main_axis_size(MainAxisSize::Max)
+                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                    .with_spacing(ICON_GAP)
+                    .with_child(
+                        Icon::new(self.request.kind.icon())
+                            .with_size(ICON_SIZE)
+                            .with_color(app.theme.color(ColorToken::Muted))
+                            .finish(),
+                    )
+                    .with_child(Expanded::new(title).finish())
+                    .finish();
+
+                let details = Flex::column()
+                    .with_main_axis_size(MainAxisSize::Min)
+                    .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+                    .with_spacing(ROW_GAP)
+                    .with_child(header)
+                    .with_child(description)
+                    .finish();
+
+                // The pill is centred against the whole title + subtitle
+                // block, not pinned to the title row. The left column is an
+                // `Expanded`, so the description wraps at the full width left
+                // of the pill and never runs under it.
+                let right = Flex::column()
+                    .with_main_axis_size(MainAxisSize::Min)
+                    .with_cross_axis_alignment(CrossAxisAlignment::End)
+                    .with_child(action)
+                    .finish();
+
+                Flex::row()
+                    .with_main_axis_size(MainAxisSize::Max)
+                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                    .with_spacing(ACTION_GAP)
+                    .with_child(Expanded::new(details).finish())
+                    .with_child(right)
+                    .finish()
+            }
         };
-        let right = Flex::column()
-            .with_main_axis_size(MainAxisSize::Min)
-            .with_cross_axis_alignment(CrossAxisAlignment::End)
-            .with_child(action)
-            .finish();
 
-        let column = Flex::row()
-            .with_main_axis_size(MainAxisSize::Max)
-            .with_cross_axis_alignment(CrossAxisAlignment::Start)
-            .with_spacing(ACTION_GAP)
-            .with_child(left)
-            .with_child(right)
-            .finish();
-
-        let body = Container::new(column)
+        let body = Container::new(body)
             .with_padding(EdgeInsets::new(PAD_X, PAD_Y, PAD_X, PAD_Y))
             .finish();
 
@@ -551,6 +526,70 @@ impl CredentialCard {
             )
             .with_corner_radius(CARD_RADIUS)
             .finish()
+    }
+
+    fn title_element(&self, app: &AppContext) -> Box<dyn Element> {
+        ClampedText::new(
+            self.request.title.clone(),
+            TITLE_SIZE,
+            TITLE_LINE / TITLE_SIZE,
+            1,
+            FontWeight::SemiBold,
+            chat_typography::chat_font(app),
+            app.theme.color(ColorToken::Text),
+        )
+        .finish()
+    }
+
+    /// The description is never ellipsized: it is the card's body, so it wraps
+    /// onto as many lines as the available width needs (the compact GitHub
+    /// card gets every point left of the centred pill; the secret card gets the
+    /// full inner width on its own row below the title/meta).
+    fn description_element(&self, app: &AppContext) -> Box<dyn Element> {
+        ClampedText::new(
+            self.request.description.clone(),
+            DESCRIPTION_SIZE,
+            DESCRIPTION_LINE / DESCRIPTION_SIZE,
+            usize::MAX,
+            FontWeight::Regular,
+            chat_typography::chat_font(app),
+            app.theme.color(ColorToken::Muted),
+        )
+        .finish()
+    }
+
+    /// The done state is the second column's only content: a quiet muted
+    /// label, no check glyph or success colour, and no second "Added"
+    /// anywhere else on the card.
+    fn action_element(&self, app: &AppContext) -> Box<dyn Element> {
+        if self.satisfied {
+            Text::new(self.request.done_label())
+                .with_font_family(chat_typography::chat_font(app))
+                .with_font_size(12.0)
+                .with_line_height(1.4)
+                .with_weight(FontWeight::Medium)
+                .with_theme_color(ColorToken::Muted, app)
+                .finish()
+        } else {
+            let action = self.on_action.clone();
+            Button::new(
+                Text::new(self.request.action_label())
+                    .with_color(ACTION_INK)
+                    .with_font_family(chat_typography::chat_font(app))
+                    .with_font_size(13.0)
+                    .with_weight(FontWeight::Medium)
+                    .finish(),
+            )
+            .with_variant(ButtonVariant::Primary)
+            .with_pill_radius()
+            .with_primary_color(crate::elements::live_accent(app))
+            .with_on_click(move || {
+                if let Some(callback) = action.as_ref() {
+                    (callback.borrow_mut())();
+                }
+            })
+            .finish()
+        }
     }
 
     fn fire_action(&self) {
@@ -1103,7 +1142,7 @@ mod tests {
         ] {
             request.satisfied = true;
             let app = AppContext::default();
-            let mut card = CredentialCard::new(request, true);
+            let mut card = CredentialCard::new(request.clone(), true);
             let commands = render_element(&mut card.finish(), vec2f(540.0, 500.0), &app);
             let texts = texts(&commands);
             assert!(
@@ -1134,15 +1173,17 @@ mod tests {
                 "the request action is gone: {texts:?}"
             );
             let card = card_rect(&commands);
-            let (done_origin, done_color) = commands
+            let (done_origin, done_size, done_color) = commands
                 .iter()
                 .find_map(|command| match command {
                     RenderCommand::DrawText {
                         origin,
                         text,
                         color,
+                        font_size,
+                        line_height,
                         ..
-                    } if text == label => Some((*origin, *color)),
+                    } if text == label => Some((*origin, font_size * line_height, *color)),
                     _ => None,
                 })
                 .unwrap_or_else(|| panic!("{label:?} is drawn"));
@@ -1155,26 +1196,33 @@ mod tests {
                 done_origin.x > card.min_x() + card.width() / 2.0,
                 "the done label sits in the right column: {done_origin:?} in {card:?}"
             );
-            assert!(
-                (done_origin.y - (card.min_y() + PAD_Y)).abs() < 0.01,
-                "the done label is aligned to the title row: {done_origin:?} vs {}",
-                card.min_y() + PAD_Y
-            );
+            if request.kind == CredentialKind::GitHub {
+                let center = done_origin.y + done_size / 2.0;
+                assert!(
+                    (center - (card.min_y() + card.height() / 2.0)).abs() < 1.0,
+                    "the GitHub done label is centred in the card: {center} vs {}",
+                    card.min_y() + card.height() / 2.0
+                );
+            } else {
+                assert!(
+                    (done_origin.y - (card.min_y() + PAD_Y)).abs() < 0.01,
+                    "the secret done label stays on the title row: {done_origin:?} vs {}",
+                    card.min_y() + PAD_Y
+                );
+            }
         }
     }
 
-    /// The action is the card's second column: it starts at the title row's
-    /// top and sits to the right of the whole left block, never under the
-    /// description. It is flush with the card's right padding.
+    /// The action is the card's second column. The secret card pins it to the
+    /// title row; the compact GitHub card centres it against the whole title +
+    /// subtitle block. The description starts on its own row(s) at the card's
+    /// left padding, and no glyph reaches under the pill.
     #[test]
-    fn the_action_is_a_top_aligned_right_column_beside_the_text() {
+    fn the_action_is_centred_for_github_and_top_aligned_for_the_secret() {
         let mut app = AppContext::default();
         app.theme.custom_accent = Some(ColorU::hex(0xf97316));
-        for (request, label) in [
-            (env_request(), "Add env secret"),
-            (github_request(), "Add"),
-        ] {
-            let mut card = CredentialCard::new(request.clone(), false);
+        for (request, label) in [(env_request(), "Add env secret"), (github_request(), "Add")] {
+            let card = CredentialCard::new(request.clone(), false);
             let commands = render_element(&mut card.finish(), vec2f(540.0, 500.0), &app);
             let card = card_rect(&commands);
             let title = commands
@@ -1186,18 +1234,6 @@ mod tests {
                     _ => None,
                 })
                 .unwrap_or_else(|| panic!("{}: title is drawn", request.title));
-            let description_prefix: String = request.description.chars().take(20).collect();
-            let description = commands
-                .iter()
-                .find_map(|command| match command {
-                    RenderCommand::DrawText { origin, text, .. }
-                        if text.starts_with(&description_prefix) =>
-                    {
-                        Some(*origin)
-                    }
-                    _ => None,
-                })
-                .unwrap_or_else(|| panic!("{}: description is drawn", request.title));
             let accent = crate::elements::live_accent(&app);
             let (action, radius) = commands
                 .iter()
@@ -1222,17 +1258,6 @@ mod tests {
                 request.title
             );
             assert!(
-                (action.min_y() - title.y).abs() < 0.01,
-                "{}: the action aligns to the title row top: {:?} vs {title:?}",
-                request.title,
-                action
-            );
-            assert!(
-                action.min_y() <= description.y,
-                "{}: the action starts no lower than the description, so it is not pushed under it: {action:?} vs {description:?}",
-                request.title
-            );
-            assert!(
                 action.min_x() > title.x && action.min_x() > card.min_x() + card.width() / 2.0,
                 "{}: the action is the right column: {action:?} vs title {title:?}",
                 request.title
@@ -1242,11 +1267,108 @@ mod tests {
                 "{}: the action is flush to the card's right padding: {action:?} in {card:?}",
                 request.title
             );
+
+            if request.kind == CredentialKind::GitHub {
+                let center = (action.min_y() + action.max_y()) / 2.0;
+                assert!(
+                    (center - (card.min_y() + card.height() / 2.0)).abs() < 1.0,
+                    "{}: the action is vertically centred in the card: {center} vs {}",
+                    request.title,
+                    card.min_y() + card.height() / 2.0
+                );
+                assert!(
+                    action.min_y() > title.y + 1.0,
+                    "{}: the action is not pinned to the title row: {action:?} vs {title:?}",
+                    request.title
+                );
+            } else {
+                assert!(
+                    (action.min_y() - (card.min_y() + PAD_Y)).abs() < 0.01,
+                    "{}: the secret action keeps the top-aligned title row: {action:?} vs {}",
+                    request.title,
+                    card.min_y() + PAD_Y
+                );
+            }
+
+            // Text never runs under the button: every text run on the card
+            // ends at or before the action column, and the description starts
+            // at the left padding on its own row.
+            for command in &commands {
+                if let RenderCommand::DrawText {
+                    origin,
+                    text,
+                    max_width,
+                    font_size,
+                    line_height,
+                    ..
+                } = command
+                {
+                    if text.is_empty()
+                        || text == request.action_label()
+                        || text == request.done_label()
+                    {
+                        continue;
+                    }
+                    // Only runs whose first line sits in the pill's vertical
+                    // band have to stop before it; the secret card's meta and
+                    // description are full-width rows below the action.
+                    let line = font_size * line_height;
+                    let shares_the_pill_band =
+                        origin.y < action.max_y() && origin.y + line > action.min_y();
+                    if shares_the_pill_band {
+                        assert!(
+                            origin.x + max_width <= action.min_x() + 0.01,
+                            "{}: text {text:?} reaches under the action column: {} > {}",
+                            request.title,
+                            origin.x + max_width,
+                            action.min_x()
+                        );
+                    }
+                }
+            }
+            let description_prefix: String = request.description.chars().take(20).collect();
+            let (description_origin, description_width, description_text) = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText {
+                        origin,
+                        text,
+                        max_width,
+                        ..
+                    } if text.starts_with(&description_prefix) => {
+                        Some((*origin, *max_width, text.clone()))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{}: description is drawn", request.title));
             assert!(
-                (description.x - (card.min_x() + PAD_X)).abs() < 0.01,
-                "{}: the description stays in the left column at the card padding",
+                (description_origin.x - (card.min_x() + PAD_X)).abs() < 0.01,
+                "{}: the description starts at the card padding: {description_origin:?}",
                 request.title
             );
+            assert!(
+                !description_text.ends_with('…'),
+                "{}: the description is never truncated: {description_text:?}",
+                request.title
+            );
+            if request.kind == CredentialKind::GitHub {
+                assert!(
+                    (description_origin.x + description_width - (action.min_x() - ACTION_GAP))
+                        .abs()
+                        < 0.01,
+                    "{}: the GitHub subtitle takes all width left of the pill: {} vs {}",
+                    request.title,
+                    description_origin.x + description_width,
+                    action.min_x() - ACTION_GAP
+                );
+            } else {
+                assert!(
+                    (description_width - (card.width() - 2.0 * PAD_X)).abs() < 0.01,
+                    "{}: the secret description spans the full inner width: {description_width} vs {}",
+                    request.title,
+                    card.width() - 2.0 * PAD_X
+                );
+            }
         }
     }
 
@@ -1417,6 +1539,216 @@ mod tests {
             !text_heights.is_empty(),
             "the description is still drawn at a narrow width"
         );
+    }
+
+    fn description_metrics(
+        commands: &[RenderCommand],
+        request: &CredentialRequest,
+        app: &AppContext,
+    ) -> (usize, String, f32) {
+        let prefix: String = request.description.chars().take(20).collect();
+        let (text, size, max_width) = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText {
+                    text, max_width, ..
+                } if text.starts_with(&prefix) => {
+                    let size = measure_text_family(
+                        text,
+                        DESCRIPTION_SIZE,
+                        DESCRIPTION_LINE / DESCRIPTION_SIZE,
+                        *max_width,
+                        FontWeight::Regular,
+                        chat_typography::chat_font(app),
+                        false,
+                    );
+                    Some((text.clone(), size, *max_width))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{}: description is drawn", request.title));
+        let lines = (size.y / DESCRIPTION_LINE).round().max(1.0) as usize;
+        (lines, text, max_width)
+    }
+
+    fn action_rect(commands: &[RenderCommand], app: &AppContext) -> crate::geometry::RectF {
+        let accent = crate::elements::live_accent(app);
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::FillRect { rect, color, .. } if *color == accent => Some(*rect),
+                _ => None,
+            })
+            .expect("the accent action is drawn")
+    }
+
+    /// The compact GitHub card must show both a one-line subtitle and one that
+    /// needs a second line, without turning either into an ellipsis.
+    #[test]
+    fn github_one_line_and_two_line_descriptions_both_wrap_without_truncating() {
+        for base in [Theme::dark(), Theme::light()] {
+            let theme_name = base.name;
+            let app = AppContext {
+                theme: base,
+                ..AppContext::default()
+            };
+            let mut one_line = github_request();
+            one_line.description = "Connect your GitHub account to continue.".to_string();
+            let mut two_lines = github_request();
+            two_lines.description = "Access and clone GitHub repositories in remote projects. Connect your account to continue.".to_string();
+
+            let card = CredentialCard::new(one_line.clone(), false);
+            let commands = render_element(&mut card.finish(), vec2f(540.0, 500.0), &app);
+            let (lines, text, _) = description_metrics(&commands, &one_line, &app);
+            assert_eq!(
+                lines, 1,
+                "{theme_name}: the short subtitle stays on one line: {text:?}"
+            );
+            assert!(
+                !text.ends_with('…'),
+                "{theme_name}: one-line subtitle is intact: {text:?}"
+            );
+
+            let card = CredentialCard::new(two_lines.clone(), false);
+            let commands = render_element(&mut card.finish(), vec2f(540.0, 500.0), &app);
+            let (lines, text, max_width) = description_metrics(&commands, &two_lines, &app);
+            assert!(
+                lines >= 2,
+                "{theme_name}: the long subtitle wraps: {lines} line(s), {text:?}"
+            );
+            assert!(
+                !text.ends_with('…'),
+                "{theme_name}: two-line subtitle is intact: {text:?}"
+            );
+            let action = action_rect(&commands, &app);
+            let card = card_rect(&commands);
+            let description_x = card.min_x() + PAD_X;
+            assert!(
+                description_x + max_width <= action.min_x() - ACTION_GAP + 0.01,
+                "{theme_name}: the subtitle stops before the pill"
+            );
+        }
+    }
+
+    /// The multi-line secret description owns its own full-width rows below
+    /// the title/meta line, so it is never narrowed by the top-right pill.
+    #[test]
+    fn the_secret_multiline_description_spans_the_full_width_under_the_title() {
+        let request = env_request();
+        for base in [Theme::dark(), Theme::light()] {
+            let theme_name = base.name;
+            let app = AppContext {
+                theme: base,
+                ..AppContext::default()
+            };
+            let card = CredentialCard::new(request.clone(), false);
+            let commands = render_element(&mut card.finish(), vec2f(540.0, 500.0), &app);
+            let (lines, text, max_width) = description_metrics(&commands, &request, &app);
+            let card_rect = card_rect(&commands);
+            let action = action_rect(&commands, &app);
+            assert!(
+                lines >= 2,
+                "{theme_name}: the secret description is multi-line: {text:?}"
+            );
+            assert!(
+                !text.ends_with('…'),
+                "{theme_name}: the secret description is not truncated"
+            );
+            assert!(
+                (max_width - (card_rect.width() - 2.0 * PAD_X)).abs() < 0.01,
+                "{theme_name}: the description uses the full inner width: {max_width}"
+            );
+            assert!(
+                (action.min_y() - (card_rect.min_y() + PAD_Y)).abs() < 0.01,
+                "{theme_name}: the secret action stays top-aligned"
+            );
+        }
+    }
+
+    /// At the narrow lane width the GitHub pill is still centred, the secret
+    /// pill is still top-aligned, and neither description is ellipsized or runs
+    /// under its action in either theme.
+    #[test]
+    fn narrow_cards_keep_the_layout_and_never_truncate_descriptions() {
+        for base in [Theme::dark(), Theme::light()] {
+            let theme_name = base.name;
+            let app = AppContext {
+                theme: base,
+                ..AppContext::default()
+            };
+            for request in [github_request(), env_request()] {
+                let card = CredentialCard::new(request.clone(), false);
+                let commands = render_element(&mut card.finish(), vec2f(320.0, 500.0), &app);
+                let card_rect = card_rect(&commands);
+                let action = action_rect(&commands, &app);
+                let (lines, text, max_width) = description_metrics(&commands, &request, &app);
+                let description_x = card_rect.min_x() + PAD_X;
+
+                assert!(
+                    card_rect.width() <= 320.0 + 0.01,
+                    "{theme_name}/{}: the card fits the narrow lane",
+                    request.title
+                );
+                assert!(
+                    lines >= 2,
+                    "{theme_name}/{}: the description wraps at the narrow width: {text:?}",
+                    request.title
+                );
+                assert!(
+                    !text.ends_with('…'),
+                    "{theme_name}/{}: the narrow description is never ellipsized: {text:?}",
+                    request.title
+                );
+                match request.kind {
+                    CredentialKind::GitHub => {
+                        assert!(
+                            description_x + max_width <= action.min_x() + 0.01,
+                            "{theme_name}/{}: no description text runs under the action",
+                            request.title
+                        );
+                        let center = (action.min_y() + action.max_y()) / 2.0;
+                        assert!(
+                            (center - (card_rect.min_y() + card_rect.height() / 2.0)).abs() < 1.0,
+                            "{theme_name}: the narrow GitHub action is centred: {center} vs {}",
+                            card_rect.min_y() + card_rect.height() / 2.0
+                        );
+                        assert!(
+                            (description_x + max_width - (action.min_x() - ACTION_GAP)).abs()
+                                < 0.01,
+                            "{theme_name}: the narrow subtitle takes all width left of the pill"
+                        );
+                    }
+                    CredentialKind::EnvSecret => {
+                        assert!(
+                            (action.min_y() - (card_rect.min_y() + PAD_Y)).abs() < 0.01,
+                            "{theme_name}: the narrow secret action stays top-aligned"
+                        );
+                        let description_top = commands
+                            .iter()
+                            .find_map(|command| match command {
+                                RenderCommand::DrawText { origin, text, .. }
+                                    if text.starts_with(
+                                        &request.description.chars().take(20).collect::<String>(),
+                                    ) =>
+                                {
+                                    Some(origin.y)
+                                }
+                                _ => None,
+                            })
+                            .expect("the secret description is drawn");
+                        assert!(
+                            description_top >= action.max_y() - 0.01,
+                            "{theme_name}: the secret description row starts below the action: {description_top} vs {}",
+                            action.max_y()
+                        );
+                        assert!(
+                            (max_width - (card_rect.width() - 2.0 * PAD_X)).abs() < 0.01,
+                            "{theme_name}: the narrow secret description spans the full inner width"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

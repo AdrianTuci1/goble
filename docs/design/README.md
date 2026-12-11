@@ -366,9 +366,16 @@ The syntax previews (`syntax-diff-{rust,typescript,python}-{dark,light}` and
 `syntax-chat-code-{dark,light}`) pin the one highlighter path: function names
 keep the theme's Function Definition colour on context, added and removed rows
 while the add/del bands stay behind the text, and a chat fenced block wears the
-same runs. They are rendered by `apps/desktop/examples/syntax_colours_preview.rs`;
-the diff scenes are the product `FileDiffView` and the chat scene is the
-production `ChatView` transcript with its shipped code-card builder.
+same runs. `syntax-review-{typescript,rust}-{dark,light}` is the same
+highlighting in the real Review side panel: a close-up of a multi-hunk changed
+file with a function declaration and calls, keyword, type, string, number and
+comment each in its own theme foreground, the add/del bands behind the code,
+and the gutter numbers outside the token palette. They are rendered by
+`apps/desktop/examples/syntax_colours_preview.rs` and
+`apps/desktop/examples/review_syntax_preview.rs`; the diff scenes are the
+product `FileDiffView`, the review scenes are the real `RootView` side panel,
+and the chat scene is the production `ChatView` transcript with its shipped
+code-card builder.
 The side panel
 launcher follows
 `side_panel_launcher_target.webp`: capsule search with a blue focus ring,

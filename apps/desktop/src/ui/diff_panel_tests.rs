@@ -1154,6 +1154,120 @@ fn a_side_review_card_is_coloured_beside_the_frame() {
     );
 }
 
+/// The side-panel Review card is code, not just a coloured band: a TSX file's
+/// function declarations and calls, keyword, type, string, number and comment
+/// each keep the highlighter's own foreground. This is the path the product's
+/// Review tab draws — a chat pane on screen, the review in panel 2 — with the
+/// colouring landing from the worker beside the frame.
+#[test]
+fn a_side_review_card_keeps_function_calls_and_the_full_syntax_palette() {
+    if !git_available() {
+        return;
+    }
+    let repo = repository();
+    let file = repo.path().join("Panes.tsx");
+    std::fs::write(
+        &file,
+        "export function buildPanes(state: State): Pane[] {\n  \
+         const label = \"\";\n  return layoutPanes(state, label, 1); // old\n}\n",
+    )
+    .unwrap();
+    git(repo.path(), &["add", "."]);
+    git(repo.path(), &["commit", "-q", "-m", "base"]);
+    std::fs::write(
+        &file,
+        "export function buildPanes(state: State): Pane[] {\n  \
+         const label = \"review\";\n  return layoutPanes(state, label, 2); // new\n}\n",
+    )
+    .unwrap();
+    let cwd = repo.path().to_string_lossy().to_string();
+    let (mut root, state, _desktop, _dir, app) = review_root(&cwd);
+    {
+        let mut s = state.borrow_mut();
+        s.spaces = vec![Space::unnamed(Pane::Leaf {
+            id: 7,
+            kind: PaneKind::Chat,
+        })];
+        s.active_pane_id = 7;
+        s.side_review = Some((7, cwd));
+        s.right_sidebar_open = true;
+        s.side_panel_maximized = true;
+        s.side_tabs = vec![crate::state::SideTabKind::Review];
+        s.active_side_tab = 0;
+        s.select_diff_file(7, None);
+    }
+
+    let function = goble_ui::color::ColorU::new(0x7a, 0xa2, 0xf7, 0xff);
+    let keyword = goble_ui::color::ColorU::new(0x7d, 0xcf, 0xff, 0xff);
+    let type_name = goble_ui::color::ColorU::new(0xc8, 0xc8, 0xc8, 0xff);
+    let string = goble_ui::color::ColorU::new(0x9e, 0xce, 0x6a, 0xff);
+    let number = goble_ui::color::ColorU::new(0xff, 0x9e, 0x64, 0xff);
+    let comment = goble_ui::color::ColorU::new(0x51, 0x59, 0x7d, 0xff);
+    let expected = [
+        ("buildPanes", function),
+        ("layoutPanes", function),
+        ("export", keyword),
+        ("State", type_name),
+        ("review", string),
+        ("2", number),
+        ("//", comment),
+    ];
+
+    let commands = frame_until(&mut root, &app, |commands| {
+        expected.iter().all(|(text, colour)| {
+            commands.iter().any(|command| {
+                matches!(command, RenderCommand::DrawText { text: drawn, color, .. }
+                    if drawn.as_str() == *text && *color == *colour)
+            })
+        })
+    });
+    for (text, colour) in expected {
+        assert!(
+            commands.iter().any(|command| {
+                matches!(command, RenderCommand::DrawText { text: drawn, color, .. }
+                    if drawn.as_str() == text && *color == colour)
+            }),
+            "the side-panel card draws {text} in its syntax colour: {:?}",
+            texts(&commands)
+        );
+    }
+
+    // The changed rows keep their bands and the gutter keeps its own colour;
+    // the token palette never paints a line number.
+    let insert = app.theme.color(goble_ui::theme::ColorToken::DiffInsertBg);
+    let delete = app.theme.color(goble_ui::theme::ColorToken::DiffDeleteBg);
+    assert!(
+        commands.iter().any(
+            |command| matches!(command, RenderCommand::FillRect { color, .. } if *color == insert)
+        ),
+        "the added row keeps its insert band"
+    );
+    assert!(
+        commands.iter().any(
+            |command| matches!(command, RenderCommand::FillRect { color, .. } if *color == delete)
+        ),
+        "the removed row keeps its delete band"
+    );
+    let tokens = [function, keyword, type_name, string, number, comment];
+    let numbers: Vec<(String, goble_ui::color::ColorU)> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, color, .. }
+                if !text.is_empty() && text.chars().all(|c| c.is_ascii_digit()) =>
+            {
+                Some((text.clone(), *color))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        numbers
+            .iter()
+            .any(|(text, colour)| text == "2" && !tokens.contains(colour)),
+        "the added line's gutter number is not a syntax token: {numbers:?}"
+    );
+}
+
 #[test]
 fn scrolling_through_an_editor_continues_into_the_next_file() {
     if !git_available() {

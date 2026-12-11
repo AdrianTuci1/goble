@@ -346,6 +346,233 @@ fn function_names_keep_the_function_colour_on_mixed_rows() {
     }
 }
 
+/// The review diff reads as code, not as a two-colour change: a function
+/// declaration and calls, a keyword, a type, a string, a number and a comment
+/// each take their own theme foreground, on both hunks of a multi-hunk diff.
+/// The add/delete bands and the gutter numbers stay outside that palette.
+#[test]
+fn review_diff_carries_the_full_syntax_palette_across_hunks() {
+    let function = ColorU::new(0x7a, 0xa2, 0xf7, 0xff);
+    // `export` is the theme's keyword.control colour; `function` is its
+    // storage type, so the scene pins the former here.
+    let keyword = ColorU::new(0x7d, 0xcf, 0xff, 0xff);
+    // TSX scopes a type name as `entity.name`, the theme's entity foreground.
+    let type_name = ColorU::new(0xc8, 0xc8, 0xc8, 0xff);
+    let string = ColorU::new(0x9e, 0xce, 0x6a, 0xff);
+    let number = ColorU::new(0xff, 0x9e, 0x64, 0xff);
+    let comment = ColorU::new(0x51, 0x59, 0x7d, 0xff);
+
+    let line = |kind, old, new, text: &str| DiffLine {
+        kind,
+        old_line: old,
+        new_line: new,
+        text: text.to_string(),
+    };
+    let hunks = vec![
+        Hunk {
+            old_start: 40,
+            old_count: 4,
+            new_start: 40,
+            new_count: 4,
+            section: "export function buildPanes(state: State) {".to_string(),
+            lines: vec![
+                line(
+                    DiffLineKind::Context,
+                    Some(40),
+                    Some(40),
+                    "export function buildPanes(state: State): Pane[] {",
+                ),
+                line(
+                    DiffLineKind::Removed,
+                    Some(41),
+                    None,
+                    "  return legacyLayout(state);",
+                ),
+                line(
+                    DiffLineKind::Added,
+                    None,
+                    Some(41),
+                    "  const rows: Array<Pane> = layoutPanes(state, \"review\", 2);",
+                ),
+                line(
+                    DiffLineKind::Context,
+                    Some(42),
+                    Some(42),
+                    "  // keep the panes order",
+                ),
+            ],
+        },
+        Hunk {
+            old_start: 80,
+            old_count: 2,
+            new_start: 80,
+            new_count: 2,
+            section: "function second() {".to_string(),
+            lines: vec![
+                line(
+                    DiffLineKind::Context,
+                    Some(80),
+                    Some(80),
+                    "function second() {",
+                ),
+                line(
+                    DiffLineKind::Context,
+                    Some(81),
+                    Some(81),
+                    "  collectPanes(state);",
+                ),
+            ],
+        },
+    ];
+    let app = AppContext::default();
+    let mut element: Box<dyn Element> = FileDiffView::new(hunks)
+        .with_language("src/Panes.tsx")
+        .with_hunk_headers(false)
+        .with_fill_width(true)
+        .finish();
+    let commands = render_element(&mut element, vec2f(760.0, 320.0), &app);
+
+    let drawn = |text: &str| -> Vec<(ColorU, f32)> {
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText {
+                    origin,
+                    text: drawn,
+                    color,
+                    ..
+                } if drawn == text => Some((*color, origin.x)),
+                _ => None,
+            })
+            .collect()
+    };
+    let one = |text: &str, colour: ColorU| {
+        let runs = drawn(text);
+        assert_eq!(runs.len(), 1, "{text} is one highlighted run, got {runs:?}");
+        assert_eq!(runs[0].0, colour, "{text} takes its theme foreground");
+        runs[0].1
+    };
+
+    let declaration_x = one("buildPanes", function);
+    one("legacyLayout", function);
+    one("layoutPanes", function);
+    let call_x = one("collectPanes", function);
+    one("export", keyword);
+    one("Array", type_name);
+    one("review", string);
+    one("2", number);
+    let comment_runs: Vec<(String, ColorU, f32)> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText {
+                origin,
+                text,
+                color,
+                ..
+            } if text.starts_with("//") => Some((text.clone(), *color, origin.x)),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        comment_runs.iter().any(|(_, colour, _)| *colour == comment),
+        "the comment is its theme foreground: {comment_runs:?}"
+    );
+
+    // Both hunks are coloured: the declaration is in the first hunk and the
+    // call in the second, and both are real code-column runs.
+    assert!(
+        declaration_x > 0.0 && call_x > 0.0,
+        "both hunks are coloured: {declaration_x} {call_x}"
+    );
+
+    // The line numbers are gutter runs, not syntax runs: no token colour is
+    // painted at or left of the gutter's own column.
+    let numbers: Vec<(String, ColorU, f32)> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText {
+                origin,
+                text,
+                color,
+                ..
+            } if origin.x < 100.0
+                && text.chars().all(|c| c.is_ascii_digit())
+                && !text.is_empty() =>
+            {
+                Some((text.clone(), *color, origin.x))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        numbers.iter().any(|(text, ..)| text == "40"),
+        "the hunk's line numbers are drawn: {numbers:?}"
+    );
+    let gutter_right = numbers
+        .iter()
+        .map(|(_, _, x)| *x)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let token_colours = [function, keyword, type_name, string, number, comment];
+    for (text, colour, x) in &numbers {
+        assert!(
+            !token_colours.contains(colour),
+            "line number {text} wears a syntax colour {colour:?}: {numbers:?}"
+        );
+        assert!(
+            *x <= gutter_right,
+            "line number {text} stays in the gutter column: {numbers:?}"
+        );
+    }
+    for token in [
+        "buildPanes",
+        "legacyLayout",
+        "layoutPanes",
+        "collectPanes",
+        "export",
+        "Array",
+        "review",
+        "2",
+    ] {
+        for (_, x) in drawn(token) {
+            assert!(
+                x > gutter_right,
+                "{token} is drawn in the code column, right of the gutter: {x} <= {gutter_right}"
+            );
+        }
+    }
+    for (text, _, x) in &comment_runs {
+        assert!(
+            *x > gutter_right,
+            "the comment run {text:?} is right of the gutter: {x} <= {gutter_right}"
+        );
+    }
+
+    // The row tints are still behind the text and separate from its colour.
+    let insert = app.theme.color(ColorToken::DiffInsertBg);
+    let delete = app.theme.color(ColorToken::DiffDeleteBg);
+    let bands: Vec<ColorU> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::FillRect { color, .. } if *color == insert || *color == delete => {
+                Some(*color)
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        bands.contains(&insert),
+        "the added row keeps its insert band"
+    );
+    assert!(
+        bands.contains(&delete),
+        "the removed row keeps its delete band"
+    );
+    assert!(
+        !token_colours.contains(&insert) && !token_colours.contains(&delete),
+        "the change bands are not token colours"
+    );
+}
+
 #[test]
 fn an_unknown_language_keeps_the_flat_change_colour() {
     let app = AppContext::default();

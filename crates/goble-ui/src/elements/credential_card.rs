@@ -42,6 +42,10 @@ const PAD_X: f32 = 16.0;
 const PAD_Y: f32 = 14.0;
 const ICON_SIZE: f32 = 18.0;
 const ICON_GAP: f32 = 10.0;
+/// The fixed width of the logo column; the icon sits at its left and the gap
+/// to the content column brings the title back to the icon's old gutter.
+const LOGO_COLUMN_WIDTH: f32 = ICON_SIZE;
+const LOGO_GAP: f32 = ICON_GAP;
 const ROW_GAP: f32 = 6.0;
 const ACTION_GAP: f32 = 16.0;
 const TITLE_SIZE: f32 = 14.0;
@@ -411,93 +415,81 @@ impl CredentialCard {
         let description = self.description_element(app);
         let action = self.action_element(app);
 
-        // The environment secret keeps the established two-column card: the
-        // action sits at the top right of the title row, while the meta line
-        // and description get the full inner width on their own rows below it.
-        // The compact GitHub card is different: it has no meta line, so the
-        // action is centred vertically against the title + wrapping subtitle
-        // and the subtitle takes every point the pill does not occupy.
-        let body: Box<dyn Element> = match self.request.kind {
-            CredentialKind::EnvSecret => {
-                let title_row = Flex::row()
-                    .with_main_axis_size(MainAxisSize::Max)
-                    .with_cross_axis_alignment(CrossAxisAlignment::Start)
-                    .with_spacing(ICON_GAP)
-                    .with_child(
-                        Icon::new(self.request.kind.icon())
-                            .with_size(ICON_SIZE)
-                            .with_color(app.theme.color(ColorToken::Muted))
-                            .finish(),
-                    )
-                    .with_child(Expanded::new(title).finish())
-                    .with_child(
-                        Padding::new(action, EdgeInsets::new(ACTION_GAP, 0.0, 0.0, 0.0)).finish(),
-                    )
-                    .finish();
+        // Three distinct columns, left to right: a fixed-width logo column,
+        // the title/meta/description column, and the action column. The logo
+        // sits in a box exactly one title line tall with the icon centred in
+        // it, so the mark and the title share a centre at every card height.
+        let logo = Padding::new(
+            Icon::new(self.request.kind.icon())
+                .with_size(ICON_SIZE)
+                .with_color(app.theme.color(ColorToken::Muted))
+                .finish(),
+            // The padding makes the column the fixed width and exactly the
+            // title's line box tall.
+            EdgeInsets::new(
+                0.0,
+                (TITLE_LINE - ICON_SIZE) / 2.0,
+                LOGO_COLUMN_WIDTH - ICON_SIZE,
+                (TITLE_LINE - ICON_SIZE) / 2.0,
+            ),
+        )
+        .finish();
 
-                let mut details = Flex::column()
-                    .with_main_axis_size(MainAxisSize::Min)
-                    .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-                    .with_spacing(ROW_GAP)
-                    .with_child(title_row);
-                if let Some(meta) = self.request.meta() {
-                    details = details.with_child(
-                        ClampedText::new(
-                            meta,
-                            META_SIZE,
-                            META_LINE / META_SIZE,
-                            1,
-                            FontWeight::Regular,
-                            chat_typography::chat_font(app),
-                            app.theme.color(ColorToken::Muted),
-                        )
-                        .finish(),
-                    );
-                }
-                details = details.with_child(description);
-                details.finish()
-            }
-            CredentialKind::GitHub => {
-                let header = Flex::row()
-                    .with_main_axis_size(MainAxisSize::Max)
-                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                    .with_spacing(ICON_GAP)
-                    .with_child(
-                        Icon::new(self.request.kind.icon())
-                            .with_size(ICON_SIZE)
-                            .with_color(app.theme.color(ColorToken::Muted))
-                            .finish(),
-                    )
-                    .with_child(Expanded::new(title).finish())
-                    .finish();
+        let mut content = Flex::column()
+            .with_main_axis_size(MainAxisSize::Min)
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_spacing(ROW_GAP)
+            .with_child(title);
+        if let Some(meta) = self.request.meta() {
+            content = content.with_child(
+                ClampedText::new(
+                    meta,
+                    META_SIZE,
+                    META_LINE / META_SIZE,
+                    1,
+                    FontWeight::Regular,
+                    chat_typography::chat_font(app),
+                    app.theme.color(ColorToken::Muted),
+                )
+                .finish(),
+            );
+        }
+        content = content.with_child(description);
 
-                let details = Flex::column()
-                    .with_main_axis_size(MainAxisSize::Min)
-                    .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-                    .with_spacing(ROW_GAP)
-                    .with_child(header)
-                    .with_child(description)
-                    .finish();
+        // Column 1 (logo) and column 2 (content) share a row. The content
+        // column is an `Expanded`, so its title, meta and description all
+        // start at the same left edge and every wrapped line stays inside the
+        // column rather than running back under the logo.
+        let leading = Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_cross_axis_alignment(CrossAxisAlignment::Start)
+            .with_spacing(LOGO_GAP)
+            .with_child(logo)
+            .with_child(Expanded::new(content.finish()).finish())
+            .finish();
 
-                // The pill is centred against the whole title + subtitle
-                // block, not pinned to the title row. The left column is an
-                // `Expanded`, so the description wraps at the full width left
-                // of the pill and never runs under it.
-                let right = Flex::column()
-                    .with_main_axis_size(MainAxisSize::Min)
-                    .with_cross_axis_alignment(CrossAxisAlignment::End)
-                    .with_child(action)
-                    .finish();
+        // Column 3 (action) is its own fixed child of the card row, not an
+        // overlay: the leading columns are measured with the action column's
+        // width already removed, so no text can run underneath it.
+        let action_column = Flex::column()
+            .with_main_axis_size(MainAxisSize::Min)
+            .with_cross_axis_alignment(CrossAxisAlignment::End)
+            .with_child(action)
+            .finish();
 
-                Flex::row()
-                    .with_main_axis_size(MainAxisSize::Max)
-                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                    .with_spacing(ACTION_GAP)
-                    .with_child(Expanded::new(details).finish())
-                    .with_child(right)
-                    .finish()
-            }
+        // The compact GitHub card centres the pill against the full title +
+        // subtitle height; the secret card pins it to the card's top.
+        let action_alignment = match self.request.kind {
+            CredentialKind::EnvSecret => CrossAxisAlignment::Start,
+            CredentialKind::GitHub => CrossAxisAlignment::Center,
         };
+        let body = Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_cross_axis_alignment(action_alignment)
+            .with_spacing(ACTION_GAP)
+            .with_child(Expanded::new(leading).finish())
+            .with_child(action_column)
+            .finish();
 
         let body = Container::new(body)
             .with_padding(EdgeInsets::new(PAD_X, PAD_Y, PAD_X, PAD_Y))
@@ -541,10 +533,10 @@ impl CredentialCard {
         .finish()
     }
 
-    /// The description is never ellipsized: it is the card's body, so it wraps
-    /// onto as many lines as the available width needs (the compact GitHub
-    /// card gets every point left of the centred pill; the secret card gets the
-    /// full inner width on its own row below the title/meta).
+    /// The description is never ellipsized: it is the card's body. It starts
+    /// at the title's left edge in the content column and wraps onto as many
+    /// lines as that column needs, never under the logo and never under the
+    /// action column.
     fn description_element(&self, app: &AppContext) -> Box<dyn Element> {
         ClampedText::new(
             self.request.description.clone(),
@@ -558,7 +550,7 @@ impl CredentialCard {
         .finish()
     }
 
-    /// The done state is the second column's only content: a quiet muted
+    /// The done state is the action column's only content: a quiet muted
     /// label, no check glyph or success colour, and no second "Added"
     /// anywhere else on the card.
     fn action_element(&self, app: &AppContext) -> Box<dyn Element> {
@@ -1066,9 +1058,10 @@ mod tests {
                             _ => None,
                         })
                         .unwrap_or_else(|| panic!("{label}/{theme_name}: description is drawn"));
+                    let content_x = card.min_x() + PAD_X + LOGO_COLUMN_WIDTH + LOGO_GAP;
                     assert!(
-                        (description_origin.x - (card.min_x() + PAD_X)).abs() < 0.01,
-                        "{label}/{theme_name}: the description starts at the card's left padding"
+                        (description_origin.x - content_x).abs() < 0.01,
+                        "{label}/{theme_name}: the description starts at the content column's left edge"
                     );
                     assert!(
                         (description_size - DESCRIPTION_SIZE).abs() < 0.01
@@ -1135,7 +1128,7 @@ mod tests {
     }
 
     #[test]
-    fn done_cards_show_only_the_muted_label_in_the_second_column() {
+    fn done_cards_show_only_the_muted_label_in_the_action_column() {
         for (mut request, label, absent) in [
             (env_request(), "Added", "Add env secret"),
             (github_request(), "Added", "Add"),
@@ -1213,10 +1206,10 @@ mod tests {
         }
     }
 
-    /// The action is the card's second column. The secret card pins it to the
+    /// The action is the card's third column. The secret card pins it to the
     /// title row; the compact GitHub card centres it against the whole title +
-    /// subtitle block. The description starts on its own row(s) at the card's
-    /// left padding, and no glyph reaches under the pill.
+    /// subtitle block. The description starts at the title's left edge in the
+    /// content column, and no glyph reaches under the pill.
     #[test]
     fn the_action_is_centred_for_github_and_top_aligned_for_the_secret() {
         let mut app = AppContext::default();
@@ -1292,7 +1285,7 @@ mod tests {
 
             // Text never runs under the button: every text run on the card
             // ends at or before the action column, and the description starts
-            // at the left padding on its own row.
+            // on the title's axis in the content column.
             for command in &commands {
                 if let RenderCommand::DrawText {
                     origin,
@@ -1341,9 +1334,10 @@ mod tests {
                     _ => None,
                 })
                 .unwrap_or_else(|| panic!("{}: description is drawn", request.title));
+            let content_x = card.min_x() + PAD_X + LOGO_COLUMN_WIDTH + LOGO_GAP;
             assert!(
-                (description_origin.x - (card.min_x() + PAD_X)).abs() < 0.01,
-                "{}: the description starts at the card padding: {description_origin:?}",
+                (description_origin.x - content_x).abs() < 0.01,
+                "{}: the description starts at the content column's left edge: {description_origin:?}",
                 request.title
             );
             assert!(
@@ -1351,22 +1345,144 @@ mod tests {
                 "{}: the description is never truncated: {description_text:?}",
                 request.title
             );
-            if request.kind == CredentialKind::GitHub {
+            assert!(
+                (description_origin.x + description_width - (action.min_x() - ACTION_GAP)).abs()
+                    < 0.01,
+                "{}: the description wraps inside the content column, left of the action: {} vs {}",
+                request.title,
+                description_origin.x + description_width,
+                action.min_x() - ACTION_GAP
+            );
+        }
+    }
+
+    /// The card is one row of three distinct columns. The logo keeps the fixed
+    /// left gutter and is centred on the title's line box; the title and
+    /// description share the content column's left edge and width; the action
+    /// column is measured first on the right and no content reaches under it.
+    #[test]
+    fn the_card_is_a_three_column_grid_with_the_logo_centred_on_the_title_line() {
+        for base in [Theme::dark(), Theme::light()] {
+            let theme_name = base.name;
+            let app = AppContext {
+                theme: base,
+                ..AppContext::default()
+            };
+            let mut one_line = github_request();
+            one_line.description = "Connect your GitHub account to continue.".to_string();
+            let mut two_lines = github_request();
+            two_lines.description = "Access and clone GitHub repositories in remote projects. Connect your account to continue.".to_string();
+            for (label, request, satisfied) in [
+                ("github-one-line", one_line, false),
+                ("github-two-line", two_lines, false),
+                ("github-added", github_request(), true),
+                ("secret", env_request(), false),
+                ("secret-added", env_request(), true),
+            ] {
+                let name = format!("{theme_name}/{label}");
+                let mut card = CredentialCard::new(request.clone(), satisfied);
+                let commands = render_element(&mut card.finish(), vec2f(540.0, 500.0), &app);
+                let card = card_rect(&commands);
+
+                let icon = commands
+                    .iter()
+                    .find_map(|command| match command {
+                        RenderCommand::DrawIcon {
+                            origin, name, size, ..
+                        } if name == request.kind.icon() => Some((*origin, *size)),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("{name}: logo is drawn"));
+                let (title_origin, title_width) = commands
+                    .iter()
+                    .find_map(|command| match command {
+                        RenderCommand::DrawText {
+                            origin,
+                            text,
+                            max_width,
+                            ..
+                        } if text == &request.title => Some((*origin, *max_width)),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("{name}: title is drawn"));
+                let description_prefix: String = request.description.chars().take(20).collect();
+                let (description_origin, description_width) = commands
+                    .iter()
+                    .find_map(|command| match command {
+                        RenderCommand::DrawText {
+                            origin,
+                            text,
+                            max_width,
+                            ..
+                        } if text.starts_with(&description_prefix) => Some((*origin, *max_width)),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("{name}: description is drawn"));
+
+                // Column 1: the logo starts at the card's padding and is
+                // vertically centred on the title line, not on the card.
+                let logo_x = card.min_x() + PAD_X;
                 assert!(
-                    (description_origin.x + description_width - (action.min_x() - ACTION_GAP))
-                        .abs()
-                        < 0.01,
-                    "{}: the GitHub subtitle takes all width left of the pill: {} vs {}",
-                    request.title,
-                    description_origin.x + description_width,
-                    action.min_x() - ACTION_GAP
+                    (icon.0.x - logo_x).abs() < 0.01,
+                    "{name}: the logo keeps the fixed left gutter: {:?} vs {logo_x}",
+                    icon.0
                 );
-            } else {
                 assert!(
-                    (description_width - (card.width() - 2.0 * PAD_X)).abs() < 0.01,
-                    "{}: the secret description spans the full inner width: {description_width} vs {}",
-                    request.title,
-                    card.width() - 2.0 * PAD_X
+                    (icon.0.x + icon.1 - logo_x - LOGO_COLUMN_WIDTH).abs() < 0.01,
+                    "{name}: the logo fills the fixed-width first column"
+                );
+                assert!(
+                    icon.0.x + icon.1 < logo_x + LOGO_COLUMN_WIDTH + LOGO_GAP,
+                    "{name}: the content column starts after the logo column"
+                );
+                let logo_center_y = icon.0.y + icon.1 / 2.0;
+                let title_center_y = title_origin.y + TITLE_LINE / 2.0;
+                assert!(
+                    (logo_center_y - title_center_y).abs() < 0.01,
+                    "{name}: the logo centre and title line centre coincide: {logo_center_y} vs {title_center_y}"
+                );
+
+                // Column 2: both title and description start at the same left
+                // edge and wrap at the same width.
+                let content_x = logo_x + LOGO_COLUMN_WIDTH + LOGO_GAP;
+                assert!(
+                    (title_origin.x - content_x).abs() < 0.01,
+                    "{name}: the title starts the content column: {title_origin:?}"
+                );
+                assert!(
+                    (description_origin.x - content_x).abs() < 0.01,
+                    "{name}: the description starts on the title's axis: {description_origin:?}"
+                );
+                assert!(
+                    (description_width - title_width).abs() < 0.01,
+                    "{name}: title and description share the content column width: {title_width} vs {description_width}"
+                );
+
+                // Column 3: the action is its own right-hand column and the
+                // content column stops one gap before it in both states.
+                let action_x = if satisfied {
+                    commands
+                        .iter()
+                        .find_map(|command| match command {
+                            RenderCommand::DrawText { origin, text, .. }
+                                if text == request.done_label() =>
+                            {
+                                Some(origin.x)
+                            }
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| panic!("{name}: done label is drawn"))
+                } else {
+                    action_rect(&commands, &app).min_x()
+                };
+                assert!(
+                    action_x > content_x + description_width,
+                    "{name}: the action is a separate right column: {action_x} vs {}",
+                    content_x + description_width
+                );
+                assert!(
+                    (content_x + description_width - (action_x - ACTION_GAP)).abs() < 0.01,
+                    "{name}: the content column stops at the action gap"
                 );
             }
         }
@@ -1622,18 +1738,19 @@ mod tests {
             );
             let action = action_rect(&commands, &app);
             let card = card_rect(&commands);
-            let description_x = card.min_x() + PAD_X;
+            let description_x = card.min_x() + PAD_X + LOGO_COLUMN_WIDTH + LOGO_GAP;
             assert!(
-                description_x + max_width <= action.min_x() - ACTION_GAP + 0.01,
-                "{theme_name}: the subtitle stops before the pill"
+                (description_x + max_width - (action.min_x() - ACTION_GAP)).abs() < 0.01,
+                "{theme_name}: the subtitle fills the content column and stops before the pill"
             );
         }
     }
 
-    /// The multi-line secret description owns its own full-width rows below
-    /// the title/meta line, so it is never narrowed by the top-right pill.
+    /// The multi-line secret description owns the content column below the
+    /// title/meta line: it starts at the title's left edge and wraps there, not
+    /// under the logo and not through the action column.
     #[test]
-    fn the_secret_multiline_description_spans_the_full_width_under_the_title() {
+    fn the_secret_multiline_description_spans_the_content_column_under_the_title() {
         let request = env_request();
         for base in [Theme::dark(), Theme::light()] {
             let theme_name = base.name;
@@ -1646,6 +1763,7 @@ mod tests {
             let (lines, text, max_width) = description_metrics(&commands, &request, &app);
             let card_rect = card_rect(&commands);
             let action = action_rect(&commands, &app);
+            let content_x = card_rect.min_x() + PAD_X + LOGO_COLUMN_WIDTH + LOGO_GAP;
             assert!(
                 lines >= 2,
                 "{theme_name}: the secret description is multi-line: {text:?}"
@@ -1655,8 +1773,8 @@ mod tests {
                 "{theme_name}: the secret description is not truncated"
             );
             assert!(
-                (max_width - (card_rect.width() - 2.0 * PAD_X)).abs() < 0.01,
-                "{theme_name}: the description uses the full inner width: {max_width}"
+                (max_width - (action.min_x() - ACTION_GAP - content_x)).abs() < 0.01,
+                "{theme_name}: the description uses the content column width: {max_width}"
             );
             assert!(
                 (action.min_y() - (card_rect.min_y() + PAD_Y)).abs() < 0.01,
@@ -1682,7 +1800,7 @@ mod tests {
                 let card_rect = card_rect(&commands);
                 let action = action_rect(&commands, &app);
                 let (lines, text, max_width) = description_metrics(&commands, &request, &app);
-                let description_x = card_rect.min_x() + PAD_X;
+                let description_x = card_rect.min_x() + PAD_X + LOGO_COLUMN_WIDTH + LOGO_GAP;
 
                 assert!(
                     card_rect.width() <= 320.0 + 0.01,
@@ -1723,6 +1841,12 @@ mod tests {
                             (action.min_y() - (card_rect.min_y() + PAD_Y)).abs() < 0.01,
                             "{theme_name}: the narrow secret action stays top-aligned"
                         );
+                        let content_width = action.min_x() - ACTION_GAP - description_x;
+                        assert!(
+                            (description_x + max_width - (action.min_x() - ACTION_GAP)).abs()
+                                < 0.01,
+                            "{theme_name}: the narrow description stays inside the content column"
+                        );
                         let description_top = commands
                             .iter()
                             .find_map(|command| match command {
@@ -1742,8 +1866,8 @@ mod tests {
                             action.max_y()
                         );
                         assert!(
-                            (max_width - (card_rect.width() - 2.0 * PAD_X)).abs() < 0.01,
-                            "{theme_name}: the narrow secret description spans the full inner width"
+                            (max_width - content_width).abs() < 0.01,
+                            "{theme_name}: the narrow secret description stays in the content column"
                         );
                     }
                 }

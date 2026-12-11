@@ -5,10 +5,12 @@
 //!         chat-credential-cards-orange-{dark,light}.png and their
 //!         chat-credential-cards-narrow-* variants. Each frame shows the
 //!         compact GitHub card with a one-line subtitle, the GitHub card with a
-//!         two-line subtitle (pill vertically centred, subtitle taking all the
-//!         width left of it and never ellipsized), the multi-line environment
-//!         secret (top-aligned pill, description full-width below the title),
-//!         and both muted `Added` states. The default names use the purple
+//!         two-line subtitle (pill vertically centred, subtitle wrapping inside
+//!         the content column at the title's left edge and never ellipsized),
+//!         the multi-line environment secret (top-aligned pill, description in
+//!         the same content column below the title/meta), and both muted
+//!         `Added` states. The logo, content and action are three distinct
+//!         columns on every card. The default names use the purple
 //!         Appearance accent; the `-orange` pair proves the action fill follows
 //!         the chosen `custom_accent` rather than a hardcoded blue.
 
@@ -81,8 +83,8 @@ fn requested_cards() -> Vec<ToolCall> {
             r#"{"kind":"github","title":"GitHub","description":"Access and clone GitHub repositories in remote projects. Connect your account to continue."}"#,
             Some("A credential request card is now shown in the conversation."),
         ),
-        // The secret card is multi-line and keeps its top-right action; the
-        // description spans the full card width on its own rows below the title.
+        // The secret card is multi-line and keeps its top-aligned action; the
+        // description wraps inside the content column at the title's left edge.
         request(
             "env-requested",
             "request_credential",

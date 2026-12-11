@@ -519,10 +519,18 @@ impl CredentialCard {
         } else {
             app.theme.color(ColorToken::Border)
         };
+        // The environment-secret request is the reference's "grey inside"
+        // card: a raised neutral surface against the transcript. The GitHub
+        // request is the same card outline with no fill at all, so the
+        // transcript shows through and only the hairline frames it.
+        let background = match self.request.kind {
+            CredentialKind::EnvSecret => {
+                crate::elements::Fill::Solid(app.theme.color(ColorToken::SurfaceRaised))
+            }
+            CredentialKind::GitHub => crate::elements::Fill::None,
+        };
         Container::new(body)
-            .with_background(crate::elements::Fill::Solid(
-                app.theme.color(ColorToken::Surface),
-            ))
+            .with_background(background)
             .with_border(
                 Border::all(if self.focused { 2.0 } else { HAIRLINE })
                     .with_border_color(border_color),
@@ -730,6 +738,7 @@ mod tests {
     use crate::elements::EventContext;
     use crate::render::RenderCommand;
     use crate::test_util::render_element;
+    use crate::theme::Theme;
     use goble_core::harness::ToolCallStatus;
 
     fn call(name: &str, arguments: &str, result: Option<&str>) -> ToolCall {
@@ -908,6 +917,178 @@ mod tests {
             !texts.iter().any(|text| text == "Add env secret"),
             "the GitHub card uses its own action"
         );
+    }
+
+    /// The two cards share one frame — same hairline, radius, padding and
+    /// typography — but only the environment secret is filled. In dark and
+    /// light, and in both the requesting and already-added states, the secret
+    /// keeps the raised grey interior and GitHub stays transparent with only
+    /// its border on the transcript.
+    #[test]
+    fn the_secret_card_is_grey_inside_and_the_github_card_is_border_only() {
+        for theme in [Theme::dark(), Theme::light()] {
+            let app = AppContext {
+                theme,
+                ..AppContext::default()
+            };
+            let theme_name = app.theme.name;
+            for satisfied in [false, true] {
+                for (label, request) in [("secret", env_request()), ("github", github_request())] {
+                    let mut card = CredentialCard::new(request.clone(), satisfied);
+                    let commands = render_element(&mut card.finish(), vec2f(540.0, 500.0), &app);
+                    let card = card_rect(&commands);
+
+                    // One hairline, in the border token, on the standard radius.
+                    let (width, color) = card_outline(&commands, card);
+                    assert!(
+                        (width - HAIRLINE).abs() < 0.01,
+                        "{label}/{theme_name}: the card keeps a 1 pt border, got {width}"
+                    );
+                    assert_eq!(
+                        color,
+                        app.theme.color(ColorToken::Border),
+                        "{label}/{theme_name}: the inactive border is the quiet border token"
+                    );
+                    let radius = commands
+                        .iter()
+                        .find_map(|command| match command {
+                            RenderCommand::StrokeRect {
+                                rect,
+                                corner_radius,
+                                ..
+                            } if rect == &card => Some(*corner_radius),
+                            _ => None,
+                        })
+                        .unwrap();
+                    assert!(
+                        (radius - CARD_RADIUS).abs() < 0.01,
+                        "{label}/{theme_name}: the card keeps the standard radius"
+                    );
+
+                    // Only the environment secret paints the card's interior.
+                    let fills: Vec<ColorU> = commands
+                        .iter()
+                        .filter_map(|command| match command {
+                            RenderCommand::FillRect {
+                                rect,
+                                color,
+                                corner_radius,
+                            } if rect == &card && (corner_radius - CARD_RADIUS).abs() < 0.01 => {
+                                Some(*color)
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    if request.kind == CredentialKind::EnvSecret {
+                        assert_eq!(
+                            fills,
+                            vec![app.theme.color(ColorToken::SurfaceRaised)],
+                            "{label}/{theme_name}: the secret is filled with the raised grey surface"
+                        );
+                        assert_ne!(
+                            fills[0],
+                            app.theme.color(ColorToken::ContentBg),
+                            "{label}/{theme_name}: the secret interior is distinct from the transcript"
+                        );
+                    } else {
+                        assert!(
+                            fills.is_empty(),
+                            "{label}/{theme_name}: the GitHub card has no interior fill, got {fills:?}"
+                        );
+                    }
+
+                    // The same inner padding on both cards: the title starts at
+                    // the padded top, and the description at the padded left.
+                    let title_top = commands
+                        .iter()
+                        .find_map(|command| match command {
+                            RenderCommand::DrawText { origin, text, .. }
+                                if text == &request.title =>
+                            {
+                                Some(origin.y)
+                            }
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| panic!("{label}/{theme_name}: title is drawn"));
+                    assert!(
+                        (title_top - (card.min_y() + PAD_Y)).abs() < 0.01,
+                        "{label}/{theme_name}: the title starts at the card's top padding, {title_top} vs {}",
+                        card.min_y() + PAD_Y
+                    );
+                    let description_prefix: String = request.description.chars().take(20).collect();
+                    let (description_origin, description_size, description_weight) = commands
+                        .iter()
+                        .find_map(|command| match command {
+                            RenderCommand::DrawText {
+                                origin,
+                                text,
+                                font_size,
+                                font_weight,
+                                ..
+                            } if text.starts_with(&description_prefix) => {
+                                Some((*origin, *font_size, *font_weight))
+                            }
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| panic!("{label}/{theme_name}: description is drawn"));
+                    assert!(
+                        (description_origin.x - (card.min_x() + PAD_X)).abs() < 0.01,
+                        "{label}/{theme_name}: the description starts at the card's left padding"
+                    );
+                    assert!(
+                        (description_size - DESCRIPTION_SIZE).abs() < 0.01
+                            && description_weight == FontWeight::Regular,
+                        "{label}/{theme_name}: the description keeps the card's typography"
+                    );
+
+                    // The action stays the same blue primary control while the
+                    // request is open, and disappears once it is satisfied.
+                    let action_fills = commands
+                        .iter()
+                        .filter(|command| {
+                            matches!(
+                                command,
+                                RenderCommand::FillRect { color, corner_radius, .. }
+                                    if *color == app.theme.color(ColorToken::Accent)
+                                        && (*corner_radius - 8.0).abs() < 0.01
+                            )
+                        })
+                        .count();
+                    assert_eq!(
+                        action_fills,
+                        usize::from(!satisfied),
+                        "{label}/{theme_name}: the blue action is unchanged by the fill"
+                    );
+                }
+            }
+        }
+    }
+
+    fn card_rect(commands: &[RenderCommand]) -> crate::geometry::RectF {
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::StrokeRect {
+                    rect,
+                    corner_radius,
+                    ..
+                } if (*corner_radius - CARD_RADIUS).abs() < 0.01 => Some(*rect),
+                _ => None,
+            })
+            .max_by(|a, b| (a.width() * a.height()).total_cmp(&(b.width() * b.height())))
+            .expect("the credential card draws its frame")
+    }
+
+    fn card_outline(commands: &[RenderCommand], card: crate::geometry::RectF) -> (f32, ColorU) {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::StrokeRect {
+                    rect, color, width, ..
+                } if rect == &card => Some((*width, *color)),
+                _ => None,
+            })
+            .expect("the credential card draws its border")
     }
 
     #[test]

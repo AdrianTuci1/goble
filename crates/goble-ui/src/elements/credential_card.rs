@@ -71,17 +71,14 @@ impl CredentialKind {
 
     /// The label the done state shows.
     fn done_label(self) -> &'static str {
-        match self {
-            Self::EnvSecret => "Added",
-            Self::GitHub => "Connected",
-        }
+        "Added"
     }
 
     /// The request action's label.
     fn action_label(self) -> &'static str {
         match self {
             Self::EnvSecret => "Add env secret",
-            Self::GitHub => "Add GitHub",
+            Self::GitHub => "Add",
         }
     }
 }
@@ -895,7 +892,7 @@ mod tests {
         let mut card = CredentialCard::new(github_request(), false);
         let commands = render_element(&mut card.finish(), vec2f(540.0, 500.0), &app);
         let texts = texts(&commands);
-        for expected in ["GitHub", "Add GitHub"] {
+        for expected in ["GitHub", "Add"] {
             assert!(
                 texts.iter().any(|text| text == expected),
                 "draws {expected:?}: {texts:?}"
@@ -1102,7 +1099,7 @@ mod tests {
     fn done_cards_show_only_the_muted_label_in_the_second_column() {
         for (mut request, label, absent) in [
             (env_request(), "Added", "Add env secret"),
-            (github_request(), "Connected", "Add GitHub"),
+            (github_request(), "Added", "Add"),
         ] {
             request.satisfied = true;
             let app = AppContext::default();
@@ -1175,7 +1172,7 @@ mod tests {
         app.theme.custom_accent = Some(ColorU::hex(0xf97316));
         for (request, label) in [
             (env_request(), "Add env secret"),
-            (github_request(), "Add GitHub"),
+            (github_request(), "Add"),
         ] {
             let mut card = CredentialCard::new(request.clone(), false);
             let commands = render_element(&mut card.finish(), vec2f(540.0, 500.0), &app);

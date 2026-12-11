@@ -7883,8 +7883,8 @@ fn stored_credentials_switch_the_card_to_its_done_state() {
         })
         .collect();
     assert!(
-        github_texts.iter().any(|text| *text == "Connected"),
-        "the GitHub card shows Connected: {github_texts:?}"
+        github_texts.iter().any(|text| *text == "Added"),
+        "the GitHub card shows Added: {github_texts:?}"
     );
     assert!(
         github_texts.iter().any(|text| *text == "GitHub"),

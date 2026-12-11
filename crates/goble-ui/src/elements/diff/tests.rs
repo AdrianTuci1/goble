@@ -131,7 +131,7 @@ fn skipped_context_between_hunks_is_a_gap_row() {
 }
 
 #[test]
-fn renders_gutters_markers_and_theme_change_colours() {
+fn renders_gutters_and_theme_change_colours() {
     let app = AppContext::default();
     let runs = painted_diff();
     let success = app.theme.color(ColorToken::Success);
@@ -140,14 +140,8 @@ fn renders_gutters_markers_and_theme_change_colours() {
     let muted = app.theme.color(ColorToken::Muted);
 
     assert!(
-        runs.iter()
-            .any(|(run, color)| run == "+" && *color == success),
-        "an added row draws a + marker in the success colour, got {runs:?}"
-    );
-    assert!(
-        runs.iter()
-            .any(|(run, color)| run == "-" && *color == error),
-        "a removed row draws a - marker in the error colour, got {runs:?}"
+        !runs.iter().any(|(run, _)| run == "+" || run == "-"),
+        "a diff draws no +/- sign column, got {runs:?}"
     );
     assert!(
         runs.iter()
@@ -412,7 +406,10 @@ fn is_inline_and_draws_no_box() {
             );
         }
     }
-    assert!(counts.fill_rect > 0, "changed rows paint a tint and a rail");
+    assert!(
+        counts.fill_rect > 0,
+        "changed rows paint a full-width tint and a gutter fill"
+    );
     assert!(counts.draw_text > 0);
 }
 
@@ -423,6 +420,40 @@ fn empty_diff_lays_out_to_nothing() {
     let commands = render_element(&mut element, vec2f(300.0, 200.0), &app);
     assert!(commands.is_empty(), "an empty diff paints nothing");
     assert_eq!(element.size(), Some(Vector2F::zero()));
+}
+
+/// The inline transcript diff (a changed-file card's body) uses the same rule:
+/// a digit-measured narrow gutter, muted numbers, no sign column, and the code
+/// begins at the gutter's edge.
+#[test]
+fn inline_diff_uses_the_narrow_gutter_with_no_sign_gap() {
+    let app = AppContext::default();
+    let mut element: Box<dyn Element> = Box::new(Diff::new(parse_unified_diff(&sample_text())));
+    let commands = render_element(&mut element, vec2f(600.0, 400.0), &app);
+    let gutter = narrow_gutter(2);
+    assert!(gutter < 42.0, "the inline gutter is narrower than 3.5em");
+
+    let texts = text_runs(&commands);
+    assert!(
+        !texts.iter().any(|(text, _, _)| text == "+" || text == "-"),
+        "the inline diff draws no +/- column: {texts:?}"
+    );
+    let x = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { origin, text, .. } if text == "    let x = 2;" => {
+                Some(origin.x)
+            }
+            _ => None,
+        })
+        .expect("the added line is drawn");
+    assert!(
+        (x - gutter).abs() < 0.01,
+        "the inline code starts at the gutter edge {gutter}, got {x}"
+    );
+    let numbers = number_runs(&commands, gutter);
+    assert!(!numbers.is_empty(), "the inline diff numbers the body");
+    assert_one_number_column(&numbers, gutter, "inline");
 }
 
 #[test]
@@ -479,9 +510,10 @@ fn diff_spec_carries_dshs_review_changed_files_and_line_tokens() {
     assert_eq!(DiffSpec::CHANGED_FILES_FOLD, 4);
 
     assert_eq!(DiffSpec::DIFF_LINE_HEIGHT, 22.0);
-    assert_eq!(DiffSpec::gutter_width(DiffSpec::DIFF_FONT_SIZE), 42.0);
-    assert_eq!(DiffSpec::DIFF_MARKER_WIDTH, 3.0);
-    assert!((DiffSpec::sign_width(DiffSpec::DIFF_FONT_SIZE) - 14.4).abs() < 0.001);
+    // The gutter is measured from the digits plus a small pad either side; it
+    // has no fixed em width and no sign column.
+    assert_eq!(DiffSpec::DIFF_GUTTER_PAD_LEFT, 4.0);
+    assert_eq!(DiffSpec::DIFF_GUTTER_PAD_RIGHT, 6.0);
 }
 
 // ---------------------------------------------------------------------------
@@ -508,10 +540,31 @@ fn text_runs(commands: &[RenderCommand]) -> Vec<(String, ColorU, f32)> {
         .collect()
 }
 
+/// The narrow gutter the comparison measures for `digits` line-number digits:
+/// the digits' mono advance plus the two small pads.
+fn narrow_gutter(digits: u32) -> f32 {
+    use crate::platform::text_atlas::{measure_text_family, FontWeight};
+    use crate::theme::FontFamily;
+
+    let digits = "0".repeat(digits.max(1) as usize);
+    measure_text_family(
+        &digits,
+        DiffSpec::DIFF_FONT_SIZE,
+        DiffSpec::DIFF_LINE_HEIGHT_FACTOR,
+        f32::INFINITY,
+        FontWeight::Regular,
+        FontFamily::Mono,
+        false,
+    )
+    .x + DiffSpec::DIFF_GUTTER_PAD_LEFT
+        + DiffSpec::DIFF_GUTTER_PAD_RIGHT
+}
+
 /// Every line-number run a comparison draws, as `(digits, left, right)`. The
 /// right edge is what must line up: one narrow number and one wide number are
-/// both right-aligned inside the same gutter column.
-fn number_runs(commands: &[RenderCommand]) -> Vec<(String, f32, f32)> {
+/// both right-aligned inside the same gutter column. Runs at or right of the
+/// code column are code literals, not gutter numbers.
+fn number_runs(commands: &[RenderCommand], gutter: f32) -> Vec<(String, f32, f32)> {
     use crate::platform::text_atlas::{measure_text_family, FontWeight};
     use crate::theme::FontFamily;
 
@@ -521,9 +574,7 @@ fn number_runs(commands: &[RenderCommand]) -> Vec<(String, f32, f32)> {
             RenderCommand::DrawText { text, origin, .. }
                 if !text.is_empty()
                     && text.chars().all(|ch| ch.is_ascii_digit())
-                    // Only the gutter is left of the sign column; a code
-                    // literal in the body is not a line number.
-                    && origin.x < DiffSpec::gutter_width(DiffSpec::DIFF_FONT_SIZE) =>
+                    && origin.x < gutter =>
             {
                 let width = measure_text_family(
                     text,
@@ -543,9 +594,8 @@ fn number_runs(commands: &[RenderCommand]) -> Vec<(String, f32, f32)> {
 }
 
 /// Assert the runs form exactly one right-aligned gutter column.
-fn assert_one_number_column(runs: &[(String, f32, f32)], label: &str) {
-    let expected_right =
-        DiffSpec::gutter_width(DiffSpec::DIFF_FONT_SIZE) - DiffSpec::DIFF_NUMBER_PAD_RIGHT;
+fn assert_one_number_column(runs: &[(String, f32, f32)], gutter: f32, label: &str) {
+    let expected_right = gutter - DiffSpec::DIFF_GUTTER_PAD_RIGHT;
     for (text, _, right) in runs {
         assert!(
             (right - expected_right).abs() < 0.01,
@@ -564,7 +614,7 @@ fn assert_one_number_column(runs: &[(String, f32, f32)], label: &str) {
 }
 
 #[test]
-fn file_diff_view_draws_the_single_unified_gutter_markers_and_bands() {
+fn file_diff_view_draws_one_narrow_unified_gutter_and_bands() {
     let app = AppContext::default();
     let hunks = parse_unified_diff(&sample_text());
     let mut element: Box<dyn Element> = FileDiffView::new(hunks)
@@ -597,39 +647,204 @@ fn file_diff_view_draws_the_single_unified_gutter_markers_and_bands() {
         "changed rows paint the full comparison width, got {bands:?}"
     );
 
-    let markers: Vec<f32> = commands
+    let marker_fills = commands
         .iter()
-        .filter_map(|command| match command {
-            RenderCommand::FillRect { rect, color, .. }
-                if *color == app.theme.color(ColorToken::Success)
-                    || *color == app.theme.color(ColorToken::Error) =>
-            {
-                Some(rect.width())
-            }
-            _ => None,
+        .filter(|command| {
+            matches!(
+                command,
+                RenderCommand::FillRect { color, .. }
+                    if *color == app.theme.color(ColorToken::Success)
+                        || *color == app.theme.color(ColorToken::Error)
+            )
         })
-        .collect();
-    assert!(
-        markers
-            .iter()
-            .any(|width| *width == DiffSpec::DIFF_MARKER_WIDTH),
-        "a changed row paints DSH's 3 px marker, got {markers:?}"
+        .count();
+    assert_eq!(
+        marker_fills, 0,
+        "a changed row carries no success/error rail: the band and the number are the signal"
     );
 
     let texts = text_runs(&commands);
     assert!(texts
         .iter()
         .any(|(text, _, _)| text == "@@ -1,3 +1,4 @@ fn main() {"));
-    assert!(texts.iter().any(|(text, _, _)| text == "+"));
-    assert!(texts.iter().any(|(text, _, _)| text == "-"));
+    assert!(
+        !texts.iter().any(|(text, _, _)| text == "+" || text == "-"),
+        "the comparison draws no +/- sign column"
+    );
 
     // One column, numbered from the new file: context 1, removed 2 (its old
     // number in the same slot), adds 2 and 3, context 4; then hunk two 11, 11,
     // 12. There is no second gutter and no repeated pair of columns.
-    let numbers = number_runs(&commands);
+    let gutter = narrow_gutter(2);
+    assert!(gutter < 42.0, "the measured gutter is narrower than 3.5em");
+    let numbers = number_runs(&commands, gutter);
     let drawn: Vec<&str> = numbers.iter().map(|(text, _, _)| text.as_str()).collect();
     assert_eq!(drawn, ["1", "2", "2", "3", "4", "11", "11", "12"]);
-    assert_one_number_column(&numbers, "mixed hunk");
+    assert_one_number_column(&numbers, gutter, "mixed hunk");
+    assert!(
+        texts
+            .iter()
+            .any(|(text, color, _)| text == "1" && *color == app.theme.color(ColorToken::Muted)),
+        "the gutter numbers stay muted"
+    );
+}
+
+/// The old sign column is gone: the code starts exactly where the narrow
+/// gutter ends, with no blank strip where `+`/`-` used to sit.
+#[test]
+fn file_diff_view_code_starts_at_the_narrow_gutter_with_no_gap() {
+    let hunks = parse_unified_diff(&sample_text());
+    let mut element: Box<dyn Element> = FileDiffView::new(hunks).finish();
+    let commands = commands_for(&mut element, 600.0);
+    let gutter = narrow_gutter(2);
+
+    for line in ["    let x = 2;", "    let x = 1;", "fn main() {"] {
+        let x = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { origin, text, .. } if text == line => Some(origin.x),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the comparison draws {line:?}"));
+        assert!(
+            (x - gutter).abs() < 0.01,
+            "code {line:?} starts at the gutter edge {gutter}, got {x}"
+        );
+    }
+    assert!(
+        !commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawText { text, .. } if text == "+" || text == "-"
+        )),
+        "no sign glyph is drawn"
+    );
+}
+
+/// The gutter width follows the widest number in the diff, not a fixed em
+/// column; the smaller number is still right-aligned inside it.
+#[test]
+fn file_diff_view_gutter_tightens_to_the_digit_count() {
+    fn context_at(number: u32) -> Vec<Hunk> {
+        vec![Hunk {
+            old_start: number,
+            old_count: 1,
+            new_start: number,
+            new_count: 1,
+            section: String::new(),
+            lines: vec![DiffLine {
+                kind: DiffLineKind::Context,
+                old_line: Some(number),
+                new_line: Some(number),
+                text: "value".to_string(),
+            }],
+        }]
+    }
+
+    let mut one: Box<dyn Element> = FileDiffView::new(context_at(9)).finish();
+    let one_commands = commands_for(&mut one, 400.0);
+    let one_gutter = narrow_gutter(1);
+    let one_x = one_commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { origin, text, .. } if text == "value" => Some(origin.x),
+            _ => None,
+        })
+        .expect("the one-digit body text");
+    assert!((one_x - one_gutter).abs() < 0.01);
+
+    let mut four: Box<dyn Element> = FileDiffView::new(context_at(1234)).finish();
+    let four_commands = commands_for(&mut four, 400.0);
+    let four_gutter = narrow_gutter(4);
+    let four_x = four_commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { origin, text, .. } if text == "value" => Some(origin.x),
+            _ => None,
+        })
+        .expect("the four-digit body text");
+    assert!((four_x - four_gutter).abs() < 0.01);
+    assert!(
+        four_gutter > one_gutter,
+        "a four-digit gutter {four_gutter} is wider than a one-digit one {one_gutter}"
+    );
+    assert!(
+        four_gutter < 42.0,
+        "even four digits stay narrower than the old 3.5em gutter: {four_gutter}"
+    );
+    let numbers = number_runs(&four_commands, four_gutter);
+    assert_eq!(
+        numbers
+            .iter()
+            .map(|(text, _, _)| text.as_str())
+            .collect::<Vec<_>>(),
+        ["1234"]
+    );
+    assert_one_number_column(&numbers, four_gutter, "four digits");
+}
+
+/// A split comparison keeps one gutter per side, each measured from that
+/// side's numbers, and still draws no sign glyphs.
+#[test]
+fn file_diff_view_split_has_one_narrow_gutter_per_side_and_no_signs() {
+    let hunks = vec![Hunk {
+        old_start: 100,
+        old_count: 1,
+        new_start: 1,
+        new_count: 1,
+        section: String::new(),
+        lines: vec![
+            DiffLine {
+                kind: DiffLineKind::Removed,
+                old_line: Some(100),
+                new_line: None,
+                text: "old_value".to_string(),
+            },
+            DiffLine {
+                kind: DiffLineKind::Added,
+                old_line: None,
+                new_line: Some(1),
+                text: "new_value".to_string(),
+            },
+        ],
+    }];
+    let mut element: Box<dyn Element> = FileDiffView::new(hunks)
+        .with_layout(DiffLayout::Split)
+        .finish();
+    let commands = commands_for(&mut element, 600.0);
+    let width = element.size().expect("laid out").x;
+    let cell = (width - DiffSpec::DIFF_SPLIT_DIVIDER) * 0.5;
+    let old_gutter = narrow_gutter(3);
+    let new_gutter = narrow_gutter(1);
+    assert!(old_gutter > new_gutter);
+
+    let x_of = |text: &str| {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText {
+                    origin,
+                    text: drawn,
+                    ..
+                } if drawn == text => Some(origin.x),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the split draws {text:?}"))
+    };
+    assert!(
+        (x_of("old_value") - old_gutter).abs() < 0.01,
+        "the old side's code starts after its own three-digit gutter"
+    );
+    assert!(
+        (x_of("new_value") - (cell + DiffSpec::DIFF_SPLIT_DIVIDER + new_gutter)).abs() < 0.01,
+        "the new side's code starts after its own one-digit gutter"
+    );
+    assert!(
+        !commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawText { text, .. } if text == "+" || text == "-"
+        )),
+        "the split draws no sign glyph"
+    );
 }
 
 #[test]
@@ -936,10 +1151,11 @@ fn one_sided_unified_diffs_keep_the_same_single_gutter() {
             .with_language("src/panes.rs")
             .finish();
         let commands = commands_for(&mut element, 500.0);
-        let numbers = number_runs(&commands);
+        let gutter = narrow_gutter(1);
+        let numbers = number_runs(&commands, gutter);
         let drawn: Vec<&str> = numbers.iter().map(|(text, _, _)| text.as_str()).collect();
         assert_eq!(drawn, expected, "{label}: one number per body line");
-        assert_one_number_column(&numbers, label);
+        assert_one_number_column(&numbers, gutter, label);
     }
 }
 
@@ -952,10 +1168,11 @@ fn unified_gutter_does_not_shift_when_the_comparison_changes_width() {
     let mut wide: Box<dyn Element> = FileDiffView::new(hunks)
         .with_layout(DiffLayout::Unified)
         .finish();
-    let narrow_numbers = number_runs(&commands_for(&mut narrow, 360.0));
-    let wide_numbers = number_runs(&commands_for(&mut wide, 1000.0));
-    assert_one_number_column(&narrow_numbers, "narrow");
-    assert_one_number_column(&wide_numbers, "wide");
+    let gutter = narrow_gutter(2);
+    let narrow_numbers = number_runs(&commands_for(&mut narrow, 360.0), gutter);
+    let wide_numbers = number_runs(&commands_for(&mut wide, 1000.0), gutter);
+    assert_one_number_column(&narrow_numbers, gutter, "narrow");
+    assert_one_number_column(&wide_numbers, gutter, "wide");
     let right = |runs: &[(String, f32, f32)]| runs[0].2;
     assert!(
         (right(&narrow_numbers) - right(&wide_numbers)).abs() < 0.01,

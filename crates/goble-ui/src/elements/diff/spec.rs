@@ -104,14 +104,12 @@ impl DiffSpec {
     pub const DIFF_LINE_HEIGHT: f32 = 22.0;
     /// The line-height factor the text measurer takes (22 / 12).
     pub const DIFF_LINE_HEIGHT_FACTOR: f32 = Self::DIFF_LINE_HEIGHT / Self::DIFF_FONT_SIZE;
-    /// The comparison's single line-number gutter: 3.5 em. DSH tiles an old
-    /// and a new 3.5 em gutter; the review surface deliberately keeps one.
-    pub const DIFF_GUTTER_EM: f32 = 3.5;
-    pub const DIFF_SIGN_EM: f32 = 1.2;
-    /// The change marker: a 3 px inset rail at the left of the gutter.
-    pub const DIFF_MARKER_WIDTH: f32 = 3.0;
-    /// The gutter number's right padding.
-    pub const DIFF_NUMBER_PAD_RIGHT: f32 = 8.0;
+    /// The breathing room inside a line-number gutter, either side of the
+    /// digits. The gutter itself is measured from the largest number the diff
+    /// draws, so these pads — not a fixed em width — are what keep it tight to
+    /// the digit count without letting the code column move between rows.
+    pub const DIFF_GUTTER_PAD_LEFT: f32 = 4.0;
+    pub const DIFF_GUTTER_PAD_RIGHT: f32 = 6.0;
     /// The body's vertical padding: `8px 0 16px`.
     pub const DIFF_BODY_PAD_TOP: f32 = 8.0;
     pub const DIFF_BODY_PAD_BOTTOM: f32 = 16.0;
@@ -124,16 +122,6 @@ impl DiffSpec {
     pub const DIFF_TEXT_PAD_RIGHT: f32 = 16.0;
     /// The split view's divider between its two cells.
     pub const DIFF_SPLIT_DIVIDER: f32 = 0.5;
-
-    /// The width of one line-number gutter at `font_size`.
-    pub fn gutter_width(font_size: f32) -> f32 {
-        Self::DIFF_GUTTER_EM * font_size
-    }
-
-    /// The width of the sign column at `font_size`.
-    pub fn sign_width(font_size: f32) -> f32 {
-        Self::DIFF_SIGN_EM * font_size
-    }
 
     /// One comparison row's height at the default size.
     pub fn line_height() -> f32 {

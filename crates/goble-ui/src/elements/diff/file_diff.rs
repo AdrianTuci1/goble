@@ -8,20 +8,22 @@
 //! should paint. The measurements come from [`DiffSpec`], the same numbers the
 //! changed-files card uses.
 //!
-//! The unified layout draws three columns (`number | sign | text`): one
+//! The unified layout draws two columns (`number | text`): one narrow
 //! line-number gutter numbered from the new file, with a removed line carrying
 //! its old-file number in that same gutter rather than a second column. The
-//! split layout draws two equal cells, each with its own gutter.
-//! A changed line paints the theme's insert/delete band across the row, a 3 px
-//! marker at the left of its gutter, and the gutter fill behind its line
-//! number. A split cell with no line on that side paints the empty fill.
+//! split layout draws two equal cells, each with its own gutter. The gutter is
+//! measured from the diff's largest line number plus a small pad on each side;
+//! every row shares that width, so the code column never moves.
+//! A changed line paints the theme's insert/delete band across the row and the
+//! gutter fill behind its muted line number; there is no `+`/`-` marker column
+//! and no rail. A split cell with no line on that side paints the empty fill.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 
-use super::model::{header_text, DiffLine, DiffLineKind, DiffRow, Hunk, SplitDiffRow, SplitRow};
+use super::model::{header_text, DiffLine, DiffLineKind, DiffRow, Hunk, SplitDiffRow};
 use super::paint::{highlight_changed_rows, DiffHighlightSets, DiffSide, PreparedDiff};
 use super::spec::DiffSpec;
 use crate::color::ColorU;
@@ -38,7 +40,7 @@ use crate::theme::{ColorToken, FontFamily};
 /// Which of DSH's two comparison layouts to draw.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DiffLayout {
-    /// One line-number column, a sign column and the text.
+    /// One narrow line-number column and the text.
     #[default]
     Unified,
     /// Two equal cells, the old version on the left and the new on the right.
@@ -48,18 +50,13 @@ pub enum DiffLayout {
 const FONT_SIZE: f32 = DiffSpec::DIFF_FONT_SIZE;
 const LINE_HEIGHT: f32 = DiffSpec::DIFF_LINE_HEIGHT;
 const LINE_FACTOR: f32 = DiffSpec::DIFF_LINE_HEIGHT_FACTOR;
-const GUTTER_W: f32 = SyncGutter::WIDTH;
-const SIGN_W: f32 = SyncSign::WIDTH;
-
-/// `3.5em` at the comparison's 12 px mono size, kept const-foldable.
-struct SyncGutter;
-impl SyncGutter {
-    const WIDTH: f32 = 3.5 * FONT_SIZE;
-}
-/// `1.2em` at the comparison's 12 px mono size.
-struct SyncSign;
-impl SyncSign {
-    const WIDTH: f32 = 1.2 * FONT_SIZE;
+/// The narrow gutter the comparison measures from its widest line number.
+/// Stored per layout so the digits stay right-aligned and the code column is
+/// the same on every row.
+struct GutterWidths {
+    unified: f32,
+    split_old: f32,
+    split_new: f32,
 }
 
 /// One painted row's offset and height inside the comparison body.
@@ -87,6 +84,7 @@ pub struct FileDiffView {
     highlights: Rc<Vec<Option<HighlightedLine>>>,
     old_highlights: Rc<HashMap<u32, HighlightedLine>>,
     new_highlights: Rc<HashMap<u32, HighlightedLine>>,
+    gutters: GutterWidths,
     viewport: Option<Rc<RefCell<ScrollState>>>,
     row_boxes: Vec<RowBox>,
     body_height: f32,
@@ -142,6 +140,7 @@ impl FileDiffView {
         split_rows: Rc<Vec<SplitDiffRow>>,
         highlights: DiffHighlightSets,
     ) -> Self {
+        let gutters = measure_gutters(&rows, &split_rows);
         Self {
             hunks,
             layout: DiffLayout::Unified,
@@ -155,6 +154,7 @@ impl FileDiffView {
             highlights: highlights.unified,
             old_highlights: highlights.old,
             new_highlights: highlights.new,
+            gutters,
             viewport: None,
             row_boxes: Vec::new(),
             body_height: 0.0,
@@ -173,6 +173,7 @@ impl FileDiffView {
         let (old, new) = prepared.highlighted_lines();
         self.old_highlights = old;
         self.new_highlights = new;
+        self.gutters = measure_gutters(&self.rows, &self.split_rows);
         self
     }
 
@@ -352,7 +353,7 @@ impl FileDiffView {
             return f32::INFINITY;
         }
         let columns = if self.show_line_numbers {
-            GUTTER_W + SIGN_W
+            self.gutters.unified
         } else {
             0.0
         };
@@ -365,7 +366,9 @@ impl FileDiffView {
         }
         let cell = (width - DiffSpec::DIFF_SPLIT_DIVIDER) * 0.5;
         let gutter = if self.show_line_numbers {
-            GUTTER_W
+            // Both cells wrap at the wider side's pen position, so neither
+            // can overflow its own, possibly narrower, gutter.
+            self.gutters.split_old.max(self.gutters.split_new)
         } else {
             0.0
         };
@@ -414,31 +417,50 @@ impl FileDiffView {
                     })
                     .fold(0.0_f32, f32::max);
                 let columns = if self.show_line_numbers {
-                    GUTTER_W + SIGN_W
+                    self.gutters.unified
                 } else {
                     0.0
                 };
                 columns + text + DiffSpec::DIFF_TEXT_PAD_RIGHT
             }
             DiffLayout::Split => {
-                let text = self
-                    .split_rows
-                    .iter()
-                    .map(|row| match row {
-                        SplitDiffRow::Row(row) => widest_split_cell(row),
-                        SplitDiffRow::HunkHeader { .. } => line_width(&split_header_text(row)),
-                        SplitDiffRow::Gap { skipped } => {
-                            line_width(&format!("... {skipped} unchanged lines skipped"))
+                let mut left_text = 0.0_f32;
+                let mut right_text = 0.0_f32;
+                let mut header_text_width = 0.0_f32;
+                for row in self.split_rows.iter() {
+                    match row {
+                        SplitDiffRow::Row(row) => {
+                            if let Some(line) = row.left.as_ref() {
+                                left_text = left_text.max(line_width(&line.text));
+                            }
+                            if let Some(line) = row.right.as_ref() {
+                                right_text = right_text.max(line_width(&line.text));
+                            }
                         }
-                    })
-                    .fold(0.0_f32, f32::max);
-                let gutter = if self.show_line_numbers {
-                    GUTTER_W
+                        SplitDiffRow::HunkHeader { .. } => {
+                            header_text_width =
+                                header_text_width.max(line_width(&split_header_text(row)));
+                        }
+                        SplitDiffRow::Gap { skipped } => {
+                            header_text_width = header_text_width.max(line_width(&format!(
+                                "... {skipped} unchanged lines skipped"
+                            )));
+                        }
+                    }
+                }
+                let (left_gutter, right_gutter) = if self.show_line_numbers {
+                    (self.gutters.split_old, self.gutters.split_new)
                 } else {
-                    0.0
+                    (0.0, 0.0)
                 };
-                let cell = gutter + text + DiffSpec::DIFF_TEXT_PAD_RIGHT;
-                cell * 2.0 + DiffSpec::DIFF_SPLIT_DIVIDER
+                // Headers span the body, not one cell, so they only need a
+                // cell's width when they are the longest row.
+                let left_cell =
+                    left_gutter + left_text.max(header_text_width) + DiffSpec::DIFF_TEXT_PAD_RIGHT;
+                let right_cell = right_gutter
+                    + right_text.max(header_text_width)
+                    + DiffSpec::DIFF_TEXT_PAD_RIGHT;
+                left_cell.max(right_cell) * 2.0 + DiffSpec::DIFF_SPLIT_DIVIDER
             }
         }
     }
@@ -460,14 +482,6 @@ impl FileDiffView {
             app.theme.color(ColorToken::Surface)
         };
         band.mix(&toward, 0.45)
-    }
-
-    fn marker_color(kind: DiffLineKind, app: &AppContext) -> ColorU {
-        match kind {
-            DiffLineKind::Added => app.theme.color(ColorToken::Success),
-            DiffLineKind::Removed => app.theme.color(ColorToken::Error),
-            DiffLineKind::Context => app.theme.color(ColorToken::Muted),
-        }
     }
 
     fn text_color(kind: DiffLineKind, app: &AppContext) -> ColorU {
@@ -506,7 +520,7 @@ impl FileDiffView {
 
     fn draw_number(
         renderer: &mut crate::render::Renderer,
-        cell_x: f32,
+        right_x: f32,
         y: f32,
         number: u32,
         color: ColorU,
@@ -514,10 +528,7 @@ impl FileDiffView {
         let text = number.to_string();
         let width = line_width(&text);
         renderer.draw_text_with_font(
-            vec2f(
-                cell_x + GUTTER_W - DiffSpec::DIFF_NUMBER_PAD_RIGHT - width,
-                y,
-            ),
+            vec2f(right_x - width, y),
             text,
             FONT_SIZE,
             color,
@@ -597,59 +608,32 @@ impl FileDiffView {
                 Self::change_bg(kind, app),
             );
         }
-        let marker = Self::marker_color(kind, app);
-        if self.show_line_numbers {
+        let gutter_width = if self.show_line_numbers {
             let gutter = Self::gutter_fill(kind, app);
-            renderer.fill_rect(rectf(origin.x, origin.y, GUTTER_W, row_height), gutter);
-            if kind != DiffLineKind::Context {
-                renderer.fill_rect(
-                    rectf(origin.x, origin.y, DiffSpec::DIFF_MARKER_WIDTH, row_height),
-                    marker,
+            renderer.fill_rect(
+                rectf(origin.x, origin.y, self.gutters.unified, row_height),
+                gutter,
+            );
+            if let Some(number) = unified_line_number(row) {
+                // The change is carried by the row band; the number stays
+                // muted so the gutter reads as one quiet column.
+                Self::draw_number(
+                    renderer,
+                    origin.x + self.gutters.unified - DiffSpec::DIFF_GUTTER_PAD_RIGHT,
+                    origin.y,
+                    number,
+                    app.theme.color(ColorToken::Muted),
                 );
             }
-            if let Some(number) = unified_line_number(row) {
-                Self::draw_number(renderer, origin.x, origin.y, number, marker);
-            }
-        } else if kind != DiffLineKind::Context {
-            renderer.fill_rect(
-                rectf(origin.x, origin.y, DiffSpec::DIFF_MARKER_WIDTH, row_height),
-                marker,
-            );
-        }
-        let sign_x = origin.x
-            + if self.show_line_numbers {
-                GUTTER_W
-            } else {
-                0.0
-            };
-        let sign = match kind {
-            DiffLineKind::Added => "+",
-            DiffLineKind::Removed => "-",
-            DiffLineKind::Context => "",
+            self.gutters.unified
+        } else {
+            0.0
         };
-        if !sign.is_empty() {
-            let sign_width = line_width(sign);
-            renderer.draw_text_with_font(
-                vec2f(sign_x + (SIGN_W - sign_width) * 0.5, origin.y),
-                sign,
-                FONT_SIZE,
-                marker,
-                f32::INFINITY,
-                LINE_FACTOR,
-                FontWeight::Regular,
-                FontFamily::Mono,
-                false,
-            );
-        }
-        let text_x = origin.x
-            + if self.show_line_numbers {
-                GUTTER_W + SIGN_W
-            } else {
-                0.0
-            };
+        // The code starts immediately after the gutter: removing the sign
+        // column leaves no empty gap for it to sit in.
         Self::draw_text(
             renderer,
-            text_x,
+            origin.x + gutter_width,
             origin.y,
             &row.text,
             runs,
@@ -687,36 +671,35 @@ impl FileDiffView {
                 Self::change_bg(kind, app),
             );
         }
-        let marker = Self::marker_color(kind, app);
-        let text_x = if self.show_line_numbers {
-            let gutter = Self::gutter_fill(kind, app);
-            renderer.fill_rect(rectf(cell_x, y, GUTTER_W, row_height), gutter);
-            if kind != DiffLineKind::Context {
-                renderer.fill_rect(
-                    rectf(cell_x, y, DiffSpec::DIFF_MARKER_WIDTH, row_height),
-                    marker,
-                );
-            }
+        let gutter_width = if self.show_line_numbers {
+            let gutter = match side {
+                DiffSide::Old => self.gutters.split_old,
+                DiffSide::New => self.gutters.split_new,
+            };
+            renderer.fill_rect(
+                rectf(cell_x, y, gutter, row_height),
+                Self::gutter_fill(kind, app),
+            );
             let number = match side {
                 DiffSide::Old => line.old_line,
                 DiffSide::New => line.new_line,
             };
             if let Some(number) = number {
-                Self::draw_number(renderer, cell_x, y, number, marker);
-            }
-            cell_x + GUTTER_W
-        } else {
-            if kind != DiffLineKind::Context {
-                renderer.fill_rect(
-                    rectf(cell_x, y, DiffSpec::DIFF_MARKER_WIDTH, row_height),
-                    marker,
+                Self::draw_number(
+                    renderer,
+                    cell_x + gutter - DiffSpec::DIFF_GUTTER_PAD_RIGHT,
+                    y,
+                    number,
+                    app.theme.color(ColorToken::Muted),
                 );
             }
-            cell_x
+            gutter
+        } else {
+            0.0
         };
         Self::draw_text(
             renderer,
-            text_x,
+            cell_x + gutter_width,
             y,
             &line.text,
             runs,
@@ -1110,6 +1093,53 @@ fn rows_are_one_sided(rows: &[DiffRow]) -> bool {
     added != removed
 }
 
+/// The gutter width for a digit count: the measured digits plus the small
+/// left/right pads. `font` width is the same on every row, so a one-digit and a
+/// three-digit number share the column's right edge.
+fn number_gutter(digits: u32) -> f32 {
+    let digits = digits.max(1);
+    line_width(&"0".repeat(digits as usize))
+        + DiffSpec::DIFF_GUTTER_PAD_LEFT
+        + DiffSpec::DIFF_GUTTER_PAD_RIGHT
+}
+
+fn digit_count(mut n: u32) -> u32 {
+    let mut digits = 1;
+    while n >= 10 {
+        n /= 10;
+        digits += 1;
+    }
+    digits
+}
+
+fn measure_gutters(rows: &[DiffRow], split_rows: &[SplitDiffRow]) -> GutterWidths {
+    let mut unified = 1;
+    for row in rows {
+        if let DiffRow::Line(line) = row {
+            if let Some(number) = unified_line_number(line) {
+                unified = unified.max(digit_count(number));
+            }
+        }
+    }
+    let mut split_old = 1;
+    let mut split_new = 1;
+    for row in split_rows {
+        if let SplitDiffRow::Row(row) = row {
+            if let Some(number) = row.left.as_ref().and_then(|line| line.old_line) {
+                split_old = split_old.max(digit_count(number));
+            }
+            if let Some(number) = row.right.as_ref().and_then(|line| line.new_line) {
+                split_new = split_new.max(digit_count(number));
+            }
+        }
+    }
+    GutterWidths {
+        unified: number_gutter(unified),
+        split_old: number_gutter(split_old),
+        split_new: number_gutter(split_new),
+    }
+}
+
 fn line_width(text: &str) -> f32 {
     measure_text_family(
         text,
@@ -1121,14 +1151,6 @@ fn line_width(text: &str) -> f32 {
         false,
     )
     .x
-}
-
-fn widest_split_cell(row: &SplitRow) -> f32 {
-    row.left
-        .iter()
-        .chain(row.right.iter())
-        .map(|line| line_width(&line.text))
-        .fold(0.0_f32, f32::max)
 }
 
 fn split_header_text(row: &SplitDiffRow) -> String {

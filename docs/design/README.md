@@ -355,6 +355,13 @@ and the round panel menu, and a 1 px rule separates panel 1 from panel 2; tabs
 and title centre on the 44 pt bar. `review-compare-*` is the same-scale
 side-by-side; `filediff-card-collapsed-*` and `filediff-card-expanded-*` show
 the flush list and the one gutter surviving the file row's collapse and expand.
+The diff rows carry no `+`/`-` sign column (JA): the full-width add/del band and
+the muted, right-aligned gutter number are the only change signals, and the
+gutter is measured from the widest digit run plus a small 4/6 px pad. The code
+column begins at the gutter edge, so removing the signs leaves no gap.
+`filediff-no-signs-single-hunk-*` and `filediff-no-signs-multi-hunk-*` pin the
+one-digit and three-digit gutters, context/added/removed rows, hunk headers and
+the multi-hunk gap in dark and light.
 The syntax previews (`syntax-diff-{rust,typescript,python}-{dark,light}` and
 `syntax-chat-code-{dark,light}`) pin the one highlighter path: function names
 keep the theme's Function Definition colour on context, added and removed rows

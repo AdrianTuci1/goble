@@ -982,8 +982,8 @@ fn a_file_card_paints_the_added_and_removed_bands_by_default() {
         texts(&commands)
     );
     // `FileDiffView` keeps the change bands from the theme's diff colours and
-    // draws the text in the comparison's own ink; the gutter markers carry the
-    // success/error pair. The band check above is the contract this test pins.
+    // draws the text in the comparison's own ink. The band check above is the
+    // contract this test pins: there is no +/− sign and no success/error rail.
     let ink = app.theme.color(goble_ui::theme::ColorToken::Text);
     let coloured = |text: &str, color: goble_ui::color::ColorU| {
         commands.iter().any(|command| {
@@ -1001,8 +1001,8 @@ fn a_file_card_paints_the_added_and_removed_bands_by_default() {
         "the removed line is drawn in the comparison's text ink: {:?}",
         texts(&commands)
     );
-    // The green/red marker at the gutter is what tells the two apart now that
-    // the body text shares one ink.
+    // The row band alone carries the status: no success/error rail, and no
+    // `+`/`-` glyph, survives beside the muted gutter number.
     let success = app.theme.color(goble_ui::theme::ColorToken::Success);
     let error = app.theme.color(goble_ui::theme::ColorToken::Error);
     let marker = |color: goble_ui::color::ColorU| {
@@ -1010,8 +1010,15 @@ fn a_file_card_paints_the_added_and_removed_bands_by_default() {
             matches!(command, RenderCommand::FillRect { color: drawn, .. } if *drawn == color)
         })
     };
-    assert!(marker(success), "the added line keeps its success marker");
-    assert!(marker(error), "the removed line keeps its error marker");
+    assert!(!marker(success), "the added row has no success rail");
+    assert!(!marker(error), "the removed row has no error rail");
+    assert!(
+        !texts(&commands)
+            .iter()
+            .any(|text| text == "+" || text == "-"),
+        "the review card draws no sign column: {:?}",
+        texts(&commands)
+    );
     let toolbar = toolbar_y(&commands);
     let gutters: Vec<(String, Vector2F)> = commands
         .iter()

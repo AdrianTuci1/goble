@@ -537,10 +537,9 @@ pub fn header_status(app: &AppContext, file: &DiffFileDetail) -> Box<dyn Element
 const DIFF_FONT_SIZE: f32 = 12.0;
 const DIFF_LINE_HEIGHT: f32 = 1.35;
 const DIFF_ROW_HEIGHT: f32 = DIFF_FONT_SIZE * DIFF_LINE_HEIGHT;
-const DIFF_GUTTER: f32 = 34.0;
-const DIFF_SIGN: f32 = 12.0;
 const DIFF_PAD: f32 = 8.0;
-const DIFF_RAIL: f32 = 3.0;
+const DIFF_GUTTER_PAD_LEFT: f32 = 4.0;
+const DIFF_GUTTER_PAD_RIGHT: f32 = 6.0;
 
 /// One logical line of a comparison, before wrapping splits it into visual
 /// rows.
@@ -693,7 +692,7 @@ impl ReviewDiff {
         let gutter = self.gutter_width();
         let text_width = if self.wrap && width.is_finite() {
             let columns = if self.split { 2.0 } else { 1.0 };
-            ((width - DIFF_PAD * 2.0 - gutter * columns - DIFF_RAIL) / columns).max(24.0)
+            ((width - DIFF_PAD * 2.0 - gutter * columns) / columns).max(24.0)
         } else {
             f32::INFINITY
         };
@@ -727,12 +726,9 @@ impl ReviewDiff {
     }
 
     fn gutter_width(&self) -> f32 {
-        let digits = self.gutter_digits as f32;
-        if self.split {
-            digits * 7.0 + 12.0
-        } else {
-            digits * 14.0 + 12.0
-        }
+        measure_mono(&"0".repeat(self.gutter_digits.max(1) as usize))
+            + DIFF_GUTTER_PAD_LEFT
+            + DIFF_GUTTER_PAD_RIGHT
     }
 
     fn natural_width(&self) -> f32 {
@@ -748,7 +744,7 @@ impl ReviewDiff {
             }
         }
         let columns = if self.split { 2.0 } else { 1.0 };
-        DIFF_PAD * 2.0 + (self.gutter_width() + longest + DIFF_RAIL) * columns
+        DIFF_PAD * 2.0 + (self.gutter_width() + longest) * columns
     }
 
     fn row_bg(kind: DiffLineKind, app: &AppContext) -> ColorU {
@@ -759,20 +755,10 @@ impl ReviewDiff {
         }
     }
 
-    fn text_color(kind: DiffLineKind, app: &AppContext) -> ColorU {
-        match kind {
-            DiffLineKind::Added => app.theme.color(ColorToken::Success),
-            DiffLineKind::Removed => app.theme.color(ColorToken::Error),
-            DiffLineKind::Context => app.theme.color(ColorToken::Text),
-        }
-    }
-
-    fn sign(kind: DiffLineKind) -> &'static str {
-        match kind {
-            DiffLineKind::Added => "+",
-            DiffLineKind::Removed => "-",
-            DiffLineKind::Context => " ",
-        }
+    fn text_color(_kind: DiffLineKind, app: &AppContext) -> ColorU {
+        // The row band carries the change; the code keeps one ink so the
+        // syntax colours (when present) are not competing with a status hue.
+        app.theme.color(ColorToken::Text)
     }
 
     fn paint_cell(
@@ -791,43 +777,22 @@ impl ReviewDiff {
                 rectf(origin.x, y, width, DIFF_ROW_HEIGHT),
                 Self::row_bg(cell.kind, app),
             );
-            renderer.fill_rect(
-                rectf(origin.x, y, DIFF_RAIL, DIFF_ROW_HEIGHT),
-                Self::text_color(cell.kind, app),
-            );
         }
         let gutter = self.gutter_width();
         let color = Self::text_color(cell.kind, app);
         let muted = app.theme.color(ColorToken::Muted);
-        // 677: one number per visual row, whichever side is visible.
+        // 677: one number per visual row, whichever side is visible. The
+        // number is muted: the band alone says added or removed.
         if let Some(number) = visible_line_number(cell.old_no, cell.new_no, cell.kind, self.split) {
             draw_number(
                 renderer,
-                origin.x + gutter - 12.0,
+                origin.x + gutter - DIFF_GUTTER_PAD_RIGHT,
                 y,
                 number,
-                if matches!(cell.kind, DiffLineKind::Added | DiffLineKind::Removed) {
-                    color
-                } else {
-                    muted
-                },
+                muted,
             );
         }
-        let marker = Self::sign(cell.kind);
-        if marker != " " {
-            renderer.draw_text_with_font(
-                vec2f(origin.x + gutter - 2.0, y),
-                marker,
-                DIFF_FONT_SIZE,
-                color,
-                DIFF_SIGN,
-                DIFF_LINE_HEIGHT,
-                FontWeight::Regular,
-                FontFamily::Mono,
-                false,
-            );
-        }
-        let text_x = origin.x + gutter + DIFF_SIGN;
+        let text_x = origin.x + gutter;
         // The prepared highlight is keyed by the line's number on its own
         // side; a wrapped line is drawn flat because its chunks no longer line
         // up with the runs the highlighter produced for the whole line.

@@ -14,6 +14,9 @@
 //! - `file-reviewer-list` — the staged/changes rail with a selection.
 //! - `file-reviewer-{empty,staged-only,unstaged-only,both}` — the FN/FO states.
 //! - `filediff-{unified,split}-hunk` — both product comparison layouts.
+//! - `filediff-no-signs-{single,multi}-hunk` — JA: no +/- column, the
+//!   digit-measured narrow gutter, and context/added/removed rows with hunk
+//!   headers in both dark and light themes.
 //! - `filediff-card-{collapsed,expanded}` — a flush, square review file row
 //!   closed and open: no card fill, radius, gutter or outer inset, with the
 //!   real per-extension icon and a hover-only header.
@@ -200,6 +203,114 @@ fn review_hunk() -> Hunk {
         ),
         line(DiffLineKind::Context, Some(46), Some(48), "}"),
     ])
+}
+
+/// A single hunk at one-digit line numbers: the narrowest gutter the review
+/// draws, with context, removed and added rows but no +/- signs.
+fn no_signs_single_hunk() -> Hunk {
+    Hunk {
+        old_start: 8,
+        old_count: 3,
+        new_start: 8,
+        new_count: 4,
+        section: "fn build()".to_string(),
+        lines: vec![
+            line(
+                DiffLineKind::Context,
+                Some(8),
+                Some(8),
+                "    let panes = build_panes(state);",
+            ),
+            line(
+                DiffLineKind::Removed,
+                Some(9),
+                None,
+                "        draw_old(pane);",
+            ),
+            line(
+                DiffLineKind::Added,
+                None,
+                Some(9),
+                "        draw_new(pane);",
+            ),
+            line(
+                DiffLineKind::Added,
+                None,
+                Some(10),
+                "        mark_visible(&pane);",
+            ),
+            line(DiffLineKind::Context, Some(10), Some(11), "    }"),
+        ],
+    }
+}
+
+/// Two hunks at three-digit line numbers, so the measured gutter is visibly
+/// wider than the one-digit case while both stay tight to their digits.
+fn no_signs_multi_hunks() -> Vec<Hunk> {
+    vec![
+        Hunk {
+            old_start: 97,
+            old_count: 4,
+            new_start: 97,
+            new_count: 4,
+            section: "fn draw()".to_string(),
+            lines: vec![
+                line(
+                    DiffLineKind::Context,
+                    Some(97),
+                    Some(97),
+                    "    let panes = build_panes(state);",
+                ),
+                line(
+                    DiffLineKind::Removed,
+                    Some(98),
+                    None,
+                    "        draw_old(pane);",
+                ),
+                line(
+                    DiffLineKind::Added,
+                    None,
+                    Some(98),
+                    "        draw_new(pane);",
+                ),
+                line(DiffLineKind::Context, Some(99), Some(99), "    }"),
+                line(
+                    DiffLineKind::Context,
+                    Some(100),
+                    Some(100),
+                    "    layout_panes(&panes);",
+                ),
+            ],
+        },
+        Hunk {
+            old_start: 204,
+            old_count: 3,
+            new_start: 205,
+            new_count: 3,
+            section: "fn layout()".to_string(),
+            lines: vec![
+                line(
+                    DiffLineKind::Context,
+                    Some(204),
+                    Some(205),
+                    "    for pane in panes {",
+                ),
+                line(
+                    DiffLineKind::Removed,
+                    Some(205),
+                    None,
+                    "        place_legacy(pane);",
+                ),
+                line(
+                    DiffLineKind::Added,
+                    None,
+                    Some(206),
+                    "        place_reviewed(pane);",
+                ),
+                line(DiffLineKind::Context, Some(206), Some(207), "    }"),
+            ],
+        },
+    ]
 }
 
 fn add_hunk() -> Hunk {
@@ -885,6 +996,21 @@ fn hunk_scene(app: &AppContext, split: bool) -> Box<dyn Element> {
     )
 }
 
+/// JA: a comparison with no +/- sign column. The row band and the muted
+/// gutter number carry added/removed; the code starts at the gutter edge.
+fn no_signs_scene(app: &AppContext, hunks: Vec<Hunk>, note: &str) -> Box<dyn Element> {
+    reviewer_shell(
+        app,
+        &FILES,
+        Some(2),
+        false,
+        false,
+        diff_body(app, hunks, false, false, Some(note), Some("rust")),
+        false,
+    )
+}
+
+/// A Review file card: its header row, then its inline comparison when open.
 /// A Review file card: its header row, then its inline comparison when open.
 /// 1470/1471/1473: the card is flush and square — no raised fill, border,
 /// radius, gutter or outer padding. Its header is the one hover target; the
@@ -1321,6 +1447,26 @@ fn main() -> anyhow::Result<()> {
                 680.0,
             ),
             ("filediff-split-hunk", hunk_scene(&app, true), 1100.0, 680.0),
+            (
+                "filediff-no-signs-single-hunk",
+                no_signs_scene(
+                    &app,
+                    vec![no_signs_single_hunk()],
+                    "No +/- column · the narrow gutter stays tight to one digit.",
+                ),
+                1100.0,
+                560.0,
+            ),
+            (
+                "filediff-no-signs-multi-hunk",
+                no_signs_scene(
+                    &app,
+                    no_signs_multi_hunks(),
+                    "No +/- column · two hunks, a three-digit gutter, the same muted numbers.",
+                ),
+                1100.0,
+                640.0,
+            ),
             (
                 "filediff-unified-add-only",
                 one_sided_scene(&app, true, false),

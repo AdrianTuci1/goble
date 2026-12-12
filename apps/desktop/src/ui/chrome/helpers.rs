@@ -350,11 +350,14 @@ pub(super) fn side_tasks_rail(
     } else {
         let on_side = actions.on_side_tab.clone();
         for task in &tasks {
-            let icon = match task.status {
-                goble_core::harness::ToolCallStatus::Error => "circle-x",
-                goble_core::harness::ToolCallStatus::Finished => "check",
-                _ => "terminal-2",
-            };
+            // The shared marks: a running terminal, the finished terminal
+            // (its own distinct glyph) and the circled X for a failure.
+            let mark = goble_ui::elements::StatusMark::new(
+                goble_ui::elements::StatusMarkKind::for_terminal(
+                    task.is_running(),
+                    task.status == goble_core::harness::ToolCallStatus::Error,
+                ),
+            );
             let meta = match task.elapsed {
                 Some(elapsed) => format!(
                     "{} · {}",
@@ -378,12 +381,7 @@ pub(super) fn side_tasks_rail(
                 .with_main_axis_size(MainAxisSize::Max)
                 .with_cross_axis_alignment(CrossAxisAlignment::Center)
                 .with_spacing(SIDEBAR_LABEL_GAP)
-                .with_child(
-                    Icon::new(icon)
-                        .with_size(SIDEBAR_LEADING_SLOT_W)
-                        .with_theme_color(ColorToken::Muted, app)
-                        .finish(),
-                )
+                .with_child(mark.with_size(SIDEBAR_LEADING_SLOT_W).finish())
                 .with_child(
                     Expanded::new(
                         Flex::column()

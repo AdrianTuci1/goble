@@ -167,7 +167,9 @@ Icons are 24×24 vector glyphs from `crates/goble-ui/assets/icons`, drawn at
 and key chips. Stroke weight is constant across sizes; the icon name is the
 semantic id used by code (`ellipsis`, `flat-list`, `terminal`, `files`,
 `search`, `plus`, `fullscreen-enter`, `panel-left-outline`,
-`panel-right-outline`, …).
+`panel-right-outline`, …). The running-work marks are `status-terminal-running`,
+`status-terminal-finished`, `timer`, `robot`, `pause`, `status-eye` and
+`circle-x`; the active-thinking mark is the shared spinner ring, not an icon.
 
 ### Previews
 
@@ -275,9 +277,22 @@ The transcript closes a reply that still has work in flight with its running-wor
 summary (`running-summary-*`): a muted tool-row line just above the fork/usage
 row in the exact forms `1 task running`, `2 tasks and 3 subagents running`,
 `1 task and 1 subagent running` and `1 subagent running`, with no row when
-nothing runs. Hovering it opens the card list with one icon/name/status row per
-live task or subagent and a Stop at each card's trailing edge; the set covers
-every form plus the open popover, dark and light.
+nothing runs. It leads with the shared status mark for the work it counts: the
+running terminal, the robot, the stopwatch, the grey eye or the pause glyph.
+Hovering it opens the card list with exactly one row per live task or subagent —
+mark, title, elapsed clock, all vertically centred — with no second status
+line and no trailing chevron; hover draws a 1 px bordered row at the standard
+row radius/inset and never a fill band (`running-work-popover-hover-1-*`,
+`running-work-popover-hover-many-*`). The set covers every form plus the open
+popover, dark and light.
+
+The shared status-mark vocabulary (`status-marks-*`) is the real icon set used
+by the transcript summary, the popover, the side-panel subagent strip and the
+Overview menu: a running terminal and a distinct finished terminal, the
+stopwatch for timers, the robot for a subagent, the muted grey eye inside a
+circle for completed/seen work, the pause glyph for paused work and the
+circled X for failure. Only actively-thinking work paints the spinner ring, the
+same `RunningIndicator` element the turn footer uses.
 
 The transcript also carries the expandable 1 px-border cards (`chat-questions-*`,
 `chat-steps-*`, `chat-command-*`): the questions card has an "N questions"

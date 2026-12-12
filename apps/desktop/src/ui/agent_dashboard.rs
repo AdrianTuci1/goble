@@ -14,7 +14,8 @@
 use goble_ui::elements::{
     AppContext, Axis, Container, ConversationEntry, ConversationStatus, CrossAxisAlignment,
     Divider, EdgeInsets, Element, Empty, Expanded, Fill, Flex, HoverRow, Icon, KeyHandler,
-    MainAxisSize, Padding, Scrollable, Spacer, Text, TextInput, TopbarButton,
+    MainAxisSize, Padding, Scrollable, Spacer, StatusMark, StatusMarkKind, Text, TextInput,
+    TopbarButton,
 };
 use goble_ui::theme::{ColorToken, SpacingToken};
 use goble_ui::{ChatMessage, ChatMessageBubble, ChatRole};
@@ -790,9 +791,9 @@ fn schedule_row(
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(sm * 0.75)
         .with_child(
-            Text::new("↻")
-                .with_font_size(13.0)
-                .with_theme_color(status_color, app)
+            StatusMark::new(StatusMarkKind::Timer)
+                .with_size(14.0)
+                .with_color_token(status_color)
                 .finish(),
         )
         .with_child(

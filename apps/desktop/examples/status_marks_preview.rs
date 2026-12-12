@@ -1,0 +1,108 @@
+//! Headless previews of the shared status-mark vocabulary: the running and
+//! finished terminal, the stopwatch, the robot, the muted grey eye, the pause
+//! glyph, the failure ring and the actively-thinking spinner. Dark and light.
+//!
+//! Usage: cargo run -p goble-app --example status_marks_preview --no-default-features
+//! Output: /tmp/goble-work/out/status-marks-{dark,light}.png
+
+#[path = "../../../crates/goble-ui/examples/composer_preview/raster.rs"]
+mod raster;
+
+use std::path::{Path, PathBuf};
+
+use goble_ui::elements::{
+    AppContext, Container, CrossAxisAlignment, EdgeInsets, Element, Fill, Flex, MainAxisSize,
+    StatusMark, StatusMarkKind, Text,
+};
+use goble_ui::geometry::vec2f;
+use goble_ui::theme::{ColorToken, Theme};
+
+fn row(app: &AppContext, kind: StatusMarkKind, title: &str, meta: &str) -> Box<dyn Element> {
+    Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(10.0)
+        .with_child(StatusMark::new(kind).with_phase(0.0).finish())
+        .with_child(
+            Text::new(title.to_string())
+                .with_theme_color(ColorToken::Text, app)
+                .with_font_size(13.0)
+                .with_line_height(1.4)
+                .with_max_lines(1)
+                .finish(),
+        )
+        .with_child(
+            Text::new(meta.to_string())
+                .with_theme_color(ColorToken::Muted, app)
+                .with_font_size(12.0)
+                .with_line_height(1.4)
+                .with_max_lines(1)
+                .finish(),
+        )
+        .finish()
+}
+
+fn sheet(app: &AppContext) -> Box<dyn Element> {
+    let mut rows = Flex::column()
+        .with_main_axis_size(MainAxisSize::Min)
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .with_spacing(6.0);
+    for (kind, title, meta) in [
+        (StatusMarkKind::TerminalRunning, "Terminal · running", "42s"),
+        (
+            StatusMarkKind::TerminalFinished,
+            "Terminal · finished",
+            "3m 21s",
+        ),
+        (StatusMarkKind::Timer, "Timer", "1m 20s"),
+        (StatusMarkKind::SubAgent, "Subagent · running", "12s"),
+        (StatusMarkKind::Seen, "Completed · seen", "4m 12s"),
+        (StatusMarkKind::Paused, "Paused", "8s"),
+        (StatusMarkKind::Failed, "Failed", "5s"),
+        (StatusMarkKind::Thinking, "Actively thinking", "2s"),
+    ] {
+        rows = rows.with_child(row(app, kind, title, meta));
+    }
+    Container::new(
+        Flex::column()
+            .with_main_axis_size(MainAxisSize::Min)
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_spacing(10.0)
+            .with_child(
+                Text::new("Shared status marks")
+                    .with_theme_color(ColorToken::Text, app)
+                    .with_font_size(14.0)
+                    .with_line_height(1.4)
+                    .finish(),
+            )
+            .with_child(rows.finish())
+            .finish(),
+    )
+    .with_background(Fill::Solid(app.theme.color(ColorToken::SurfaceRaised)))
+    .with_border(goble_ui::elements::Border::from(
+        app.theme.color(ColorToken::Border),
+    ))
+    .with_corner_radius(10.0)
+    .with_padding(EdgeInsets::uniform(14.0))
+    .finish()
+}
+
+fn main() -> anyhow::Result<()> {
+    let dir = PathBuf::from("/tmp/goble-work/out");
+    std::fs::create_dir_all(&dir)?;
+    let assets_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../crates/goble-ui/assets")
+        .canonicalize()?;
+    let assets = raster::PreviewAssets::load(&assets_dir)?;
+    for (label, theme) in [("dark", Theme::dark()), ("light", Theme::light())] {
+        let app = AppContext {
+            theme,
+            ..AppContext::default()
+        };
+        let mut element = sheet(&app);
+        let path = dir.join(format!("status-marks-{label}.png"));
+        raster::render_element_to_png(&assets, &app, &mut element, 440.0, 380.0, 2.0, None, &path)?;
+        println!("wrote {}", path.display());
+    }
+    Ok(())
+}

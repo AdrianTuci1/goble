@@ -21,7 +21,7 @@ use crate::event::DispatchedEvent;
 use crate::geometry::Vector2F;
 use crate::theme::{ColorToken, SpacingToken};
 
-use super::{format_subagent_elapsed, SubAgentRow};
+use super::{format_subagent_elapsed, StatusMark, SubAgentRow};
 
 /// The strip's header title: DSH's 14 px announcement title over its 24 px
 /// line.
@@ -185,7 +185,6 @@ impl SubAgentPanel {
 
     fn row(&self, record: &SubAgentRow, app: &AppContext) -> Box<dyn Element> {
         let sm = app.theme.spacing_px(SpacingToken::Sm);
-        let (mark, token) = record.status_affordance();
         let family = chat_typography::chat_font(app);
         let quiet = chat_typography::chat_ink_quiet(app);
         let run = |text: String, color: ColorU| -> TextSpan {
@@ -193,10 +192,9 @@ impl SubAgentPanel {
         };
         // One wrapping flow: a description longer than the pane folds inside
         // it rather than running under the row's controls. The strip reads in
-        // DSH's process-row type: one quiet ink, the status mark keeping its
-        // own state colour.
+        // DSH's process-row type: one quiet ink, the shared status mark (robot,
+        // eye, pause or failure) keeping its own glyph.
         let line = InlineText::new(vec![
-            run(format!("{mark} "), app.theme.color(token)),
             run("Subagent".to_string(), quiet),
             run(format!(" {}", record.description), quiet),
             run(format!(" · {}", record.panel_status()), quiet),
@@ -208,6 +206,7 @@ impl SubAgentPanel {
             .with_main_axis_size(MainAxisSize::Max)
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
             .with_spacing(sm)
+            .with_child(StatusMark::for_subagent(record.status).finish())
             .with_child(Expanded::new(line).with_flex(1.0).finish());
         let model = self.model.trim();
         if !model.is_empty() {
@@ -527,15 +526,20 @@ mod tests {
             ),
         ];
         let mut panel = SubAgentPanel::new(rows, "deepseek", true);
-        let rows = row_texts(&paint(&mut panel, 900.0));
+        let commands = paint(&mut panel, 900.0);
+        let rows = row_texts(&commands);
 
         let first = rows
             .iter()
-            .find(|line| line.starts_with("◆ ") && line.contains("Subagent"))
+            .find(|line| line.starts_with("Subagent "))
             .unwrap_or_else(|| panic!("the strip draws its rows, got {rows:?}"));
         assert!(
-            first.contains("◆ Subagent Write simple slugify function · reading the schema"),
+            first.contains("Subagent Write simple slugify function · reading the schema"),
             "a running child states what it is doing, got {first:?}"
+        );
+        assert!(
+            icon_centre(&commands, "robot", 0).is_some(),
+            "a running child leads with the shared robot mark, got {rows:?}"
         );
         assert!(
             rows.iter()

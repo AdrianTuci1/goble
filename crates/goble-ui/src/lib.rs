@@ -36,13 +36,14 @@ pub use elements::{
     ReviewTabFile, ReviewTabHeader, ReviewTabState, RightPanel, RoutineItem, RunningIndicator,
     RunningWorkItem, RunningWorkKind, RunningWorkStatus, ScrollState, Scrollable, SearchInput,
     Select, SelectOption, SelectableElement, SelectionMove, Sheet, Sidebar, SidebarItem,
-    SizeConstraint, Spacer, SplitDiffRow, SplitNode, SplitRow, Stack, SubAgentPanel, SubAgentRow,
-    SubAgentRowStatus, SubAgentStatusCircle, Switch, Tab, TabBar, TerminalBlock, TerminalData,
-    TerminalFilter, TerminalLine, TerminalLineKind, TerminalStatus, Text, TextArea, TextInput,
-    ThreadListItem, ToggleButton, ToolCall, ToolDisplayMode, Toolbar, Topbar, TopbarButton,
-    TranscriptSelection, TurnActivity, TurnStatus, TurnStatusFooter, Vector2FExt, WorkDock,
-    WorkGroup, WorkKind, WorkKindCount, WorkRow, WorkSection, CHAT_RIGHT_SIDEBAR_WIDTH,
-    CONVERSATION_SIDEBAR_WIDTH, DIALOG_DEFAULT_WIDTH, SHEET_DEFAULT_WIDTH,
+    SizeConstraint, Spacer, SplitDiffRow, SplitNode, SplitRow, Stack, StatusMark, StatusMarkKind,
+    SubAgentPanel, SubAgentRow, SubAgentRowStatus, SubAgentStatusCircle, Switch, Tab, TabBar,
+    TerminalBlock, TerminalData, TerminalFilter, TerminalLine, TerminalLineKind, TerminalStatus,
+    Text, TextArea, TextInput, ThreadListItem, ToggleButton, ToolCall, ToolDisplayMode, Toolbar,
+    Topbar, TopbarButton, TranscriptSelection, TurnActivity, TurnStatus, TurnStatusFooter,
+    Vector2FExt, WorkDock, WorkGroup, WorkKind, WorkKindCount, WorkRow, WorkSection,
+    CHAT_RIGHT_SIDEBAR_WIDTH, CONVERSATION_SIDEBAR_WIDTH, DIALOG_DEFAULT_WIDTH,
+    SHEET_DEFAULT_WIDTH,
 };
 /// The model menu's data and its shared selection, next to the composer that
 /// opens it: a host builds the provider groups and hands the composer the same

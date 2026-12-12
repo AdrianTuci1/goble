@@ -26,20 +26,16 @@ impl SubAgentRowStatus {
         }
     }
 
-    /// The status bullet and its colour: S5's row affordance, owned by the
-    /// status so the transcript row, the child view's title and the work
-    /// overlay (S7) all draw the same mark for the same status rather than
-    /// each inventing one.
-    ///
-    /// The bullet is the same diamond whatever the status — a live child is not
-    /// a spinner and an ended one is not a different shape. The status is the
-    /// colour, which is also what the parent's tool row draws its own mark in.
+    /// The atlas glyph and ink the shared status mark uses for this status.
+    /// The marks are the real icon set — robot, grey eye, circled X, pause —
+    /// owned by [`super::StatusMarkKind::for_subagent`], so every surface
+    /// draws the same glyph for the same state.
     pub fn affordance(self) -> (&'static str, crate::theme::ColorToken) {
         match self {
-            Self::Running => ("◆", crate::theme::ColorToken::Warning),
-            Self::Completed => ("◆", crate::theme::ColorToken::Success),
-            Self::Failed => ("◆", crate::theme::ColorToken::Error),
-            Self::Cancelled => ("◆", crate::theme::ColorToken::Muted),
+            Self::Running => ("robot", crate::theme::ColorToken::Muted),
+            Self::Completed => ("status-eye", crate::theme::ColorToken::Muted),
+            Self::Failed => ("circle-x", crate::theme::ColorToken::Error),
+            Self::Cancelled => ("pause", crate::theme::ColorToken::Muted),
         }
     }
 }
@@ -195,39 +191,37 @@ pub fn format_elapsed(elapsed: Duration) -> String {
 }
 
 /// The small status circle the Overview's subagent roster draws at the leading
-/// edge of each row. It is deliberately smaller and quieter than the transcript
-/// row: a running child turns the shared spinner, a completed one is the
-/// filled accent dot that means "seen", a cancelled one pauses, and a failed
-/// one keeps the error ring.
+/// edge of each row. It is the shared [`StatusMark`] in the roster's own
+/// sixteen-point slot: a running child is the robot, a completed one the muted
+/// grey eye, a cancelled one the pause glyph, a failed one the circled X. The
+/// spinner belongs only to an actively-thinking turn, never to a child that is
+/// merely running.
 ///
 /// The circle lives here, beside [`SubAgentRow`], so the transcript's status
 /// vocabulary and the menu's mark cannot drift apart.
 pub struct SubAgentStatusCircle {
-    status: SubAgentRowStatus,
-    phase: f32,
+    mark: super::StatusMark,
     size: Option<crate::geometry::Vector2F>,
     origin: Option<crate::elements::Point>,
 }
 
 impl SubAgentStatusCircle {
     /// The circle's box. It matches the Overview row's leading slot, so the
-    /// title's left edge is the same whether the mark is a spinner, a dot or a
-    /// pause.
+    /// title's left edge is the same whatever the mark.
     pub const SIZE: f32 = 16.0;
 
     pub fn new(status: SubAgentRowStatus) -> Self {
         Self {
-            status,
-            phase: 0.0,
+            mark: super::StatusMark::for_subagent(status),
             size: None,
             origin: None,
         }
     }
 
-    /// The shared spinner phase, so a running child's mark turns with every
-    /// other live mark in the window.
+    /// The shared phase. The subagent marks are static; keeping the builder
+    /// lets every existing host pass its clock without changing.
     pub fn with_phase(mut self, phase: f32) -> Self {
-        self.phase = phase;
+        self.mark = self.mark.with_phase(phase);
         self
     }
 
@@ -239,11 +233,11 @@ impl SubAgentStatusCircle {
 impl crate::elements::Element for SubAgentStatusCircle {
     fn layout(
         &mut self,
-        _constraint: crate::elements::SizeConstraint,
-        _ctx: &mut crate::elements::LayoutContext,
-        _app: &crate::elements::AppContext,
+        constraint: crate::elements::SizeConstraint,
+        ctx: &mut crate::elements::LayoutContext,
+        app: &crate::elements::AppContext,
     ) -> crate::geometry::Vector2F {
-        let size = crate::geometry::vec2f(Self::SIZE, Self::SIZE);
+        let size = self.mark.layout(constraint, ctx, app);
         self.size = Some(size);
         size
     }
@@ -258,60 +252,7 @@ impl crate::elements::Element for SubAgentStatusCircle {
             origin,
             Default::default(),
         ));
-        let Some(renderer) = ctx.renderer.as_mut() else {
-            return;
-        };
-        let accent = app.theme.color(crate::theme::ColorToken::Accent);
-        let muted = app.theme.color(crate::theme::ColorToken::Muted);
-        let error = app.theme.color(crate::theme::ColorToken::Error);
-        match self.status {
-            SubAgentRowStatus::Running => {
-                // The frame the live rows use, centred in the same box.
-                let count = crate::elements::SPINNER_FRAMES.len();
-                let index = (self.phase.rem_euclid(1.0) * count as f32) as usize;
-                let frame = crate::elements::SPINNER_FRAMES[index.min(count - 1)];
-                renderer.draw_text_with_font(
-                    origin + crate::geometry::vec2f(1.0, 1.0),
-                    frame,
-                    14.0,
-                    accent,
-                    16.0,
-                    1.0,
-                    crate::platform::text_atlas::FontWeight::Regular,
-                    crate::theme::FontFamily::System,
-                    false,
-                );
-            }
-            SubAgentRowStatus::Completed => {
-                // Seen: one filled accent dot, no ring and no check.
-                renderer.fill_rounded_rect(
-                    crate::geometry::rectf(origin.x + 4.0, origin.y + 4.0, 8.0, 8.0),
-                    accent,
-                    4.0,
-                );
-            }
-            SubAgentRowStatus::Cancelled => {
-                // Paused: the two bars the plan mark uses for an active step,
-                // in the quiet ink instead of the accent.
-                renderer.fill_rect(
-                    crate::geometry::rectf(origin.x + 5.0, origin.y + 5.0, 2.0, 6.0),
-                    muted,
-                );
-                renderer.fill_rect(
-                    crate::geometry::rectf(origin.x + 9.0, origin.y + 5.0, 2.0, 6.0),
-                    muted,
-                );
-            }
-            SubAgentRowStatus::Failed => {
-                renderer.stroke_rect(
-                    crate::geometry::rectf(origin.x + 0.5, origin.y + 0.5, 15.0, 15.0),
-                    error,
-                    1.0,
-                    7.5,
-                );
-                renderer.draw_icon(origin + crate::geometry::vec2f(4.0, 4.0), "x", 8.0, error);
-            }
-        }
+        self.mark.paint(origin, ctx, app);
     }
 
     fn size(&self) -> Option<crate::geometry::Vector2F> {
@@ -330,75 +271,49 @@ mod status_circle_tests {
     use crate::geometry::vec2f;
     use crate::render::RenderCommand;
     use crate::test_util::render_element;
-    use crate::theme::ColorToken;
 
-    fn paint(status: SubAgentRowStatus) -> (Vec<RenderCommand>, crate::elements::AppContext) {
+    fn paint(status: SubAgentRowStatus) -> Vec<RenderCommand> {
         let app = crate::elements::AppContext::default();
         let mut mark = SubAgentStatusCircle::new(status).with_phase(0.0).finish();
-        let commands = render_element(&mut mark, vec2f(32.0, 32.0), &app);
-        (commands, app)
+        render_element(&mut mark, vec2f(32.0, 32.0), &app)
     }
 
-    #[test]
-    fn a_completed_child_is_a_filled_accent_dot() {
-        let (commands, app) = paint(SubAgentRowStatus::Completed);
-        let dot = commands.iter().find_map(|command| match command {
-            RenderCommand::FillRect {
-                rect,
-                color,
-                corner_radius,
-            } if (*color == app.theme.color(ColorToken::Accent)) => Some((*rect, *corner_radius)),
+    fn icon(commands: &[RenderCommand]) -> Option<&str> {
+        commands.iter().find_map(|command| match command {
+            RenderCommand::DrawIcon { name, .. } => Some(name.as_str()),
             _ => None,
-        });
-        let (rect, radius) = dot.expect("a completed child draws its accent dot");
-        assert_eq!((rect.width(), rect.height()), (8.0, 8.0));
-        assert!(radius >= 4.0, "the dot is a circle, not a square");
+        })
     }
 
     #[test]
-    fn a_cancelled_child_pauses_and_a_failed_one_keeps_its_error_ring() {
-        let (paused, _) = paint(SubAgentRowStatus::Cancelled);
-        assert_eq!(
-            paused
-                .iter()
-                .filter(|command| matches!(
-                    command,
-                    RenderCommand::FillRect { rect, .. }
-                        if rect.width() == 2.0 && rect.height() == 6.0
-                ))
-                .count(),
-            2,
-            "cancelled is the two pause bars"
-        );
-        let (failed, app) = paint(SubAgentRowStatus::Failed);
+    fn a_completed_child_is_the_muted_grey_eye_not_a_dot_or_check() {
+        let commands = paint(SubAgentRowStatus::Completed);
+        assert_eq!(icon(&commands), Some("status-eye"));
         assert!(
-            failed.iter().any(|command| matches!(
+            !commands.iter().any(|command| matches!(
                 command,
-                RenderCommand::StrokeRect { color, .. } if *color == app.theme.color(ColorToken::Error)
+                RenderCommand::FillRect { rect, .. }
+                    if rect.width() == 8.0 && rect.height() == 8.0
             )),
-            "failed keeps an error ring"
-        );
-        assert!(
-            failed.iter().any(
-                |command| matches!(command, RenderCommand::DrawIcon { name, .. } if name == "x")
-            ),
-            "failed puts the x inside the ring"
+            "the old filled accent dot is gone"
         );
     }
 
     #[test]
-    fn a_running_child_turns_the_shared_spinner() {
-        let (commands, app) = paint(SubAgentRowStatus::Running);
-        let frame = commands.iter().find_map(|command| match command {
-            RenderCommand::DrawText { text, color, .. }
-                if crate::elements::SPINNER_FRAMES.contains(&text.as_str()) =>
-            {
-                Some((text.clone(), *color))
-            }
-            _ => None,
-        });
-        let (frame, color) = frame.expect("a running child draws a spinner frame");
-        assert_eq!(frame, "◐");
-        assert_eq!(color, app.theme.color(ColorToken::Accent));
+    fn a_cancelled_child_pauses_and_a_failed_one_keeps_the_circled_x() {
+        assert_eq!(icon(&paint(SubAgentRowStatus::Cancelled)), Some("pause"));
+        assert_eq!(icon(&paint(SubAgentRowStatus::Failed)), Some("circle-x"));
+    }
+
+    #[test]
+    fn a_running_child_is_the_robot_not_the_thinking_spinner() {
+        let commands = paint(SubAgentRowStatus::Running);
+        assert_eq!(icon(&commands), Some("robot"));
+        assert!(
+            !commands
+                .iter()
+                .any(|command| matches!(command, RenderCommand::DrawText { .. })),
+            "a running child draws no spinner frame: {commands:?}"
+        );
     }
 }

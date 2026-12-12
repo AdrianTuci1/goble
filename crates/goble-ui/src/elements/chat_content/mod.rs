@@ -18,6 +18,7 @@ mod fragment;
 mod message;
 mod plan;
 mod running_work;
+mod status_mark;
 mod sub_agent;
 mod sub_agent_panel;
 #[cfg(test)]
@@ -40,6 +41,7 @@ pub use running_work::{
     summary_label, RunningWorkItem, RunningWorkKind, RunningWorkPanelState, RunningWorkStatus,
     RunningWorkSummary,
 };
+pub use status_mark::{StatusMark, StatusMarkKind};
 pub use sub_agent::{format_elapsed, SubAgentRow, SubAgentRowStatus, SubAgentStatusCircle};
 pub use sub_agent_panel::SubAgentPanel;
 pub use tool_call::{tool_fold_key, ToolCall, ToolDisplayMode};

@@ -1,6 +1,8 @@
+use crate::color::ColorU;
 use crate::elements::{AppContext, Element, LayoutContext, PaintContext, Point, SizeConstraint};
 use crate::geometry::{vec2f, Vector2F};
 use crate::platform::text_atlas::FontWeight;
+use crate::render::Renderer;
 use crate::theme::{ColorToken, FontFamily};
 
 /// The spinner's frames: the circle quadrants a running tool call already uses
@@ -83,44 +85,10 @@ impl Element for RunningIndicator {
             return;
         }
         let color = app.theme.color(self.color);
-        let (r, g, b, _) = (color.r, color.g, color.b, color.a);
         let Some(renderer) = ctx.renderer.as_mut() else {
             return;
         };
-        // DSH's ongoing state is a 24-unit ring: a quiet full track at 25%
-        // opacity and a centred 2-unit arc whose dash breathes 12→24→12 while
-        // the whole glyph rotates once every 1.5 s. Draw it as small round
-        // segments (the renderer has no arc primitive).
-        let unit = size.y / 24.0;
-        let centre = vec2f(origin.x + size.x / 2.0, origin.y + size.y / 2.0);
-        let radius = 9.5 * unit;
-        let stroke = (2.0 * unit).max(0.8);
-        let track = crate::color::ColorU::new(r, g, b, 64);
-        let segments = 72usize;
-        for index in 0..segments {
-            let angle = std::f32::consts::TAU * index as f32 / segments as f32;
-            let point = vec2f(
-                centre.x + radius * angle.cos() - stroke / 2.0,
-                centre.y + radius * angle.sin() - stroke / 2.0,
-            );
-            renderer.fill_rect(crate::geometry::rectf(point.x, point.y, stroke, stroke), track);
-        }
-        // Spin and dash breathe with the supplied phase (one 1.5 s period).
-        let rotation = self.phase.rem_euclid(1.0) * std::f32::consts::TAU;
-        let breath = (1.0 - (self.phase.rem_euclid(1.0) * std::f32::consts::TAU).cos()) / 2.0;
-        let dash_units = 12.0 + 12.0 * breath;
-        let circumference = std::f32::consts::TAU * 9.5;
-        let sweep = (dash_units / circumference).clamp(0.0, 1.0) * std::f32::consts::TAU;
-        let start = rotation - std::f32::consts::FRAC_PI_2;
-        let steps = ((sweep / std::f32::consts::TAU) * segments as f32).ceil().max(2.0) as usize;
-        for index in 0..steps {
-            let angle = start + sweep * index as f32 / steps as f32;
-            let point = vec2f(
-                centre.x + radius * angle.cos() - stroke / 2.0,
-                centre.y + radius * angle.sin() - stroke / 2.0,
-            );
-            renderer.fill_rect(crate::geometry::rectf(point.x, point.y, stroke, stroke), color);
-        }
+        paint_spinner(renderer, origin, size, self.phase, color);
     }
 
     fn size(&self) -> Option<Vector2F> {
@@ -135,6 +103,63 @@ impl Element for RunningIndicator {
         // The spinner's frame advances with the app's clock; keep the frame
         // loop running while one is visible.
         true
+    }
+}
+
+/// Paint one spinner ring at `origin`. Shared by [`RunningIndicator`] and the
+/// running-work status marks so "actively thinking" is one element everywhere:
+/// a quiet full track at 25% opacity and a centred rotating arc whose dash
+/// breathes 12→24→12.
+pub(crate) fn paint_spinner(
+    renderer: &mut Renderer,
+    origin: Vector2F,
+    size: Vector2F,
+    phase: f32,
+    color: ColorU,
+) {
+    if size.x <= 0.0 || size.y <= 0.0 {
+        return;
+    }
+    let (r, g, b, _) = (color.r, color.g, color.b, color.a);
+    // DSH's ongoing state is a 24-unit ring. Draw it as small round segments
+    // (the renderer has no arc primitive).
+    let unit = size.y / 24.0;
+    let centre = vec2f(origin.x + size.x / 2.0, origin.y + size.y / 2.0);
+    let radius = 9.5 * unit;
+    let stroke = (2.0 * unit).max(0.8);
+    let track = ColorU::new(r, g, b, 64);
+    let segments = 72usize;
+    for index in 0..segments {
+        let angle = std::f32::consts::TAU * index as f32 / segments as f32;
+        let point = vec2f(
+            centre.x + radius * angle.cos() - stroke / 2.0,
+            centre.y + radius * angle.sin() - stroke / 2.0,
+        );
+        renderer.fill_rect(
+            crate::geometry::rectf(point.x, point.y, stroke, stroke),
+            track,
+        );
+    }
+    // Spin and dash breathe with the supplied phase (one 1.5 s period).
+    let rotation = phase.rem_euclid(1.0) * std::f32::consts::TAU;
+    let breath = (1.0 - (phase.rem_euclid(1.0) * std::f32::consts::TAU).cos()) / 2.0;
+    let dash_units = 12.0 + 12.0 * breath;
+    let circumference = std::f32::consts::TAU * 9.5;
+    let sweep = (dash_units / circumference).clamp(0.0, 1.0) * std::f32::consts::TAU;
+    let start = rotation - std::f32::consts::FRAC_PI_2;
+    let steps = ((sweep / std::f32::consts::TAU) * segments as f32)
+        .ceil()
+        .max(2.0) as usize;
+    for index in 0..steps {
+        let angle = start + sweep * index as f32 / steps as f32;
+        let point = vec2f(
+            centre.x + radius * angle.cos() - stroke / 2.0,
+            centre.y + radius * angle.sin() - stroke / 2.0,
+        );
+        renderer.fill_rect(
+            crate::geometry::rectf(point.x, point.y, stroke, stroke),
+            color,
+        );
     }
 }
 

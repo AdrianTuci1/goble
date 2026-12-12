@@ -34,17 +34,14 @@ pub(crate) fn build_sub_agent_child_view(
 ) -> Box<dyn Element> {
     let sm = app.theme.spacing_px(SpacingToken::Sm);
     let md = app.theme.spacing_px(SpacingToken::Md);
-    // The title's status mark is the transcript card's own mark, so the row and
-    // the view it enters agree on what each status looks like. A running child
-    // turns, the way grok-build's takeover frame does; an ended one settles
-    // into its status colour.
-    let running = child.row.as_ref().is_some_and(|row| row.is_running());
-    let (bullet, bullet_color) = match &child.row {
-        Some(row) if running => (spinner_frame(session.work_dock_phase), ColorToken::Warning),
-        Some(row) => row.status_affordance(),
+    // The title's status mark is the shared one, so the row and the view it
+    // enters agree on what each status looks like: a running child is the
+    // robot, a completed one the grey eye, a paused one the pause glyph.
+    let mark = match &child.row {
+        Some(row) => goble_ui::elements::StatusMark::for_subagent(row.status),
         // A child whose live record the pane no longer holds still has its
-        // conversation. The mark is the one every status draws.
-        None => ("◆", ColorToken::Muted),
+        // conversation; the settled eye is the honest seen mark.
+        None => goble_ui::elements::StatusMark::new(goble_ui::elements::StatusMarkKind::Seen),
     };
     let (subject, status) = match &child.row {
         // The title names the child by its type and the description the parent
@@ -78,12 +75,7 @@ pub(crate) fn build_sub_agent_child_view(
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(sm)
-        .with_child(
-            Text::new(bullet)
-                .with_theme_color(bullet_color, app)
-                .with_font_size(12.0)
-                .finish(),
-        )
+        .with_child(mark.finish())
         .with_child(
             Text::new(subject)
                 .with_theme_color(ColorToken::Text, app)
@@ -225,12 +217,4 @@ pub(crate) fn build_sub_agent_child_view(
         view = view.without_composer();
     }
     view.finish()
-}
-
-/// The spinner glyph the takeover frame draws for `phase`, the same frames the
-/// pane's dock and the turn footer use.
-fn spinner_frame(phase: f32) -> &'static str {
-    let count = goble_ui::elements::SPINNER_FRAMES.len();
-    let index = (phase.rem_euclid(1.0) * count as f32) as usize;
-    goble_ui::elements::SPINNER_FRAMES[index.min(count - 1)]
 }

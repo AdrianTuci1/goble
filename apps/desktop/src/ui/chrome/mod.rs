@@ -21,8 +21,8 @@ use goble_ui::elements::{
     Divider, EdgeInsets, Element, Empty, EventContext, Expanded, Fill, Flex, HoverRow, Icon,
     KeyHandler, LayoutContext, MainAxisAlignment, MainAxisSize, MenuId, MenuPointer, Padding,
     PaintContext, Point, PopupMenu, PopupMenuItem, PopupMenuPosition, ScrollState, Scrollable,
-    SearchInput, SizeConstraint, Spacer, Stack, Text, TextInput, Tooltip, TooltipPosition,
-    TopbarButton,
+    SearchInput, SizeConstraint, Spacer, Stack, StatusMark, StatusMarkKind, Text, TextInput,
+    Tooltip, TooltipPosition, TopbarButton,
 };
 use goble_ui::event::{DispatchedEvent, BUTTON_PRIMARY};
 use goble_ui::geometry::{rectf, vec2f, PointF, RectF, Size2F, Vector2F};
@@ -1054,43 +1054,34 @@ fn build_overview_content(
         sections = sections.with_child(block);
     }
 
-    // 639/1423: the active pane's actual running tasks, on the same card
-    // anatomy and with a "See all" that opens every task in the section page.
+    // 639/1423: the active pane's background tasks — the live run plus the
+    // finished history the rail keeps — on the same card anatomy and with a
+    // "See all" that opens every task in the section page. The leading mark is
+    // the shared status mark: a running terminal, the distinct finished
+    // terminal, or the circled X for a failure.
     let tasks: Vec<_> = state
-        .pane_live_work
+        .pane_background_tasks
         .get(&active)
-        .map(|items| {
-            items
-                .iter()
-                .filter(|item| item.kind == crate::state::PaneWorkKind::Task)
-                .collect()
-        })
+        .cloned()
         .unwrap_or_default();
     if state.overview_section_enabled("Background Tasks") && !tasks.is_empty() {
         let total = tasks.len();
         let first = if total <= 4 { 0 } else { total - 4 };
         let mut rows: Vec<Box<dyn Element>> = Vec::new();
         for task in &tasks[first..] {
-            let text = task.description.to_ascii_lowercase();
-            // 615: the running task uses the terminal-2 glyph with a blinking
-            // cursor bar; a failed command uses circle-x; an elapsed/timed task
-            // shows the timer glyph.
-            let icon = if text.contains("fail") || text.contains("error") {
-                "circle-x"
-            } else if text.contains("elapsed") || text.contains("timed") {
-                "timer"
-            } else {
-                "terminal-2"
-            };
             let label = if task.description.trim().is_empty() {
                 "Background task"
             } else {
                 task.description.as_str()
             };
             let on_side_tab = on_side_tab.clone();
-            rows.push(overview_icon_card(
+            let mark = StatusMark::new(StatusMarkKind::for_terminal(
+                task.is_running(),
+                task.status == goble_core::harness::ToolCallStatus::Error,
+            ));
+            rows.push(overview_icon_card_with_leading(
                 app,
-                icon,
+                mark.finish(),
                 label.to_string(),
                 None,
                 false,

@@ -18,6 +18,7 @@ use std::time::Duration;
 use goble_core::llm::TokenUsage;
 use goble_ui::elements::{AppContext, Element, HoverChipLayer, Stack};
 use goble_ui::geometry::vec2f;
+use goble_ui::render::RenderCommand;
 use goble_ui::theme::Theme;
 use goble_ui::{
     ChatFragment, ChatMessage, ChatRole, ChatView, RunningWorkItem, RunningWorkKind,
@@ -167,6 +168,25 @@ fn popover(items: Vec<RunningWorkItem>) -> Box<dyn Element> {
         .finish()
 }
 
+/// The pointer position over `title`'s popover row, so a hover preview paints
+/// the row's one-pixel border rather than the resting state.
+fn row_cursor(
+    element: &mut Box<dyn Element>,
+    app: &AppContext,
+    canvas: goble_ui::geometry::Vector2F,
+    title: &str,
+) -> goble_ui::geometry::Vector2F {
+    let commands = raster::render_commands(element, canvas, app);
+    let origin = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. } if text == title => Some(*origin),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("the popover draws the row {title:?}"));
+    origin + vec2f(24.0, 5.0)
+}
+
 fn main() -> anyhow::Result<()> {
     let dir = PathBuf::from("/tmp/goble-work/out");
     std::fs::create_dir_all(&dir)?;
@@ -226,6 +246,30 @@ fn main() -> anyhow::Result<()> {
                 920.0,
                 620.0,
                 2.0,
+                None,
+                &path,
+            )?;
+            println!("wrote {}", path.display());
+        }
+
+        // The popover hover: one row and many rows, so the bordered row and
+        // its no-fill band are visible dark and light.
+        for (form, list, title) in [
+            ("1", items(1, 0), "Run cargo test -p goble-ui"),
+            ("many", items(3, 3), "Run cargo test -p goble-app"),
+        ] {
+            app.set_window_size(vec2f(920.0, 620.0));
+            let mut element = popover(list);
+            let cursor = row_cursor(&mut element, &app, vec2f(920.0, 620.0), title);
+            let path = dir.join(format!("running-work-popover-hover-{form}-{label}.png"));
+            raster::render_element_to_png_at(
+                &assets,
+                &app,
+                &mut element,
+                920.0,
+                620.0,
+                2.0,
+                cursor,
                 None,
                 &path,
             )?;

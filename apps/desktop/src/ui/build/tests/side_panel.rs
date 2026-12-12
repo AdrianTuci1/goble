@@ -2041,8 +2041,8 @@ fn terminal_rail_states_that_no_background_task_has_run() {
 
 /// 1835/1836: a subagent opens in its OWN side-panel tab, not a pane takeover.
 /// The tab wears the robot mark in the topbar; before it is opened, the
-/// Overview roster draws the same child's small live status circle (the running
-/// spinner) instead of a generic card icon.
+/// Overview roster draws the same child's shared status mark (the robot while
+/// it runs, never the thinking spinner) instead of a generic card icon.
 #[test]
 fn a_subagent_opens_its_robot_tab_and_the_overview_shows_its_status_circle() {
     let app = AppContext::default();
@@ -2073,8 +2073,8 @@ fn a_subagent_opens_its_robot_tab_and_the_overview_shows_its_status_circle() {
         });
     }
 
-    // The Overview's same entry carries the live spinner circle, not the old
-    // static card glyph.
+    // The Overview's same entry carries the shared robot mark, not the old
+    // static card glyph and not the thinking spinner.
     let overview = render_element(&mut root, window(), &app);
     let overview_texts: Vec<String> = overview
         .iter()
@@ -2090,10 +2090,17 @@ fn a_subagent_opens_its_robot_tab_and_the_overview_shows_its_status_circle() {
         "the Overview lists the child: {overview_texts:?}"
     );
     assert!(
-        overview_texts
+        overview.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawIcon { name, .. } if name == "robot"
+        )),
+        "a running child's Overview entry draws the robot mark: {overview_texts:?}"
+    );
+    assert!(
+        !overview_texts
             .iter()
             .any(|text| goble_ui::elements::SPINNER_FRAMES.contains(&text.as_str())),
-        "a running child's Overview entry draws the spinner circle: {overview_texts:?}"
+        "a running child is not actively thinking: no spinner: {overview_texts:?}"
     );
 
     state.borrow_mut().open_side_sub_agent("conv-child-1", None);

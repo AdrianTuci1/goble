@@ -1301,14 +1301,9 @@ pub(super) fn build_overview_popover_content(
     }
 
     let tasks: Vec<_> = state
-        .pane_live_work
+        .pane_background_tasks
         .get(&active)
-        .map(|items| {
-            items
-                .iter()
-                .filter(|item| item.kind == crate::state::PaneWorkKind::Task)
-                .collect()
-        })
+        .cloned()
         .unwrap_or_default();
     if state.overview_section_enabled("Background Tasks") && !tasks.is_empty() {
         let collapsed = section_collapsed(state, OVERVIEW_TASKS_KEY);
@@ -1318,27 +1313,23 @@ pub(super) fn build_overview_popover_content(
         let mut row_actions = Vec::new();
         if !collapsed {
             for task in &tasks[first..] {
-                let text = task.description.to_ascii_lowercase();
-                let icon = if text.contains("fail") || text.contains("error") {
-                    "circle-x"
-                } else if text.contains("elapsed") || text.contains("timed") {
-                    "timer"
-                } else {
-                    "terminal-2"
-                };
                 let label = if task.description.trim().is_empty() {
                     "Background task"
                 } else {
                     task.description.as_str()
                 };
+                let running = task.is_running();
+                let failed = task.status == goble_core::harness::ToolCallStatus::Error;
                 let on_side_tab = actions.on_side_tab.clone();
                 let run: Rc<RefCell<dyn FnMut()>> = Rc::new(RefCell::new(move || {
                     (on_side_tab.borrow_mut())(SideTabAction::Add(SideTabKind::TaskOutput))
                 }));
                 let selected = Some(flat.len() + row_actions.len() + 1) == highlight;
-                let (row, action) = overview_action_card(
+                let (row, action) = overview_action_card_with(
                     app,
-                    icon,
+                    move |_app| {
+                        StatusMark::new(StatusMarkKind::for_terminal(running, failed)).finish()
+                    },
                     label,
                     None,
                     selected,

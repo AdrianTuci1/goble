@@ -492,6 +492,60 @@ fn handle(
                 vec![fields::reset_op(&path)],
             );
         }
+        SettingsAction::SaveSubagentLimits {
+            max_depth,
+            parallelism,
+        } => {
+            let Some(desktop) = desktop else {
+                state.plugins_page.borrow().set_limits_error(
+                    "This build has no desktop service, so the limits were not saved.".into(),
+                );
+                no_service(state);
+                return;
+            };
+            let ops = vec![
+                ConfigOp::set(
+                    &["app", "max_subagent_depth"],
+                    ConfigValue::Int(i64::from(max_depth)),
+                ),
+                ConfigOp::set(
+                    &["app", "subagent_parallelism"],
+                    ConfigValue::Int(i64::from(parallelism)),
+                ),
+            ];
+            match write_ops_result(state, desktop, ConfigFile::Config, ops) {
+                Ok(_) => state.plugins_page.borrow().mark_limits_saved(
+                    max_depth,
+                    parallelism,
+                    format!("Saved to config.toml: depth {max_depth}, parallelism {parallelism}."),
+                ),
+                Err(error) => state.plugins_page.borrow().set_limits_error(error.notice()),
+            }
+        }
+        SettingsAction::ResetSubagentLimits => {
+            let Some(desktop) = desktop else {
+                state.plugins_page.borrow().set_limits_error(
+                    "This build has no desktop service, so the defaults were not written.".into(),
+                );
+                no_service(state);
+                return;
+            };
+            match write_ops_result(
+                state,
+                desktop,
+                ConfigFile::Config,
+                vec![
+                    ConfigOp::unset(&["app", "max_subagent_depth"]),
+                    ConfigOp::unset(&["app", "subagent_parallelism"]),
+                ],
+            ) {
+                Ok(_) => state
+                    .plugins_page
+                    .borrow()
+                    .mark_limits_reset("Reset to the defaults: depth 1, parallelism 8.".into()),
+                Err(error) => state.plugins_page.borrow().set_limits_error(error.notice()),
+            }
+        }
         SettingsAction::ResetThemeColours => {
             let Some(desktop) = desktop else {
                 no_service(state);
@@ -2066,17 +2120,33 @@ fn write_ops(
     file: ConfigFile,
     ops: Vec<ConfigOp>,
 ) {
+    let _ = write_ops_result(state, desktop, file, ops);
+}
+
+/// The write path with its outcome returned, for a surface that shows the
+/// service's own sentence (Plugins → Subagent limits) instead of the settings
+/// page's generic notice.
+fn write_ops_result(
+    state: &mut UiState,
+    desktop: &Arc<DesktopState>,
+    file: ConfigFile,
+    ops: Vec<ConfigOp>,
+) -> Result<goble_core::config::ConfigView, ConfigError> {
     let expected = state.settings.revision(file);
     match desktop.apply_setting_ops(file, &ops, expected.as_ref()) {
         Ok(view) => {
-            state.adopt_settings_view(view);
+            state.adopt_settings_view(view.clone());
             state.settings.set_status(
                 StatusKind::Success,
                 format!("Saved to {}.", file.file_name()),
             );
             state.refresh_settings_all(desktop);
+            Ok(view)
         }
-        Err(error) => write_error(state, desktop, error),
+        Err(error) => {
+            write_error(state, desktop, error.clone());
+            Err(error)
+        }
     }
 }
 

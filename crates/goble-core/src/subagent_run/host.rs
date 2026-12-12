@@ -11,7 +11,7 @@ use crate::llm::LlmProvider;
 use crate::mcp_manager::McpManager;
 use crate::protocol::DesktopMessage;
 use crate::store::Store;
-use crate::subagent::SubAgentRecord;
+use crate::subagent::{SubAgentRecord, SubagentLimits};
 use crate::worker::WorkerId;
 
 use super::cancel::ChildCancel;
@@ -49,6 +49,10 @@ pub(crate) struct SubAgentHost {
     pub(crate) registry: SubAgentRegistry,
     pub(crate) parent_cancel: Arc<AtomicBool>,
     pub(crate) foreground_wait: Duration,
+    /// The recursion-depth bound the spawn tool and child tool set enforce.
+    pub(crate) max_depth: u32,
+    /// The maximum number of live children the registry accepts.
+    pub(crate) max_parallel: u32,
 }
 
 impl SubAgentHost {
@@ -57,19 +61,36 @@ impl SubAgentHost {
         self.foreground_wait
     }
 
+    /// Whether another child may be registered right now. The spawn tool checks
+    /// this before creating a child chat; [`Self::spawn_child`] re-checks under
+    /// the registry lock, so the limit wins even if two spawns race.
+    pub(crate) fn has_parallel_capacity(&self) -> bool {
+        self.registry.running_count() < self.max_parallel.max(1)
+    }
+
     /// Register the child, put its loop on a task and hand back the terminal
     /// record. The receiver is what a foreground awaiter waits on; a background
-    /// spawn drops it and the child keeps running to its terminal status.
+    /// spawn drops it and the child keeps running to its terminal status. The
+    /// spawn is refused when the registry is already at the parallelism limit.
     pub(crate) fn spawn_child(
         &self,
         mut record: SubAgentRecord,
         provider: &str,
         model: &str,
         web_search: &WebSearchConfig,
-    ) -> oneshot::Receiver<SubAgentRecord> {
+    ) -> Result<oneshot::Receiver<SubAgentRecord>> {
         record.begin_running();
         let cancel = ChildCancel::new(Arc::clone(&self.parent_cancel));
-        self.registry.register(record.clone(), cancel.clone());
+        if !self
+            .registry
+            .try_register(record.clone(), cancel.clone(), self.max_parallel)
+        {
+            anyhow::bail!(
+                "sub-agent parallelism limit reached: {} already running (limit {})",
+                self.registry.running_count(),
+                self.max_parallel
+            );
+        }
         let deps = ChildDeps {
             host: self.clone(),
             provider: provider.to_string(),
@@ -79,6 +100,6 @@ impl SubAgentHost {
         };
         let (sender, receiver) = oneshot::channel();
         tokio::spawn(run_child_task(record, deps, sender));
-        receiver
+        Ok(receiver)
     }
 }

@@ -103,6 +103,7 @@ impl DesktopState {
             .with_model(&model_name)
             .with_auto_approve(self.get_auto_approve())
             .with_web_search(self.get_web_search_setting())
+            .with_subagent_limits(self.config().subagent_limits())
             .with_runner(runner)
             .with_id(harness_id.clone());
         // A workflow's turns belong to the workflow, not to the project the app

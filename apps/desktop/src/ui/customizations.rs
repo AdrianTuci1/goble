@@ -23,10 +23,14 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use goble_ui::elements::interactive::{handle_mouse_event, InteractiveState};
+use goble_ui::elements::settings::{
+    SettingsButton, SettingsRow, SettingsRowStatus, SettingsRowStatusKind, SettingsSection,
+    SettingsTextField,
+};
 use goble_ui::elements::text::measure_text;
 use goble_ui::elements::{
     AppContext, Border, Button, ButtonVariant, ConstrainedBox, Container, CrossAxisAlignment,
-    EdgeInsets, Element, EventContext, Fill, Flex, HoverRow, Icon, LayoutContext,
+    EdgeInsets, Element, EventContext, Fill, Flex, HoverRow, Icon, KeyHandler, LayoutContext,
     MainAxisAlignment, MainAxisSize, PaintContext, Point, PopupMenu, PopupMenuItem,
     PopupMenuPosition, PopupMenuStyle, Rect, ScrollState, Scrollable, SizeConstraint, Spacer, Text,
     TopbarButton, Wrap,
@@ -39,6 +43,12 @@ use goble_ui::theme::{ColorToken, FontFamily};
 use super::shell::{WORKSPACE_MARGIN, WORKSPACE_RADIUS};
 use super::snapshot::UiSnapshot;
 use super::UiActions;
+use crate::ui::settings::SettingsAction;
+
+use goble_core::subagent::{
+    DEFAULT_SUBAGENT_MAX_DEPTH, DEFAULT_SUBAGENT_PARALLELISM, MAX_SUBAGENT_DEPTH,
+    MAX_SUBAGENT_PARALLELISM,
+};
 
 /// The page's own inset from the sheet edge.
 pub const PLUGINS_PAGE_PADDING: f32 = 32.0;
@@ -171,6 +181,21 @@ pub struct PluginsPageState {
     pub scroll: Rc<RefCell<ScrollState>>,
     /// The server whose Delete is waiting for its confirmation.
     pub delete_confirm: Rc<RefCell<Option<String>>>,
+    /// Whether the Plugins → Subagent limits surface is stacked over the page.
+    pub limits_open: Rc<RefCell<bool>>,
+    /// The two numeric inputs' uncommitted text. Kept here so Back/Escape and
+    /// the per-frame rebuild never lose what the user typed.
+    pub limits_depth_draft: Rc<RefCell<String>>,
+    pub limits_parallel_draft: Rc<RefCell<String>>,
+    /// Which input holds the caret (0 depth, 1 parallelism).
+    pub limits_focus: Rc<RefCell<Option<u8>>>,
+    /// Whether an input was edited since the surface adopted the stored value.
+    /// A clean surface re-reads the file when it opens; a dirty one keeps the
+    /// draft across Back/Escape.
+    pub limits_dirty: Rc<RefCell<bool>>,
+    /// The last save/reset outcome: `(success, sentence)`.
+    pub limits_status: Rc<RefCell<Option<(bool, String)>>>,
+    pub limits_scroll: Rc<RefCell<ScrollState>>,
     status: Rc<RefCell<Option<String>>>,
     flags: Rc<RefCell<HashMap<String, Rc<RefCell<bool>>>>>,
     next_id: u64,
@@ -189,6 +214,13 @@ impl Default for PluginsPageState {
             expanded: Rc::new(RefCell::new(HashSet::new())),
             scroll: Rc::new(RefCell::new(ScrollState::default())),
             delete_confirm: Rc::new(RefCell::new(None)),
+            limits_open: Rc::new(RefCell::new(false)),
+            limits_depth_draft: Rc::new(RefCell::new(DEFAULT_SUBAGENT_MAX_DEPTH.to_string())),
+            limits_parallel_draft: Rc::new(RefCell::new(DEFAULT_SUBAGENT_PARALLELISM.to_string())),
+            limits_focus: Rc::new(RefCell::new(None)),
+            limits_dirty: Rc::new(RefCell::new(false)),
+            limits_status: Rc::new(RefCell::new(None)),
+            limits_scroll: Rc::new(RefCell::new(ScrollState::default())),
             status: Rc::new(RefCell::new(None)),
             flags: Rc::new(RefCell::new(HashMap::new())),
             next_id: 1,
@@ -215,6 +247,89 @@ impl PluginsPageState {
 
     pub fn status(&self) -> Option<String> {
         self.status.borrow().clone()
+    }
+
+    // ---- Plugins → Subagent limits -------------------------------------
+
+    pub fn limits_open(&self) -> bool {
+        *self.limits_open.borrow()
+    }
+
+    /// Stack the limits surface over the Plugins page. A clean surface adopts
+    /// the values in the file; a dirty one keeps the draft Back/Escape left.
+    pub fn open_limits(&self, stored_depth: u32, stored_parallel: u32) {
+        if !*self.limits_dirty.borrow() {
+            *self.limits_depth_draft.borrow_mut() = stored_depth.to_string();
+            *self.limits_parallel_draft.borrow_mut() = stored_parallel.to_string();
+        }
+        *self.limits_focus.borrow_mut() = None;
+        *self.limits_status.borrow_mut() = None;
+        *self.limits_open.borrow_mut() = true;
+    }
+
+    /// Back/Escape: hide the surface, leaving the Plugins page and any
+    /// uncommitted draft exactly as they were.
+    pub fn close_limits(&self) {
+        *self.limits_open.borrow_mut() = false;
+        *self.limits_focus.borrow_mut() = None;
+    }
+
+    pub fn limits_depth_draft(&self) -> String {
+        self.limits_depth_draft.borrow().clone()
+    }
+
+    pub fn limits_parallel_draft(&self) -> String {
+        self.limits_parallel_draft.borrow().clone()
+    }
+
+    pub fn set_limits_depth_draft(&self, value: String) {
+        *self.limits_depth_draft.borrow_mut() = value;
+        *self.limits_dirty.borrow_mut() = true;
+        *self.limits_status.borrow_mut() = None;
+    }
+
+    pub fn set_limits_parallel_draft(&self, value: String) {
+        *self.limits_parallel_draft.borrow_mut() = value;
+        *self.limits_dirty.borrow_mut() = true;
+        *self.limits_status.borrow_mut() = None;
+    }
+
+    pub fn set_limits_focus(&self, input: u8, focused: bool) {
+        if focused {
+            *self.limits_focus.borrow_mut() = Some(input);
+        } else if *self.limits_focus.borrow() == Some(input) {
+            *self.limits_focus.borrow_mut() = None;
+        }
+    }
+
+    pub fn limits_focus(&self) -> Option<u8> {
+        *self.limits_focus.borrow()
+    }
+
+    /// Adopt the values a successful save wrote. The draft becomes the stored
+    /// pair, so a second Save writes exactly what the page shows.
+    pub fn mark_limits_saved(&self, depth: u32, parallel: u32, message: String) {
+        *self.limits_depth_draft.borrow_mut() = depth.to_string();
+        *self.limits_parallel_draft.borrow_mut() = parallel.to_string();
+        *self.limits_dirty.borrow_mut() = false;
+        *self.limits_status.borrow_mut() = Some((true, message));
+    }
+
+    /// Reset writes the schema defaults back through the settings service and
+    /// shows them in the two inputs.
+    pub fn mark_limits_reset(&self, message: String) {
+        *self.limits_depth_draft.borrow_mut() = DEFAULT_SUBAGENT_MAX_DEPTH.to_string();
+        *self.limits_parallel_draft.borrow_mut() = DEFAULT_SUBAGENT_PARALLELISM.to_string();
+        *self.limits_dirty.borrow_mut() = false;
+        *self.limits_status.borrow_mut() = Some((true, message));
+    }
+
+    pub fn set_limits_error(&self, message: String) {
+        *self.limits_status.borrow_mut() = Some((false, message));
+    }
+
+    pub fn limits_status(&self) -> Option<(bool, String)> {
+        self.limits_status.borrow().clone()
     }
 
     /// Add a custom plugin card (the Plugins section's `+ Create`).
@@ -531,11 +646,435 @@ fn mcp_tool(name: &str, enabled: bool) -> PluginMcpTool {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Plugins → Subagent limits
+// ---------------------------------------------------------------------------
+
+/// The widest the limits surface's content column grows.
+pub const SUBAGENT_LIMITS_MAX_WIDTH: f32 = 720.0;
+/// The depth input's schema bounds.
+pub const SUBAGENT_DEPTH_MIN: i64 = 0;
+pub const SUBAGENT_DEPTH_MAX: i64 = MAX_SUBAGENT_DEPTH as i64;
+/// The parallelism input's schema bounds.
+pub const SUBAGENT_PARALLEL_MIN: i64 = 1;
+pub const SUBAGENT_PARALLEL_MAX: i64 = MAX_SUBAGENT_PARALLELISM as i64;
+
+/// Parse one numeric input against its schema range. Empty, non-integer and
+/// out-of-range values each get their own inline sentence.
+pub fn parse_subagent_limit(raw: &str, min: i64, max: i64) -> Result<u32, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Enter a value.".to_string());
+    }
+    let value = trimmed
+        .parse::<i64>()
+        .map_err(|_| "Use digits only, with no sign or decimal point.".to_string())?;
+    if value < min || value > max {
+        return Err(format!("Enter a whole number from {min} to {max}."));
+    }
+    Ok(value as u32)
+}
+
+/// Both inputs' validation, in surface order.
+pub fn validate_subagent_limits(
+    depth: &str,
+    parallel: &str,
+) -> (Result<u32, String>, Result<u32, String>) {
+    (
+        parse_subagent_limit(depth, SUBAGENT_DEPTH_MIN, SUBAGENT_DEPTH_MAX),
+        parse_subagent_limit(parallel, SUBAGENT_PARALLEL_MIN, SUBAGENT_PARALLEL_MAX),
+    )
+}
+
+/// The values in the file, or the product defaults when the keys are absent.
+pub fn stored_subagent_limits(state: &UiSnapshot) -> (u32, u32) {
+    let app = state
+        .settings
+        .config
+        .as_ref()
+        .map(|view| view.sections.app.clone())
+        .unwrap_or_default();
+    let depth = app
+        .max_subagent_depth
+        .map(|value| value.clamp(SUBAGENT_DEPTH_MIN, SUBAGENT_DEPTH_MAX) as u32)
+        .unwrap_or(DEFAULT_SUBAGENT_MAX_DEPTH);
+    let parallel = app
+        .subagent_parallelism
+        .map(|value| value.clamp(SUBAGENT_PARALLEL_MIN, SUBAGENT_PARALLEL_MAX) as u32)
+        .unwrap_or(DEFAULT_SUBAGENT_PARALLELISM);
+    (depth, parallel)
+}
+
+/// The Plugins entry row that pushes the limits surface. It sits directly
+/// under the built-in Subagent plugin and carries the currently stored pair,
+/// so the defaults (1/8) are visible without opening the surface.
+fn subagent_limits_entry(
+    app: &AppContext,
+    page: &Rc<RefCell<PluginsPageState>>,
+    view: &PluginsPageState,
+    stored: (u32, u32),
+) -> Box<dyn Element> {
+    let key = "plugin:subagent-limits";
+    let hovered = view.is_hovered(key);
+    let mut row = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(10.0)
+        .with_child(
+            Icon::new("sliders")
+                .with_size(16.0)
+                .with_theme_color(
+                    if hovered {
+                        ColorToken::Text
+                    } else {
+                        ColorToken::Muted
+                    },
+                    app,
+                )
+                .finish(),
+        )
+        .with_child(
+            Text::new("Subagent limits")
+                .with_font_size(13.0)
+                .with_weight(FontWeight::Medium)
+                .with_theme_color(ColorToken::Text, app)
+                .finish(),
+        )
+        .with_child(name_badge(app, "Built In"))
+        .with_child(
+            goble_ui::elements::Expanded::new(
+                SingleLineText {
+                    text: "Maximum recursion depth and running sub-agent count.".into(),
+                    font_size: PLUGINS_META_SIZE,
+                    line_height: PLUGINS_META_LINE,
+                    color: app.theme.color(if hovered {
+                        ColorToken::Text
+                    } else {
+                        ColorToken::Muted
+                    }),
+                    weight: FontWeight::Regular,
+                    size: None,
+                    origin: None,
+                }
+                .finish(),
+            )
+            .finish(),
+        )
+        .with_child(
+            Text::new(format!("{} depth · {} parallel", stored.0, stored.1))
+                .with_font_size(12.0)
+                .with_theme_color(ColorToken::Muted, app)
+                .finish(),
+        )
+        .with_child(
+            Icon::new("chevron-right")
+                .with_size(13.0)
+                .with_theme_color(ColorToken::Muted, app)
+                .finish(),
+        );
+
+    // Keep the row's builder side-effect free: the click only opens the
+    // surface; the drafts adopt the stored pair inside `open_limits`.
+    let state = Rc::clone(page);
+    let stored = stored;
+    row = row.with_child(Spacer::new().finish());
+    HoverRow::new(row.finish())
+        .with_padding(EdgeInsets::new(
+            PLUGINS_ROW_PADDING_X,
+            PLUGINS_ROW_PADDING_Y,
+            PLUGINS_ROW_PADDING_X,
+            PLUGINS_ROW_PADDING_Y,
+        ))
+        .with_corner_radius(PLUGINS_RADIUS)
+        .with_fill_width()
+        .with_hover_key(view.hover.clone(), key)
+        .with_on_click(move || state.borrow().open_limits(stored.0, stored.1))
+        .finish()
+}
+
+/// One numeric input row. The invalid case puts the sentence inline under the
+/// row's hint (the settings row's own status line) and leaves Save disabled.
+fn subagent_limit_input(
+    app: &AppContext,
+    page: &Rc<RefCell<PluginsPageState>>,
+    label: &str,
+    hint: &str,
+    value: String,
+    focused: bool,
+    error: Option<String>,
+    input: u8,
+) -> Box<dyn Element> {
+    let change_page = Rc::clone(page);
+    let focus_page = Rc::clone(page);
+    let field = SettingsTextField::new()
+        .with_value(value)
+        .with_focused(focused)
+        .with_width(160.0)
+        .with_on_change(move |value| match input {
+            0 => change_page.borrow().set_limits_depth_draft(value),
+            _ => change_page.borrow().set_limits_parallel_draft(value),
+        })
+        .with_on_focus_change(move |focused| focus_page.borrow().set_limits_focus(input, focused));
+    let mut row = SettingsRow::new(app, label, hint).with_control(field.finish());
+    if let Some(error) = error {
+        row = row.with_status(SettingsRowStatus::new(error, SettingsRowStatusKind::Error));
+    }
+    row.finish()
+}
+
+/// The limits surface pushed over the Plugins page. It uses the settings
+/// surface's own row/card controls, a Back control at the top, and a sticky
+/// surface fill behind a scrolling body so it fits every window height.
+fn build_subagent_limits_surface(
+    app: &AppContext,
+    page: &Rc<RefCell<PluginsPageState>>,
+    actions: &UiActions,
+    area_width: f32,
+) -> Box<dyn Element> {
+    let model = page.borrow();
+    let depth_text = model.limits_depth_draft();
+    let parallel_text = model.limits_parallel_draft();
+    let (depth, parallel) = validate_subagent_limits(&depth_text, &parallel_text);
+    let focus = model.limits_focus();
+    let status = model.limits_status();
+    drop(model);
+
+    let back_page = Rc::clone(page);
+    let back = SettingsButton::new("Back")
+        .with_icon("arrow-left")
+        .with_on_click(move || back_page.borrow().close_limits())
+        .finish();
+    let header = Container::new(
+        Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(10.0)
+            .with_child(back)
+            .with_child(Spacer::new().finish())
+            .with_child(
+                Text::new("Plugins / Subagent limits")
+                    .with_font_size(12.0)
+                    .with_theme_color(ColorToken::Muted, app)
+                    .finish(),
+            )
+            .finish(),
+    )
+    .with_padding(EdgeInsets::new(24.0, 16.0, 24.0, 4.0))
+    .finish();
+
+    let title = Text::new("Subagent limits")
+        .with_font_size(24.0)
+        .with_line_height(1.2)
+        .with_weight(FontWeight::Bold)
+        .with_theme_color(ColorToken::Text, app)
+        .finish();
+    let description =
+        Text::new("Bound how deep sub-agents may recurse and how many may run at the same time.")
+            .with_font_size(13.0)
+            .with_line_height(1.35)
+            .with_max_lines(2)
+            .with_theme_color(ColorToken::Muted, app)
+            .finish();
+
+    let depth_error = depth.as_ref().err().cloned();
+    let parallel_error = parallel.as_ref().err().cloned();
+    let depth_row = subagent_limit_input(
+        app,
+        page,
+        "Maximum recursion depth",
+        "Levels below the main agent. 0 stops spawning; 1 allows one level.",
+        depth_text,
+        focus == Some(0),
+        depth_error,
+        0,
+    );
+    let parallel_row = subagent_limit_input(
+        app,
+        page,
+        "Subagent parallelism limit",
+        "How many sub-agents may run at once.",
+        parallel_text,
+        focus == Some(1),
+        parallel_error,
+        1,
+    );
+
+    let valid = depth.is_ok() && parallel.is_ok();
+    let reset_page = Rc::clone(page);
+    let reset_dispatch = actions.settings.clone();
+    let reset = SettingsButton::new("Reset").with_on_click(move || {
+        reset_page.borrow().set_limits_focus(0, false);
+        reset_page.borrow().set_limits_focus(1, false);
+        reset_dispatch.dispatch(SettingsAction::ResetSubagentLimits);
+    });
+    let save_page = Rc::clone(page);
+    let save_dispatch = actions.settings.clone();
+    let save = SettingsButton::new("Save")
+        .primary()
+        .with_disabled(!valid)
+        .with_on_click(move || {
+            let (depth, parallel) = {
+                let model = save_page.borrow();
+                validate_subagent_limits(
+                    &model.limits_depth_draft(),
+                    &model.limits_parallel_draft(),
+                )
+            };
+            if let (Ok(depth), Ok(parallel)) = (depth, parallel) {
+                save_dispatch.dispatch(SettingsAction::SaveSubagentLimits {
+                    max_depth: depth,
+                    parallelism: parallel,
+                });
+            }
+        });
+    let footer = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_main_axis_alignment(MainAxisAlignment::End)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(8.0)
+        .with_child(reset.finish())
+        .with_child(save.finish())
+        .finish();
+
+    let mut column = Flex::column()
+        .with_main_axis_size(MainAxisSize::Min)
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .with_spacing(14.0)
+        .with_child(title)
+        .with_child(description);
+    if let Some((success, text)) = status {
+        column = column.with_child(
+            Text::new(text)
+                .with_font_size(12.0)
+                .with_theme_color(
+                    if success {
+                        ColorToken::Success
+                    } else {
+                        ColorToken::Error
+                    },
+                    app,
+                )
+                .finish(),
+        );
+    }
+    column = column.with_child(
+        SettingsSection::new("Subagent spawning")
+            .with_row(depth_row)
+            .with_row(parallel_row)
+            .with_footer(footer)
+            .finish(),
+    );
+    let body = Container::new(column.finish())
+        .with_padding(EdgeInsets::new(24.0, 12.0, 24.0, 32.0))
+        .finish();
+    let sized = ConstrainedBox::new(body)
+        .with_width(area_width.clamp(360.0, SUBAGENT_LIMITS_MAX_WIDTH + 48.0))
+        .finish();
+    let centered = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_main_axis_alignment(MainAxisAlignment::Center)
+        .with_cross_axis_alignment(CrossAxisAlignment::Start)
+        .with_child(sized)
+        .finish();
+    let scroll = Scrollable::new(centered, goble_ui::elements::Axis::Vertical)
+        .with_state(page.borrow().limits_scroll.clone())
+        .with_scrollbar(false)
+        .finish();
+    let close_page = Rc::clone(page);
+    let surface = Flex::column()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .with_child(header)
+        .with_child(goble_ui::elements::Expanded::new(scroll).finish())
+        .finish();
+    let surface = Container::new(surface)
+        .with_background(Fill::Solid(app.theme.color(ColorToken::ContentBg)))
+        .finish();
+    KeyHandler::new(surface, move |key, _modifiers| {
+        if key == "Escape" {
+            close_page.borrow().close_limits();
+            true
+        } else {
+            false
+        }
+    })
+    .finish()
+}
+
+/// Draws the Plugins page first and the limits surface over it (when open),
+/// routing pointer events to the surface before the page. The page stays
+/// mounted behind the surface, so Back returns to the exact scroll/hover/
+/// selection state it had.
+struct PluginsPageStack {
+    page: Box<dyn Element>,
+    surface: Option<Box<dyn Element>>,
+    size: Option<Vector2F>,
+    origin: Option<Point>,
+}
+
+impl Element for PluginsPageStack {
+    fn layout(
+        &mut self,
+        constraint: SizeConstraint,
+        ctx: &mut LayoutContext,
+        app: &AppContext,
+    ) -> Vector2F {
+        let size = self.page.layout(constraint, ctx, app);
+        if let Some(surface) = self.surface.as_mut() {
+            let _ = surface.layout(SizeConstraint::new(size, size), ctx, app);
+        }
+        self.size = Some(size);
+        size
+    }
+
+    fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, app: &AppContext) {
+        self.origin = Some(Point::from_vec2f(origin, Default::default()));
+        self.page.paint(origin, ctx, app);
+        if let Some(surface) = self.surface.as_mut() {
+            surface.paint(origin, ctx, app);
+        }
+    }
+
+    fn size(&self) -> Option<Vector2F> {
+        self.size
+    }
+
+    fn origin(&self) -> Option<Point> {
+        self.origin
+    }
+
+    fn dispatch_event(
+        &mut self,
+        event: &DispatchedEvent,
+        ctx: &mut EventContext,
+        app: &AppContext,
+    ) -> bool {
+        if let Some(surface) = self.surface.as_mut() {
+            let handled = surface.dispatch_event(event, ctx, app);
+            // The surface covers the whole page: no pointer event reaches the
+            // Plugins tree behind it, whether or not a child wanted it.
+            if matches!(
+                event,
+                DispatchedEvent::MouseDown { .. }
+                    | DispatchedEvent::MouseUp { .. }
+                    | DispatchedEvent::MouseMove { .. }
+                    | DispatchedEvent::Scroll { .. }
+            ) {
+                return true;
+            }
+            if handled {
+                return true;
+            }
+        }
+        self.page.dispatch_event(event, ctx, app)
+    }
+}
+
 /// Build the Customizations page with the Plugins surface.
 pub fn build_customizations_page(
     app: &AppContext,
     state: &UiSnapshot,
-    _actions: &UiActions,
+    actions: &UiActions,
 ) -> Box<dyn Element> {
     let page = state.plugins_page.clone();
     let view = page.borrow().clone();
@@ -552,6 +1091,8 @@ pub fn build_customizations_page(
         (state.window_size.x - sidebar_width - 2.0 * PLUGINS_PAGE_PADDING - WORKSPACE_MARGIN)
             .max(0.0);
     let content_width = available.clamp(PLUGINS_PAGE_MIN_WIDTH, PLUGINS_PAGE_MAX_WIDTH);
+    let stored_limits = stored_subagent_limits(state);
+    let surface_area = available + 2.0 * PLUGINS_PAGE_PADDING;
 
     let mut section = Flex::column()
         .with_main_axis_size(MainAxisSize::Min)
@@ -601,6 +1142,7 @@ pub fn build_customizations_page(
         view.cards.len(),
         "No plugins yet. Use + Create to add one.",
         content_width,
+        stored_limits,
         create_menu(
             app,
             &page,
@@ -622,6 +1164,7 @@ pub fn build_customizations_page(
         view.skills.len(),
         "No skills or rules yet.",
         content_width,
+        stored_limits,
         create_menu(
             app,
             &page,
@@ -648,6 +1191,7 @@ pub fn build_customizations_page(
         view.agents.len(),
         "No custom agents yet.",
         content_width,
+        stored_limits,
         create_menu(
             app,
             &page,
@@ -669,6 +1213,7 @@ pub fn build_customizations_page(
         view.mcps.len(),
         "No MCP servers yet.",
         content_width,
+        stored_limits,
         create_menu(
             app,
             &page,
@@ -710,7 +1255,7 @@ pub fn build_customizations_page(
 
     // The workspace inset: flush to the sidebar and the topbar band, with the
     // same right/bottom margin the content sheet keeps.
-    Container::new(sheet)
+    let page = Container::new(sheet)
         .with_padding(EdgeInsets::new(
             0.0,
             0.0,
@@ -718,7 +1263,23 @@ pub fn build_customizations_page(
             WORKSPACE_MARGIN,
         ))
         .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
-        .finish()
+        .finish();
+    // The limits surface is a second page stacked over Plugins, not a dialog:
+    // it fills the content sheet, and Back/Escape returns to the page (and its
+    // scroll position) still mounted underneath.
+    let surface = page_state_limits_open(&state.plugins_page)
+        .then(|| build_subagent_limits_surface(app, &state.plugins_page, actions, surface_area));
+    PluginsPageStack {
+        page,
+        surface,
+        size: None,
+        origin: None,
+    }
+    .finish()
+}
+
+fn page_state_limits_open(page: &Rc<RefCell<PluginsPageState>>) -> bool {
+    page.borrow().limits_open()
 }
 
 /// A section header: its leading content (title/count or a clickable disclosure)
@@ -964,6 +1525,7 @@ fn group_section(
     count: usize,
     empty_text: &str,
     content_width: f32,
+    stored_limits: (u32, u32),
     create: Box<dyn Element>,
 ) -> Box<dyn Element> {
     let header = collapsible_header(app, page, key, title, count, create);
@@ -986,6 +1548,12 @@ fn group_section(
         GroupKind::Plugins => {
             for card in &view.cards {
                 rows = rows.with_child(plugin_list_row(app, page, view, card));
+                painted += 1;
+            }
+            // The limits entry is part of the Plugins inventory, after the
+            // built-ins so the plugin rows keep their shared list pitch.
+            if view.cards.iter().any(|card| card.id == "subagent") {
+                rows = rows.with_child(subagent_limits_entry(app, page, view, stored_limits));
                 painted += 1;
             }
         }

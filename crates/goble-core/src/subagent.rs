@@ -11,16 +11,62 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-/// Hard bound on the spawn tree. `depth` counts levels below the main agent,
-/// which sits at depth 0, so a child of the main agent is at depth 1 and a
-/// record at [`MAX_SUBAGENT_DEPTH`] may not spawn.
-pub const MAX_SUBAGENT_DEPTH: u32 = 3;
+/// The product default for the spawn tree's depth bound. `depth` counts
+/// levels below the main agent, which sits at depth 0, so the default of 1
+/// allows children of the main agent but no grandchildren.
+pub const DEFAULT_SUBAGENT_MAX_DEPTH: u32 = 1;
 
-/// The depth bound, as the predicate the spawn-tool builder calls. Past the
-/// limit `spawn_subagent` is simply not in the child's tool set — the tool
-/// going away is the enforcement, never a counter checked after the fact.
+/// The default number of sub-agents allowed to run at once.
+pub const DEFAULT_SUBAGENT_PARALLELISM: u32 = 8;
+
+/// Hard upper bound on the configurable recursion depth. `depth` counts levels
+/// below the main agent, which sits at depth 0, so a record at the limit may
+/// not spawn.
+pub const MAX_SUBAGENT_DEPTH: u32 = 8;
+
+/// Hard upper bound on the configurable parallel sub-agent count.
+pub const MAX_SUBAGENT_PARALLELISM: u32 = 64;
+
+/// The runtime limits a harness applies to its spawn tree. Settings persists
+/// these in `[app] max_subagent_depth` and `[app] subagent_parallelism`; the
+/// harness builder and the spawn tool read the resolved struct.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SubagentLimits {
+    /// Maximum levels below the main agent (0 disables spawning entirely).
+    pub max_depth: u32,
+    /// Maximum sub-agents live at once.
+    pub max_parallel: u32,
+}
+
+impl Default for SubagentLimits {
+    fn default() -> Self {
+        Self {
+            max_depth: DEFAULT_SUBAGENT_MAX_DEPTH,
+            max_parallel: DEFAULT_SUBAGENT_PARALLELISM,
+        }
+    }
+}
+
+impl SubagentLimits {
+    pub fn new(max_depth: u32, max_parallel: u32) -> Self {
+        Self {
+            max_depth: max_depth.min(MAX_SUBAGENT_DEPTH),
+            max_parallel: max_parallel.clamp(1, MAX_SUBAGENT_PARALLELISM),
+        }
+    }
+}
+
+/// The default depth bound, as the predicate the spawn-tool builder calls.
+/// Past the limit `spawn_subagent` is simply not in the child's tool set — the
+/// tool going away is the enforcement, never a counter checked after the fact.
 pub fn can_spawn_subagent(depth: u32) -> bool {
-    depth < MAX_SUBAGENT_DEPTH
+    can_spawn_subagent_at(depth, DEFAULT_SUBAGENT_MAX_DEPTH)
+}
+
+/// The configurable depth predicate: a record at `depth` may spawn while
+/// `depth < max_depth`.
+pub fn can_spawn_subagent_at(depth: u32, max_depth: u32) -> bool {
+    depth < max_depth
 }
 
 /// Directory under the workspace root that holds the per-child working dirs.
@@ -530,16 +576,28 @@ mod tests {
     fn depth_predicate_refuses_at_the_limit_and_allows_below() {
         for depth in 0..MAX_SUBAGENT_DEPTH {
             assert!(
-                can_spawn_subagent(depth),
+                can_spawn_subagent_at(depth, MAX_SUBAGENT_DEPTH),
                 "depth {depth} is below the limit"
             );
         }
         assert!(
-            !can_spawn_subagent(MAX_SUBAGENT_DEPTH),
+            !can_spawn_subagent_at(MAX_SUBAGENT_DEPTH, MAX_SUBAGENT_DEPTH),
             "the spawn tool is gone at the limit"
         );
-        assert!(!can_spawn_subagent(MAX_SUBAGENT_DEPTH + 1));
-        assert!(!can_spawn_subagent(u32::MAX));
+        assert!(!can_spawn_subagent_at(
+            MAX_SUBAGENT_DEPTH + 1,
+            MAX_SUBAGENT_DEPTH
+        ));
+        assert!(!can_spawn_subagent_at(u32::MAX, MAX_SUBAGENT_DEPTH));
+    }
+
+    #[test]
+    fn the_default_depth_limit_is_one_level_of_children() {
+        assert_eq!(SubagentLimits::default().max_depth, 1);
+        assert_eq!(SubagentLimits::default().max_parallel, 8);
+        assert!(can_spawn_subagent(0), "the main agent may spawn a child");
+        assert!(!can_spawn_subagent(1), "a depth-1 child may not spawn");
+        assert!(!can_spawn_subagent(2));
     }
 
     #[test]

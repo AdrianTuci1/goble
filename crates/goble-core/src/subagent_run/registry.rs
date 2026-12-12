@@ -160,17 +160,41 @@ impl SubAgentRegistry {
         }
     }
 
+    /// How many children are live right now (spawned and not terminal).
+    pub(crate) fn running_count(&self) -> u32 {
+        self.children
+            .lock()
+            .iter()
+            .filter(|entry| entry.record.status.is_running())
+            .count() as u32
+    }
+
     /// Add a live child before its task runs, so the caller of a background
     /// spawn sees a `Running` record the moment the spawn is accepted. The
-    /// push is the `SubAgentSpawned` transition (S4).
-    pub(super) fn register(&self, record: SubAgentRecord, cancel: ChildCancel) {
+    /// push is the `SubAgentSpawned` transition (S4). Returns `false` when the
+    /// parallelism limit is already reached, or when this id is already
+    /// registered; the caller then refuses the spawn instead of creating a
+    /// second live child.
+    pub(super) fn try_register(
+        &self,
+        record: SubAgentRecord,
+        cancel: ChildCancel,
+        max_parallel: u32,
+    ) -> bool {
         {
             let mut children = self.children.lock();
             if children
                 .iter()
                 .any(|entry| entry.record.spec.id == record.spec.id)
             {
-                return;
+                return false;
+            }
+            let running = children
+                .iter()
+                .filter(|entry| entry.record.status.is_running())
+                .count() as u32;
+            if running >= max_parallel.max(1) {
+                return false;
             }
             children.push(ChildEntry {
                 record: record.clone(),
@@ -179,6 +203,14 @@ impl SubAgentRegistry {
             });
         }
         self.emit(subagent_spawned(&record));
+        true
+    }
+
+    /// Add a live child with no parallelism bound. Test and internal helpers
+    /// use this; every real spawn goes through [`Self::try_register`] with the
+    /// harness's configured limit.
+    pub(super) fn register(&self, record: SubAgentRecord, cancel: ChildCancel) {
+        let _ = self.try_register(record, cancel, u32::MAX);
     }
 
     /// Every record, in spawn order.

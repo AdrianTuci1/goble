@@ -14,7 +14,7 @@ use crate::llm::{CompletionRequest, CompletionResponse, Message, Role, ToolDefin
 use crate::mcp_manager::McpManager;
 use crate::reasoning::{compaction, stored_history};
 use crate::store::Store;
-use crate::subagent::{can_spawn_subagent, SubAgentRecord, SubAgentSpec};
+use crate::subagent::{can_spawn_subagent_at, SubAgentRecord, SubAgentSpec};
 
 use super::host::ChildDeps;
 use super::registry::{publish, stop_if_cancelled};
@@ -114,11 +114,12 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
 /// fact. MCP tools join it the same way they join the parent's list.
 pub(crate) fn child_tool_definitions(
     depth: u32,
+    max_depth: u32,
     store: &Store,
     mcp_manager: &McpManager,
 ) -> Vec<ToolDefinition> {
     let mut tools = harness_tool_definitions();
-    if !can_spawn_subagent(depth) {
+    if !can_spawn_subagent_at(depth, max_depth) {
         tools.retain(|t| t.name != SPAWN_SUBAGENT_TOOL);
     }
     if let Ok(mcp_tools) = mcp_manager.refresh_from_store(store) {
@@ -144,7 +145,12 @@ pub(crate) fn run_child_turn<'a>(
     Box::pin(async move {
         let spec = record.spec.clone();
         let child_chat_id = spec.id.0.clone();
-        let tools = child_tool_definitions(spec.depth, &deps.host.store, &deps.host.mcp_manager);
+        let tools = child_tool_definitions(
+            spec.depth,
+            deps.host.max_depth,
+            &deps.host.store,
+            &deps.host.mcp_manager,
+        );
 
         // The child's prompt is the first row of *its* conversation, under its own
         // id; the parent's transcript only ever sees the tool result.

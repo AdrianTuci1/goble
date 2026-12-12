@@ -1164,3 +1164,255 @@ fn customizations_is_exclusive_and_a_conversation_click_returns() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// IH: Plugins → Subagent limits
+// ---------------------------------------------------------------------------
+
+fn exact_text_origin(commands: &[RenderCommand], needle: &str) -> Option<Vector2F> {
+    commands.iter().find_map(|command| match command {
+        RenderCommand::DrawText { text, origin, .. } if text == needle => Some(*origin),
+        _ => None,
+    })
+}
+
+#[test]
+fn plugins_lists_the_subagent_limits_entry_and_opens_a_surface_over_the_page() {
+    let app = AppContext::default();
+    let size = vec2f(1200.0, 900.0);
+    let (mut root, state, _dir) = open_customizations_page(&app, size);
+
+    let commands = render_element(&mut root, size, &app);
+    let texts = drawn_texts(&commands);
+    assert!(
+        texts.iter().any(|text| text == "Subagent limits"),
+        "the Plugins section has the subagent-limits entry: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|text| text == "1 depth · 8 parallel"),
+        "the entry shows the defaults 1/8 before the surface opens: {texts:?}"
+    );
+    assert!(
+        commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawIcon { name, .. } if *name == "sliders"
+        )),
+        "the entry carries its sliders glyph"
+    );
+
+    let entry = exact_text_origin(&commands, "Subagent limits").expect("the limits entry");
+    click(&mut root, &app, entry + vec2f(12.0, 6.0));
+    let _ = render_element(&mut root, size, &app);
+    let commands = render_element(&mut root, size, &app);
+    let texts = drawn_texts(&commands);
+
+    {
+        let s = state.borrow();
+        assert!(s.customizations_open, "the Plugins page stays behind");
+        let plugins = s.plugins_page.borrow();
+        assert!(
+            plugins.limits_open(),
+            "the limits surface is stacked over it"
+        );
+        assert_eq!(plugins.limits_depth_draft(), "1");
+        assert_eq!(plugins.limits_parallel_draft(), "8");
+    }
+    for expected in [
+        "Back",
+        "Plugins / Subagent limits",
+        "Subagent limits",
+        "Maximum recursion depth",
+        "Subagent parallelism limit",
+        "Save",
+        "Reset",
+    ] {
+        assert!(
+            texts.iter().any(|text| text == expected),
+            "the surface draws {expected:?}: {texts:?}"
+        );
+    }
+    assert!(
+        !texts.iter().any(|text| text == "No plugins yet."),
+        "the empty Plugins section is not substituted for the surface"
+    );
+}
+
+#[test]
+fn back_returns_to_plugins_exactly_where_it_was_and_keeps_the_draft() {
+    let app = AppContext::default();
+    let size = vec2f(1200.0, 900.0);
+    let (mut root, state, _dir) = open_customizations_page(&app, size);
+
+    let commands = render_element(&mut root, size, &app);
+    let entry = exact_text_origin(&commands, "Subagent limits").expect("the limits entry");
+    click(&mut root, &app, entry + vec2f(12.0, 6.0));
+    let _ = render_element(&mut root, size, &app);
+
+    // Move the page behind the surface and type into the depth field.
+    let page_scroll = state.borrow().plugins_page.borrow().scroll.clone();
+    page_scroll.borrow_mut().scroll_by(90.0);
+    let _ = render_element(&mut root, size, &app);
+    let before = page_scroll.borrow().offset();
+    assert!(
+        before > 0.0,
+        "the Plugins page is scrolled behind the surface"
+    );
+    state
+        .borrow()
+        .plugins_page
+        .borrow()
+        .set_limits_depth_draft("2".into());
+    let commands = render_element(&mut root, size, &app);
+    let texts = drawn_texts(&commands);
+    assert!(
+        texts.iter().any(|text| text == "Back"),
+        "the surface has its Back control: {texts:?}"
+    );
+
+    let back = exact_text_origin(&commands, "Back").expect("the Back control");
+    click(&mut root, &app, back + vec2f(10.0, 6.0));
+    let _ = render_element(&mut root, size, &app);
+    let commands = render_element(&mut root, size, &app);
+    let texts = drawn_texts(&commands);
+
+    {
+        let s = state.borrow();
+        assert!(s.customizations_open, "Back lands on the Plugins page");
+        let plugins = s.plugins_page.borrow();
+        assert!(!plugins.limits_open(), "Back closes the limits surface");
+        assert_eq!(
+            plugins.limits_depth_draft(),
+            "2",
+            "Back preserves the unsaved draft"
+        );
+    }
+    assert_eq!(
+        page_scroll.borrow().offset(),
+        before,
+        "the Plugins page keeps its scroll position"
+    );
+    assert!(
+        texts.iter().any(|text| text == "Subagent limits"),
+        "the Plugins entry is visible again: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|text| text == "Plugins / Subagent limits"),
+        "the surface's breadcrumb is gone"
+    );
+
+    // Reopening resumes the draft rather than resetting it to the file.
+    let entry = exact_text_origin(&commands, "Subagent limits").expect("the limits entry");
+    click(&mut root, &app, entry + vec2f(12.0, 6.0));
+    let _ = render_element(&mut root, size, &app);
+    assert_eq!(
+        state.borrow().plugins_page.borrow().limits_depth_draft(),
+        "2",
+        "the re-opened surface keeps the draft"
+    );
+}
+
+#[test]
+fn subagent_limits_validate_inline_persist_and_reset_to_defaults() {
+    let app = AppContext::default();
+    let size = vec2f(1200.0, 900.0);
+    let (mut root, state, dir) = open_customizations_page(&app, size);
+    let config = dir.path().join("config.toml");
+    state.borrow().plugins_page.borrow().open_limits(1, 8);
+    let _ = render_element(&mut root, size, &app);
+
+    // Empty and out-of-range values get their own inline sentences.
+    state
+        .borrow()
+        .plugins_page
+        .borrow()
+        .set_limits_depth_draft(String::new());
+    state
+        .borrow()
+        .plugins_page
+        .borrow()
+        .set_limits_parallel_draft("0".into());
+    let commands = render_element(&mut root, size, &app);
+    let texts = drawn_texts(&commands);
+    assert!(
+        texts.iter().any(|text| text == "Enter a value."),
+        "the empty depth input explains itself: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|text| text == "Enter a whole number from 1 to 64."),
+        "the zero parallelism value is out of range: {texts:?}"
+    );
+
+    // Save is disabled while invalid: a press writes nothing.
+    let save = exact_text_origin(&commands, "Save").expect("the Save button");
+    click(&mut root, &app, save + vec2f(8.0, 6.0));
+    let _ = render_element(&mut root, size, &app);
+    let invalid = std::fs::read_to_string(&config).unwrap_or_default();
+    assert!(
+        !invalid.contains("max_subagent_depth"),
+        "an invalid Save never writes the file: {invalid:?}"
+    );
+
+    // Depth above the documented bound is rejected with its range.
+    state
+        .borrow()
+        .plugins_page
+        .borrow()
+        .set_limits_depth_draft("9".into());
+    state
+        .borrow()
+        .plugins_page
+        .borrow()
+        .set_limits_parallel_draft("12".into());
+    let commands = render_element(&mut root, size, &app);
+    let texts = drawn_texts(&commands);
+    assert!(
+        texts
+            .iter()
+            .any(|text| text == "Enter a whole number from 0 to 8."),
+        "the depth input names its 0–8 range: {texts:?}"
+    );
+
+    // A valid pair writes both keys through the settings service.
+    state
+        .borrow()
+        .plugins_page
+        .borrow()
+        .set_limits_depth_draft("2".into());
+    let commands = render_element(&mut root, size, &app);
+    let save = exact_text_origin(&commands, "Save").expect("the Save button");
+    click(&mut root, &app, save + vec2f(8.0, 6.0));
+    let _ = render_element(&mut root, size, &app);
+    let _ = render_element(&mut root, size, &app);
+    let saved = std::fs::read_to_string(&config).expect("config.toml");
+    assert!(
+        saved.contains("max_subagent_depth = 2"),
+        "the recursion depth persists: {saved:?}"
+    );
+    assert!(
+        saved.contains("subagent_parallelism = 12"),
+        "the parallelism limit persists: {saved:?}"
+    );
+    let commands = render_element(&mut root, size, &app);
+    assert!(
+        drawn_texts(&commands)
+            .iter()
+            .any(|text| text.contains("Saved to config.toml")),
+        "the surface confirms the write"
+    );
+
+    // Reset unsets both keys and restores the 1/8 defaults in the inputs.
+    let reset = exact_text_origin(&commands, "Reset").expect("the Reset button");
+    click(&mut root, &app, reset + vec2f(8.0, 6.0));
+    let _ = render_element(&mut root, size, &app);
+    let _ = render_element(&mut root, size, &app);
+    let reset_text = std::fs::read_to_string(&config).expect("config.toml");
+    assert!(
+        !reset_text.contains("max_subagent_depth") && !reset_text.contains("subagent_parallelism"),
+        "Reset removes both keys: {reset_text:?}"
+    );
+    let plugins = state.borrow().plugins_page.clone();
+    assert_eq!(plugins.borrow().limits_depth_draft(), "1");
+    assert_eq!(plugins.borrow().limits_parallel_draft(), "8");
+}

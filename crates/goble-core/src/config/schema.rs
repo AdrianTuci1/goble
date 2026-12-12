@@ -371,6 +371,26 @@ pub const FIELDS: &[ConfigFieldSpec] = &[
         page: SettingsPage::Agent,
         secret: false,
     },
+    // [app] — Plugins → Subagent limits. Not a Settings rail row; the Plugins
+    // surface writes these two paths, and the harness reads them per turn.
+    ConfigFieldSpec {
+        path: &["app", "max_subagent_depth"],
+        label: "Maximum recursion depth",
+        description: "Levels of sub-agents below the main agent. Default 1.",
+        kind: FieldKind::Integer { min: 0, max: 8 },
+        default: Some("1"),
+        page: SettingsPage::Agent,
+        secret: false,
+    },
+    ConfigFieldSpec {
+        path: &["app", "subagent_parallelism"],
+        label: "Subagent parallelism limit",
+        description: "How many sub-agents may run at once. Default 8.",
+        kind: FieldKind::Integer { min: 1, max: 64 },
+        default: Some("8"),
+        page: SettingsPage::Agent,
+        secret: false,
+    },
     // [theme] — Appearance
     ConfigFieldSpec {
         path: &["theme", "dark"],
@@ -1464,6 +1484,8 @@ fn app_view(app: &crate::config::AppConfig) -> AppView {
         conversation_width: app.conversation_width.clone(),
         context_quota_indicator: app.context_quota_indicator,
         screen_reader_mode: app.screen_reader_mode,
+        max_subagent_depth: app.max_subagent_depth,
+        subagent_parallelism: app.subagent_parallelism,
     }
 }
 

@@ -19,7 +19,7 @@ use crate::llm::{CompletionResponse, LlmProvider};
 use crate::mcp_manager::McpManager;
 use crate::protocol::DesktopMessage;
 use crate::store::Store;
-use crate::subagent::{SubAgentId, SubAgentRecord};
+use crate::subagent::{SubAgentId, SubAgentRecord, SubagentLimits};
 use crate::subagent_run::{
     SubAgentHost, SubAgentRegistry, DEFAULT_FOREGROUND_CHILD_WAIT, PARENT_CANCEL_REASON,
 };
@@ -132,6 +132,8 @@ pub struct Harness {
     /// The sub-agent children this harness has spawned (S3). Shared with every
     /// turn and every child, so the records outlive the turn that spawned them.
     subagents: SubAgentRegistry,
+    /// The recursion-depth and parallelism bounds the spawn tree enforces.
+    subagent_limits: SubagentLimits,
 }
 
 impl Harness {
@@ -159,7 +161,16 @@ impl Harness {
             web_search: WebSearchConfig::default(),
             context_window: None,
             subagents: SubAgentRegistry::default(),
+            subagent_limits: SubagentLimits::default(),
         }
+    }
+
+    /// Apply the configured sub-agent recursion-depth and parallelism limits.
+    /// The app reads them from `[app] max_subagent_depth` and
+    /// `[app] subagent_parallelism` when it builds a turn.
+    pub fn with_subagent_limits(mut self, limits: SubagentLimits) -> Self {
+        self.subagent_limits = limits;
+        self
     }
 
     pub fn with_reasoning(mut self, enabled: bool) -> Self {
@@ -317,6 +328,8 @@ impl Harness {
             registry: self.subagents.clone(),
             parent_cancel: Arc::clone(&self.cancel),
             foreground_wait: DEFAULT_FOREGROUND_CHILD_WAIT,
+            max_depth: self.subagent_limits.max_depth,
+            max_parallel: self.subagent_limits.max_parallel,
         }
     }
 

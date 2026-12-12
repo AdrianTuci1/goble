@@ -220,6 +220,13 @@ pub struct GobleConfig {
     pub extra: BTreeMap<String, toml::Value>,
 }
 
+impl GobleConfig {
+    /// The sub-agent runtime limits the `[app]` section configures.
+    pub fn subagent_limits(&self) -> crate::subagent::SubagentLimits {
+        self.app.subagent_limits()
+    }
+}
+
 /// `[models]` — the default selection.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -306,6 +313,16 @@ pub struct AppConfig {
     /// Optimize the interface and terminal output for screen readers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub screen_reader_mode: Option<bool>,
+    /// Maximum sub-agent recursion depth: levels below the main agent. Absent
+    /// means the product default, 1. The Plugins → Subagent limits surface
+    /// writes this key; the harness reads it when it builds a turn.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_subagent_depth: Option<i64>,
+    /// How many sub-agents may run at once. Absent means the product default,
+    /// 8. Written by the Plugins → Subagent limits surface and enforced by the
+    /// sub-agent registry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subagent_parallelism: Option<i64>,
 }
 
 impl AppConfig {
@@ -317,6 +334,29 @@ impl AppConfig {
     /// Whether the section holds no key at all.
     pub fn is_empty(&self) -> bool {
         self.is_unset()
+    }
+
+    /// The effective recursion-depth limit: the stored key when present,
+    /// clamped to the configurable range, otherwise the product default (1).
+    pub fn subagent_max_depth(&self) -> u32 {
+        self.max_subagent_depth
+            .map(|value| value.clamp(0, i64::from(crate::subagent::MAX_SUBAGENT_DEPTH)) as u32)
+            .unwrap_or(crate::subagent::DEFAULT_SUBAGENT_MAX_DEPTH)
+    }
+
+    /// The effective parallel sub-agent limit, clamped to the configurable
+    /// range and never below one.
+    pub fn subagent_parallelism(&self) -> u32 {
+        self.subagent_parallelism
+            .map(|value| {
+                value.clamp(1, i64::from(crate::subagent::MAX_SUBAGENT_PARALLELISM)) as u32
+            })
+            .unwrap_or(crate::subagent::DEFAULT_SUBAGENT_PARALLELISM)
+    }
+
+    /// The runtime limits the harness applies to its spawn tree.
+    pub fn subagent_limits(&self) -> crate::subagent::SubagentLimits {
+        crate::subagent::SubagentLimits::new(self.subagent_max_depth(), self.subagent_parallelism())
     }
 }
 

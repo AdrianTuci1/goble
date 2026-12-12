@@ -2040,6 +2040,13 @@ pub enum SettingsAction {
     Reset {
         path: String,
     },
+    /// Plugins → Subagent limits: write both `[app]` keys in one atomic batch.
+    SaveSubagentLimits {
+        max_depth: u32,
+        parallelism: u32,
+    },
+    /// Plugins → Subagent limits: unset both keys, restoring the 1/8 defaults.
+    ResetSubagentLimits,
     /// Restore every theme channel override and the preset to the built-in
     /// base: five unsets in one write.
     ResetThemeColours,

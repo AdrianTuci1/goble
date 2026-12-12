@@ -1535,12 +1535,11 @@ mod link_action_tests {
         );
     }
 
-    /// The live sub-agent row is a status line in the transcript: the controls
-    /// that enter and stop the child belong to the pane's strip above it, so
-    /// the reply draws neither. The row still names the child's description and
-    /// the model the pane runs on.
+    /// The live sub-agent row is one `Started <mark> <title>` line in the
+    /// transcript. Its controls are icon-only (enter/stop the child), never
+    /// labelled buttons, and the row names no model or status text of its own.
     #[test]
-    fn a_sub_agent_row_draws_no_controls_in_the_transcript() {
+    fn a_sub_agent_row_draws_only_icon_controls_in_the_transcript() {
         let app = AppContext::default();
         let message = ChatMessage::new(ChatRole::Assistant, vec![])
             .with_tool_calls(vec![spawn_call(ToolCallStatus::Running)]);
@@ -1571,23 +1570,32 @@ mod link_action_tests {
             })
             .collect();
         assert!(
-            texts
-                .iter()
-                .any(|text| text.contains("running: “audit the migration”")),
+            texts.iter().any(|text| text == "Started ")
+                && texts
+                    .iter()
+                    .any(|text| text.contains("audit the migration")),
             "the row names the delegation, got {texts:?}"
         );
         assert!(
-            texts
-                .iter()
-                .any(|text| text.contains("· Responding (deepseek)")),
-            "the row names the pane's model, got {texts:?}"
+            !texts.iter().any(|text| text.contains("deepseek")),
+            "the row is mark + title, not a model line, got {texts:?}"
         );
         assert!(
             !texts
                 .iter()
                 .any(|text| text == "Stop" || text == "open child"),
-            "the transcript row draws no controls, got {texts:?}"
+            "the transcript row draws no labelled controls, got {texts:?}"
         );
+        // The affordances are the two icon controls, in place on the row.
+        for icon in ["arrow-up", "x-close"] {
+            assert!(
+                commands.iter().any(|command| matches!(
+                    command,
+                    RenderCommand::DrawIcon { name, .. } if name == icon
+                )),
+                "the row draws its {icon} control, got {commands:?}"
+            );
+        }
     }
 
     /// The spawn call the row tests click.
@@ -1755,14 +1763,17 @@ mod agent_pill_tests {
             // The groupable calls start folded into their runs; opening each
             // run is what draws the member rows this lock measures. The fold
             // map is the same app-owned one a header click writes.
-            s.tool_fold.borrow_mut().insert(
-                format!("verb-group:{}", goble_ui::tool_fold_key(&read, 0)),
-                goble_ui::ToolDisplayMode::Expanded,
-            );
-            s.tool_fold.borrow_mut().insert(
-                format!("verb-group:{}", goble_ui::tool_fold_key(&search, 2)),
-                goble_ui::ToolDisplayMode::Expanded,
-            );
+            for key in [
+                format!("work-run:{}", goble_ui::tool_fold_key(&read, 0)),
+                format!("phase-group:{}", goble_ui::tool_fold_key(&read, 0)),
+                format!("phase-group:{}", goble_ui::tool_fold_key(&edit, 1)),
+                format!("phase-group:{}", goble_ui::tool_fold_key(&search, 2)),
+                format!("phase-group:{}", goble_ui::tool_fold_key(&spawn, 3)),
+            ] {
+                s.tool_fold
+                    .borrow_mut()
+                    .insert(key, goble_ui::ToolDisplayMode::Expanded);
+            }
             s.pane_runtime.insert(1, runtime);
         }
 
@@ -1778,10 +1789,11 @@ mod agent_pill_tests {
             "Reading the sidebar, then the panes.",
             "sidebar.rs",
             "panes.rs",
-            "Search \"fn build\" in src",
-            // The transcript names a spawned child by what it is: `Agent`,
-            // the word grok-build gives the row, not the tool's own name.
-            "Agent ",
+            // The live search row follows the same natural-action vocabulary
+            // as the rest of the chain.
+            "Searching fn",
+            // A spawned child's parent row is `Started <mark> <title>` now.
+            "Started ",
         ];
         let rows: Vec<goble_ui::Vector2F> = row_labels
             .iter()

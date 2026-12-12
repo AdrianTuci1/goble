@@ -115,8 +115,10 @@ fn an_answered_question_rebuilds_as_the_question_card() {
     assert_eq!(card.questions[0].question, "Which environment?");
     assert_eq!(card.questions[0].answer.as_deref(), Some("staging"));
 
-    // The app's real render: header + exactly one muted answer line, with no
-    // old prompt and no unselected quick reply.
+    // The app's real render: header + the question it asked + exactly one
+    // muted answer line, with no unselected quick reply. The answered card
+    // restores the question itself (DSH's 951/952), so the transcript still
+    // says what was asked.
     let mut bubble =
         goble_ui::elements::ChatMessageBubble::new(message.role, message.fragments.clone())
             .with_tool_calls(message.tool_calls.clone());
@@ -142,12 +144,15 @@ fn an_answered_question_rebuilds_as_the_question_card() {
         1,
         "the answer is drawn exactly once, got {texts:?}"
     );
-    for absent in ["Which environment?", "production"] {
-        assert!(
-            !texts.contains(&absent),
-            "the answered card draws no old prompt or unchosen option: {absent:?}: {texts:?}"
-        );
-    }
+    assert_eq!(
+        texts.iter().filter(|text| **text == "Which environment?").count(),
+        1,
+        "the answered card restores its question exactly once, got {texts:?}"
+    );
+    assert!(
+        !texts.contains(&"production"),
+        "the answered card draws no unchosen option: {texts:?}"
+    );
     let answer_color = commands.iter().find_map(|command| match command {
         goble_ui::render::RenderCommand::DrawText { text, color, .. } if text == "staging" => {
             Some(*color)

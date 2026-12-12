@@ -140,7 +140,18 @@ fn row_state(state: &UiSnapshot, entry: &ConversationEntry) -> RowState {
 /// there is one, the latest response otherwise.
 fn row_activity(state: &UiSnapshot, entry: &ConversationEntry) -> String {
     awaiting_item(state, entry)
-        .map(|item| preview(&item.title, 80))
+        .map(|item| {
+            // A question/approval report titles itself generically ("Agent
+            // asked a question"); its detail is the question the row should
+            // name. Other reports keep their title.
+            let detail = item.detail.trim();
+            if matches!(item.kind, InboxKind::Question | InboxKind::Approval) && !detail.is_empty()
+            {
+                preview(detail, 80)
+            } else {
+                preview(&item.title, 80)
+            }
+        })
         .unwrap_or_else(|| preview(&entry.last_response, 80))
 }
 
@@ -1468,7 +1479,8 @@ mod ui_tests {
                 .unwrap_or_else(|| panic!("the roster draws {text:?}"))
         }
 
-        let mark = run_centre(&commands, "◆", sidebar_width);
+        // A finished turn is the shared done dot, not the old diamond.
+        let mark = run_centre(&commands, "●", sidebar_width);
         let name = run_centre(&commands, "Fix the login flow", sidebar_width);
         let activity = run_centre(&commands, "The fix is in.", sidebar_width);
         assert!(
@@ -1646,10 +1658,10 @@ mod ui_tests {
             "the paragraph is drawn as prose: {texts:?}"
         );
         // The fence's body keeps its language colouring, which splits it into
-        // highlighted runs; the runs still carry the command.
+        // highlighted runs; the concatenated runs still spell the command.
+        let body: String = texts.concat();
         assert!(
-            texts.iter().any(|text| text == "cargo test")
-                && texts.iter().any(|text| text == " goble-app"),
+            body.contains("cargo test -p goble-app"),
             "a code fence keeps its body: {texts:?}"
         );
         assert!(
@@ -1673,13 +1685,14 @@ mod ui_tests {
                 "The fix is in.",
                 ConversationStatus::Waiting,
             )];
-            s.raise_inbox(
-                1,
-                "a",
-                InboxKind::Question,
-                "Which branch?",
-                "main or release",
-            );
+            // The question is a real live ask on the pane that owns the row;
+            // the frame derives the card's Waiting status from that, not from a
+            // hand-set status that the refresh would overwrite.
+            s.pane_sessions
+                .get_mut(&1)
+                .expect("pane 1")
+                .conversation_id = "a".to_string();
+            s.apply_ask_user("a", "Which branch?", Vec::new());
             s.agent_dashboard.open = true;
         }
         let texts = drawn_texts(&render_element(&mut root, window(), &app));
@@ -1769,7 +1782,7 @@ mod ui_tests {
             texts.contains(&"New schedule"),
             "it can be created from here"
         );
-        for icon in ["refresh", "trash"] {
+        for icon in ["refresh", "trash-02"] {
             assert!(
                 commands.iter().any(|command| matches!(
                     command,
@@ -2122,7 +2135,9 @@ mod ui_tests {
         );
         let texts = drawn_texts(&render_element(&mut root, window(), &app));
         assert!(
-            texts.iter().any(|text| text == "⌘⌫ again"),
+            texts
+                .iter()
+                .any(|text| text == &format!("{}⌫ again", super::CHORD)),
             "the row asks for the second press: {texts:?}"
         );
     }

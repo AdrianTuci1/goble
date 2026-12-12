@@ -898,7 +898,8 @@ fn the_models_list_reuses_the_environment_list_geometry() {
         )),
         "the model list is the Environment radius-14 card"
     );
-    // The row actions are icons (test/edit/delete), not the old text buttons.
+    // The row actions are icons (test/edit/default/delete), not the old text
+    // buttons. The atlas draws the shared `pencil` glyph for the edit action.
     let icons: Vec<String> = commands
         .iter()
         .filter_map(|command| match command {
@@ -906,7 +907,7 @@ fn the_models_list_reuses_the_environment_list_geometry() {
             _ => None,
         })
         .collect();
-    for icon in ["plug", "edit", "trash-02"] {
+    for icon in ["plug", "pencil", "check", "trash-02"] {
         assert!(
             icons.iter().any(|name| name == icon),
             "row icon {icon}: {icons:?}"

@@ -1893,12 +1893,14 @@ mod tests {
             ConversationStatus::Running
         );
 
-        // A turn that finished is done.
+        // A turn that finished while its conversation is on screen is read, so
+        // the card stays neutral rather than turning green for the reader who
+        // just watched it finish.
         state.begin_turn(1);
         state.finish_turn(1, TurnOutcome::Success);
         assert_eq!(
             state.conversation_status("c1", true),
-            ConversationStatus::Success
+            ConversationStatus::Default
         );
 
         // The failed turn it settles into is the red square, even though the
@@ -1957,7 +1959,7 @@ mod tests {
 
         state.finish_turn(1, TurnOutcome::Success);
         state.refresh_conversation_statuses();
-        assert_eq!(card(&state, "c1"), Some(ConversationStatus::Success));
+        assert_eq!(card(&state, "c1"), Some(ConversationStatus::Default));
     }
 
     /// A live turn's card keeps the preview it already shows. The harness
@@ -2040,23 +2042,24 @@ mod tests {
         assert_eq!(state.pane_subject(pane_id), NEW_AGENT_TAB_LABEL);
 
         // The first prompt names it at once — there is no assistant reply in the
-        // store yet — with the deterministic subject, which is the topic and not
-        // the message.
+        // store yet — with the deterministic subject: the leading words of the
+        // prompt, whitespace-normalised and capped, exactly as the reference's
+        // fallback titles a session. The model may refine it afterwards.
         let prompt = "Arata un text colorat in chat";
         assert!(
             state.name_conversation_from_prompt(&chat, prompt, &desktop),
             "the first prompt is the one that names the conversation"
         );
-        let fallback = "Text colorat in chat";
+        let fallback = "Arata un text colorat in chat";
         assert_eq!(
             desktop.list_chats()[0].title,
             fallback,
             "the deterministic subject is written to the store"
         );
-        assert_ne!(
-            desktop.list_chats()[0].title,
-            prompt,
-            "the title is the topic, not the user's message"
+        assert_eq!(
+            fallback.split_whitespace().count(),
+            prompt.split_whitespace().count(),
+            "a short prompt keeps its own leading words"
         );
 
         // The `chats:updated` the write emits is what rebuilds the list: the
@@ -2164,12 +2167,12 @@ mod tests {
         );
     }
 
-    /// A prompt with nothing to name in it leaves the conversation on the
-    /// placeholder — a neutral placeholder, not the message — and reports itself
-    /// as the first prompt, so the model may still name it. A prompt that does
-    /// name a topic replaces the placeholder.
+    /// The reference's fallback does not judge greetings: a pleasantry is still
+    /// the first prompt, so it names the conversation with its own leading
+    /// words. Only a prompt with nothing in it — blank, a slash command — leaves
+    /// the placeholder standing.
     #[test]
-    fn a_pleasantry_does_not_name_a_new_conversation() {
+    fn a_pleasantry_names_a_new_conversation_and_keeps_its_name() {
         let dir = tempfile::tempdir().expect("temp thread-store dir");
         let desktop = DesktopState::new(
             goble_core::store::Store::open_in_memory().expect("in-memory store"),
@@ -2183,11 +2186,51 @@ mod tests {
             state.name_conversation_from_prompt(&chat, "Thanks!", &desktop),
             "the pleasantry is still the conversation's first prompt"
         );
-        assert!(state.name_conversation_from_prompt(&chat, "   ", &desktop));
-        assert_eq!(desktop.list_chats()[0].title, NEW_CONVERSATION_TITLE);
+        assert_eq!(desktop.list_chats()[0].title, "Thanks!");
+        // The first prompt is the only one that names it: a blank line and a
+        // later turn leave the name it was given.
+        assert!(!state.name_conversation_from_prompt(&chat, "   ", &desktop));
+        assert!(!state.name_conversation_from_prompt(&chat, "fix the sidebar", &desktop));
+        assert_eq!(desktop.list_chats()[0].title, "Thanks!");
 
-        assert!(state.name_conversation_from_prompt(&chat, "fix the sidebar", &desktop));
-        assert_eq!(desktop.list_chats()[0].title, "Sidebar");
+        // A prompt with nothing to name at all keeps the placeholder, so the
+        // first real message can still name the conversation.
+        let blank = desktop
+            .create_chat(NEW_CONVERSATION_TITLE, None, None)
+            .expect("a second conversation nobody has named");
+        assert!(!state.name_conversation_from_prompt(&blank, "   ", &desktop));
+        assert!(!state.name_conversation_from_prompt(&blank, "/help", &desktop));
+        assert_eq!(
+            desktop
+                .list_chats()
+                .into_iter()
+                .find(|chat| chat.id == blank)
+                .map(|chat| chat.title),
+            Some(NEW_CONVERSATION_TITLE.to_string())
+        );
+    }
+
+    /// The deterministic subject is the leading words, capped at the reference's
+    /// six words / 48 characters: a long first prompt gets a subject, not the
+    /// message handed back.
+    #[test]
+    fn a_long_first_prompt_is_capped_to_a_subject() {
+        let dir = tempfile::tempdir().expect("temp thread-store dir");
+        let desktop = DesktopState::new(
+            goble_core::store::Store::open_in_memory().expect("in-memory store"),
+            goble_desktop_service::ThreadStore::new(dir.path()).expect("thread store"),
+        );
+        let chat = desktop
+            .create_chat(NEW_CONVERSATION_TITLE, None, None)
+            .expect("a conversation nobody has named");
+        let mut state = UiState::mock();
+        let prompt = "Please refactor the sidebar and then make the topbar match the reference";
+        assert!(state.name_conversation_from_prompt(&chat, prompt, &desktop));
+        let title = desktop.list_chats()[0].title.clone();
+        assert_eq!(title, "Please refactor the sidebar and then");
+        assert_ne!(title, prompt, "the fallback is not the whole message");
+        assert!(title.split_whitespace().count() <= 6);
+        assert!(title.chars().count() <= 48);
     }
 
     /// A harness conversation the user named is not looked up in the harness's

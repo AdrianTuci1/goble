@@ -1484,10 +1484,6 @@ mod sidebar_surface_tests {
         let pad = app.theme.spacing_px(SpacingToken::Sm);
         let view = seeded_view(&app, &desktop);
         let state = view.state_rc();
-        // Hover comes from the shared sidebar hover cell, so the next build
-        // paints the row's fill the way the live app does.
-        *state.borrow().sidebar_hover_row.borrow_mut() = Some(KEY_NEW_CONVERSATION.to_string());
-
         let mut root: Box<dyn Element> = Box::new(view);
         let commands = render_element(&mut root, vec2f(1024.0, 768.0), &app);
         let in_band = |origin: &Vector2F| origin.x < crate::ui::SIDEBAR_WIDTH;
@@ -1537,30 +1533,44 @@ mod sidebar_surface_tests {
             "the glyph sits in the list rows' leading column: {glyph:?}"
         );
 
-        // The hovered band: the column's whole content width (the 8pt sidebar
-        // padding on each side is the container's), one 32pt row high, radius 12.
-        let hover = app.theme.color(ColorToken::Hover);
-        let band = commands
-            .iter()
-            .find_map(|command| match command {
-                RenderCommand::FillRect {
-                    rect,
-                    color,
-                    corner_radius,
-                } if *color == hover
-                    && *corner_radius > 11.0
-                    && (rect.height() - 32.0).abs() < 0.5
-                    && rect.width() > 200.0 =>
-                {
-                    Some(*rect)
-                }
-                _ => None,
-            })
-            .expect("the hovered row paints its rounded band");
+        // The action row reads in its hover tone at rest: the column's whole
+        // content width (the 8pt sidebar padding on each side is the
+        // container's), one 32pt row high, radius 12.
+        let band_of = |commands: &[RenderCommand], token: ColorToken| {
+            let color = app.theme.color(token);
+            commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::FillRect {
+                        rect,
+                        color: painted,
+                        corner_radius,
+                    } if *painted == color
+                        && *corner_radius > 11.0
+                        && (rect.height() - 32.0).abs() < 0.5
+                        && rect.width() > 200.0 =>
+                    {
+                        Some(*rect)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("the row paints its {} band", token as u8))
+        };
+        let band = band_of(&commands, ColorToken::Hover);
         assert!(
             (band.min_x() - pad).abs() < 0.5
                 && (band.max_x() - (crate::ui::SIDEBAR_WIDTH - pad)).abs() < 0.5,
             "the band fills the column inside its 8pt padding: {band:?}"
+        );
+
+        // Hover comes from the shared sidebar hover cell. Under the pointer the
+        // selected action inverts to the selected tone, in the same band.
+        *state.borrow().sidebar_hover_row.borrow_mut() = Some(KEY_NEW_CONVERSATION.to_string());
+        let hovered = render_element(&mut root, vec2f(1024.0, 768.0), &app);
+        assert_eq!(
+            band_of(&hovered, ColorToken::Selected),
+            band,
+            "the hovered action fills the same band in the selected tone"
         );
 
         // Clicking it runs the shared create action: one more tab/space opens.
@@ -2159,7 +2169,7 @@ mod sidebar_surface_tests {
             s.crons_open = false;
             s.name_conversation_from_prompt(&chat, prompt, &desktop);
             s.refresh_conversations(&desktop);
-            assert_eq!(s.conversations[0].name, "Text colorat in chat");
+            assert_eq!(s.conversations[0].name, "Arata un text colorat in chat");
             // A second prompt is not the conversation's first: it does not
             // rename it, and it does not ask for a new subject.
             assert!(!s.name_conversation_from_prompt(
@@ -2183,13 +2193,13 @@ mod sidebar_surface_tests {
             let mut s = state.borrow_mut();
             s.refresh_conversations(&desktop);
             assert_eq!(
-                s.conversations[0].name, "Text colorat in chat",
+                s.conversations[0].name, "Arata un text colorat in chat",
                 "a later turn leaves the first prompt's subject alone"
             );
         }
         assert_eq!(
             desktop.list_chats()[0].title,
-            "Text colorat in chat",
+            "Arata un text colorat in chat",
             "the store keeps the first prompt's subject"
         );
         assert_eq!(
@@ -2197,7 +2207,7 @@ mod sidebar_surface_tests {
                 .store_clone()
                 .get_chat_title(&chat)
                 .expect("read the stored title"),
-            Some("Text colorat in chat".to_string())
+            Some("Arata un text colorat in chat".to_string())
         );
     }
 

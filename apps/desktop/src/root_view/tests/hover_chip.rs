@@ -6,7 +6,7 @@ use goble_ui::render::{RenderCommand, Renderer};
 use goble_ui::theme::ColorToken;
 
 /// The message the agents tab's chip carries.
-const CHIP: &str = "Agent conversations";
+const CHIP: &str = "Hide sidebar";
 
 /// Lay the mounted root out and paint it, with the pointer at `cursor` when
 /// given (and outside the window otherwise).
@@ -55,9 +55,9 @@ fn divider_index(commands: &[RenderCommand], sidebar_width: f32) -> usize {
         .expect("the sidebar's divider is painted")
 }
 
-/// The chip hovered on a sidebar toolbelt tab is drawn after the pane that sits
-/// to the right of the sidebar — the element that used to cover it — and after
-/// everything else the frame paints.
+/// The chip hovered on the topbar's sidebar control is drawn after the pane
+/// that sits to the right of the sidebar — the element that used to cover it —
+/// and after everything else the frame paints.
 #[test]
 fn a_hovered_sidebar_tab_chip_is_the_windows_last_paint() {
     let (view, _bus, _dir) = root_with_bus();
@@ -66,9 +66,8 @@ fn a_hovered_sidebar_tab_chip_is_the_windows_last_paint() {
     let app = AppContext::default();
     let mut root: Box<dyn Element> = Box::new(view);
 
-    // The pointer away: the frame draws no chip, and the tab to hover is found
-    // by the icon it draws (14 pt, inside the sidebar — the topbar's chat tab
-    // draws the same glyph at 16 pt).
+    // The pointer away: the frame draws no chip, and the control to hover is
+    // found by the icon it draws: the topbar's panel-left toggle.
     let commands = paint_frame(&mut root, &app, None);
     assert!(
         chip_text_index(&commands).is_none(),
@@ -79,7 +78,7 @@ fn a_hovered_sidebar_tab_chip_is_the_windows_last_paint() {
         .find_map(|command| match command {
             RenderCommand::DrawIcon {
                 origin, name, size, ..
-            } if name == "message-chat-square"
+            } if name == "panel-left-filled"
                 && *size == 14.0
                 && origin.x < crate::ui::SIDEBAR_WIDTH =>
             {
@@ -87,7 +86,7 @@ fn a_hovered_sidebar_tab_chip_is_the_windows_last_paint() {
             }
             _ => None,
         })
-        .expect("the toolbelt draws the agents tab's icon");
+        .expect("the topbar draws the sidebar toggle's icon");
 
     // The pointer rests on the tab: the chip is queued, not drawn in the tab's
     // own pass, and the root's layer draws it after the whole tree.
@@ -109,10 +108,17 @@ fn a_hovered_sidebar_tab_chip_is_the_windows_last_paint() {
         box_index > divider,
         "the chip's box is drawn after the pane to the right of the sidebar (box {box_index}, divider {divider})"
     );
-    assert_eq!(
-        chip,
-        commands.len() - 1,
-        "the chip is the window's last paint"
+    // The window's 1 px border is frame chrome painted after every content
+    // layer; the chip is the last content paint, after the pane and its
+    // divider. Nothing but that border may follow it.
+    assert!(
+        commands[chip + 1..].iter().all(|command| matches!(
+            command,
+            RenderCommand::StrokeRect { rect, .. }
+                if rect.width() == 1024.0 && rect.height() == 768.0
+        )),
+        "the chip is the window's last content paint: {:?}",
+        &commands[chip + 1..]
     );
     assert!(
         app.hover_chips.borrow().is_empty(),

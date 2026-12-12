@@ -1179,13 +1179,21 @@ mod ui_tests {
     fn a_done_item_is_announced_with_its_title_and_source() {
         let app = AppContext::default();
         let (mut root, state, _dir) = root();
-        state.borrow_mut().raise_inbox(
-            1,
-            "c1",
-            InboxKind::Done,
-            "Turn finished",
-            "2 files changed",
-        );
+        {
+            let mut s = state.borrow_mut();
+            // The banner's source is the pane's branch, read from the composer
+            // context the frame builds. Pin one so the assertion does not
+            // depend on the machine's checkout.
+            s.composer_branch = "feature/x".to_string();
+            s.pane_controls_mut(1).branch = "feature/x".to_string();
+            s.raise_inbox(
+                1,
+                "c1",
+                InboxKind::Done,
+                "Turn finished",
+                "2 files changed",
+            );
+        }
         assert!(
             state.borrow().announcement.is_some(),
             "the report is announced"

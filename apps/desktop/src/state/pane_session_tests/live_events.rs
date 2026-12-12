@@ -576,6 +576,16 @@ fn a_childs_reasoning_stays_out_of_the_parents_rows() {
     };
 
     let mut state = UiState::mock();
+    // The child is registered as this pane's spawn, which is how a child's
+    // chat event reaches the pane that owns it.
+    state.apply_subagent_spawned(&goble_desktop_service::SubAgentSpawnedEvent {
+        chat_id: "c1".into(),
+        subagent_id: "conv-child-1".into(),
+        subagent_type: "reviewer".into(),
+        description: "audit the migration".into(),
+        parent_call_id: "call_spawn".into(),
+        run_in_background: true,
+    });
     state.apply_reasoning_event(&event(
         "c1",
         ReasoningPhase::Delta,
@@ -635,6 +645,14 @@ fn a_new_turn_drops_the_previous_turns_reasoning() {
     };
 
     let mut state = UiState::mock();
+    state.apply_subagent_spawned(&goble_desktop_service::SubAgentSpawnedEvent {
+        chat_id: "c1".into(),
+        subagent_id: "conv-child-1".into(),
+        subagent_type: "reviewer".into(),
+        description: "audit the migration".into(),
+        parent_call_id: "call_spawn".into(),
+        run_in_background: true,
+    });
     state.apply_reasoning_event(&event("c1", ReasoningPhase::Delta, "weighing options"));
     state.apply_reasoning_event(&event(
         "conv-child-1",
@@ -1149,11 +1167,11 @@ fn a_sent_prompt_draws_working_before_the_first_tool_and_the_tool_replaces_it() 
     );
     let before = texts(snapshot.messages, snapshot.turn_status);
     assert!(
-        before.iter().any(|text| text == "Working…"),
-        "the prompt is acknowledged with a live Working row: {before:?}"
+        before.iter().any(|text| text.starts_with("Thinking ")),
+        "the prompt is acknowledged with the live thinking phase: {before:?}"
     );
     assert!(
-        before.iter().any(|text| text.contains(':')),
+        before.iter().any(|text| text.ends_with('s')),
         "the row carries the observed elapsed time: {before:?}"
     );
 
@@ -1169,11 +1187,11 @@ fn a_sent_prompt_draws_working_before_the_first_tool_and_the_tool_replaces_it() 
     let snapshot = state.pane_chat_snapshot().get(&1).unwrap().clone();
     let after = texts(snapshot.messages, snapshot.turn_status);
     assert!(
-        !after.iter().any(|text| text == "Working…"),
-        "the first tool replaces the placeholder: {after:?}"
+        !after.iter().any(|text| text.starts_with("Thinking ")),
+        "the first tool replaces the thinking placeholder: {after:?}"
     );
     assert!(
-        after.iter().any(|text| text.contains("Running 1 command")),
+        after.iter().any(|text| text.starts_with("Running tests ")),
         "the tool chain replaces the placeholder: {after:?}"
     );
 }

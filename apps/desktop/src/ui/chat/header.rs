@@ -1157,8 +1157,13 @@ mod tests {
 
             // The pane card: the tall fill spanning the pane. An agent pane's
             // card is the darker `Bg`, not the lighter `Surface`.
+            // The pane's card is the topmost full-pane fill: the workspace
+            // surface behind it and the card share the pane's bounds, and the
+            // card is painted last. Reading the first fill would pick the
+            // shell's surface instead of the card.
             let (card, card_color) = cmds
                 .iter()
+                .rev()
                 .find_map(|command| match command {
                     RenderCommand::FillRect { rect, color, .. }
                         if (rect.width() - pane.width()).abs() < 0.5

@@ -132,9 +132,9 @@ fn a_nested_child_is_entered_from_its_parent_and_esc_returns_to_the_pane() {
     }
     fn click_icon(root: &mut Box<dyn Element>, app: &AppContext, name: &str) {
         let commands = render_element(root, vec2f(1024.0, 768.0), app);
-        let position = commands
+        let positions: Vec<_> = commands
             .iter()
-            .find_map(|c| match c {
+            .filter_map(|c| match c {
                 RenderCommand::DrawIcon {
                     origin,
                     name: drawn,
@@ -145,6 +145,8 @@ fn a_nested_child_is_entered_from_its_parent_and_esc_returns_to_the_pane() {
                 }
                 _ => None,
             })
+            .collect();
+        let position = positions.into_iter().next()
             .unwrap_or_else(|| panic!("the pane draws the {name:?} icon"));
         let mut ctx = EventContext;
         for event in [

@@ -28,9 +28,22 @@ use goble_ui::elements::{
     Scrollable, SizeConstraint, Text, TextSpan, Tooltip, TooltipPosition,
 };
 use goble_ui::geometry::{rectf, vec2f, Vector2F};
-use goble_ui::platform::text_atlas::{wrapped_lines, FontWeight};
+use goble_ui::platform::text_atlas::{measure_text_family, wrapped_lines, FontWeight};
 /// 671: the 7px inner inset of every Review/explorer file row.
 pub const FILE_ROW_INSET: f32 = 7.0;
+/// The rail row's basename/dir type size (with the text default line height),
+/// so the row can elide a path to the width it actually has.
+const RAIL_ROW_FONT_SIZE: f32 = 13.0;
+const RAIL_ROW_LINE_HEIGHT: f32 = 1.2;
+/// The rail's status letter is a 10 pt mono run; the row measures it instead
+/// of guessing, so the basename gets every point the letter does not need.
+const RAIL_STATUS_FONT_SIZE: f32 = 10.0;
+/// Above this width the rail shows the muted directory beside the basename.
+/// Below it the rail is a compact list: the basename takes the whole row (with
+/// an ellipsis when needed), while the icon and status letter stay fixed.
+/// 220 pt is the old rail minimum, so the compact band starts exactly where the
+/// previous design stopped shrinking.
+pub const REVIEW_RAIL_COMPACT_WIDTH: f32 = 220.0;
 
 use goble_ui::theme::{ColorToken, FontFamily};
 
@@ -1552,9 +1565,10 @@ pub(crate) fn files_changed_rail(
             "Staged changes",
             &staged,
             hover.clone(),
+            width,
         ))
         .with_child(rail_section(
-            app, actions, pane_id, "Changes", &unstaged, hover,
+            app, actions, pane_id, "Changes", &unstaged, hover, width,
         ));
     // FO: no horizontal rules here. The section title's spacing marks the
     // blocks, the way the other sidebars separate their groups.
@@ -1581,6 +1595,7 @@ fn rail_section(
     title: &str,
     files: &[&DiffFileDetail],
     hover: Rc<RefCell<Option<String>>>,
+    width: f32,
 ) -> Box<dyn Element> {
     let mut section = Flex::column()
         .with_main_axis_size(MainAxisSize::Min)
@@ -1612,18 +1627,21 @@ fn rail_section(
         );
     } else {
         for file in files {
-            section = section.with_child(rail_row(app, actions, pane_id, file, hover.clone()));
+            section =
+                section.with_child(rail_row(app, actions, pane_id, file, hover.clone(), width));
         }
     }
     section.finish()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn rail_row(
     app: &AppContext,
     actions: &UiActions,
     pane_id: u64,
     file: &DiffFileDetail,
     hover: Rc<RefCell<Option<String>>>,
+    width: f32,
 ) -> Box<dyn Element> {
     let path = file.path.clone();
     let open_absolute = file.absolute_path.clone();
@@ -1638,39 +1656,121 @@ fn rail_row(
     } else {
         ColorToken::Muted
     };
-    let row = Flex::row()
+    let status = status_of(file);
+    let name = short_name(&file.path);
+    let dir = short_dir(&file.path);
+    // The rail may shrink to a compact list. Its icon and status letter never
+    // give up their points; the basename takes everything left, cut with an
+    // ellipsis at the measured width. Above the compact band the muted
+    // directory shares the row, also elided rather than wrapped or pushed
+    // through the divider.
+    let letter_width = measure_text_family(
+        status.letter(),
+        RAIL_STATUS_FONT_SIZE,
+        RAIL_ROW_LINE_HEIGHT,
+        f32::INFINITY,
+        FontWeight::Regular,
+        FontFamily::Mono,
+        false,
+    )
+    .x;
+    let inner_width = (width - FILE_ROW_INSET * 2.0).max(0.0);
+    let show_dir = width >= REVIEW_RAIL_COMPACT_WIDTH && !dir.is_empty();
+    // Four children (icon, letter, name, dir) put three 7 pt gaps between
+    // them; the compact three-child row has two.
+    let gaps = if show_dir { 3.0 } else { 2.0 };
+    let fixed = 16.0 + letter_width + 7.0 * gaps;
+    let available = (inner_width - fixed).max(0.0);
+    let (shown_name, shown_dir) = if show_dir {
+        let dir_width = measure_text_family(
+            &dir,
+            RAIL_ROW_FONT_SIZE,
+            RAIL_ROW_LINE_HEIGHT,
+            f32::INFINITY,
+            FontWeight::Regular,
+            FontFamily::System,
+            false,
+        )
+        .x;
+        // Keep the directory a readable tail even when the basename is long:
+        // it gets whatever the basename does not need, and the basename never
+        // takes more than the rest.
+        let name_budget = (available - dir_width).max(available * 0.55).min(available);
+        let shown_name = elide_to_width(
+            &name,
+            RAIL_ROW_FONT_SIZE,
+            RAIL_ROW_LINE_HEIGHT,
+            FontWeight::SemiBold,
+            FontFamily::System,
+            name_budget,
+        );
+        let name_width = measure_text_family(
+            &shown_name,
+            RAIL_ROW_FONT_SIZE,
+            RAIL_ROW_LINE_HEIGHT,
+            f32::INFINITY,
+            FontWeight::SemiBold,
+            FontFamily::System,
+            false,
+        )
+        .x;
+        let shown_dir = elide_to_width(
+            &dir,
+            RAIL_ROW_FONT_SIZE,
+            RAIL_ROW_LINE_HEIGHT,
+            FontWeight::Regular,
+            FontFamily::System,
+            (available - name_width).max(0.0),
+        );
+        (shown_name, shown_dir)
+    } else {
+        (
+            elide_to_width(
+                &name,
+                RAIL_ROW_FONT_SIZE,
+                RAIL_ROW_LINE_HEIGHT,
+                FontWeight::SemiBold,
+                FontFamily::System,
+                available,
+            ),
+            String::new(),
+        )
+    };
+    let mut row = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(7.0)
         .with_child(FileTypeIcon::new(file_type_icon(&file.path), 16.0).finish())
         .with_child(
-            Text::new(status_of(file).letter())
+            Text::new(status.letter())
                 .with_font_family(FontFamily::Mono)
-                .with_font_size(10.0)
-                .with_theme_color(status_of(file).color(), app)
+                .with_font_size(RAIL_STATUS_FONT_SIZE)
+                .with_theme_color(status.color(), app)
                 .finish(),
         )
         .with_child(
-            Text::new(short_name(&file.path))
+            Text::new(shown_name)
                 .with_font_family(FontFamily::System)
-                .with_font_size(13.0)
+                .with_font_size(RAIL_ROW_FONT_SIZE)
                 .with_weight(FontWeight::SemiBold)
                 .with_theme_color(row_color, app)
                 .with_max_lines(1)
                 .finish(),
-        )
-        .with_child(
+        );
+    if show_dir {
+        row = row.with_child(
             Expanded::new(
-                Text::new(short_dir(&file.path))
+                Text::new(shown_dir)
                     .with_font_family(FontFamily::System)
-                    .with_font_size(13.0)
+                    .with_font_size(RAIL_ROW_FONT_SIZE)
                     .with_theme_color(row_color, app)
                     .with_max_lines(1)
                     .finish(),
             )
             .finish(),
-        )
-        .finish();
+        );
+    }
+    let row = row.finish();
     // 471: flat full-bleed rows; no background at rest or on selection. The
     // only fill is the pointer's hover band. No rule between rows either.
     HoverRow::new(
@@ -1701,6 +1801,53 @@ fn short_dir(path: &str) -> String {
     } else {
         format!("…/{tail}")
     }
+}
+
+/// Cut `text` to one measured line at `max_width`, ending in an ellipsis when
+/// anything had to go. `Text` only clamps its box height, so the rail measures
+/// the run at the width the row actually received rather than wrapping it.
+fn elide_to_width(
+    text: &str,
+    font_size: f32,
+    line_height: f32,
+    weight: FontWeight,
+    family: FontFamily,
+    max_width: f32,
+) -> String {
+    if text.is_empty() || max_width <= 0.0 {
+        return String::new();
+    }
+    let width = |candidate: &str| {
+        measure_text_family(
+            candidate,
+            font_size,
+            line_height,
+            f32::INFINITY,
+            weight,
+            family,
+            false,
+        )
+        .x
+    };
+    if !max_width.is_finite() || width(text) <= max_width {
+        return text.to_string();
+    }
+    let ellipsis = "…";
+    let ellipsis_width = width(ellipsis);
+    if max_width <= ellipsis_width {
+        return ellipsis.to_string();
+    }
+    let mut kept = String::new();
+    for ch in text.chars() {
+        let mut candidate = kept.clone();
+        candidate.push(ch);
+        if width(&candidate) + ellipsis_width > max_width {
+            break;
+        }
+        kept = candidate;
+    }
+    kept.push('…');
+    kept
 }
 
 /// 268: the real per-extension icon asset for a changed file, with the

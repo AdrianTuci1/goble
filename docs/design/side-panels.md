@@ -138,8 +138,10 @@ documented single 6 px inset. A non-Markdown file has no toggle at all.
   lucide `list` file-sidebar toggle), the diff
   column with an expanded `side-panels.md` card and an expanded `panels.rs`
   card, a folded `theme.rs` card, and the right-hand `Files Changed` rail
-  (40% of the panel, clamped 220–520 pt, with a 1 px draggable rule on its
-  left edge; measured 226 pt here). There is no
+  (40% of the panel, clamped 160–520 pt, with a 1 px draggable rule on its
+  left edge; measured 224 pt of rail plus its 1 pt rule here). Below 220 pt
+  the rail is a compact list: the directory drops out and a long basename is
+  elided while the type icon and status letter keep their slots. There is no
   separate footer component in the current Review tab: the totals live in the
   Review row and each file header, and the rail is the only secondary column.
 - **File** — the real `build_side_file_surface` with the workspace tree open:
@@ -241,8 +243,8 @@ real control, not a mock kebab.
 | File header | **31** high (`FILE_HEADER_HEIGHT`), horizontal row inset **7** (`FILE_ROW_INSET`), vertical padding **8**, title **13 / 600**, dir **12** |
 | Diff body padding | top **8** / bottom **8**, row pitch **16.2** (`DIFF_ROW_HEIGHT = 12 × 1.35`) |
 | In-place editor line | **17** (`EDITOR_LINE_HEIGHT`), gutter **5 digits** |
-| Files rail | **40%** default, clamped **220–520** (`REVIEW_RAIL_FRACTION`), diff keeps **280**; drag the 1 px left rule to resize, double-click resets; measured **226** at 561 |
-| Rail row | padding **7 × 9**, file **13 / 600**, dir **13** muted, status letter mono **10** |
+| Files rail | **40%** default, clamped **160–520** (`REVIEW_RAIL_FRACTION`), diff keeps **280**; drag the 1 px left rule to resize, double-click resets; **< 220** is the compact band (directory hidden, basename elided); measured **224** rail + **1** rule at 561 |
+| Rail row | padding **7 × 9**, file **13 / 600** elided to the row width, dir **13** muted (≥220 only), status letter mono **10** |
 
 The expanded/collapsed file state is the real fold map: the frame sets one file
 to false while the others stay open. Counts are read from the live diff, and the

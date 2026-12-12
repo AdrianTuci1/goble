@@ -26,6 +26,22 @@ pub enum RenderCommand {
         color: ColorU,
         corner_radius: f32,
     },
+    /// A fill whose alpha ramps 1 -> 0 from top to bottom: the fade that lets
+    /// content dissolve under the chat transcript's top edge. It shares the
+    /// CSV table fades' Gaussian-like stop curve, so every edge fade in the
+    /// app eases the same way.
+    FillRectFadeTop {
+        rect: crate::geometry::RectF,
+        color: ColorU,
+        corner_radius: f32,
+    },
+    /// A fill whose alpha ramps 0 -> 1 from top to bottom: the fade above the
+    /// composer, opaque at the card and transparent towards the transcript.
+    FillRectFadeBottom {
+        rect: crate::geometry::RectF,
+        color: ColorU,
+        corner_radius: f32,
+    },
     StrokeRect {
         rect: crate::geometry::RectF,
         color: ColorU,
@@ -145,6 +161,37 @@ impl Renderer {
         corner_radius: f32,
     ) {
         self.commands.push(RenderCommand::FillRectFadeLeft {
+            rect,
+            color,
+            corner_radius,
+        });
+    }
+
+    /// Fills a rect whose alpha ramps from fully opaque (top) to fully
+    /// transparent (bottom). Used by the chat transcript's top edge, with the
+    /// same Gaussian-like curve as the table's side fades.
+    pub fn fill_rect_fade_top(
+        &mut self,
+        rect: crate::geometry::RectF,
+        color: ColorU,
+        corner_radius: f32,
+    ) {
+        self.commands.push(RenderCommand::FillRectFadeTop {
+            rect,
+            color,
+            corner_radius,
+        });
+    }
+
+    /// Fills a rect whose alpha ramps from fully transparent (top) to fully
+    /// opaque (bottom). Used by the fade immediately above the composer.
+    pub fn fill_rect_fade_bottom(
+        &mut self,
+        rect: crate::geometry::RectF,
+        color: ColorU,
+        corner_radius: f32,
+    ) {
+        self.commands.push(RenderCommand::FillRectFadeBottom {
             rect,
             color,
             corner_radius,

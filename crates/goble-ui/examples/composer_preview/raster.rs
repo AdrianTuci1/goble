@@ -507,6 +507,8 @@ pub fn commands_min_y(commands: &[RenderCommand]) -> f32 {
             RenderCommand::FillRect { rect, .. }
             | RenderCommand::FillRectFadeRight { rect, .. }
             | RenderCommand::FillRectFadeLeft { rect, .. }
+            | RenderCommand::FillRectFadeTop { rect, .. }
+            | RenderCommand::FillRectFadeBottom { rect, .. }
             | RenderCommand::StrokeRect { rect, .. }
             | RenderCommand::DrawImage { rect, .. } => rect.min_y(),
             RenderCommand::DrawText {
@@ -600,6 +602,16 @@ impl<'a> Rasterizer<'a> {
                     color,
                     corner_radius,
                 } => self.fill_rect(*rect, *color, *corner_radius, 2),
+                RenderCommand::FillRectFadeTop {
+                    rect,
+                    color,
+                    corner_radius,
+                } => self.fill_rect(*rect, *color, *corner_radius, 3),
+                RenderCommand::FillRectFadeBottom {
+                    rect,
+                    color,
+                    corner_radius,
+                } => self.fill_rect(*rect, *color, *corner_radius, 4),
                 RenderCommand::StrokeRect {
                     rect,
                     color,
@@ -684,8 +696,19 @@ impl<'a> Rasterizer<'a> {
                     continue;
                 }
                 if fade != 0 {
-                    let t = ((cx - rect.min_x()) / rect.width().max(0.001)).clamp(0.0, 1.0);
-                    coverage *= if fade == 1 { t } else { 1.0 - t };
+                    let t = match fade {
+                        // Vertical fades ramp along y; horizontal ones along x.
+                        3 | 4 => ((cy - rect.min_y()) / rect.height().max(0.001)).clamp(0.0, 1.0),
+                        _ => ((cx - rect.min_x()) / rect.width().max(0.001)).clamp(0.0, 1.0),
+                    };
+                    // 1 = fade right, 4 = fade bottom (opaque at the named
+                    // edge); 2/3 are their mirrors. The curve is the same
+                    // `edge_fade_alpha` the WGSL rectangle shader uses.
+                    coverage *= if fade == 1 || fade == 4 {
+                        1.0 - edge_fade_alpha(t)
+                    } else {
+                        edge_fade_alpha(t)
+                    };
                 }
                 blend(
                     &mut self.pixels,
@@ -952,6 +975,18 @@ struct PlacedGlyph {
 /// The anti-aliasing softness the renderer's rect shader uses, in physical
 /// pixels (`RECT_SHADER`'s `softness`).
 const SOFTNESS: f32 = 0.7;
+
+/// The shared Gaussian-like edge-fade curve: a logistic CDF normalised over
+/// [0, 1]. Mirrors `edge_fade_alpha` in the WGSL rectangle shader so the
+/// committed previews are pixel-faithful to the real renderer.
+fn edge_fade_alpha(t: f32) -> f32 {
+    let x = t.clamp(0.0, 1.0);
+    let k = 10.0f32;
+    let c0 = 1.0 / (1.0 + (k * 0.5).exp());
+    let c1 = 1.0 / (1.0 + (-k * 0.5).exp());
+    let c = 1.0 / (1.0 + (-k * (x - 0.5)).exp());
+    1.0 - (c - c0) / (c1 - c0)
+}
 
 fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);

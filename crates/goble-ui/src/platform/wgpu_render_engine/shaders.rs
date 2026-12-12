@@ -52,6 +52,21 @@ fn vs_main(
     return out;
 }
 
+// The one edge-fade curve every fade in the app uses: the CSV/markdown table
+// side fades and the chat transcript/composer fades. A logistic CDF normalised
+// over [0, 1] is a Gaussian-like S-curve: flat, fully opaque at the solid edge,
+// flat, fully transparent at the content edge, with no visible start/stop line
+// in the middle. It replaces the old flat linear ramp so a fade reads as a
+// soft dissolve rather than a hard-edged wash.
+fn edge_fade_alpha(t: f32) -> f32 {
+    let x = clamp(t, 0.0, 1.0);
+    let k = 10.0;
+    let c0 = 1.0 / (1.0 + exp(k * 0.5));
+    let c1 = 1.0 / (1.0 + exp(-k * 0.5));
+    let c = 1.0 / (1.0 + exp(-k * (x - 0.5)));
+    return 1.0 - (c - c0) / (c1 - c0);
+}
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let r = clamp(in.radius, 0.0, min(in.size.x, in.size.y) * 0.5);
@@ -68,13 +83,20 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         let alpha = 1.0 - smoothstep(0.0, softness, dist);
         var a = in.color.a * alpha;
         if in.gradient != 0u {
-            let t = clamp(in.local.x / max(in.size.x, 0.001), 0.0, 1.0);
-            if in.gradient == 1u {
-                // Fade alpha 0 at the left edge -> full at the right edge.
-                a *= t;
+            // Horizontal fades ramp along x, vertical fades along y. Every
+            // direction shares `edge_fade_alpha`.
+            var t = clamp(in.local.x / max(in.size.x, 0.001), 0.0, 1.0);
+            if in.gradient == 3u || in.gradient == 4u {
+                t = clamp(in.local.y / max(in.size.y, 0.001), 0.0, 1.0);
+            }
+            if in.gradient == 1u || in.gradient == 4u {
+                // Fade right / fade bottom: transparent at the leading edge,
+                // fully opaque at the named edge.
+                a *= 1.0 - edge_fade_alpha(t);
             } else {
-                // The mirror: full at the left edge -> 0 at the right edge.
-                a *= 1.0 - t;
+                // Fade left / fade top: opaque at the named edge, transparent
+                // towards the content.
+                a *= edge_fade_alpha(t);
             }
         }
         return vec4<f32>(in.color.rgb, a);

@@ -18,7 +18,7 @@ use crate::elements::{
     command_approval_card, slash_menu_open, Align, Alignment, AppContext, AppMark, AskUserCard,
     Axis, Border, Button, ButtonVariant, ChatComposer, ChatMessageBubble, CommandApprovalState,
     ConstrainedBox, Container, ContentLane, CredentialCard, CrossAxisAlignment, Divider,
-    EdgeInsets, Element, Empty, Expanded, Fill, Flex, HistoryLoadStatus, HoverRow, Icon,
+    EdgeFade, EdgeInsets, Element, Empty, Expanded, Fill, Flex, HistoryLoadStatus, HoverRow, Icon,
     MainAxisAlignment, MainAxisSize, MemoizedElement, ModelMenu, Padding, Point, QuickActionButton,
     RunningIndicator, ScrollState, Scrollable, SlashMenu, Spacer, Stack, Text, Tooltip,
     TooltipPosition, TurnActivity, TurnStatus, TurnStatusFooter, CREDENTIAL_CARD_MAX_WIDTH,
@@ -2445,7 +2445,32 @@ impl ChatView {
             // The latest user message is no longer pinned under the topbar:
             // it scrolls with the transcript and leaves the visible area with
             // its own bubble.
-            let transcript: Box<dyn Element> = transcript;
+            //
+            // Both chat edge treatments are the one shared `EdgeFade`, over
+            // the transcript and under the composer: the top band dissolves
+            // scrolled content under the titlebar, and the bottom band does the
+            // same immediately above the floating composer card. They are
+            // overlays of the transcript's own stack, so they span the chat
+            // column (never the sidebars/side panel), paint above the rows but
+            // below the composer and popovers, and pass every pointer/wheel
+            // event straight through. A short or empty conversation publishes
+            // no scroll range, so neither band is drawn.
+            let fade_color = app.theme.color(ColorToken::ContentBg);
+            let transcript: Box<dyn Element> = Stack::new()
+                .with_children(vec![transcript])
+                .with_overlay(
+                    EdgeFade::top(fade_color)
+                        .with_scroll_state(self.scroll.clone())
+                        .finish(),
+                    Vector2F::zero(),
+                )
+                .with_overlay(
+                    EdgeFade::bottom(fade_color)
+                        .with_scroll_state(self.scroll.clone())
+                        .finish(),
+                    Vector2F::zero(),
+                )
+                .finish();
             let _ = &sticky;
             if self.has_terminal_blocks() {
                 if let Some(bar) = self.build_global_filter_bar(app) {

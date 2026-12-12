@@ -399,6 +399,8 @@ fn command_bounds(commands: &[RenderCommand]) -> Option<RectF> {
             RenderCommand::FillRect { rect, .. }
             | RenderCommand::FillRectFadeRight { rect, .. }
             | RenderCommand::FillRectFadeLeft { rect, .. }
+            | RenderCommand::FillRectFadeTop { rect, .. }
+            | RenderCommand::FillRectFadeBottom { rect, .. }
             | RenderCommand::StrokeRect { rect, .. }
             | RenderCommand::DrawImage { rect, .. } => add(*rect),
             RenderCommand::DrawText {

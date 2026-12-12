@@ -8058,3 +8058,270 @@ fn clicking_the_running_summary_opens_the_popover_and_a_row_opens_its_work() {
         "opening the work dismisses the popover"
     );
 }
+
+/// The chat column's two soft edges are the one shared `EdgeFade` treatment:
+/// scrolled content dissolves under the top edge, and the row that runs into
+/// the floating composer dissolves before it. Both are drawn only while the
+/// transcript has content on that side, and they stay inside the chat column.
+#[test]
+fn a_scrolled_transcript_fades_its_top_edge_and_the_row_above_the_composer() {
+    use crate::elements::{EdgeFade, ScrollState, CHAT_EDGE_FADE_HEIGHT};
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+
+    let app = AppContext::default();
+    let messages: Vec<ChatMessage> = (0..40)
+        .map(|i| {
+            ChatMessage::new(
+                ChatRole::Assistant,
+                vec![ChatFragment::text(format!(
+                    "streamed row {i}\nsecond line\nthird line\nfourth line\nfifth line"
+                ))],
+            )
+        })
+        .collect();
+    let scroll = Rc::new(RefCell::new(ScrollState::following()));
+    let mut view = ChatView::new()
+        .with_messages(messages)
+        .with_scroll_state(scroll.clone())
+        .finish();
+    let size = vec2f(600.0, 480.0);
+    let _ = view.layout(
+        SizeConstraint::loose(size),
+        &mut LayoutContext::default(),
+        &app,
+    );
+    let max = scroll.borrow().max_offset();
+    assert!(max > 200.0, "the fixture transcript scrolls: max {max}");
+    scroll.borrow_mut().scroll_by(-max / 2.0);
+
+    let commands = render_element(&mut view, size, &app);
+    let fades: Vec<(bool, crate::geometry::RectF)> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::FillRectFadeTop { rect, .. } => Some((true, *rect)),
+            RenderCommand::FillRectFadeBottom { rect, .. } => Some((false, *rect)),
+            _ => None,
+        })
+        .collect();
+    let top = fades
+        .iter()
+        .find(|(is_top, _)| *is_top)
+        .map(|(_, rect)| *rect)
+        .expect("scrolled content fades under the top edge");
+    let bottom = fades
+        .iter()
+        .find(|(is_top, _)| !*is_top)
+        .map(|(_, rect)| *rect)
+        .expect("content fading above the composer draws a bottom edge");
+    assert_eq!(top.height(), CHAT_EDGE_FADE_HEIGHT);
+    assert_eq!(bottom.height(), CHAT_EDGE_FADE_HEIGHT);
+    assert_eq!(top.min_x(), 0.0);
+    assert_eq!(top.width(), size.x, "the top fade spans the chat column");
+    assert_eq!(bottom.width(), size.x);
+    assert!(
+        (bottom.max_y() - top.height() - (size.y - bottom.height())).abs() > 1.0
+            || bottom.min_y() > top.max_y(),
+        "the top and bottom bands sit on their own edges: {top:?} {bottom:?}"
+    );
+
+    // The composer is painted after — and below — the bottom band, so the
+    // card is never dissolved by its own fade.
+    let bottom_index = commands
+        .iter()
+        .position(|command| matches!(command, RenderCommand::FillRectFadeBottom { .. }))
+        .expect("bottom fade painted");
+    let composer_index = commands
+        .iter()
+        .enumerate()
+        .skip(bottom_index + 1)
+        .find_map(|(index, command)| match command {
+            RenderCommand::FillRect {
+                color,
+                corner_radius,
+                ..
+            } if *color == app.theme.color(ColorToken::Surface)
+                && (*corner_radius - crate::elements::COMPOSER_CARD_RADIUS).abs() < 0.01 =>
+            {
+                Some(index)
+            }
+            _ => None,
+        });
+    if let Some(composer_index) = composer_index {
+        let composer_top = commands[composer_index - 1..=composer_index]
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::FillRect { rect, .. } => Some(rect.min_y()),
+                _ => None,
+            })
+            .unwrap_or(f32::INFINITY);
+        assert!(
+            bottom.max_y() <= composer_top + 0.5,
+            "the bottom band ends above the composer card: {bottom:?} vs {composer_top}"
+        );
+    }
+
+    // The overlay is the shared component, not an ad-hoc rectangle.
+    let mut single = EdgeFade::bottom(app.theme.color(ColorToken::ContentBg)).finish();
+    let single_commands = render_element(&mut single, size, &app);
+    assert!(single_commands
+        .iter()
+        .any(|command| matches!(command, RenderCommand::FillRectFadeBottom { .. })));
+}
+
+#[test]
+fn an_empty_or_short_chat_draws_no_edge_bands() {
+    use crate::elements::ScrollState;
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+
+    let app = AppContext::default();
+    let short = vec![ChatMessage::new(
+        ChatRole::Assistant,
+        vec![ChatFragment::text("A short answer with nothing to scroll.")],
+    )];
+    for messages in [Vec::new(), short] {
+        let scroll = Rc::new(RefCell::new(ScrollState::following()));
+        let mut view = ChatView::new()
+            .with_messages(messages)
+            .with_scroll_state(scroll)
+            .finish();
+        let commands = render_element(&mut view, vec2f(600.0, 480.0), &app);
+        assert!(
+            !commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::FillRectFadeTop { .. } | RenderCommand::FillRectFadeBottom { .. }
+            )),
+            "an empty or short chat has no first/last row to fade"
+        );
+    }
+}
+
+/// The dissolve is paint only: a wheel over the top band still scrolls the
+/// transcript underneath it.
+#[test]
+fn a_wheel_over_the_top_fade_reaches_the_transcript() {
+    use crate::elements::{EventContext, ScrollState};
+    use crate::render::Renderer;
+
+    let app = AppContext::default();
+    let messages: Vec<ChatMessage> = (0..40)
+        .map(|i| {
+            ChatMessage::new(
+                ChatRole::Assistant,
+                vec![ChatFragment::text(format!(
+                    "row {i}\nsecond line\nthird line\nfourth line"
+                ))],
+            )
+        })
+        .collect();
+    let scroll = Rc::new(RefCell::new(ScrollState::following()));
+    let mut view = ChatView::new()
+        .with_messages(messages)
+        .with_scroll_state(scroll.clone())
+        .finish();
+    let size = vec2f(600.0, 480.0);
+    let _ = view.layout(
+        SizeConstraint::loose(size),
+        &mut LayoutContext::default(),
+        &app,
+    );
+    let before = scroll.borrow().offset();
+    assert!(before > 100.0, "the fixture starts at the end of its stream");
+
+    let mut paint_ctx = PaintContext::new(Renderer::new());
+    view.paint(vec2f(0.0, 0.0), &mut paint_ctx, &app);
+    let mut event_ctx = EventContext::default();
+    view.dispatch_event(
+        &DispatchedEvent::MouseMove {
+            position: vec2f(300.0, 12.0),
+        },
+        &mut event_ctx,
+        &app,
+    );
+    view.dispatch_event(
+        &DispatchedEvent::Scroll {
+            delta: vec2f(0.0, 120.0),
+            precise: false,
+        },
+        &mut event_ctx,
+        &app,
+    );
+    assert!(
+        scroll.borrow().offset() < before,
+        "the wheel under the fade moved the transcript: {} -> {}",
+        before,
+        scroll.borrow().offset()
+    );
+}
+
+/// In the app the chat column is narrower than the pane (the draggable content
+/// lane). The edge bands follow that column, not the pane: they never paint
+/// over the empty gutters, the sidebar or the side panel.
+#[test]
+fn the_edge_bands_stay_inside_the_narrow_content_lane() {
+    use crate::elements::{LaneEdge, ScrollState};
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+
+    let app = AppContext::default();
+    let messages: Vec<ChatMessage> = (0..40)
+        .map(|i| {
+            ChatMessage::new(
+                ChatRole::Assistant,
+                vec![ChatFragment::text(format!(
+                    "row {i}\nsecond line\nthird line\nfourth line"
+                ))],
+            )
+        })
+        .collect();
+    let scroll = Rc::new(RefCell::new(ScrollState::following()));
+    let mut view = ChatView::new()
+        .with_messages(messages)
+        .with_scroll_state(scroll.clone())
+        .with_content_lane(
+            Some(340.0),
+            false,
+            None,
+            Rc::new(RefCell::new(
+                |_x: f32, _edge: LaneEdge, _base: f32, _column: f32| {},
+            )),
+            Rc::new(RefCell::new(|_x: f32| {})),
+            Rc::new(RefCell::new(|| {})),
+        )
+        .finish();
+    let size = vec2f(900.0, 480.0);
+    let _ = view.layout(
+        SizeConstraint::loose(size),
+        &mut LayoutContext::default(),
+        &app,
+    );
+    let max = scroll.borrow().max_offset();
+    scroll.borrow_mut().scroll_by(-max / 2.0);
+    let commands = render_element(&mut view, size, &app);
+
+    let fades: Vec<crate::geometry::RectF> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::FillRectFadeTop { rect, .. }
+            | RenderCommand::FillRectFadeBottom { rect, .. } => Some(*rect),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fades.len(), 2, "both chat edges are painted: {fades:?}");
+    let (expected_x, expected_width) = crate::elements::lane_column(size.x, Some(340.0));
+    assert!(
+        expected_width < size.x,
+        "the fixture keeps the lane narrower than the pane"
+    );
+    for rect in fades {
+        assert!(
+            (rect.width() - expected_width).abs() < 1.0,
+            "the band is the content lane's width, not the pane's: {rect:?} vs {expected_width}"
+        );
+        assert!(
+            (rect.min_x() - expected_x).abs() < 1.0,
+            "the band is centred in the lane, away from the gutters: {rect:?} vs {expected_x}"
+        );
+    }
+}

@@ -92,6 +92,9 @@ impl StatusMarkKind {
 
     fn color(self, app: &AppContext) -> ColorU {
         match self {
+            // The shared spinner keeps the accent the RunningIndicator uses in
+            // the turn footer and the sidebar.
+            Self::Thinking => app.theme.color(ColorToken::Accent),
             Self::Failed => app.theme.color(ColorToken::Error),
             // The grey eye, the terminal frames, the stopwatch, the robot and
             // the pause glyph are all quiet ink: state is the glyph, not a
@@ -275,7 +278,7 @@ mod tests {
 
     #[test]
     fn only_thinking_paints_the_shared_spinner_ring() {
-        let (commands, _) = paint(StatusMarkKind::Thinking);
+        let (commands, app) = paint(StatusMarkKind::Thinking);
         assert!(
             icon(&commands).is_none(),
             "thinking has no static glyph: {commands:?}"
@@ -293,6 +296,14 @@ mod tests {
         assert!(
             track > 0 && arc > 0,
             "the same ring the footer draws: {commands:?}"
+        );
+        assert!(
+            commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::FillRect { color, .. }
+                    if color.a == 255 && *color == app.theme.color(ColorToken::Accent)
+            )),
+            "the thinking arc keeps the RunningIndicator's accent"
         );
     }
 

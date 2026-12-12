@@ -284,6 +284,23 @@ impl TranscriptSelection {
         self.dragging
     }
 
+    /// Move the frozen text with content that scrolled under the pointer. The
+    /// selection's anchor and cursor stay on the same characters; only the
+    /// coordinates the band is painted at move. Autoscroll calls this for the
+    /// exact delta the scroll region travelled, so newly revealed rows (which
+    /// are already in the recording) answer the pointer at their new place.
+    pub fn translate(&mut self, dy: f32) {
+        if dy == 0.0 {
+            return;
+        }
+        for line in &mut self.text.lines {
+            line.top += dy;
+            for run in &mut line.runs {
+                run.top += dy;
+            }
+        }
+    }
+
     pub fn has_selection(&self) -> bool {
         self.anchor.is_some() && self.cursor.is_some()
     }

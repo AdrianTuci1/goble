@@ -30,8 +30,8 @@ mod inbox;
 mod mock;
 mod onboarding;
 mod pane_move;
-mod preview;
 mod panes;
+mod preview;
 mod recent;
 mod refresh;
 mod responsive;
@@ -233,7 +233,7 @@ impl SideTabKind {
 /// One interaction in the right side panel's tab strip. The strip is rebuilt
 /// every frame, so every callback sends a value here and the app state machine
 /// answers it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SideTabAction {
     /// Make the tab at this index the panel's surface.
     Select(usize),
@@ -246,6 +246,11 @@ pub enum SideTabAction {
     Cycle(i32),
     /// Show or hide the inner Terminals/Background Tasks rail.
     ToggleRail,
+    /// Point the Terminal tab at this terminal without adding a tab or moving
+    /// the pane tree. The rail's row click sends this.
+    SelectTerminal(u64),
+    /// Open the Background Task Output tab on this finished/running task.
+    OpenTaskOutput(String),
     /// Move the tab at the first index to the second index.
     Reorder(usize, usize),
     /// Take the Side Question conversation's transcript into a new normal
@@ -326,7 +331,7 @@ impl Default for SidePanelConversationState {
             browser_url: String::new(),
             browser_title: String::new(),
             browser_favicon: None,
-            review_rail_width: 280.0,
+            review_rail_width: 0.0,
             file_tree_open: true,
             file_tree_width: 240.0,
             file_tab: None,
@@ -457,6 +462,13 @@ pub struct UiState {
     /// store and copied into every pane, so the composer, the proposal path and
     /// a restart all read the same mode.
     pub approval_mode: ApprovalMode,
+    /// Programs a prior "always allow" decision put in the app-wide policy.
+    /// A later proposal whose command starts with one runs without asking.
+    pub approval_allowlist: Vec<String>,
+    /// Programs a prior "allow in this conversation" decision put in a pane's
+    /// policy, keyed by pane id. Kept apart from the global list so one
+    /// conversation's grant never leaks into another's.
+    pub pane_approval_allowlist: std::collections::HashMap<u64, Vec<String>>,
     /// Whether the first-run onboarding overlay is up.
     pub onboarding_open: bool,
     /// Which of the three onboarding steps is up: usage, name, telemetry.
@@ -528,6 +540,9 @@ pub struct UiState {
     /// over, reported by the row's own paint. The next frame reads it to draw
     /// the row's arrow and its white label without a hover band behind it.
     pub tool_hover: Rc<RefCell<Option<String>>>,
+    /// The inline credential card the keyboard focused, by the request tool
+    /// call's id. App-owned so Tab focus survives the per-frame rebuild.
+    pub credential_focus: Rc<RefCell<Option<String>>>,
     /// Whole-transcript terminal filter (open flag + selected filter) per pane,
     /// so the filter bar of one pty/agent pane does not open in its sibling.
     pub terminal_global_filters: HashMap<u64, TerminalFilter>,
@@ -1055,14 +1070,27 @@ pub struct UiState {
     /// same handle `WindowControl` holds (assigned in `RootView::new`), so a
     /// title or favicon update reaches this frame without a reopen.
     pub browser_meta: Rc<RefCell<goble_ui::platform::BrowserMeta>>,
-    /// 534: the Review Files Changed rail width (per conversation).
+    /// 534: the Review Files Changed rail width (per conversation). `0.0`
+    /// means the rail has not been sized yet and uses its default 40% share;
+    /// a drag or a double-click reset stores a real width.
     pub review_rail_width: Rc<RefCell<f32>>,
+    /// A Review rail drag is in flight. Shared with the per-frame split so the
+    /// pointer keeps resizing the rail after the element tree is rebuilt.
+    pub review_rail_resizing: Rc<RefCell<bool>>,
     /// 616: Review topbar menus (Uncommitted pill / Commit split).
     pub review_uncommitted_open: Rc<RefCell<bool>>,
     pub review_commit_open: Rc<RefCell<bool>>,
     /// The inner Terminals/Background Tasks rail is open in Terminal and Task
     /// Output. AF: the per-tab topbar toggles it.
     pub side_rail_open: bool,
+    /// The terminal pane the side panel's Terminal tab is attached to. Chosen
+    /// once from the existing session (or the active pane) and kept across
+    /// re-opens, so focusing Terminal never attaches a second shell. An
+    /// explicit New Terminal adds another pane; this stays the panel's own.
+    pub side_terminal_pane: Option<u64>,
+    /// The background task whose output the panel's Background Task Output tab
+    /// shows. `None` asks the tab for the newest run.
+    pub side_task_output: Option<String>,
     /// The pane + working directory a Review side tab shows. The tab reads the
     /// pane's own diff controls and `pane_diffs[pane]`, so opening Review does
     /// not split a diff pane into the layout.

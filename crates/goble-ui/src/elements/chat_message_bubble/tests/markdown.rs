@@ -108,105 +108,74 @@ fn inline_code_is_a_raised_chip() {
     }
 }
 
+/// The user never sees reasoning tokens. The transcript draws no thinking
+/// header, body, rail or disclosure in any phase, including after the step has
+/// finished and after the app-owned fold map marks it open. The live phase is
+/// carried by the tool chain's first row instead.
 #[test]
-fn reasoning_row_is_recessed_and_collapsed_until_expanded() {
-    use crate::color::ColorU;
-
+fn reasoning_is_never_drawn_in_the_chat() {
     let app = AppContext::default();
     let expanded = Rc::new(RefCell::new(HashMap::new()));
     let key = "c1:0";
 
-    let collapsed = reasoning_commands(&expanded, key);
-    let texts: Vec<(String, ColorU, FontWeight)> = collapsed
-        .iter()
-        .filter_map(|command| match command {
-            RenderCommand::DrawText {
-                text,
-                color,
-                font_weight,
-                ..
-            } => Some((text.clone(), *color, *font_weight)),
-            _ => None,
-        })
-        .collect();
+    for done in [false, true] {
+        for open in [false, true] {
+            if open {
+                expanded.borrow_mut().insert(key.to_string(), true);
+            } else {
+                expanded.borrow_mut().remove(key);
+            }
+            let commands = reasoning_commands_in(&expanded, key, done);
+            let texts: Vec<String> = commands
+                .iter()
+                .filter_map(|command| match command {
+                    RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                texts.is_empty(),
+                "reasoning draws no text (done={done}, open={open}), got {texts:?}"
+            );
+            assert!(
+                !commands.iter().any(|command| matches!(
+                    command,
+                    RenderCommand::FillRect { rect, .. }
+                        if (rect.width() - QUOTE_RAIL_WIDTH).abs() < 0.01
+                )),
+                "reasoning draws no body rail (done={done}, open={open})"
+            );
+        }
+    }
 
-    let header = texts
-        .iter()
-        .find(|(text, _, _)| text.contains("Thought"))
-        .unwrap_or_else(|| panic!("the reasoning header must be drawn, got {texts:?}"));
-    assert_eq!(
-        header.1,
-        app.theme.color(ColorToken::Muted),
-        "the reasoning row must be recessed (muted), got {header:?}"
+    // A click has no reasoning header to toggle, so the app-owned map is left
+    // exactly as it was.
+    expanded.borrow_mut().clear();
+    let mut bubble = ChatMessageBubble::new(
+        ChatRole::Assistant,
+        vec![ChatFragment::reasoning(key, "contemplating", "body", true)],
+    )
+    .with_reasoning_expanded(expanded.clone());
+    bubble.layout(
+        SizeConstraint::loose(vec2f(400.0, 400.0)),
+        &mut LayoutContext::default(),
+        &app,
     );
-    assert_eq!(
-        header.2,
-        FontWeight::Regular,
-        "DSH's reasoning disclosure row is regular weight, got {header:?}"
-    );
-    assert_eq!(
-        header.0, "Thought",
-        "the finished label is exactly grok-build's"
-    );
+    bubble.paint(vec2f(0.0, 0.0), &mut PaintContext::default(), &app);
+    let mut event_ctx = crate::elements::EventContext::default();
+    let down = DispatchedEvent::MouseDown {
+        position: vec2f(20.0, 20.0),
+        button: 0,
+    };
+    let up = DispatchedEvent::MouseUp {
+        position: vec2f(20.0, 20.0),
+        button: 0,
+    };
+    let _ = bubble.dispatch_event(&down, &mut event_ctx, &app);
+    let _ = bubble.dispatch_event(&up, &mut event_ctx, &app);
     assert!(
-        !texts
-            .iter()
-            .any(|(text, _, _)| text == "◆ " || text == "◈ "),
-        "a thinking row draws no tool mark, got {texts:?}"
-    );
-    assert!(
-        !texts
-            .iter()
-            .any(|(text, _, _)| text.contains("weighing the options")),
-        "the body must be hidden while collapsed, got {texts:?}"
-    );
-
-    // The app-owned flag is what opens the row.
-    expanded.borrow_mut().insert(key.to_string(), true);
-    // DSH's reasoning row: 13 / 24 title, 13 / 20 body, system family.
-    let header_run = collapsed
-        .iter()
-        .find_map(|command| match command {
-            RenderCommand::DrawText {
-                text,
-                font_size,
-                line_height,
-                font_family,
-                ..
-            } if text.contains("Thought") => Some((*font_size, *line_height, *font_family)),
-            _ => None,
-        })
-        .expect("the reasoning title is drawn");
-    assert_eq!(header_run.0, 13.0, "the reasoning title is 13 px");
-    assert!(
-        (header_run.1 - 24.0 / 13.0).abs() < 1e-5,
-        "the reasoning title sits on a 24 px line, got {}",
-        header_run.1
-    );
-    assert_eq!(
-        header_run.2,
-        crate::theme::FontFamily::System,
-        "the reasoning row is prose, not mono"
-    );
-    let open_commands = reasoning_commands(&expanded, key);
-    let open: Vec<String> = open_commands
-        .iter()
-        .filter_map(|command| match command {
-            RenderCommand::DrawText { text, .. } => Some(text.clone()),
-            _ => None,
-        })
-        .collect();
-    assert!(
-        open.iter()
-            .any(|text| text.contains("weighing the options")),
-        "an expanded row draws its body, got {open:?}"
-    );
-    assert!(
-        open_commands.iter().any(|command| matches!(
-            command,
-            RenderCommand::FillRect { rect, .. } if rect.width() == QUOTE_RAIL_WIDTH
-        )),
-        "an expanded row draws the rail beside its body, got {open_commands:?}"
+        expanded.borrow().is_empty(),
+        "there is no reasoning disclosure to open: {expanded:?}"
     );
 }
 
@@ -233,84 +202,29 @@ fn a_notice_draws_quiet_at_note_size() {
     assert_eq!(run.3, 13.0, "DSH's notice row is the 13 px process tier");
 }
 
+/// A live reasoning step is not a block either: its tokens never reach paint,
+/// and finishing the step does not add a `Thought` summary later.
 #[test]
-fn a_streaming_reasoning_row_is_open_until_it_finishes() {
+fn reasoning_stays_out_of_the_chat_live_and_finished() {
     let expanded = Rc::new(RefCell::new(HashMap::new()));
     let key = "c1:0";
-
-    let live: Vec<String> = reasoning_commands_in(&expanded, key, false)
-        .iter()
-        .filter_map(|command| match command {
-            RenderCommand::DrawText { text, .. } => Some(text.clone()),
-            _ => None,
-        })
-        .collect();
-    assert!(
-        live.iter().any(|text| text == "Thinking…"),
-        "the live row says it is still thinking, got {live:?}"
-    );
-    assert!(
-        live.iter()
-            .any(|text| text.contains("weighing the options")),
-        "the live thinking body is drawn while it streams, got {live:?}"
-    );
-    assert!(
-        expanded.borrow().is_empty(),
-        "streaming needs no manual fold state"
-    );
-
-    let finished: Vec<String> = reasoning_commands_in(&expanded, key, true)
-        .iter()
-        .filter_map(|command| match command {
-            RenderCommand::DrawText { text, .. } => Some(text.clone()),
-            _ => None,
-        })
-        .collect();
-    assert!(
-        finished.iter().any(|text| text == "Thought"),
-        "a finished step is grok-build's one-line Thought row, got {finished:?}"
-    );
-    assert!(
-        !finished
+    for done in [false, true] {
+        let texts: Vec<String> = reasoning_commands_in(&expanded, key, done)
             .iter()
-            .any(|text| text.contains("weighing the options")),
-        "the finished body folds away, got {finished:?}"
-    );
-}
-
-#[test]
-fn reasoning_header_click_toggles_the_row() {
-    let app = AppContext::default();
-    let expanded = Rc::new(RefCell::new(HashMap::new()));
-    let key = "c1:0";
-    let mut bubble = ChatMessageBubble::new(
-        ChatRole::Assistant,
-        vec![ChatFragment::reasoning(key, "contemplating", "body", true)],
-    )
-    .with_reasoning_expanded(expanded.clone());
-    bubble.layout(
-        SizeConstraint::loose(vec2f(400.0, 400.0)),
-        &mut LayoutContext::default(),
-        &app,
-    );
-    bubble.paint(vec2f(0.0, 0.0), &mut PaintContext::default(), &app);
-
-    let mut event_ctx = crate::elements::EventContext::default();
-    let down = DispatchedEvent::MouseDown {
-        position: vec2f(20.0, 20.0),
-        button: 0,
-    };
-    let up = DispatchedEvent::MouseUp {
-        position: vec2f(20.0, 20.0),
-        button: 0,
-    };
-    assert!(bubble.dispatch_event(&down, &mut event_ctx, &app));
-    assert!(bubble.dispatch_event(&up, &mut event_ctx, &app));
-    assert_eq!(
-        expanded.borrow().get(key),
-        Some(&true),
-        "clicking the header must expand the row"
-    );
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.is_empty(),
+            "reasoning never renders (done={done}), got {texts:?}"
+        );
+        assert!(
+            expanded.borrow().is_empty(),
+            "reasoning needs no manual fold state"
+        );
+    }
 }
 
 #[test]
@@ -851,12 +765,10 @@ fn reasoning_runs_in(
         .collect()
 }
 
-/// A thought that is still streaming draws its newest lines only, so the block
-/// keeps one height while the model writes — grok-build draws a running
-/// thinking block truncated to its last lines the same way. A row the user
-/// opened draws in full, and a finished one folds away.
+/// A settled reasoning step is not a block, even when the app-owned map says
+/// the row is open: its body has no route to the transcript.
 #[test]
-fn a_streaming_reasoning_row_draws_only_its_newest_lines() {
+fn a_settled_reasoning_step_draws_nothing_even_when_opened() {
     let expanded = Rc::new(RefCell::new(HashMap::new()));
     let key = "c1:0";
     let lines: Vec<String> = (0..40)
@@ -864,64 +776,18 @@ fn a_streaming_reasoning_row_draws_only_its_newest_lines() {
         .collect();
     let body = lines.join("\n");
 
-    let runs = reasoning_runs_in(&expanded, key, &body, false);
-    let drawn = runs
-        .iter()
-        .find(|run| run.contains("step"))
-        .unwrap_or_else(|| panic!("the live body is drawn, got {runs:?}"));
-    assert!(
-        drawn.starts_with('…'),
-        "the tail names what it left out: {drawn:?}"
-    );
-    assert!(
-        drawn.contains("step 39 of the argument"),
-        "the newest line is drawn: {drawn:?}"
-    );
-    assert!(
-        !drawn.contains("step 0 of the argument"),
-        "the oldest line is left out: {drawn:?}"
-    );
-    assert!(
-        drawn.lines().count() <= 8,
-        "a streaming thought keeps a few rows, got {}: {drawn:?}",
-        drawn.lines().count()
-    );
-
-    // A thought written as long paragraphs is cut by its newest characters.
-    let paragraphs = format!(
-        "{}\n{}\n{}",
-        "a".repeat(800),
-        "b".repeat(800),
-        "c".repeat(800)
-    );
-    let runs = reasoning_runs_in(&expanded, key, &paragraphs, false);
-    let drawn = runs
-        .iter()
-        .find(|run| run.contains('c'))
-        .unwrap_or_else(|| panic!("the newest paragraph is drawn, got {runs:?}"));
-    assert!(
-        drawn.chars().count() <= 620,
-        "a long paragraph is cut to a bounded window, got {}",
-        drawn.chars().count()
-    );
-
-    // A row the user opened draws the whole thought.
-    expanded.borrow_mut().insert(key.to_string(), true);
-    let runs = reasoning_runs_in(&expanded, key, &body, false);
-    let drawn = runs
-        .iter()
-        .find(|run| run.contains("step"))
-        .unwrap_or_else(|| panic!("the opened body is drawn, got {runs:?}"));
-    assert!(
-        drawn.contains("step 0 of the argument"),
-        "an opened row draws in full: {drawn:?}"
-    );
-
-    // A finished row folds back to its one-line header.
-    expanded.borrow_mut().clear();
-    let runs = reasoning_runs_in(&expanded, key, &body, true);
-    assert!(
-        !runs.iter().any(|run| run.contains("step")),
-        "a finished row folds away, got {runs:?}"
-    );
+    for done in [false, true] {
+        for open in [false, true] {
+            if open {
+                expanded.borrow_mut().insert(key.to_string(), true);
+            } else {
+                expanded.borrow_mut().remove(key);
+            }
+            let runs = reasoning_runs_in(&expanded, key, &body, done);
+            assert!(
+                runs.is_empty(),
+                "no reasoning run reaches paint (done={done}, open={open}): {runs:?}"
+            );
+        }
+    }
 }

@@ -1,0 +1,1166 @@
+use super::helpers::*;
+use super::*;
+
+/// EW/GQ: the sidebar Customizations row leads with its apps glyph, and
+/// its click opens the Plugins surface inside the page — not Settings. The
+/// general topbar band stays with no title and no trailing controls,
+/// exactly as it does while Automations owns the page.
+#[test]
+fn customizations_row_uses_the_more_glyph_and_opens_the_plugins_page() {
+    let app = AppContext::default();
+    let (mut root, state, _dir) = app_root();
+    let size = vec2f(1200.0, 900.0);
+    let _ = render_element(&mut root, size, &app);
+    let commands = render_element(&mut root, size, &app);
+    let label = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. }
+                if text == "Customizations" && origin.x < 260.0 =>
+            {
+                Some(*origin)
+            }
+            _ => None,
+        })
+        .expect("the Customizations row");
+    assert!(
+        commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawIcon { name, origin, .. }
+                if name == "apps-add"
+                    && origin.x < 260.0
+                    && (origin.y - label.y).abs() < 24.0
+        )),
+        "the Customizations row leads with its apps glyph"
+    );
+
+    click(&mut root, &app, label + vec2f(8.0, 6.0));
+    {
+        let s = state.borrow();
+        assert!(s.customizations_open, "the row opens its own page");
+        assert!(
+            !s.settings_overlay_open,
+            "Customizations is not the Settings overlay"
+        );
+        assert!(!s.automations_open, "the two pages are exclusive");
+        assert_eq!(
+            s.customizations_restore_sidebar,
+            Some(false),
+            "opening remembers the side-panel state to restore"
+        );
+    }
+
+    // The first frame after the click settles the page; the next is the
+    // steady one the Plugins surface is measured in.
+    let _ = render_element(&mut root, size, &app);
+    let commands = render_element(&mut root, size, &app);
+    let texts = drawn_texts(&commands);
+    for plugin in [
+        "Subagent",
+        "Web Search and fetch",
+        "Agent Loop",
+        "Shell",
+        "Remote Execution",
+    ] {
+        assert!(
+            texts.iter().any(|text| text == plugin),
+            "the Plugins surface draws {plugin:?}: {texts:?}"
+        );
+    }
+    for section in ["Plugins", "Skills & Rules", "Custom Agents", "MCP Servers"] {
+        assert!(
+            texts.iter().any(|text| text == section),
+            "the page draws the {section:?} section: {texts:?}"
+        );
+    }
+    for expected in ["+ Create", "Built In", "/commit", "9 tools enabled"] {
+        assert!(
+            texts.iter().any(|text| text == expected),
+            "the page draws {expected:?}: {texts:?}"
+        );
+    }
+    assert!(
+        texts.iter().any(|text| text == "5"),
+        "the Plugins count badge is drawn: {texts:?}"
+    );
+    for icon in ["agentmode", "globe", "refresh", "terminal-square", "cloud"] {
+        assert!(
+            commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::DrawIcon { name, .. } if *name == icon
+            )),
+            "every plugin card has its DSH icon {icon:?}"
+        );
+    }
+    for forbidden in [
+        "Gemini API",
+        "Google Antigravity SDK",
+        "Swarm",
+        "No customizations yet",
+    ] {
+        assert!(
+            !texts.iter().any(|text| text == forbidden),
+            "the reference's extra entry {forbidden:?} is not drawn: {texts:?}"
+        );
+    }
+    assert!(
+        !texts.iter().any(|text| text == "Automation tasks"),
+        "the Automations page is not drawn underneath"
+    );
+
+    // The topbar band is present but empty on the content side: no panel
+    // title and none of the trailing controls.
+    let sidebar_width = state.borrow().sidebar_width;
+    let topbar_content: Vec<String> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { origin, text, .. }
+                if origin.y < crate::ui::chrome::CHROME_HEIGHT && origin.x > sidebar_width =>
+            {
+                Some(format!("text {text:?}"))
+            }
+            RenderCommand::DrawIcon { origin, name, .. }
+                if origin.y < crate::ui::chrome::CHROME_HEIGHT && origin.x > sidebar_width =>
+            {
+                Some(format!("icon {name:?}"))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        topbar_content.is_empty(),
+        "the content topbar shows no title or right controls: {topbar_content:?}"
+    );
+    let surface = app.theme.color(ColorToken::Surface);
+    assert!(
+        commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::FillRect { rect, color, .. }
+                if *color == surface
+                    && rect.min_y() <= 0.5
+                    && rect.max_y() >= crate::ui::chrome::CHROME_HEIGHT - 0.5
+                    && rect.max_x() > sidebar_width + 100.0
+        )),
+        "the general topbar's Surface band still spans the content area"
+    );
+}
+
+/// GQ/1518: plugin rows and grouped rows paint the sidebar conversation
+/// row's exact Hover/Selected bands, and the muted description brightens
+/// with the row's ink.
+#[test]
+fn plugin_rows_follow_the_sidebar_hover_and_selected_treatment() {
+    let app = AppContext::default();
+    let size = vec2f(1200.0, 1000.0);
+    let (mut root, state, _dir) = open_customizations_page(&app, size);
+    let commands = render_element(&mut root, size, &app);
+    let origin = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. } if text == "Subagent" => Some(*origin),
+            _ => None,
+        })
+        .expect("the Subagent card");
+    let card_point = origin + vec2f(8.0, 8.0);
+
+    // Hover: the first paint records the row under the pointer; the next
+    // builds the description with the bright ink (the sidebar's one-frame
+    // hover lag).
+    let _ = render_at(&mut root, &app, size, card_point);
+    let hovered = render_at(&mut root, &app, size, card_point);
+    let hover = app.theme.color(ColorToken::Hover);
+    assert!(
+        hovered.iter().any(|command| matches!(
+            command,
+            RenderCommand::FillRect { rect, color, .. }
+                if *color == hover
+                    && rect.min_x() <= card_point.x
+                    && rect.max_x() >= card_point.x
+                    && rect.min_y() <= card_point.y
+                    && rect.max_y() >= card_point.y
+        )),
+        "the plugin card paints the sidebar's Hover band: {hovered:?}"
+    );
+    let description = hovered
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, color, .. }
+                if text.starts_with("Delegate focused work") =>
+            {
+                Some(*color)
+            }
+            _ => None,
+        })
+        .expect("the card description");
+    assert_eq!(
+        description,
+        app.theme.color(ColorToken::Text),
+        "the muted description brightens under the pointer like a sidebar row"
+    );
+
+    // A grouped row answers the pointer with the same rule and the same
+    // muted-to-primary ink change.
+    let row_origin = hovered
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. } if text == "/commit" => Some(*origin),
+            _ => None,
+        })
+        .expect("the /commit row");
+    let row_point = row_origin + vec2f(12.0, 8.0);
+    let _ = render_at(&mut root, &app, size, row_point);
+    let row_hover = render_at(&mut root, &app, size, row_point);
+    assert!(
+        row_hover.iter().any(|command| matches!(
+            command,
+            RenderCommand::FillRect { rect, color, .. }
+                if *color == hover
+                    && rect.min_x() <= row_point.x
+                    && rect.max_x() >= row_point.x
+                    && rect.min_y() <= row_point.y
+                    && rect.max_y() >= row_point.y
+        )),
+        "the grouped row paints the same sidebar Hover band: {row_hover:?}"
+    );
+    let row_description = row_hover
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, color, .. }
+                if text.starts_with("Create a clean commit") =>
+            {
+                Some(*color)
+            }
+            _ => None,
+        })
+        .expect("the /commit description");
+    assert_eq!(
+        row_description,
+        app.theme.color(ColorToken::Text),
+        "the row's meta line brightens under the pointer too"
+    );
+
+    // Selected: a click selects the card and the selected fill replaces the
+    // hover band, exactly the sidebar conversation row's two states.
+    click(&mut root, &app, card_point);
+    let page = state.borrow().plugins_page.clone();
+    assert_eq!(
+        page.borrow().selected.borrow().as_deref(),
+        Some("plugin:subagent"),
+        "the card click selects it"
+    );
+    let selected = render_element(&mut root, size, &app);
+    let selected_fill = app.theme.color(ColorToken::Selected);
+    assert!(
+        selected.iter().any(|command| matches!(
+            command,
+            RenderCommand::FillRect { rect, color, .. }
+                if *color == selected_fill
+                    && rect.min_x() <= card_point.x
+                    && rect.max_x() >= card_point.x
+                    && rect.min_y() <= card_point.y
+                    && rect.max_y() >= card_point.y
+        )),
+        "the selected card paints the sidebar's Selected fill: {selected:?}"
+    );
+}
+
+/// GS/1518: plugin entries are list rows like every other section and carry
+/// no kebab; `+ Create` still appends a real row and the count follows.
+#[test]
+fn plugin_rows_are_list_rows_without_a_kebab() {
+    let app = AppContext::default();
+    let size = vec2f(1200.0, 1100.0);
+    let (mut root, state, _dir) = open_customizations_page(&app, size);
+    let sidebar_width = state.borrow().sidebar_width;
+    let commands = render_element(&mut root, size, &app);
+    let texts = drawn_texts(&commands);
+
+    // No three-dot control is drawn on the Plugins section at rest. The MCP
+    // kebab is the only dots-vertical in the page and it too is hover-only.
+    let dots: Vec<Vector2F> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawIcon { name, origin, .. }
+                if (*name == "dots-horizontal" || *name == "dots-vertical")
+                    && origin.x > sidebar_width =>
+            {
+                Some(*origin)
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        dots.is_empty(),
+        "plugin rows have no kebab at rest: {dots:?}"
+    );
+
+    let origin_of = |needle: &str| {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == needle => Some(*origin),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the {needle:?} row"))
+    };
+    let subagent = origin_of("Subagent");
+    let web = origin_of("Web Search and fetch");
+    let commit = origin_of("/commit");
+    let review = origin_of("/review");
+    assert!(
+        (subagent.x - web.x).abs() < 0.5,
+        "plugin entries share one list column: {subagent:?} {web:?}"
+    );
+    assert!(
+        web.y > subagent.y,
+        "plugin entries stack as rows: {subagent:?} {web:?}"
+    );
+    let plugin_pitch = web.y - subagent.y;
+    let skill_pitch = review.y - commit.y;
+    assert!(
+        (plugin_pitch - skill_pitch).abs() < 1.0,
+        "plugin rows use the same height/spacing as the other lists: {plugin_pitch} vs {skill_pitch}"
+    );
+    // The Built In badge and description still sit on the row.
+    assert!(texts.iter().any(|text| text == "Built In"));
+    assert!(texts
+        .iter()
+        .any(|text| text.starts_with("Search the web, fetch pages")));
+
+    // + Create -> New plugin appends a custom row and the count follows.
+    let create = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. } if text == "+ Create" => Some(*origin),
+            _ => None,
+        })
+        .min_by(|a, b| a.y.total_cmp(&b.y))
+        .expect("the Plugins section's + Create");
+    click(&mut root, &app, create + vec2f(8.0, 4.0));
+    let create_menu = render_element(&mut root, size, &app);
+    let new_plugin = create_menu
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. } if text == "New plugin" => Some(*origin),
+            _ => None,
+        })
+        .expect("the New plugin row");
+    click(&mut root, &app, new_plugin + vec2f(8.0, 4.0));
+    let after = render_element(&mut root, size, &app);
+    let page = state.borrow().plugins_page.clone();
+    assert_eq!(page.borrow().cards.len(), 6, "+ Create adds a plugin row");
+    assert!(
+        drawn_texts(&after)
+            .iter()
+            .any(|text| text == "Untitled plugin 1"),
+        "the created row is drawn"
+    );
+}
+
+/// GQ: the chevrons collapse and reopen their groups, and a group with no
+/// rows shows its own empty state.
+#[test]
+fn plugin_group_sections_collapse_and_show_empty_states() {
+    let app = AppContext::default();
+    let size = vec2f(1200.0, 1100.0);
+    let (mut root, state, _dir) = open_customizations_page(&app, size);
+    let commands = render_element(&mut root, size, &app);
+    let header_at = |commands: &[RenderCommand], needle: &str| {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == needle => Some(*origin),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the {needle:?} header"))
+    };
+    // GS/1518: Plugins is collapsible too, with the same chevron + count
+    // header as the lists below it.
+    assert!(
+        drawn_texts(&commands).iter().any(|text| text == "Subagent"),
+        "the Plugins section starts expanded"
+    );
+    let plugins = header_at(&commands, "Plugins");
+    click(&mut root, &app, plugins + vec2f(6.0, 6.0));
+    let plugins_collapsed = render_element(&mut root, size, &app);
+    assert!(
+        !drawn_texts(&plugins_collapsed)
+            .iter()
+            .any(|text| text == "Subagent"),
+        "the Plugins chevron collapses its list rows"
+    );
+    assert!(state.borrow().plugins_page.borrow().is_collapsed("plugins"));
+    click(&mut root, &app, plugins + vec2f(6.0, 6.0));
+    let plugins_reopened = render_element(&mut root, size, &app);
+    assert!(
+        drawn_texts(&plugins_reopened)
+            .iter()
+            .any(|text| text == "Subagent"),
+        "the Plugins chevron reopens its list rows"
+    );
+    let skills = header_at(&commands, "Skills & Rules");
+    assert!(
+        drawn_texts(&commands).iter().any(|text| text == "/commit"),
+        "the Skills & Rules group starts expanded"
+    );
+    click(&mut root, &app, skills + vec2f(6.0, 6.0));
+    let collapsed = render_element(&mut root, size, &app);
+    assert!(
+        !drawn_texts(&collapsed).iter().any(|text| text == "/commit"),
+        "the chevron collapses the group"
+    );
+    assert!(state.borrow().plugins_page.borrow().is_collapsed("skills"));
+    click(&mut root, &app, skills + vec2f(6.0, 6.0));
+    let reopened = render_element(&mut root, size, &app);
+    assert!(
+        drawn_texts(&reopened).iter().any(|text| text == "/commit"),
+        "the chevron reopens the group"
+    );
+
+    {
+        let page = state.borrow().plugins_page.clone();
+        let mut model = page.borrow_mut();
+        model.skills.clear();
+        model.agents.clear();
+        model.mcps.clear();
+        model.cards.clear();
+    }
+    let empty = render_element(&mut root, size, &app);
+    let texts = drawn_texts(&empty);
+    for expected in [
+        "No plugins yet. Use + Create to add one.",
+        "No skills or rules yet.",
+        "No custom agents yet.",
+        "No MCP servers yet.",
+    ] {
+        assert!(
+            texts.iter().any(|text| text == expected),
+            "the empty state draws {expected:?}: {texts:?}"
+        );
+    }
+}
+
+/// GS/1518: plugin entries are one list column at every width, with the
+/// same row pitch as Skills & Rules and the other grouped lists.
+#[test]
+fn plugin_rows_keep_the_list_pitch_at_wide_and_narrow_widths() {
+    let app = AppContext::default();
+    let (mut root, _state, _dir) = open_customizations_page(&app, vec2f(1200.0, 1000.0));
+    let _ = render_element(&mut root, vec2f(1400.0, 1000.0), &app);
+    let wide = render_element(&mut root, vec2f(1400.0, 1000.0), &app);
+    let origin = |commands: &[RenderCommand], name: &str| {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == name => Some(*origin),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the {name:?} row"))
+    };
+    let subagent = origin(&wide, "Subagent");
+    let web = origin(&wide, "Web Search and fetch");
+    let commit = origin(&wide, "/commit");
+    let review = origin(&wide, "/review");
+    assert!(
+        (subagent.x - web.x).abs() < 0.5 && web.y > subagent.y,
+        "wide is one list column: {subagent:?} {web:?}"
+    );
+    assert!(
+        ((web.y - subagent.y) - (review.y - commit.y)).abs() < 1.0,
+        "wide plugin rows share the list pitch"
+    );
+
+    let _ = render_element(&mut root, vec2f(820.0, 900.0), &app);
+    let narrow = render_element(&mut root, vec2f(820.0, 900.0), &app);
+    let subagent = origin(&narrow, "Subagent");
+    let web = origin(&narrow, "Web Search and fetch");
+    let commit = origin(&narrow, "/commit");
+    let review = origin(&narrow, "/review");
+    assert!(
+        (subagent.x - web.x).abs() < 0.5 && web.y > subagent.y,
+        "narrow is still one list column: {subagent:?} {web:?}"
+    );
+    assert!(
+        ((web.y - subagent.y) - (review.y - commit.y)).abs() < 1.0,
+        "narrow plugin rows share the list pitch"
+    );
+}
+
+/// GQ/1507: the page has exactly one large "Customizations" heading in the
+/// content area and no tagline or descriptive subtitle beneath it.
+#[test]
+fn customizations_page_has_one_large_title_and_no_tagline() {
+    let app = AppContext::default();
+    let size = vec2f(1400.0, 1200.0);
+    let (mut root, state, _dir) = open_customizations_page(&app, size);
+    let commands = render_element(&mut root, size, &app);
+    let sidebar_width = state.borrow().sidebar_width;
+    let content_titles: Vec<(
+        String,
+        f32,
+        goble_ui::platform::text_atlas::FontWeight,
+        Vector2F,
+    )> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText {
+                text,
+                origin,
+                font_size,
+                font_weight,
+                ..
+            } if origin.x > sidebar_width && origin.y > crate::ui::chrome::CHROME_HEIGHT => {
+                Some((text.clone(), *font_size, *font_weight, *origin))
+            }
+            _ => None,
+        })
+        .collect();
+    let title = content_titles
+        .iter()
+        .find(|(text, ..)| text == "Customizations")
+        .expect("the content area draws its Customizations title");
+    assert!(
+        title.1 >= 24.0,
+        "the title is a large page heading, not an eyebrow: {title:?}"
+    );
+    assert_eq!(
+        title.2,
+        goble_ui::platform::text_atlas::FontWeight::Bold,
+        "the title is the page's bold heading"
+    );
+    assert_eq!(
+        content_titles
+            .iter()
+            .filter(|(text, ..)| text == "Customizations")
+            .count(),
+        1,
+        "there is no small eyebrow title left beside the large one: {content_titles:?}"
+    );
+    assert!(
+        !content_titles
+            .iter()
+            .any(|(text, ..)| text.contains("Manage the plugins")),
+        "the tagline/subtitle is removed: {content_titles:?}"
+    );
+    // The Plugins section header itself is still the smaller 16pt section
+    // title, and no page subtitle sits between it and the rows.
+    let section = content_titles
+        .iter()
+        .find(|(text, ..)| text == "Plugins")
+        .expect("the Plugins section title");
+    assert!(
+        (section.1 - 16.0).abs() < 0.5,
+        "the Plugins section keeps its section-title scale: {section:?}"
+    );
+}
+
+/// GQ/1508-1512: plugin cards and every grouped row are flat at rest, become
+/// one independent 12pt sidebar-style hover card under the pointer, keep
+/// their text at the same origin while hovering, and Skills & Rules rows
+/// carry no leading icon.
+#[test]
+fn customizations_rows_are_independent_hover_only_cards() {
+    let app = AppContext::default();
+    let size = vec2f(1400.0, 1200.0);
+    let (mut root, state, _dir) = open_customizations_page(&app, size);
+    let sidebar_width = state.borrow().sidebar_width;
+    let hover = app.theme.color(ColorToken::Hover);
+    let selected_fill = app.theme.color(ColorToken::Selected);
+    let border = app.theme.color(ColorToken::Border);
+    let surface = app.theme.color(ColorToken::Surface);
+
+    let origin_of = |commands: &[RenderCommand], label: &str| {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == label => Some(*origin),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the {label:?} row"))
+    };
+    let contains = |rect: &goble_ui::geometry::RectF, point: Vector2F| {
+        point.x >= rect.min_x()
+            && point.x <= rect.max_x()
+            && point.y >= rect.min_y()
+            && point.y <= rect.max_y()
+    };
+    let hover_cards = |commands: &[RenderCommand]| -> Vec<goble_ui::geometry::RectF> {
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::FillRect {
+                    rect,
+                    color,
+                    corner_radius,
+                } if *color == hover
+                    && (*corner_radius - 12.0).abs() < 0.01
+                    && rect.width() > 300.0 =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let row_points = |commands: &[RenderCommand]| {
+        [
+            (
+                "Subagent",
+                origin_of(commands, "Subagent") + vec2f(10.0, 6.0),
+            ),
+            ("/commit", origin_of(commands, "/commit") + vec2f(10.0, 6.0)),
+            ("Explore", origin_of(commands, "Explore") + vec2f(10.0, 6.0)),
+            ("Browser", origin_of(commands, "Browser") + vec2f(10.0, 6.0)),
+        ]
+    };
+
+    // At rest: no row or card band, no card fill and no group border/panel.
+    // The page's own sheet is ContentBg; the only content fill at rest is
+    // the tiny MCP status dot and icon tiles, never a full-width card.
+    let rest = render_element(&mut root, size, &app);
+    let points = row_points(&rest);
+    for (label, point) in points.iter().copied() {
+        assert!(
+            !hover_cards(&rest).iter().any(|band| contains(band, point)),
+            "the {label:?} row is flat at rest"
+        );
+    }
+    assert!(
+        hover_cards(&rest).is_empty(),
+        "no hover card is painted without the pointer"
+    );
+    assert!(
+        !rest.iter().any(|command| matches!(
+            command,
+            RenderCommand::FillRect { rect, color, .. }
+                if (*color == selected_fill || *color == surface)
+                    && rect.width() > 300.0
+                    && rect.min_x() > sidebar_width
+                    && rect.min_y() > crate::ui::chrome::CHROME_HEIGHT
+        )),
+        "rows have no persistent card background"
+    );
+    assert!(
+        !rest.iter().any(|command| matches!(
+            command,
+            RenderCommand::StrokeRect { rect, color, .. }
+                if *color == border
+                    && rect.width() > 300.0
+                    && rect.min_x() > sidebar_width
+                    && rect.min_y() > crate::ui::chrome::CHROME_HEIGHT
+        )),
+        "rows have no persistent card border or shared group panel"
+    );
+
+    // Skills & Rules: only /command + Built In badge + description. No icon
+    // is drawn inside the row's band.
+    let skill = origin_of(&rest, "/commit");
+    let skill_band = goble_ui::geometry::rectf(
+        skill.x - 12.0,
+        skill.y - 10.0,
+        size.x - sidebar_width - 64.0,
+        36.0,
+    );
+    assert!(
+        !rest.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawIcon { origin, .. }
+                if origin.x > sidebar_width
+                    && origin.y >= skill_band.min_y()
+                    && origin.y <= skill_band.max_y()
+        )),
+        "Skills & Rules rows draw no leading icon"
+    );
+    let skill_texts: Vec<&str> = rest
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. }
+                if origin.x > sidebar_width
+                    && origin.y >= skill_band.min_y()
+                    && origin.y <= skill_band.max_y() =>
+            {
+                Some(text.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        skill_texts,
+        vec![
+            "/commit",
+            "Built In",
+            "Create a clean commit from the current changes.",
+        ],
+        "a Skills & Rules row is only the slash command, badge and description"
+    );
+    // GS/1517: Custom Agents draw no leading icon either — only the name,
+    // Built In badge and description.
+    let agent = origin_of(&rest, "Explore");
+    assert!(
+        !rest.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawIcon { origin, .. }
+                if origin.x > sidebar_width
+                    && (origin.y - (agent.y - 6.0)).abs() < 12.0
+        )),
+        "Custom Agents rows draw no leading icon"
+    );
+    let agent_texts: Vec<&str> = rest
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. }
+                if origin.x > sidebar_width && (origin.y - agent.y).abs() < 24.0 =>
+            {
+                Some(text.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        agent_texts,
+        vec![
+            "Explore",
+            "Built In",
+            "Read-only agent that searches the workspace and reports what it finds.",
+        ],
+        "a Custom Agents row is only the name, badge and description"
+    );
+
+    // Hover each row in turn: exactly one independent card is painted, it
+    // has the conversation row's 12pt Hover fill, it belongs to that row
+    // only, and the row labels do not move.
+    for (label, point) in points.iter().copied() {
+        let _ = render_element(&mut root, size, &app);
+        let rest = render_element(&mut root, size, &app);
+        let rest_origins: Vec<Vector2F> = row_points(&rest)
+            .iter()
+            .map(|(_, point)| *point - vec2f(10.0, 6.0))
+            .collect();
+        let _ = render_at(&mut root, &app, size, point);
+        let hovered = render_at(&mut root, &app, size, point);
+        let cards = hover_cards(&hovered);
+        assert_eq!(
+            cards.len(),
+            1,
+            "the {label:?} hover paints exactly one independent card: {cards:?}"
+        );
+        assert!(
+            contains(&cards[0], point),
+            "the {label:?} card sits under its own row: {cards:?}"
+        );
+        for (other, other_point) in row_points(&hovered) {
+            if other != label {
+                assert!(
+                    !contains(&cards[0], other_point),
+                    "the {label:?} card does not share a panel with {other:?}"
+                );
+            }
+        }
+        let hovered_origins: Vec<Vector2F> = row_points(&hovered)
+            .iter()
+            .map(|(_, point)| *point - vec2f(10.0, 6.0))
+            .collect();
+        assert_eq!(
+            rest_origins, hovered_origins,
+            "the {label:?} hover card must not shift the rows"
+        );
+    }
+
+    // GS/1518: the Plugins list row is one full-width independent card, not
+    // half of a two-column grid, and hovering it never paints a band over
+    // the next plugin row.
+    let rest = render_element(&mut root, size, &app);
+    let subagent = origin_of(&rest, "Subagent") + vec2f(10.0, 6.0);
+    let web = origin_of(&rest, "Web Search and fetch") + vec2f(10.0, 6.0);
+    let _ = render_at(&mut root, &app, size, subagent);
+    let hovered = render_at(&mut root, &app, size, subagent);
+    let cards = hover_cards(&hovered);
+    assert_eq!(cards.len(), 1, "one plugin row is hovered at a time");
+    assert!(
+        !contains(&cards[0], web),
+        "the Subagent row's card does not sit over the next plugin row: {cards:?}"
+    );
+    assert!(
+        cards[0].width() > (size.x - sidebar_width) / 2.0,
+        "the plugin hover card is a list row, not a grid cell: {cards:?}"
+    );
+}
+
+/// GS/1515: an MCP row expands its tool list, the tool count sits right
+/// after the name, and a tool click flips it between enabled and disabled
+/// (muted + struck through when disabled).
+#[test]
+fn mcp_rows_expand_and_toggle_enabled_and_disabled_tools() {
+    let app = AppContext::default();
+    let size = vec2f(1400.0, 1200.0);
+    let (mut root, state, _dir) = open_customizations_page(&app, size);
+    let commands = render_element(&mut root, size, &app);
+    let origin_of = |commands: &[RenderCommand], needle: &str| {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == needle => Some(*origin),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the {needle:?} label"))
+    };
+
+    let browser = origin_of(&commands, "Browser");
+    let summary = origin_of(&commands, "9 tools enabled");
+    assert!(
+        summary.x > browser.x && summary.x - browser.x < 140.0,
+        "the tool count follows the server name immediately: {browser:?} {summary:?}"
+    );
+    assert!(
+        summary.x < size.x * 0.75,
+        "the tool count is not pinned to the far right: {summary:?}"
+    );
+    assert!(
+        !drawn_texts(&commands).iter().any(|text| text == "navigate"),
+        "the server starts collapsed"
+    );
+
+    click(&mut root, &app, browser + vec2f(20.0, 6.0));
+    let expanded = render_element(&mut root, size, &app);
+    let page = state.borrow().plugins_page.clone();
+    assert!(
+        page.borrow().is_mcp_expanded("mcp-browser"),
+        "clicking the row expands its tools"
+    );
+    let texts = drawn_texts(&expanded);
+    for tool in ["navigate", "click", "evaluate"] {
+        assert!(
+            texts.iter().any(|text| text == tool),
+            "the expanded row lists {tool:?}: {texts:?}"
+        );
+    }
+
+    // The disabled tool is muted and carries a one-point strike line over
+    // its own label.
+    let muted = app.theme.color(ColorToken::Muted);
+    let evaluate = origin_of(&expanded, "evaluate");
+    let evaluate_ink = expanded
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, color, .. } if text == "evaluate" => Some(*color),
+            _ => None,
+        })
+        .expect("the disabled tool's label");
+    assert_eq!(evaluate_ink, muted, "a disabled tool is muted");
+    let strike = expanded.iter().any(|command| match command {
+        RenderCommand::FillRect { rect, color, .. } => {
+            *color == muted
+                && (rect.height() - 1.0).abs() < 0.01
+                && rect.width() > 20.0
+                && rect.min_x() >= evaluate.x - 1.0
+                && rect.min_y() > evaluate.y + 6.0
+                && rect.min_y() < evaluate.y + 12.0
+        }
+        _ => false,
+    });
+    assert!(
+        strike,
+        "a disabled tool is drawn with a horizontal strike-through: {evaluate:?}"
+    );
+
+    // Clicking the tool toggles it: enabled, normal ink, count follows.
+    click(&mut root, &app, evaluate + vec2f(8.0, 4.0));
+    let toggled = render_element(&mut root, size, &app);
+    let browser_entry = page
+        .borrow()
+        .mcps
+        .iter()
+        .find(|mcp| mcp.id == "mcp-browser")
+        .cloned()
+        .unwrap();
+    assert!(
+        browser_entry
+            .tools
+            .iter()
+            .find(|tool| tool.name == "evaluate")
+            .unwrap()
+            .enabled,
+        "clicking a tool enables it"
+    );
+    assert!(
+        drawn_texts(&toggled)
+            .iter()
+            .any(|text| text == "10 tools enabled"),
+        "the count follows the live tool state"
+    );
+    let toggled_ink = toggled
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, color, .. } if text == "evaluate" => Some(*color),
+            _ => None,
+        })
+        .expect("the enabled tool's label");
+    assert_eq!(
+        toggled_ink,
+        app.theme.color(ColorToken::Text),
+        "an enabled tool returns to normal ink"
+    );
+
+    // Collapse again from the header.
+    let browser = origin_of(&toggled, "Browser");
+    click(&mut root, &app, browser + vec2f(20.0, 6.0));
+    let collapsed = render_element(&mut root, size, &app);
+    assert!(
+        !drawn_texts(&collapsed)
+            .iter()
+            .any(|text| text == "navigate"),
+        "clicking the header collapses the tools again"
+    );
+}
+
+/// GS/1516: the MCP kebab is hover-only and opens Restart, Enable/Disable
+/// and Delete; Delete asks for confirmation before removing the server.
+#[test]
+fn mcp_kebab_is_hover_only_and_its_actions_change_the_page() {
+    let app = AppContext::default();
+    let size = vec2f(1400.0, 1200.0);
+    let (mut root, state, _dir) = open_customizations_page(&app, size);
+    let sidebar_width = state.borrow().sidebar_width;
+    let origin_of = |commands: &[RenderCommand], needle: &str| {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == needle => Some(*origin),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the {needle:?} label"))
+    };
+    let kebab = |commands: &[RenderCommand], row: Vector2F| {
+        commands.iter().find_map(|command| match command {
+            RenderCommand::DrawIcon { name, origin, .. }
+                if *name == "dots-vertical"
+                    && origin.x > sidebar_width
+                    && (origin.y - row.y).abs() < 30.0 =>
+            {
+                Some(*origin)
+            }
+            _ => None,
+        })
+    };
+
+    let rest = render_element(&mut root, size, &app);
+    assert!(
+        kebab(&rest, origin_of(&rest, "Browser")).is_none(),
+        "the MCP kebab is not drawn at rest"
+    );
+
+    let browser = origin_of(&rest, "Browser");
+    let row_point = browser + vec2f(18.0, 6.0);
+    let _ = render_at(&mut root, &app, size, row_point);
+    let hovered = render_at(&mut root, &app, size, row_point);
+    let dots = kebab(&hovered, browser).expect("the hovered row draws its kebab");
+
+    click(&mut root, &app, dots + vec2f(8.0, 8.0));
+    let menu = render_element(&mut root, size, &app);
+    for expected in ["Restart", "Disable", "Delete"] {
+        assert!(
+            drawn_texts(&menu).iter().any(|text| text == expected),
+            "the kebab menu draws {expected:?}"
+        );
+    }
+
+    // Restart reports a real status line.
+    let restart = origin_of(&menu, "Restart");
+    click(&mut root, &app, restart + vec2f(8.0, 4.0));
+    let after_restart = render_element(&mut root, size, &app);
+    assert!(
+        drawn_texts(&after_restart)
+            .iter()
+            .any(|text| text == "Restarted Browser."),
+        "Restart acknowledges the server"
+    );
+
+    // Disable flips the server and the row summary with it.
+    let browser = origin_of(&after_restart, "Browser");
+    let row_point = browser + vec2f(18.0, 6.0);
+    let _ = render_at(&mut root, &app, size, row_point);
+    let hovered = render_at(&mut root, &app, size, row_point);
+    let dots = kebab(&hovered, browser).expect("the kebab returns under the pointer");
+    click(&mut root, &app, dots + vec2f(8.0, 8.0));
+    let menu = render_element(&mut root, size, &app);
+    let disable = origin_of(&menu, "Disable");
+    click(&mut root, &app, disable + vec2f(8.0, 4.0));
+    let disabled = render_element(&mut root, size, &app);
+    let page = state.borrow().plugins_page.clone();
+    assert!(
+        !page
+            .borrow()
+            .mcps
+            .iter()
+            .find(|mcp| mcp.id == "mcp-browser")
+            .unwrap()
+            .enabled,
+        "Disable turns the server off"
+    );
+    assert!(
+        drawn_texts(&disabled)
+            .iter()
+            .any(|text| text == "12 tools disabled"),
+        "the disabled server's row says so: {:?}",
+        drawn_texts(&disabled)
+    );
+
+    // The menu now offers Enable instead.
+    let browser = origin_of(&disabled, "Browser");
+    let row_point = browser + vec2f(18.0, 6.0);
+    let _ = render_at(&mut root, &app, size, row_point);
+    let hovered = render_at(&mut root, &app, size, row_point);
+    let dots = kebab(&hovered, browser).expect("the kebab returns under the pointer");
+    click(&mut root, &app, dots + vec2f(8.0, 8.0));
+    let menu = render_element(&mut root, size, &app);
+    assert!(
+        drawn_texts(&menu).iter().any(|text| text == "Enable"),
+        "a disabled server offers Enable"
+    );
+    let enable = origin_of(&menu, "Enable");
+    click(&mut root, &app, enable + vec2f(8.0, 4.0));
+    let enabled = render_element(&mut root, size, &app);
+    assert!(
+        page.borrow()
+            .mcps
+            .iter()
+            .find(|mcp| mcp.id == "mcp-browser")
+            .unwrap()
+            .enabled,
+        "Enable turns it back on"
+    );
+
+    // Delete confirms: nothing leaves the page until the confirmation's
+    // own Delete is pressed.
+    let browser = origin_of(&enabled, "Browser");
+    let row_point = browser + vec2f(18.0, 6.0);
+    let _ = render_at(&mut root, &app, size, row_point);
+    let hovered = render_at(&mut root, &app, size, row_point);
+    let dots = kebab(&hovered, browser).expect("the kebab returns under the pointer");
+    click(&mut root, &app, dots + vec2f(8.0, 8.0));
+    let menu = render_element(&mut root, size, &app);
+    let delete = origin_of(&menu, "Delete");
+    click(&mut root, &app, delete + vec2f(8.0, 4.0));
+    let confirm = render_element(&mut root, size, &app);
+    assert!(drawn_texts(&confirm)
+        .iter()
+        .any(|text| text == "Delete “Browser”?"));
+    assert_eq!(
+        page.borrow().mcps.len(),
+        2,
+        "Delete asks before removing the server"
+    );
+    let confirm_delete = confirm
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. } if text == "Delete" => Some(*origin),
+            _ => None,
+        })
+        .expect("the confirmation's Delete button");
+    click(&mut root, &app, confirm_delete + vec2f(8.0, 4.0));
+    let removed = render_element(&mut root, size, &app);
+    assert_eq!(
+        page.borrow().mcps.len(),
+        1,
+        "the confirmed Delete removes the server"
+    );
+    assert!(
+        !drawn_texts(&removed)
+            .iter()
+            .any(|text| text == "Browser" || text.starts_with("Browser")),
+        "the removed server row is gone"
+    );
+}
+
+/// EW: Customizations is exclusive with Automations and Settings in both
+/// directions, and picking a conversation from the sidebar returns to the
+/// conversation (closing the page and restoring the side panel it hid).
+#[test]
+fn customizations_is_exclusive_and_a_conversation_click_returns() {
+    let app = AppContext::default();
+    let (mut root, state, _dir) = app_root();
+    let size = vec2f(1200.0, 900.0);
+    {
+        let mut s = state.borrow_mut();
+        s.right_sidebar_open = true;
+        s.conversations = vec![goble_ui::elements::ConversationEntry::new(
+            "customizations-chat",
+            "Plan the launch",
+            "A conversation outside the page",
+            "now",
+        )];
+    }
+    let click_sidebar = |root: &mut Box<dyn Element>, label: &str| {
+        let commands = render_element(root, size, &app);
+        let origin = commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. }
+                    if text == label && origin.x < 260.0 =>
+                {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .min_by(|a, b| a.y.total_cmp(&b.y))
+            .unwrap_or_else(|| panic!("{label:?} in the sidebar"));
+        click(root, &app, origin + vec2f(8.0, 6.0));
+    };
+
+    click_sidebar(&mut root, "Customizations");
+    {
+        let s = state.borrow();
+        assert!(s.customizations_open);
+        assert_eq!(s.customizations_restore_sidebar, Some(true));
+        assert!(!s.right_sidebar_open, "the page hides the side panel");
+    }
+
+    // Opening Settings closes Customizations.
+    state.borrow_mut().open_settings_tab(None);
+    {
+        let s = state.borrow();
+        assert!(!s.customizations_open, "Settings closes Customizations");
+        assert!(s.settings_overlay_open, "Settings is the target surface");
+    }
+
+    // Opening Customizations closes the Settings sheet.
+    state.borrow_mut().toggle_customizations();
+    {
+        let s = state.borrow();
+        assert!(s.customizations_open);
+        assert!(!s.settings_overlay_open, "the Settings sheet is closed");
+    }
+
+    // Opening Automations closes Customizations.
+    state.borrow_mut().toggle_automations();
+    {
+        let s = state.borrow();
+        assert!(s.automations_open, "Automations owns the page");
+        assert!(!s.customizations_open, "Customizations is closed");
+    }
+
+    // ... and opening Customizations closes Automations.
+    state.borrow_mut().toggle_customizations();
+    {
+        let s = state.borrow();
+        assert!(s.customizations_open);
+        assert!(!s.automations_open);
+    }
+
+    // Selecting a conversation is navigation: the page closes, the side
+    // panel comes back and the conversation is the surface on screen.
+    click_sidebar(&mut root, "Plan the launch");
+    {
+        let s = state.borrow();
+        assert!(
+            !s.customizations_open,
+            "a conversation click closes Customizations"
+        );
+        assert_eq!(s.customizations_restore_sidebar, None);
+        assert_eq!(
+            s.selected_id.as_deref(),
+            Some("customizations-chat"),
+            "the conversation is the surface on screen"
+        );
+    }
+}

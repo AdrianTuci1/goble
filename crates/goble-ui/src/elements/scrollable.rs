@@ -850,7 +850,7 @@ impl Element for Scrollable {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::elements::{Empty, Text};
+    use crate::elements::{Empty, Flex, MainAxisSize, Text};
     use crate::geometry::vec2f;
 
     #[test]
@@ -1526,5 +1526,116 @@ mod tests {
         assert_eq!(state.borrow().offset(), 120.0);
         assert_eq!(state.borrow().painted_offset(), 120.0);
         assert!(!state.borrow().is_animating());
+    }
+
+    /// Lay out a fresh vertical region whose child is a `MainAxisSize::Max`
+    /// column, as the side panel's Overview body is. The scroll axis is
+    /// unbounded while measuring the child, so the column must report the
+    /// height it holds — not the (infinite) constraint it was measured in.
+    fn max_column_region(
+        app: &AppContext,
+        state: &Rc<RefCell<ScrollState>>,
+        content_height: f32,
+        viewport_height: f32,
+    ) -> Scrollable {
+        let column = Flex::column()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_child(
+                Empty::new()
+                    .with_size(vec2f(100.0, content_height))
+                    .finish(),
+            )
+            .finish();
+        let mut scrollable =
+            Scrollable::new(column, Axis::Vertical).with_state(Rc::clone(state));
+        scrollable.layout(
+            SizeConstraint::loose(vec2f(300.0, viewport_height)),
+            &mut LayoutContext::default(),
+            app,
+        );
+        let mut ctx = crate::elements::PaintContext::new(crate::render::Renderer::new());
+        ctx.cursor_inside = true;
+        ctx.cursor_position = vec2f(10.0, 10.0);
+        scrollable.paint(vec2f(0.0, 0.0), &mut ctx, app);
+        scrollable
+    }
+
+    /// The side panel's Overview body is a `Max` column inside its scroll
+    /// viewport. The region must measure its content: an infinite content
+    /// height would let the wheel run past the last row into blank space.
+    #[test]
+    fn a_max_column_measures_its_content_inside_a_scroll_region() {
+        let app = AppContext::default();
+        let state = Rc::new(RefCell::new(ScrollState::default()));
+        let _ = max_column_region(&app, &state, 400.0, 100.0);
+        {
+            let state = state.borrow();
+            assert!(
+                state.max_offset().is_finite(),
+                "the content height is finite: max_offset={}",
+                state.max_offset()
+            );
+            assert_eq!(
+                state.max_offset(),
+                300.0,
+                "400 of content in a 100 tall viewport"
+            );
+        }
+        assert_eq!(state.borrow().viewport(), 100.0);
+    }
+
+    /// When the panel content fits, the wheel is consumed but nothing moves:
+    /// there is no blank space to reveal below the last row.
+    #[test]
+    fn a_fitting_max_column_does_not_scroll() {
+        let app = AppContext::default();
+        let state = Rc::new(RefCell::new(ScrollState::default()));
+        let mut scrollable = max_column_region(&app, &state, 60.0, 100.0);
+        assert_eq!(state.borrow().max_offset(), 0.0);
+        let moves = app.scroll_moves();
+
+        let mut event_ctx = EventContext;
+        let consumed = scrollable.dispatch_event(
+            &DispatchedEvent::scroll(vec2f(0.0, -240.0)),
+            &mut event_ctx,
+            &app,
+        );
+        assert!(consumed, "the wheel is still the panel's");
+        assert_eq!(state.borrow().offset(), 0.0, "it does not move");
+        assert_eq!(
+            app.scroll_moves(),
+            moves,
+            "a wheel that cannot move owes no frame"
+        );
+    }
+
+    /// Switching to shorter content or growing the viewport re-clamps the
+    /// offset to the new content end instead of leaving blank space below it.
+    #[test]
+    fn shorter_content_re_clamps_the_offset_after_a_switch_or_resize() {
+        let app = AppContext::default();
+        let state = Rc::new(RefCell::new(ScrollState::default()));
+        let _ = max_column_region(&app, &state, 400.0, 100.0);
+        state.borrow_mut().scroll_by(10_000.0);
+        assert_eq!(state.borrow().offset(), 300.0, "scrolled to the end");
+
+        // The same viewport now shows a shorter tab's content.
+        let _ = max_column_region(&app, &state, 150.0, 100.0);
+        assert_eq!(
+            state.borrow().offset(),
+            50.0,
+            "150 of content in a 100 tall viewport"
+        );
+
+        // And content that fits drops the offset back to the top.
+        let _ = max_column_region(&app, &state, 50.0, 100.0);
+        assert_eq!(state.borrow().offset(), 0.0, "nothing left to reveal");
+
+        // A viewport resize re-clamps symmetrically.
+        let _ = max_column_region(&app, &state, 400.0, 100.0);
+        state.borrow_mut().scroll_by(10_000.0);
+        assert_eq!(state.borrow().offset(), 300.0);
+        let _ = max_column_region(&app, &state, 400.0, 500.0);
+        assert_eq!(state.borrow().offset(), 0.0, "the taller viewport fits it");
     }
 }

@@ -45,6 +45,24 @@ const PANEL_WINDOW_INSET: f32 = popover::EDGE_MARGIN;
 /// The panel's own ceiling while it is measured. The app-standard popover
 /// shares the same cap as every other menu.
 const PANEL_MAX_HEIGHT: f32 = popover::MAX_HEIGHT;
+/// The usage card's scroll offset. The panel is rebuilt every frame, so the
+/// offset the wheel left has to live outside its element. One popover is open
+/// at a time, so a single thread-local state is enough.
+thread_local! {
+    static USAGE_SCROLL: Rc<RefCell<crate::elements::ScrollState>> =
+        Rc::new(RefCell::new(crate::elements::ScrollState::default()));
+}
+
+/// The scroll state of the usage card's body, shared by every frame the card is
+/// open.
+pub(super) fn usage_scroll() -> Rc<RefCell<crate::elements::ScrollState>> {
+    USAGE_SCROLL.with(Rc::clone)
+}
+
+fn reset_usage_scroll() {
+    usage_scroll().borrow_mut().reset();
+}
+
 /// The app-standard popover width: the same card width as the model and
 /// approval popovers, clamped to the pane on a narrow window.
 pub(super) const PANEL_WIDTH: f32 = popover::WIDTH;
@@ -201,6 +219,7 @@ impl UsagePopover {
     fn close(&mut self) {
         *self.open.borrow_mut() = false;
         self.panel_rect = None;
+        reset_usage_scroll();
     }
 
     /// How the panel is dismissed from outside the element: the shared registry
@@ -372,6 +391,7 @@ impl Element for UsagePopover {
                     *self.open.borrow_mut() = now_open;
                     if !now_open {
                         self.panel_rect = None;
+                        reset_usage_scroll();
                     }
                 }
                 toggled

@@ -498,10 +498,10 @@ pub fn build_agent_chat(
         (state.window_size.x - sidebar_w - panel_w).max(0.0),
         (pane_height - 160.0).max(0.0),
     );
-    // The main composer is ALWAYS the normal card: the floating mini lives
-    // over the fullscreen side panel (see `ui::panel_composer`), never in the
-    // narrow main pane. No `with_mini_composer` wiring here, and no state flag
-    // that could turn the main chat's input into a pill.
+    // The main composer has its OWN resting state: a compact pill while it is
+    // unfocused and empty, expanding to the normal card on focus. The floating
+    // mini over the fullscreen side panel (see `ui::panel_composer`) is a
+    // separate composer and is never wired here.
     let mut chat = ChatView::new()
         .with_empty_available(available)
         .with_header(header)
@@ -523,6 +523,9 @@ pub fn build_agent_chat(
         })
         .with_turn_fold(state.turn_fold.clone())
         .with_row_cache(state.chat_row_cache.clone())
+        // Rows are cached per pane: a split showing the same conversation must
+        // not hand one pane's cached row (and its text recording) to another.
+        .with_row_cache_scope(pane_id)
         // The transcript scrolls and follows the stream; the state is
         // app-owned per pane so a chosen scrollback position is held.
         .with_scroll_state(session.scroll.clone())
@@ -544,6 +547,55 @@ pub fn build_agent_chat(
         .with_tool_fold(state.tool_fold.clone())
         .with_tool_hover(state.tool_hover.clone())
         .with_changed_files_open(session.changed_files_open.clone())
+        // Inline credential cards: the app's stored environment variables and
+        // GitHub token decide whether each card still asks or already shows
+        // its done state, and the card's action opens the real add/connect
+        // flow on the Environment settings page.
+        .with_credential_environment(credential_environment(state))
+        .with_on_credential_action({
+            let settings = actions.settings.clone();
+            let open_settings = actions.on_settings.clone();
+            move |action: goble_ui::elements::CredentialAction| {
+                (open_settings.borrow_mut())();
+                match action {
+                    goble_ui::elements::CredentialAction::AddEnvironmentSecret {
+                        variable,
+                        title,
+                        scope,
+                    } => match scope {
+                        goble_ui::elements::CredentialScope::Global => {
+                            settings.dispatch(crate::ui::settings::SettingsAction::Navigate(
+                                crate::ui::SettingsCategory::Secrets,
+                            ));
+                            settings.dispatch(
+                                crate::ui::settings::SettingsAction::EnvOpenVariableNamed {
+                                    variable,
+                                    title,
+                                },
+                            );
+                        }
+                        goble_ui::elements::CredentialScope::Project(group) => {
+                            settings.dispatch(crate::ui::settings::SettingsAction::Navigate(
+                                crate::ui::SettingsCategory::Environments,
+                            ));
+                            if !group.is_empty() {
+                                settings.dispatch(
+                                    crate::ui::settings::SettingsAction::EnvOpenGroup(group),
+                                );
+                            }
+                        }
+                    },
+                    goble_ui::elements::CredentialAction::ConnectGitHub => {
+                        settings.dispatch(crate::ui::settings::SettingsAction::Navigate(
+                            crate::ui::SettingsCategory::Secrets,
+                        ));
+                        settings.dispatch(crate::ui::settings::SettingsAction::EnvOpenGithub);
+                    }
+                }
+            }
+        })
+        .with_credential_focus(state.credential_focus.clone())
+        .with_changed_files_open(session.changed_files_open.clone())
         // The changed-files card's Review opens the SIDE PANEL's Review tab,
         // not a pane beside the conversation; a hidden panel is expanded first.
         .with_on_review_changes({
@@ -563,7 +615,9 @@ pub fn build_agent_chat(
         // diff stores repository-relative paths, so resolve them against the
         // pane's working directory; an absolute path is used as it is.
         .with_on_open_changed_file({
-            let open = actions.on_open_file_side.clone();
+            // 1611: a file row in the transcript is chat navigation: it opens
+            // its own File tab instead of the generic Files surface.
+            let open = actions.on_open_file_from_chat.clone();
             let cwd = session.composer_path.clone();
             move |path: String| {
                 let resolved = if std::path::Path::new(&path).is_absolute() {
@@ -609,7 +663,9 @@ pub fn build_agent_chat(
             actions.on_copy_terminal.clone(),
             actions.on_composer_insert_block.clone(),
             {
-                let open = actions.on_open_file_side.clone();
+                // 1611: a file link in the transcript opens its own File tab,
+                // never the generic Files tab.
+                let open = actions.on_open_file_from_chat.clone();
                 let cwd = session.composer_path.clone();
                 Rc::new(std::cell::RefCell::new(move |path: String| {
                     let resolved = if std::path::Path::new(&path).is_absolute() {
@@ -631,6 +687,10 @@ pub fn build_agent_chat(
         // Only the active pane's composer is focused, so a background chat pane
         // never swallows keys before the active pane (e.g. a terminal) sees them.
         .with_composer_focused(active && session.composer_focused)
+        // The MAIN chat input rests as the compact pill when it is unfocused
+        // and empty; focusing it (or typing) expands the normal card. The
+        // fullscreen side panel's floating mini is a separate state and is
+        // never wired here.
         .with_composer_caret(controls.caret.clone())
         .with_composer_anchor(controls.selection_anchor.clone())
         // The clipboard is the pane's own: a copy, a cut and a paste in the
@@ -672,11 +732,18 @@ pub fn build_agent_chat(
             session.command_caret.clone(),
             session.command_editor_scroll.clone(),
         )
+        .with_command_proposal_editing(
+            session.command_editing.clone(),
+            session.command_follow_up.clone(),
+            session.command_follow_up_caret.clone(),
+            session.command_follow_up_scroll.clone(),
+            session.command_follow_up_focused.clone(),
+        )
         .with_on_select_approval_mode(move |mode| {
             (on_select_approval_mode.borrow_mut())(pane_id, mode)
         })
-        .with_on_command_decision(move |id, decision| {
-            (on_command_decision.borrow_mut())(pane_id, id, decision)
+        .with_on_command_decision(move |outcome| {
+            (on_command_decision.borrow_mut())(pane_id, outcome)
         })
         .with_queued_prompt(session.queued_prompt.clone())
         // A Side Question queued into this MAIN conversation rides above the
@@ -987,6 +1054,35 @@ pub fn build_agent_chat(
     } else {
         chat
     }
+}
+
+/// The credentials the app's settings and vault already hold, in the shape the
+/// transcript's inline request cards read this frame. A saved environment
+/// variable (or a network secret's placeholder) satisfies an env request; a
+/// stored `GITHUB_TOKEN` satisfies the GitHub connection card.
+fn credential_environment(state: &UiSnapshot) -> goble_ui::elements::CredentialEnvironment {
+    let mut keys: Vec<String> = Vec::new();
+    for variable in &state.settings.environment_variables {
+        keys.push(variable.key.clone());
+        keys.push(variable.name.clone());
+    }
+    for secret in &state.settings.network_secrets {
+        if !secret.placeholder_env.trim().is_empty() {
+            keys.push(secret.placeholder_env.clone());
+        }
+        keys.push(secret.name.clone());
+    }
+    for (key, _) in &state.settings.vault.secrets {
+        keys.push(key.clone());
+    }
+    let is_github = |key: &str| {
+        key.trim()
+            .trim_start_matches('$')
+            .eq_ignore_ascii_case("GITHUB_TOKEN")
+            || key.trim().eq_ignore_ascii_case("github_token")
+    };
+    let github_connected = keys.iter().any(|key| is_github(key));
+    goble_ui::elements::CredentialEnvironment::new(keys, github_connected)
 }
 
 #[cfg(test)]

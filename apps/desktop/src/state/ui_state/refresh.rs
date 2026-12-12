@@ -50,6 +50,90 @@ impl UiState {
         self.prune_preview_tabs();
     }
 
+    /// The terminal pane the side panel's Terminal tab is attached to.
+    ///
+    /// The panel attaches to a terminal that already exists instead of
+    /// spawning one per visit: the remembered pane while its session is live,
+    /// then the active pane's session, then a terminal leaf of the active
+    /// space, then any live session. Only when none exists does it fall back
+    /// to the active pane, which [`Self::ensure_side_terminal`] starts.
+    pub fn side_terminal_pane_id(&self) -> u64 {
+        let sessions = self.terminal.borrow();
+        let has = |id: u64| sessions.sessions.contains_key(&id);
+        if let Some(id) = self.side_terminal_pane.filter(|id| has(*id)) {
+            return id;
+        }
+        if has(self.active_pane_id) {
+            return self.active_pane_id;
+        }
+        if let Some(space) = self.spaces.get(self.active_space) {
+            let mut leaves = Vec::new();
+            collect_leaf_pane_ids(&space.root, &mut leaves);
+            if let Some(id) = leaves
+                .into_iter()
+                .find(|id| space.root.leaf_kind(*id) == Some(&PaneKind::Terminal) && has(*id))
+            {
+                return id;
+            }
+        }
+        let mut ids: Vec<u64> = sessions.sessions.keys().copied().collect();
+        ids.sort_unstable();
+        ids.first().copied().unwrap_or(self.active_pane_id)
+    }
+
+    /// Attach the side panel's Terminal tab to its one terminal, starting one
+    /// only when the app has no live session at all. Re-opening or focusing
+    /// the tab calls this and therefore never spawns a second shell.
+    pub fn ensure_side_terminal(&mut self) -> u64 {
+        let pane_id = self.side_terminal_pane_id();
+        self.side_terminal_pane = Some(pane_id);
+        let cwd = self
+            .pane_sessions
+            .get(&pane_id)
+            .map(|session| session.path.clone())
+            .filter(|path| !path.trim().is_empty())
+            .unwrap_or_else(|| self.composer_path.clone());
+        self.terminal.borrow_mut().ensure_session(pane_id, &cwd);
+        pane_id
+    }
+
+    /// Every terminal the panel's rail lists: the panel's own attached
+    /// terminal first, then the terminal panes the active space explicitly
+    /// holds. A dock or another space's session is not a second terminal
+    /// entry, so a conversation that never asked for one shows exactly one.
+    pub fn side_terminal_ids(&self) -> Vec<u64> {
+        let sessions = self.terminal.borrow();
+        let own = self.side_terminal_pane_id();
+        let mut ids = vec![own];
+        if let Some(space) = self.spaces.get(self.active_space) {
+            let mut leaves = Vec::new();
+            collect_leaf_pane_ids(&space.root, &mut leaves);
+            for id in leaves {
+                if id != own
+                    && space.root.leaf_kind(id) == Some(&PaneKind::Terminal)
+                    && sessions.sessions.contains_key(&id)
+                {
+                    ids.push(id);
+                }
+            }
+        }
+        ids
+    }
+
+    /// Point the Terminal tab at one of the rail's terminals without moving
+    /// the pane tree. The attached id is remembered, so the next frame and
+    /// every later re-open keep showing that same shell.
+    pub fn select_side_terminal(&mut self, pane_id: u64) {
+        self.side_terminal_pane = Some(pane_id);
+        self.ensure_side_terminal();
+    }
+
+    /// Show `task_id`'s output in the Background Task Output tab.
+    pub fn open_side_task_output(&mut self, task_id: String) {
+        self.side_task_output = Some(task_id);
+        self.add_side_tab(SideTabKind::TaskOutput);
+    }
+
     /// The tab the side panel is showing. Overview is the fallback, so the
     /// panel has a surface even before the first [`Self::ensure_side_tabs`].
     pub fn active_side_tab_kind(&self) -> SideTabKind {
@@ -96,6 +180,25 @@ impl UiState {
             self.add_side_tab(super::SideTabKind::Files);
         }
         self.right_sidebar_open = true;
+    }
+
+    /// 1611: open a file the transcript links to in its own File tab.
+    ///
+    /// The generic Files tab belongs to the explicit Open File/Overview
+    /// navigation, so a click in chat closes it for this navigation instead
+    /// of leaving a "Files" chip beside the file. The tab that opens is the
+    /// ordinary file tab — its own name, typed icon, path row, close control,
+    /// context menu and viewer — so the second file from chat updates that
+    /// same tab with the new file.
+    pub fn open_file_from_chat(&mut self, path: String) {
+        if let Some(index) = self
+            .side_tabs
+            .iter()
+            .position(|tab| *tab == super::SideTabKind::Files)
+        {
+            self.close_side_tab(index);
+        }
+        self.open_file_tab(path);
     }
 
     /// Open a Markdown artifact in the side panel's file tab, rendered as
@@ -435,6 +538,8 @@ impl UiState {
             auto_approve: false,
             agent_teamwork: false,
             approval_mode: ApprovalMode::Manual,
+            approval_allowlist: Vec::new(),
+            pane_approval_allowlist: std::collections::HashMap::new(),
             onboarding_open: false,
             onboarding_step: 0,
             onboarding_usage: String::new(),
@@ -457,6 +562,7 @@ impl UiState {
             chat_pages: HashMap::new(),
             conversation_scroll: HashMap::new(),
             tool_hover: Rc::new(RefCell::new(None)),
+            credential_focus: Rc::new(RefCell::new(None)),
             terminal_global_filters: HashMap::new(),
             crons_open: false,
             workflow_views: HashMap::new(),
@@ -655,7 +761,8 @@ impl UiState {
             browser_url_scroll: std::rc::Rc::new(std::cell::RefCell::new(0.0)),
             browser_url_select_all: std::rc::Rc::new(std::cell::RefCell::new(false)),
             browser_meta: std::rc::Rc::new(std::cell::RefCell::new(Default::default())),
-            review_rail_width: std::rc::Rc::new(std::cell::RefCell::new(280.0)),
+            review_rail_width: std::rc::Rc::new(std::cell::RefCell::new(0.0)),
+            review_rail_resizing: std::rc::Rc::new(std::cell::RefCell::new(false)),
             review_uncommitted_open: std::rc::Rc::new(std::cell::RefCell::new(false)),
             review_commit_open: std::rc::Rc::new(std::cell::RefCell::new(false)),
             side_review: None,
@@ -692,6 +799,8 @@ impl UiState {
             ),
             active_side_tab: 0,
             side_rail_open: true,
+            side_terminal_pane: None,
+            side_task_output: None,
             side_tab_add_menu_open: Rc::new(RefCell::new(false)),
             side_swipe_accum: Rc::new(RefCell::new(0.0)),
             send_immediately: false,
@@ -781,6 +890,7 @@ impl UiState {
                 ApprovalMode::Manual
             });
         self.apply_approval_mode(mode);
+        self.approval_allowlist = desktop.get_approval_allowlist();
         self.refresh_observability(desktop);
     }
 
@@ -1684,6 +1794,54 @@ fn sessions_for_chats(
 mod tests {
     use super::*;
 
+    /// 1611: a file opened from the transcript replaces the generic Files tab
+    /// with the file's own tab; a second file from chat updates that tab and
+    /// never brings Files back. The explicit Files navigation is untouched.
+    #[test]
+    fn a_file_opened_from_chat_closes_files_and_uses_a_file_tab() {
+        let mut state = UiState::mock();
+        state.right_sidebar_open = false;
+        state.side_tabs = vec![SideTabKind::Agent, SideTabKind::Files];
+        state.active_side_tab = 1;
+        state.side_files_show_explorer = true;
+
+        state.open_file_from_chat("/tmp/chat/first.rs".to_string());
+        assert!(
+            !state.side_tabs.contains(&SideTabKind::Files),
+            "the generic Files tab is gone: {:?}",
+            state.side_tabs
+        );
+        assert_eq!(
+            state
+                .side_tabs
+                .iter()
+                .filter(|tab| **tab == SideTabKind::FileTab)
+                .count(),
+            1,
+            "one file tab: {:?}",
+            state.side_tabs
+        );
+        assert_eq!(state.active_side_tab_kind(), SideTabKind::FileTab);
+        assert_eq!(state.side_file_tab.as_deref(), Some("/tmp/chat/first.rs"));
+        assert!(state.right_sidebar_open);
+        assert!(!state.side_files_show_explorer);
+
+        state.open_file_from_chat("/tmp/chat/second.rs".to_string());
+        assert!(!state.side_tabs.contains(&SideTabKind::Files));
+        assert_eq!(
+            state
+                .side_tabs
+                .iter()
+                .filter(|tab| **tab == SideTabKind::FileTab)
+                .count(),
+            1,
+            "the second file reuses the single file tab: {:?}",
+            state.side_tabs
+        );
+        assert_eq!(state.active_side_tab_kind(), SideTabKind::FileTab);
+        assert_eq!(state.side_file_tab.as_deref(), Some("/tmp/chat/second.rs"));
+    }
+
     /// 832: collapsing the sidebar starts one app-owned transition and the
     /// sheet inset is derived from the same eased fraction, while the side
     /// panel keeps its own width.
@@ -2137,26 +2295,79 @@ mod tests {
 }
 
 /// The "workspace" group a conversation is listed under: the last segment of
-/// the directory it works in. A conversation that has not run anywhere, one
-/// sitting in the home root (which names no project) and one on the filesystem
-/// root all fall back to `General`, the folder every conversation used to sit
-/// in.
+/// the directory it works in.
+///
+/// A conversation with no project is not a workspace group. "No Project" is
+/// represented by the home fallback workspace (1346), not by a project, so
+/// such a conversation is listed under the plain "Conversations" heading —
+/// flush with the other loose rows — never under a project/default workspace
+/// or a generic "general" group. Choosing a project later writes that project's
+/// directory onto the conversation (`set_chat_working_dir`), so the next
+/// refresh reads it back and moves the row under the project's own group. A
+/// conversation that has not run anywhere is loose too; only a real filesystem
+/// root keeps the `General` fallback.
 pub fn conversation_group(directory: Option<&str>) -> String {
     let Some(directory) = directory.map(str::trim).filter(|d| !d.is_empty()) else {
         // Conversations that have not run in a directory are listed under a
         // plain "Conversations" heading: no folder icon and no workspace menu.
         return "Conversations".to_string();
     };
+    // 1745: the no-project fallback workspace is not a project. Grouping it by
+    // its home directory's last segment would file it under a "General" (or
+    // the user's name) section, which is exactly the generic project group the
+    // owner does not want.
+    if crate::state::is_no_project_workspace(directory) {
+        return "Conversations".to_string();
+    }
     let path = std::path::Path::new(directory);
-    let in_home = std::env::var_os("HOME")
-        .map(std::path::PathBuf::from)
-        .is_some_and(|home| path == home);
-    if in_home || path.parent().is_none() {
+    if path.parent().is_none() {
         return "General".to_string();
     }
     match path.file_name().and_then(|name| name.to_str()) {
         Some(name) if !name.is_empty() => name.to_string(),
         _ => "General".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod conversation_group_tests {
+    use super::conversation_group;
+
+    /// 1745: "No Project" is the home fallback workspace, so it is a loose
+    /// conversation under "Conversations" — never a "General" or project group.
+    #[test]
+    fn a_no_project_conversation_is_a_loose_conversation() {
+        let home = crate::state::home_workspace_path();
+        assert_eq!(conversation_group(None), "Conversations");
+        assert_eq!(conversation_group(Some("")), "Conversations");
+        assert_eq!(conversation_group(Some("   ")), "Conversations");
+        assert_eq!(conversation_group(Some(&home)), "Conversations");
+        assert_eq!(
+            conversation_group(Some(&format!("{}/", home.trim_end_matches('/')))),
+            "Conversations",
+            "a trailing slash is the same home workspace"
+        );
+        assert_ne!(
+            conversation_group(Some(&home)),
+            "General",
+            "no project must not become the generic general section"
+        );
+    }
+
+    /// Choosing a project writes its directory onto the conversation, which is
+    /// what makes the next refresh list the row under the project's group.
+    #[test]
+    fn a_project_directory_keeps_its_last_segment() {
+        assert_eq!(
+            conversation_group(Some("/srv/work/acme-storefront")),
+            "acme-storefront"
+        );
+        assert_eq!(
+            conversation_group(Some("/srv/work/acme-storefront/")),
+            "acme-storefront"
+        );
+        // Only the filesystem root keeps the legacy fallback.
+        assert_eq!(conversation_group(Some("/")), "General");
     }
 }
 

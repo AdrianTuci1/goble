@@ -425,11 +425,14 @@ impl RootView {
                         ctx.dir_menu_open = controls.dir_menu_open.clone();
                         ctx.dir_menu_highlight = controls.dir_menu_highlight.clone();
                         ctx.dir_menu_scroll = controls.dir_menu_scroll.clone();
-                        // The home workspace reads `~` (1346), exactly like
-                        // the terminal header and breadcrumb root: the chip
-                        // must not spell the user's absolute home path. Every
-                        // other directory keeps its own last segment.
-                        ctx.dir_label = if cwd.trim().is_empty() {
+                        // 1611: no project is still the home workspace for
+                        // the Files tree, search, the shell and the terminal,
+                        // but the rich composer names the absence explicitly.
+                        // An empty label is what `ChatComposer` draws as the
+                        // iconless "No Project" chip; the `~` home label stays
+                        // on the surfaces that name a directory.
+                        let no_project = crate::state::is_no_project_workspace(&cwd);
+                        ctx.dir_label = if no_project {
                             String::new()
                         } else {
                             let shown = crate::state::display_path(&cwd);
@@ -457,9 +460,7 @@ impl RootView {
                             }
                             project_paths.push((workspace.path.clone(), workspace.display_title()));
                         }
-                        if !cwd.trim().is_empty()
-                            && !project_paths.iter().any(|(path, _)| path == &cwd)
-                        {
+                        if !no_project && !project_paths.iter().any(|(path, _)| path == &cwd) {
                             project_paths.insert(0, (cwd.clone(), ctx.dir_label.clone()));
                         }
                         ctx.dir_ids = project_paths.iter().map(|(path, _)| path.clone()).collect();
@@ -493,8 +494,11 @@ impl RootView {
                         );
                         ctx.dir_ids
                             .push(crate::ui::pickers::NO_PROJECT_ROW.to_string());
-                        ctx.dir_items
-                            .push(PopupMenuItem::new("No Project").with_icon("file"));
+                        ctx.dir_items.push(
+                            PopupMenuItem::new("No Project")
+                                .with_icon("file")
+                                .selected_if(no_project),
+                        );
                         // The native chooser is the last row: the same
                         // bind-project gesture the old composer pill used, so
                         // the chosen directory is persisted on the conversation
@@ -786,6 +790,17 @@ impl RootView {
                 .map(|&pane_id| (pane_id, s.pane_live_work(pane_id)))
                 .filter(|(_, items)| !items.is_empty())
                 .collect();
+            // The terminal rail needs the finished runs too, so it reads a
+            // separate per-pane list that keeps completed tasks and output.
+            let pane_background_tasks: HashMap<u64, Vec<crate::state::BackgroundTaskRecord>> = s
+                .pane_runtime
+                .keys()
+                .map(|&pane_id| (pane_id, s.pane_background_tasks(pane_id)))
+                .filter(|(_, tasks)| !tasks.is_empty())
+                .collect();
+            let side_terminal_pane = s.side_terminal_pane_id();
+            let side_terminal_ids = s.side_terminal_ids();
+            let side_task_output = s.side_task_output.clone();
             // The panes a lifted pane can be dropped on are the ones this frame
             // draws: the live registry is cleared and rebuilt by the paint that
             // follows. This copy is the frame before, and it is what a pane's
@@ -842,6 +857,7 @@ impl RootView {
                 browser_title,
                 browser_favicon,
                 review_rail_width: s.review_rail_width.clone(),
+                review_rail_resizing: s.review_rail_resizing.clone(),
                 review_uncommitted_open: s.review_uncommitted_open.clone(),
                 review_commit_open: s.review_commit_open.clone(),
                 composer_catalog: s.composer_catalog.clone(),
@@ -855,6 +871,10 @@ impl RootView {
                 live_work_count: live_work.work_count(),
                 live_work_phase: live_work.spinner_phase(),
                 pane_live_work,
+                pane_background_tasks,
+                side_terminal_pane,
+                side_terminal_ids,
+                side_task_output,
                 auto_approve: s.auto_approve,
                 agent_teamwork: s.agent_teamwork,
                 approval_mode: s.approval_mode,
@@ -882,6 +902,7 @@ impl RootView {
                 tool_fold: s.tool_fold.clone(),
                 card_fold: s.card_fold.clone(),
                 tool_hover: s.tool_hover.clone(),
+                credential_focus: s.credential_focus.clone(),
                 terminal_global_filters: s.terminal_global_filters.clone(),
                 pane_terminal_scroll: s.pane_terminal_scroll.clone(),
                 crons_open: s.crons_open,
@@ -1016,7 +1037,11 @@ impl RootView {
                 side_rail_open: s.side_rail_open,
                 side_file: s.side_file.clone(),
                 side_file_tab: s.side_file_tab.clone(),
-                preview_tabs: s.preview_tabs.iter().map(|entry| entry.snapshot()).collect(),
+                preview_tabs: s
+                    .preview_tabs
+                    .iter()
+                    .map(|entry| entry.snapshot())
+                    .collect(),
                 side_file_formatted: s.side_file_formatted,
                 side_files_show_explorer: s.side_files_show_explorer,
                 side_file_tree_open: s.side_file_tree_open,

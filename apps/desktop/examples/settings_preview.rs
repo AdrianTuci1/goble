@@ -280,7 +280,23 @@ fn main() -> anyhow::Result<()> {
     render_scene(&assets, &desktop, size, "providers-sheet", |s| {
         s.settings_set_page(SettingsCategory::Providers);
         if let Some(model) = s.settings.models().first().cloned() {
-            s.settings.form = Some(SettingsForm::Model(Box::new(ModelForm::edit(&model))));
+            let route = model.provider.clone().unwrap_or_else(|| model.slug.clone());
+            let group: Vec<_> = s
+                .settings
+                .models()
+                .iter()
+                .filter(|candidate| {
+                    candidate
+                        .provider
+                        .clone()
+                        .unwrap_or_else(|| candidate.slug.clone())
+                        == route
+                })
+                .cloned()
+                .collect();
+            s.settings.form = Some(SettingsForm::Model(Box::new(ModelForm::edit(
+                &route, &group,
+            ))));
         }
         s.settings.region = SettingsRegion::Sheet;
     })?;

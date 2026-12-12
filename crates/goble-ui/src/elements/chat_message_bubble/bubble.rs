@@ -1,11 +1,11 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::Duration;
 
 use super::image::{decoded_image, resolve_image_target, ChatImage, ImageFigure};
-use super::plan_card::build_plan_card;
 use super::quote_rail::{QuoteRail, QUOTE_RAIL_WIDTH};
-use super::tool_call::{build_tool_call_rows, clipped_line, to_text_span};
+use super::tool_call::{build_live_chain_row, build_tool_call_rows, clipped_line, to_text_span};
 use crate::color::ColorU;
 use crate::elements::chat_content::{
     group_fragments_into_blocks, ChatAction, ChatBlock, ChatFragment, ChatPlan, ChatRole,
@@ -35,14 +35,6 @@ const MESSAGE_FONT_SIZE: f32 = chat_typography::BODY_SIZE;
 const MESSAGE_LINE_HEIGHT: f32 = chat_typography::BODY_LH;
 /// The user's own message: DSH's 14 / 22 bubble line height.
 const USER_MESSAGE_LINE_HEIGHT: f32 = chat_typography::USER_LH;
-/// How much of a still-streaming thought its row draws: its newest lines, and
-/// at most one window of characters, so a thought written as a few long
-/// paragraphs stays about seven wrapped rows. The tail is what the model is
-/// writing now, and bounding it keeps the row's height — and the whole run the
-/// text atlas rasterizes for it — from growing with the whole thought.
-const LIVE_REASONING_LINES: usize = 6;
-const LIVE_REASONING_CHARS: usize = 600;
-
 /// Whether a block is prose (the markdown body, which DSH separates with its
 /// 16 px block gap) or a process step (a reasoning row, a notice, a command
 /// block, which keep the tighter step rhythm).
@@ -156,47 +148,15 @@ impl Element for RightAlignedBubble {
     }
 }
 
-/// The end of a thought that is still streaming, started on a line boundary
-/// and led by an ellipsis row when anything was left out.
-fn reasoning_tail(text: &str) -> String {
-    let by_lines = text
-        .rmatch_indices('\n')
-        .nth(LIVE_REASONING_LINES - 1)
-        .map_or(0, |(index, _)| index + 1);
-    let rest = &text[by_lines..];
-    let by_chars = rest
-        .char_indices()
-        .rev()
-        .nth(LIVE_REASONING_CHARS - 1)
-        .map_or(0, |(index, _)| index);
-    let cut = by_lines + by_chars;
-    if cut == 0 {
-        return text.to_string();
-    }
-    let tail = &text[cut..];
-    if by_chars == 0 {
-        // The window starts a line: the ellipsis takes the row before it.
-        return format!("…\n{tail}");
-    }
-    // The character window may land inside a line: begin at the next whole
-    // one, with the ellipsis above it.
-    match tail.split_once('\n') {
-        Some((_, rest)) if !rest.is_empty() => format!("…\n{rest}"),
-        _ => format!("…{tail}"),
-    }
-}
-
 pub struct ChatMessageBubble {
     role: ChatRole,
     fragments: Vec<ChatFragment>,
     tool_calls: Vec<ToolCall>,
-    /// The plan this turn produced, when it produced one. Drawn as its own card
-    /// ahead of the tool chain, so it stays visible while the run is live and
-    /// after the completed run collapses.
+    /// The plan this turn produced, when it produced one. It is the first
+    /// content of the tool chain, under the chain header that states its
+    /// progress, so it stays visible while the run is live and after it
+    /// settles.
     plan: Option<ChatPlan>,
-    /// Opens the plan's entry in the side panel's Artifacts section. The
-    /// callback receives the plan's artifact path.
-    on_open_plan: Option<Rc<RefCell<dyn FnMut(String)>>>,
     /// Whether this message belongs to the turn that is running right now. The
     /// live run parent stays expanded (and its Working tail stays visible)
     /// until the turn completes, not merely until its last call finishes.
@@ -208,9 +168,9 @@ pub struct ChatMessageBubble {
     /// App-owned per-block filter state, keyed by a terminal block's content
     /// key; shared so the tray's open flag + selection persist across frames.
     terminal_filters: Rc<RefCell<HashMap<String, TerminalFilter>>>,
-    /// App-owned collapsed/expanded state per reasoning row, keyed by the
-    /// reasoning fragment's `key`; shared so the row stays expanded across the
-    /// per-frame rebuild instead of resetting to collapsed.
+    /// Kept for the app's existing wiring. Reasoning is never rendered, so the
+    /// map no longer changes what the bubble paints.
+    #[allow(dead_code)]
     reasoning_expanded: Rc<RefCell<HashMap<String, bool>>>,
     /// App-owned three-state fold per tool call, keyed by the call's
     /// [`tool_fold_key`](crate::elements::chat_content::tool_fold_key); shared so a call the user folded stays folded (and one
@@ -240,9 +200,15 @@ pub struct ChatMessageBubble {
     /// The app-stored summary of this turn's tool run, drawn in Knowledge Work.
     work_summary: Option<String>,
     /// The run's RFC3339 start/finish. `finished` is `None` while running, so
-    /// the parent row can state a live "Working for …".
+    /// the parent row can state the live clock.
     work_started_at: Option<String>,
     work_finished_at: Option<String>,
+    /// The turn's current live phase, and the age the host observed for it.
+    /// While a running message has no call yet the bubble draws this as its
+    /// first chain row; once a call lands the row keeps the call's own label.
+    /// `None` on a settled message.
+    live_chain_label: Option<String>,
+    live_chain_elapsed: Option<Duration>,
     /// The whole-transcript filter, applied to every terminal block.
     global_terminal_filter: Option<TerminalFilter>,
     on_copy_terminal: Option<Rc<RefCell<dyn FnMut(String) + 'static>>>,
@@ -264,7 +230,6 @@ impl ChatMessageBubble {
             fragments,
             tool_calls: Vec::new(),
             plan: None,
-            on_open_plan: None,
             turn_running: false,
             on_action: None,
             text_selection: None,
@@ -281,6 +246,8 @@ impl ChatMessageBubble {
             work_summary: None,
             work_started_at: None,
             work_finished_at: None,
+            live_chain_label: None,
+            live_chain_elapsed: None,
             global_terminal_filter: None,
             on_copy_terminal: None,
             origin_header: None,
@@ -321,12 +288,6 @@ impl ChatMessageBubble {
     /// caller passes the same value the message carries.
     pub fn with_plan(mut self, plan: Option<ChatPlan>) -> Self {
         self.plan = plan;
-        self
-    }
-
-    /// The plan card's open action: focus the plan in the Artifacts section.
-    pub fn with_on_open_plan<F: FnMut(String) + 'static>(mut self, callback: F) -> Self {
-        self.on_open_plan = Some(Rc::new(RefCell::new(callback)));
         self
     }
 
@@ -450,6 +411,16 @@ impl ChatMessageBubble {
         self
     }
 
+    /// The turn's live phase (and observed age) for a running message that has
+    /// no tool call yet. The bubble draws it as the first row of the tool
+    /// chain, so the chain's header is the one live surface and no separate
+    /// thinking/Working block is needed.
+    pub fn with_live_chain(mut self, label: Option<String>, elapsed: Option<Duration>) -> Self {
+        self.live_chain_label = label;
+        self.live_chain_elapsed = elapsed;
+        self
+    }
+
     /// The run's span, used by the parent row's duration and live label.
     pub fn with_work_span(
         mut self,
@@ -553,6 +524,15 @@ impl ChatMessageBubble {
         let blocks = group_fragments_into_blocks(&self.fragments);
         let mut previous: Option<BlockFlow> = None;
         for block in &blocks {
+            // Reasoning is never drawn in the transcript. The live tool
+            // chain's first row carries the phase while the model thinks, and
+            // the thought's tokens stay out of the chat in every state: no
+            // streaming body, no settled `Thought` disclosure, no block. It
+            // also takes no space, so skipping it is the first thing the loop
+            // does.
+            if matches!(block, ChatBlock::Reasoning { .. }) {
+                continue;
+            }
             let flow = BlockFlow::of(block);
             let gap = match previous {
                 None => 0.0,
@@ -586,11 +566,19 @@ impl ChatMessageBubble {
             previous = Some(flow);
         }
 
-        // A live turn keeps the plan card visible while it runs; once the turn
-        // completes the transcript's closing stack owns it, so it stays after
-        // the final answer and before the files-changed card.
-        if self.turn_running {
-            if let Some(plan) = self.plan.clone() {
+        // A running message with no call yet still owns the chain's first row:
+        // the phase (`Thinking`, `Reading files`, `Running tests`) and the
+        // observed clock. It sits exactly where the calls will be drawn, so the
+        // chain starts in place instead of being pinned to the chat's bottom.
+        // A plan is chain content: the header that states its progress is the
+        // same header the calls fold under.
+        let has_chain_call = self.plan.is_some()
+            || self
+                .tool_calls
+                .iter()
+                .any(|call| !ChatPlan::is_plan_tool(&call.name));
+        if self.turn_running && !has_chain_call {
+            if let Some(label) = self.live_chain_label.as_deref() {
                 let gap = match previous {
                     Some(BlockFlow::Prose) => prose_gap,
                     Some(BlockFlow::Process) => process_gap,
@@ -599,27 +587,24 @@ impl ChatMessageBubble {
                 if gap > 0.0 {
                     column = column.with_child(Empty::new().with_size(vec2f(0.0, gap)).finish());
                 }
-                let on_open = self.on_open_plan.clone().unwrap_or_else(|| {
-                    Rc::new(RefCell::new(|_: String| {})) as Rc<RefCell<dyn FnMut(String)>>
-                });
-                let card = build_plan_card(app, &plan, on_open);
-                let card = if user && content_max.is_finite() {
-                    ConstrainedBox::new(card)
+                let mut row = build_live_chain_row(
+                    label,
+                    self.live_chain_elapsed,
+                    self.spinner_phase,
+                    self.animations,
+                    app,
+                );
+                if user && content_max.is_finite() {
+                    row = ConstrainedBox::new(row)
                         .with_max_width(content_max)
-                        .finish()
-                } else {
-                    card
-                };
-                column = column.with_child(card);
+                        .finish();
+                }
+                column = column.with_child(row);
                 previous = Some(BlockFlow::Process);
             }
         }
 
-        if self
-            .tool_calls
-            .iter()
-            .any(|call| !ChatPlan::is_plan_tool(&call.name))
-        {
+        if has_chain_call {
             // The reply's own prose hands the calls the same gap it gives the
             // next paragraph; a process row keeps the tight step rhythm.
             let gap = match previous {
@@ -632,6 +617,7 @@ impl ChatMessageBubble {
             }
             let mut calls = build_tool_call_rows(
                 &self.tool_calls,
+                self.plan.as_ref(),
                 &self.tool_fold,
                 &self.tool_hover,
                 &self.sub_agents,
@@ -643,6 +629,8 @@ impl ChatMessageBubble {
                 self.work_started_at.as_deref(),
                 self.work_finished_at.as_deref(),
                 self.turn_running,
+                self.live_chain_label.as_deref(),
+                self.live_chain_elapsed,
                 &self.on_action,
                 app,
             );
@@ -959,99 +947,13 @@ impl ChatMessageBubble {
                 })
                 .finish()
             }
-            ChatBlock::Reasoning {
-                key,
-                mode,
-                text,
-                done,
-            } => self.render_reasoning(key, mode, text, *done, app),
+            // A reasoning block never paints, even nested in another block.
+            ChatBlock::Reasoning { .. } => Empty::new().finish(),
             ChatBlock::Terminal(data) => self.terminal_plumbing().element(data),
             ChatBlock::Questions(card) => self.render_questions_card(card, app),
             ChatBlock::TerminalCommand(card) => self.render_terminal_command_card(card, app),
             ChatBlock::WorkThread(thread) => self.render_work_thread(thread, app),
         }
-    }
-
-    /// A model reasoning (thinking) row, drawn the way grok-build's Thinking
-    /// block is: a bold muted label — `Thought` once the step is over,
-    /// `Thinking…` while it streams. Opening it shows the body behind the
-    /// pager's dim quote rail; the body stays muted, since a thought is a
-    /// quieter record than the commands it led to.
-    fn render_reasoning(
-        &self,
-        key: &str,
-        _mode: &str,
-        text: &str,
-        done: bool,
-        app: &crate::elements::AppContext,
-    ) -> Box<dyn Element> {
-        // A step that is still streaming is open, the way grok-build keeps its
-        // live thinking panel transparent; when it finishes it folds back to
-        // the one-line `Thought` row unless the user opened it. An entry in the
-        // app-owned map always wins, so a manual fold survives both phases.
-        let opened = self.reasoning_expanded.borrow().get(key).copied();
-        let expanded = opened.unwrap_or(!done);
-        let label = if done { "Thought" } else { "Thinking…" };
-
-        let toggle = self.reasoning_expanded.clone();
-        let key = key.to_string();
-        // DSH's disclosure row: 13 / 24 regular, tertiary ink that brightens to
-        // secondary under the pointer; system family. The hover ink is a second
-        // run the chip paints in place of the first while the pointer is over
-        // it — the resting run is built before paint knows where the pointer is.
-        let run = |ink: ColorU| {
-            Text::new(label)
-                .with_color(ink)
-                .with_font_family(chat_typography::chat_font(app))
-                .with_font_size(chat_typography::ROW_SIZE)
-                .with_line_height(chat_typography::ROW_LH)
-                .with_weight(FontWeight::Regular)
-                .finish()
-        };
-        let header = Chip::flat(run(chat_typography::chat_ink_quiet(app)))
-            .with_hover_variant(run(chat_typography::chat_ink(app)))
-            .with_on_click(move || {
-                let mut expanded = toggle.borrow_mut();
-                let entry = expanded.entry(key.clone()).or_insert(false);
-                *entry = !*entry;
-            })
-            .finish();
-
-        let mut column = Flex::column()
-            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-            .with_spacing(2.0)
-            .with_child(header);
-        if expanded {
-            // A thought that is still streaming draws its tail only, bounded
-            // to a few rows: grok-build draws a running thinking block
-            // truncated to its last lines the same way, so the block keeps one
-            // height while the model writes instead of growing to the whole
-            // transcript. A body the user opened, and a finished one, draw in
-            // full.
-            let body = if done || opened == Some(true) {
-                text.to_string()
-            } else {
-                reasoning_tail(text)
-            };
-            // The body is DSH's compact markdown: 13 / 20, system family, the
-            // row's quiet ink, indented 22 px from the row's text origin (the
-            // quote rail's own 2 px stroke plus the gap below).
-            column = column.with_child(
-                QuoteRail::new(
-                    self.recorded_text(
-                        Text::new(body)
-                            .with_color(chat_typography::chat_ink_quiet(app))
-                            .with_font_family(chat_typography::chat_font(app))
-                            .with_font_size(chat_typography::ROW_SIZE)
-                            .with_line_height(chat_typography::ROW_TIGHT_LH),
-                    )
-                    .finish(),
-                    chat_typography::BODY_INDENT - QUOTE_RAIL_WIDTH,
-                )
-                .finish(),
-            );
-        }
-        column.finish()
     }
 
     /// Render a nested block stack (a blockquote's or list item's content) in a

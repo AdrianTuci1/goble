@@ -1,8 +1,10 @@
 //! A file row/card's context menu, opened by a right click at the pointer.
 //!
 //! The rows are the file actions the explorer and the review cards share:
-//! Open, Open in floating panel, Copy path, Revert (only when a real git
-//! backend resolves the file) and Open in editor. The panel is the app's own
+//! Open in side panel, Copy path, Revert (only when a real git backend
+//! resolves the file) and Open in editor. Opening a file always targets the
+//! right side panel's tab strip, never a pane floated over the chat. The panel
+//! is the app's own
 //! [`PopupMenu`] — the same surface, rows, keyboard highlight and
 //! close-on-a-press-outside every other menu of the shell uses — hung from the
 //! pointer by a [`PointerMenu`].
@@ -31,10 +33,8 @@ use crate::state::FileMenu;
 /// One action a file's context menu can take.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileMenuAction {
-    /// Open the file in a docked file pane.
-    Open,
-    /// Open the file as one window over the current layout.
-    OpenFloating,
+    /// Open the file in the right side panel's tab strip.
+    OpenInSidePanel,
     /// Copy the path shown for the file or folder.
     CopyPath,
     /// Reveal the file or folder in the platform's file manager.
@@ -74,16 +74,15 @@ pub(crate) fn rows(target: &FileMenu) -> Vec<(&'static str, FileMenuAction)> {
     let reveal = show_in_file_manager_label();
     let copy = copy_path_label(target.is_dir);
     if target.is_dir {
-        // A folder has no code body to open, float or edit: its menu keeps the
-        // two path actions the reference gives a directory.
+        // A folder has no code body to open or edit: its menu keeps the two
+        // path actions the reference gives a directory.
         return vec![
             (copy, FileMenuAction::CopyPath),
             (reveal, FileMenuAction::RevealInFinder),
         ];
     }
     let mut rows = vec![
-        ("Open", FileMenuAction::Open),
-        ("Open in floating panel", FileMenuAction::OpenFloating),
+        ("Open in side panel", FileMenuAction::OpenInSidePanel),
         (copy, FileMenuAction::CopyPath),
         (reveal, FileMenuAction::RevealInFinder),
     ];
@@ -97,7 +96,7 @@ pub(crate) fn rows(target: &FileMenu) -> Vec<(&'static str, FileMenuAction)> {
 /// Whether a row is enabled for this target.
 fn enabled(target: &FileMenu, action: FileMenuAction) -> bool {
     match action {
-        FileMenuAction::Open | FileMenuAction::OpenFloating | FileMenuAction::OpenEditor => {
+        FileMenuAction::OpenInSidePanel | FileMenuAction::OpenEditor => {
             Path::new(&target.path).exists()
         }
         FileMenuAction::RevealInFinder => Path::new(&target.path).exists(),
@@ -140,8 +139,7 @@ pub(crate) fn build_file_menu(target: &FileMenu, actions: &UiActions) -> Box<dyn
         .map(|(label, action)| {
             let mut item = PopupMenuItem::new(*label);
             item = match action {
-                FileMenuAction::Open => item.with_icon("file"),
-                FileMenuAction::OpenFloating => item.with_icon("fullscreen-enter"),
+                FileMenuAction::OpenInSidePanel => item.with_icon("panel-right-outline"),
                 FileMenuAction::CopyPath => item.with_icon("copy"),
                 FileMenuAction::RevealInFinder => item.with_icon("folder-open"),
                 FileMenuAction::Revert => item.with_icon("undo"),
@@ -333,8 +331,7 @@ mod tests {
                 .map(|(label, _)| *label)
                 .collect::<Vec<_>>(),
             vec![
-                "Open",
-                "Open in floating panel",
+                "Open in side panel",
                 "Copy file path",
                 reveal,
                 "Open in editor"
@@ -353,8 +350,7 @@ mod tests {
                 .map(|(label, _)| *label)
                 .collect::<Vec<_>>(),
             vec![
-                "Open",
-                "Open in floating panel",
+                "Open in side panel",
                 "Copy file path",
                 reveal,
                 "Revert",
@@ -385,7 +381,7 @@ mod tests {
                 ("Copy folder path", FileMenuAction::CopyPath),
                 (show_in_file_manager_label(), FileMenuAction::RevealInFinder),
             ],
-            "a folder has no code body to open, float or edit"
+            "a folder has no code body to open or edit"
         );
         assert_eq!(copy_path_label(false), "Copy file path");
         assert_ne!(copy_path_label(false), copy_path_label(true));
@@ -396,8 +392,7 @@ mod tests {
         let (gone, _dir) = target(false, true);
         assert!(enabled(&gone, FileMenuAction::CopyPath));
         assert!(enabled(&gone, FileMenuAction::Revert));
-        assert!(!enabled(&gone, FileMenuAction::Open));
-        assert!(!enabled(&gone, FileMenuAction::OpenFloating));
+        assert!(!enabled(&gone, FileMenuAction::OpenInSidePanel));
         assert!(!enabled(&gone, FileMenuAction::OpenEditor));
         assert!(
             !enabled(&gone, FileMenuAction::RevealInFinder),
@@ -425,8 +420,7 @@ mod tests {
         let commands = render(&mut menu);
         let drawn = labels(&commands);
         for label in [
-            "Open",
-            "Open in floating panel",
+            "Open in side panel",
             "Copy file path",
             show_in_file_manager_label(),
             "Revert",
@@ -459,7 +453,7 @@ mod tests {
 
         // A longer row does widen the card, but never past the shared maximum.
         let long = "A file action label long enough to ask for more than the narrowest card";
-        let wider = menu_width(&[(long, FileMenuAction::Open)]);
+        let wider = menu_width(&[(long, FileMenuAction::OpenInSidePanel)]);
         assert!(
             wider > popover::MIN_WIDTH && wider <= popover::WIDTH,
             "a long row sizes the card to its content, within the cap: {wider}"
@@ -590,5 +584,47 @@ mod tests {
             at.borrow().is_none(),
             "a primary press belongs to the row, not the menu"
         );
+    }
+
+    /// HQ 1677: a media row is an open/preview action too. It must become the
+    /// native preview tab in the same side panel, never a pane beside the chat.
+    #[test]
+    fn a_media_row_opens_the_side_panel_preview_tab() {
+        let app = AppContext::default();
+        let dir = tempfile::tempdir().expect("temp dir");
+        let photo = dir.path().join("photo.png");
+        std::fs::write(&photo, [0_u8; 8]).expect("photo");
+        let photo_path = photo.to_string_lossy().to_string();
+        let mut state = crate::state::UiState::mock();
+        state.open_file_menu(photo_path.clone(), photo_path.clone(), vec2f(40.0, 40.0));
+        let state = Rc::new(RefCell::new(state));
+        let actions = crate::actions::make_actions(
+            state.clone(),
+            None,
+            Rc::new(RefCell::new(crate::media::MediaState::mock())),
+            app.window_control.clone(),
+            Rc::new(RefCell::new(1.0)),
+        );
+        (actions.on_file_menu_action.borrow_mut())(FileMenuAction::OpenInSidePanel);
+        let state = state.borrow();
+        assert!(
+            state.file_menu.borrow().is_none(),
+            "choosing the row dismisses the menu"
+        );
+        assert!(
+            state.right_sidebar_open,
+            "the preview opens in the right side panel"
+        );
+        let tab = state
+            .active_side_tab_kind()
+            .preview_id()
+            .expect("the active side tab is the photo's native preview");
+        assert_eq!(
+            state.preview_tabs.len(),
+            1,
+            "one preview tab is added, not a main-pane window"
+        );
+        assert_eq!(state.preview_tabs[0].id, tab);
+        assert_eq!(state.preview_tabs[0].path, photo_path);
     }
 }

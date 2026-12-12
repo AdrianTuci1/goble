@@ -35,6 +35,13 @@ pub struct Button {
     disabled: bool,
     /// The fill's corner radius. `None` uses the theme's radius.
     corner_radius: Option<f32>,
+    /// Draw the fill and outline as a full pill: the radius is half the
+    /// laid-out height, so it stays round at any height.
+    pill: bool,
+    /// An override for the primary variant's fill. Hover and pressed shades
+    /// are derived from this base, so a caller can pass the app's live accent
+    /// without the button hardcoding a colour.
+    primary_color: Option<ColorU>,
     /// The default variant's outline colour. `None` uses `ColorToken::Border`.
     border_color: Option<ColorU>,
     on_click: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
@@ -50,6 +57,8 @@ impl Button {
             variant: ButtonVariant::Default,
             disabled: false,
             corner_radius: None,
+            pill: false,
+            primary_color: None,
             border_color: None,
             on_click: None,
             size: None,
@@ -66,6 +75,22 @@ impl Button {
     /// flat surface passes `0.0` so its fill is a square band.
     pub fn with_corner_radius(mut self, radius: f32) -> Self {
         self.corner_radius = Some(radius);
+        self
+    }
+
+    /// Make the fill a full pill: its radius follows half the laid-out height
+    /// instead of a fixed corner value, so a short control and a tall control
+    /// both read as capsules.
+    pub fn with_pill_radius(mut self) -> Self {
+        self.pill = true;
+        self
+    }
+
+    /// Override the primary variant's fill with the app's live accent. Hover
+    /// and pressed states lift and sink that same colour instead of falling
+    /// back to a hardcoded one.
+    pub fn with_primary_color(mut self, color: impl Into<ColorU>) -> Self {
+        self.primary_color = Some(color.into());
         self
     }
 
@@ -134,11 +159,18 @@ impl Element for Button {
         // secondary control, so it reads as a button on a flat surface instead
         // of dissolving into it. The ghost variant is the low-emphasis one and
         // stays a bare fill; the primary carries the accent.
+        let primary = self
+            .primary_color
+            .unwrap_or_else(|| app.theme.color(crate::theme::ColorToken::Accent));
+        let primary_fill = if self.state.pressed {
+            primary.mix(&app.theme.color(crate::theme::ColorToken::Bg), 0.18)
+        } else if hovered {
+            primary.mix(&app.theme.color(crate::theme::ColorToken::Text), 0.08)
+        } else {
+            primary
+        };
         let (bg_color, outline) = match self.variant {
-            ButtonVariant::Primary => (
-                Some(app.theme.color(crate::theme::ColorToken::Accent)),
-                None,
-            ),
+            ButtonVariant::Primary => (Some(primary_fill), None),
             ButtonVariant::Default => (
                 Some(if hovered {
                     app.theme.color(crate::theme::ColorToken::Hover)
@@ -168,7 +200,11 @@ impl Element for Button {
                 ),
             ),
         };
-        let corner_radius = self.corner_radius.unwrap_or_else(|| app.theme.radius_px());
+        let corner_radius = if self.pill {
+            size.y / 2.0
+        } else {
+            self.corner_radius.unwrap_or_else(|| app.theme.radius_px())
+        };
         if let Some(renderer) = ctx.renderer.as_mut() {
             let rect = crate::geometry::RectF::new(
                 crate::geometry::PointF::new(origin.x, origin.y),

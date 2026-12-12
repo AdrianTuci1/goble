@@ -6,6 +6,7 @@ use super::model::{
     build_rows, build_split_rows, gap_text, header_text, DiffLineKind, DiffRow, DiffStats, Hunk,
     SplitDiffRow,
 };
+use super::spec::DiffSpec;
 use crate::color::ColorU;
 use crate::elements::{
     AppContext, Element, LayoutContext, PaintContext, Point, ScrollState, SizeConstraint, TextSpan,
@@ -20,24 +21,14 @@ const FONT_SIZE: f32 = 12.0;
 /// DSH's file-diff line box: 22px at the mono 12px size.
 const LINE_HEIGHT: f32 = 22.0 / FONT_SIZE;
 
-/// Width of the vertical rail drawn down the left of a changed row.
-const RAIL_WIDTH: f32 = 3.0;
-
-/// The comparison's single line-number gutter is 3.5em wide. It sits between
-/// the change rail and the sign column.
-const GUTTER_W: f32 = 3.5 * FONT_SIZE;
-
-/// The sign column is 1.2em of the row, immediately after the gutters.
-const MARKER_W: f32 = 1.2 * FONT_SIZE;
-const MARKER_GAP: f32 = 0.0;
-
 const PAD_RIGHT: f32 = 16.0;
 
+/// The measured gutter: the digits' advance plus the small pads either side.
+/// One width for every row keeps the code column still.
 #[derive(Clone, Copy, Debug, Default)]
 struct Metrics {
     number_x: f32,
     number_w: f32,
-    marker_x: f32,
     text_x: f32,
     header_x: f32,
     row_h: f32,
@@ -280,27 +271,36 @@ fn rows_text_width(rows: &[DiffRow]) -> f32 {
         .fold(0.0_f32, f32::max)
 }
 
-/// The digits the line-number gutter needs for this diff.
+/// The digits the line-number gutter needs for this diff. Measure the numbers
+/// the rows actually draw, not `start + count`: a hunk ending at line 99 must
+/// not open a three-digit gutter just because its exclusive end is 100.
 fn gutter_digits(hunks: &[Hunk]) -> u32 {
     let mut max_digits = 1;
     for hunk in hunks.iter() {
-        max_digits = max_digits.max(digit_count(hunk.old_start + hunk.old_count));
-        max_digits = max_digits.max(digit_count(hunk.new_start + hunk.new_count));
+        let mut drew_a_number = false;
         for line in &hunk.lines {
             if let Some(number) = line.old_line {
+                drew_a_number = true;
                 max_digits = max_digits.max(digit_count(number));
             }
             if let Some(number) = line.new_line {
+                drew_a_number = true;
                 max_digits = max_digits.max(digit_count(number));
             }
+        }
+        if !drew_a_number {
+            max_digits = max_digits.max(digit_count(hunk.old_start));
+            max_digits = max_digits.max(digit_count(hunk.new_start));
         }
     }
     max_digits
 }
 
-/// Unified-diff rows drawn inline: a line-number gutter, a change rail and a
-/// full-width insert/delete background band from the theme's diff tokens, with
-/// a separator row for the context skipped between hunks.
+/// Unified-diff rows drawn inline: a narrow, digit-measured line-number gutter
+/// and a full-width insert/delete background band from the theme's diff tokens,
+/// with a separator row for the context skipped between hunks. Added and
+/// removed rows carry no `+`/`-` sign: the band and the gutter number say which
+/// they are, and the code starts immediately after the gutter.
 ///
 /// The changed lines are code: when a language is supplied ([`Diff::with_language`])
 /// each one is run through the shared highlighter, so the code is coloured
@@ -408,7 +408,7 @@ impl Diff {
         self
     }
 
-    /// Hide the line-number gutter, leaving only the rail and the marker.
+    /// Hide the line-number gutter, leaving only the code and its change band.
     pub fn with_line_numbers(mut self, show: bool) -> Self {
         self.show_line_numbers = show;
         self
@@ -456,14 +456,6 @@ impl Diff {
             DiffLineKind::Added => app.theme.color(ColorToken::DiffInsertBg),
             DiffLineKind::Removed => app.theme.color(ColorToken::DiffDeleteBg),
             DiffLineKind::Context => app.theme.color(ColorToken::Surface),
-        }
-    }
-
-    fn marker(kind: DiffLineKind) -> &'static str {
-        match kind {
-            DiffLineKind::Context => " ",
-            DiffLineKind::Added => "+",
-            DiffLineKind::Removed => "-",
         }
     }
 }
@@ -659,21 +651,22 @@ impl Element for Diff {
 
         let mut metrics = Metrics {
             row_h: FONT_SIZE * LINE_HEIGHT,
-            header_x: PAD_RIGHT + RAIL_WIDTH,
+            header_x: PAD_RIGHT,
             ..Metrics::default()
         };
-        let mut x = RAIL_WIDTH;
+        let mut x = 0.0;
         if self.show_line_numbers {
-            // One 3.5em gutter, right-aligned, then the 1.2em sign column.
-            // Context and added lines take their new-file number; a removed
-            // line keeps its old-file number in the same column.
-            let number_w = GUTTER_W.max(line_width(&"0".repeat(max_digits as usize)));
+            // One narrow gutter, right-aligned: the measured digits plus the
+            // small pad each side. Context and added lines take their
+            // new-file number; a removed line keeps its old-file number in
+            // the same column. No sign column follows it.
+            let number_w = line_width(&"0".repeat(max_digits as usize))
+                + DiffSpec::DIFF_GUTTER_PAD_LEFT
+                + DiffSpec::DIFF_GUTTER_PAD_RIGHT;
             metrics.number_x = x;
             metrics.number_w = number_w;
             x += number_w;
         }
-        metrics.marker_x = x;
-        x += MARKER_W + MARKER_GAP;
         metrics.text_x = x;
 
         // A panel-width diff does not need its longest row: the width comes
@@ -741,20 +734,20 @@ impl Element for Diff {
                             rectf(origin.x, y, size.x, metrics.row_h),
                             Self::change_bg(line.kind, app),
                         );
-                        renderer.fill_rect(rectf(origin.x, y, RAIL_WIDTH, metrics.row_h), color);
-                    }
-                    // DSH's gutter band under the numbers, in the change's
-                    // own fill, then the marker colour for the number ink.
-                    if line.kind != DiffLineKind::Context {
+                        // DSH's gutter band under the numbers, in the
+                        // change's own fill. The band is the only change
+                        // signal apart from the muted number itself.
                         let gutter = Self::change_bg(line.kind, app)
                             .mix(&app.theme.color(ColorToken::Text), 0.10);
-                        let gutter_w = metrics.number_w;
                         renderer.fill_rect(
-                            rectf(origin.x + RAIL_WIDTH, y, gutter_w, metrics.row_h),
+                            rectf(
+                                origin.x + metrics.number_x,
+                                y,
+                                metrics.number_w,
+                                metrics.row_h,
+                            ),
                             gutter,
                         );
-                        renderer
-                            .fill_rect(rectf(origin.x + RAIL_WIDTH, y, 3.0, metrics.row_h), color);
                     }
                     if self.show_line_numbers {
                         let number = match line.kind {
@@ -764,30 +757,13 @@ impl Element for Diff {
                         if let Some(number) = number {
                             draw_number(
                                 renderer,
-                                origin.x + metrics.number_x + metrics.number_w,
+                                origin.x + metrics.number_x + metrics.number_w
+                                    - DiffSpec::DIFF_GUTTER_PAD_RIGHT,
                                 y,
                                 number,
-                                if line.kind == DiffLineKind::Context {
-                                    muted
-                                } else {
-                                    color
-                                },
+                                muted,
                             );
                         }
-                    }
-                    let marker = Self::marker(line.kind);
-                    if marker != " " {
-                        renderer.draw_text_with_font(
-                            vec2f(origin.x + metrics.marker_x, y),
-                            marker,
-                            FONT_SIZE,
-                            color,
-                            MARKER_W,
-                            LINE_HEIGHT,
-                            FontWeight::Regular,
-                            FontFamily::Mono,
-                            false,
-                        );
                     }
                     draw_line_text(
                         renderer,

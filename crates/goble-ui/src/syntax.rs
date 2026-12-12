@@ -18,7 +18,7 @@ use std::io::Cursor;
 use std::sync::OnceLock;
 
 use syntect::easy::HighlightLines;
-use syntect::highlighting::{FontStyle, Theme, ThemeItem, ThemeSet};
+use syntect::highlighting::{Color, FontStyle, Theme, ThemeItem, ThemeSet};
 use syntect::parsing::{Scope, SyntaxSet};
 use syntect::util::LinesWithEndings;
 
@@ -59,21 +59,67 @@ fn scope_is_function(scope: Scope) -> bool {
     .any(|function| name == *function || name.starts_with(&format!("{function}.")))
 }
 
+fn selector_is_function(selector: &syntect::highlighting::ScopeSelector) -> bool {
+    selector
+        .path
+        .scopes
+        .iter()
+        .any(|scope| scope_is_function(*scope))
+}
+
 fn item_styles_function(item: &ThemeItem) -> bool {
-    item.style.foreground.is_some()
-        && item.scope.selectors.iter().any(|selector| {
-            selector
-                .path
-                .scopes
-                .iter()
-                .any(|scope| scope_is_function(*scope))
-        })
+    item.style.foreground.is_some() && item.scope.selectors.iter().any(selector_is_function)
 }
 
 /// The theme's Function Definition rule, looked up by scope rather than by the
 /// display name so a renamed item still resolves.
 fn function_theme_item(theme: &Theme) -> Option<&ThemeItem> {
     theme.scopes.iter().find(|item| item_styles_function(item))
+}
+
+/// The foreground of the theme's Function Definition rule: the item whose
+/// selector is exactly `entity.name.function`, not a language-specific rule
+/// that merely mentions a function scope in a longer selector.
+fn function_definition_foreground(theme: &Theme) -> Option<Color> {
+    theme.scopes.iter().find_map(|item| {
+        let declaration = item.scope.selectors.iter().any(|selector| {
+            selector.path.scopes.len() == 1
+                && selector.path.scopes[0].to_string() == "entity.name.function"
+        });
+        declaration.then_some(item.style.foreground).flatten()
+    })
+}
+
+/// Give every function scope the Function Definition foreground.
+///
+/// The vendored Grok Night theme has a single Function Definition colour for
+/// declarations, but its separate Support Function rule paints a Rust or
+/// Python call cyan. The review and chat code surfaces read function
+/// declarations and calls as the same kind of token, so every selector that
+/// names a function scope is moved — unchanged otherwise — onto the declaration
+/// colour. No colour is invented here: the foreground is the one the vendored
+/// theme already uses for a function.
+fn with_single_function_colour(mut theme: Theme) -> Theme {
+    let Some(colour) = function_definition_foreground(&theme) else {
+        return theme;
+    };
+    let mut function_rules = Vec::new();
+    for item in &mut theme.scopes {
+        let selectors = std::mem::take(&mut item.scope.selectors);
+        let (function, other): (Vec<_>, Vec<_>) = selectors
+            .into_iter()
+            .partition(|selector| selector_is_function(selector));
+        item.scope.selectors = other;
+        for selector in function {
+            let mut rule = item.clone();
+            rule.scope.selectors = vec![selector];
+            rule.style.foreground = Some(colour);
+            function_rules.push(rule);
+        }
+    }
+    theme.scopes.retain(|item| !item.scope.selectors.is_empty());
+    theme.scopes.extend(function_rules);
+    theme
 }
 
 fn theme_styles_function_scope(theme: &Theme) -> bool {
@@ -105,9 +151,10 @@ fn syntaxes() -> &'static Syntaxes {
     SYNTAXES.get_or_init(|| {
         let theme = load_theme(THEME_FILE);
         let fallback = load_theme(FUNCTION_FALLBACK_THEME_FILE);
+        let theme = with_function_scope_fallback(theme, &fallback);
         Syntaxes {
             syntax_set: two_face::syntax::extra_newlines(),
-            theme: with_function_scope_fallback(theme, &fallback),
+            theme: with_single_function_colour(theme),
         }
     })
 }
@@ -381,6 +428,56 @@ mod function_scope_tests {
                 ColorU::new(0x7a, 0xa2, 0xf7, 0xff),
                 "{language} function names take the theme Function Definition colour"
             );
+        }
+    }
+
+    /// Calls are the same kind of token as declarations: Rust's grammar scopes
+    /// a call as `support.function` and would otherwise wear the theme's
+    /// separate cyan Support Function colour. The review contract is one
+    /// function colour for both, taken from the vendored theme.
+    #[test]
+    fn function_calls_use_the_same_function_definition_colour() {
+        let cases: [(&str, &str, &str, &[&str]); 4] = [
+            (
+                "Rust",
+                "fn run() {\n    collect_panes(state);\n    layout_panes(&panes);\n}",
+                "src/panes.rs",
+                &["collect_panes", "layout_panes"],
+            ),
+            (
+                "TypeScript",
+                "export function run(state: State) {\n  return buildPanes(state);\n}",
+                "src/panes.ts",
+                &["buildPanes"],
+            ),
+            (
+                "TSX",
+                "export function Panes({ state }: Props) {\n  return <Row render={layoutPanes(state)} />;\n}",
+                "src/Panes.tsx",
+                &["layoutPanes"],
+            ),
+            (
+                "Python",
+                "def run(state):\n    return collect_panes(state)\n",
+                "src/panes.py",
+                &["collect_panes"],
+            ),
+        ];
+        for (language, source, path, calls) in cases {
+            let lines = highlight(source, path)
+                .unwrap_or_else(|| panic!("{language} resolves through {path}"));
+            for call in calls {
+                let span = lines
+                    .iter()
+                    .flatten()
+                    .find(|span| span.text == *call)
+                    .unwrap_or_else(|| panic!("{language} draws the call {call}"));
+                assert_eq!(
+                    span.color,
+                    ColorU::new(0x7a, 0xa2, 0xf7, 0xff),
+                    "{language} call {call} takes the Function Definition colour"
+                );
+            }
         }
     }
 

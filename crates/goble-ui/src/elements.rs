@@ -8,7 +8,8 @@ pub use button::{Button, ButtonVariant};
 pub use caption::Caption;
 pub use caret::{caret_beam, CaretShape, CARET_HEIGHT};
 pub use chat_composer::{
-    ChatComposer, CommandProposalUi, DiffFileStat, DiffSummary, QueuedInsertChip,
+    command_program, ChatComposer, CommandProposalUi, DecisionBlock, DecisionKind, DecisionOutcome,
+    DecisionRequestUi, DecisionScope, DecisionVariant, DiffFileStat, DiffSummary, QueuedInsertChip,
     AGENT_COMPOSER_BOTTOM_GUTTER, COMPOSER_CARD_GUTTER, COMPOSER_CARD_INSET, COMPOSER_CARD_RADIUS,
     COMPOSER_EDITOR_MAX_HEIGHT, COMPOSER_EDITOR_MIN_HEIGHT, COMPOSER_FOOTER_GAP,
     COMPOSER_FOOTER_HEIGHT, COMPOSER_INPUT_MIN_HEIGHT, COMPOSER_INPUT_RADIUS, COMPOSER_SEND_SIZE,
@@ -50,8 +51,8 @@ pub use chip::Chip;
 pub use clipped::Clipped;
 pub use code::Code;
 pub use command_approval::{
-    command_approval_card, CommandApprovalState, DecisionHandler, APPROVAL_BODY_MAX_HEIGHT,
-    APPROVAL_EDITOR_MAX_HEIGHT,
+    command_approval_card, decision_card, CommandApprovalState, DecisionHandler,
+    APPROVAL_BODY_MAX_HEIGHT, APPROVAL_EDITOR_MAX_HEIGHT, APPROVAL_FOLLOW_UP_MAX_HEIGHT,
 };
 pub use composer_button::{ComposerButton, COMPOSER_CONTROL_RADIUS};
 pub use connector_card::ConnectorCard;
@@ -66,6 +67,10 @@ pub use content_lane::{
 };
 pub use context_pill::{ContextPill, PillTraySide, CONTEXT_PILL_HEIGHT, CONTEXT_PILL_LABEL_SIZE};
 pub use conversation_card::{ConversationCard, ConversationCardStatus, CARD_RAIL_WIDTH};
+pub use credential_card::{
+    CredentialAction, CredentialActionCallback, CredentialCard, CredentialEnvironment,
+    CredentialKind, CredentialRequest, CredentialScope, CREDENTIAL_CARD_MAX_WIDTH,
+};
 pub use divider::Divider;
 pub use drawer::{Drawer, DrawerAnchor};
 pub use dropdown_menu::{DropdownItem, DropdownMenu};
@@ -87,10 +92,10 @@ pub use inline_text::{
 pub use key_handler::KeyHandler;
 pub use label::{Label, LabelSize};
 pub use markdown::parse_markdown;
-pub use memo::MemoizedElement;
 pub use media_preview::{
     format_media_time, VideoCanvas, VideoPlaybackState, VideoSeekBar, VideoStatus,
 };
+pub use memo::MemoizedElement;
 pub use modal::Modal;
 pub use model_tray::{
     level_label, ComposerModelTray, ModelTrayHarness, ModelTrayModel, ModelTrayPane,
@@ -99,6 +104,7 @@ pub use model_tray::{
 pub use open_menu::{MenuClose, MenuId, MenuPointer, OpenMenus, DEFAULT_MENU_ID};
 pub use padding::Padding;
 pub use page::Page;
+pub use pinned_scroll::PinnedScrollBody;
 pub use pointer_menu::PointerMenu;
 pub use popup_menu::{
     PanelScroll, PopupMenu, PopupMenuItem, PopupMenuPosition, PopupMenuSearch, PopupMenuStyle,
@@ -334,6 +340,10 @@ pub struct AppContext {
     /// dispatches pointer input; an element that is rebuilt every frame reads
     /// it to know a press that started on it is still dragging.
     pub pointer_down: Rc<Cell<bool>>,
+    /// A backdrop press that dismissed a modal dialog. The matching release is
+    /// swallowed even after the dialog's frame was rebuilt and the dialog is
+    /// closed, so it cannot click the control or row the scrim uncovered.
+    pub modal_dismiss_press: Rc<Cell<bool>>,
     /// The window's one open-menu state: which menu is up, how to close it and
     /// the surface it owns. Shared (`Rc`) so every menu element, the root view
     /// and the app state that mirrors it see the same state. See
@@ -345,6 +355,15 @@ pub struct AppContext {
     /// real window on a resize instead of the local box a pane gave it. A zero
     /// size means "not known yet" (an element laid out loose in a test).
     pub window_size: Rc<Cell<Vector2F>>,
+    /// Device pixels per logical point for the frame being laid out: the
+    /// display's scale factor times the app zoom. Text is rasterized at
+    /// `font_size * render_scale` and fontdue rounds every glyph's advance up
+    /// to a whole device pixel, so a caret measured in logical points has to
+    /// use that same physical budget to land on the glyph boundary. Published
+    /// by the platform before layout (and by the headless preview rasterizer);
+    /// `1.0` is the logical/1x answer every host that does not publish one
+    /// gets.
+    pub render_scale: Rc<Cell<f32>>,
 }
 
 impl Default for AppContext {
@@ -356,8 +375,10 @@ impl Default for AppContext {
             hover_chips: Rc::new(RefCell::new(hover_chip::HoverChipRegistry::default())),
             scroll_moves: Rc::new(Cell::new(0)),
             pointer_down: Rc::new(Cell::new(false)),
+            modal_dismiss_press: Rc::new(Cell::new(false)),
             open_menus: OpenMenus::default(),
             window_size: Rc::new(Cell::new(Vector2F::zero())),
+            render_scale: Rc::new(Cell::new(1.0)),
         }
     }
 }
@@ -380,6 +401,28 @@ impl AppContext {
     pub fn set_window_size(&self, size: Vector2F) {
         if size.x.is_finite() && size.y.is_finite() && size.x > 0.0 && size.y > 0.0 {
             self.window_size.set(size);
+        }
+    }
+
+    /// Device pixels per logical point for the frame being laid out.
+    ///
+    /// The renderer rasterizes text at `font_size * render_scale`, so elements
+    /// that place a caret or chain separately drawn runs must measure their pen
+    /// at that same physical size and divide back. A host that never publishes
+    /// a scale gets the 1x logical answer.
+    pub fn render_scale(&self) -> f32 {
+        let scale = self.render_scale.get();
+        if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        }
+    }
+
+    /// Publish the frame's device-pixel ratio (display scale times app zoom).
+    pub fn set_render_scale(&self, scale: f32) {
+        if scale.is_finite() && scale > 0.0 {
+            self.render_scale.set(scale);
         }
     }
 }
@@ -789,6 +832,7 @@ pub mod context_pill;
 pub mod conversation_card;
 pub mod conversation_list_item;
 pub mod conversation_sidebar;
+pub mod credential_card;
 pub mod dialog;
 pub mod diff;
 pub mod divider;
@@ -819,6 +863,7 @@ pub mod model_tray;
 pub mod open_menu;
 pub mod padding;
 pub mod page;
+pub mod pinned_scroll;
 pub mod pointer_menu;
 pub mod popover;
 pub mod popup_menu;

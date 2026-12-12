@@ -79,6 +79,13 @@ fn a_transcript_drag_lands_on_the_system_clipboard() {
             "COPY MARKER: drag across this line and release",
         )
         .expect("user row");
+    desktop
+        .add_chat_message(
+            &conversation,
+            "assistant",
+            "ASSISTANT COPY MARKER: the drag carries across the message boundary and copies this row too.",
+        )
+        .expect("assistant row");
 
     let root = RootView::new(&AppContext::default(), &desktop, None);
     let state = root.state_rc();
@@ -97,22 +104,38 @@ fn a_transcript_drag_lands_on_the_system_clipboard() {
 
     let app = AppContext::default();
     let mut root: Box<dyn Element> = Box::new(root);
+    // The app rebuilds and repaints the tree every frame, and the transcript
+    // row cache hands the same row elements to the next frame. Paint twice so
+    // the drag runs against reused rows, the shape the real window has.
+    let _first = render_element(&mut root, vec2f(1024.0, 768.0), &app);
     let commands = render_element(&mut root, vec2f(1024.0, 768.0), &app);
     let origin = commands
         .iter()
         .find_map(|command| match command {
             RenderCommand::DrawText { origin, text, .. }
-                if text.contains("COPY MARKER") && origin.x >= crate::ui::SIDEBAR_WIDTH =>
+                if text.starts_with("COPY MARKER") && origin.x >= crate::ui::SIDEBAR_WIDTH =>
             {
                 Some(*origin)
             }
             _ => None,
         })
         .expect("the transcript draws the user row");
+    let assistant_origin = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { origin, text, .. }
+                if text.starts_with("ASSISTANT COPY MARKER")
+                    && origin.x >= crate::ui::SIDEBAR_WIDTH =>
+            {
+                Some(*origin)
+            }
+            _ => None,
+        })
+        .expect("the transcript draws the assistant row");
 
     let mut ctx = EventContext;
     let start = origin + vec2f(2.0, 6.0);
-    let end = origin + vec2f(180.0, 6.0);
+    let end = assistant_origin + vec2f(260.0, 6.0);
     for event in [
         DispatchedEvent::MouseDown {
             position: start,
@@ -133,11 +156,28 @@ fn a_transcript_drag_lands_on_the_system_clipboard() {
         .expect("the drag leaves a non-empty selection over the recorded transcript");
     assert!(
         selected.contains("COPY MARKER"),
-        "the selection covers the text the pointer dragged over, got {selected:?}"
+        "the selection starts at the user row the pointer pressed, got {selected:?}"
+    );
+    assert!(
+        selected.contains("ASSISTANT COPY MARKER"),
+        "the drag extends across the assistant message below, got {selected:?}"
     );
     assert!(
         selection.borrow().has_selection(),
-        "the release keeps the selected paragraph highlighted"
+        "the release keeps the selected rows highlighted"
+    );
+
+    // The next frame paints a visible selection band over the selected rows,
+    // so the gesture is not only a clipboard side effect.
+    let commands = render_element(&mut root, vec2f(1024.0, 768.0), &app);
+    let band = goble_ui::elements::accent::highlight_band(&app);
+    assert!(
+        commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::FillRect { rect, color, .. }
+                if *color == band && rect.height() > 1.0
+        )),
+        "the selected rows paint a visible selection band"
     );
 
     let copied = std::fs::read_to_string(&copied_path).unwrap_or_default();

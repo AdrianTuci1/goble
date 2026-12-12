@@ -132,6 +132,9 @@ pub(crate) fn build_fullscreen_panel_composer(
         .with_value(session.composer_draft.clone())
         .with_attachments(session.composer_attachments.clone())
         .with_focused(state.side_composer_focused)
+        // The floating panel composer must rest as the small unfocused pill
+        // too; without this it always drew the full card even while blurred.
+        .with_compact_rest(true)
         .with_model_label(model)
         .with_approval_mode(approval_mode)
         .with_approval_menu_open(approval_open)

@@ -6,13 +6,15 @@
 //! formatted/source bodies the tab's toggle switches between. They show:
 //!
 //! * the folder menu (`Copy folder path`, platform reveal) on a tree row;
-//! * the file menu (`Copy file path` + Open/float/reveal/editor) on a row;
+//! * the file menu (`Copy file path` + Open in side panel/reveal/editor) on a row;
+//! * the same menu's Open row taking a file into the Files side tab;
 //! * a Markdown document in source mode (code, gutter, find control);
 //! * the same document in formatted mode (headings, list, code, table, link);
 //! * a non-Markdown file, whose topbar has no preview toggle at all.
 //!
 //! Usage: cargo run -p goble-app --example file_menu_preview
 //! Output: docs/design/previews/file-menu-{file,folder}-{dark,light}.png,
+//!         file-menu-side-tab-{dark,light}.png,
 //!         file-markdown-{code,preview}-{dark,light}.png and
 //!         file-non-markdown-{dark,light}.png
 
@@ -27,7 +29,8 @@ use goble_app::root_view::RootView;
 use goble_app::state::{SideTabKind, UiState};
 use goble_core::store::Store;
 use goble_desktop_service::{DesktopState, ThreadStore};
-use goble_ui::elements::{AppContext, Element};
+use goble_ui::elements::{AppContext, Element, EventContext};
+use goble_ui::event::DispatchedEvent;
 use goble_ui::geometry::vec2f;
 use goble_ui::render::RenderCommand;
 use goble_ui::theme::Theme;
@@ -42,6 +45,8 @@ enum Scene {
     FolderMenu,
     /// The context menu on a file row, with the open/reveal actions.
     FileMenu,
+    /// The Files tab after the menu's Open row took a file into the panel.
+    SideTabFromMenu,
     /// A Markdown document in its source editor.
     MarkdownCode,
     /// The same document rendered as formatted Markdown.
@@ -55,6 +60,7 @@ impl Scene {
         match self {
             Self::FolderMenu => "file-menu-folder",
             Self::FileMenu => "file-menu-file",
+            Self::SideTabFromMenu => "file-menu-side-tab",
             Self::MarkdownCode => "file-markdown-code",
             Self::MarkdownPreview => "file-markdown-preview",
             Self::NonMarkdown => "file-non-markdown",
@@ -130,18 +136,32 @@ fn seed(state: &mut UiState, scene: Scene, workspace: &Path) {
 
     let path = if scene.is_markdown() {
         workspace.join("docs").join("guide.md")
+    } else if matches!(scene, Scene::SideTabFromMenu) {
+        workspace.join("docs").join("notes.txt")
     } else {
         workspace.join("main.rs")
     };
-    state.open_file_tab(path.to_string_lossy().to_string());
+    if matches!(scene, Scene::SideTabFromMenu) {
+        state.open_file_side(path.to_string_lossy().to_string());
+    } else {
+        state.open_file_tab(path.to_string_lossy().to_string());
+    }
+    let active_kind = if matches!(scene, Scene::SideTabFromMenu) {
+        SideTabKind::Files
+    } else {
+        SideTabKind::FileTab
+    };
     state.active_side_tab = state
         .side_tabs
         .iter()
-        .position(|tab| *tab == SideTabKind::FileTab)
+        .position(|tab| *tab == active_kind)
         .unwrap_or(0);
     // The tree is the surface the context-menu shots are about; the Markdown
     // shots give the document the full tab width so the typography is legible.
-    state.side_file_tree_open = matches!(scene, Scene::FolderMenu | Scene::FileMenu);
+    state.side_file_tree_open = matches!(
+        scene,
+        Scene::FolderMenu | Scene::FileMenu | Scene::SideTabFromMenu
+    );
     *state.side_file_tree_width.borrow_mut() = 248.0;
     state.explorer_expanded = match scene {
         Scene::FolderMenu => HashSet::from([
@@ -149,6 +169,7 @@ fn seed(state: &mut UiState, scene: Scene, workspace: &Path) {
             workspace.join("docs").to_string_lossy().to_string(),
         ]),
         Scene::FileMenu => HashSet::from([workspace.to_string_lossy().to_string()]),
+        Scene::SideTabFromMenu => HashSet::from([workspace.to_string_lossy().to_string()]),
         _ => HashSet::new(),
     };
     if matches!(scene, Scene::MarkdownPreview) {
@@ -186,6 +207,7 @@ fn main() -> anyhow::Result<()> {
         for scene in [
             Scene::FolderMenu,
             Scene::FileMenu,
+            Scene::SideTabFromMenu,
             Scene::MarkdownCode,
             Scene::MarkdownPreview,
             Scene::NonMarkdown,
@@ -206,10 +228,14 @@ fn main() -> anyhow::Result<()> {
             // A measuring frame so the tree rows have their real origins before
             // the menu is hung from one of them.
             let commands = raster::render_commands(&mut root, vec2f(WIDTH, HEIGHT), &app);
-            if matches!(scene, Scene::FolderMenu | Scene::FileMenu) {
+            if matches!(
+                scene,
+                Scene::FolderMenu | Scene::FileMenu | Scene::SideTabFromMenu
+            ) {
                 let (name, path) = match scene {
                     Scene::FolderMenu => ("docs", workspace.join("docs")),
                     Scene::FileMenu => ("main.rs", workspace.join("main.rs")),
+                    Scene::SideTabFromMenu => ("main.rs", workspace.join("main.rs")),
                     _ => unreachable!(),
                 };
                 let at = tree_row(&commands, name)
@@ -220,6 +246,36 @@ fn main() -> anyhow::Result<()> {
                     path.to_string_lossy().to_string(),
                     at,
                 );
+            }
+            // The Open row is the interaction this shot exists for: press the
+            // real menu row the action layer draws, so the final frame is the
+            // side tab the menu produced, not a hand-seeded approximation.
+            if matches!(scene, Scene::SideTabFromMenu) {
+                let commands = raster::render_commands(&mut root, vec2f(WIDTH, HEIGHT), &app);
+                let row = commands
+                    .iter()
+                    .find_map(|command| match command {
+                        RenderCommand::DrawText { text, origin, .. }
+                            if text == "Open in side panel" =>
+                        {
+                            Some(*origin)
+                        }
+                        _ => None,
+                    })
+                    .expect("the file menu draws its Open in side panel row");
+                let mut ctx = EventContext::default();
+                for event in [
+                    DispatchedEvent::MouseDown {
+                        position: row + vec2f(12.0, 6.0),
+                        button: 0,
+                    },
+                    DispatchedEvent::MouseUp {
+                        position: row + vec2f(12.0, 6.0),
+                        button: 0,
+                    },
+                ] {
+                    root.dispatch_event(&event, &mut ctx, &app);
+                }
             }
             let path = out.join(format!("{}-{label}.png", scene.name()));
             raster::render_element_to_png(

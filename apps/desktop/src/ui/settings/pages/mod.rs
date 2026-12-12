@@ -3,10 +3,14 @@
 //! One module per page. Each returns a [`PageModel`]; [`super::render`] draws it
 //! and the keyboard model reads the same description, so a page and its keys
 //! cannot drift. The pages are the DSH information architecture (the same one
-//! `goble_core::config::SettingsPage` enumerates):
+//! `goble_core::config::SettingsPage` enumerates); the rail lists ten of them:
 //!
-//! General · Appearance · Providers · Connectors · Agent · Environments ·
-//! Hosts · Environment · Shortcuts · Updates · Advanced · About.
+//! General · Appearance · Environment · Providers · Connectors · Agent ·
+//! Environments · Hosts · Shortcuts · About.
+//!
+//! Updates and Advanced keep their page models and their place in the schema,
+//! so a saved settings pane or a deep link still opens them, but they are not
+//! rail entries any more.
 //!
 //! A row this build cannot perform is rendered disabled with an honest status
 //! line ("Not available in this build · no OAuth sign-in"), never hidden and
@@ -35,6 +39,7 @@ use super::model::{ActionModel, ControlModel, RowModel, SectionModel};
 use super::state::{SettingsAction, SettingsForm, SettingsUiState, StatusKind};
 
 pub use super::model::{ActionStyle, PageModel};
+pub use providers::{render_model_modal, render_models_section};
 pub use shortcuts::REMAP_UNAVAILABLE;
 
 /// The page model for `page`, from the projection the state holds.
@@ -264,6 +269,12 @@ pub fn form_section(state: &SettingsUiState) -> Option<SectionModel> {
         SettingsForm::Harness(form) => Some(providers::harness_form_section(state, form)),
         SettingsForm::BrowserRules(form) => Some(browser::rules_form_section(state, form)),
     }
+}
+
+/// The form rendered as a docked side sheet. The model form is deliberately
+/// absent: it is a centred modal over the settings sheet, not a right sidebar.
+pub fn side_sheet_section(state: &SettingsUiState) -> Option<SectionModel> {
+    form_section(state).filter(|section| section.id != "model-form")
 }
 
 /// The keyboard hint strip every page's footer names.

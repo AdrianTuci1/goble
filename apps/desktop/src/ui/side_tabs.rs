@@ -15,10 +15,10 @@ use goble_ui::elements::{
     AppContext, CrossAxisAlignment, Element, EventContext, Flex, Icon, LayoutContext, MainAxisSize,
     PaintContext, Point, SizeConstraint, Text,
 };
-use goble_ui::platform::BrowserFavicon;
 use goble_ui::event::{DispatchedEvent, BUTTON_PRIMARY};
 use goble_ui::geometry::{rectf, vec2f, PointF, RectF, Size2F, Vector2F};
 use goble_ui::platform::text_atlas::FontWeight;
+use goble_ui::platform::BrowserFavicon;
 use goble_ui::theme::ColorToken;
 
 use crate::state::{SideTabAction, SideTabKind};
@@ -36,6 +36,13 @@ pub const TAB_PADDING_Y: f32 = 5.0;
 /// centreline. The chip's own content is centred inside this box.
 pub const TAB_CHIP_HEIGHT: f32 = 28.0;
 pub const TAB_GAP: f32 = 6.0;
+/// 1679: the widest a chip can grow, whatever its label. A long page title or
+/// file name is ellipsized inside this cap instead of widening the chip and
+/// crowding the `+` and the window controls off the strip. The cap is a chip
+/// property, not a viewport property: a tab keeps the same width as the panel
+/// narrows and the strip scrolls, so the close x stays on the chip and the
+/// other chips do not move under the pointer.
+pub const TAB_MAX_WIDTH: f32 = 200.0;
 /// The gap the strip leaves between two chips.
 pub const TAB_STRIP_SPACING: f32 = 4.0;
 /// The close control's circular hover surface. The "x" overlays the trailing
@@ -49,11 +56,12 @@ pub const TAB_CLOSE_SIZE: f32 = 14.0;
 pub const TAB_CLOSE_FADE: f32 = 24.0;
 
 /// The natural width of a chip whose label measures `label_width`. The close
-/// control sits inside the trailing padding, so it never adds width. The chrome
-/// strip measures labels with this function too, so its geometry cannot drift
-/// from the element's.
+/// control sits inside the trailing padding, so it never adds width. A label
+/// longer than the chip cap is measured as if it were already ellipsized to it:
+/// the element and the chrome strip both use this function, so their geometry
+/// cannot drift apart.
 pub(crate) fn chip_natural_width(label_width: f32) -> f32 {
-    TAB_PADDING_X * 2.0 + TAB_ICON_SIZE + TAB_GAP + label_width
+    (TAB_PADDING_X * 2.0 + TAB_ICON_SIZE + TAB_GAP + label_width).min(TAB_MAX_WIDTH)
 }
 
 /// The distance from a chip's trailing edge to the close surface's leading
@@ -91,7 +99,10 @@ pub fn build_tab_strip(
         let selected = index == state.active_side_tab;
         // 1016: the Browser chip names the live page, not the substrate.
         let (label, favicon) = if *kind == SideTabKind::Browser {
-            (Some(browser_tab_label(state)), state.browser_favicon.clone())
+            (
+                Some(browser_tab_label(state)),
+                state.browser_favicon.clone(),
+            )
         } else if *kind == SideTabKind::FileTab {
             (
                 state
@@ -106,13 +117,7 @@ pub fn build_tab_strip(
                     .preview_tabs
                     .iter()
                     .find(|tab| tab.id == id)
-                    .map(|tab| {
-                        tab.path
-                            .rsplit('/')
-                            .next()
-                            .unwrap_or(&tab.path)
-                            .to_string()
-                    }),
+                    .map(|tab| tab.path.rsplit('/').next().unwrap_or(&tab.path).to_string()),
                 None,
             )
         } else {
@@ -350,13 +355,20 @@ impl Element for SideTabChip {
         // so their only difference is whether a close surface is painted.
         let trailing = TAB_PADDING_X;
         let leading = TAB_PADDING_X + TAB_ICON_SIZE + TAB_GAP;
-        let max_label_width = (constraint.max.x - leading - trailing).max(0.0);
+        // 1679: a chip is capped at `TAB_MAX_WIDTH`, so even a very long page
+        // title or file name leaves the close x inside the chip and the strip's
+        // neighbours at a stable width. The constraint can make it narrower
+        // still when a caller lays the chip out in a tight box, but the strip
+        // itself measures chips at their capped natural width.
+        let chip_cap = TAB_MAX_WIDTH.min(constraint.max.x.max(0.0));
+        let max_label_width = (chip_cap - leading - trailing).max(0.0);
         self.icon_size = self.icon.layout(
             SizeConstraint::tight(vec2f(TAB_ICON_SIZE, TAB_ICON_SIZE)),
             ctx,
             app,
         );
-        // 1018: a long page title ends in an ellipsis rather than a hard clip.
+        // 1018/1679: a long page title ends in an ellipsis rather than a hard
+        // clip or a wrapped second line.
         let shown = truncate_with_ellipsis(&self.label_text, TAB_FONT_SIZE, 1.2, max_label_width);
         if shown != self.label_text {
             self.label = Text::new(shown)
@@ -383,7 +395,7 @@ impl Element for SideTabChip {
         } else {
             Vector2F::zero()
         };
-        let width = chip_natural_width(self.label_size.x).min(constraint.max.x.max(0.0));
+        let width = chip_natural_width(self.label_size.x).min(chip_cap);
         // 1317: one fixed pill height. A label's fractional line box used to
         // make a chip 25 pt tall while the selected/hover fill, the agent chip
         // and the 28 pt `+` sat on different boxes; the fixed height centres
@@ -1445,9 +1457,7 @@ mod tests {
                     width,
                     height,
                     ..
-                } if source.starts_with("browser-favicon:") => {
-                    Some((*rect, *width, *height))
-                }
+                } if source.starts_with("browser-favicon:") => Some((*rect, *width, *height)),
                 _ => None,
             })
             .expect("the chip draws the page favicon");
@@ -1578,7 +1588,139 @@ mod tests {
             })
             .expect("the chip draws its label");
         assert_ne!(label, long, "the long title is shortened");
-        assert!(label.ends_with('…'), "the shortened title is ellipsized: {label:?}");
+        assert!(
+            label.ends_with('…'),
+            "the shortened title is ellipsized: {label:?}"
+        );
     }
 
+    /// 1679: a long label is capped at the chip's maximum width instead of
+    /// growing without bound. The close x stays inside the chip and the label
+    /// is one ellipsized run.
+    #[test]
+    fn a_long_label_chip_is_capped_and_keeps_the_close_inside_it() {
+        let app = AppContext::default();
+        let long = "A page title that is far longer than any side-panel chip should ever be";
+        let mut chip = SideTabChip::new(
+            &app,
+            SideTabKind::Browser,
+            Some(long.to_string()),
+            Some(browser_favicon()),
+            true,
+            true,
+            || {},
+            || {},
+        );
+        let size = chip.layout(
+            SizeConstraint::new(Vector2F::zero(), vec2f(f32::INFINITY, 40.0)),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        assert!(
+            size.x <= TAB_MAX_WIDTH && size.x > TAB_MAX_WIDTH - 10.0,
+            "the chip is capped at {TAB_MAX_WIDTH} pt, got {size:?}"
+        );
+        assert!(
+            (size.y - TAB_CHIP_HEIGHT).abs() < 0.01,
+            "one fixed chip height: {size:?}"
+        );
+
+        // Lay the same label out in a narrower box: the cap is a chip property,
+        // so the chip keeps the same width instead of shrinking with the strip.
+        let mut same = SideTabChip::new(
+            &app,
+            SideTabKind::Browser,
+            Some(long.to_string()),
+            Some(browser_favicon()),
+            true,
+            true,
+            || {},
+            || {},
+        );
+        let same_size = same.layout(
+            SizeConstraint::loose(vec2f(300.0, 40.0)),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        assert_eq!(
+            same_size.x, size.x,
+            "the same tab keeps a stable width in a wider box"
+        );
+
+        let close_centre = vec2f(size.x - TAB_PADDING_X - TAB_CLOSE_SIZE / 2.0, size.y / 2.0);
+        let commands = paint_chip(&mut chip, &app, Some(close_centre));
+        let label = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .expect("the chip draws its label");
+        assert!(
+            label.ends_with('…'),
+            "the capped label is ellipsized: {label:?}"
+        );
+        let close = chip.close_bounds().expect("the hovered close surface");
+        assert!(
+            close.max_x() <= size.x + 0.01,
+            "the close stays inside the chip: close {close:?}, chip {size:?}"
+        );
+        assert!(
+            close.min_x() >= size.x / 2.0,
+            "the close stays on the trailing half: close {close:?}, chip {size:?}"
+        );
+    }
+
+    /// 1679: when the strip is narrow enough to squeeze a chip, the label stays
+    /// on one line and ellipsizes instead of wrapping or pushing the close x.
+    #[test]
+    fn a_narrow_chip_ellipsizes_without_wrapping_or_moving_its_close() {
+        let app = AppContext::default();
+        let long = "A very long side-panel tab label";
+        let mut chip = SideTabChip::new(
+            &app,
+            SideTabKind::Browser,
+            Some(long.to_string()),
+            Some(browser_favicon()),
+            true,
+            true,
+            || {},
+            || {},
+        );
+        let size = chip.layout(
+            SizeConstraint::tight(vec2f(120.0, TAB_CHIP_HEIGHT)),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        assert!(
+            size.x <= 120.0 + 0.01,
+            "the chip stays inside the slot: {size:?}"
+        );
+        assert!((size.y - TAB_CHIP_HEIGHT).abs() < 0.01);
+
+        let close_centre = vec2f(size.x - TAB_PADDING_X - TAB_CLOSE_SIZE / 2.0, size.y / 2.0);
+        let commands = paint_chip(&mut chip, &app, Some(close_centre));
+        let label_command = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText {
+                    text, max_width, ..
+                } => Some((text.clone(), *max_width)),
+                _ => None,
+            })
+            .expect("the chip draws its label");
+        assert!(
+            label_command.0.ends_with('…'),
+            "the narrow label is ellipsized: {label_command:?}"
+        );
+        assert!(
+            label_command.1 <= 120.0,
+            "the label is laid out in one line of the slot: {label_command:?}"
+        );
+        let close = chip.close_bounds().expect("the hovered close surface");
+        assert!(
+            close.max_x() <= size.x + 0.01,
+            "the close is not pushed out of the chip: close {close:?}, chip {size:?}"
+        );
+    }
 }

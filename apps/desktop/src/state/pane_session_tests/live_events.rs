@@ -63,6 +63,66 @@ fn live_tool_event_fills_and_clears_the_pane_in_flight_map() {
     );
 }
 
+/// IC: a finished tool call keeps a task row with its output and measured
+/// time after it leaves the in-flight map, so the terminal rail can show the
+/// run that has already happened. A restarted call id replaces the old row
+/// instead of listing the same task twice.
+#[test]
+fn finished_tool_calls_stay_in_the_background_task_history() {
+    let mut state = UiState::mock();
+    let running = goble_desktop_service::ToolCallEvent {
+        chat_id: "c1".into(),
+        id: "task-1".into(),
+        name: "Shell".into(),
+        arguments: serde_json::json!({"command": "cargo test --lib"}),
+        status: ToolCallStatus::Running,
+        result: None,
+    };
+    state.apply_tool_event(&running);
+    let live = state.pane_background_tasks(1);
+    assert_eq!(live.len(), 1);
+    assert!(live[0].is_running());
+    assert!(live[0].elapsed.is_some(), "a running task states its clock");
+
+    state.apply_tool_event(&goble_desktop_service::ToolCallEvent {
+        status: ToolCallStatus::Finished,
+        result: Some("test result: ok. 24 passed".into()),
+        ..running.clone()
+    });
+    let tasks = state.pane_background_tasks(1);
+    assert_eq!(tasks.len(), 1, "the finished task stays one row");
+    assert_eq!(
+        tasks[0].status,
+        ToolCallStatus::Finished,
+        "the row reports the finished state"
+    );
+    assert_eq!(tasks[0].description, "Run cargo test --lib");
+    assert_eq!(tasks[0].output, "test result: ok. 24 passed");
+    assert!(
+        tasks[0].elapsed.is_some(),
+        "the row keeps its measured time"
+    );
+    assert_eq!(
+        state
+            .selected_background_task(1)
+            .map(|task| task.id)
+            .as_deref(),
+        Some("task-1"),
+        "the output tab follows the finished task"
+    );
+
+    // The same id starting again is one live row, not a live row beside its
+    // old finished copy.
+    state.apply_tool_event(&goble_desktop_service::ToolCallEvent {
+        status: ToolCallStatus::Running,
+        result: None,
+        ..running
+    });
+    let tasks = state.pane_background_tasks(1);
+    assert_eq!(tasks.len(), 1);
+    assert!(tasks[0].is_running());
+}
+
 /// S5's row data: the live `chat:subagent_*` events open the child's record
 /// and move it, keyed by the parent tool call the transcript's row carries.
 #[test]

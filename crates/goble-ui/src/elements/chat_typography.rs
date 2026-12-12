@@ -42,6 +42,24 @@ use crate::theme::{ColorToken, FontFamily, SpacingToken};
 pub const BODY_SIZE: f32 = 14.0;
 /// 24 / 14: DSH's markdown base line height.
 pub const BODY_LH: f32 = 1.714_285_7;
+
+/// The y the visible centre of a Roboto text run takes below the top of its
+/// line box: the middle of the cap-height band, not the line box's own middle.
+///
+/// fontdue lays the baseline at the font's hhea ascent (1900/2048 em) and the
+/// bundled Roboto's cap height is 1456/2048 em, so the ink centre sits at
+/// `ascent - cap_height / 2` below the line top. A 14 px row's text is therefore
+/// centred at 8.0 px, two pixels above the 24 px line box's centre; an icon
+/// centred in that box reads low by the same amount. Kept here beside the type
+/// scale so every row that puts a glyph on a text line uses the same number.
+pub fn text_optical_centre(font_size: f32) -> f32 {
+    const ROBOTO_ASCENT: f32 = 1900.0 / 2048.0;
+    const ROBOTO_CAP_HEIGHT: f32 = 1456.0 / 2048.0;
+    // fontdue places the baseline at the ceil of the hhea ascent; the cap
+    // height is the glyph outline's own metric and is not rounded.
+    (font_size * ROBOTO_ASCENT).ceil() - font_size * ROBOTO_CAP_HEIGHT / 2.0
+}
+
 /// The gap between two prose blocks: DSH's `AssistantMarkdown` 16 px.
 pub const BLOCK_GAP: f32 = 16.0;
 

@@ -7,18 +7,21 @@ use crate::elements::chat_content::{
     changed_files_for_message, ChatFragmentKind, ChatMessage, ChatRole,
 };
 use crate::elements::chat_content::{tool_fold_key, ToolDisplayMode};
-use crate::elements::chat_message_bubble::{tool_fold_targets, ToolFoldTarget};
+use crate::elements::chat_message_bubble::{
+    live_activity_label, tool_fold_targets, ToolFoldTarget,
+};
 use crate::elements::chat_typography;
+use crate::elements::credential_card::CredentialRequest;
 use crate::elements::popover;
 use crate::elements::terminal_block::{terminal_filter_bar, TerminalFilter};
 use crate::elements::{
-    command_approval_card, slash_menu_open, AppContext, AppMark, AskUserCard, Axis, Border, Button,
-    ButtonVariant, ChatComposer, ChatMessageBubble, CommandApprovalState, ConstrainedBox,
-    Container, ContentLane, CrossAxisAlignment, Divider, EdgeInsets, Element, Empty, Expanded,
-    Fill, Flex, HistoryLoadStatus, HoverRow, Icon, MainAxisAlignment, MainAxisSize,
-    MemoizedElement, ModelMenu, Padding, Point, QuickActionButton, RunningIndicator, ScrollState,
-    Scrollable, SlashMenu, Spacer, Stack, Text, Tooltip, TooltipPosition, TurnActivity, TurnStatus,
-    TurnStatusFooter,
+    command_approval_card, slash_menu_open, Align, Alignment, AppContext, AppMark, AskUserCard,
+    Axis, Border, Button, ButtonVariant, ChatComposer, ChatMessageBubble, CommandApprovalState,
+    ConstrainedBox, Container, ContentLane, CredentialCard, CrossAxisAlignment, Divider,
+    EdgeInsets, Element, Empty, Expanded, Fill, Flex, HistoryLoadStatus, HoverRow, Icon,
+    MainAxisAlignment, MainAxisSize, MemoizedElement, ModelMenu, Padding, Point, QuickActionButton,
+    RunningIndicator, ScrollState, Scrollable, SlashMenu, Spacer, Stack, Text, Tooltip,
+    TooltipPosition, TurnActivity, TurnStatus, TurnStatusFooter, CREDENTIAL_CARD_MAX_WIDTH,
 };
 use crate::geometry::{rectf, vec2f, Vector2F};
 use crate::platform::text_atlas::FontWeight;
@@ -28,7 +31,7 @@ use super::artifact_card::build_artifact_card;
 use super::changed_files_card::build_changed_files_card;
 use super::composer_overlay::ComposerOverlay;
 use super::sticky::StickyTurn;
-use super::usage_popover::{with_panel_shadow, UsagePopover};
+use super::usage_popover::{usage_scroll, with_panel_shadow, UsagePopover};
 use super::ChatView;
 
 /// What the whole-transcript filter bar's field says when it is empty.
@@ -877,7 +880,6 @@ impl ScrollDotsRail {
 fn fold_signature(
     tool_fold: &HashMap<String, ToolDisplayMode>,
     card_fold: &HashMap<String, bool>,
-    reasoning_expanded: &HashMap<String, bool>,
 ) -> u64 {
     let mut acc = 0u64;
     for (key, mode) in tool_fold {
@@ -886,7 +888,7 @@ fn fold_signature(
         (*mode as u8).hash(&mut hasher);
         acc ^= hasher.finish();
     }
-    for (key, open) in card_fold.iter().chain(reasoning_expanded.iter()) {
+    for (key, open) in card_fold {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         key.hash(&mut hasher);
         open.hash(&mut hasher);
@@ -897,7 +899,12 @@ fn fold_signature(
 
 /// The row cache signature for one message: its parsed revision plus the fold
 /// maps. Streaming appends one delta, which changes only that row's revision.
-fn row_signature(message: &ChatMessage, fold: u64, live_turn: bool) -> u64 {
+fn row_signature(
+    message: &ChatMessage,
+    fold: u64,
+    live_turn: bool,
+    live_label: Option<&str>,
+) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     message.role.hash(&mut hasher);
     message.revision.hash(&mut hasher);
@@ -906,9 +913,11 @@ fn row_signature(message: &ChatMessage, fold: u64, live_turn: bool) -> u64 {
     }
     message.timestamp.hash(&mut hasher);
     live_turn.hash(&mut hasher);
-    // The live work row owns a clock: its header states `Working for 12s`.
-    // Re-minting the live row's signature once a second keeps that reading
-    // current between tool events without rebuilding any settled row.
+    // The live chain's first row owns both its phase words and its clock:
+    // re-minting the signature once a second keeps the timer current between
+    // tool events, and the label keeps a phase change in the same second
+    // visible without rebuilding any settled row.
+    live_label.hash(&mut hasher);
     if live_turn {
         chrono::Utc::now().timestamp().hash(&mut hasher);
     }
@@ -1057,10 +1066,10 @@ fn folded_turn_row(
 }
 
 /// Whether the pane's turn has produced anything the transcript can see after
-/// the newest user prompt. The live "Working…" row is the placeholder for a
-/// turn that has not: its first tool call (which joins the chain) or its first
-/// answer fragment (the final reply) replaces it, so the row never waits for a
-/// tool event that may never come.
+/// the newest user prompt. The chain's first row is the placeholder for a turn
+/// that has not: its first tool call joins the same chain and its first answer
+/// fragment (the final reply) replaces the empty turn, so the row never waits
+/// for a tool event that may never come.
 fn turn_has_visible_output(messages: &[ChatMessage]) -> bool {
     let Some(prompt) = messages
         .iter()
@@ -1079,99 +1088,39 @@ fn turn_has_visible_output(messages: &[ChatMessage]) -> bool {
     })
 }
 
-/// The elapsed time a live "Working…" row should state, when one belongs under
-/// the newest user prompt: the turn is busy and has not drawn a tool call or an
-/// answer yet. A wait on the user (approval or question) clears it — the card
-/// that asks is the surface then, not a busy row — and so does a wait on a
-/// sub-agent child, which has its own row.
-pub(super) fn working_turn_elapsed(
-    messages: &[ChatMessage],
-    status: &TurnStatus,
-) -> Option<Option<std::time::Duration>> {
+/// The busy turn's live phase words and observed age (`Thinking`,
+/// `Reading files`, `Running tests`, `Responding`). A wait on the user
+/// (approval or question) or on a sub-agent child has its own surface, so it
+/// names no chain phase.
+fn live_phase_state(status: &TurnStatus) -> Option<(String, Option<std::time::Duration>)> {
     let TurnStatus::Busy {
         activity, elapsed, ..
     } = status
     else {
         return None;
     };
-    if matches!(
-        activity,
-        TurnActivity::WaitingOnApproval
-            | TurnActivity::WaitingOnQuestion
-            | TurnActivity::WaitingOnSubAgent { .. }
-    ) {
-        return None;
-    }
+    live_activity_label(activity).map(|label| (label, *elapsed))
+}
+
+/// The chain's first-row state, when the busy turn has not drawn a tool call or
+/// an answer yet. Once a call or answer exists the chain's own row carries the
+/// live state; the first-row placeholder is no longer drawn.
+fn live_chain_state(
+    messages: &[ChatMessage],
+    status: &TurnStatus,
+) -> Option<(String, Option<std::time::Duration>)> {
+    let phase = live_phase_state(status)?;
     if turn_has_visible_output(messages) {
         return None;
     }
-    Some(*elapsed)
-}
-
-/// The live row under the prompt: a spinner, `Working…`, and the turn's real
-/// elapsed time. Reduced motion keeps the row but holds the spinner still.
-fn build_working_row(
-    elapsed: Option<std::time::Duration>,
-    shared_phase: f32,
-    animations: bool,
-    app: &AppContext,
-) -> Box<dyn Element> {
-    let phase = if animations {
-        elapsed
-            .map(crate::elements::turn_status::phase_from_elapsed)
-            .unwrap_or(shared_phase)
-    } else {
-        0.0
-    };
-    let family = chat_typography::chat_font(app);
-    let mut row = Flex::row()
-        .with_main_axis_size(MainAxisSize::Max)
-        .with_main_axis_alignment(MainAxisAlignment::Start)
-        .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_spacing(8.0)
-        .with_child(
-            RunningIndicator::new()
-                .with_size(12.0)
-                .with_phase(phase)
-                .finish(),
-        )
-        .with_child(
-            Text::new("Working…")
-                .with_theme_color(ColorToken::Text, app)
-                .with_font_family(family)
-                .with_font_size(chat_typography::ROW_SIZE)
-                .with_line_height(chat_typography::ROW_LH)
-                .with_max_lines(1)
-                .finish(),
-        );
-    if let Some(elapsed) = elapsed {
-        row = row.with_child(
-            Text::new(crate::elements::turn_status::format_elapsed(elapsed))
-                .with_theme_color(ColorToken::Muted, app)
-                .with_font_family(family)
-                .with_font_size(chat_typography::ROW_SIZE)
-                .with_line_height(chat_typography::ROW_LH)
-                .with_max_lines(1)
-                .finish(),
-        );
-    }
-    Padding::new(
-        row.finish(),
-        EdgeInsets::new(
-            chat_typography::BAND_PADDING_X,
-            0.0,
-            chat_typography::BAND_PADDING_X,
-            0.0,
-        ),
-    )
-    .finish()
+    Some(phase)
 }
 
 impl ChatView {
-    /// Whether this transcript is drawing the live "Working…" row, which keeps
-    /// the spinner turning until the first tool or answer replaces it.
-    pub(super) fn shows_working_row(&self) -> bool {
-        working_turn_elapsed(&self.messages, &self.turn_status).is_some()
+    /// Whether this transcript is drawing a live chain surface, which keeps
+    /// the shimmer turning until the answer settles.
+    pub(super) fn has_live_chain_row(&self) -> bool {
+        live_phase_state(&self.turn_status).is_some()
     }
 
     /// The slash-command list, when the draft the composer holds is a command:
@@ -1843,22 +1792,32 @@ impl ChatView {
         // the shared 12 pt radius and padding, and the soft drop shadow. The
         // rows are the standard popover rows, so hovering one bands exactly as
         // it does in those menus.
-        let panel = Container::new(
-            Flex::column()
-                .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-                .with_child(title)
-                .with_child(rule)
-                .with_child(rows.finish())
-                .with_child(Padding::new(note, EdgeInsets::new(0.0, 12.0, 0.0, 0.0)).finish())
-                .finish(),
-        )
-        .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
-        .with_border(
-            Border::all(popover::BORDER).with_border_color(app.theme.color(ColorToken::Border)),
-        )
-        .with_corner_radius(popover::RADIUS)
-        .with_padding(EdgeInsets::uniform(popover::PADDING))
-        .finish();
+        // The title and its rule are pinned; only the numbers and the footnote
+        // below them scroll, so a short window never hides what the card is or
+        // clips its top row.
+        let header = Flex::column()
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_child(title)
+            .with_child(rule)
+            .finish();
+        let body = Flex::column()
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_child(rows.finish())
+            .with_child(Padding::new(note, EdgeInsets::new(0.0, 12.0, 0.0, 0.0)).finish())
+            .finish();
+        let scroll = Scrollable::new(body, Axis::Vertical)
+            .with_state(usage_scroll())
+            .with_fit_content(true)
+            .finish();
+        let content = crate::elements::PinnedScrollBody::new(header, scroll).finish();
+        let panel = Container::new(content)
+            .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
+            .with_border(
+                Border::all(popover::BORDER).with_border_color(app.theme.color(ColorToken::Border)),
+            )
+            .with_corner_radius(popover::RADIUS)
+            .with_padding(EdgeInsets::uniform(popover::PADDING))
+            .finish();
         with_panel_shadow(panel)
     }
 
@@ -2011,16 +1970,35 @@ impl ChatView {
             // The rows the sticky turn header reads: the latest user message and
             // the next prompt after it, recorded as they paint.
             let sticky = StickyTurn::for_messages(&self.messages);
-            let forward = fold_signature(
-                &self.tool_fold.borrow(),
-                &self.card_fold.borrow(),
-                &self.reasoning_expanded.borrow(),
-            );
-            let build_bubble = |message: &ChatMessage, live_turn: bool| -> Box<dyn Element> {
+            let forward = fold_signature(&self.tool_fold.borrow(), &self.card_fold.borrow());
+            // The live chain's first row: the busy turn's current phase and
+            // observed age. It is drawn inside the running assistant bubble
+            // (or a placeholder bubble when no assistant row exists yet), so
+            // starting the chain never moves the transcript.
+            let live_phase = live_phase_state(&self.turn_status);
+            let live_chain = live_chain_state(&self.messages, &self.turn_status);
+            let last_assistant = self
+                .messages
+                .iter()
+                .rposition(|message| message.role == ChatRole::Assistant);
+            let mut live_chain_drawn = false;
+            let build_bubble = |message: &ChatMessage,
+                                live_turn: bool,
+                                live: Option<(&str, Option<std::time::Duration>)>|
+             -> Box<dyn Element> {
                 let on_action = self.on_action.clone();
                 let fragments = message.fragments.clone();
+                // A credential request is drawn as its own inline card below
+                // the row, not as a tool row: the call is the card's data, so
+                // leaving it in the chain would ask twice for the same thing.
+                let visible_calls: Vec<_> = message
+                    .tool_calls
+                    .iter()
+                    .filter(|call| CredentialRequest::from_tool_call(call).is_none())
+                    .cloned()
+                    .collect();
                 let mut bubble = ChatMessageBubble::new(message.role, fragments)
-                    .with_tool_calls(message.tool_calls.clone())
+                    .with_tool_calls(visible_calls)
                     .with_plan(message.plan.clone())
                     .with_turn_running(live_turn)
                     .with_terminal_filters(self.terminal_filters.clone())
@@ -2038,6 +2016,10 @@ impl ChatView {
                         message.work_started_at.clone(),
                         message.work_finished_at.clone(),
                     )
+                    .with_live_chain(
+                        live.map(|(label, _)| label.to_string()),
+                        live.and_then(|(_, elapsed)| elapsed),
+                    )
                     .with_global_terminal_filter(self.global_terminal_filter.clone())
                     .with_on_copy_terminal(self.on_copy_terminal.clone())
                     .with_on_action(move |action| {
@@ -2045,9 +2027,7 @@ impl ChatView {
                             (cb.borrow_mut())(action);
                         }
                     });
-                if let Some(open) = self.on_open_artifact.clone() {
-                    bubble = bubble.with_on_open_plan(move |path| (open.borrow_mut())(path));
-                }
+                if let Some(open) = self.on_open_artifact.clone() {}
                 if self.transcript_selection.is_some() {
                     bubble = bubble.with_text_selection(self.text_recording.clone());
                 }
@@ -2093,15 +2073,32 @@ impl ChatView {
                     retained_keys.insert(row_key.clone());
                     let live_turn = batch_index == last_batch
                         && matches!(self.turn_status, TurnStatus::Busy { .. });
-                    let signature = row_signature(message, forward, live_turn);
+                    let live = if batch_index == last_batch
+                        && Some(index) == last_assistant
+                        && live_phase.is_some()
+                    {
+                        live_phase
+                            .as_ref()
+                            .map(|(label, elapsed)| (label.as_str(), *elapsed))
+                    } else {
+                        None
+                    };
+                    if live.is_some() {
+                        live_chain_drawn = true;
+                    }
+                    let signature =
+                        row_signature(message, forward, live_turn, live.map(|(label, _)| label));
                     let bubble: Box<dyn Element> = match &self.row_cache {
                         Some(cache) => {
-                            let element = cache
-                                .borrow_mut()
-                                .element(&row_key, signature, || build_bubble(message, live_turn));
+                            let element = cache.borrow_mut().element_scoped(
+                                self.row_cache_scope,
+                                &row_key,
+                                signature,
+                                || build_bubble(message, live_turn, live),
+                            );
                             MemoizedElement::new(element).finish()
                         }
-                        None => build_bubble(message, live_turn),
+                        None => build_bubble(message, live_turn, live),
                     };
                     let mut bubble = bubble;
                     // The reveal sits outside the row cache: the target can
@@ -2119,22 +2116,54 @@ impl ChatView {
                         turn_index += 1;
                     }
                     message_column = message_column.with_child(sticky.probe(index, bubble));
+                    // A credential request is an inline card under the row
+                    // that made it: left aligned, content-sized and capped at
+                    // the reference's card width, never the chat/composer
+                    // width. The app's stored credentials decide whether it
+                    // still asks or already shows its done state.
+                    let focus = self.credential_focus.borrow().clone();
+                    for request in credential_requests_for(message) {
+                        let satisfied = request.is_satisfied(&self.credential_environment);
+                        let focused = focus.as_deref() == Some(request.id.as_str());
+                        let mut card = CredentialCard::new(request.clone(), satisfied)
+                            .with_focused(focused)
+                            .with_keys_enabled(self.pane_active && !self.composer_focused);
+                        if !satisfied {
+                            if let Some(callback) = self.on_credential_action.clone() {
+                                let action = request.action();
+                                card = card.with_on_action(move || {
+                                    (callback.borrow_mut())(action.clone())
+                                });
+                            }
+                        }
+                        let card = ConstrainedBox::new(card.finish())
+                            .with_max_width(CREDENTIAL_CARD_MAX_WIDTH)
+                            .finish();
+                        message_column = message_column.with_child(
+                            Align::new(card).with_alignment(Alignment::TopLeft).finish(),
+                        );
+                    }
                 }
             }
             if let Some(cache) = &self.row_cache {
-                cache.borrow_mut().retain(&retained_keys);
+                cache
+                    .borrow_mut()
+                    .retain_scoped(self.row_cache_scope, &retained_keys);
             }
-            // A prompt whose turn has produced no tool call and no answer yet
-            // gets the live Working row under it, so the send is acknowledged
-            // immediately instead of waiting for the first tool event. The row
-            // is not cached: it is the placeholder the next event replaces.
-            if let Some(elapsed) = working_turn_elapsed(&self.messages, &self.turn_status) {
-                message_column = message_column.with_child(build_working_row(
-                    elapsed,
-                    self.spinner_phase,
-                    self.animations,
-                    app,
-                ));
+            // A prompt whose turn has not drawn an assistant row yet still
+            // gets the chain's first row: a placeholder assistant bubble with
+            // the live phase and clock, drawn in the same place the tools will
+            // appear. It is not cached; the next event replaces it, and the
+            // chain never waits for a tool to acknowledge the send.
+            if let Some((label, elapsed)) = live_chain.as_ref() {
+                if !live_chain_drawn {
+                    let placeholder = ChatMessage::new(ChatRole::Assistant, Vec::new());
+                    message_column = message_column.with_child(build_bubble(
+                        &placeholder,
+                        true,
+                        Some((label.as_str(), *elapsed)),
+                    ));
+                }
             }
             // DSH closes a completed assistant turn with its artifact card
             // (when this turn wrote a `.goble` document) directly above its
@@ -2179,22 +2208,6 @@ impl ChatView {
                 let on_open = self.on_open_artifact.clone().unwrap_or_else(|| {
                     Rc::new(RefCell::new(|_: String| {})) as Rc<RefCell<dyn FnMut(String)>>
                 });
-                // The plan closes the turn between the final answer and the
-                // files-changed card: it is not part of the collapsed run.
-                if let Some(plan) = turn_messages
-                    .iter()
-                    .rev()
-                    .find_map(|message| message.plan.clone())
-                {
-                    closing = closing.with_child(
-                        crate::elements::chat_message_bubble::plan_card::build_plan_card(
-                            app,
-                            &plan,
-                            Rc::clone(&on_open),
-                        ),
-                    );
-                    has_closing = true;
-                }
                 for artifact in &turn_artifacts {
                     closing =
                         closing.with_child(build_artifact_card(app, artifact, Rc::clone(&on_open)));
@@ -2265,6 +2278,11 @@ impl ChatView {
                     // The rich input is not built while the card waits, so the
                     // card is the pane's only typing surface and always holds
                     // the keys.
+                    editing: self.composer_proposal_editing.clone(),
+                    follow_up: self.composer_proposal_follow_up.clone(),
+                    follow_up_caret: self.composer_proposal_follow_up_caret.clone(),
+                    follow_up_scroll: self.composer_proposal_follow_up_scroll.clone(),
+                    follow_up_focused: self.composer_proposal_follow_up_focused.clone(),
                     field_focused: true,
                 };
                 message_column = message_column.with_child(command_approval_card(
@@ -2463,6 +2481,10 @@ impl ChatView {
             // host's context-row arbitration (that row retires after the first
             // message).
             .with_mini_composer(self.mini_composer)
+            // The MAIN chat composer's own not-focused resting pill. It is
+            // independent of the side panel's mini: only the main view sets
+            // this flag, and it never draws while the input is focused.
+            .with_compact_rest(self.composer_compact_rest)
             .with_mini_extended(!self.messages.is_empty())
             .with_mini_context(self.context_row && !self.messages.is_empty())
             .with_queued_prompt_present(self.queued_prompt.is_some())
@@ -2600,8 +2622,7 @@ impl ChatView {
                 .with_proposal_selection(self.composer_proposal_selection.clone());
         }
         if let Some(cb) = self.on_command_decision.clone() {
-            composer =
-                composer.with_on_decision(move |id, decision| (cb.borrow_mut())(id, decision));
+            composer = composer.with_on_decision(move |outcome| (cb.borrow_mut())(outcome));
         }
         if let Some(cb) = self.on_select_model_item.clone() {
             composer = composer
@@ -2867,16 +2888,6 @@ impl ChatView {
                     }
                 }
             }
-            let mut expanded = self.reasoning_expanded.borrow_mut();
-            for fragment in message.fragments.iter().rev() {
-                let ChatFragmentKind::Reasoning { key, done, .. } = &fragment.kind else {
-                    continue;
-                };
-                if !expanded.get(key).copied().unwrap_or(!*done) {
-                    expanded.insert(key.clone(), true);
-                    return true;
-                }
-            }
         }
         false
     }
@@ -2912,19 +2923,19 @@ impl ChatView {
                     }
                 }
             }
-            let mut expanded = self.reasoning_expanded.borrow_mut();
-            for fragment in message.fragments.iter().rev() {
-                let ChatFragmentKind::Reasoning { key, done, .. } = &fragment.kind else {
-                    continue;
-                };
-                if expanded.get(key).copied().unwrap_or(!*done) {
-                    expanded.insert(key.clone(), false);
-                    return true;
-                }
-            }
         }
         false
     }
+}
+
+/// Every credential-request call on one message, in call order. Only the
+/// request tool yields a card; ordinary calls are left to the tool row.
+pub(super) fn credential_requests_for(message: &ChatMessage) -> Vec<CredentialRequest> {
+    message
+        .tool_calls
+        .iter()
+        .filter_map(CredentialRequest::from_tool_call)
+        .collect()
 }
 
 #[cfg(test)]

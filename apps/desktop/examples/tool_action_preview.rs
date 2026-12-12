@@ -1,8 +1,9 @@
 //! Headless previews of the tool ACTION contract and its expanded detail:
-//! a very long action clipped to one fixed row, the per-tool action mapping
-//! (file icon by the filename, no tool glyph elsewhere), the command header and
-//! output without section captions, and the three-level compact chain staying
-//! one line.
+//! a file row whose compact ACTION is verb-only with the path/content in the
+//! detail, a very long detail clipped in the compact row, the per-tool action
+//! mapping (verb-only file rows, short subjects elsewhere, no tool glyph), the
+//! command header and output without section captions, and the three-level
+//! compact chain staying one line.
 //!
 //! Usage: cargo run -p goble-app --example tool_action_preview
 //! Output: docs/design/previews/tool-action-*-{dark,light}.png
@@ -63,8 +64,21 @@ fn call(
     }
 }
 
+/// One file call whose compact ACTION is only `Read file`: the full path and
+/// the content are drawn in the expanded detail underneath, never in the row.
+fn file_hidden_calls(root: &Path) -> Vec<ToolCall> {
+    vec![call(
+        "preview-file-hidden",
+        "read_file",
+        serde_json::json!({ "path": root.join("src/panes.rs").to_string_lossy() }),
+        ToolCallStatus::Finished,
+        "pub fn layout() {\n    let panes = 2;\n}\n",
+    )]
+}
+
 /// One reading of a file with a basename long enough to overflow the ACTION:
-/// the row clips, the expanded detail states the whole path and content.
+/// the compact row is still only `Read file`; the expanded detail states the
+/// whole path and content.
 fn long_action_calls(root: &Path) -> Vec<ToolCall> {
     let long_name = format!("{}.rs", "a".repeat(190));
     let path = root.join("src").join(&long_name);
@@ -263,8 +277,35 @@ fn main() -> anyhow::Result<()> {
             ..AppContext::default()
         };
 
-        // 1416/1418: a very long basename trails off the ACTION's right edge;
-        // its full path and content open in the detail blocks underneath.
+        // The file ACTION is verb-only: no filename, path or content in the
+        // compact row. The expanded detail carries the full path and content.
+        let calls = file_hidden_calls(&root);
+        let fold_key = tool_fold_key(&calls[0], 0);
+        let mut hidden = seeded_view(
+            &app,
+            &desktop,
+            &root,
+            vec![
+                user("Show me the pane layout implementation."),
+                assistant(calls.clone(), "The layout is one function; here it is."),
+            ],
+            HashMap::from([(fold_key, ToolDisplayMode::Expanded)]),
+        );
+        let hidden_path = out_dir.join(format!("tool-row-file-hidden-{label}.png"));
+        raster::render_element_to_png(
+            &assets,
+            &app,
+            &mut hidden,
+            window().x,
+            window().y,
+            2.0,
+            None,
+            &hidden_path,
+        )?;
+        println!("wrote {}", hidden_path.display());
+
+        // A long file path never enters the compact row: the ACTION stays
+        // `Read file`, while the detail shows the whole path and content.
         let calls = long_action_calls(&root);
         let fold_key = tool_fold_key(&calls[0], 0);
         let mut long = seeded_view(
@@ -301,7 +342,7 @@ fn main() -> anyhow::Result<()> {
                 user("Map the tool families to their one-line actions."),
                 assistant(
                     calls,
-                    "Each family keeps its icon, short verb and one short subject.",
+                    "File rows keep only the verb; other families keep a short subject.",
                 ),
             ],
             HashMap::from([(run_key, ToolDisplayMode::Expanded)]),

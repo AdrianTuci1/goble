@@ -1047,12 +1047,20 @@ fn the_agent_transcript_paints_no_pill() {
         .collect();
     for expected in [
         "OK if I run this command and read the output?",
-        "cargo test",
-        "Run",
+        "cargo",
+        " test",
+        "DECISION",
+        "Submit",
     ] {
         assert!(
             drawn.iter().any(|text| text == expected),
             "the transcript closes with the approval card drawing {expected:?}, got {drawn:?}"
+        );
+    }
+    for old in ["Run", "Reject"] {
+        assert!(
+            !drawn.iter().any(|text| text == old),
+            "the old {old:?} button is gone: {drawn:?}"
         );
     }
 }
@@ -1311,6 +1319,15 @@ fn a_pending_command_keeps_the_keys_on_the_card() {
             draft.clone(),
             Rc::new(RefCell::new("cargo test".chars().count())),
             Rc::new(RefCell::new(ScrollState::default())),
+        )
+        // The command block is open: the block is click-to-edit, and an open
+        // editor holds the keys exactly as the old always-open field did.
+        .with_command_proposal_editing(
+            Rc::new(RefCell::new(true)),
+            Rc::default(),
+            Rc::default(),
+            Rc::default(),
+            Rc::default(),
         )
         .finish();
     render_element(&mut view, vec2f(600.0, 500.0), &app);
@@ -4587,6 +4604,140 @@ mod drag_to_copy {
         assert!(!selection.borrow().has_selection());
     }
 
+    /// A drag parked at the transcript's bottom edge keeps scrolling while
+    /// the pointer rests there, and the selection grows from the press anchor
+    /// through the rows that scroll into view.
+    #[test]
+    fn a_drag_at_the_bottom_edge_autoscrolls_and_extends_the_selection() {
+        let app = AppContext::default();
+        let (copied, on_copy) = copy_sink();
+        let selection = Rc::new(RefCell::new(TranscriptSelection::default()));
+        let scroll = Rc::new(RefCell::new(crate::elements::ScrollState::following()));
+        let messages: Vec<ChatMessage> = (0..30)
+            .map(|index| {
+                ChatMessage::new(
+                    ChatRole::Assistant,
+                    vec![ChatFragment::text(format!(
+                        "autoscroll marker line {index}: this row is long enough to fill the width"
+                    ))],
+                )
+            })
+            .collect();
+        let mut view = ChatView::new()
+            .without_composer()
+            .with_messages(messages)
+            .with_scroll_state(scroll.clone())
+            .with_transcript_selection(selection.clone())
+            .with_on_copy_terminal(Some(on_copy));
+
+        paint(&mut view, vec2f(600.0, 280.0), &app);
+        // Start at the top so the drag has somewhere to travel.
+        scroll.borrow_mut().scroll_by(-100_000.0);
+        paint(&mut view, vec2f(600.0, 280.0), &app);
+        let viewport = view
+            .transcript_viewport
+            .borrow()
+            .expect("the transcript painted its viewport");
+        let recording = view.text_recording.borrow().clone();
+        let first = recording
+            .lines
+            .iter()
+            .find(|line| line.top >= viewport.min_y() - 1.0)
+            .expect("a row starts at the top of the transcript");
+        let start = vec2f(first.left + 2.0, first.top + first.height / 2.0);
+        let bottom = vec2f(first.left + 40.0, viewport.max_y() - 1.0);
+
+        let mut ctx = crate::elements::EventContext;
+        view.dispatch_event(
+            &DispatchedEvent::MouseDown {
+                position: start,
+                button: 0,
+            },
+            &mut ctx,
+            &app,
+        );
+        view.dispatch_event(
+            &DispatchedEvent::MouseMove { position: bottom },
+            &mut ctx,
+            &app,
+        );
+        assert!(
+            selection.borrow().is_dragging(),
+            "the press over the first row starts the drag"
+        );
+        let parked = scroll.borrow().offset();
+
+        // No further pointer events: the frames alone must keep the scroll
+        // moving and the selection growing.
+        for _ in 0..20 {
+            paint(&mut view, vec2f(600.0, 280.0), &app);
+        }
+        assert!(
+            scroll.borrow().offset() > parked + 100.0,
+            "the drag scrolls while the pointer rests at the bottom edge"
+        );
+
+        view.dispatch_event(
+            &DispatchedEvent::MouseUp {
+                position: bottom,
+                button: 0,
+            },
+            &mut ctx,
+            &app,
+        );
+        let copied = copied.borrow();
+        assert_eq!(copied.len(), 1, "the release copies once");
+        assert!(
+            copied[0].contains("line 0"),
+            "the selection starts at the press anchor: {:?}",
+            copied[0]
+        );
+        assert!(
+            copied[0].contains("line 10") || copied[0].contains("line 20"),
+            "autoscroll pulls the later rows into the selection: {:?}",
+            copied[0]
+        );
+        assert!(selection.borrow().has_selection());
+    }
+
+    /// The app rebuilds the view every frame and reuses rows through the app's
+    /// row cache.
+
+    /// The app rebuilds the view every frame and reuses rows through the app's
+    /// row cache. A cached row must keep recording into the recording its
+    /// current view paints into; otherwise the first frame fills the cache and
+    /// every later frame records nothing, which is the regression that made a
+    /// drag over the transcript select nothing.
+    #[test]
+    fn a_cached_row_records_into_the_frame_that_paints_it() {
+        let app = AppContext::default();
+        let cache = Rc::new(RefCell::new(crate::elements::ChatRowCache::default()));
+        let selection = Rc::new(RefCell::new(TranscriptSelection::default()));
+        let messages = two_messages();
+
+        // Frame one: the rows are built and cached while the first view's
+        // recording is current.
+        let mut first = ChatView::new()
+            .with_messages(messages.clone())
+            .with_transcript_selection(selection.clone())
+            .with_row_cache(cache.clone());
+        paint(&mut first, vec2f(600.0, 480.0), &app);
+        assert!(!first.text_recording.borrow().is_empty());
+
+        // Frame two: a fresh view paints the same cached rows. Its own
+        // recording is the one a press will read.
+        let mut second = ChatView::new()
+            .with_messages(messages)
+            .with_transcript_selection(selection.clone())
+            .with_row_cache(cache.clone());
+        paint(&mut second, vec2f(600.0, 480.0), &app);
+        let recording = second.text_recording.borrow().clone();
+        assert!(
+            !recording.is_empty(),
+            "a reused row still records into the painting frame"
+        );
+    }
+
     #[test]
     fn a_bulleted_reply_wraps_inside_the_pane_at_every_width() {
         use crate::elements::chat_content::ListItem;
@@ -6593,7 +6744,7 @@ fn a_running_turn_stays_compact_and_compresses_on_completion() {
     assert!(
         live_texts
             .iter()
-            .any(|text| text.starts_with("Running commands… · Working for")),
+            .any(|text| text.starts_with("Running tests")),
         "the compact header follows the newest live action: {live_texts:?}"
     );
     assert!(
@@ -6624,8 +6775,8 @@ fn a_running_turn_stays_compact_and_compresses_on_completion() {
     assert!(
         between_texts
             .iter()
-            .any(|text| text.starts_with("Working for")),
-        "the run stays live between calls: {between_texts:?}"
+            .any(|text| text.starts_with("Responding")),
+        "between calls the chain states the live phase: {between_texts:?}"
     );
     assert!(
         !between_texts.iter().any(|text| text == "a.rs"),
@@ -6668,147 +6819,32 @@ fn a_running_turn_stays_compact_and_compresses_on_completion() {
     );
 }
 
-/// 1166/1167: the plan tool becomes its own card with the title and every
-/// step's status. It updates as the plan is rewritten and it stays outside the
-/// collapsed "Worked for …" run after the turn completes.
+/// The plan is the first content of the tool chain: its progress lives on the
+/// chain header, its step list unfolds from that header, and the card carries
+/// no title, description, status words or separators of its own.
 #[test]
-fn the_plan_card_shows_its_steps_updates_live_and_survives_completion() {
-    use crate::elements::chat_content::ToolCall;
-    use crate::render::RenderCommand;
-    use crate::test_util::render_element;
-    use goble_core::harness::ToolCallStatus;
+fn the_plan_progress_lives_on_the_chain_header_and_unfolds_only_its_steps() {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::rc::Rc;
 
-    let app = AppContext::default();
-    let plan_call = |id: &str, arguments: &str| ToolCall {
-        id: id.to_string(),
-        name: "update_plan".to_string(),
-        arguments: arguments.to_string(),
-        status: ToolCallStatus::Finished,
-        result: None,
-        diff: None,
-    };
-    let render = |message: ChatMessage| -> Vec<String> {
-        let mut view = ChatView::new()
-            .without_composer()
-            .with_messages(vec![message])
-            .finish();
-        render_element(&mut view, vec2f(760.0, 700.0), &app)
-            .into_iter()
-            .filter_map(|command| match command {
-                RenderCommand::DrawText { text, .. } => Some(text),
-                _ => None,
-            })
-            .collect()
-    };
-
-    let first = ChatMessage::new(ChatRole::Assistant, Vec::new()).with_tool_calls(vec![
-        plan_call(
-            "p1",
-            r#"{"explanation":"Ship the plan card","plan":[{"step":"Parse the call","status":"completed"},{"step":"Render the card","status":"in_progress"},{"step":"Add tests","status":"pending"}]}"#,
-        ),
-    ]);
-    let first_texts = render(first.clone());
-    for expected in ["Ship the plan card"] {
-        assert!(
-            first_texts.iter().any(|text| text == expected),
-            "the plan card draws {expected:?}: {first_texts:?}"
-        );
-    }
-    // The plan call itself is not drawn as a tool row inside the run.
-    assert!(
-        !first_texts
-            .iter()
-            .any(|text| text == "update_plan" || text == "Update plan"),
-        "the plan is the card, not a duplicated tool row: {first_texts:?}"
-    );
-
-    // A rewritten plan updates the same card (live update).
-    let updated = ChatMessage::new(ChatRole::Assistant, Vec::new()).with_tool_calls(vec![
-        plan_call(
-            "p2",
-            r#"{"explanation":"Ship the plan card","plan":[{"step":"Parse the call","status":"completed"},{"step":"Render the card","status":"completed"},{"step":"Add tests","status":"completed"}]}"#,
-        ),
-    ]);
-    let updated_texts = render(updated);
-    assert!(
-        updated_texts
-            .iter()
-            .any(|text| text == "Ship the plan card"),
-        "the card stays live as the plan is rewritten: {updated_texts:?}"
-    );
-    assert!(
-        !updated_texts.iter().any(|text| text == "Parse the call"),
-        "the compact card keeps its steps out of the body: {updated_texts:?}"
-    );
-
-    // Completed turn: the tool run is compressed, the plan card stays outside
-    // it with all statuses readable.
-    let completed = ChatMessage::new(ChatRole::Assistant, Vec::new())
-        .with_tool_calls(vec![
-            plan_call(
-                "p3",
-                r#"{"explanation":"Ship the plan card","plan":[{"step":"Parse the call","status":"completed"},{"step":"Render the card","status":"completed"}]}"#,
-            ),
-            ToolCall {
-                id: "r1".to_string(),
-                name: "read_file".to_string(),
-                arguments: r#"{"path":"src/a.rs"}"#.to_string(),
-                status: ToolCallStatus::Finished,
-                result: None,
-                diff: None,
-            },
-        ])
-        .with_work_run(
-            "Read 1 file.",
-            Some("2026-01-01T00:00:00Z".to_string()),
-            Some("2026-01-01T00:00:04Z".to_string()),
-        );
-    let completed_texts = render(completed);
-    assert!(
-        completed_texts
-            .iter()
-            .any(|text| text.starts_with("Worked for")),
-        "the completed run is compressed: {completed_texts:?}"
-    );
-    assert!(
-        !completed_texts.iter().any(|text| text == "a.rs"),
-        "the compressed run hides its child rows: {completed_texts:?}"
-    );
-    assert!(
-        completed_texts
-            .iter()
-            .any(|text| text == "Ship the plan card"),
-        "the plan card remains after completion: {completed_texts:?}"
-    );
-}
-
-/// 1411: a real turn shows the plan card while it is planning/executing — not
-/// only after completion and not only in a fixture. The card sits above the
-/// compact work header during the run, then settles with the completed turn.
-#[test]
-fn a_real_running_turn_shows_the_plan_above_the_compact_chain() {
-    use crate::elements::chat_content::ToolCall;
+    use crate::elements::chat_content::{ToolCall, ToolDisplayMode};
     use crate::elements::{TurnActivity, TurnStatus};
     use crate::render::RenderCommand;
     use crate::test_util::render_element;
     use goble_core::harness::ToolCallStatus;
 
     let app = AppContext::default();
-    let plan = ToolCall {
-        id: "plan-live".to_string(),
+    let plan_call = ToolCall {
+        id: "p1".to_string(),
         name: "update_plan".to_string(),
-        arguments: r#"{"explanation":"Ship the plan card","plan":[
-            {"step":"Parse the call","status":"completed"},
-            {"step":"Render the card","status":"in_progress"},
-            {"step":"Add tests","status":"pending"}
-        ]}"#
-        .to_string(),
+        arguments: r#"{"explanation":"Ship the plan card","summary":"The old description must not be drawn above the steps.","plan":[{"step":"Parse the call","status":"completed"},{"step":"Render the card","status":"in_progress"},{"step":"Add tests","status":"pending"}]}"#.to_string(),
         status: ToolCallStatus::Running,
         result: None,
         diff: None,
     };
-    let read = ToolCall {
-        id: "read-live".to_string(),
+    let read_call = ToolCall {
+        id: "r1".to_string(),
         name: "read_file".to_string(),
         arguments: r#"{"path":"src/plan.rs"}"#.to_string(),
         status: ToolCallStatus::Running,
@@ -6817,96 +6853,325 @@ fn a_real_running_turn_shows_the_plan_above_the_compact_chain() {
     };
     let started = chrono::Utc::now().to_rfc3339();
     let message = ChatMessage::new(ChatRole::Assistant, Vec::new())
-        .with_tool_calls(vec![plan, read])
-        .with_work_run("Explored 1 file.", Some(started.clone()), None);
-    let commands = |message: ChatMessage, status: TurnStatus| {
+        .with_tool_calls(vec![plan_call, read_call])
+        .with_work_run("Read 1 file.", Some(started), None);
+
+    let render = |open: bool, status: TurnStatus| -> Vec<RenderCommand> {
+        let fold = if open {
+            HashMap::from([("work-run:p1".to_string(), ToolDisplayMode::Expanded)])
+        } else {
+            HashMap::new()
+        };
         let mut view = ChatView::new()
             .without_composer()
-            .with_messages(vec![message])
+            .with_messages(vec![message.clone()])
+            .with_tool_fold(Rc::new(RefCell::new(fold)))
             .with_turn_status(status)
             .finish();
-        render_element(&mut view, vec2f(720.0, 700.0), &app)
+        render_element(&mut view, vec2f(760.0, 700.0), &app)
     };
-    let text_origin = |commands: &[RenderCommand], needle: &str| {
-        commands.iter().find_map(|command| match command {
-            RenderCommand::DrawText { text, origin, .. } if text == needle => Some(*origin),
-            _ => None,
-        })
+    let texts = |commands: &[RenderCommand]| -> Vec<String> {
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
     };
 
-    let running = commands(
-        message.clone(),
-        TurnStatus::busy(TurnActivity::Responding, None, 1),
-    );
-    let texts: Vec<&str> = running
-        .iter()
-        .filter_map(|command| match command {
-            RenderCommand::DrawText { text, .. } => Some(text.as_str()),
-            _ => None,
-        })
-        .collect();
+    let running = render(false, TurnStatus::busy(TurnActivity::Responding, None, 1));
+    let collapsed = texts(&running);
     assert!(
-        texts.iter().any(|text| *text == "Ship the plan card"),
-        "the live planning turn draws the real plan card: {texts:?}"
-    );
-    let plan_y = text_origin(&running, "Ship the plan card")
-        .expect("the card title")
-        .y;
-    let header_y = running
-        .iter()
-        .find_map(|command| match command {
-            RenderCommand::DrawText { text, origin, .. }
-                if text.starts_with("Exploring files… · Working for") =>
-            {
-                Some(origin.y)
-            }
-            _ => None,
-        })
-        .expect("the compact work header follows the live action");
-    assert!(
-        plan_y < header_y,
-        "the plan card sits above the compact chain while the turn runs: {plan_y} against {header_y}"
+        collapsed
+            .iter()
+            .any(|text| text.starts_with("Reading files")),
+        "the header still names the live action: {collapsed:?}"
     );
     assert!(
-        !texts.iter().any(|text| *text == "src/plan.rs"),
-        "the live chain stays collapsed under the plan: {texts:?}"
+        collapsed.iter().any(|text| text == "1/3 steps"),
+        "the chain header states the plan progress: {collapsed:?}"
     );
-
-    let mut settled = message;
-    for call in &mut settled.tool_calls {
-        if call.name == "read_file" {
-            call.status = ToolCallStatus::Finished;
-        }
+    for hidden in [
+        "Parse the call",
+        "Render the card",
+        "Add tests",
+        "Ship the plan card",
+        "The old description must not be drawn above the steps.",
+        "Done",
+        "In progress",
+        "Pending",
+    ] {
+        assert!(
+            !collapsed.iter().any(|text| text == hidden),
+            "the collapsed run hides the plan body and duplicated title: {hidden:?} in {collapsed:?}"
+        );
     }
-    settled.work_finished_at = Some(chrono::Utc::now().to_rfc3339());
-    let completed = commands(settled, TurnStatus::Idle);
-    let completed_texts: Vec<&str> = completed
-        .iter()
-        .filter_map(|command| match command {
-            RenderCommand::DrawText { text, .. } => Some(text.as_str()),
-            _ => None,
-        })
-        .collect();
     assert!(
-        completed_texts
-            .iter()
-            .any(|text| *text == "Ship the plan card"),
-        "the plan card settles with the completed turn: {completed_texts:?}"
+        running.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawIcon { name, .. } if name == "status-running"
+        )),
+        "the header carries the plan's running mark: {running:?}"
     );
-    assert!(
-        completed_texts
-            .iter()
-            .any(|text| text.starts_with("Worked for")),
-        "the settled run states Worked for: {completed_texts:?}"
+
+    let expanded = render(true, TurnStatus::busy(TurnActivity::Responding, None, 1));
+    let open = texts(&expanded);
+    for step in ["Parse the call", "Render the card", "Add tests"] {
+        assert!(
+            open.iter().any(|text| text == step),
+            "the opened chain draws {step:?}: {open:?}"
+        );
+    }
+    for absent in [
+        "Ship the plan card",
+        "The old description must not be drawn above the steps.",
+        "Done",
+        "In progress",
+        "Pending",
+    ] {
+        assert!(
+            !open.iter().any(|text| text == absent),
+            "the opened card has no duplicated title/description/status word: {absent:?} in {open:?}"
+        );
+    }
+    assert_eq!(
+        open.iter().filter(|text| *text == "1/3 steps").count(),
+        1,
+        "the progress stays on the chain header when open: {open:?}"
     );
 }
 
-/// 1225: a sent prompt is acknowledged at once even before any tool call. The
-/// live `Working…` row sits under the user's message with the real elapsed
-/// time; the first tool replaces it with the chain, and the first answer
-/// fragment replaces it with the reply.
+/// Completion keeps the plan on the same chain header: the run compresses and
+/// the progress (`2/2 steps`) stays readable, with the step list behind the
+/// same disclosure.
 #[test]
-fn a_sent_prompt_shows_working_until_the_first_tool_or_answer() {
+fn a_completed_plan_keeps_its_progress_on_the_collapsed_chain_header() {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::rc::Rc;
+
+    use crate::elements::chat_content::{ToolCall, ToolDisplayMode};
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+    use goble_core::harness::ToolCallStatus;
+
+    let app = AppContext::default();
+    let plan = ToolCall {
+        id: "p2".to_string(),
+        name: "update_plan".to_string(),
+        arguments: r#"{"explanation":"Ship the plan card","plan":[{"step":"Parse the call","status":"completed"},{"step":"Render the card","status":"completed"}]}"#.to_string(),
+        status: ToolCallStatus::Finished,
+        result: None,
+        diff: None,
+    };
+    let read = ToolCall {
+        id: "r2".to_string(),
+        name: "read_file".to_string(),
+        arguments: r#"{"path":"src/plan.rs"}"#.to_string(),
+        status: ToolCallStatus::Finished,
+        result: None,
+        diff: None,
+    };
+    let message = ChatMessage::new(ChatRole::Assistant, Vec::new())
+        .with_tool_calls(vec![plan, read])
+        .with_work_run(
+            "Read 1 file.",
+            Some("2026-01-01T00:00:00Z".to_string()),
+            Some("2026-01-01T00:00:38Z".to_string()),
+        );
+    let render = |open: bool| -> Vec<RenderCommand> {
+        let fold = if open {
+            HashMap::from([("work-run:p2".to_string(), ToolDisplayMode::Expanded)])
+        } else {
+            HashMap::new()
+        };
+        let mut view = ChatView::new()
+            .without_composer()
+            .with_messages(vec![message.clone()])
+            .with_tool_fold(Rc::new(RefCell::new(fold)))
+            .finish();
+        render_element(&mut view, vec2f(720.0, 700.0), &app)
+    };
+    let texts = |commands: &[RenderCommand]| -> Vec<String> {
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+
+    let collapsed = texts(&render(false));
+    assert!(
+        collapsed
+            .iter()
+            .any(|text| text.starts_with("Read files") || text.starts_with("Worked for")),
+        "the settled run states its chain label and span: {collapsed:?}"
+    );
+    assert!(
+        collapsed.iter().any(|text| text == "2/2 steps"),
+        "the settled header keeps the plan progress: {collapsed:?}"
+    );
+    assert!(
+        !collapsed.iter().any(|text| text == "Parse the call"),
+        "the settled run stays collapsed: {collapsed:?}"
+    );
+
+    let open = texts(&render(true));
+    assert!(
+        open.iter().any(|text| text == "Parse the call")
+            && open.iter().any(|text| text == "Render the card"),
+        "the settled plan unfolds from the chain header: {open:?}"
+    );
+    assert_eq!(
+        open.iter().filter(|text| *text == "2/2 steps").count(),
+        1,
+        "the progress stays on the chain header: {open:?}"
+    );
+    assert!(
+        !open.iter().any(|text| text == "Ship the plan card"),
+        "the duplicated plan title is gone: {open:?}"
+    );
+}
+
+/// A turn whose only tool call is `update_plan` still owns the chain header: it
+/// is not a detached card and it is not lost when the turn settles.
+#[test]
+fn a_plan_only_turn_still_draws_the_chain_header_progress() {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::rc::Rc;
+
+    use crate::elements::chat_content::{ToolCall, ToolDisplayMode};
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+    use goble_core::harness::ToolCallStatus;
+
+    let app = AppContext::default();
+    let plan = ToolCall {
+        id: "p3".to_string(),
+        name: "update_plan".to_string(),
+        arguments: r#"{"plan":[{"step":"The only step","status":"completed"}]}"#.to_string(),
+        status: ToolCallStatus::Finished,
+        result: None,
+        diff: None,
+    };
+    let message = ChatMessage::new(ChatRole::Assistant, Vec::new())
+        .with_tool_calls(vec![plan])
+        .with_work_run(
+            String::new(),
+            Some("2026-01-01T00:00:00Z".to_string()),
+            Some("2026-01-01T00:00:04Z".to_string()),
+        );
+    let render = |open: bool| -> Vec<RenderCommand> {
+        let fold = if open {
+            HashMap::from([("work-run:p3".to_string(), ToolDisplayMode::Expanded)])
+        } else {
+            HashMap::new()
+        };
+        let mut view = ChatView::new()
+            .without_composer()
+            .with_messages(vec![message.clone()])
+            .with_tool_fold(Rc::new(RefCell::new(fold)))
+            .finish();
+        render_element(&mut view, vec2f(640.0, 500.0), &app)
+    };
+    let texts = |commands: &[RenderCommand]| -> Vec<String> {
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let collapsed = texts(&render(false));
+    assert!(
+        collapsed.iter().any(|text| text == "1/1 steps"),
+        "the plan-only turn's header states progress: {collapsed:?}"
+    );
+    assert!(
+        collapsed.iter().any(|text| text.starts_with("Worked")),
+        "the chain label survives a plan-only turn: {collapsed:?}"
+    );
+    assert!(
+        !collapsed.iter().any(|text| text == "The only step"),
+        "the plan-only chain starts collapsed: {collapsed:?}"
+    );
+    let open = texts(&render(true));
+    assert!(
+        open.iter().any(|text| text == "The only step"),
+        "the plan-only chain still unfolds its step: {open:?}"
+    );
+}
+
+/// The card sizes to its content: wide it stops short of the chat lane, and
+/// narrow it shrinks to the width the pane actually has.
+#[test]
+fn the_plan_card_fits_its_content_in_a_wide_and_a_narrow_chat() {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::rc::Rc;
+
+    use crate::elements::chat_content::{ToolCall, ToolDisplayMode};
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+    use goble_core::harness::ToolCallStatus;
+
+    let app = AppContext::default();
+    let plan = ToolCall {
+        id: "p4".to_string(),
+        name: "update_plan".to_string(),
+        arguments: r#"{"plan":[{"step":"A deliberately long plan step that cannot possibly fit on one line inside a narrow chat pane","status":"in_progress"}]}"#.to_string(),
+        status: ToolCallStatus::Running,
+        result: None,
+        diff: None,
+    };
+    let started = chrono::Utc::now().to_rfc3339();
+    let message = ChatMessage::new(ChatRole::Assistant, Vec::new())
+        .with_tool_calls(vec![plan])
+        .with_work_run(String::new(), Some(started), None);
+    let card_width = |width: f32| -> f32 {
+        let fold = HashMap::from([("work-run:p4".to_string(), ToolDisplayMode::Expanded)]);
+        let mut view = ChatView::new()
+            .without_composer()
+            .with_messages(vec![message.clone()])
+            .with_tool_fold(Rc::new(RefCell::new(fold)))
+            .finish();
+        let commands = render_element(&mut view, vec2f(width, 500.0), &app);
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::StrokeRect {
+                    rect,
+                    corner_radius,
+                    ..
+                } if (*corner_radius - 10.0).abs() < 0.1 => Some(rect.width()),
+                _ => None,
+            })
+            .expect("the plan card casing")
+    };
+    let wide = card_width(760.0);
+    let narrow = card_width(320.0);
+    assert!(
+        wide < 650.0,
+        "the wide chat does not draw a full-width plan block: {wide}"
+    );
+    assert!(
+        narrow < wide && narrow <= 320.0,
+        "the narrow chat shrinks the card: wide {wide}, narrow {narrow}"
+    );
+}
+
+/// 1594: a sent prompt is acknowledged at once by the tool chain's first row,
+/// which states the live phase (`Thinking`) and the observed time in place.
+/// The first tool updates that same row to its action, and the first answer
+/// fragment replaces it with the reply. No separate thinking block or pinned
+/// Working row is drawn.
+#[test]
+fn a_sent_prompt_starts_the_chain_with_thinking_until_the_first_tool_or_answer() {
     use std::time::Duration;
 
     use crate::elements::chat_content::ToolCall;
@@ -6936,7 +7201,8 @@ fn a_sent_prompt_shows_working_until_the_first_tool_or_answer() {
     };
 
     // The prompt is sent and the model has not streamed anything yet: no tool
-    // call exists, but the row states Working and the observed elapsed time.
+    // call exists, so the chain's first row names the phase and the observed
+    // elapsed time. There is no second thinking/Working surface.
     let waiting = texts(
         vec![user.clone()],
         TurnStatus::busy(
@@ -6946,12 +7212,14 @@ fn a_sent_prompt_shows_working_until_the_first_tool_or_answer() {
         ),
     );
     assert!(
-        waiting.iter().any(|text| text == "Working…"),
-        "the sent prompt draws the live Working row: {waiting:?}"
+        waiting.iter().any(|text| text.starts_with("Thinking 5s")),
+        "the sent prompt draws the chain's first row: {waiting:?}"
     );
     assert!(
-        waiting.iter().any(|text| text == "0:05"),
-        "the row carries the turn's real elapsed time: {waiting:?}"
+        !waiting
+            .iter()
+            .any(|text| text == "Working…" || text == "Thinking…"),
+        "there is no old thinking block or pinned Working row: {waiting:?}"
     );
 
     // The first tool call replaces the placeholder: the chain states its own
@@ -6987,10 +7255,8 @@ fn a_sent_prompt_shows_working_until_the_first_tool_or_answer() {
         "the first tool replaces the placeholder: {chained:?}"
     );
     assert!(
-        chained
-            .iter()
-            .any(|text| text.contains("Working for") && text.starts_with("Running commands…")),
-        "the tool joins the live compact header with its action: {chained:?}"
+        chained.iter().any(|text| text.starts_with("Running tests")),
+        "the chain's first row updates to the current tool: {chained:?}"
     );
 
     // The final answer starts streaming: the placeholder is gone and the
@@ -7001,7 +7267,9 @@ fn a_sent_prompt_shows_working_until_the_first_tool_or_answer() {
         TurnStatus::busy(TurnActivity::Responding, Some(Duration::from_secs(7)), 0),
     );
     assert!(
-        !answered.iter().any(|text| text == "Working…"),
+        !answered
+            .iter()
+            .any(|text| text == "Working…" || text.starts_with("Thinking")),
         "the first answer fragment replaces the placeholder: {answered:?}"
     );
     assert!(
@@ -7018,9 +7286,7 @@ fn a_sent_prompt_shows_working_until_the_first_tool_or_answer() {
 /// above is untouched.
 #[test]
 fn a_full_width_side_panel_rests_the_main_composer_as_a_floating_mini() {
-    use crate::elements::chat_composer::{
-        AGENT_COMPOSER_PLACEHOLDER, MINI_COMPOSER_CARD_RADIUS,
-    };
+    use crate::elements::chat_composer::{AGENT_COMPOSER_PLACEHOLDER, MINI_COMPOSER_CARD_RADIUS};
     use crate::render::RenderCommand;
     use crate::test_util::render_element;
 
@@ -7111,7 +7377,9 @@ fn a_sent_turn_extends_the_mini_with_context_and_tools() {
         ),
         ChatMessage::new(
             ChatRole::Assistant,
-            vec![ChatFragment::text("Fixed the cent rounding in checkout totals.")],
+            vec![ChatFragment::text(
+                "Fixed the cent rounding in checkout totals.",
+            )],
         ),
     ];
     let base = || {
@@ -7259,4 +7527,408 @@ fn the_mini_applies_only_while_the_main_pane_is_narrow() {
             "the wide pane never paints the mini capsule"
         );
     }
+}
+
+/// 1594/1595: the live tool chain is the only in-flight surface. Its first row
+/// is drawn immediately where the tools will appear (not pinned to the chat's
+/// bottom), updates in place from `Thinking` to the executing tool's action,
+/// and no separate thinking block or pinned `Working` row exists. The
+/// completed turn keeps the same chain.
+#[test]
+fn the_live_chain_first_row_updates_in_place_and_settles_with_the_turn() {
+    use std::time::Duration;
+
+    use crate::elements::chat_content::{ChatFragment, ToolCall};
+    use crate::elements::{TurnActivity, TurnStatus};
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+    use goble_core::harness::ToolCallStatus;
+
+    let app = AppContext::default();
+    let size = vec2f(760.0, 700.0);
+    let user = ChatMessage::new(
+        ChatRole::User,
+        vec![ChatFragment::text("Run the suite and tell me what broke.")],
+    );
+    let commands = |messages: Vec<ChatMessage>, status: TurnStatus| {
+        let mut view = ChatView::new()
+            .without_composer()
+            .with_messages(messages)
+            .with_turn_status(status)
+            .with_animations(false)
+            .finish();
+        render_element(&mut view, size, &app)
+    };
+    let text_origin = |commands: &[RenderCommand], needle: &str| {
+        commands.iter().find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. } if text.starts_with(needle) => {
+                Some(*origin)
+            }
+            _ => None,
+        })
+    };
+    let texts = |commands: &[RenderCommand]| -> Vec<String> {
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+
+    // The prompt is sent and the model has not produced a call: the chain's
+    // first row says Thinking and carries the clock. No separate Working row
+    // and no `Thinking…` block are drawn.
+    let thinking = commands(
+        vec![user.clone()],
+        TurnStatus::busy(
+            TurnActivity::WaitingForResponse,
+            Some(Duration::from_secs(5)),
+            0,
+        ),
+    );
+    let thinking_at = text_origin(&thinking, "Thinking 5s").unwrap_or_else(|| {
+        panic!(
+            "the live chain starts with Thinking: {:?}",
+            texts(&thinking)
+        )
+    });
+    assert!(
+        thinking_at.y > 0.0 && thinking_at.y < size.y,
+        "the chain is laid out in the transcript flow: {thinking_at:?}"
+    );
+    let thinking_texts = texts(&thinking);
+    assert!(
+        !thinking_texts
+            .iter()
+            .any(|text| text == "Working…" || text == "Thinking…" || text == "Working"),
+        "no old thinking block or pinned Working row: {thinking_texts:?}"
+    );
+
+    // A live reasoning fragment must not bring the old thinking block back: the
+    // chain row is the only in-flight surface.
+    let with_reasoning = ChatMessage::new(
+        ChatRole::Assistant,
+        vec![ChatFragment::reasoning(
+            "step-0",
+            "Thinking",
+            "the build fails on the parser",
+            false,
+        )],
+    );
+    let reasoning = commands(
+        vec![user.clone(), with_reasoning],
+        TurnStatus::busy(TurnActivity::Thinking, Some(Duration::from_secs(5)), 0),
+    );
+    let reasoning_texts = texts(&reasoning);
+    assert!(
+        reasoning_texts
+            .iter()
+            .any(|text| text.starts_with("Thinking 5s")),
+        "the chain carries the live thinking phase: {reasoning_texts:?}"
+    );
+    assert!(
+        !reasoning_texts.iter().any(|text| {
+            text == "Thinking…"
+                || text == "Thought"
+                || text.contains("the build fails on the parser")
+        }),
+        "the old thinking block and its body are gone: {reasoning_texts:?}"
+    );
+
+    // Completing the reasoning step does not add a Thought summary later: the
+    // chat still shows no reasoning text of any kind.
+    let settled_reasoning = ChatMessage::new(
+        ChatRole::Assistant,
+        vec![ChatFragment::reasoning(
+            "step-0",
+            "Thinking",
+            "the build fails on the parser",
+            true,
+        )],
+    );
+    let settled_texts = texts(&commands(
+        vec![user.clone(), settled_reasoning],
+        TurnStatus::Idle,
+    ));
+    assert!(
+        !settled_texts.iter().any(|text| {
+            text == "Thought"
+                || text == "Thinking…"
+                || text.contains("the build fails on the parser")
+        }),
+        "a settled reasoning step draws no content: {settled_texts:?}"
+    );
+
+    // The first tool call updates the same first row to its action and clock.
+    let tool = ChatMessage::new(ChatRole::Assistant, Vec::new())
+        .with_tool_calls(vec![ToolCall {
+            id: "call-1".to_string(),
+            name: "read_file".to_string(),
+            arguments: r#"{"path":"src/parser.rs"}"#.to_string(),
+            status: ToolCallStatus::Running,
+            result: None,
+            diff: None,
+        }])
+        .with_work_run("Read 1 file.", None, None);
+    let running = commands(
+        vec![user.clone(), tool.clone()],
+        TurnStatus::busy(
+            TurnActivity::Tool {
+                name: "read_file".to_string(),
+                arguments: r#"{"path":"src/parser.rs"}"#.to_string(),
+            },
+            Some(Duration::from_secs(6)),
+            1,
+        ),
+    );
+    let running_at = text_origin(&running, "Reading files 6s").unwrap_or_else(|| {
+        panic!(
+            "the first call updates the chain row: {:?}",
+            texts(&running)
+        )
+    });
+    assert!(
+        (running_at.y - thinking_at.y).abs() < 0.5,
+        "starting the chain does not jump the layout: Thinking at {thinking_at:?}, tool at {running_at:?}"
+    );
+    assert!(
+        !texts(&running)
+            .iter()
+            .any(|text| text == "Working…" || text == "Thinking 5s"),
+        "the updated row replaces the phase instead of stacking: {:?}",
+        texts(&running)
+    );
+
+    // Completion keeps the final chain (the same row, settled with its time).
+    let mut settled = tool;
+    if let Some(call) = settled.tool_calls.first_mut() {
+        call.status = ToolCallStatus::Finished;
+    }
+    settled.work_finished_at = Some(chrono::Utc::now().to_rfc3339());
+    let completed = commands(vec![user, settled], TurnStatus::Idle);
+    let completed_texts = texts(&completed);
+    assert!(
+        completed_texts
+            .iter()
+            .any(|text| text.starts_with("Read file")),
+        "the completed turn keeps the final chain: {completed_texts:?}"
+    );
+}
+
+/// One assistant turn that called `request_credential`, plus a short reply so
+/// the transcript has a normal row around the card.
+fn credential_request_messages(kind: &str, variable: Option<&str>) -> Vec<ChatMessage> {
+    let arguments = match variable {
+        Some(variable) => format!(
+            r#"{{"kind":"{kind}","title":"Modal Token ID","variable":"{variable}","scope":"global","description":"Modal needs this token to run the training job on a GPU. Add it once so the agent can continue."}}"#
+        ),
+        None => format!(
+            r#"{{"kind":"{kind}","title":"GitHub","description":"Access and clone GitHub repositories in remote projects. Connect your account to continue."}}"#
+        ),
+    };
+    let request = crate::elements::ToolCall {
+        id: "req-1".to_string(),
+        name: "request_credential".to_string(),
+        arguments,
+        status: goble_core::harness::ToolCallStatus::Finished,
+        result: Some("A credential request card is now shown in the conversation.".to_string()),
+        diff: None,
+    };
+    vec![
+        ChatMessage::new(ChatRole::User, vec![ChatFragment::text("Run the job.")]),
+        ChatMessage::new(ChatRole::Assistant, Vec::new()).with_tool_calls(vec![request]),
+    ]
+}
+
+fn card_border(commands: &[crate::render::RenderCommand]) -> crate::geometry::RectF {
+    commands
+        .iter()
+        .filter_map(|command| match command {
+            crate::render::RenderCommand::StrokeRect {
+                rect,
+                corner_radius,
+                ..
+            } if (*corner_radius - 12.0).abs() < 0.1 => Some(*rect),
+            _ => None,
+        })
+        .max_by(|a, b| (a.width() * a.height()).total_cmp(&(b.width() * b.height())))
+        .expect("the credential card has a 12 pt border")
+}
+
+#[test]
+fn a_credential_request_is_an_inline_left_aligned_card_not_the_chat_width() {
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+
+    let app = AppContext::default();
+    let messages = credential_request_messages("environment_variable", Some("MODAL_TOKEN_ID"));
+    let mut view = ChatView::new()
+        .without_composer()
+        .with_messages(messages)
+        .finish();
+    let commands = render_element(&mut view, vec2f(900.0, 620.0), &app);
+    let texts: Vec<&str> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    for expected in [
+        "Modal Token ID",
+        "Environment Variable · $MODAL_TOKEN_ID · Global",
+        "Add env secret",
+    ] {
+        assert!(
+            texts.iter().any(|text| *text == expected),
+            "draws {expected:?}: {texts:?}"
+        );
+    }
+    assert!(
+        !texts
+            .iter()
+            .any(|text| text.starts_with("Request Credential")
+                || text.contains("request_credential")),
+        "the request tool call is the card's data, not a second tool row: {texts:?}"
+    );
+    let card = card_border(&commands);
+    assert!(
+        card.width() <= crate::elements::CREDENTIAL_CARD_MAX_WIDTH + 0.5,
+        "the card is capped at the reference width: {card:?}"
+    );
+    assert!(
+        card.width() < 900.0 * 0.8,
+        "the card never stretches to the chat width: {card:?}"
+    );
+    assert!(
+        card.min_x() < 40.0,
+        "the card is left aligned in the transcript: {card:?}"
+    );
+}
+
+#[test]
+fn a_narrow_transcript_keeps_the_card_inside_its_lane() {
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+
+    let app = AppContext::default();
+    let messages = credential_request_messages("environment_variable", Some("MODAL_TOKEN_ID"));
+    let mut view = ChatView::new()
+        .without_composer()
+        .with_messages(messages)
+        .finish();
+    let commands = render_element(&mut view, vec2f(380.0, 620.0), &app);
+    let card = card_border(&commands);
+    assert!(
+        card.width() <= 350.5,
+        "a narrow chat keeps the card inside the lane: {card:?}"
+    );
+    let texts: Vec<&str> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts.iter().any(|text| *text == "Add env secret"),
+        "the narrow card keeps its action: {texts:?}"
+    );
+}
+
+#[test]
+fn stored_credentials_switch_the_card_to_its_done_state() {
+    use crate::elements::CredentialEnvironment;
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+
+    let app = AppContext::default();
+    let env_messages = credential_request_messages("environment_variable", Some("MODAL_TOKEN_ID"));
+    let mut env_view = ChatView::new()
+        .without_composer()
+        .with_messages(env_messages)
+        .with_credential_environment(CredentialEnvironment::new(["MODAL_TOKEN_ID"], false))
+        .finish();
+    let env_commands = render_element(&mut env_view, vec2f(760.0, 620.0), &app);
+    let env_texts: Vec<&str> = env_commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        env_texts.iter().any(|text| *text == "Added"),
+        "the env card shows Added: {env_texts:?}"
+    );
+    assert!(
+        !env_texts.iter().any(|text| *text == "Add env secret"),
+        "the env card stops requesting: {env_texts:?}"
+    );
+
+    let github_messages = credential_request_messages("github", None);
+    let mut github_view = ChatView::new()
+        .without_composer()
+        .with_messages(github_messages)
+        .with_credential_environment(CredentialEnvironment::new(Vec::<String>::new(), true))
+        .finish();
+    let github_commands = render_element(&mut github_view, vec2f(760.0, 620.0), &app);
+    let github_texts: Vec<&str> = github_commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        github_texts.iter().any(|text| *text == "Added"),
+        "the GitHub card shows Added: {github_texts:?}"
+    );
+    assert!(
+        github_texts.iter().any(|text| *text == "GitHub"),
+        "the GitHub card keeps its title: {github_texts:?}"
+    );
+}
+
+#[test]
+fn tab_focuses_a_credential_card_and_enter_opens_its_flow() {
+    use crate::elements::{CredentialAction, CredentialScope};
+    use crate::event::ModifiersState;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let app = AppContext::default();
+    let focus = Rc::new(RefCell::new(None));
+    let seen: Rc<RefCell<Vec<CredentialAction>>> = Rc::new(RefCell::new(Vec::new()));
+    let seen_clone = seen.clone();
+    let mut view = ChatView::new()
+        .without_composer()
+        .with_messages(credential_request_messages(
+            "environment_variable",
+            Some("MODAL_TOKEN_ID"),
+        ))
+        .with_credential_focus(focus.clone())
+        .with_on_credential_action(move |action| seen_clone.borrow_mut().push(action));
+    let mut ctx = crate::elements::EventContext::default();
+    let tab = DispatchedEvent::KeyDown {
+        key: "Tab".to_string(),
+        modifiers: ModifiersState::none(),
+    };
+    assert!(view.dispatch_event(&tab, &mut ctx, &app));
+    assert_eq!(*focus.borrow(), Some("req-1".to_string()));
+    let enter = DispatchedEvent::KeyDown {
+        key: "Enter".to_string(),
+        modifiers: ModifiersState::none(),
+    };
+    assert!(view.dispatch_event(&enter, &mut ctx, &app));
+    assert_eq!(
+        *seen.borrow(),
+        vec![CredentialAction::AddEnvironmentSecret {
+            variable: Some("MODAL_TOKEN_ID".to_string()),
+            title: "Modal Token ID".to_string(),
+            scope: CredentialScope::Global,
+        }]
+    );
 }

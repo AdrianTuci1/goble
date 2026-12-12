@@ -116,8 +116,8 @@ fn every_chat_surface_draws_dsh_type() {
         "the user's row carries no prompt marker any more"
     );
 
-    // Reasoning: a 13 / 24 regular disclosure row over a 13 / 20 body, both in
-    // the quiet ink and the prose family (no mono, no bold).
+    // Reasoning: the chat never draws a thinking title, body or summary, so
+    // there is no reasoning type to measure at all.
     let mut bubble = ChatMessageBubble::new(
         ChatRole::Assistant,
         vec![ChatFragment::reasoning(
@@ -128,25 +128,12 @@ fn every_chat_surface_draws_dsh_type() {
         )],
     );
     let commands = paint_bubble(&mut bubble, &app);
-    let (size, line, color, weight, run_family) = runmatching(&commands, "Thought");
-    approx("reasoning title size", size, 13.0);
-    approx("reasoning title line", line, chat_typography::ROW_LH);
-    assert_eq!(color, app.theme.color(ColorToken::Muted), "reasoning ink");
-    assert_eq!(weight, FontWeight::Regular, "the reasoning row is not bold");
-    assert_eq!(run_family, family, "the reasoning row is prose, not mono");
-
-    let expanded = Rc::new(RefCell::new(HashMap::new()));
-    let mut open = ChatMessageBubble::new(
-        ChatRole::Assistant,
-        vec![ChatFragment::reasoning("c1:0", "done", "weighing it", true)],
-    )
-    .with_reasoning_expanded(expanded.clone());
-    expanded.borrow_mut().insert("c1:0".to_string(), true);
-    let commands = paint_bubble(&mut open, &app);
-    let (size, line, _color, _weight, run_family) = runmatching(&commands, "weighing");
-    approx("reasoning body size", size, 13.0);
-    approx("reasoning body line", line, chat_typography::ROW_TIGHT_LH);
-    assert_eq!(run_family, family);
+    assert!(
+        !commands
+            .iter()
+            .any(|command| matches!(command, RenderCommand::DrawText { .. })),
+        "reasoning draws no text in the transcript: {commands:?}"
+    );
 
     // A notice: one 13 / 24 quiet line.
     let (commands, _) = fragments_commands(
@@ -797,40 +784,20 @@ fn the_tool_body_card_sits_four_px_under_its_row() {
     );
 }
 
-/// The reasoning disclosure title brightens from the quiet ink to the primary
-/// ink while the pointer is over it — the hover swap DSH's row has.
+/// The reasoning row has no title to hover because no reasoning text reaches
+/// the transcript in any phase.
 #[test]
-fn the_reasoning_title_has_hover_ink() {
+fn reasoning_never_draws_a_hoverable_title() {
     let app = AppContext::default();
     let mut bubble = ChatMessageBubble::new(
         ChatRole::Assistant,
         vec![ChatFragment::reasoning("c1:0", "done", "weighing it", true)],
     );
-    let resting = paint_bubble(&mut bubble, &app);
-    let resting_title = resting
-        .iter()
-        .find_map(|command| match command {
-            RenderCommand::DrawText { text, color, .. } if text == "Thought" => Some(*color),
-            _ => None,
-        })
-        .expect("the reasoning title is drawn");
-    assert_eq!(
-        resting_title,
-        app.theme.color(ColorToken::Muted),
-        "a resting reasoning row reads quiet"
-    );
-
-    let hovered = paint_with_pointer_over(&mut bubble, &app, "Thought");
-    let hovered_title = hovered
-        .iter()
-        .find_map(|command| match command {
-            RenderCommand::DrawText { text, color, .. } if text == "Thought" => Some(*color),
-            _ => None,
-        })
-        .expect("the hovered reasoning title is drawn");
-    assert_eq!(
-        hovered_title,
-        app.theme.color(ColorToken::Text),
-        "the reasoning title brightens under the pointer"
+    let commands = paint_bubble(&mut bubble, &app);
+    assert!(
+        !commands
+            .iter()
+            .any(|command| matches!(command, RenderCommand::DrawText { .. })),
+        "reasoning never paints a hoverable title: {commands:?}"
     );
 }

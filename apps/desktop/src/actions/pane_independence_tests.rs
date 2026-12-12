@@ -598,6 +598,50 @@ fn new_conversation_opens_a_tab_named_by_its_conversation() {
     );
 }
 
+/// 1745: a subject typed into the New conversation row names the conversation;
+/// it does not bind the new conversation to the medium's default project
+/// directory. The persisted workspace stays the home fallback, so the sidebar
+/// groups the row under Conversations, never under a project.
+#[test]
+fn a_typed_subject_keeps_a_new_conversation_in_the_no_project_group() {
+    let (desktop, _dir) = desktop_state();
+    let (state, actions, _media) = build(&desktop);
+    state.borrow_mut().new_conversation_draft = "Plan the sidebar grouping".to_string();
+
+    (actions.on_create_submit.borrow_mut())();
+
+    let conversation = state
+        .borrow()
+        .pane_conversation_id(state.borrow().active_pane_id)
+        .expect("the new tab owns a conversation");
+    assert_eq!(
+        desktop
+            .get_chat(&conversation)
+            .and_then(|chat| chat.working_dir),
+        Some(crate::state::home_workspace_path()),
+        "a no-project conversation starts in the home fallback, not a default project"
+    );
+    desktop
+        .add_chat_message(&conversation, "assistant", "Grouped.")
+        .expect("the agent's reply");
+
+    let mut state = state.borrow_mut();
+    state.refresh_conversations(&desktop);
+    let entry = state
+        .conversations
+        .iter()
+        .find(|entry| entry.id == conversation)
+        .expect("the answered conversation is listed");
+    assert_eq!(
+        entry.name, "Plan the sidebar grouping",
+        "the typed subject names the conversation"
+    );
+    assert_eq!(
+        entry.folder, "Conversations",
+        "no project means the loose Conversations group, not a project or General"
+    );
+}
+
 #[test]
 fn closing_a_space_removes_its_sessions_and_reindexes_active() {
     let (desktop, _dir) = desktop_state();

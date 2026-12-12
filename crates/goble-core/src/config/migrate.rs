@@ -89,6 +89,11 @@ impl GobleConfig {
                 max_completion_tokens: None,
                 context_window: None,
                 hidden: (!model.enabled).then_some(true),
+                provider: Some(model.provider.clone())
+                    .filter(|provider| !provider.trim().is_empty()),
+                protocol: None,
+                input_types: None,
+                order: None,
             };
             self.model.insert(slug.clone(), entry);
             if legacy.default_model == model.id

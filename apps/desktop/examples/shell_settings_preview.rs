@@ -6,7 +6,9 @@
 #[path = "../../../crates/goble-ui/examples/composer_preview/raster.rs"]
 mod raster;
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use goble_app::root_view::RootView;
@@ -85,6 +87,133 @@ fn seed(state: &mut UiState, desktop: &DesktopState) {
     );
 }
 
+/// HK/HL: the live Overview fixture. Every conditional section gets real
+/// content, with names long enough to prove the one-line ellipsis; the empty
+/// variant leaves Workflows and Background Tasks out entirely.
+fn seed_overview_showcase(state: &mut UiState, include_workflows: bool, include_tasks: bool) {
+    state.right_sidebar_open = true;
+    state.side_tabs = vec![goble_app::state::SideTabKind::Overview];
+    state.active_side_tab = 0;
+    state.global_search_focused = false;
+    state.ensure_pane_controls();
+    state.workflows = if include_workflows {
+        vec![goble_app::ui::WorkflowEntry {
+            id: "wf-overview-1".to_string(),
+            name: "Nightly reliability digest and deployment gate".to_string(),
+            description: "Reviewed incidents and release evidence.".to_string(),
+            steps: Vec::new(),
+            trigger: "manual".to_string(),
+            enabled: true,
+            created_at: "today".to_string(),
+        }]
+    } else {
+        Vec::new()
+    };
+    let active = state.active_pane_id;
+    {
+        let runtime = state.pane_runtime.entry(active).or_default();
+        runtime.sub_agents.insert(
+            "overview-child-1".to_string(),
+            goble_app::state::SubAgentRecord {
+                parent_call_id: "call-overview".to_string(),
+                row: goble_ui::SubAgentRow {
+                    child_id: "overview-child-1".to_string(),
+                    subagent_type: "reviewer".to_string(),
+                    description:
+                        "Audit the desktop Overview card geometry, rules and one-line labels"
+                            .to_string(),
+                    status: goble_ui::SubAgentRowStatus::Running,
+                    activity: "reading chrome.rs".to_string(),
+                    elapsed: std::time::Duration::from_secs(4),
+                    turns: 1,
+                    tool_calls: 2,
+                    tokens: 300,
+                    outcome: None,
+                    background: true,
+                },
+            },
+        );
+        runtime.in_flight_tools.clear();
+        if include_tasks {
+            for (index, command) in [
+                "Render the Overview with every live section, with very long artifact names and the one-line ellipsis",
+                "Check the side panel artefacts, side questions and background tasks simultaneously with the desktop build",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let id = format!("overview-showcase-task-{index}");
+                runtime.in_flight_tools.insert(
+                    id.clone(),
+                    goble_ui::ToolCall {
+                        id,
+                        name: "Shell".to_string(),
+                        arguments: format!("{{\"command\":\"{command}\"}}"),
+                        status: goble_core::harness::ToolCallStatus::Running,
+                        result: None,
+                        diff: None,
+                    },
+                );
+            }
+        }
+    }
+    {
+        let side = state
+            .pane_runtime
+            .entry(goble_app::state::SIDE_AGENT_PANE_ID)
+            .or_default();
+        side.messages.clear();
+        for question in [
+            "How do I reconcile the desktop workspace state after a failed remote deployment while keeping the local draft intact?",
+            "Which side questions and background tasks belong in the Overview when the panel is narrow?",
+        ] {
+            side.messages.push(goble_ui::ChatMessage::new(
+                goble_ui::ChatRole::User,
+                vec![goble_ui::ChatFragment::text(question)],
+            ));
+            side.messages.push(goble_ui::ChatMessage::new(
+                goble_ui::ChatRole::Assistant,
+                vec![goble_ui::ChatFragment::text("Here is the answer.")],
+            ));
+        }
+    }
+    state.selected_id = Some("overview-showcase-artifacts".to_string());
+    state
+        .pane_sessions
+        .entry(active)
+        .or_default()
+        .conversation_id = "overview-showcase-artifacts".to_string();
+    state.conversation_artifacts.insert(
+        "overview-showcase-artifacts".to_string(),
+        vec![
+            goble_app::state::Artifact {
+                path: "/tmp/overview/q4-reliability.md".to_string(),
+                display_path: ".goble/q4-reliability.md".to_string(),
+                conversation_id: "overview-showcase-artifacts".to_string(),
+                title: "Q4 reliability review: incident timelines, mitigation notes and the deployment gate checklist for the desktop redesign".to_string(),
+                preview: "The long document name must stay on one line.".to_string(),
+                created_at: "2026-12-01T10:00:00Z".to_string(),
+                updated_at: "2026-12-01T10:30:00Z".to_string(),
+                source: goble_app::state::ArtifactSource::Workspace,
+                plan: None,
+                message_id: None,
+            },
+            goble_app::state::Artifact {
+                path: "/tmp/overview/failover.md".to_string(),
+                display_path: ".goble/failover.md".to_string(),
+                conversation_id: "overview-showcase-artifacts".to_string(),
+                title: "Cross-region failover rehearsal — validation matrix for primary and secondary promotion, rollback boundaries and operator notes".to_string(),
+                preview: "A second long document name.".to_string(),
+                created_at: "2026-12-01T10:00:00Z".to_string(),
+                updated_at: "2026-12-01T10:30:00Z".to_string(),
+                source: goble_app::state::ArtifactSource::Workspace,
+                plan: None,
+                message_id: None,
+            },
+        ],
+    );
+}
+
 fn main() -> anyhow::Result<()> {
     // A private output root keeps another lane's concurrent preview run from
     // overwriting this one's PNGs in the shared /tmp/goble-work/out.
@@ -97,6 +226,14 @@ fn main() -> anyhow::Result<()> {
         .canonicalize()?;
     let assets = raster::PreviewAssets::load(&assets_dir)?;
     let repo = tempfile::tempdir()?;
+    // The settings file links read a real settings editor. The other scenes
+    // render the settings sheet from its cached defaults, but a link preview
+    // needs DesktopState to resolve the same `config.toml` the page names.
+    let preview_config = repo.path().join("config.toml");
+    std::fs::write(
+        &preview_config,
+        "[app]\nfriendly_name = \"Ada\"\ntelemetry = false\n\n[theme]\ndark = true\n",
+    )?;
     // A deterministic git working tree for the split Review previews: one
     // committed file changed on disk, so the panel shows real git output.
     let review_repo = tempfile::tempdir()?;
@@ -193,6 +330,60 @@ fn main() -> anyhow::Result<()> {
             ),
             (
                 "overview-popover",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "overview-menu-populated",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "overview-menu-hover",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "overview-menu-empty-section",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "overview-side-panel-rich",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "overview-side-panel-expanded",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "overview-side-panel-collapsed",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "overview-side-panel-empty-workflows",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "overview-parity",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "overview-headers",
                 vec2f(1600.0, 1000.0),
                 false,
                 SettingsCategory::General,
@@ -653,6 +844,20 @@ fn main() -> anyhow::Result<()> {
                 true,
                 SettingsCategory::General,
             ),
+            // HF: Environment directly above Models, About last, and the two
+            // selected rows in dark+light (the outer theme loop provides both).
+            (
+                "settings-order-environment",
+                vec2f(1600.0, 1000.0),
+                true,
+                SettingsCategory::Secrets,
+            ),
+            (
+                "settings-order-models",
+                vec2f(1600.0, 1000.0),
+                true,
+                SettingsCategory::Providers,
+            ),
             // TODO 1067-1070: the Interface Layout cards in both selected
             // states (dark+light come from the outer theme loop).
             (
@@ -697,11 +902,35 @@ fn main() -> anyhow::Result<()> {
                 true,
                 SettingsCategory::Connectors,
             ),
+            // IE (1762-1764): a file link opened from Settings lands in the
+            // side panel's file tab. The three scenes are no panel, an open
+            // panel (with another tab already up), and an existing split that
+            // must stay exactly as it is.
+            (
+                "settings-file-no-panel",
+                vec2f(1600.0, 1000.0),
+                true,
+                SettingsCategory::General,
+            ),
+            (
+                "settings-file-panel-open",
+                vec2f(1600.0, 1000.0),
+                true,
+                SettingsCategory::Advanced,
+            ),
+            (
+                "settings-file-split",
+                vec2f(1600.0, 1000.0),
+                true,
+                SettingsCategory::General,
+            ),
+            // A long page for the scroll evidence. Environment is the longest
+            // page the rail still lists; Updates/Advanced are no longer rows.
             (
                 "settings-long",
                 vec2f(1600.0, 1000.0),
                 true,
-                SettingsCategory::Advanced,
+                SettingsCategory::Secrets,
             ),
             (
                 "settings-shortcuts-record",
@@ -848,6 +1077,24 @@ fn main() -> anyhow::Result<()> {
                 SettingsCategory::General,
             ),
             (
+                "split-right",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "split-right-closed",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "more-split",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
                 "floating-file",
                 vec2f(1600.0, 1000.0),
                 false,
@@ -886,6 +1133,9 @@ fn main() -> anyhow::Result<()> {
                 Store::open_in_memory()?,
                 ThreadStore::new(repo.path())?,
             ));
+            if name.starts_with("settings-file-") {
+                desktop.set_config_path(preview_config.clone());
+            }
             let view = RootView::new(&app, &desktop, None);
             let state = view.state_rc();
             {
@@ -960,6 +1210,76 @@ fn main() -> anyhow::Result<()> {
                                     "user@goble ~ % echo lower\r\nlower\r\nuser@goble ~ % ",
                                 ),
                             );
+                        }
+                    }
+                }
+                if name == "split-right" || name == "split-right-closed" || name == "more-split" {
+                    // The state More → Split right leaves: the side panel is
+                    // replaced by a second pane, both flush on the 1 px seam.
+                    let space_index = s.active_space;
+                    let pane = s.active_pane_id;
+                    let mut next = s.next_pane_id;
+                    let kind = if name == "more-split" {
+                        // The post-More split opens a shell-backed pane, like
+                        // the real Split right action does.
+                        goble_app::state::PaneKind::Terminal
+                    } else {
+                        goble_app::state::PaneKind::Chat
+                    };
+                    let second = s.spaces.get_mut(space_index).and_then(|space| {
+                        space.split_with_kind(
+                            pane,
+                            goble_app::ui::SplitDir::Horizontal,
+                            &mut next,
+                            kind,
+                        )
+                    });
+                    if let Some(second) = second {
+                        s.next_pane_id = next;
+                        s.right_sidebar_open = false;
+                        s.side_panel_maximized = false;
+                        s.side_panel_anim = None;
+                        if name == "more-split" {
+                            // The exact post-More state: the new pane is an
+                            // empty conversation, so the replaced panel leaves
+                            // an X-only general topbar with the two pane Xs.
+                            s.focus_pane(second);
+                            s.selected_id = None;
+                            s.terminal.borrow_mut().sessions.insert(
+                                second,
+                                goble_app::terminal::TerminalSession::preview_screen(
+                                    "user@goble ~ % git status\r\nOn branch feat/desktop-redesign\r\nnothing to commit\r\nuser@goble ~ % ",
+                                ),
+                            );
+                        } else {
+                            s.conversations.push(ConversationEntry::new(
+                                "split-right-2",
+                                "Parallel investigation",
+                                "Compare the two pane layouts.",
+                                "now",
+                            ));
+                            s.pane_sessions.entry(second).or_default().conversation_id =
+                                "split-right-2".to_string();
+                            s.pane_runtime.entry(second).or_default().messages = vec![
+                                ChatMessage::new(
+                                    ChatRole::User,
+                                    vec![ChatFragment::text(
+                                        "Keep this topic in the secondary pane.",
+                                    )],
+                                ),
+                                ChatMessage::from_markdown(
+                                    ChatRole::Assistant,
+                                    "Working beside the first pane.\n\n- The panes meet on one 1 px seam\n- Each pane owns its topbar X\n",
+                                ),
+                            ];
+                            if name == "split-right" {
+                                s.focus_pane(second);
+                                s.selected_id = Some("split-right-2".to_string());
+                            } else {
+                                s.close_pane(second, None);
+                                s.focus_pane(pane);
+                                s.selected_id = Some("spot-1".to_string());
+                            }
                         }
                     }
                 }
@@ -1639,8 +1959,81 @@ fn main() -> anyhow::Result<()> {
                     *s.settings.color_preview.borrow_mut() =
                         Some((0, goble_ui::color::ColorU::new(42, 156, 218, 255)));
                 }
+                if name == "settings-file-panel-open" {
+                    // A panel is already up with another surface; the Settings
+                    // file link must add/select its file tab, not replace it.
+                    s.right_sidebar_open = true;
+                    s.side_tabs = vec![goble_app::state::SideTabKind::Agent];
+                    s.active_side_tab = 0;
+                }
+                if name == "settings-file-split" {
+                    // An existing split-right: the Settings file link must not
+                    // replace, close or re-ratio it.
+                    let space_index = s.active_space;
+                    let pane = s.active_pane_id;
+                    let mut next = s.next_pane_id;
+                    if let Some(space) = s.spaces.get_mut(space_index) {
+                        if let Some(second) = space.split_with_kind(
+                            pane,
+                            goble_app::ui::SplitDir::Horizontal,
+                            &mut next,
+                            goble_app::state::PaneKind::Terminal,
+                        ) {
+                            s.next_pane_id = next;
+                            s.focus_pane(second);
+                            s.terminal.borrow_mut().sessions.insert(
+                                second,
+                                goble_app::terminal::TerminalSession::preview_screen(
+                                    "user@goble ~ % echo split-kept\r\nsplit-kept\r\nuser@goble ~ % ",
+                                ),
+                            );
+                        }
+                    }
+                }
                 if name == "overview-popover" {
                     s.right_sidebar_open = true;
+                    *s.chrome_overview_open.borrow_mut() = true;
+                }
+                if name == "overview-menu-populated"
+                    || name == "overview-menu-hover"
+                    || name == "overview-menu-empty-section"
+                {
+                    s.right_sidebar_open = true;
+                    *s.chrome_overview_open.borrow_mut() = true;
+                    let all = name != "overview-menu-empty-section";
+                    seed_overview_showcase(&mut s, all, all);
+                }
+                if name == "overview-side-panel-rich"
+                    || name == "overview-side-panel-expanded"
+                    || name == "overview-side-panel-collapsed"
+                {
+                    seed_overview_showcase(&mut s, true, true);
+                }
+                if name == "overview-side-panel-collapsed" {
+                    // HQ: all five headers folded, so the frame proves each one
+                    // still draws its title, chevron and count while the body
+                    // is gone.
+                    for key in [
+                        "chrome.overview.workflows",
+                        "chrome.overview.subagents",
+                        "chrome.overview.artifacts",
+                        "chrome.overview.side-questions",
+                        "chrome.overview.background-tasks",
+                    ] {
+                        s.collapsed_sections.insert(key.to_string());
+                    }
+                }
+                if name == "overview-side-panel-empty-workflows" {
+                    // HQ: Workflows gets no seed and must be omitted entirely;
+                    // the other four sections stay populated.
+                    seed_overview_showcase(&mut s, false, true);
+                }
+                if name == "overview-parity" || name == "overview-headers" {
+                    // HM/HN: the same five sections in BOTH surfaces at once,
+                    // so the frame shows the popover and the side panel side by
+                    // side on one type/spacing rhythm and the same header order
+                    // (text, chevron, count chip).
+                    seed_overview_showcase(&mut s, true, true);
                     *s.chrome_overview_open.borrow_mut() = true;
                 }
                 if name == "overview-live" || name.starts_with("overview-cards") {
@@ -2132,6 +2525,22 @@ fn main() -> anyhow::Result<()> {
                     }
                 }
             }
+            if name.starts_with("settings-file-") {
+                // Drive the real Settings dispatch, exactly as the page's "Open
+                // file" row does, then close the sheet so the resulting side
+                // panel (and the untouched split) are visible in the shot.
+                let settings_actions = goble_app::actions::settings_actions::make_settings_actions(
+                    Rc::clone(&state),
+                    Some(Arc::clone(&desktop)),
+                    Rc::new(RefCell::new(goble_app::media::MediaState::mock())),
+                );
+                (settings_actions.dispatch.borrow_mut())(
+                    goble_app::ui::settings::SettingsAction::OpenFile(
+                        goble_core::config::ConfigFile::Config,
+                    ),
+                );
+                state.borrow_mut().settings_overlay_open = false;
+            }
             let mut root: Box<dyn Element> = Box::new(view);
             let path = dir.join(format!("{name}-{label}.png"));
             // Two frames: the snapshot's window size settles on the first.
@@ -2284,6 +2693,34 @@ fn main() -> anyhow::Result<()> {
                         size.y,
                         1.0,
                         origin + vec2f(20.0, 6.0),
+                        None,
+                        &path,
+                    );
+                }
+            }
+            if name == "overview-menu-hover" {
+                // HK: rest the pointer on the popover's Workflows title. The
+                // shot shows the muted title turning to normal ink, with no
+                // band and with the other section titles still muted.
+                let commands = raster::render_commands(&mut root, size, &app);
+                let title = commands
+                    .iter()
+                    .filter_map(|command| match command {
+                        RenderCommand::DrawText { text, origin, .. } if text == "Workflows" => {
+                            Some(*origin)
+                        }
+                        _ => None,
+                    })
+                    .last();
+                if let Some(origin) = title {
+                    let _ = raster::render_element_to_png_at(
+                        &assets,
+                        &app,
+                        &mut root,
+                        size.x,
+                        size.y,
+                        2.0,
+                        origin + vec2f(10.0, 6.0),
                         None,
                         &path,
                     );
@@ -2534,6 +2971,7 @@ fn main() -> anyhow::Result<()> {
                 && name != "conversation-title-hover"
                 && name != "new-conversation-hover"
                 && name != "automations-split-hover"
+                && name != "overview-menu-hover"
             {
                 // The hover shot already carries its pointer; a final
                 // pointer-free pass would overwrite the revealed X.

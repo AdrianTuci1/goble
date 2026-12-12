@@ -2,9 +2,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::elements::chat_content::{
-    ChatAction, ChatMessage, SubAgentRow, ToolDisplayMode,
-};
+use crate::elements::chat_content::{ChatAction, ChatMessage, SubAgentRow, ToolDisplayMode};
 use crate::elements::{
     AskUserUi, CommandProposalUi, Element, PanelScroll, PopupMenuItem, ScrollState, ShortcutHint,
     SlashMenuItem, TerminalFilter, TurnStatus,
@@ -221,6 +219,15 @@ impl ChatView {
         self
     }
 
+    /// Name the view that owns this transcript's rows in the shared row cache
+    /// (the app passes its pane id). The scope also selects the text recording
+    /// the cached rows paint into, so a split pane showing the same
+    /// conversation never steals the other pane's selection text.
+    pub fn with_row_cache_scope(mut self, scope: u64) -> Self {
+        self.row_cache_scope = scope;
+        self
+    }
+
     /// Set the app-owned three-state fold map for the transcript's tool calls,
     /// keyed by [`tool_fold_key`], so a fold survives the rebuild.
     pub fn with_tool_fold(
@@ -356,6 +363,15 @@ impl ChatView {
         self
     }
 
+    /// Let the MAIN chat input rest as a compact unfocused pill with just its
+    /// placeholder. This is the normal chat composer's own state, separate
+    /// from the fullscreen side panel's floating mini; focus or a non-empty
+    /// draft draws the normal card.
+    pub fn with_composer_compact_rest(mut self, enabled: bool) -> Self {
+        self.composer_compact_rest = enabled;
+        self
+    }
+
     /// Share the composer's insertion point with the host, so the beam survives
     /// the per-frame rebuild.
     pub fn with_composer_caret(mut self, caret: Rc<RefCell<usize>>) -> Self {
@@ -368,6 +384,33 @@ impl ChatView {
     /// details panel; accounting only, never a price.
     /// The changed-files card's fold, shared with the app so opening it
     /// survives the per-frame element rebuild.
+    /// Tell the transcript which credentials the host already stores, so a
+    /// request card whose value is present draws its done state (check plus
+    /// `Added`/`Connected`) and drops its request action.
+    pub fn with_credential_environment(
+        mut self,
+        environment: crate::elements::CredentialEnvironment,
+    ) -> Self {
+        self.credential_environment = environment;
+        self
+    }
+
+    /// The app's handler for an inline credential card's Add/Connect action.
+    pub fn with_on_credential_action<F: FnMut(crate::elements::CredentialAction) + 'static>(
+        mut self,
+        callback: F,
+    ) -> Self {
+        self.on_credential_action = Some(Rc::new(RefCell::new(callback)));
+        self
+    }
+
+    /// Attach the app-owned keyboard focus for credential cards. The app owns
+    /// the cell so Tab/Enter keep working across the per-frame rebuild.
+    pub fn with_credential_focus(mut self, focus: Rc<RefCell<Option<String>>>) -> Self {
+        self.credential_focus = focus;
+        self
+    }
+
     pub fn with_changed_files_open(mut self, open: Rc<RefCell<bool>>) -> Self {
         self.changed_files_open = open;
         self
@@ -832,6 +875,11 @@ impl ChatView {
                 *self.composer_proposal_selection.borrow_mut() = 0;
                 *self.composer_proposal_scroll.borrow_mut() = ScrollState::default();
                 *self.composer_proposal_editor_scroll.borrow_mut() = ScrollState::default();
+                *self.composer_proposal_editing.borrow_mut() = false;
+                *self.composer_proposal_follow_up.borrow_mut() = String::new();
+                *self.composer_proposal_follow_up_caret.borrow_mut() = 0;
+                *self.composer_proposal_follow_up_scroll.borrow_mut() = ScrollState::default();
+                *self.composer_proposal_follow_up_focused.borrow_mut() = false;
             }
         }
         self.composer_proposal = proposal;
@@ -862,6 +910,24 @@ impl ChatView {
         self.composer_proposal_draft = draft;
         self.composer_proposal_caret = caret;
         self.composer_proposal_editor_scroll = editor_scroll;
+        self
+    }
+
+    /// The app-owned decision-card editing state: whether the command block is
+    /// open, and the follow-up text/beam/viewport its No variants carry.
+    pub fn with_command_proposal_editing(
+        mut self,
+        editing: Rc<RefCell<bool>>,
+        follow_up: Rc<RefCell<String>>,
+        follow_up_caret: Rc<RefCell<usize>>,
+        follow_up_scroll: Rc<RefCell<ScrollState>>,
+        follow_up_focused: Rc<RefCell<bool>>,
+    ) -> Self {
+        self.composer_proposal_editing = editing;
+        self.composer_proposal_follow_up = follow_up;
+        self.composer_proposal_follow_up_caret = follow_up_caret;
+        self.composer_proposal_follow_up_scroll = follow_up_scroll;
+        self.composer_proposal_follow_up_focused = follow_up_focused;
         self
     }
 
@@ -898,7 +964,7 @@ impl ChatView {
 
     /// Fired with `(proposal id, decision)` when the user approves, edits or
     /// rejects a proposed command, so the host can resume the suspended turn.
-    pub fn with_on_command_decision<F: FnMut(String, CommandDecision) + 'static>(
+    pub fn with_on_command_decision<F: FnMut(crate::elements::DecisionOutcome) + 'static>(
         mut self,
         callback: F,
     ) -> Self {

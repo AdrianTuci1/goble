@@ -40,7 +40,12 @@ impl PlanStepStatus {
     /// Read a tool's status word. Unknown and absent values are pending, which
     /// is the only safe default for work that has not reported progress.
     pub fn from_wire(value: &str) -> Self {
-        match value.trim().to_ascii_lowercase().replace(['-', ' '], "_").as_str() {
+        match value
+            .trim()
+            .to_ascii_lowercase()
+            .replace(['-', ' '], "_")
+            .as_str()
+        {
             "in_progress" | "inprogress" | "active" | "running" | "started" => Self::InProgress,
             "completed" | "complete" | "done" | "finished" | "success" => Self::Done,
             _ => Self::Pending,
@@ -175,7 +180,10 @@ impl ChatPlan {
     }
 
     pub fn done_count(&self) -> usize {
-        self.steps.iter().filter(|step| step.status.is_done()).count()
+        self.steps
+            .iter()
+            .filter(|step| step.status.is_done())
+            .count()
     }
 
     pub fn active_count(&self) -> usize {
@@ -216,8 +224,8 @@ impl ChatPlan {
             object,
             &["title", "name", "summary", "explanation", "description"],
         );
-        let description = string_field(object, &["summary", "description", "explanation"])
-            .unwrap_or_default();
+        let description =
+            string_field(object, &["summary", "description", "explanation"]).unwrap_or_default();
         if let Some(array) = ["todos", "plan", "steps", "items"]
             .iter()
             .find_map(|field| object.get(*field).and_then(Value::as_array))
@@ -253,10 +261,7 @@ impl ChatPlan {
     }
 }
 
-fn string_field(
-    object: &serde_json::Map<String, Value>,
-    fields: &[&str],
-) -> Option<String> {
+fn string_field(object: &serde_json::Map<String, Value>, fields: &[&str]) -> Option<String> {
     fields.iter().find_map(|field| {
         object
             .get(*field)
@@ -442,7 +447,11 @@ mod tests {
     #[test]
     fn the_newest_plan_call_wins_and_other_tools_are_ignored() {
         let calls = vec![
-            call("p1", "update_plan", r#"{"plan":[{"step":"one","status":"pending"}]}"#),
+            call(
+                "p1",
+                "update_plan",
+                r#"{"plan":[{"step":"one","status":"pending"}]}"#,
+            ),
             call("read", "read_file", r#"{"path":"src/lib.rs"}"#),
             call(
                 "p2",
@@ -456,6 +465,44 @@ mod tests {
         assert!(ChatPlan::from_tool_calls(&calls[1..2]).is_none());
     }
 
+    /// A plan run is the same list rewritten in place: the first call starts
+    /// it, the next marks the current step active, and the last settles every
+    /// step done. The card reads each rewrite as live progress.
+    #[test]
+    fn a_plan_run_transitions_pending_active_done() {
+        let steps = |statuses: &[&str]| {
+            let items: Vec<String> = statuses
+                .iter()
+                .zip(["Record", "Render", "Test"])
+                .map(|(status, step)| format!(r#"{{"step":"{step}","status":"{status}"}}"#))
+                .collect();
+            call(
+                "p-run",
+                "update_plan",
+                &format!(r#"{{"plan":[{}]}}"#, items.join(",")),
+            )
+        };
+        let plan = ChatPlan::from_tool_call(&steps(&["pending", "pending", "pending"]))
+            .expect("the starting plan");
+        assert_eq!(plan.active_count(), 0);
+        assert_eq!(plan.progress(), "0/3 · Pending");
+
+        let plan = ChatPlan::from_tool_call(&steps(&["in_progress", "pending", "pending"]))
+            .expect("the active plan");
+        assert_eq!(plan.active_count(), 1);
+        assert_eq!(plan.progress(), "0/3 · In progress");
+
+        let plan = ChatPlan::from_tool_call(&steps(&["completed", "in_progress", "pending"]))
+            .expect("the advancing plan");
+        assert_eq!(plan.done_count(), 1);
+        assert_eq!(plan.progress(), "1/3 · In progress");
+
+        let plan = ChatPlan::from_tool_call(&steps(&["completed", "completed", "completed"]))
+            .expect("the finished plan");
+        assert_eq!(plan.progress(), "3/3 · Done");
+        assert!(plan.steps.iter().all(|step| step.status.is_done()));
+    }
+
     #[test]
     fn a_namespaced_plan_tool_is_still_a_plan() {
         assert!(ChatPlan::is_plan_tool("mcp__plan__update_plan"));
@@ -467,8 +514,10 @@ mod tests {
     fn a_malformed_or_empty_plan_yields_no_card() {
         assert!(ChatPlan::from_tool_call(&call("p", "update_plan", "not json")).is_none());
         assert!(ChatPlan::from_tool_call(&call("p", "update_plan", r#"{"plan":[]}"#)).is_none());
-        assert!(ChatPlan::from_tool_call(&call("p", "read_file", r#"{"plan":[{"step":"x"}]}"#))
-            .is_none());
+        assert!(
+            ChatPlan::from_tool_call(&call("p", "read_file", r#"{"plan":[{"step":"x"}]}"#))
+                .is_none()
+        );
     }
 
     #[test]

@@ -15,6 +15,7 @@ const HARNESS_BASE_PROMPT: &str = r#"You are an assistant that controls a local 
 You can create/update agents, workflows and teams, run shell commands, read/write files, search the store, deploy agents/workflows to workers, schedule workflows, and check execution status.
 Use memory_write to record goals, decisions, constraints and progress into an agent's persistent memory; use memory_read to review what an agent already knows. Memory survives conversation summarization.
 Only call a tool when the user explicitly asks for an action you can perform with a tool.
+For work with more than one real step, call update_plan with the complete ordered checklist before starting: keep the current step in_progress and mark steps completed as they finish, so the plan card shows live progress.
 If no tool is needed, reply conversationally.
 Ask clarifying questions in normal prose by default. Call ask_user ONLY when you genuinely need the user to choose between two or more concrete, mutually exclusive options that block progress, and put those options in quick_replies. Do not turn every clarification into a question card or a numbered picker; a short prose question is the expected form.
 There is a user guide for this product at ~/.goble/docs/user-guide. For questions about how to set up or use Goble (credentials, workspaces, principals, remote/self-as-worker access, reaching this machine from the mobile app via Tailscale), call the user_guide tool to look up the relevant topic before answering.
@@ -164,6 +165,22 @@ pub(crate) fn harness_tool_definitions() -> Vec<ToolDefinition> {
             }),
         },
         ToolDefinition {
+            name: "request_credential".to_string(),
+            description: "Ask the user for a credential the task needs. Use kind `environment_variable` with `variable` for an environment variable (e.g. MODAL_TOKEN_ID), or kind `github` to request repository access. The app draws an inline card that opens the add/connect flow; the turn continues with the call's result, so do not call this again for the same key in the same conversation. Never ask for the secret value in prose.".to_string(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "kind": { "type": "string", "enum": ["environment_variable", "github"] },
+                    "title": { "type": "string", "description": "Short card title, e.g. `Modal Token ID` or `GitHub`." },
+                    "variable": { "type": "string", "description": "Environment variable name for kind=environment_variable, e.g. MODAL_TOKEN_ID." },
+                    "scope": { "type": "string", "enum": ["global", "project"], "description": "Where the variable belongs; defaults to global." },
+                    "project": { "type": "string", "description": "Project/environment group name when scope=project." },
+                    "description": { "type": "string", "description": "One or two sentences telling the user why this is needed." }
+                },
+                "required": ["kind"]
+            }),
+        },
+        ToolDefinition {
             name: "principals".to_string(),
             description: "List every principal with access to this workspace, their kind/name and the grants (grant:scope) each holds.".to_string(),
             parameters: serde_json::json!({
@@ -239,6 +256,41 @@ pub(crate) fn harness_tool_definitions() -> Vec<ToolDefinition> {
                     "execution_id": { "type": "string" }
                 },
                 "required": ["execution_id"]
+            }),
+        },
+        ToolDefinition {
+            name: "update_plan".to_string(),
+            description: "Record or advance the task plan for this turn. Pass the complete ordered list every time: finished steps as `completed`, the step being worked on as `in_progress`, and the steps still ahead as `pending`. The chat plan card and its progress are driven by these calls, so update the list as each step starts and finishes instead of only planning once.".to_string(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "explanation": { "type": "string", "description": "One line naming why the plan changed." },
+                    "plan": {
+                        "type": "array",
+                        "description": "The complete ordered plan. Replacing the list replaces the card.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "step": { "type": "string", "description": "The step, stated as an action." },
+                                "status": { "type": "string", "enum": ["pending", "in_progress", "completed"] }
+                            },
+                            "required": ["step", "status"]
+                        }
+                    },
+                    "todos": {
+                        "type": "array",
+                        "description": "Alias for `plan`, accepted for harnesses that spell the list `todos`.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "content": { "type": "string" },
+                                "status": { "type": "string", "enum": ["pending", "in_progress", "completed"] }
+                            },
+                            "required": ["content", "status"]
+                        }
+                    }
+                },
+                "required": ["plan"]
             }),
         },
         ToolDefinition {

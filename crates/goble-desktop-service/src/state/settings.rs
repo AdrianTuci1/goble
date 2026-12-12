@@ -69,10 +69,9 @@ impl DesktopState {
     /// Persist the exact thinking level the composer picked for `chat_id`, so
     /// the next turn and the reopened tray read the same level the user chose.
     pub fn set_chat_thinking_level(&self, chat_id: &str, level: &str) -> anyhow::Result<()> {
-        self.store.lock().set_setting(
-            &format!("chat.{chat_id}.thinking"),
-            level.trim(),
-        )?;
+        self.store
+            .lock()
+            .set_setting(&format!("chat.{chat_id}.thinking"), level.trim())?;
         Ok(())
     }
 
@@ -125,6 +124,28 @@ impl DesktopState {
         self.store
             .lock()
             .set_setting("approval_mode", mode.trim())?;
+        Ok(())
+    }
+
+    /// The programs a prior "always allow" decision put in the app-wide
+    /// policy. Stored as a JSON array under `approval_allowlist`.
+    pub fn get_approval_allowlist(&self) -> Vec<String> {
+        self.store
+            .lock()
+            .get_setting("approval_allowlist")
+            .ok()
+            .flatten()
+            .and_then(|value| serde_json::from_str::<Vec<String>>(&value).ok())
+            .unwrap_or_default()
+    }
+
+    /// Persist the app-wide always-allow policy, so the programs a user chose
+    /// stop asking on the next launch too.
+    pub fn set_approval_allowlist(&self, programs: &[String]) -> anyhow::Result<()> {
+        let value = serde_json::to_string(programs)?;
+        self.store
+            .lock()
+            .set_setting("approval_allowlist", &value)?;
         Ok(())
     }
 
@@ -219,7 +240,11 @@ impl DesktopState {
     /// Conversations the reader has opened, as a JSON array, so the sidebar's
     /// unread green dot survives a restart.
     pub fn get_ui_read_chats(&self) -> Option<String> {
-        self.store.lock().get_setting("ui.read_chats").ok().flatten()
+        self.store
+            .lock()
+            .get_setting("ui.read_chats")
+            .ok()
+            .flatten()
     }
 
     pub fn set_ui_read_chats(&self, json: &str) -> anyhow::Result<()> {

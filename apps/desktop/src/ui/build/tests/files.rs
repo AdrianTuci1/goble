@@ -1,0 +1,1068 @@
+use super::helpers::*;
+use super::*;
+
+/// 322: the workspace Explorer reads its tree and a file row opens that
+/// file in the side panel.
+#[test]
+fn the_workspace_explorer_lists_real_rows_and_opens_a_file_sideways() {
+    let app = AppContext::default();
+    let (mut root, state, dir) = app_root();
+    let file = dir.path().join("alpha.txt");
+    std::fs::write(&file, "hello").expect("seed explorer file");
+    {
+        let mut s = state.borrow_mut();
+        s.show_workspace_choice = false;
+        s.show_llm_key_banner = false;
+        s.right_sidebar_open = false;
+        s.spaces[0].set_leaf_kind(1, crate::state::PaneKind::Explorer);
+        s.pane_sessions.entry(1).or_default().path = dir.path().to_string_lossy().to_string();
+    }
+    let commands = render_element(&mut root, vec2f(1200.0, 900.0), &app);
+    let origin = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. } if text == "alpha.txt" => Some(*origin),
+            _ => None,
+        })
+        .expect("the explorer lists the real file");
+    click(&mut root, &app, origin + vec2f(10.0, 5.0));
+    assert_eq!(
+        state.borrow().side_file.as_deref(),
+        Some(file.to_string_lossy().as_ref()),
+        "the file row opens the file in the side panel"
+    );
+    assert!(
+        state.borrow().right_sidebar_open,
+        "opening a file reveals the side panel"
+    );
+}
+
+/// 1323/1324/1327: the root row is `tmp`, never `/tmp/...`, at the same
+/// 28pt row pitch and 14pt label as the entries under it, with its folder
+/// glyph at the shared 16pt icon size.
+#[test]
+fn the_files_tree_root_row_is_the_folder_name_with_the_shared_row_style() {
+    let app = AppContext::default();
+    let (mut root, _state, _workspace, work) = files_tree_fixture(&app);
+    let commands = render_element(&mut root, vec2f(1200.0, 900.0), &app);
+
+    let root_label = tree_label(&commands, "tmp");
+    let child_label = tree_label(&commands, "folder_00");
+    assert!(
+        root_label.x > 0.0,
+        "the root row keeps the tree's side padding: {root_label:?}"
+    );
+    assert!(
+        root_label.x < child_label.x,
+        "the root row sits above its indented children: {root_label:?} {child_label:?}"
+    );
+    let pitch = child_label.y - root_label.y;
+    assert!(
+        (pitch - 28.0).abs() < 0.5,
+        "the root row is the same 28pt row as the entries: pitch {pitch}"
+    );
+    assert!(
+        commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawIcon { name, size, origin, .. }
+                if name == "folder"
+                    && (*size - 16.0).abs() < 0.01
+                    && (origin.y - root_label.y).abs() < 20.0
+        )),
+        "the root row carries the shared 16pt folder glyph"
+    );
+    assert!(
+        commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawIcon { name, size, origin, .. }
+                if name == "chevron-right"
+                    && (*size - 12.0).abs() < 0.01
+                    && (origin.y - root_label.y).abs() < 20.0
+        )),
+        "the root row carries its own disclosure chevron"
+    );
+    let absolute = work.to_string_lossy().to_string();
+    assert!(
+        !commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawText { text, .. } if text == &absolute
+        )),
+        "the tree never draws the absolute working-directory path"
+    );
+}
+
+/// 1325/1327: a press on the root row expands every folder; the trailing
+/// collapse-all control folds them all again, and a single folder row still
+/// toggles only itself.
+#[test]
+fn the_files_tree_root_row_folds_every_folder_and_the_control_collapses_all() {
+    let app = AppContext::default();
+    let (mut root, state, _workspace, work) = files_tree_fixture(&app);
+    let commands = render_element(&mut root, vec2f(1200.0, 900.0), &app);
+    click(
+        &mut root,
+        &app,
+        tree_label(&commands, "tmp") + vec2f(2.0, 2.0),
+    );
+
+    let expanded = state.borrow().explorer_expanded.clone();
+    for dir in ["src", "nested", "nested/deep"] {
+        assert!(
+            expanded.contains(&work.join(dir).to_string_lossy().to_string()),
+            "the root row opens {dir}: {expanded:?}"
+        );
+    }
+    assert!(
+        expanded.len() > 60,
+        "the root row opens the whole tree, not just one level: {}",
+        expanded.len()
+    );
+
+    let commands = render_element(&mut root, vec2f(1200.0, 900.0), &app);
+    let collapse = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawIcon { name, origin, .. } if name == "chevrons-up-down" => {
+                Some(*origin)
+            }
+            _ => None,
+        })
+        .expect("the root row carries the collapse-all control");
+    click(&mut root, &app, collapse + vec2f(6.0, 6.0));
+    assert!(
+        state.borrow().explorer_expanded.is_empty(),
+        "the trailing control collapses every folder"
+    );
+
+    let commands = render_element(&mut root, vec2f(1200.0, 900.0), &app);
+    click(
+        &mut root,
+        &app,
+        tree_label(&commands, "folder_00") + vec2f(2.0, 2.0),
+    );
+    let expanded = state.borrow().explorer_expanded.clone();
+    assert_eq!(
+        expanded,
+        HashSet::from([work.join("folder_00").to_string_lossy().to_string()]),
+        "an individual folder still toggles only itself"
+    );
+}
+
+/// 1326/1327: the root row stays at the same window position while the
+/// list under it scrolls. It is drawn above the scroll region, flush on it,
+/// so no scrolled row can paint through a gap.
+#[test]
+fn the_files_tree_root_row_is_pinned_while_the_list_scrolls() {
+    let app = AppContext::default();
+    let (mut root, state, _workspace, _work) = files_tree_fixture(&app);
+    let commands = render_element(&mut root, vec2f(1200.0, 900.0), &app);
+    let before = tree_label(&commands, "tmp");
+
+    let scroll = state.borrow().explorer_scroll.clone();
+    let max = scroll.borrow().max_offset();
+    assert!(max > 100.0, "the fixture's tree scrolls: max {max}");
+    scroll.borrow_mut().scroll_by(max);
+
+    assert!(
+        scroll.borrow().offset() > 100.0,
+        "the list's offset really moved: {}",
+        scroll.borrow().offset()
+    );
+    let commands = render_element(&mut root, vec2f(1200.0, 900.0), &app);
+    let after = tree_label(&commands, "tmp");
+    assert_eq!(
+        after, before,
+        "the root row is pinned at the tree's top while the list moves"
+    );
+    let last = tree_label(&commands, "folder_59");
+    assert!(
+        last.y > after.y,
+        "a scrolled row paints below the pinned row: {last:?} {after:?}"
+    );
+}
+
+/// AG: Escape hides the topmost floating file window; the pane docks back
+/// into the layout instead of disappearing from the tree.
+#[test]
+fn escape_docks_the_floating_file_window() {
+    let app = AppContext::default();
+    let (mut root, state, _dir) = app_root();
+    let pane = {
+        let mut s = state.borrow_mut();
+        assert!(s.open_file_in_floating("/tmp/float.rs".to_string(), None));
+        s.active_pane_id
+    };
+    assert!(state.borrow().spaces[0].is_floating_overlay(pane));
+    let commands = render_element(&mut root, vec2f(1600.0, 1000.0), &app);
+    assert_eq!(
+        commands
+            .iter()
+            .filter(|command| matches!(
+                command,
+                RenderCommand::DrawText { text, .. } if text == "float.rs"
+            ))
+            .count(),
+        1,
+        "the floating file window has exactly one title/breadcrumb bar"
+    );
+    let mut ctx = EventContext;
+    let handled = root.dispatch_event(
+        &DispatchedEvent::KeyDown {
+            key: "Escape".to_string(),
+            modifiers: Default::default(),
+        },
+        &mut ctx,
+        &app,
+    );
+    assert!(handled);
+    assert!(!state.borrow().spaces[0].is_floating_overlay(pane));
+}
+
+/// 861/864: the markdown viewer adds one 6 px inset, not the old outer +
+/// inner double pad. The file topbar's path starts at 8 px, so a heading
+/// starting 6 px from the same edge can differ from it by at most a couple
+/// of points; a doubled pad would put it ~14 px farther in.
+#[test]
+fn a_markdown_file_view_has_one_six_pixel_inset() {
+    let app = AppContext::default();
+    let (mut root, state, _dir, _desktop) = app_root_with_desktop();
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("report.md");
+    std::fs::write(&path, "# PPO training report\n\nBody.\n").expect("write");
+    let path = path.to_string_lossy().to_string();
+    {
+        let mut s = state.borrow_mut();
+        s.right_sidebar_open = true;
+        s.side_tabs = vec![SideTabKind::FileTab];
+        s.active_side_tab = 0;
+        s.side_file = Some(path.clone());
+        s.side_file_tab = Some(path);
+        s.side_file_formatted = true;
+    }
+    let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+    let x = |predicate: &dyn Fn(&str) -> bool| {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if predicate(text) => Some(origin.x),
+                _ => None,
+            })
+            .expect("text is drawn")
+    };
+    let heading = x(&|text| text == "PPO training report");
+    let path_x = x(&|text| text.starts_with('/') || text.starts_with('…'));
+    let panel_left = side_panel_content_left(&commands, &app, vec2f(1200.0, 1400.0));
+    let inset = heading - panel_left;
+    assert!(
+        (5.0..=7.0).contains(&inset),
+        "one 6 px inset from the tab edge: heading {heading}, tab {panel_left}, \n             inset {inset} (path at {path_x})"
+    );
+}
+
+/// 1289: the side-panel file page paints the app `Bg` across both the tree
+/// column and the viewer, not the shell `Surface` and not the panel's
+/// `ContentBg`. A custom background makes the three tones distinguishable.
+#[test]
+fn a_side_file_tab_paints_the_app_background() {
+    let bg = ColorU::hex(0x20262e);
+    let theme = goble_ui::theme::Theme::dark().with_overrides(None, None, None, Some(bg), None);
+    let app = AppContext {
+        theme,
+        ..AppContext::default()
+    };
+    let (mut root, state, _dir, _desktop) = app_root_for_with_desktop(&app);
+    let dir = tempfile::tempdir().expect("temp dir");
+    std::fs::create_dir_all(dir.path().join("src")).unwrap();
+    std::fs::write(dir.path().join("src/lib.rs"), "fn main() {}\n").unwrap();
+    {
+        let mut s = state.borrow_mut();
+        s.open_file_tab(dir.path().join("src/lib.rs").to_string_lossy().to_string());
+        s.side_file_tree_open = true;
+        *s.side_file_tree_width.borrow_mut() = 220.0;
+    }
+    let size = vec2f(1200.0, 1000.0);
+    let commands = render_element(&mut root, size, &app);
+    let background = app.theme.color(ColorToken::Bg);
+    let surface = app.theme.color(ColorToken::Surface);
+    let content = app.theme.color(ColorToken::ContentBg);
+    assert_eq!(background, bg);
+    assert_ne!(background, surface, "the test can tell Bg from Surface");
+    assert_eq!(content, bg, "ContentBg follows Bg unless overridden");
+    for point in [vec2f(size.x - 150.0, 400.0), vec2f(size.x - 360.0, 400.0)] {
+        assert_eq!(
+            topmost_fill(&commands, point),
+            Some(background),
+            "the file panel paints Bg at {point:?}"
+        );
+    }
+}
+
+/// 1611: a file opened from chat draws one chip named for the file, never a
+/// generic "Files" chip. The second file from chat updates that same chip to
+/// its own name.
+#[test]
+fn a_file_opened_from_chat_draws_only_its_filename_chip() {
+    let app = AppContext::default();
+    let (mut root, state, _dir, _desktop) = app_root_with_desktop();
+    let dir = tempfile::tempdir().expect("temp dir");
+    let first = dir.path().join("first.rs");
+    let second = dir.path().join("second.rs");
+    std::fs::write(&first, "fn first() {}\n").expect("write");
+    std::fs::write(&second, "fn second() {}\n").expect("write");
+    {
+        let mut s = state.borrow_mut();
+        s.right_sidebar_open = true;
+        s.side_tabs = vec![SideTabKind::Agent, SideTabKind::Files];
+        s.active_side_tab = 1;
+        s.set_active_pane_path(dir.path().to_string_lossy().to_string());
+        s.open_file_from_chat(first.to_string_lossy().to_string());
+    }
+    let strip_texts = |commands: &[RenderCommand]| -> Vec<String> {
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if origin.y < 44.0 => {
+                    Some(text.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let commands = render_element(&mut root, vec2f(1200.0, 1000.0), &app);
+    let strip = strip_texts(&commands);
+    assert!(
+        strip.iter().any(|text| text == "first.rs"),
+        "the chip names the file: {strip:?}"
+    );
+    assert!(
+        !strip.iter().any(|text| text == "Files"),
+        "no generic Files chip: {strip:?}"
+    );
+
+    state
+        .borrow_mut()
+        .open_file_from_chat(second.to_string_lossy().to_string());
+    let commands = render_element(&mut root, vec2f(1200.0, 1000.0), &app);
+    let strip = strip_texts(&commands);
+    assert!(
+        strip.iter().any(|text| text == "second.rs"),
+        "the second file updates the file chip: {strip:?}"
+    );
+    assert!(
+        !strip.iter().any(|text| text == "first.rs"),
+        "the file chip no longer names the first file: {strip:?}"
+    );
+    assert!(
+        !strip.iter().any(|text| text == "Files"),
+        "still no generic Files chip: {strip:?}"
+    );
+}
+
+/// 1299/1300: the file tab's topbar magnifier opens the Find band under
+/// that topbar; typing a query highlights every match in the code and the
+/// label names the first of them.
+#[test]
+fn the_file_find_bar_opens_from_the_topbar_and_highlights_every_match() {
+    let app = AppContext::default();
+    let (mut root, state, _dir, _desktop) = app_root_with_desktop();
+    let path = _dir.path().join("find_me.txt");
+    std::fs::write(&path, "value one\nvalue_two\nvalued\nother\n").expect("write");
+    {
+        let mut s = state.borrow_mut();
+        s.open_file_tab(path.to_string_lossy().to_string());
+        s.side_file_tree_open = false;
+        s.active_side_tab = s
+            .side_tabs
+            .iter()
+            .position(|tab| *tab == SideTabKind::FileTab)
+            .unwrap_or(0);
+    }
+    let size = vec2f(1200.0, 1000.0);
+    let commands = render_element(&mut root, size, &app);
+    // The side panel's file topbar magnifier (not the sidebar's search). The
+    // file topbar is its own row below the 44 pt chrome band.
+    let topbar_top = crate::ui::chrome::CHROME_HEIGHT;
+    let topbar_bottom = topbar_top + crate::ui::chrome::SIDE_TAB_TOPBAR_HEIGHT;
+    let search = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawIcon { name, origin, .. }
+                if *name == "search"
+                    && origin.x > size.x * 0.55
+                    && origin.y >= topbar_top
+                    && origin.y < topbar_bottom =>
+            {
+                Some(*origin)
+            }
+            _ => None,
+        })
+        .expect("the file topbar draws a search icon");
+    click(&mut root, &app, search + vec2f(6.0, 6.0));
+
+    let commands = render_element(&mut root, size, &app);
+    let opened = drawn_texts(&commands);
+    for text in ["Find", "Aa", "ab", ".*", "No Results"] {
+        assert!(
+            opened.iter().any(|drawn| drawn == text),
+            "the open Find band draws {text:?}: {opened:?}"
+        );
+    }
+
+    state.borrow_mut().set_file_find_query("value".to_string());
+    let commands = render_element(&mut root, size, &app);
+    let texts = drawn_texts(&commands);
+    assert!(
+        texts.iter().any(|text| text == "1 of 3"),
+        "the query names the first of its three matches: {texts:?}"
+    );
+    let selection = app.theme.color(ColorToken::Selection);
+    let accent = goble_ui::elements::live_accent(&app);
+    let active = accent.mix(&app.theme.color(ColorToken::Bg), 0.80);
+    let bands = commands
+        .iter()
+        .filter(|command| {
+            matches!(
+                command,
+                RenderCommand::FillRect {
+                    color,
+                    corner_radius,
+                    ..
+                } if *color == selection && (*corner_radius - 2.0).abs() < 0.01
+            )
+        })
+        .count();
+    let current = commands
+        .iter()
+        .filter(
+            |command| matches!(command, RenderCommand::FillRect { color, .. } if *color == active),
+        )
+        .count();
+    assert_eq!(bands, 2, "the two non-current matches get selection bands");
+    assert_eq!(current, 1, "the current match gets the stronger band");
+    assert!(
+        texts.iter().any(|text| text.contains("value_two")),
+        "the code is still drawn under the bands: {texts:?}"
+    );
+}
+
+/// 1299/1300: `Aa`, `ab` and `.*` rerun the search, and a query with no
+/// match says No Results.
+#[test]
+fn the_file_find_toggles_rerun_and_report_no_results() {
+    let app = AppContext::default();
+    let (mut root, state, _dir, _desktop) = app_root_with_desktop();
+    let path = _dir.path().join("find_toggles.txt");
+    std::fs::write(&path, "value one\nvalue_two\nvalued\nother\n").expect("write");
+    {
+        let mut s = state.borrow_mut();
+        s.open_file_tab(path.to_string_lossy().to_string());
+        s.side_file_tree_open = false;
+        s.open_file_find();
+        s.set_file_find_query("VALUE".to_string());
+    }
+    let size = vec2f(1200.0, 1000.0);
+    let label = |state: &Rc<RefCell<crate::state::UiState>>, root: &mut Box<dyn Element>| {
+        let commands = render_element(root, size, &app);
+        drawn_texts(&commands)
+    };
+    assert!(
+        label(&state, &mut root).iter().any(|text| text == "1 of 3"),
+        "the default search is case-insensitive"
+    );
+
+    state.borrow_mut().toggle_file_find_case();
+    let case_sensitive = label(&state, &mut root);
+    assert!(
+        case_sensitive.iter().any(|text| text == "No Results"),
+        "Aa makes the uppercase query miss: {case_sensitive:?}"
+    );
+    state.borrow_mut().toggle_file_find_case();
+    assert!(label(&state, &mut root).iter().any(|text| text == "1 of 3"));
+
+    state.borrow_mut().set_file_find_query("value".to_string());
+    state.borrow_mut().toggle_file_find_whole_word();
+    let whole = label(&state, &mut root);
+    assert!(
+        whole.iter().any(|text| text == "1 of 1"),
+        "ab only matches the standalone word: {whole:?}"
+    );
+
+    state.borrow_mut().toggle_file_find_whole_word();
+    state
+        .borrow_mut()
+        .set_file_find_query("value_[a-z]+".to_string());
+    state.borrow_mut().toggle_file_find_regex();
+    let regex = label(&state, &mut root);
+    assert!(
+        regex.iter().any(|text| text == "1 of 1"),
+        ".* runs the query as a regex: {regex:?}"
+    );
+}
+
+/// 1300: next and previous move the current match and scroll the code to
+/// it; the first match of a new query is revealed too.
+#[test]
+fn the_file_find_next_and_previous_move_and_scroll_to_the_match() {
+    let app = AppContext::default();
+    let (mut root, state, _dir, _desktop) = app_root_with_desktop();
+    let path = _dir.path().join("find_long.txt");
+    let body: String = (0..240)
+        .map(|line| match line {
+            100 => "needle first\n".to_string(),
+            200 => "needle second\n".to_string(),
+            other => format!("line {other}\n"),
+        })
+        .collect();
+    std::fs::write(&path, body).expect("write");
+    {
+        let mut s = state.borrow_mut();
+        s.open_file_tab(path.to_string_lossy().to_string());
+        s.side_file_tree_open = false;
+    }
+    let size = vec2f(1200.0, 1000.0);
+    let _ = render_element(&mut root, size, &app);
+    {
+        let mut s = state.borrow_mut();
+        s.open_file_find();
+        s.set_file_find_query("needle".to_string());
+    }
+    let first = render_element(&mut root, size, &app);
+    assert!(
+        drawn_texts(&first).iter().any(|text| text == "1 of 2"),
+        "the query starts on its first match"
+    );
+    let offset = state
+        .borrow()
+        .file_scroll
+        .get(&crate::state::SIDE_FILE_PANE_ID)
+        .expect("the viewer scroll")
+        .borrow()
+        .offset();
+    assert!(
+        offset > 0.0,
+        "the first match was scrolled into view: {offset}"
+    );
+    assert!(
+        drawn_texts(&first)
+            .iter()
+            .any(|text| text.contains("needle first")),
+        "the first match's line is drawn"
+    );
+
+    state.borrow_mut().next_file_find();
+    let second = render_element(&mut root, size, &app);
+    assert!(
+        drawn_texts(&second).iter().any(|text| text == "2 of 2"),
+        "next steps to the second match"
+    );
+    let second_lines = drawn_texts(&second);
+    assert!(
+        second_lines
+            .iter()
+            .any(|text| text.contains("needle second")),
+        "the second match is drawn after the scroll: {second_lines:?}"
+    );
+    assert!(
+        !second_lines
+            .iter()
+            .any(|text| text.contains("needle first")),
+        "the first match has scrolled out: {second_lines:?}"
+    );
+    let second_offset = state
+        .borrow()
+        .file_scroll
+        .get(&crate::state::SIDE_FILE_PANE_ID)
+        .expect("the viewer scroll")
+        .borrow()
+        .offset();
+    assert!(
+        second_offset > offset,
+        "next scrolled further down the file: {offset} -> {second_offset}"
+    );
+
+    state.borrow_mut().previous_file_find();
+    let back = render_element(&mut root, size, &app);
+    let back_lines = drawn_texts(&back);
+    assert!(back_lines.iter().any(|text| text == "1 of 2"));
+    assert!(
+        back_lines.iter().any(|text| text.contains("needle first")),
+        "previous returns to the first match: {back_lines:?}"
+    );
+    let back_offset = state
+        .borrow()
+        .file_scroll
+        .get(&crate::state::SIDE_FILE_PANE_ID)
+        .expect("the viewer scroll")
+        .borrow()
+        .offset();
+    assert!(
+        back_offset < second_offset,
+        "previous scrolled back up: {second_offset} -> {back_offset}"
+    );
+}
+
+/// 1300: closing the Find bar restores the plain code view.
+#[test]
+fn closing_the_file_find_bar_restores_the_code_view() {
+    let app = AppContext::default();
+    let (mut root, state, _dir, _desktop) = app_root_with_desktop();
+    let path = _dir.path().join("find_close.txt");
+    std::fs::write(&path, "value one\nvalue two\n").expect("write");
+    {
+        let mut s = state.borrow_mut();
+        s.open_file_tab(path.to_string_lossy().to_string());
+        s.side_file_tree_open = false;
+        s.open_file_find();
+        s.set_file_find_query("value".to_string());
+    }
+    let size = vec2f(1200.0, 1000.0);
+    let open = render_element(&mut root, size, &app);
+    assert!(drawn_texts(&open).iter().any(|text| text == "1 of 2"));
+    let selection = app.theme.color(ColorToken::Selection);
+    assert!(
+        open.iter().any(|command| matches!(command, RenderCommand::FillRect { color, .. } if *color == selection)),
+        "the open bar paints match bands"
+    );
+
+    state.borrow_mut().close_file_find();
+    let closed = render_element(&mut root, size, &app);
+    let texts = drawn_texts(&closed);
+    assert!(
+        !texts
+            .iter()
+            .any(|text| text == "Aa" || text == "No Results" || text == "1 of 2"),
+        "the band is gone: {texts:?}"
+    );
+    assert!(
+        !closed.iter().any(|command| matches!(command, RenderCommand::FillRect { color, .. } if *color == selection)),
+        "the match bands are gone"
+    );
+    assert!(
+        texts.iter().any(|text| text.contains("value one")),
+        "the code is still there: {texts:?}"
+    );
+}
+
+/// 937/940: the side-panel file tab draws its viewer flush to the tab. The
+/// 937/940: the side-panel file tab draws its viewer flush to the tab. The
+/// content background's left edge is the tab's content edge; the line
+/// number gutter starts on that same edge (it used to start 8 pt in, on the
+/// wrapper's inset).
+#[test]
+fn a_side_file_tab_draws_its_viewer_flush_to_the_tab() {
+    let app = AppContext::default();
+    let (mut root, state, _dir, _desktop) = app_root_with_desktop();
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("flush.rs");
+    let text: String = (0..80)
+        .map(|i| format!("fn line_{i:03}() {{}}\n"))
+        .collect();
+    std::fs::write(&path, text).expect("write");
+    let path = path.to_string_lossy().to_string();
+    {
+        let mut s = state.borrow_mut();
+        s.open_file_tab(path);
+        s.side_file_tree_open = false;
+    }
+    let size = vec2f(1200.0, 1000.0);
+    let commands = render_element(&mut root, size, &app);
+    let panel_left = side_panel_content_left(&commands, &app, size);
+    let gutter_x = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. } if text == "    1 " => Some(origin.x),
+            _ => None,
+        })
+        .expect("the first line's gutter is drawn");
+    assert!(
+        (gutter_x - panel_left).abs() < 0.6,
+        "the file viewer is flush with the tab: gutter {gutter_x}, tab {panel_left}"
+    );
+}
+
+/// 938/940: the side file tab scrolls its own content, not the tab or the
+/// tree: the wheel moves the viewer through a long file to its last line,
+/// the offset survives the next frame, and opening another file starts the
+/// new view at its first line.
+#[test]
+fn a_side_file_tab_scrolls_to_the_end_and_resets_for_a_new_file() {
+    use goble_ui::elements::PaintContext;
+    use goble_ui::render::Renderer;
+
+    let app = AppContext::default();
+    let (mut root, state, _dir, _desktop) = app_root_with_desktop();
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("long.txt");
+    let lines = 600;
+    let text: String = (0..lines)
+        .map(|i| format!("let value_{i:03} = compute({i});\n"))
+        .collect();
+    std::fs::write(&path, text).expect("write");
+    let path = path.to_string_lossy().to_string();
+    {
+        let mut s = state.borrow_mut();
+        s.open_file_tab(path.clone());
+        s.side_file_tree_open = false;
+    }
+    let size = vec2f(1200.0, 1000.0);
+    let commands = render_element(&mut root, size, &app);
+    let panel_left = side_panel_content_left(&commands, &app, size);
+    let scroll = state
+        .borrow()
+        .file_scroll
+        .get(&crate::state::SIDE_FILE_PANE_ID)
+        .cloned()
+        .expect("the side file viewer has a persistent scroll state");
+    assert!(
+        scroll.borrow().max_offset() > 0.0,
+        "a {lines}-line file runs past the tab's viewport"
+    );
+
+    // Wheel over the viewer, after a paint that tells it where the pointer
+    // is (wheel events carry no position).
+    let at = vec2f(panel_left + 120.0, 500.0);
+    let mut paint = PaintContext::new(Renderer::new());
+    paint.cursor_position = at;
+    paint.cursor_inside = true;
+    root.paint(Vector2F::zero(), &mut paint, &app);
+    let mut ctx = EventContext;
+    root.dispatch_event(&DispatchedEvent::MouseMove { position: at }, &mut ctx, &app);
+    assert!(root.dispatch_event(
+        &DispatchedEvent::Scroll {
+            delta: Vector2F::new(0.0, -240.0),
+            precise: true,
+        },
+        &mut ctx,
+        &app,
+    ));
+    assert!(
+        scroll.borrow().offset() > 0.0,
+        "the wheel moves the side file viewer"
+    );
+    assert!(root.dispatch_event(
+        &DispatchedEvent::Scroll {
+            delta: Vector2F::new(0.0, -1_000_000.0),
+            precise: true,
+        },
+        &mut ctx,
+        &app,
+    ));
+    assert_eq!(
+        scroll.borrow().offset(),
+        scroll.borrow().max_offset(),
+        "the wheel reaches the end of the file"
+    );
+
+    // The next frame rebuilds the element tree; the same handle and offset
+    // must survive it, and the last line must be what the window draws.
+    let commands = render_element(&mut root, size, &app);
+    let last_line = lines - 1;
+    assert!(
+        commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawText { text, .. }
+                if text.contains(&format!("let value_{last_line:03}"))
+        )),
+        "the end of the file is drawn: line {last_line}"
+    );
+    assert!(
+        scroll.borrow().offset() > 0.0,
+        "the offset persists across the per-frame rebuild"
+    );
+
+    // A different file in the same tab starts at its first line rather
+    // than inheriting the previous file's offset.
+    let other = dir.path().join("other.txt");
+    std::fs::write(&other, "one\ntwo\nthree\n").expect("write");
+    state
+        .borrow_mut()
+        .open_file_tab(other.to_string_lossy().to_string());
+    let reset = state
+        .borrow()
+        .file_scroll
+        .get(&crate::state::SIDE_FILE_PANE_ID)
+        .cloned()
+        .expect("the viewer keeps a state for the new file");
+    assert_eq!(
+        reset.borrow().offset(),
+        0.0,
+        "a new file opens at its first line"
+    );
+}
+
+/// 938/939: the right-hand tree keeps its own scroll. A wheel over the tree
+/// moves the tree's list; it neither scrolls the file behind it nor moves
+/// under a file-wheel gesture.
+#[test]
+fn a_side_file_tab_scrolls_the_tree_independently() {
+    use goble_ui::elements::PaintContext;
+    use goble_ui::render::Renderer;
+
+    let app = AppContext::default();
+    let (mut root, state, _dir, _desktop) = app_root_with_desktop();
+    let dir = tempfile::tempdir().expect("temp dir");
+    for i in 0..140 {
+        std::fs::write(dir.path().join(format!("file_{i:03}.txt")), "x\n").expect("write");
+    }
+    let path = dir.path().join("file_000.txt");
+    let path = path.to_string_lossy().to_string();
+    {
+        let mut s = state.borrow_mut();
+        s.set_active_pane_path(dir.path().to_string_lossy().to_string());
+        s.open_file_tab(path);
+        s.side_file_tree_open = true;
+        *s.side_file_tree_width.borrow_mut() = 232.0;
+    }
+    let size = vec2f(1200.0, 1000.0);
+    let commands = render_element(&mut root, size, &app);
+    let panel_left = side_panel_content_left(&commands, &app, size);
+    let file_scroll = state
+        .borrow()
+        .file_scroll
+        .get(&crate::state::SIDE_FILE_PANE_ID)
+        .cloned()
+        .expect("the file viewer has a scroll state");
+    let tree_scroll = state.borrow().explorer_scroll.clone();
+    assert!(
+        tree_scroll.borrow().max_offset() > 0.0,
+        "140 rows run past the tree column"
+    );
+    assert!(
+        file_scroll.borrow().offset() == 0.0,
+        "the file starts at its first line"
+    );
+
+    // The tree is the right column; a pointer deep in it is over the tree,
+    // not the viewer.
+    let at = vec2f((size.x - 60.0).max(panel_left + 300.0), 500.0);
+    let mut paint = PaintContext::new(Renderer::new());
+    paint.cursor_position = at;
+    paint.cursor_inside = true;
+    root.paint(Vector2F::zero(), &mut paint, &app);
+    let mut ctx = EventContext;
+    root.dispatch_event(&DispatchedEvent::MouseMove { position: at }, &mut ctx, &app);
+    assert!(root.dispatch_event(
+        &DispatchedEvent::Scroll {
+            delta: Vector2F::new(0.0, -200.0),
+            precise: true,
+        },
+        &mut ctx,
+        &app,
+    ));
+    assert!(
+        tree_scroll.borrow().offset() > 0.0,
+        "the wheel over the tree scrolls the tree"
+    );
+    assert_eq!(
+        file_scroll.borrow().offset(),
+        0.0,
+        "and leaves the file where it was"
+    );
+}
+
+/// 842/845: the side file surface wears the window's one file topbar; the
+/// viewer must not paint a second breadcrumb/title row.
+#[test]
+fn a_side_file_surface_paints_a_single_topbar() {
+    let app = AppContext::default();
+    let (mut root, state, _dir, _desktop) = app_root_with_desktop();
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("report.md");
+    std::fs::write(&path, "# Report\n\nBody.\n").expect("write");
+    let path = path.to_string_lossy().to_string();
+    {
+        let mut s = state.borrow_mut();
+        s.right_sidebar_open = true;
+        s.side_tabs = vec![SideTabKind::FileTab];
+        s.active_side_tab = 0;
+        s.side_file = Some(path.clone());
+        s.side_file_tab = Some(path);
+        s.side_file_formatted = true;
+        // This test is about the one topbar; the tree beside the file is
+        // covered by the file-tab tree tests.
+        s.side_file_tree_open = false;
+    }
+    let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+    let texts: Vec<&str> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        texts
+            .iter()
+            .filter(|text| text.starts_with('/') || text.starts_with('…'))
+            .count(),
+        1,
+        "one file topbar carries the full path: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|text| text.starts_with("… /")),
+        "no nested breadcrumb bar: {texts:?}"
+    );
+    let kebab = commands
+        .iter()
+        .filter(|command| {
+            matches!(
+                command,
+                RenderCommand::DrawIcon { name, .. } if *name == "dots-vertical"
+            )
+        })
+        .count();
+    assert_eq!(kebab, 1, "one topbar menu control, got {kebab}");
+}
+
+/// 1360: a Markdown document's topbar toggle flips formatted preview and
+/// source, the glyph and tooltip follow the mode, and the choice is
+/// remembered when the File tab returns to the document.
+#[test]
+fn a_markdown_file_toggles_preview_and_remembers_the_mode() {
+    let app = AppContext::default();
+    let (mut root, state, _dir, _desktop) = app_root_with_desktop();
+    let workspace = tempfile::tempdir().expect("workspace");
+    std::fs::create_dir_all(workspace.path().join("docs")).unwrap();
+    let markdown = workspace.path().join("docs/guide.md");
+    std::fs::write(
+        &markdown,
+        "# Field guide\n\nIntro **bold**.\n\n- alpha\n- beta\n\n```rust\nfn main() {}\n```\n\n| Name | Value |\n| --- | --- |\n| rows | 2 |\n\n[Goble](https://goble.dev)\n",
+    )
+    .unwrap();
+    let other = workspace.path().join("notes.txt");
+    std::fs::write(&other, "plain text\n").unwrap();
+    let markdown_path = markdown.to_string_lossy().to_string();
+    {
+        let mut s = state.borrow_mut();
+        s.set_active_pane_path(workspace.path().to_string_lossy().to_string());
+        s.open_file_tab(markdown_path.clone());
+        s.side_file_tree_open = false;
+    }
+    let size = vec2f(1200.0, 900.0);
+    let topbar_icon = |commands: &[RenderCommand], name: &str| {
+        commands.iter().find_map(|command| match command {
+            RenderCommand::DrawIcon {
+                name: drawn,
+                origin,
+                size,
+                ..
+            } if drawn == name && (44.0..=82.0).contains(&origin.y) && origin.x > 600.0 => {
+                Some(*origin + vec2f(*size / 2.0, *size / 2.0))
+            }
+            _ => None,
+        })
+    };
+    let commands = render_element(&mut root, size, &app);
+    assert_eq!(
+        state.borrow().side_file_formatted,
+        false,
+        "a Markdown file opens in source mode until the user asks for the preview"
+    );
+    assert!(
+        topbar_icon(&commands, "code").is_some(),
+        "source mode shows the code glyph"
+    );
+    assert!(
+        topbar_icon(&commands, "eye").is_none(),
+        "the eye belongs to formatted mode"
+    );
+    assert!(
+        drawn_texts(&commands).iter().any(|text| text == "```"),
+        "source mode keeps the normal code view with the fenced markers: {:?}",
+        drawn_texts(&commands)
+    );
+
+    let toggle = topbar_icon(&commands, "code").expect("the source-mode toggle");
+    click(&mut root, &app, toggle);
+    assert!(
+        state.borrow().side_file_formatted,
+        "the toggle switches the tab to the formatted preview"
+    );
+    let commands = render_element(&mut root, size, &app);
+    let texts = drawn_texts(&commands);
+    for expected in [
+        "Field guide",
+        "alpha",
+        "beta",
+        "rust",
+        "fn",
+        "rows",
+        "Goble",
+    ] {
+        assert!(
+            texts
+                .iter()
+                .any(|text| text == expected || text.contains(expected)),
+            "formatted mode renders {expected:?}: {texts:?}"
+        );
+    }
+    assert!(
+        !texts.iter().any(|text| text == "```"),
+        "formatted mode is not the raw source: {texts:?}"
+    );
+    assert!(
+        topbar_icon(&commands, "eye").is_some(),
+        "formatted mode shows the eye glyph"
+    );
+
+    // Leaving the document and returning keeps its mode.
+    {
+        let mut s = state.borrow_mut();
+        s.open_file_side(other.to_string_lossy().to_string());
+        assert!(!s.side_file_formatted, "a text file has no preview mode");
+        s.open_file_side(markdown_path.clone());
+    }
+    assert!(
+        state.borrow().side_file_formatted,
+        "the Markdown file reopens in the mode last chosen for it"
+    );
+    let commands = render_element(&mut root, size, &app);
+    assert!(
+        topbar_icon(&commands, "eye").is_some(),
+        "the remembered preview still wears its own glyph"
+    );
+
+    let toggle = topbar_icon(&commands, "eye").expect("the preview-mode toggle");
+    click(&mut root, &app, toggle);
+    assert!(!state.borrow().side_file_formatted);
+    let commands = render_element(&mut root, size, &app);
+    assert!(
+        topbar_icon(&commands, "code").is_some(),
+        "switching back returns the code glyph"
+    );
+    assert!(
+        drawn_texts(&commands).iter().any(|text| text == "```"),
+        "switching back restores the source editor"
+    );
+}
+
+/// 1360: a non-Markdown file has no preview toggle at all — neither glyph
+/// appears in its topbar.
+#[test]
+fn a_non_markdown_file_has_no_preview_toggle() {
+    let app = AppContext::default();
+    let (mut root, state, _dir, _desktop) = app_root_with_desktop();
+    let workspace = tempfile::tempdir().expect("workspace");
+    let file = workspace.path().join("main.rs");
+    std::fs::write(&file, "fn main() {}\n").unwrap();
+    {
+        let mut s = state.borrow_mut();
+        s.set_active_pane_path(workspace.path().to_string_lossy().to_string());
+        s.open_file_tab(file.to_string_lossy().to_string());
+        s.side_file_tree_open = false;
+    }
+    let commands = render_element(&mut root, vec2f(1200.0, 900.0), &app);
+    for absent in ["eye", "code"] {
+        assert!(
+            !commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::DrawIcon { name, origin, .. }
+                    if name == absent
+                        && (44.0..=82.0).contains(&origin.y)
+                        && origin.x > 600.0
+            )),
+            "a Rust file has no {absent:?} Markdown toggle"
+        );
+    }
+    assert!(!state.borrow().side_file_formatted);
+}

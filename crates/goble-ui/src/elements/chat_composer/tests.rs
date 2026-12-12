@@ -11,7 +11,6 @@ use crate::event::DispatchedEvent;
 use crate::event::ModifiersState;
 use crate::geometry::vec2f;
 use crate::theme::ColorToken;
-use goble_core::harness::CommandDecision;
 
 #[test]
 fn composer_layouts_non_zero() {
@@ -1743,37 +1742,51 @@ fn proposal(candidates: &[&str]) -> CommandProposalUi {
     )
 }
 
-type DecisionLog = Rc<RefCell<Vec<(String, CommandDecision)>>>;
+type DecisionLog = Rc<RefCell<Vec<crate::elements::DecisionOutcome>>>;
 
 fn decision_log() -> DecisionLog {
     Rc::new(RefCell::new(Vec::new()))
 }
 
-fn record_into(log: DecisionLog) -> impl FnMut(String, CommandDecision) + 'static {
-    move |id, decision| log.borrow_mut().push((id, decision))
+fn record_into(log: DecisionLog) -> impl FnMut(crate::elements::DecisionOutcome) + 'static {
+    move |outcome| log.borrow_mut().push(outcome)
 }
 
 #[test]
-fn arrow_keys_cycle_the_candidates() {
+fn digits_pick_the_decisions() {
     let app = AppContext::default();
     let mut composer = ChatComposer::new()
         .with_focused(true)
-        .with_proposal(proposal(&["git status", "git diff --stat"]));
+        .with_proposal(proposal(&["git status"]));
     paint_composer(&app, &mut composer);
 
-    assert!(press(&mut composer, &app, "ArrowDown"));
+    assert!(press(&mut composer, &app, "2"));
     assert_eq!(
-        composer.selected_candidate().as_deref(),
-        Some("git diff --stat")
+        composer
+            .selected_decision()
+            .map(|variant| variant.label)
+            .as_deref(),
+        Some("Yes, and always allow 'git' in this conversation")
     );
-
-    // Wraps past the end back to the first, and the other way from the top.
-    assert!(press(&mut composer, &app, "ArrowDown"));
-    assert_eq!(composer.selected_candidate().as_deref(), Some("git status"));
-    assert!(press(&mut composer, &app, "ArrowUp"));
+    assert!(press(&mut composer, &app, "3"));
     assert_eq!(
-        composer.selected_candidate().as_deref(),
-        Some("git diff --stat")
+        composer
+            .selected_decision()
+            .map(|variant| variant.label)
+            .as_deref(),
+        Some("Yes, and always allow 'git'")
+    );
+    assert!(press(&mut composer, &app, "1"));
+    assert_eq!(
+        composer
+            .selected_decision()
+            .map(|variant| variant.label)
+            .as_deref(),
+        Some("Yes, allow this time")
+    );
+    assert!(
+        press(&mut composer, &app, "5"),
+        "a past-the-end digit is swallowed, not typed"
     );
 }
 
@@ -1783,18 +1796,21 @@ fn a_host_owned_selection_survives_the_rebuild() {
     let selection = Rc::new(RefCell::new(1));
     let mut composer = ChatComposer::new()
         .with_focused(true)
-        .with_proposal(proposal(&["git status", "git diff --stat"]))
+        .with_proposal(proposal(&["git status"]))
         .with_proposal_selection(selection.clone());
     paint_composer(&app, &mut composer);
 
-    assert_eq!(
-        composer.selected_candidate().as_deref(),
-        Some("git diff --stat")
-    );
+    assert_eq!(*selection.borrow(), 1);
 
-    assert!(press(&mut composer, &app, "ArrowUp"));
+    assert!(press(&mut composer, &app, "1"));
     assert_eq!(*selection.borrow(), 0);
-    assert_eq!(composer.selected_candidate().as_deref(), Some("git status"));
+    assert_eq!(
+        composer
+            .selected_decision()
+            .map(|variant| variant.label)
+            .as_deref(),
+        Some("Yes, allow this time")
+    );
 }
 
 #[test]
@@ -1831,28 +1847,30 @@ fn the_rich_input_stays_put_while_a_proposal_is_pending() {
 }
 
 #[test]
-fn enter_approves_the_selected_candidate() {
+fn enter_submits_the_selected_decision_once() {
     let app = AppContext::default();
     let decisions = decision_log();
     let mut composer = ChatComposer::new()
         .with_focused(true)
-        .with_proposal(proposal(&["git status", "git diff --stat"]))
+        .with_proposal(proposal(&["git status"]))
         .with_on_decision(record_into(decisions.clone()));
     paint_composer(&app, &mut composer);
 
-    assert!(press(&mut composer, &app, "ArrowDown"));
+    assert!(press(&mut composer, &app, "2"));
     assert!(press(&mut composer, &app, "Enter"));
+    let recorded = decisions.borrow();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].request_id, "call-1");
     assert_eq!(
-        *decisions.borrow(),
-        vec![(
-            "call-1".to_string(),
-            CommandDecision::Approve("git diff --stat".to_string())
-        )]
+        recorded[0].variant.scope,
+        crate::elements::DecisionScope::Conversation
     );
+    assert_eq!(recorded[0].command, "git status");
+    assert!(recorded[0].allows());
 }
 
 #[test]
-fn escape_rejects_the_proposal() {
+fn escape_skips_the_proposal() {
     let app = AppContext::default();
     let decisions = decision_log();
     let mut composer = ChatComposer::new()
@@ -1862,10 +1880,10 @@ fn escape_rejects_the_proposal() {
     paint_composer(&app, &mut composer);
 
     assert!(press(&mut composer, &app, "Escape"));
-    assert_eq!(
-        *decisions.borrow(),
-        vec![("call-1".to_string(), CommandDecision::Reject(String::new()))]
-    );
+    let recorded = decisions.borrow();
+    assert_eq!(recorded.len(), 1);
+    assert!(recorded[0].dismissed);
+    assert!(recorded[0].variant.is_deny());
 }
 
 #[test]
@@ -1875,21 +1893,21 @@ fn proposal_keys_are_only_taken_with_focus_and_a_proposal() {
     let first_log = decisions.clone();
     let second_log = decisions.clone();
 
-    // No proposal: the keys belong to the ordinary editor.
+    // No proposal: a digit belongs to the ordinary editor, not a decision.
     let mut plain = ChatComposer::new()
         .with_focused(true)
         .with_on_decision(record_into(first_log))
         .with_value("a draft");
     paint_composer(&app, &mut plain);
-    assert!(!press(&mut plain, &app, "ArrowDown"));
-    assert!(!press(&mut plain, &app, "Escape"));
+    press(&mut plain, &app, "1");
+    assert!(decisions.borrow().is_empty());
 
     // A proposal on an unfocused composer does not swallow keys either.
     let mut blurred = ChatComposer::new()
         .with_proposal(proposal(&["git status"]))
         .with_on_decision(record_into(second_log));
     paint_composer(&app, &mut blurred);
-    assert!(!press(&mut blurred, &app, "ArrowDown"));
+    assert!(!press(&mut blurred, &app, "1"));
     assert!(!press(&mut blurred, &app, "Enter"));
     assert!(decisions.borrow().is_empty());
 }

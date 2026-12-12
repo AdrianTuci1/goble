@@ -95,18 +95,21 @@ Run: `cargo run -p goble-app --example file_menu_preview`
 | Scene | Dark | Light |
 | --- | --- | --- |
 | Folder row context menu (`Copy folder path` + the platform reveal) | [`file-menu-folder-dark.png`](previews/file-menu-folder-dark.png) | [`file-menu-folder-light.png`](previews/file-menu-folder-light.png) |
-| File row context menu (`Copy file path`, open/float/reveal/editor) | [`file-menu-file-dark.png`](previews/file-menu-file-dark.png) | [`file-menu-file-light.png`](previews/file-menu-file-light.png) |
+| File row context menu (`Open in side panel`, copy/reveal/editor) | [`file-menu-file-dark.png`](previews/file-menu-file-dark.png) | [`file-menu-file-light.png`](previews/file-menu-file-light.png) |
+| Menu's Open row result: the file in the Files side tab | [`file-menu-side-tab-dark.png`](previews/file-menu-side-tab-dark.png) | [`file-menu-side-tab-light.png`](previews/file-menu-side-tab-light.png) |
 | Markdown File tab in source mode (code, gutter, find control) | [`file-markdown-code-dark.png`](previews/file-markdown-code-dark.png) | [`file-markdown-code-light.png`](previews/file-markdown-code-light.png) |
 | Markdown File tab in formatted preview (headings, list, code, table, link) | [`file-markdown-preview-dark.png`](previews/file-markdown-preview-dark.png) | [`file-markdown-preview-light.png`](previews/file-markdown-preview-light.png) |
 | Non-Markdown file: no preview toggle in the topbar | [`file-non-markdown-dark.png`](previews/file-non-markdown-dark.png) | [`file-non-markdown-light.png`](previews/file-non-markdown-light.png) |
 
 The menu is the shared `PopupMenu` hung from the pointer over the row: a file
-keeps Open, Open in floating panel, Copy file path, the platform reveal,
-Revert when a real git backend resolves it, and Open in editor; a folder keeps
-Copy folder path and the reveal. The reveal row is localized like the
-workspace menu (`Show in Finder` on macOS, `Show in folder` elsewhere). The
-same menu opens from a Files-tree row, the File tab chip, the File tab
-breadcrumbs and a docked file pane's topbar.
+keeps Open in side panel, Copy file path, the platform reveal, Revert when a
+real git backend resolves it, and Open in editor; a folder keeps Copy folder
+path and the reveal. Open in side panel routes the file (and a photo/video,
+through its native preview) into the right side panel's existing tab strip —
+it never splits the main layout or floats a pane over the chat. The reveal row
+is localized like the workspace menu (`Show in Finder` on macOS, `Show in
+folder` elsewhere). The same menu opens from a Files-tree row, the File tab
+chip, the File tab breadcrumbs and a docked file pane's topbar.
 
 A `.md`/`.markdown` File tab adds one topbar control: the `code` glyph while
 the tab shows the source editor, the `eye` glyph while it shows the formatted
@@ -135,7 +138,8 @@ documented single 6 px inset. A non-Markdown file has no toggle at all.
   lucide `list` file-sidebar toggle), the diff
   column with an expanded `side-panels.md` card and an expanded `panels.rs`
   card, a folded `theme.rs` card, and the right-hand `Files Changed` rail
-  (40% of the panel, clamped 200–420 pt; measured 226 pt here). There is no
+  (40% of the panel, clamped 220–520 pt, with a 1 px draggable rule on its
+  left edge; measured 226 pt here). There is no
   separate footer component in the current Review tab: the totals live in the
   Review row and each file header, and the rail is the only secondary column.
 - **File** — the real `build_side_file_surface` with the workspace tree open:
@@ -213,11 +217,11 @@ is **25 pt** (the sheet prints the measured 25).
 | List bottom padding | **12** (`OVERVIEW_LIST_BOTTOM`) |
 | Launcher column max width | **530** (`OVERVIEW_MAX_WIDTH`) |
 | Search field | measured **454 × 40**, stroke **1**, radius **22**; `SearchInput` text **13**, inner padding **12**, fill `ContentBg` |
-| Action row | padding **6 × 4**, radius **15**, icon **15**, icon→label gap **10**, label **13** |
-| Section header / count badge | label **11**, count **10**, badge radius **9**, badge padding **2 × 6** |
-| Empty/See-all line | `popover::EMPTY_SIZE` (11), list rows use the same 6 × 4 hit band |
+| Action row | padding **6 × 4**, radius **15**, icon **15**, icon→label gap **10**, label **14 / 20** (the sidebar row label) |
+| Section header / count badge | label **14 / 20**, count **12 / 16**, badge radius **6**, badge padding **5 × 1** |
+| Empty/See-all line | **12 / 16** (`SIDEBAR_MUTED_SIZE`), list rows use the same 6 × 4 hit band |
 | Section card (1423) | **32** high, card inset **3**, radius **12**, padding start/end **9/8**, row gap **2** — the sidebar conversation card's `SIDEBAR_*` constants, not local values |
-| Section card title / meta | **14 / 20** title, **10 / 16** trailing meta, matching the sidebar conversation row's hierarchy |
+| Section card title / meta | **14 / 20** title, **12 / 16** trailing meta (`SIDEBAR_MUTED_SIZE`), matching the sidebar's label/muted hierarchy |
 | Section full page (1424) | Back control at the header; every row in one vertical scroller; empty state "No …", Back is keyboard Escape/Backspace/Left |
 
 The trailing control in the search row is the real **Customize Sections**
@@ -237,7 +241,7 @@ real control, not a mock kebab.
 | File header | **31** high (`FILE_HEADER_HEIGHT`), horizontal row inset **7** (`FILE_ROW_INSET`), vertical padding **8**, title **13 / 600**, dir **12** |
 | Diff body padding | top **8** / bottom **8**, row pitch **16.2** (`DIFF_ROW_HEIGHT = 12 × 1.35`) |
 | In-place editor line | **17** (`EDITOR_LINE_HEIGHT`), gutter **5 digits** |
-| Files rail | **40%** of the panel, clamped **200–420** (`REVIEW_RAIL_FRACTION`); measured **226** at 561 |
+| Files rail | **40%** default, clamped **220–520** (`REVIEW_RAIL_FRACTION`), diff keeps **280**; drag the 1 px left rule to resize, double-click resets; measured **226** at 561 |
 | Rail row | padding **7 × 9**, file **13 / 600**, dir **13** muted, status letter mono **10** |
 
 The expanded/collapsed file state is the real fold map: the frame sets one file
@@ -300,6 +304,24 @@ next to the File panel, and show the full strip at rest/overflow:
 - Overflowing strip (`+` exactly 30 pt before the controls):
   [`side-polish-tabs-full-dark.png`](../previews/side-polish-tabs-full-dark.png),
   [`side-polish-tabs-full-light.png`](../previews/side-polish-tabs-full-light.png)
+- Workspace-relative File breadcrumbs, wide (real folder segments from
+  `build_file_breadcrumbs`):
+  [`side-polish-breadcrumb-wide-dark.png`](../previews/side-polish-breadcrumb-wide-dark.png),
+  [`side-polish-breadcrumb-wide-light.png`](../previews/side-polish-breadcrumb-wide-light.png)
+- A folder segment's real sibling popover:
+  [`side-polish-breadcrumb-popover-dark.png`](../previews/side-polish-breadcrumb-popover-dark.png),
+  [`side-polish-breadcrumb-popover-light.png`](../previews/side-polish-breadcrumb-popover-light.png)
+- Narrow breadcrumb: the same builder's left-clipped fallback keeps the file
+  name on the right:
+  [`side-polish-breadcrumb-left-clip-dark.png`](../previews/side-polish-breadcrumb-left-clip-dark.png),
+  [`side-polish-breadcrumb-left-clip-light.png`](../previews/side-polish-breadcrumb-left-clip-light.png)
+
+All three breadcrumb scenes open a file that lives inside the fixture
+workspace root (the named `goble/` folder), through `RootView::open_file_tab`;
+the row is the production `build_file_breadcrumbs` output. The wide/popover
+scenes are the segmented row, and the narrow scene is that builder's
+`BreadcrumbTitle` fallback (leading ellipsis, file name retained, trailing
+controls untouched).
 
 Generator: `apps/desktop/examples/side_panel_polish_preview.rs`
 Run: `cargo run -p goble-app --example side_panel_polish_preview`

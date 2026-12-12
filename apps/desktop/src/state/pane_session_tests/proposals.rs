@@ -164,3 +164,77 @@ fn set_active_pane_path_updates_pane_and_global() {
     assert_eq!(state.pane_sessions.get(&1).unwrap().path, "/workspace/proj");
     assert_eq!(state.composer_path, "/workspace/proj");
 }
+
+fn allow_outcome(
+    scope: goble_ui::elements::DecisionScope,
+    command: &str,
+) -> goble_ui::elements::DecisionOutcome {
+    goble_ui::elements::DecisionOutcome {
+        request_id: "call-1".to_string(),
+        variant: goble_ui::elements::DecisionVariant::new(
+            "allow",
+            "Yes",
+            scope,
+            goble_ui::elements::DecisionKind::Allow,
+        ),
+        command: command.to_string(),
+        follow_up: String::new(),
+        dismissed: false,
+    }
+}
+
+#[test]
+fn conversation_and_global_scopes_write_the_policy_they_name() {
+    let mut state = UiState::mock();
+    state.active_pane_id = 1;
+
+    let once = allow_outcome(goble_ui::elements::DecisionScope::Once, "echo one");
+    state.apply_decision_scope(1, &once);
+    assert!(
+        state.approval_allowlist.is_empty() && state.pane_approval_allowlist.get(&1).is_none(),
+        "a once decision grants nothing beyond itself"
+    );
+
+    let conversation = allow_outcome(goble_ui::elements::DecisionScope::Conversation, "echo two");
+    state.apply_decision_scope(1, &conversation);
+    assert_eq!(
+        state.pane_approval_allowlist.get(&1).map(Vec::as_slice),
+        Some(["echo".to_string()].as_slice()),
+        "the conversation policy remembers the program"
+    );
+    assert!(
+        state.approval_allowlist.is_empty(),
+        "a conversation grant is not global"
+    );
+    assert_eq!(
+        state.allowlisted_command("c1", "echo three").as_deref(),
+        Some("echo three"),
+        "the same program no longer raises the card on this conversation"
+    );
+    assert!(
+        state.allowlisted_command("c1", "git status").is_none(),
+        "a different program still asks"
+    );
+
+    let always = allow_outcome(goble_ui::elements::DecisionScope::Always, "echo four");
+    state.apply_decision_scope(1, &always);
+    assert_eq!(state.approval_allowlist, vec!["echo".to_string()]);
+    assert_eq!(
+        state.allowlisted_command("c1", "echo five").as_deref(),
+        Some("echo five")
+    );
+}
+
+#[test]
+fn a_refusal_or_skip_never_writes_an_allow_scope() {
+    let mut state = UiState::mock();
+    let mut denied = allow_outcome(goble_ui::elements::DecisionScope::Always, "rm -rf build");
+    denied.variant.kind = goble_ui::elements::DecisionKind::Deny;
+    state.apply_decision_scope(1, &denied);
+    assert!(state.approval_allowlist.is_empty());
+
+    let mut skipped = allow_outcome(goble_ui::elements::DecisionScope::Always, "echo six");
+    skipped.dismissed = true;
+    state.apply_decision_scope(1, &skipped);
+    assert!(state.approval_allowlist.is_empty());
+}

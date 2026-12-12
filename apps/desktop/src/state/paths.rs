@@ -195,6 +195,31 @@ pub fn display_path(path: &str) -> String {
     collapse_home(path, home_directory().as_deref())
 }
 
+/// 1611: whether `path` is the no-project fallback workspace (the OS user's
+/// home directory), rather than a project the user chose.
+///
+/// The fallback is still a real workspace for the Files tree, search, the
+/// shell and the terminal, but the rich composer must name the absence of a
+/// project explicitly ("No Project") instead of drawing the home label `~`.
+pub fn is_no_project_workspace(path: &str) -> bool {
+    let path = path.trim();
+    if path.is_empty() {
+        return true;
+    }
+    // Compare the real directories, ignoring a trailing slash so `/Users/me`
+    // and `/Users/me/` are the same workspace. The filesystem root keeps its
+    // slash and is never mistaken for an empty path.
+    let normalized = |path: &str| -> String {
+        let trimmed = path.trim_end_matches('/');
+        if trimmed.is_empty() {
+            "/".to_string()
+        } else {
+            trimmed.to_string()
+        }
+    };
+    normalized(path) == normalized(&home_workspace_path())
+}
+
 /// The real path behind a label [`display_path`] produced: a leading `~`
 /// becomes the home directory again, and every other path is returned as it
 /// came. Used where a saved conversation's directory has to be spawned or read.

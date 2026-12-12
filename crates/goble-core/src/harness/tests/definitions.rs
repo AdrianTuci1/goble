@@ -10,6 +10,10 @@ fn test_list_tools() {
     assert!(tools.iter().any(|t| t.name == "search_store"));
     assert!(tools.iter().any(|t| t.name == "deploy_agent"));
     assert!(tools.iter().any(|t| t.name == "read_file"));
+    assert!(
+        tools.iter().any(|t| t.name == "update_plan"),
+        "the plan tool is part of the real harness catalog"
+    );
 }
 
 /// The harness exposes the tool set the transcript's grok-build families can
@@ -34,6 +38,31 @@ fn the_system_prompt_keeps_a_found_secret_out_of_the_reply() {
     // model has to write it: one pair of braces, not an escaped pair.
     assert!(prompt.contains("{{credential:<name>}}"), "{prompt}");
     assert!(!prompt.contains("{{{{credential"), "{prompt}");
+}
+
+/// The plan tool is what makes the plan card executable rather than a preview:
+/// the model gets the schema, calls it, and dispatch accepts the call.
+#[test]
+fn update_plan_is_declared_with_its_three_state_checklist() {
+    let definition = harness_tool_definitions()
+        .into_iter()
+        .find(|definition| definition.name == "update_plan")
+        .expect("update_plan is defined");
+    let properties = definition.parameters["properties"]
+        .as_object()
+        .expect("an object schema");
+    assert!(properties.contains_key("plan"));
+    let step = &properties["plan"]["items"];
+    let status = &step["properties"]["status"]["enum"];
+    assert_eq!(
+        status,
+        &serde_json::json!(["pending", "in_progress", "completed"])
+    );
+    assert!(step["required"]
+        .as_array()
+        .expect("required fields")
+        .iter()
+        .any(|field| field.as_str() == Some("step")));
 }
 
 #[test]

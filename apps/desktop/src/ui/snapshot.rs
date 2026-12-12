@@ -12,9 +12,9 @@ use goble_ui::geometry::Vector2F;
 use goble_ui::ScrollState;
 
 use crate::state::{
-    ArchiveConfirm, InboxItem, PaneAttach, PaneControls, PaneDrag, PaneWorkItem, Responsive,
-    SideTabKind, SidebarRename, SidebarWorkspace, SidebarWorkspaceRename, SpaceMenu, ToastNotice,
-    WorkerPaneSession,
+    ArchiveConfirm, BackgroundTaskRecord, InboxItem, PaneAttach, PaneControls, PaneDrag,
+    PaneWorkItem, Responsive, SideTabKind, SidebarRename, SidebarWorkspace, SidebarWorkspaceRename,
+    SpaceMenu, ToastNotice, WorkerPaneSession,
 };
 use crate::terminal::TerminalRegistry;
 use crate::ui::settings::SettingsUiState;
@@ -153,6 +153,13 @@ pub struct PaneChatSnapshot {
     pub command_draft: Rc<RefCell<String>>,
     pub command_caret: Rc<RefCell<usize>>,
     pub command_editor_scroll: Rc<RefCell<goble_ui::ScrollState>>,
+    /// Whether the command block is open for editing.
+    pub command_editing: Rc<RefCell<bool>>,
+    /// The follow-up text a No variant carries, and where it is edited.
+    pub command_follow_up: Rc<RefCell<String>>,
+    pub command_follow_up_caret: Rc<RefCell<usize>>,
+    pub command_follow_up_scroll: Rc<RefCell<goble_ui::ScrollState>>,
+    pub command_follow_up_focused: Rc<RefCell<bool>>,
     pub queued_prompt: Option<String>,
     pub agent_busy: bool,
     /// The live turn-status footer's state (C2): the activity/elapsed while the
@@ -320,6 +327,9 @@ pub struct UiSnapshot {
     /// inside the URL pill. `None` draws the globe.
     pub browser_favicon: Option<goble_ui::platform::BrowserFavicon>,
     pub review_rail_width: std::rc::Rc<std::cell::RefCell<f32>>,
+    /// The rail drag's live flag: kept outside the element tree so a pointer
+    /// move still resizes after the per-frame rebuild.
+    pub review_rail_resizing: std::rc::Rc<std::cell::RefCell<bool>>,
     pub review_uncommitted_open: std::rc::Rc<std::cell::RefCell<bool>>,
     pub review_commit_open: std::rc::Rc<std::cell::RefCell<bool>>,
     /// The harness's own composer catalog: what a draft can list behind `/` and
@@ -348,6 +358,21 @@ pub struct UiSnapshot {
     /// background work is made of (its in-flight tool calls and its running
     /// sub-agent children). A pane with no entry draws no chip at all.
     pub pane_live_work: HashMap<u64, Vec<PaneWorkItem>>,
+    /// The terminal rail's background tasks, keyed by pane id: the pane's
+    /// in-flight tasks followed by the runs that have finished, newest first.
+    /// Unlike [`Self::pane_live_work`], this keeps completed runs and their
+    /// output so the panel can show history, not only work in flight.
+    pub pane_background_tasks: HashMap<u64, Vec<BackgroundTaskRecord>>,
+    /// The terminal pane the side panel's Terminal tab shows. Chosen once from
+    /// an existing session and kept across re-opens, so focusing the tab never
+    /// attaches a second shell.
+    pub side_terminal_pane: u64,
+    /// Every terminal the panel's rail lists: its own attached terminal, then
+    /// the terminal panes the active space explicitly holds. Normally one.
+    pub side_terminal_ids: Vec<u64>,
+    /// The background task the Background Task Output tab shows. `None` asks
+    /// the tab for the newest run.
+    pub side_task_output: Option<String>,
     /// Whether the agent auto-approves `ask_user` questions.
     pub auto_approve: bool,
     /// Whether the model popover's agent-teamwork switch is on, as persisted in
@@ -391,6 +416,9 @@ pub struct UiSnapshot {
     /// The tool row under the pointer, set by the row's own paint; the next
     /// frame draws that row's arrow and white label.
     pub tool_hover: Rc<RefCell<Option<String>>>,
+    /// The inline credential card the keyboard focused, by the request tool
+    /// call's id; app-owned so a Tab focus survives the rebuild.
+    pub credential_focus: Rc<RefCell<Option<String>>>,
     /// Whole-transcript terminal filters (open flag + selected filter) keyed by
     /// pane id, so each pty/agent pane keeps its own filter bar.
     pub terminal_global_filters: HashMap<u64, TerminalFilter>,

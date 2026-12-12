@@ -332,7 +332,18 @@ pub fn render_page_content_with(
     let mut slot = 0usize;
     let section_count = model.sections.len();
     for (index, section) in model.sections.iter().enumerate() {
-        children.push(render_section(app, section, settings, actions, &mut slot));
+        if model.body == PageBody::Models && section.id == "models" {
+            children.push(super::pages::render_models_section(app, settings, actions));
+            // The generic model row is still one focus stop per row; keep the
+            // shared slot in step for the sections below the custom list.
+            slot += section
+                .rows
+                .iter()
+                .filter(|row| !row.disabled && row.control.is_interactive())
+                .count();
+        } else {
+            children.push(render_section(app, section, settings, actions, &mut slot));
+        }
         if index + 1 < section_count {
             // A run of folds (the per-CLI groups) is a tight list: 10pt between
             // a heading and the next, while ordinary page sections keep T3's

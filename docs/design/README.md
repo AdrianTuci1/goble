@@ -175,10 +175,17 @@ Every side-panel tab owns a content topbar under the general bar: Terminal
 (`zsh` + rail toggle), Task Output (`Background Task Output` + copy/rail
 toggle), Side Question (`New side question`), Files (path), Agent and Overview;
 Terminal and Task Output share the inner Terminals/Background Tasks rail with a
-full-height 1 px separator. The floating file panel is movable by its titlebar,
-resizes from the bottom-right grip, raises on click, and keeps its dock toggle.
-Previews: `side-terminal-*`, `side-task-output-*`, `side-question-*`,
-`side-origin-*`, `side-insert-chip-*`, `floating-file-*`, `floating-file-small-*`.
+full-height 1 px separator. The rail lists the panel's one attached terminal
+(`zsh`), then the Background Tasks that have run — finished and running, with
+status and time — and it deliberately carries no Artifacts or other Overview
+content; a task row opens that run's output. The floating file panel is movable
+by its titlebar, resizes from the bottom-right grip, raises on click, and keeps
+its dock toggle.
+Previews: `side-terminal-*`, `side-task-output-*`,
+`terminal-side-{tasks,task-output,empty}-{dark,light}` (one terminal, no
+Artifacts, one completed + one running task, task output, empty state),
+`side-question-*`, `side-origin-*`, `side-insert-chip-*`, `floating-file-*`,
+`floating-file-small-*`.
 The dedicated measured side-panel sheets are linked from `side-panels.md`.
 The FULLSCREEN side panel's floating composer is captured in the whole
 real `RootView` window at the production 1280x800 size
@@ -207,7 +214,13 @@ one remote conversation row carrying exactly one cloud immediately after its
 title (the timer stays right-aligned without one) while a local row carries
 none, over the restored normal project/folder name colour
 (`sidebar-remote-cloud-*`, `sidebar-local-cloud-none-*`; rendered from the real
-`RootView`/sidebar, not a synthetic scene),
+`RootView`/sidebar, not a synthetic scene), and the no-project conversation
+grouping: a conversation created from **No project** sits flush under the plain
+**Conversations** heading, no project/default-workspace or generic **General**
+group is drawn, and the same row moves under its project once one is chosen
+(`sidebar-noproject-conversations-*` and `sidebar-noproject-moved-*`; generator
+`apps/desktop/examples/sidebar_no_project_preview.rs`, real `RootView` and
+persisted `chats.working_dir`),
 topbar with More open (plain, Split flyout, Copy flyout) and
 Overview open, the empty side panel's Start surface with its `+`, the Terminal
 tab, the Side Question conversation, multiple tabs with `+` beside them and a
@@ -215,7 +228,9 @@ reordered strip, the tight-width overflow strip, the split mid-resize state
 with the 1 pt inter-panel hairline, a stacked split's gutter band and close X,
 the file explorer opened from Files, the terminal shell (an interactive
 `user@host ~ %` prompt), the composer's Pie-style context row (environment, folder and
-branch chips over the editor, plus the branch dropdown; dark and light), the Conversations
+branch chips over the editor, plus the branch dropdown; dark and light; a pane
+with no project reads **No Project** rather than `~` while keeping home as its
+real workspace), the Conversations
 heading with its new-chat "+" and shared project menu, the Automations panel
 (tasks and empty, switch on/off), the no-model announcement and the turn-driven
 scroll rail hover, the terminal rail with prev/next and per-window close, the
@@ -245,7 +260,10 @@ its file column sits on the left as a flat list (per-extension letter badge,
 bold filename, muted tail-truncated path, counts, fold chevron, thin row
 dividers and inline stacked diff; no per-row outer border) and the "Files
 Changed" flat rail on the right at about 40% of the panel width (no per-row
-border). The general topbar ends in the tab chips plus maximize and the side-panel
+border), resized by dragging its 1 px left rule (double-click resets the 40%
+share; `review-rail-{default,narrow,wide,hover,persisted,reset}-{dark,light}.png`
+capture the live panel at both bounds, the resize cursor band, a tab switch that
+keeps the width and the reset). The general topbar ends in the tab chips plus maximize and the side-panel
 toggle; the review's own 1 px-separated row below it carries the kebab, search
 and round menu. The
 chat's changed-files card is the simpler T3 model: one collapsible bordered
@@ -300,7 +318,11 @@ query field, sort/filter menu and real conversation rows. `spotlight-compare-*`
 puts the supplied reference and the Goble render side by side at the same full
 window scale. Files open in the right panel's file tab (`side-files-*`), not a
 main pane; the left sidebar carries Projects/Conversations only and no file
-tree (`sidebar-no-files-*`). A file tab draws the workspace tree beside the
+tree (`sidebar-no-files-*`). Opening a file from the chat transcript replaces
+any generic Files tab with that file's own tab and names the chip after the
+file (`chat-file-tab-*`); a second file from chat updates that file tab
+(`chat-file-tab-second-*`). The generic Files/Open File surface still opens
+explicitly from Overview. A file tab draws the workspace tree beside the
 file under the tab's one topbar (`side-file-tree-*`): the tree is opened from
 the Review rail/diff, from the tree itself and from a link, its divider is
 dragged to resize the column, and the topbar's panel control folds it away.
@@ -333,13 +355,27 @@ and the round panel menu, and a 1 px rule separates panel 1 from panel 2; tabs
 and title centre on the 44 pt bar. `review-compare-*` is the same-scale
 side-by-side; `filediff-card-collapsed-*` and `filediff-card-expanded-*` show
 the flush list and the one gutter surviving the file row's collapse and expand.
+The diff rows carry no `+`/`-` sign column (JA): the full-width add/del band and
+the muted, right-aligned gutter number are the only change signals, and the
+gutter is measured from the widest digit run plus a small 4/6 px pad. The code
+column begins at the gutter edge, so removing the signs leaves no gap.
+`filediff-no-signs-single-hunk-*` and `filediff-no-signs-multi-hunk-*` pin the
+one-digit and three-digit gutters, context/added/removed rows, hunk headers and
+the multi-hunk gap in dark and light.
 The syntax previews (`syntax-diff-{rust,typescript,python}-{dark,light}` and
 `syntax-chat-code-{dark,light}`) pin the one highlighter path: function names
 keep the theme's Function Definition colour on context, added and removed rows
 while the add/del bands stay behind the text, and a chat fenced block wears the
-same runs. They are rendered by `apps/desktop/examples/syntax_colours_preview.rs`;
-the diff scenes are the product `FileDiffView` and the chat scene is the
-production `ChatView` transcript with its shipped code-card builder.
+same runs. `syntax-review-{typescript,rust}-{dark,light}` is the same
+highlighting in the real Review side panel: a close-up of a multi-hunk changed
+file with a function declaration and calls, keyword, type, string, number and
+comment each in its own theme foreground, the add/del bands behind the code,
+and the gutter numbers outside the token palette. They are rendered by
+`apps/desktop/examples/syntax_colours_preview.rs` and
+`apps/desktop/examples/review_syntax_preview.rs`; the diff scenes are the
+product `FileDiffView`, the review scenes are the real `RootView` side panel,
+and the chat scene is the production `ChatView` transcript with its shipped
+code-card builder.
 The side panel
 launcher follows
 `side_panel_launcher_target.webp`: capsule search with a blue focus ring,
@@ -418,6 +454,26 @@ decoder. Previews: `preview-image-{fit,zoom,transparent}-*`,
 `preview-video-{paused,playing,seek,fullscreen}-*`,
 `preview-multiple-tabs-*` and `preview-non-media-*`, dark and light, generated
 by `apps/desktop/examples/media_preview_preview.rs`.
+
+## Composer caret stays on the glyph boundary (device scale)
+
+The composer editor rasterizes its run at `font_size * render_scale`, and
+fontdue rounds every glyph advance up to a whole device pixel. Measuring the
+caret at the logical size therefore summed a different pen and walked up to
+half a point per character away from the text end on a 2x display. `TextArea`
+now measures its caret, selection, click boundaries and folded rows at the
+frame's device scale and divides back, and `Text` can reserve the rows the
+physical run really takes; the window publishes the frame scale through
+`AppContext::render_scale` (the headless rasterizer publishes its own scale
+too). This is the production measurement, not a per-frame offset. Regression
+tests in `goble_ui::elements::text_area` assert the caret origin against the
+physical pen for every prefix of a long typed draft with double/trailing
+spaces, a folded row, a selection edge, an unwrapped line past its visible
+edge, and a multi-line mono row, all at scale 2. The screenshots are
+`composer-caret-{mid,end}-{dark,light}` (a real `ChatComposer` with the caret
+between two words and after the final character), generated by
+`cargo run -p goble-ui --example composer_preview -- --scene
+composer-caret-mid --theme dark --scale 2`.
 
 ## Preview provenance
 

@@ -23,8 +23,7 @@ pub type FloatStartHandler = Rc<RefCell<dyn FnMut(u64, FloatingDragMode, Vector2
 /// Answer the inline ask-user card, with an optional credential.
 pub type AnswerAskHandler = Rc<RefCell<dyn FnMut(String, Option<(String, String)>)>>;
 /// Answer a suspended command proposal from a pane.
-pub type CommandDecisionHandler =
-    Rc<RefCell<dyn FnMut(u64, String, goble_core::harness::CommandDecision)>>;
+pub type CommandDecisionHandler = Rc<RefCell<dyn FnMut(u64, goble_ui::elements::DecisionOutcome)>>;
 /// Move a lifted pane with the pointer: the position, the tab-strip insertion
 /// point it names (`None` off the strip), and the pane it is over in the pane
 /// area (`None` over no other pane).
@@ -476,6 +475,9 @@ pub struct UiActions {
     pub on_explorer_file_click: Rc<RefCell<dyn FnMut(String)>>,
     /// Y: open a file in the side panel's Files tab (no pane split).
     pub on_open_file_side: Rc<RefCell<dyn FnMut(String)>>,
+    /// 1611: open a file the transcript links to in its own File tab, closing
+    /// the generic Files tab for this navigation.
+    pub on_open_file_from_chat: Rc<RefCell<dyn FnMut(String)>>,
     /// 1318: navigate the File-tab breadcrumb popover to a folder, revealing it
     /// in the tab's tree.
     pub on_reveal_side_folder: Rc<RefCell<dyn FnMut(String)>>,

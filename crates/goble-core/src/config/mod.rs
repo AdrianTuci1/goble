@@ -382,6 +382,24 @@ pub struct ModelConfig {
     /// naming it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hidden: Option<bool>,
+    /// The provider route this table belongs to (`openai`, `anthropic`, a
+    /// catalog id such as `kimi`, or a user-declared provider id). One provider
+    /// owns several `[model.<slug>]` tables and one endpoint/key.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// The wire protocol spoken by this endpoint, stored under its stable id
+    /// (`openai-completions`, `openai-responses`, `anthropic-messages`,
+    /// `google-generative-ai`). Absent means it follows the provider/base URL.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<String>,
+    /// The input modalities the model accepts, disclosed in the picker:
+    /// `text`, `image`, ...
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_types: Option<Vec<String>>,
+    /// The row's order inside its provider, so a picker keeps the user's order
+    /// even though `[model.*]` is a sorted table map.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub order: Option<u32>,
 }
 
 impl ModelConfig {
@@ -877,12 +895,22 @@ impl GobleConfig {
             .map(|(slug, entry)| (slug.as_str(), entry))
     }
 
-    /// Every model id the config declares, in slug order, skipping `hidden`
-    /// entries.
+    /// Every model id the config declares, in the order the provider form
+    /// wrote (`order`, then slug), skipping `hidden` entries.
     pub fn model_ids(&self) -> Vec<String> {
-        self.model
+        let mut entries: Vec<(&String, &ModelConfig)> = self
+            .model
             .iter()
             .filter(|(_, entry)| entry.hidden != Some(true))
+            .collect();
+        entries.sort_by(|(slug_a, a), (slug_b, b)| {
+            a.order
+                .unwrap_or(u32::MAX)
+                .cmp(&b.order.unwrap_or(u32::MAX))
+                .then_with(|| slug_a.cmp(slug_b))
+        });
+        entries
+            .into_iter()
             .map(|(slug, entry)| entry.model_id(slug))
             .collect()
     }

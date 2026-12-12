@@ -165,7 +165,14 @@ impl Element for Flex {
             }
         }
 
-        let main_size = if self.main_axis_size == MainAxisSize::Max {
+        // A `Max` flex fills the bound it is given. Along an unbounded main
+        // axis — a column measured inside a vertical scroll region, say —
+        // there is no bound to fill, so it sizes to its content: reporting the
+        // infinite max instead would make the scroll region believe it holds
+        // endless content and scroll forever into blank space.
+        let main_size = if self.main_axis_size == MainAxisSize::Max
+            && constraint.max.along(self.axis).is_finite()
+        {
             constraint.max.along(self.axis)
         } else {
             total_main + total_spacing

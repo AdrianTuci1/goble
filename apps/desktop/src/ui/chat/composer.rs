@@ -1,7 +1,6 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use goble_core::harness::CommandDecision;
 use goble_ui::elements::{
     slash_menu_open, AppContext, CrossAxisAlignment, Element, Flex, ShortcutHint, SlashMenu,
 };
@@ -206,9 +205,7 @@ pub(crate) fn build_terminal_composer(
     }
     composer = composer
         .with_proposal_selection(session.command_selection.clone())
-        .with_on_decision(move |id, decision| {
-            (on_command_decision.borrow_mut())(pane_id, id, decision)
-        });
+        .with_on_decision(move |outcome| (on_command_decision.borrow_mut())(pane_id, outcome));
 
     // The bar's own band: `/` lists the harness's commands, `$` its skills and
     // `@` the paths under the working directory, narrowed by what was typed
@@ -260,22 +257,23 @@ pub(crate) fn build_terminal_composer(
                 .with_harness_label(context.harness_label.clone())
                 .with_harness_icon(context.harness_icon);
             if !context.harness_items.is_empty() {
-                composer = composer.with_harness_menu(
-                    context.harness_items.clone(),
-                    context.harness_menu_open.clone(),
-                    move |idx| {
-                        if let Some(id) = harness_ids.get(idx) {
-                            if !id.is_empty() {
-                                (on_select_harness.borrow_mut())(pane_id, id.clone());
+                composer = composer
+                    .with_harness_menu(
+                        context.harness_items.clone(),
+                        context.harness_menu_open.clone(),
+                        move |idx| {
+                            if let Some(id) = harness_ids.get(idx) {
+                                if !id.is_empty() {
+                                    (on_select_harness.borrow_mut())(pane_id, id.clone());
+                                }
                             }
-                        }
-                    },
-                )
-                .with_harness_submenu_state(
-                    context.harness_submenu_index.clone(),
-                    context.harness_submenu_highlight.clone(),
-                    context.harness_submenu_keyboard.clone(),
-                );
+                        },
+                    )
+                    .with_harness_submenu_state(
+                        context.harness_submenu_index.clone(),
+                        context.harness_submenu_highlight.clone(),
+                        context.harness_submenu_keyboard.clone(),
+                    );
             }
         }
         let dir_ids = context.dir_ids.clone();
@@ -382,8 +380,8 @@ pub(crate) fn build_pending_approval(
     let proposal = session.pending_command.as_ref()?;
     let on_command_decision = actions.on_command_decision.clone();
     let handler: goble_ui::elements::DecisionHandler = Rc::new(RefCell::new(
-        move |id: String, decision: CommandDecision| {
-            (on_command_decision.borrow_mut())(pane_id, id, decision);
+        move |outcome: goble_ui::elements::DecisionOutcome| {
+            (on_command_decision.borrow_mut())(pane_id, outcome);
         },
     ));
     let element = goble_ui::elements::command_approval_card(
@@ -394,6 +392,11 @@ pub(crate) fn build_pending_approval(
             editor_scroll: session.command_editor_scroll.clone(),
             draft: session.command_draft.clone(),
             caret: session.command_caret.clone(),
+            editing: session.command_editing.clone(),
+            follow_up: session.command_follow_up.clone(),
+            follow_up_caret: session.command_follow_up_caret.clone(),
+            follow_up_scroll: session.command_follow_up_scroll.clone(),
+            follow_up_focused: session.command_follow_up_focused.clone(),
             // A terminal pane has no follow-up input of its own while the
             // command waits, so the card always holds the keyboard.
             field_focused: true,
@@ -401,27 +404,27 @@ pub(crate) fn build_pending_approval(
         Some(handler),
         app,
     );
-    // The header band (question and the two controls), the separator, the
-    // candidate list when there is one, the editable command flush with the
-    // card's edges, and the padded hint under it. The editor grows with the
-    // command's lines up to its cap.
+    // The reference card's own bands: the icon/title header, the command
+    // block (the editor's line count when it is open, the highlighted code
+    // otherwise), the DECISION label and rows, the follow-up editor a No
+    // variant opens, and the footer. The pane reserves the height so its pty
+    // keeps the rows it can see; the card itself still caps and scrolls.
     let sm = app.theme.spacing_px(SpacingToken::Sm);
     let md = app.theme.spacing_px(SpacingToken::Md);
-    let variants = match proposal.candidates.len() {
-        0 | 1 => 0.0,
-        count => {
-            (count as f32 * 24.0 + 4.0).clamp(24.0, goble_ui::elements::APPROVAL_BODY_MAX_HEIGHT)
-        }
-    };
+    let decisions = proposal.decisions();
+    let rows = decisions.len();
+    let variants =
+        (18.0 + rows as f32 * 31.0 + 4.0).clamp(24.0, goble_ui::elements::APPROVAL_BODY_MAX_HEIGHT);
     let lines = session.command_draft.borrow().matches('\n').count() + 1;
-    // The approval card's editor keeps the 12pt body size at 1.4 line height
-    // (16.8 a row) and two points of ring around it: the card's reserve follows
-    // the field it holds.
     let editor =
-        (lines as f32 * 16.8 + 2.0).clamp(28.0, goble_ui::elements::APPROVAL_EDITOR_MAX_HEIGHT);
-    let mut height = md + sm + 28.0 + 1.0 + editor + sm + 12.0 + sm;
-    if variants > 0.0 {
-        height += variants + sm;
-    }
+        (lines as f32 * 18.0 + 18.0).clamp(38.0, goble_ui::elements::APPROVAL_EDITOR_MAX_HEIGHT);
+    let selected = *session.command_selection.borrow();
+    let selected_is_deny = decisions
+        .get(selected % rows.max(1))
+        .is_some_and(|variant| variant.is_deny());
+    let follow_up = if selected_is_deny { 34.0 + md } else { 0.0 };
+    let header = md + 20.0 + sm;
+    let footer = 6.0 + 28.0 + 8.0;
+    let height = header + editor + variants + follow_up + footer + sm;
     Some(PendingApproval { element, height })
 }

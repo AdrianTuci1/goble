@@ -25,8 +25,9 @@ use goble_ui::theme::ColorToken;
 
 use crate::ui::settings::model::{PageBody, PageModel};
 use crate::ui::settings::state::{
-    EnvironmentField, EnvironmentModal, EnvironmentVariableForm, NetworkSecretForm, SettingsAction,
-    SettingsActions, SettingsUiState, NETWORK_SECRET_AUTH_FORMATS,
+    EnvironmentField, EnvironmentModal, EnvironmentVariableForm, GithubConnectForm,
+    NetworkSecretForm, SettingsAction, SettingsActions, SettingsUiState,
+    NETWORK_SECRET_AUTH_FORMATS,
 };
 
 /// The page title's muted orientation line (the reference copy, verbatim). The
@@ -174,13 +175,13 @@ pub fn render_body(
         .finish()
 }
 
-fn gap(height: f32) -> Box<dyn Element> {
+pub(super) fn gap(height: f32) -> Box<dyn Element> {
     Empty::new().with_size(vec2f(0.0, height)).finish()
 }
 
 /// Make a card claim the page's full content width instead of shrinking to its
 /// sentence.
-fn full_width(child: Box<dyn Element>) -> Box<dyn Element> {
+pub(super) fn full_width(child: Box<dyn Element>) -> Box<dyn Element> {
     Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
@@ -192,7 +193,7 @@ fn mask() -> String {
     "•".repeat(10)
 }
 
-fn section_header(
+pub(super) fn section_header(
     app: &AppContext,
     title: &str,
     count: usize,
@@ -230,7 +231,7 @@ fn section_header(
         .finish()
 }
 
-fn muted_line(app: &AppContext, text: &str) -> Box<dyn Element> {
+pub(super) fn muted_line(app: &AppContext, text: &str) -> Box<dyn Element> {
     Text::new(text)
         .with_font_size(13.0)
         .with_line_height(1.4)
@@ -238,7 +239,7 @@ fn muted_line(app: &AppContext, text: &str) -> Box<dyn Element> {
         .finish()
 }
 
-fn empty_card(app: &AppContext, text: &str) -> Box<dyn Element> {
+pub(super) fn empty_card(app: &AppContext, text: &str) -> Box<dyn Element> {
     Container::new(
         Text::new(text)
             .with_font_size(13.0)
@@ -253,7 +254,7 @@ fn empty_card(app: &AppContext, text: &str) -> Box<dyn Element> {
 }
 
 /// A list card: the rows share one 1px casing, separated by hairlines.
-fn card(app: &AppContext, rows: Vec<Box<dyn Element>>) -> Box<dyn Element> {
+pub(super) fn card(app: &AppContext, rows: Vec<Box<dyn Element>>) -> Box<dyn Element> {
     Container::new(
         Flex::column()
             .with_main_axis_size(MainAxisSize::Min)
@@ -267,12 +268,32 @@ fn card(app: &AppContext, rows: Vec<Box<dyn Element>>) -> Box<dyn Element> {
 }
 
 /// One saved row: the name, a masked value line, and the edit/delete icons.
-fn saved_row(
+pub(super) fn saved_row(
     app: &AppContext,
     name: &str,
     value: &str,
     edit: impl FnMut() + 'static,
     delete: impl FnMut() + 'static,
+) -> Box<dyn Element> {
+    action_row(
+        app,
+        name,
+        value,
+        vec![
+            icon_button(app, "edit", edit),
+            icon_button(app, "trash-02", delete),
+        ],
+    )
+}
+
+/// One saved-list row: the name, a muted value line and a trailing group of
+/// icon actions. Shared by Environment and Models so the two lists keep the
+/// exact same height, padding, radius and icon/label layout.
+pub(super) fn action_row(
+    app: &AppContext,
+    name: &str,
+    value: &str,
+    actions: Vec<Box<dyn Element>>,
 ) -> Box<dyn Element> {
     let labels = Flex::column()
         .with_cross_axis_alignment(CrossAxisAlignment::Start)
@@ -294,8 +315,7 @@ fn saved_row(
     let actions = Flex::row()
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(2.0)
-        .with_child(icon_button(app, "edit", edit))
-        .with_child(icon_button(app, "trash-02", delete))
+        .with_children(actions)
         .finish();
     let content = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
@@ -310,7 +330,7 @@ fn saved_row(
         .finish()
 }
 
-fn icon_button(
+pub(super) fn icon_button(
     app: &AppContext,
     icon: &'static str,
     on_click: impl FnMut() + 'static,
@@ -326,7 +346,7 @@ fn icon_button(
     .finish()
 }
 
-fn action_button(
+pub(super) fn action_button(
     app: &AppContext,
     label: &str,
     action: SettingsAction,
@@ -383,6 +403,11 @@ pub fn render_modal(
             "Add Environment Variable",
             "Code in the environment can read this value directly. Use Network Secrets for API keys instead.",
             variable_form(app, settings, form, actions),
+        ),
+        EnvironmentModal::Github(form) => (
+            "Connect GitHub",
+            "Paste a GitHub personal access token. It is stored as GITHUB_TOKEN for your environments, so the agent can clone and push private repositories.",
+            github_form(app, settings, form, actions),
         ),
         EnvironmentModal::DeleteSecret(_) | EnvironmentModal::DeleteVariable { .. } => {
             unreachable!("delete confirmations returned above")
@@ -781,6 +806,45 @@ fn variable_form(
         .finish()
 }
 
+fn github_form(
+    app: &AppContext,
+    settings: &SettingsUiState,
+    form: &GithubConnectForm,
+    actions: &SettingsActions,
+) -> Box<dyn Element> {
+    let mut children: Vec<Box<dyn Element>> = vec![
+        field_block(
+            app,
+            "Personal access token",
+            text_field(
+                settings,
+                actions,
+                EnvironmentField::GithubToken,
+                &form.token,
+                "ghp_… or github_pat_…",
+            ),
+        ),
+        gap(8.0),
+        helper_text(
+            app,
+            "Stored as GITHUB_TOKEN · Used only by your environments, never shown in the transcript.",
+        ),
+    ];
+    if let Some(error) = form.error.as_ref() {
+        children.push(gap(10.0));
+        children.push(
+            Text::new(error.clone())
+                .with_font_size(12.0)
+                .with_color(app.theme.color(ColorToken::Error))
+                .finish(),
+        );
+    }
+    Flex::column()
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .with_children(children)
+        .finish()
+}
+
 fn footer(
     app: &AppContext,
     modal: &EnvironmentModal,
@@ -791,6 +855,7 @@ fn footer(
     let save_label = match modal {
         EnvironmentModal::Secret(_) => "Save Secret",
         EnvironmentModal::Variable(_) => "Save Variable",
+        EnvironmentModal::Github(_) => "Connect",
         EnvironmentModal::DeleteSecret(_) | EnvironmentModal::DeleteVariable { .. } => {
             unreachable!("delete confirmations use delete_footer")
         }

@@ -335,6 +335,8 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
     // Settings -> Environment's add/edit overlays are real dialogs over the
     // settings sheet: a window scrim and a centred rounded card, not the sheet.
     let environment_dialog = settings::overlay::build_environment_dialog(app, state, actions);
+    // Models -> Add/Edit is a centred app modal over the settings sheet.
+    let model_dialog = settings::overlay::build_model_dialog(app, state, actions);
     // Create Project: one window-level modal for the composer pill, the
     // Conversations "+" and the Workspaces "+". It is inert while closed and
     // takes the window's pointer and keyboard while open.
@@ -388,6 +390,7 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
         // The Environment add/edit modal is above the settings sheet so its
         // scrim dims the whole window and its fields take the keyboard.
         chrome::TopLayer::new(environment_dialog).finish(),
+        chrome::TopLayer::new(model_dialog).finish(),
         // Create Project sits above the workspace and the sheets, below the
         // spotlight and the window edge.
         chrome::TopLayer::new(new_project_dialog).finish(),

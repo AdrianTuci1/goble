@@ -634,14 +634,20 @@ impl Element for InlineText {
         self.origin = Some(Point::from_vec2f(origin, Default::default()));
         let renderer = match ctx.renderer.as_mut() {
             Some(r) => r,
-            None => return,
+            None => {
+                self.record_selection(origin);
+                return;
+            }
         };
         // A flow scrolled out of its viewport paints nothing, and contributes
         // nothing to the text atlas. Each span is its own run there, so an
         // off-screen block of terminal output is a row of large entries the
-        // window's chrome would have to compete with.
+        // window's chrome would have to compete with. Selection still records
+        // the rows: a drag that autoscrolls brings them into view and needs
+        // them under the pointer before they are painted.
         let size = self.size.unwrap_or_default();
         if !renderer.visible(crate::geometry::rectf(origin.x, origin.y, size.x, size.y)) {
+            self.record_selection(origin);
             return;
         }
         for placed in &self.placed {
@@ -717,39 +723,7 @@ impl Element for InlineText {
             }
         }
 
-        if let Some(selection) = &self.selection {
-            let mut selection = selection.borrow_mut();
-            for placed in &self.placed {
-                if placed.span.text.is_empty() {
-                    continue;
-                }
-                let metrics = RunMetrics::new(
-                    self.font_size,
-                    self.line_height,
-                    placed.span.family,
-                    placed.span.weight,
-                    placed.span.italic,
-                );
-                let rows = wrapped_lines(
-                    &placed.span.text,
-                    self.font_size,
-                    self.line_height,
-                    placed.max_width,
-                    placed.span.weight,
-                    placed.span.family,
-                    placed.span.italic,
-                );
-                for row in rows {
-                    selection.push_run(SelectionRun::new(
-                        origin.x + placed.x,
-                        origin.y + placed.y + row.top,
-                        row.height,
-                        row.text,
-                        metrics,
-                    ));
-                }
-            }
-        }
+        self.record_selection(origin);
     }
 
     fn size(&self) -> Option<Vector2F> {
@@ -789,6 +763,51 @@ impl Element for InlineText {
         }
         false
     }
+}
+
+impl InlineText {
+    /// Append every visual row this flow laid out to the shared selection
+    /// recording. Rows outside the clip are recorded too: the transcript's
+    /// autoscroll reads them as they come into view, and the frozen copy a drag
+    /// takes at the press must already contain what the pointer will travel
+    /// over.
+    fn record_selection(&self, origin: Vector2F) {
+        let Some(selection) = &self.selection else {
+            return;
+        };
+        let mut selection = selection.borrow_mut();
+        for placed in &self.placed {
+            if placed.span.text.is_empty() {
+                continue;
+            }
+            let metrics = RunMetrics::new(
+                self.font_size,
+                self.line_height,
+                placed.span.family,
+                placed.span.weight,
+                placed.span.italic,
+            );
+            let rows = wrapped_lines(
+                &placed.span.text,
+                self.font_size,
+                self.line_height,
+                placed.max_width,
+                placed.span.weight,
+                placed.span.family,
+                placed.span.italic,
+            );
+            for row in rows {
+                selection.push_run(SelectionRun::new(
+                    origin.x + placed.x,
+                    origin.y + placed.y + row.top,
+                    row.height,
+                    row.text,
+                    metrics,
+                ));
+            }
+        }
+    }
+
 }
 
 /// The fill a code chip draws on `surface`: the live Appearance accent pulled

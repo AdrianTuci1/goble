@@ -10,13 +10,11 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::elements::chat_content::{
-    ChatAction, ChatMessage, SubAgentRow, ToolDisplayMode,
-};
+use crate::elements::chat_content::{ChatAction, ChatMessage, SubAgentRow, ToolDisplayMode};
 use crate::elements::{
-    ApprovalMode, AskUserUi, CommandProposalUi, DiffSummary, Element, LaneEdge, PanelScroll, Point,
-    PopupMenuItem, ScrollState, SelectableText, ShortcutHint, SlashMenuItem, TerminalFilter,
-    TranscriptSelection, TurnStatus,
+    ApprovalMode, AskUserUi, CommandProposalUi, CredentialActionCallback, CredentialEnvironment,
+    DiffSummary, Element, LaneEdge, PanelScroll, Point, PopupMenuItem, ScrollState, SelectableText,
+    ShortcutHint, SlashMenuItem, TerminalFilter, TranscriptSelection, TurnStatus,
 };
 use crate::geometry::{RectF, Vector2F};
 use crate::vim::{Clipboard, VimState};
@@ -94,6 +92,14 @@ pub struct ChatView {
     /// "cloud" means, so the view only reports the chord.
     on_send_to_cloud: Option<Rc<RefCell<dyn FnMut(String) + 'static>>>,
     on_action: Option<Rc<RefCell<dyn FnMut(ChatAction) + 'static>>>,
+    /// The host's stored credentials this frame, so a request whose value is
+    /// already saved draws its done state instead of asking again.
+    credential_environment: CredentialEnvironment,
+    /// The app's one handler for a credential card's Add/Connect action.
+    on_credential_action: Option<CredentialActionCallback>,
+    /// The credential card the keyboard has focused, app-owned so a Tab focus
+    /// survives the per-frame rebuild. The id is the request's tool-call id.
+    credential_focus: Rc<RefCell<Option<String>>>,
     /// App-owned per-block filter state, keyed by a terminal block's content
     /// key; shared down to each `ChatMessageBubble` so the filter tray's open
     /// flag + selection persist across the per-frame rebuild.
@@ -125,6 +131,10 @@ pub struct ChatView {
     /// App-owned per-message element cache, so unchanged rows are reused
     /// across frames instead of rebuilt while a turn streams.
     row_cache: Option<Rc<RefCell<crate::elements::ChatRowCache>>>,
+    /// The view that owns this transcript's rows in the shared row cache. The
+    /// app passes the pane id so a split showing the same conversation keeps
+    /// each pane's cached rows (and their text recording) separate.
+    row_cache_scope: u64,
     /// The live sub-agent records the tool-call rows read their status from,
     /// keyed by the id of the tool call that spawned each child; held by the
     /// app from S4's `chat:subagent_*` events and handed down every frame.
@@ -199,6 +209,11 @@ pub struct ChatView {
     /// narrow half. The view hands it to the composer, which still draws the
     /// normal card while focused or while the pane is wide enough for one.
     mini_composer: bool,
+    /// The MAIN chat input's not-focused resting state: while `true`, an
+    /// unfocused empty draft draws the compact pill with just its placeholder.
+    /// It is separate from `mini_composer` (the fullscreen side panel's
+    /// floating mini) and never applies while the composer is focused.
+    composer_compact_rest: bool,
     composer_model_label: Option<String>,
     composer_path: Option<String>,
     /// The SSH session the pane's shell is bound to, when a submitted `ssh` line
@@ -319,7 +334,14 @@ pub struct ChatView {
     composer_proposal_draft: Rc<RefCell<String>>,
     composer_proposal_caret: Rc<RefCell<usize>>,
     composer_proposal_editor_scroll: Rc<RefCell<ScrollState>>,
-    on_command_decision: Option<Rc<RefCell<dyn FnMut(String, CommandDecision) + 'static>>>,
+    /// Whether the command block is open for editing, and the refusal editor
+    /// the No variants carry. App-owned like the command draft.
+    composer_proposal_editing: Rc<RefCell<bool>>,
+    composer_proposal_follow_up: Rc<RefCell<String>>,
+    composer_proposal_follow_up_caret: Rc<RefCell<usize>>,
+    composer_proposal_follow_up_scroll: Rc<RefCell<ScrollState>>,
+    composer_proposal_follow_up_focused: Rc<RefCell<bool>>,
+    on_command_decision: Option<Rc<RefCell<dyn FnMut(crate::elements::DecisionOutcome) + 'static>>>,
     /// A prompt the user sent while the agent was running, queued (not
     /// interrupted) and shown inline as a pending block (warp-new model).
     queued_prompt: Option<String>,
@@ -352,8 +374,13 @@ pub struct ChatView {
     /// keeps reading the text the user pressed on while the stream moves.
     text_recording: Rc<RefCell<SelectableText>>,
     /// The transcript viewport from the last paint. Mouse events are read
-    /// against it: a press inside starts a selection, one outside clears it.
+    /// against it: a press inside starts a selection, one outside clears it,
+    /// and autoscroll starts when a drag reaches its top or bottom edge.
     transcript_viewport: Rc<RefCell<Option<RectF>>>,
+    /// Where the pointer is while a transcript drag is live. The pointer can
+    /// rest at the viewport's edge after the last move; the frame clock reads
+    /// this to keep scrolling and extending the selection.
+    drag_pointer: Option<Vector2F>,
     /// Whether this chat pane is the workspace's active pane. Only the active
     /// pane's transcript takes the fold key (`e`), so a sibling pane sharing the
     /// tree cannot swallow it. A standalone view is active.
@@ -409,6 +436,9 @@ impl ChatView {
             on_cmd_enter: None,
             on_send_to_cloud: None,
             on_action: None,
+            credential_environment: CredentialEnvironment::default(),
+            on_credential_action: None,
+            credential_focus: Rc::new(RefCell::new(None)),
             terminal_filters: Rc::new(RefCell::new(HashMap::new())),
             reasoning_expanded: Rc::new(RefCell::new(HashMap::new())),
             tool_fold: Rc::new(RefCell::new(HashMap::new())),
@@ -419,6 +449,7 @@ impl ChatView {
             history_status: crate::elements::HistoryLoadStatus::Idle,
             on_load_older: None,
             row_cache: None,
+            row_cache_scope: 0,
             sub_agents: HashMap::new(),
             sub_agent_model: String::new(),
             spinner_phase: 0.0,
@@ -448,6 +479,7 @@ impl ChatView {
             on_fork: None,
             composer_focused: false,
             mini_composer: false,
+            composer_compact_rest: false,
             composer_model_label: None,
             composer_path: None,
             composer_ssh_session: None,
@@ -513,6 +545,11 @@ impl ChatView {
             composer_proposal_draft: Rc::new(RefCell::new(String::new())),
             composer_proposal_caret: Rc::new(RefCell::new(0)),
             composer_proposal_editor_scroll: Rc::new(RefCell::new(ScrollState::default())),
+            composer_proposal_editing: Rc::default(),
+            composer_proposal_follow_up: Rc::default(),
+            composer_proposal_follow_up_caret: Rc::default(),
+            composer_proposal_follow_up_scroll: Rc::default(),
+            composer_proposal_follow_up_focused: Rc::default(),
             on_command_decision: None,
             queued_prompt: None,
             on_send_queued: None,
@@ -527,6 +564,7 @@ impl ChatView {
             transcript_selection: None,
             text_recording: Rc::new(RefCell::new(SelectableText::default())),
             transcript_viewport: Rc::new(RefCell::new(None)),
+            drag_pointer: None,
             pane_active: true,
             show_composer: true,
             on_escape: None,

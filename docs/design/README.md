@@ -442,13 +442,14 @@ Built In badge, and the stored pair such as `1 depth · 8 parallel`). Clicking i
 pushes a full settings-style surface over the still-mounted Plugins page, with a
 **Back** control at the top and `Escape` as the same action; both preserve the
 page's scroll position, hover/selection and any uncommitted draft. The surface
-has the page title and description, one card with **Maximum recursion depth**
-(default **1**, whole number 0–8) and **Subagent parallelism limit** (default
-**8**, whole number 1–64), inline red validation for empty/non-integer/
-out-of-range values, and `Save` / `Reset` actions. Values persist as
-`[app] max_subagent_depth` and `[app] subagent_parallelism` through the settings
-file service; the harness reads them per turn and the spawn registry enforces
-the depth and live-child caps.
+has the page title and description, one bordered card with **Maximum recursion
+depth** (default **1**, whole number 0–8) and **Subagent parallelism limit**
+(default **8**, whole number 1–64), inline red validation for empty/non-
+integer/out-of-range values, and a page action row below the card with `Reset`
+and `Save` right-aligned — outside the card's border, not inside it. Values
+persist as `[app] max_subagent_depth` and `[app] subagent_parallelism` through
+the settings file service; the harness reads them per turn and the spawn
+registry enforces the depth and live-child caps.
 
 Previews: [`plugins-subagent-limits-entry-*`, `plugins-subagent-limits-surface-*`,
 `plugins-subagent-limits-validation-*`, `plugins-subagent-limits-saved-*` and

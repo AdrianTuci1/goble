@@ -1176,6 +1176,63 @@ fn exact_text_origin(commands: &[RenderCommand], needle: &str) -> Option<Vector2
     })
 }
 
+/// The settings card's own 1px border, the rounded casing around both inputs.
+/// Matched by the section card radius and by containing the first and last
+/// row labels, so the Plugins page behind the surface cannot masquerade as it.
+fn settings_card_around(commands: &[RenderCommand], first: Vector2F, last: Vector2F) -> RectF {
+    commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::StrokeRect {
+                rect,
+                width,
+                corner_radius,
+                ..
+            } if (*width - 1.0).abs() < 0.01
+                && (*corner_radius - 12.0).abs() < 0.01
+                && first.x >= rect.min_x()
+                && first.x <= rect.max_x()
+                && first.y >= rect.min_y()
+                && first.y <= rect.max_y()
+                && last.y >= rect.min_y()
+                && last.y <= rect.max_y() =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .expect("the card border around the inputs")
+}
+
+/// A `SettingsButton`'s 28pt rect: a secondary button paints a fill and a 1px
+/// border at the button radius, a primary one paints the accent fill.
+fn settings_button_rect(commands: &[RenderCommand], text_origin: Vector2F) -> RectF {
+    commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::FillRect {
+                rect,
+                corner_radius,
+                ..
+            }
+            | RenderCommand::StrokeRect {
+                rect,
+                corner_radius,
+                ..
+            } if (*corner_radius - 8.0).abs() < 0.01
+                && (rect.height() - 28.0).abs() < 0.01
+                && text_origin.x >= rect.min_x()
+                && text_origin.x <= rect.max_x()
+                && text_origin.y >= rect.min_y()
+                && text_origin.y <= rect.max_y() =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .expect("the settings button rect")
+}
+
 #[test]
 fn plugins_lists_the_subagent_limits_entry_and_opens_a_surface_over_the_page() {
     let app = AppContext::default();
@@ -1234,6 +1291,52 @@ fn plugins_lists_the_subagent_limits_entry_and_opens_a_surface_over_the_page() {
     assert!(
         !texts.iter().any(|text| text == "No plugins yet."),
         "the empty Plugins section is not substituted for the surface"
+    );
+}
+
+/// TODO 1855: the bordered card groups the two numeric inputs only. `Reset`
+/// and `Save` sit below that card, on one right-aligned row outside the
+/// border rather than in the card's footer.
+#[test]
+fn subagent_limits_actions_sit_outside_the_card_right_aligned() {
+    let app = AppContext::default();
+    let size = vec2f(1200.0, 900.0);
+    let (mut root, state, _dir) = open_customizations_page(&app, size);
+    state.borrow().plugins_page.borrow().open_limits(1, 8);
+    let _ = render_element(&mut root, size, &app);
+    let commands = render_element(&mut root, size, &app);
+
+    let depth = exact_text_origin(&commands, "Maximum recursion depth").expect("depth row");
+    let parallel =
+        exact_text_origin(&commands, "Subagent parallelism limit").expect("parallel row");
+    let save = exact_text_origin(&commands, "Save").expect("Save");
+    let reset = exact_text_origin(&commands, "Reset").expect("Reset");
+
+    let card = settings_card_around(&commands, depth, parallel);
+    assert!(
+        save.y > card.max_y() && reset.y > card.max_y(),
+        "Save/Reset are below the card, outside its border: card {card:?}, Save {save:?}, Reset {reset:?}"
+    );
+
+    let reset_rect = settings_button_rect(&commands, reset);
+    let save_rect = settings_button_rect(&commands, save);
+    assert!(
+        reset_rect.max_x() < save_rect.min_x(),
+        "Reset precedes Save on the action row"
+    );
+    assert!(
+        (reset_rect.min_y() - save_rect.min_y()).abs() < 1.0,
+        "Reset and Save share one row: {reset_rect:?} vs {save_rect:?}"
+    );
+    assert!(
+        (save_rect.max_x() - card.max_x()).abs() <= 1.0,
+        "the action row is right-aligned with the card: Save right {}, card right {}",
+        save_rect.max_x(),
+        card.max_x()
+    );
+    assert!(
+        save.x > card.min_x() + card.width() / 2.0,
+        "the actions sit in the page column's right half: Save {save:?}, card {card:?}"
     );
 }
 

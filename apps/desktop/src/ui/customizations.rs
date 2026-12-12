@@ -961,9 +961,11 @@ fn build_subagent_limits_surface(
         SettingsSection::new("Subagent spawning")
             .with_row(depth_row)
             .with_row(parallel_row)
-            .with_footer(footer)
             .finish(),
     );
+    // The page actions sit below the card, right-aligned: the bordered casing
+    // groups only the inputs, so Save/Reset are not framed with them.
+    column = column.with_child(footer);
     let body = Container::new(column.finish())
         .with_padding(EdgeInsets::new(24.0, 12.0, 24.0, 32.0))
         .finish();

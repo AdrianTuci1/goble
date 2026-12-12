@@ -917,3 +917,37 @@ fn setting_a_key_keeps_the_comment_above_it() {
     assert!(written.contains("telemetry = true"), "{written}");
     assert!(written.contains("friendly_name = \"Ada\""), "{written}");
 }
+
+/// IH: the two Plugins → Subagent limits keys resolve to the runtime pair and
+/// default to 1/8 when absent. The schema bounds reject out-of-range values,
+/// so a file edited by hand cannot raise a limit past the runtime's hard cap.
+#[test]
+fn subagent_limits_default_to_one_and_eight_and_parse_from_app() {
+    let default = GobleConfig::default();
+    assert_eq!(
+        default.subagent_limits(),
+        crate::subagent::SubagentLimits {
+            max_depth: 1,
+            max_parallel: 8,
+        }
+    );
+
+    let (config, problems) =
+        GobleConfig::load_toml("[app]\nmax_subagent_depth = 3\nsubagent_parallelism = 12\n")
+            .expect("valid TOML");
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(config.app.subagent_max_depth(), 3);
+    assert_eq!(config.app.subagent_parallelism(), 12);
+    assert_eq!(config.subagent_limits().max_depth, 3);
+    assert_eq!(config.subagent_limits().max_parallel, 12);
+
+    // The schema's field bounds are the runtime's own caps.
+    let depth_path = ["app".to_string(), "max_subagent_depth".to_string()];
+    let depth_spec = field_spec(&depth_path).expect("the depth field spec");
+    assert!(depth_spec.kind.check(&toml_edit::value(9)).is_some());
+    assert!(depth_spec.kind.check(&toml_edit::value(8)).is_none());
+    let parallel_path = ["app".to_string(), "subagent_parallelism".to_string()];
+    let parallel_spec = field_spec(&parallel_path).expect("the parallelism field spec");
+    assert!(parallel_spec.kind.check(&toml_edit::value(0)).is_some());
+    assert!(parallel_spec.kind.check(&toml_edit::value(64)).is_none());
+}

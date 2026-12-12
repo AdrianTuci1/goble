@@ -989,6 +989,19 @@ fn build_subagent_limits_surface(
         .finish();
     let surface = Container::new(surface)
         .with_background(Fill::Solid(app.theme.color(ColorToken::ContentBg)))
+        .with_corner_radius(WORKSPACE_RADIUS)
+        .finish();
+    // The surface keeps the same right/bottom shell margin and rounded casing
+    // as the Plugins page it covers, so Back reveals the page in the same
+    // place rather than a sheet that swallowed the frame.
+    let surface = Container::new(surface)
+        .with_padding(EdgeInsets::new(
+            0.0,
+            0.0,
+            WORKSPACE_MARGIN,
+            WORKSPACE_MARGIN,
+        ))
+        .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
         .finish();
     KeyHandler::new(surface, move |key, _modifiers| {
         if key == "Escape" {

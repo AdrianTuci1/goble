@@ -210,6 +210,10 @@ fn main() -> anyhow::Result<()> {
             Store::open_in_memory()?,
             ThreadStore::new(store_dir.path())?,
         ));
+        // A real config.toml so the limits surface can read back what it saves.
+        let config_path = store_dir.path().join("config.toml");
+        std::fs::write(&config_path, "")?;
+        desktop.set_config_path(config_path.clone());
         let view = RootView::new(&app, &desktop, None);
         let state = view.state_rc();
         seed(&mut state.borrow_mut(), workspace.path());
@@ -228,6 +232,100 @@ fn main() -> anyhow::Result<()> {
             "page",
             &out,
         )?;
+
+        // Plugins → Subagent limits: the entry in the Plugins inventory.
+        let entry_point = text_at(&commands, "Subagent limits").expect("the Subagent limits entry")
+            + vec2f(12.0, 8.0);
+        page_shot(
+            &assets,
+            &app,
+            &mut root,
+            vec2f(PAGE_W, PAGE_H),
+            Some(entry_point),
+            "subagent-limits-entry",
+            &out,
+        )?;
+
+        // The surface over the Plugins page, on its 1/8 defaults with Back.
+        plugins.borrow().open_limits(1, 8);
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        page_shot(
+            &assets,
+            &app,
+            &mut root,
+            vec2f(PAGE_W, PAGE_H),
+            None,
+            "subagent-limits-surface",
+            &out,
+        )?;
+
+        // Inline validation: empty depth and an out-of-range parallelism.
+        {
+            let page = plugins.borrow();
+            page.set_limits_depth_draft(String::new());
+            page.set_limits_parallel_draft("0".into());
+        }
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        page_shot(
+            &assets,
+            &app,
+            &mut root,
+            vec2f(PAGE_W, PAGE_H),
+            None,
+            "subagent-limits-validation",
+            &out,
+        )?;
+
+        // Persisted values: write the pair through config.toml, refresh the
+        // page's projection, then show the surface on that stored pair. The
+        // entry behind it reports 2 depth · 12 parallel.
+        std::fs::write(
+            &config_path,
+            "[app]\nmax_subagent_depth = 2\nsubagent_parallelism = 12\n",
+        )?;
+        state.borrow_mut().refresh_settings_all(&desktop);
+        {
+            let page = plugins.borrow();
+            page.set_limits_depth_draft("2".into());
+            page.set_limits_parallel_draft("12".into());
+            page.mark_limits_saved(
+                2,
+                12,
+                "Saved to config.toml: depth 2, parallelism 12.".into(),
+            );
+        }
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        page_shot(
+            &assets,
+            &app,
+            &mut root,
+            vec2f(PAGE_W, PAGE_H),
+            None,
+            "subagent-limits-saved",
+            &out,
+        )?;
+
+        // The same surface at the narrow window: the body scrolls rather than
+        // clipping, and Back stays at the top.
+        let _ = frame(&mut root, &app, vec2f(NARROW_W, NARROW_H));
+        let _ = frame(&mut root, &app, vec2f(NARROW_W, NARROW_H));
+        page_shot(
+            &assets,
+            &app,
+            &mut root,
+            vec2f(NARROW_W, NARROW_H),
+            None,
+            "subagent-limits-narrow",
+            &out,
+        )?;
+
+        // Back to the Plugins page for the remaining inventory shots.
+        plugins.borrow().close_limits();
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
 
         // One hover shot per row type. The pointer sits on that row only, so
         // the frame proves the independent 12pt card and that no other row

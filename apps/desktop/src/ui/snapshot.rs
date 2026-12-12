@@ -163,7 +163,12 @@ pub struct PaneChatSnapshot {
     pub command_follow_up_caret: Rc<RefCell<usize>>,
     pub command_follow_up_scroll: Rc<RefCell<goble_ui::ScrollState>>,
     pub command_follow_up_focused: Rc<RefCell<bool>>,
-    pub queued_prompt: Option<String>,
+    /// The pane's queued prompts, oldest first: the card above the composer
+    /// lists one row per prompt and the finished turn sends the head.
+    pub queued_prompts: Vec<String>,
+    /// Whether this conversation's queued-messages card is collapsed. The app
+    /// owns it per conversation, so switching away and back keeps the fold.
+    pub queued_messages_collapsed: bool,
     pub agent_busy: bool,
     /// The live turn-status footer's state (C2): the activity/elapsed while the
     /// pane's turn is busy, or the still-running kinds once it stops, or
@@ -300,8 +305,9 @@ pub struct UiSnapshot {
     pub chat_row_cache: std::rc::Rc<std::cell::RefCell<goble_ui::elements::ChatRowCache>>,
     /// A suspended agent question shown inline at the end of the transcript.
     pub pending_ask: Option<goble_ui::AskUserUi>,
-    /// A prompt the user sent while the agent was busy, shown as a pending block.
-    pub queued_prompt: Option<String>,
+    /// The active pane's queued prompts, used only by the fallback snapshot for
+    /// a pane the per-pane map has not seen yet.
+    pub queued_prompts: Vec<String>,
     pub composer_draft: String,
     pub composer_focused: bool,
     /// Whether the side panel's floating quick-ask composer owns the keyboard.

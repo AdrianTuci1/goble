@@ -840,7 +840,11 @@ impl RootView {
                 turn_fold: s.turn_fold.clone(),
                 chat_row_cache: s.chat_row_cache.clone(),
                 pending_ask: s.pending_ask.clone(),
-                queued_prompt: s.queued_prompt.clone(),
+                queued_prompts: s
+                    .pane_runtime
+                    .get(&s.active_pane_id)
+                    .map(|runtime| runtime.queued_prompts.clone())
+                    .unwrap_or_default(),
                 composer_draft: s.composer_draft.clone(),
                 composer_focused: s.composer_focused,
                 side_composer_focused: s.side_composer_focused,

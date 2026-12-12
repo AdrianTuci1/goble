@@ -360,11 +360,21 @@ pub struct ChatView {
     composer_proposal_follow_up_scroll: Rc<RefCell<ScrollState>>,
     composer_proposal_follow_up_focused: Rc<RefCell<bool>>,
     on_command_decision: Option<Rc<RefCell<dyn FnMut(crate::elements::DecisionOutcome) + 'static>>>,
-    /// A prompt the user sent while the agent was running, queued (not
-    /// interrupted) and shown inline as a pending block (warp-new model).
-    queued_prompt: Option<String>,
-    on_send_queued: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
-    on_dismiss_queued: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
+    /// The prompts the user sent while the agent was running, in send order.
+    /// The card above the composer draws one row per prompt; the host owns the
+    /// list and what each action does.
+    queued_messages: Vec<String>,
+    /// Whether this conversation's queued-messages card is collapsed. The host
+    /// persists it per conversation.
+    queued_messages_collapsed: bool,
+    /// The queued row under the pointer and the row the keyboard focused.
+    /// App-owned so both survive the per-frame rebuild.
+    queued_messages_hover: Rc<RefCell<Option<usize>>>,
+    queued_messages_focus: Rc<RefCell<Option<usize>>>,
+    on_send_queued: Option<Rc<RefCell<dyn FnMut(usize) + 'static>>>,
+    on_edit_queued: Option<Rc<RefCell<dyn FnMut(usize) + 'static>>>,
+    on_delete_queued: Option<Rc<RefCell<dyn FnMut(usize) + 'static>>>,
+    on_toggle_queued_collapsed: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
     /// The Side Question origin's main-conversation text, drawn as the muted
     /// header on each of that side conversation's user bubbles. `None` on a
     /// normal conversation.
@@ -575,9 +585,14 @@ impl ChatView {
             composer_proposal_follow_up_scroll: Rc::default(),
             composer_proposal_follow_up_focused: Rc::default(),
             on_command_decision: None,
-            queued_prompt: None,
+            queued_messages: Vec::new(),
+            queued_messages_collapsed: false,
+            queued_messages_hover: Rc::new(RefCell::new(None)),
+            queued_messages_focus: Rc::new(RefCell::new(None)),
             on_send_queued: None,
-            on_dismiss_queued: None,
+            on_edit_queued: None,
+            on_delete_queued: None,
+            on_toggle_queued_collapsed: None,
             side_origin: None,
             on_show_origin: None,
             on_insert_into_main: None,

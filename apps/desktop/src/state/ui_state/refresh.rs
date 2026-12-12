@@ -516,7 +516,7 @@ impl UiState {
             create_focused: false,
             chat_messages: Vec::new(),
             pending_ask: None,
-            queued_prompt: None,
+            queued_messages_collapsed: HashMap::new(),
             side_question_origin: None,
             side_inserts: HashMap::new(),
             reveal_request: None,

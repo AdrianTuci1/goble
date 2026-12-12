@@ -317,10 +317,15 @@ pub struct UiActions {
     /// Enter a conversation's agent view in a pane by clicking the card it left
     /// behind in the terminal (Warp-new style: the `EnterAgentView` block).
     pub on_open_agent_view: Rc<RefCell<dyn FnMut(u64, String)>>,
-    /// Send a queued prompt now (interrupting the in-flight turn).
-    pub on_send_queued: Rc<RefCell<dyn FnMut()>>,
-    /// Dismiss a queued prompt.
-    pub on_dismiss_queued: Rc<RefCell<dyn FnMut()>>,
+    /// Send one queued prompt now (interrupting the in-flight turn): `(pane,
+    /// row)`.
+    pub on_send_queued: Rc<RefCell<dyn FnMut(u64, usize)>>,
+    /// Put one queued prompt back into the composer for editing: `(pane, row)`.
+    pub on_edit_queued: Rc<RefCell<dyn FnMut(u64, usize)>>,
+    /// Drop one queued prompt: `(pane, row)`.
+    pub on_delete_queued: Rc<RefCell<dyn FnMut(u64, usize)>>,
+    /// Fold or open the queued-messages card for the pane's conversation.
+    pub on_toggle_queued_collapsed: Rc<RefCell<dyn FnMut(u64)>>,
     /// Dismiss the queued Side Question chip in the MAIN composer.
     pub on_dismiss_side_insert: Rc<RefCell<dyn FnMut()>>,
     pub on_menu: Rc<RefCell<dyn FnMut()>>,

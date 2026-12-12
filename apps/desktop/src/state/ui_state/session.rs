@@ -79,7 +79,6 @@ impl UiState {
         let rt = self.pane_runtime.get(&self.active_pane_id);
         self.chat_messages = rt.map(|r| r.messages.clone()).unwrap_or_default();
         self.pending_ask = rt.and_then(|r| r.pending_ask.clone());
-        self.queued_prompt = rt.and_then(|r| r.queued_prompt.clone());
         self.agent_busy = rt.map(|r| r.busy).unwrap_or(false);
     }
 
@@ -833,7 +832,7 @@ impl UiState {
                 rt.messages.clear();
                 rt.pending_ask = None;
                 rt.reset_command_edit();
-                rt.queued_prompt = None;
+                rt.queued_prompts.clear();
             }
             self.sync_active_view();
         }
@@ -1162,7 +1161,12 @@ impl UiState {
                     command_follow_up_focused: rt
                         .map(|r| r.command_follow_up_focused.clone())
                         .unwrap_or_default(),
-                    queued_prompt: rt.and_then(|r| r.queued_prompt.clone()),
+                    queued_prompts: rt.map(|r| r.queued_prompts.clone()).unwrap_or_default(),
+                    queued_messages_collapsed: self
+                        .queued_messages_collapsed
+                        .get(&session.conversation_id)
+                        .copied()
+                        .unwrap_or(false),
                     agent_busy: rt.map(|r| r.busy).unwrap_or(false),
                     turn_status: pane_turn_status(
                         rt,
@@ -1467,6 +1471,107 @@ impl UiState {
             }
             self.set_pane_path(pane_id, path);
         }
+    }
+
+    /// Queue `prompt` behind the pane's running turn. The queue is sent in the
+    /// order the user submitted it, so the card's rows and the turns that run
+    /// later read the same list.
+    pub fn queue_prompt(&mut self, pane_id: u64, prompt: String) {
+        self.pane_runtime
+            .entry(pane_id)
+            .or_default()
+            .queued_prompts
+            .push(prompt);
+        self.clear_queued_interaction(pane_id);
+    }
+
+    /// Take one queued prompt out of the pane's queue, by position. Used by the
+    /// card's send-now, edit and delete actions; the card never reaches into
+    /// the runtime itself.
+    pub fn take_queued_prompt(&mut self, pane_id: u64, index: usize) -> Option<String> {
+        let taken = self.pane_runtime.get_mut(&pane_id).and_then(|rt| {
+            (index < rt.queued_prompts.len()).then(|| rt.queued_prompts.remove(index))
+        });
+        self.clear_queued_interaction(pane_id);
+        taken
+    }
+
+    /// Take the queue's head, the prompt the next finished turn sends. Returns
+    /// it with the remaining queue so the caller can keep the order.
+    pub fn take_next_queued_prompt(&mut self, pane_id: u64) -> Option<String> {
+        if self
+            .pane_runtime
+            .get(&pane_id)
+            .is_none_or(|rt| rt.queued_prompts.is_empty())
+        {
+            return None;
+        }
+        self.take_queued_prompt(pane_id, 0)
+    }
+
+    /// Put a prompt back at the queue's head (or at `index`), preserving the
+    /// order the user submitted. A send path that refuses the prompt calls this
+    /// instead of dropping it.
+    pub fn restore_queued_prompt(&mut self, pane_id: u64, index: usize, prompt: String) {
+        let queue = &mut self.pane_runtime.entry(pane_id).or_default().queued_prompts;
+        queue.insert(index.min(queue.len()), prompt);
+    }
+
+    /// Drop every prompt a pane queued. Used when its transcript is cleared or
+    /// the pane is rebound to another conversation.
+    pub fn clear_queued_prompts(&mut self, pane_id: u64) {
+        if let Some(rt) = self.pane_runtime.get_mut(&pane_id) {
+            rt.queued_prompts.clear();
+        }
+        self.clear_queued_interaction(pane_id);
+    }
+
+    /// The queued row the keyboard is on, if any.
+    pub fn queued_focus(&self, pane_id: u64) -> Option<usize> {
+        self.pane_controls
+            .get(&pane_id)
+            .and_then(|controls| *controls.queued_focus.borrow())
+    }
+
+    /// Put the queued card's keyboard focus on a row, or away with `None`.
+    pub fn set_queued_focus(&mut self, pane_id: u64, row: Option<usize>) {
+        let len = self
+            .pane_runtime
+            .get(&pane_id)
+            .map(|rt| rt.queued_prompts.len())
+            .unwrap_or(0);
+        let controls = self.pane_controls_mut(pane_id);
+        *controls.queued_focus.borrow_mut() = row.filter(|index| *index < len);
+    }
+
+    /// Forget the pointer's row and the keyboard's row on a pane's queued card.
+    /// Called whenever the queue changes, so a removed row cannot leave a
+    /// stale highlight behind.
+    pub fn clear_queued_interaction(&mut self, pane_id: u64) {
+        if let Some(controls) = self.pane_controls.get(&pane_id) {
+            *controls.queued_hover.borrow_mut() = None;
+            *controls.queued_focus.borrow_mut() = None;
+        }
+    }
+
+    /// Fold or open one conversation's queued-messages card. The state is keyed
+    /// by conversation, not by pane, so the same conversation keeps its fold
+    /// when another pane shows it.
+    pub fn toggle_queued_messages_collapsed(&mut self, conversation_id: &str) {
+        let collapsed = self
+            .queued_messages_collapsed
+            .entry(conversation_id.to_string())
+            .or_insert(false);
+        *collapsed = !*collapsed;
+    }
+
+    /// Whether `conversation_id`'s queued card is folded. Expanded is the
+    /// default, so a conversation the user never folded lists its rows.
+    pub fn queued_messages_collapsed(&self, conversation_id: &str) -> bool {
+        self.queued_messages_collapsed
+            .get(conversation_id)
+            .copied()
+            .unwrap_or(false)
     }
 }
 

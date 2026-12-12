@@ -112,6 +112,9 @@ pub use popup_menu::{
     MENU_MAX_VISIBLE_ROWS,
 };
 pub use progress_bar::ProgressBar;
+pub use queued_messages::{
+    queued_action_widths, QueuedMessagesCard, QUEUED_ACTIONS_WIDTH, QUEUED_ROW_HEIGHT,
+};
 pub use quick_action_button::QuickActionButton;
 pub use rect::Rect;
 pub use right_panel::RightPanel;
@@ -871,6 +874,7 @@ pub mod pointer_menu;
 pub mod popover;
 pub mod popup_menu;
 pub mod progress_bar;
+pub mod queued_messages;
 pub mod quick_action_button;
 pub mod rect;
 pub mod right_panel;

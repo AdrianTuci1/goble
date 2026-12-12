@@ -364,9 +364,7 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> PanelsBindings {
                     if busy {
                         // A turn is in flight: the same queue the composer
                         // uses, so the reply lands instead of interrupting.
-                        state.pane_runtime.entry(pane).or_default().queued_prompt =
-                            Some(text.clone());
-                        state.queued_prompt = Some(text);
+                        state.queue_prompt(pane, text);
                     } else {
                         send_agent_prompt(
                             &mut state,

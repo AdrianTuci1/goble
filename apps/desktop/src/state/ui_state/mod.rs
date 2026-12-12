@@ -407,9 +407,10 @@ pub struct UiState {
     /// Set from the `chat:ask_user` event and re-read from the store so it
     /// survives a refresh or app restart.
     pub pending_ask: Option<AskUserUi>,
-    /// A prompt sent while the agent was busy, queued so it does not interrupt
-    /// the running turn. Shown as a pending block with "Send now" / dismiss.
-    pub queued_prompt: Option<String>,
+    /// Whether each conversation's queued-messages card is collapsed. Keyed by
+    /// the conversation id, so folding it in one conversation leaves another
+    /// expanded; an absent entry is the expanded default.
+    pub queued_messages_collapsed: HashMap<String, bool>,
     /// The main-conversation turn the open Side Question started from. It is
     /// captured on the side question's first send and reset with the side
     /// conversation, so a later side question never inherits a stale origin.

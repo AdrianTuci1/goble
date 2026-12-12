@@ -20,8 +20,9 @@ use crate::elements::{
     ConstrainedBox, Container, ContentLane, CredentialCard, CrossAxisAlignment, Divider,
     EdgeFade, EdgeInsets, Element, Empty, Expanded, Fill, Flex, HistoryLoadStatus, HoverRow, Icon,
     MainAxisAlignment, MainAxisSize, MemoizedElement, ModelMenu, Padding, Point, QuickActionButton,
-    RunningIndicator, ScrollState, Scrollable, SlashMenu, Spacer, Stack, Text, Tooltip,
-    TooltipPosition, TurnActivity, TurnStatus, TurnStatusFooter, CREDENTIAL_CARD_MAX_WIDTH,
+    QueuedMessagesCard, RunningIndicator, ScrollState, Scrollable, SlashMenu, Spacer, Stack, Text,
+    Tooltip, TooltipPosition, TurnActivity, TurnStatus, TurnStatusFooter,
+    CREDENTIAL_CARD_MAX_WIDTH,
 };
 use crate::geometry::{rectf, vec2f, Vector2F};
 use crate::platform::text_atlas::FontWeight;
@@ -2323,74 +2324,6 @@ impl ChatView {
                     app,
                 ));
             }
-            // A prompt queued while the agent was running renders as a pending
-            // block in the transcript (warp-new model) with "Send now" + dismiss.
-            if let Some(prompt) = &self.queued_prompt {
-                let sm = app.theme.spacing_px(SpacingToken::Sm);
-                let md = app.theme.spacing_px(SpacingToken::Md);
-                let family = chat_typography::chat_font(app);
-                let mut header = Flex::row()
-                    .with_main_axis_alignment(MainAxisAlignment::SpaceBetween)
-                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                    .with_child(
-                        Text::new("Pending message")
-                            .with_color(chat_typography::chat_ink_quiet(app))
-                            .with_font_family(family)
-                            .with_font_size(chat_typography::ROW_SIZE)
-                            .with_line_height(chat_typography::ROW_LH)
-                            .finish(),
-                    );
-                if let Some(cb) = self.on_dismiss_queued.clone() {
-                    let dismiss = Button::new(
-                        Icon::new("x-close")
-                            .with_size(chat_typography::SMALL_SIZE)
-                            .with_theme_color(ColorToken::Muted, app)
-                            .finish(),
-                    )
-                    .with_variant(ButtonVariant::Ghost)
-                    .with_on_click(move || (cb.borrow_mut())())
-                    .finish();
-                    header = header.with_child(dismiss);
-                }
-                let mut footer = Flex::row().with_main_axis_alignment(MainAxisAlignment::End);
-                if let Some(cb) = self.on_send_queued.clone() {
-                    let send_now = Button::new(
-                        Text::new("Send now")
-                            .with_theme_color(ColorToken::Bg, app)
-                            .with_font_family(family)
-                            .with_font_size(chat_typography::ROW_SIZE)
-                            .with_line_height(chat_typography::ROW_LH)
-                            .finish(),
-                    )
-                    .with_variant(ButtonVariant::Primary)
-                    .with_on_click(move || (cb.borrow_mut())())
-                    .finish();
-                    footer = footer.with_child(send_now);
-                }
-                let queued_band = Container::new(
-                    Flex::column()
-                        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-                        .with_spacing(sm)
-                        .with_child(header.finish())
-                        .with_child(
-                            // The queued prompt is the user's own words: DSH's
-                            // 14 / 22 user-message type.
-                            Text::new(prompt.clone())
-                                .with_color(chat_typography::chat_ink(app))
-                                .with_font_family(family)
-                                .with_font_size(chat_typography::BODY_SIZE)
-                                .with_line_height(chat_typography::USER_LH)
-                                .finish(),
-                        )
-                        .with_child(footer.finish())
-                        .finish(),
-                )
-                // A full-width band of rows: no border and no rounded card.
-                .with_background(Fill::Solid(app.theme.color(ColorToken::SurfaceRaised)))
-                .with_padding(EdgeInsets::uniform(md))
-                .finish();
-                message_column = message_column.with_child(queued_band);
-            }
             // The transcript scrolls (clipped to the viewport, wheel handled)
             // and tails the stream: the state is app-owned, so new content
             // follows the bottom until the user scrolls up, and their
@@ -2543,7 +2476,7 @@ impl ChatView {
             .with_compact_rest(self.composer_compact_rest)
             .with_mini_extended(!self.messages.is_empty())
             .with_mini_context(self.context_row && !self.messages.is_empty())
-            .with_queued_prompt_present(self.queued_prompt.is_some())
+            .with_queued_prompt_present(!self.queued_messages.is_empty())
             .with_caret(self.composer_caret.clone())
             .with_anchor(self.composer_anchor.clone())
             // While a turn is in flight the status row above the input carries
@@ -2795,6 +2728,40 @@ impl ChatView {
                 if let Some(menu) = self.model_tray().or_else(|| self.model_menu()) {
                     column = column.with_child(menu);
                 }
+            }
+            // The queued-messages card sits directly above the composer and
+            // takes the composer's own side gutter, so its left and right edges
+            // line up with the input card below it. The host owns the collapse
+            // per conversation and every row action; the view only draws them.
+            if !self.queued_messages.is_empty() {
+                let mut card = QueuedMessagesCard::new(self.queued_messages.clone())
+                    .with_expanded(!self.queued_messages_collapsed)
+                    .with_hover(Rc::clone(&self.queued_messages_hover))
+                    .with_focus(Rc::clone(&self.queued_messages_focus));
+                if let Some(callback) = self.on_toggle_queued_collapsed.clone() {
+                    card = card.with_on_toggle(move || (callback.borrow_mut())());
+                }
+                if let Some(callback) = self.on_send_queued.clone() {
+                    card = card.with_on_send(move |index| (callback.borrow_mut())(index));
+                }
+                if let Some(callback) = self.on_edit_queued.clone() {
+                    card = card.with_on_edit(move |index| (callback.borrow_mut())(index));
+                }
+                if let Some(callback) = self.on_delete_queued.clone() {
+                    card = card.with_on_delete(move |index| (callback.borrow_mut())(index));
+                }
+                column = column.with_child(
+                    Padding::new(
+                        card.finish(),
+                        EdgeInsets::new(
+                            crate::elements::COMPOSER_CARD_GUTTER,
+                            0.0,
+                            crate::elements::COMPOSER_CARD_GUTTER,
+                            0.0,
+                        ),
+                    )
+                    .finish(),
+                );
             }
             // No rule between the content and the card: the floating rich
             // input is the pane's bottom surface and the content simply ends

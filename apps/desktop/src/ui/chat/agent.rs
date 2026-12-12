@@ -336,7 +336,9 @@ pub fn build_agent_chat(
     let on_skip_ask = actions.on_skip_ask.clone();
     let on_command_decision = actions.on_command_decision.clone();
     let on_send_queued = actions.on_send_queued.clone();
-    let on_dismiss_queued = actions.on_dismiss_queued.clone();
+    let on_edit_queued = actions.on_edit_queued.clone();
+    let on_delete_queued = actions.on_delete_queued.clone();
+    let on_toggle_queued_collapsed = actions.on_toggle_queued_collapsed.clone();
     let on_dismiss_side_insert = actions.on_dismiss_side_insert.clone();
     let on_open_url = actions.on_open_url.clone();
     // The row is drawn in this pane, so the child view (S6) opens in this pane:
@@ -772,7 +774,15 @@ pub fn build_agent_chat(
         .with_on_command_decision(move |outcome| {
             (on_command_decision.borrow_mut())(pane_id, outcome)
         })
-        .with_queued_prompt(session.queued_prompt.clone())
+        // The prompts this pane queued while its turn ran: the card above the
+        // composer lists them, and every row action names its own position so
+        // the host keeps the queue's order.
+        .with_queued_messages(session.queued_prompts.clone())
+        .with_queued_messages_collapsed(session.queued_messages_collapsed)
+        .with_queued_messages_interaction(
+            controls.queued_hover.clone(),
+            controls.queued_focus.clone(),
+        )
         // A Side Question queued into this MAIN conversation rides above the
         // input as the tinted blue chip; its own dismiss drops it without
         // sending. The composer footer is untouched.
@@ -780,12 +790,34 @@ pub fn build_agent_chat(
         .with_on_dismiss_queued_insert(move || (on_dismiss_side_insert.borrow_mut())())
         // A Show request brings the origin row into view once it has painted.
         .with_reveal_message(session.reveal.clone())
-        .with_on_send_queued(in_pane(&on_pane_activate, pane_id, move || {
-            (on_send_queued.borrow_mut())()
-        }))
-        .with_on_dismiss_queued(in_pane(&on_pane_activate, pane_id, move || {
-            (on_dismiss_queued.borrow_mut())()
-        }))
+        .with_on_send_queued(in_pane_with(
+            &on_pane_activate,
+            pane_id,
+            move |index: usize| {
+                (on_send_queued.borrow_mut())(pane_id, index);
+            },
+        ))
+        .with_on_edit_queued(in_pane_with(
+            &on_pane_activate,
+            pane_id,
+            move |index: usize| {
+                (on_edit_queued.borrow_mut())(pane_id, index);
+            },
+        ))
+        .with_on_delete_queued(in_pane_with(
+            &on_pane_activate,
+            pane_id,
+            move |index: usize| {
+                (on_delete_queued.borrow_mut())(pane_id, index);
+            },
+        ))
+        .with_on_toggle_queued_collapsed(in_pane(
+            &on_pane_activate,
+            pane_id,
+            move || {
+                (on_toggle_queued_collapsed.borrow_mut())(pane_id);
+            },
+        ))
         // The submit paths all resolve the pane through the active-pane
         // contract, so the pane whose composer was pressed becomes the active
         // one first: a click on a background pane's send sends *its* draft to

@@ -65,8 +65,10 @@ pub(super) struct ChatBindings {
     pub on_toggle_terminal_dock: Rc<RefCell<dyn FnMut(u64)>>,
     pub on_terminal_dock_height: Rc<RefCell<dyn FnMut(u64, f32)>>,
     pub on_open_agent_view: Rc<RefCell<dyn FnMut(u64, String)>>,
-    pub on_send_queued: Rc<RefCell<dyn FnMut()>>,
-    pub on_dismiss_queued: Rc<RefCell<dyn FnMut()>>,
+    pub on_send_queued: Rc<RefCell<dyn FnMut(u64, usize)>>,
+    pub on_edit_queued: Rc<RefCell<dyn FnMut(u64, usize)>>,
+    pub on_delete_queued: Rc<RefCell<dyn FnMut(u64, usize)>>,
+    pub on_toggle_queued_collapsed: Rc<RefCell<dyn FnMut(u64)>>,
     pub on_dismiss_side_insert: Rc<RefCell<dyn FnMut()>>,
     pub review_views: Rc<RefCell<HashMap<u64, DiffReviewState>>>,
     pub on_spotlight: Rc<RefCell<dyn FnMut(crate::ui::spotlight::SpotlightAction)>>,
@@ -147,7 +149,9 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ChatBindings {
     let on_terminal_dock_height = Rc::clone(&state);
     let on_open_agent_view = Rc::clone(&state);
     let on_send_queued = Rc::clone(&state);
-    let on_dismiss_queued = Rc::clone(&state);
+    let on_edit_queued = Rc::clone(&state);
+    let on_delete_queued = Rc::clone(&state);
+    let on_toggle_queued_collapsed = Rc::clone(&state);
     let on_dismiss_side_insert = Rc::clone(&state);
     let on_clear_transcript = Rc::clone(&state);
     let desktop_create = desktop.clone();
@@ -661,10 +665,18 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ChatBindings {
                 let queued = state
                     .pane_runtime
                     .get(&pane_id)
-                    .and_then(|rt| rt.queued_prompt.as_ref())
-                    .is_some();
+                    .is_some_and(|rt| !rt.queued_prompts.is_empty());
                 if queued {
-                    flush_queued_prompt(&mut state, desktop_send.as_ref(), &media_send);
+                    // The second Enter on the empty composer flushes the
+                    // queue's head: single Enter only queues, this gesture is
+                    // "send now" for the message the user just queued.
+                    flush_queued_prompt_at(
+                        &mut state,
+                        desktop_send.as_ref(),
+                        &media_send,
+                        pane_id,
+                        0,
+                    );
                 }
                 return;
             }
@@ -747,14 +759,18 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ChatBindings {
             // are spent with the submission.
             if pane_busy {
                 let queued_prompt = crate::runtime::with_attachments(&prompt, &attachments);
-                let rt = state.pane_runtime.entry(pane_id).or_default();
-                rt.queued_prompt = Some(queued_prompt.clone());
-                state.queued_prompt = Some(queued_prompt);
+                state.queue_prompt(pane_id, queued_prompt);
                 if state.send_immediately {
                     // The Execution preference: the prompt is queued and then
                     // flushed immediately, cancelling the running turn through
                     // the same path as the second-Enter "Send now" gesture.
-                    flush_queued_prompt(&mut state, desktop_send.as_ref(), &media_send);
+                    flush_queued_prompt_at(
+                        &mut state,
+                        desktop_send.as_ref(),
+                        &media_send,
+                        pane_id,
+                        0,
+                    );
                 }
                 state.set_active_pane_draft(String::new());
                 state.pane_attachments.remove(&pane_id);
@@ -1152,10 +1168,10 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ChatBindings {
                 rt.messages.clear();
                 rt.pending_ask = None;
                 rt.reset_command_edit();
-                rt.queued_prompt = None;
+                rt.queued_prompts.clear();
             }
             state.pending_ask = None;
-            state.queued_prompt = None;
+            state.clear_queued_interaction(pane_id);
             let chat_id = state.pane_conversation_id(pane_id).unwrap_or_default();
             state.settle_inbox_prompts(
                 pane_id,
@@ -1465,17 +1481,50 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ChatBindings {
                 state.enter_agent_view(pane_id, &conversation_id, &label);
             },
         )),
-        on_send_queued: Rc::new(RefCell::new(move || {
-            let mut state = on_send_queued.borrow_mut();
-            flush_queued_prompt(&mut state, desktop_send_queued.as_ref(), &media_send_queued);
-        })),
-        on_dismiss_queued: Rc::new(RefCell::new(move || {
-            let mut state = on_dismiss_queued.borrow_mut();
-            let pane_id = state.active_pane_id;
-            if let Some(rt) = state.pane_runtime.get_mut(&pane_id) {
-                rt.queued_prompt = None;
+        // "Send now" on one queued row: cancel the running turn and start the
+        // prompt that row names. The rows behind it keep their order and are
+        // sent by the turn-finish path as each turn ends.
+        on_send_queued: Rc::new(RefCell::new(
+            move |pane_id: u64, index: usize| {
+                let mut state = on_send_queued.borrow_mut();
+                flush_queued_prompt_at(
+                    &mut state,
+                    desktop_send_queued.as_ref(),
+                    &media_send_queued,
+                    pane_id,
+                    index,
+                );
+            },
+        )),
+        // Pencil: put the row's words back into the composer and drop the row.
+        // The user's next Enter submits it like any draft.
+        on_edit_queued: Rc::new(RefCell::new(move |pane_id: u64, index: usize| {
+            let mut state = on_edit_queued.borrow_mut();
+            let Some(prompt) = state.take_queued_prompt(pane_id, index) else {
+                return;
+            };
+            if let Some(session) = state.pane_sessions.get_mut(&pane_id) {
+                session.draft = prompt.clone();
             }
-            state.queued_prompt = None;
+            if state.active_pane_id == pane_id {
+                state.composer_draft = prompt;
+                state.composer_focused = true;
+            }
+        })),
+        // Trash: drop one row, leaving the rest of the queue in order.
+        on_delete_queued: Rc::new(RefCell::new(move |pane_id: u64, index: usize| {
+            let mut state = on_delete_queued.borrow_mut();
+            state.take_queued_prompt(pane_id, index);
+        })),
+        // The header's disclosure chevron: fold the card for the conversation
+        // this pane shows. The fold is app-owned per conversation, so another
+        // conversation keeps its own expanded state.
+        on_toggle_queued_collapsed: Rc::new(RefCell::new(move |pane_id: u64| {
+            let mut state = on_toggle_queued_collapsed.borrow_mut();
+            let Some(conversation_id) = state.pane_conversation_id(pane_id) else {
+                return;
+            };
+            state.toggle_queued_messages_collapsed(&conversation_id);
         })),
         // The MAIN composer's blue Side Question chip: dismissing it drops the
         // queued insertion for the conversation it belongs to.

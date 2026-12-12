@@ -1017,22 +1017,53 @@ impl ChatView {
         self
     }
 
-    /// A prompt queued while the agent was busy, shown inline as a pending block.
-    pub fn with_queued_prompt(mut self, prompt: Option<String>) -> Self {
-        self.queued_prompt = prompt;
+    /// The prompts queued while the agent was busy, in send order. The card
+    /// above the composer draws one row per prompt.
+    pub fn with_queued_messages(mut self, messages: Vec<String>) -> Self {
+        self.queued_messages = messages;
         self
     }
 
-    /// Fired when the user clicks "Send now" on a queued prompt (sends it
-    /// immediately and interrupts the in-flight turn).
-    pub fn with_on_send_queued<F: FnMut() + 'static>(mut self, callback: F) -> Self {
+    /// Whether this conversation's queued-messages card is folded.
+    pub fn with_queued_messages_collapsed(mut self, collapsed: bool) -> Self {
+        self.queued_messages_collapsed = collapsed;
+        self
+    }
+
+    /// The app-owned row under the pointer and the row the keyboard focused.
+    pub fn with_queued_messages_interaction(
+        mut self,
+        hover: Rc<RefCell<Option<usize>>>,
+        focus: Rc<RefCell<Option<usize>>>,
+    ) -> Self {
+        self.queued_messages_hover = hover;
+        self.queued_messages_focus = focus;
+        self
+    }
+
+    /// Fired with the row the user asked to send now; sends it immediately and
+    /// interrupts the in-flight turn.
+    pub fn with_on_send_queued<F: FnMut(usize) + 'static>(mut self, callback: F) -> Self {
         self.on_send_queued = Some(Rc::new(RefCell::new(callback)));
         self
     }
 
-    /// Fired when the user dismisses a queued prompt.
-    pub fn with_on_dismiss_queued<F: FnMut() + 'static>(mut self, callback: F) -> Self {
-        self.on_dismiss_queued = Some(Rc::new(RefCell::new(callback)));
+    /// Fired with the row the user asked to edit; the host puts its words back
+    /// into the composer and drops the row.
+    pub fn with_on_edit_queued<F: FnMut(usize) + 'static>(mut self, callback: F) -> Self {
+        self.on_edit_queued = Some(Rc::new(RefCell::new(callback)));
+        self
+    }
+
+    /// Fired with the row the user asked to delete.
+    pub fn with_on_delete_queued<F: FnMut(usize) + 'static>(mut self, callback: F) -> Self {
+        self.on_delete_queued = Some(Rc::new(RefCell::new(callback)));
+        self
+    }
+
+    /// Fired when the header's disclosure chevron folds or opens the card.
+    pub fn with_on_toggle_queued_collapsed<F: FnMut() + 'static>(mut self, callback: F) -> Self {
+        self.on_toggle_queued_collapsed = Some(Rc::new(RefCell::new(callback)));
         self
     }
 }

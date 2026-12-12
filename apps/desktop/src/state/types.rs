@@ -519,7 +519,9 @@ pub struct PaneRuntime {
     pub command_follow_up_caret: Rc<RefCell<usize>>,
     pub command_follow_up_scroll: Rc<RefCell<goble_ui::ScrollState>>,
     pub command_follow_up_focused: Rc<RefCell<bool>>,
-    pub queued_prompt: Option<String>,
+    /// The prompts the pane's composer queued while its turn ran, in the order
+    /// the user sent them. The head is the next prompt the finished turn sends.
+    pub queued_prompts: Vec<String>,
     pub busy: bool,
     /// What this pane's agent is doing, derived from the real turn/approval/ask
     /// events (and, for a TUI agent, the terminal's own mode and running
@@ -1056,6 +1058,12 @@ pub struct PaneControls {
     /// The command list's first visible row. App-owned like `slash_index`: the
     /// menu is rebuilt every frame, and a wheel notch has to survive that.
     pub slash_scroll: SlashMenuScroll,
+    /// The queued-messages row under the pointer, app-owned like the other
+    /// menu highlights so the card's actions survive the per-frame rebuild.
+    pub queued_hover: Rc<RefCell<Option<usize>>>,
+    /// The queued-messages row the keyboard focused (a click on a row, then
+    /// Up/Down). `None` leaves the composer holding the keyboard.
+    pub queued_focus: Rc<RefCell<Option<usize>>>,
 }
 
 impl PaneControls {
@@ -1122,6 +1130,8 @@ impl PaneControls {
             slash_index: Rc::new(RefCell::new(0)),
             slash_dismissed: Rc::new(RefCell::new(false)),
             slash_scroll: SlashMenuScroll::new(),
+            queued_hover: Rc::new(RefCell::new(None)),
+            queued_focus: Rc::new(RefCell::new(None)),
         }
     }
 

@@ -114,6 +114,58 @@ fn clicking_the_plan_header_toggles_its_step_list() {
     );
 }
 
+/// The plan card is the chain header's sibling, not a nested tool body: its
+/// casing starts on the header's own left edge with no extra indent.
+#[test]
+fn the_plan_step_list_shares_the_chain_headers_left_edge() {
+    let app = AppContext::default();
+    let plan = ToolCall {
+        id: "plan-align".to_string(),
+        name: "update_plan".to_string(),
+        arguments: r#"{"plan":[{"step":"Align the rows","status":"in_progress"}]}"#.to_string(),
+        status: ToolCallStatus::Running,
+        result: None,
+        diff: None,
+    };
+    let fold = Rc::new(RefCell::new(HashMap::from([(
+        "work-run:plan-align".to_string(),
+        ToolDisplayMode::Expanded,
+    )])));
+    let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, Vec::new())
+        .with_tool_calls(vec![plan])
+        .with_tool_fold(fold)
+        .with_work_span(Some("2026-01-01T00:00:00Z".to_string()), None);
+    let commands = paint_bubble_at(&mut bubble, &app, 760.0);
+    let header = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { origin, text, .. }
+                if text.starts_with("Working for") || text.starts_with("Worked for") =>
+            {
+                Some(*origin)
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("the chain header draws its label: {commands:?}"));
+    let card = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::StrokeRect {
+                rect,
+                corner_radius,
+                ..
+            } if (*corner_radius - 10.0).abs() < 0.1 => Some(*rect),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("the plan card draws its casing: {commands:?}"));
+    assert!(
+        (card.min_x() - header.x).abs() < 0.6,
+        "the step list starts on the chain header's left edge: header {}, card {}",
+        header.x,
+        card.min_x()
+    );
+}
+
 /// DSH's tool row: the whole row reads in one tertiary ink at the row's
 /// regular weight. The verb is no longer bold and the operand no longer takes
 /// grok-build's per-kind colour — `tool_subject_color` stays as the revert

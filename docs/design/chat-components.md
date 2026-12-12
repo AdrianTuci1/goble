@@ -66,8 +66,8 @@ work-thread casing **10**, hover band **6**, Review pill **7**.
 | 14 / 35 | **Bash output — multi-line** | One-line command header, stdout below it, done/exit footer. | [dark](chat-components/bash-output-multiline-dark.png) · [light](chat-components/bash-output-multiline-light.png) | 1000 × 1090 |
 | 15 / 36 | **Bash output — wrapping** | One over-wide stdout line wraps in the output block. | [dark](chat-components/bash-output-wrapping-dark.png) · [light](chat-components/bash-output-wrapping-light.png) | 1000 × 1038 |
 | 16 / 37 | **Bash output — stderr** | stdout + stderr in one block, failed/exit footer. | [dark](chat-components/bash-output-stderr-dark.png) · [light](chat-components/bash-output-stderr-light.png) | 1000 × 1018 |
-| 17 / 38 | **Plan — chain header** | Elapsed, disclosure chevron, status mark and `done / total steps` on the tool-chain header. | [dark](previews/plan-3of4-collapsed-dark.png) · [light](previews/plan-3of4-collapsed-light.png) | 920 × 680 |
-| 18 / 39 | **Plan — steps expanded** | Headerless step rows (done / active / pending), no title, description or rules. | [dark](previews/plan-3of4-expanded-dark.png) · [light](previews/plan-3of4-expanded-light.png) | 920 × 680 |
+| 17 / 38 | **Plan — chain header** | Elapsed, disclosure chevron, two-bar progress mark and `done / total steps` on the tool-chain header. | [dark](previews/plan-3of4-collapsed-dark.png) · [light](previews/plan-3of4-collapsed-light.png) | 920 × 680 |
+| 18 / 39 | **Plan — steps expanded** | Headerless step rows (muted grey done checks, two-bar active progress mark, empty pending ring), no title, description or rules. | [dark](previews/plan-3of4-expanded-dark.png) · [light](previews/plan-3of4-expanded-light.png) | 920 × 680 |
 | 19 / 40 | **Plan — narrow chat** | The same card shrinks to the pane instead of spanning it. | [dark](previews/plan-4of4-expanded-narrow-dark.png) · [light](previews/plan-4of4-expanded-narrow-light.png) | 460 × 760 |
 | 20 / 41 | **Changes — collapsed** | `N files changed`, +/− counts, Review action. | [dark](chat-components/changes-card-collapsed-dark.png) · [light](chat-components/changes-card-collapsed-light.png) | 1000 × 672 |
 | 21 / 42 | **Changes — expanded** | One real file row per changed file, both counts. | [dark](chat-components/changes-card-expanded-dark.png) · [light](chat-components/changes-card-expanded-light.png) | 1000 × 890 |
@@ -302,7 +302,7 @@ description, status word or separator of its own.
 | Chain mark / chevron | **16 pt** / **12 pt** | `plan_card.rs`, `tool_call.rs` |
 | Step row | padding **3 pt** vertical, **22 pt** line | `build_step_row` |
 | Step text | **14 pt / 400** (active **500**) | `STEP_SIZE` / `STEP_LINE` |
-| Step mark / gap | **16 pt** / **10 pt** | `MARK_SIZE` / `MARK_GAP` |
+| Step mark / gap | **16 pt** / **10 pt**; done = muted grey ring + muted check, active = accent ring + two 2 × 6 pt bars, pending = muted empty ring | `MARK_SIZE` / `MARK_GAP` / `PlanMark` |
 | Step rules | **none** — the rows are contiguous | `build_plan_rows` |
 
 States: [chain header](previews/plan-3of4-collapsed-dark.png),

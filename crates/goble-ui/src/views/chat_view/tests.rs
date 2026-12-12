@@ -6910,9 +6910,18 @@ fn the_plan_progress_lives_on_the_chain_header_and_unfolds_only_its_steps() {
     assert!(
         running.iter().any(|command| matches!(
             command,
+            RenderCommand::FillRect { rect, .. }
+                if (rect.width() - 2.0).abs() < f32::EPSILON
+                    && (rect.height() - 6.0).abs() < f32::EPSILON
+        )),
+        "the header carries the plan's two-bar progress mark: {running:?}"
+    );
+    assert!(
+        !running.iter().any(|command| matches!(
+            command,
             RenderCommand::DrawIcon { name, .. } if name == "status-running"
         )),
-        "the header carries the plan's running mark: {running:?}"
+        "the plan's progress mark is not a spinner: {running:?}"
     );
 
     let expanded = render(true, TurnStatus::busy(TurnActivity::Responding, None, 1));

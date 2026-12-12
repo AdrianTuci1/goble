@@ -48,9 +48,9 @@ pub(super) fn plan_progress_label(plan: &ChatPlan) -> String {
     format!("{}/{} steps", plan.done_count(), plan.total())
 }
 
-/// The plan's overall status as the chain header's mark: circled check when
-/// every step is done, the running spinner while any step is in progress, and
-/// an empty circle before the plan starts.
+/// The plan's overall status as the chain header's mark: a muted-circle check
+/// when every step is done, the two-bar progress mark while any step is in
+/// progress, and an empty circle before the plan starts.
 pub(super) fn build_plan_status_mark(plan: &ChatPlan, app: &AppContext) -> Box<dyn Element> {
     PlanMark::new(plan.status(), app).finish()
 }
@@ -161,9 +161,8 @@ fn build_step_row(step: &PlanStep, app: &AppContext) -> Box<dyn Element> {
 
 /// The three-state mark inside one 16 pt box:
 ///
-/// * done — a 15 pt circle with the check inside,
-/// * active — the running spinner (`status-running`), sized so its ring is the
-///   same 15 pt circle as the other two states,
+/// * done — a 15 pt muted-grey circle with the muted check inside,
+/// * active — a 15 pt circle carrying the two vertical progress bars,
 /// * pending — the empty 15 pt circle.
 ///
 /// All three are centred in the same box, so the text never shifts between
@@ -178,7 +177,9 @@ struct PlanMark {
 impl PlanMark {
     fn new(status: PlanStepStatus, app: &AppContext) -> Self {
         let color = match status {
-            PlanStepStatus::Done => app.theme.color(ColorToken::Success),
+            // A finished step is settled, not a success badge: its ring and
+            // check stay in the same muted grey as the pending ring.
+            PlanStepStatus::Done => app.theme.color(ColorToken::Muted),
             PlanStepStatus::InProgress => app.theme.color(ColorToken::Accent),
             PlanStepStatus::Pending => app.theme.color(ColorToken::Muted),
         };
@@ -224,9 +225,11 @@ impl Element for PlanMark {
                 renderer.draw_icon(origin + vec2f(4.0, 4.0), "check", 8.0, self.color);
             }
             PlanStepStatus::InProgress => {
-                // The icon's ring is 19/24 of its box; 19 pt gives the same
-                // 15 pt ring as the done/pending circles, centred on the box.
-                renderer.draw_icon(origin - vec2f(1.5, 1.5), "status-running", 19.0, self.color);
+                // The same 15 pt ring as the settled marks, with two 2x6 bars
+                // in the centre: the checklist's progress mark, not a spinner.
+                renderer.stroke_rect(circle, self.color, 1.0, 7.5);
+                renderer.fill_rect(rectf(origin.x + 5.0, origin.y + 5.0, 2.0, 6.0), self.color);
+                renderer.fill_rect(rectf(origin.x + 9.0, origin.y + 5.0, 2.0, 6.0), self.color);
             }
             PlanStepStatus::Pending => {
                 renderer.stroke_rect(circle, self.color, 1.0, 7.5);
@@ -413,18 +416,20 @@ mod tests {
             .iter()
             .filter(|command| matches!(command, RenderCommand::StrokeRect { .. }))
             .count();
-        // The card border plus the two circled states (done and pending); the
-        // active step's spinner is an icon, not a stroke. A separator between
-        // the three steps would add two more strokes.
+        // The card border plus one 15 pt circle per step: done, active and
+        // pending all share the same ring. A separator between the rows would
+        // add two more strokes.
         assert_eq!(
-            strokes, 3,
-            "the only strokes are the casing and the two circular marks: {commands:?}"
+            strokes, 4,
+            "the only strokes are the casing and the three step rings: {commands:?}"
         );
-        assert!(
-            !commands
-                .iter()
-                .any(|command| matches!(command, RenderCommand::FillRect { .. })),
-            "the activespinner replaces the old pause bars rather than drawing them"
+        let bars = commands
+            .iter()
+            .filter(|command| matches!(command, RenderCommand::FillRect { .. }))
+            .count();
+        assert_eq!(
+            bars, 2,
+            "the active step draws exactly two progress bars and nothing else fills"
         );
     }
 
@@ -488,37 +493,85 @@ mod tests {
     }
 
     #[test]
-    fn the_three_states_use_one_mark_alignment_and_a_spinner_for_active() {
+    fn the_three_states_share_one_mark_alignment_with_bars_for_active() {
         let app = AppContext::default();
         let commands = card_commands(&app, &plan(), 760.0);
-        let icons: Vec<(&str, f32)> = commands
+        let muted = app.theme.color(ColorToken::Muted);
+        let accent = app.theme.color(ColorToken::Accent);
+
+        let icons: Vec<(&str, f32, crate::color::ColorU)> = commands
             .iter()
             .filter_map(|command| match command {
-                RenderCommand::DrawIcon { name, size, .. } => Some((name.as_str(), *size)),
+                RenderCommand::DrawIcon {
+                    name, size, color, ..
+                } => Some((name.as_str(), *size, *color)),
                 _ => None,
             })
             .collect();
         assert!(
-            icons.iter().any(|(name, size)| *name == "check" && *size == 8.0),
-            "done is a check inside its circle: {icons:?}"
+            icons.iter().any(|(name, size, color)| *name == "check"
+                && (*size - 8.0).abs() < f32::EPSILON
+                && *color == muted),
+            "done is a muted check inside its circle: {icons:?}"
         );
         assert!(
-            icons
+            !icons.iter().any(|(name, ..)| *name == "status-running"),
+            "active is the checklist progress mark, not a spinner: {icons:?}"
+        );
+
+        // Done, active and pending all share the same 15 pt stroke box, so the
+        // text never shifts between states.
+        let circles: Vec<(crate::color::ColorU, f32, f32)> = commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::StrokeRect {
+                    rect,
+                    color,
+                    width,
+                    corner_radius,
+                } if (rect.width() - 15.0).abs() < 0.1 && (rect.height() - 15.0).abs() < 0.1 => {
+                    Some((*color, *width, *corner_radius))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(circles.len(), 3, "one circle per step state");
+        assert_eq!(
+            circles.iter().filter(|(color, ..)| *color == muted).count(),
+            2,
+            "the done and pending rings are muted grey: {circles:?}"
+        );
+        assert_eq!(
+            circles
                 .iter()
-                .any(|(name, size)| *name == "status-running" && *size == 19.0),
-            "active is the running spinner: {icons:?}"
+                .filter(|(color, ..)| *color == accent)
+                .count(),
+            1,
+            "only the active ring carries the accent: {circles:?}"
         );
-        // The two circular states share the same 15 pt stroke box; the done
-        // check sits inside one of them.
-        let circles: Vec<_> = commands
+        assert!(
+            circles
+                .iter()
+                .all(|(_, width, radius)| (*width - 1.0).abs() < f32::EPSILON
+                    && (*radius - 7.5).abs() < f32::EPSILON),
+            "all three rings use the same 1 pt/7.5 pt circle: {circles:?}"
+        );
+
+        let bars: Vec<(crate::geometry::RectF, crate::color::ColorU)> = commands
             .iter()
             .filter_map(|command| match command {
-                RenderCommand::StrokeRect { rect, .. } => Some((rect.width(), rect.height())),
+                RenderCommand::FillRect { rect, color, .. } => Some((*rect, *color)),
                 _ => None,
             })
-            .filter(|(width, height)| (*width - 15.0).abs() < 0.1 && (*height - 15.0).abs() < 0.1)
             .collect();
-        assert_eq!(circles.len(), 2, "done and pending draw the same circle");
+        assert_eq!(bars.len(), 2, "the active mark is two vertical bars");
+        assert!(
+            bars.iter()
+                .all(|(rect, color)| (rect.width() - 2.0).abs() < f32::EPSILON
+                    && (rect.height() - 6.0).abs() < f32::EPSILON
+                    && *color == accent),
+            "the bars are the accent-coloured 2x6 marks: {bars:?}"
+        );
     }
 
     fn rendered_width(app: &AppContext, plan: &ChatPlan, width: f32) -> f32 {

@@ -1726,12 +1726,14 @@ fn build_work_run_rows(
         .with_child(header);
     if open {
         // The plan is the first thing the run unfolds: its header is the run's
-        // header, and the rows have no title or description of their own.
+        // header, and the rows have no title or description of their own. The
+        // card is a sibling of that header, not a nested tool body, so it keeps
+        // the header's left edge instead of taking the body indent.
         if let Some(plan) = plan {
             column = column.with_child(
                 Padding::new(
                     build_plan_rows(plan, app),
-                    EdgeInsets::new(chat_typography::BODY_INDENT, 2.0, 0.0, 2.0),
+                    EdgeInsets::new(0.0, 2.0, 0.0, 2.0),
                 )
                 .finish(),
             );

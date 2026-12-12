@@ -1785,6 +1785,29 @@ fn build_work_run_rows(
                 );
             }
         }
+    } else {
+        // A spawned child's Started row is never hidden by the work run's
+        // default fold: starting a subagent is a transcript event the reader
+        // must see without opening the run. Every other member keeps the
+        // run's folded compression.
+        for (index, call) in tool_calls.iter().enumerate() {
+            if sub_agents.contains_key(&call.id) {
+                let (element, _) = single_call_column(
+                    call,
+                    index,
+                    false,
+                    fold,
+                    hover,
+                    sub_agents,
+                    sub_agent_model,
+                    spinner_phase,
+                    animations,
+                    on_action,
+                    app,
+                );
+                column = column.with_child(element);
+            }
+        }
     }
     column.finish()
 }
@@ -2643,7 +2666,7 @@ fn sub_agent_card(
     let mut spans = vec![
         row_span("Started ".to_string(), quiet, app),
         row_span(mark.to_string(), app.theme.color(mark_token), app),
-        row_span(sub_agent_title(record), quiet, app),
+        row_span(format!(" {}", sub_agent_title(record)), quiet, app),
     ];
     if !running {
         spans.push(row_span(

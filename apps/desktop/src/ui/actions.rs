@@ -257,6 +257,9 @@ pub struct UiActions {
     /// pane, the item's kind and its id (a tool call's id, or a child's
     /// conversation id).
     pub on_stop_running_work: Rc<RefCell<dyn FnMut(u64, goble_ui::RunningWorkKind, String)>>,
+    /// Open a live-work entry: a subagent's own side-panel tab, or a task's
+    /// output tab. The caller names the item's kind and id.
+    pub on_open_running_work: Rc<RefCell<dyn FnMut(u64, goble_ui::RunningWorkKind, String)>>,
     /// Leave the child view `pane_id` shows and put the pane back on the
     /// conversation it came from; the child's card stays in the block list.
     pub on_close_sub_agent: Rc<RefCell<dyn FnMut(u64)>>,

@@ -108,6 +108,9 @@ pub struct WorkRow {
     pub activity: Option<String>,
     /// The right-aligned meta column: a model, an elapsed time or a schedule.
     pub meta: String,
+    /// The row's own observed clock, when it has one. The transcript's running
+    /// summary reads it for its elapsed reading; `meta` remains the drawn text.
+    pub elapsed: Option<std::time::Duration>,
     /// Whether the row's leading dot spins. A live row spins; a scheduled loop
     /// keeps the static dot.
     pub spinning: bool,
@@ -131,6 +134,7 @@ impl WorkRow {
             description: description.into(),
             activity: None,
             meta: String::new(),
+            elapsed: None,
             spinning: false,
             openable: false,
             killable: false,
@@ -144,6 +148,11 @@ impl WorkRow {
 
     pub fn with_meta(mut self, meta: impl Into<String>) -> Self {
         self.meta = meta.into();
+        self
+    }
+
+    pub fn with_elapsed(mut self, elapsed: std::time::Duration) -> Self {
+        self.elapsed = Some(elapsed);
         self
     }
 

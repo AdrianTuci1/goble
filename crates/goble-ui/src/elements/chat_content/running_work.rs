@@ -19,11 +19,12 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use crate::elements::chat_typography;
+use crate::elements::conversation_list_item::truncate_with_ellipsis;
 use crate::elements::popover;
 use crate::elements::{
     AppContext, Chip, Container, CrossAxisAlignment, EdgeInsets, Element, EventContext, Expanded,
     Fill, Flex, HoverRow, Icon, LayoutContext, MainAxisSize, MenuClose, MenuId, MenuPointer,
-    Padding, PaintContext, Point, SizeConstraint, Text,
+    Padding, PaintContext, Point, SizeConstraint, Text, SPINNER_FRAMES,
 };
 use crate::event::{DispatchedEvent, BUTTON_PRIMARY};
 use crate::geometry::{rectf, vec2f, RectF, Vector2F};
@@ -74,6 +75,10 @@ pub struct RunningWorkItem {
     /// The state the card states beside the name (`running · 43s`, the child's
     /// activity, `Waiting for response…`).
     pub status: String,
+    /// The work's own clock, when the app observed it. The summary's one line
+    /// states the longest-running item's time; the card keeps its status text
+    /// as the detailed reading.
+    pub elapsed: Option<std::time::Duration>,
 }
 
 impl RunningWorkItem {
@@ -88,7 +93,14 @@ impl RunningWorkItem {
             kind,
             name: name.into(),
             status: status.into(),
+            elapsed: None,
         }
+    }
+
+    /// Attach the observed elapsed time, which the summary line draws once.
+    pub fn with_elapsed(mut self, elapsed: std::time::Duration) -> Self {
+        self.elapsed = Some(elapsed);
+        self
     }
 
     /// The glyph the card leads with: the same marks the side panel's task rows
@@ -172,18 +184,23 @@ pub struct RunningWorkSummary {
 
 impl RunningWorkSummary {
     /// Build the row for `items` and, when the app-owned flag is open, the panel
-    /// it hangs above. `on_stop` receives the item's kind and id.
+    /// it hangs above. `on_open`/`on_stop` receive the item's kind and id.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         items: Vec<RunningWorkItem>,
         open: Rc<RefCell<bool>>,
         shared: Rc<RefCell<RunningWorkPanelState>>,
+        on_open: Option<Rc<RefCell<dyn FnMut(RunningWorkKind, String) + 'static>>>,
         on_stop: Option<Rc<RefCell<dyn FnMut(RunningWorkKind, String) + 'static>>>,
+        spinner_phase: f32,
+        animations: bool,
         app: &AppContext,
     ) -> Self {
-        let trigger = Self::build_trigger(&items, app);
+        let trigger = Self::build_trigger(&items, spinner_phase, animations, app);
         let panel = (*open.borrow()).then(|| {
             Rc::new(RefCell::new(Self::build_panel(
                 &items,
+                on_open.clone(),
                 on_stop.clone(),
                 app,
             )))
@@ -203,18 +220,62 @@ impl RunningWorkSummary {
         }
     }
 
-    /// The muted one-line row: the same quiet ink, type and leading cell as a
-    /// tool row, with no band while it rests.
-    fn build_trigger(items: &[RunningWorkItem], app: &AppContext) -> Box<dyn Element> {
+    /// The muted one-line row: a live spinner, the exact count grammar, the
+    /// names of the first few items and the longest-running clock, in the same
+    /// quiet ink and type as a tool row, with no band while it rests.
+    fn build_trigger(
+        items: &[RunningWorkItem],
+        spinner_phase: f32,
+        animations: bool,
+        app: &AppContext,
+    ) -> Box<dyn Element> {
         let label = summary_label(items).unwrap_or_default();
         let quiet = chat_typography::chat_ink_quiet(app);
+        let count = SPINNER_FRAMES.len();
+        let index = (spinner_phase.rem_euclid(1.0) * count as f32) as usize;
+        let frame = SPINNER_FRAMES[if animations { index.min(count - 1) } else { 0 }];
+        // Names are the count's evidence, not a second list: the first two
+        // one-line names, then `+N` for the rest. The popover carries them all.
+        const NAME_CAP: usize = 2;
+        let mut names: Vec<String> = items
+            .iter()
+            .take(NAME_CAP)
+            .map(|item| {
+                let name = item.name.trim();
+                let name = if name.is_empty() {
+                    item.kind.label()
+                } else {
+                    name
+                };
+                truncate_with_ellipsis(name, chat_typography::SMALL_SIZE, 1.2, 180.0)
+            })
+            .collect();
+        if items.len() > NAME_CAP {
+            names.push(format!("+{}", items.len() - NAME_CAP));
+        }
+        let mut line = label;
+        if !names.is_empty() {
+            line.push_str(" · ");
+            line.push_str(&names.join(", "));
+        }
+        if let Some(elapsed) = items.iter().filter_map(|item| item.elapsed).max() {
+            line.push_str(" · ");
+            line.push_str(&super::format_elapsed(elapsed));
+        }
         let row = Flex::row()
             .with_main_axis_size(MainAxisSize::Min)
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
             .with_spacing(chat_typography::GLYPH_GAP)
-            .with_child(chat_typography::leading_text("◆", quiet, app))
             .with_child(
-                Text::new(label)
+                Text::new(frame.to_string())
+                    .with_theme_color(ColorToken::Warning, app)
+                    .with_font_family(chat_typography::chat_font(app))
+                    .with_font_size(chat_typography::ROW_SIZE)
+                    .with_line_height(chat_typography::ROW_LH)
+                    .finish(),
+            )
+            .with_child(
+                Text::new(line)
                     .with_theme_color(ColorToken::Muted, app)
                     .with_font_family(chat_typography::chat_font(app))
                     .with_font_size(chat_typography::ROW_SIZE)
@@ -233,6 +294,7 @@ impl RunningWorkSummary {
     /// status and the control that stops it.
     fn build_panel(
         items: &[RunningWorkItem],
+        on_open: Option<Rc<RefCell<dyn FnMut(RunningWorkKind, String) + 'static>>>,
         on_stop: Option<Rc<RefCell<dyn FnMut(RunningWorkKind, String) + 'static>>>,
         app: &AppContext,
     ) -> Box<dyn Element> {
@@ -306,6 +368,20 @@ impl RunningWorkSummary {
                 .with_child(status)
                 .with_child(stop.finish())
                 .finish();
+            // The card itself opens the work it names; Stop stays its own
+            // trailing control, so stopping never also opens.
+            let line: Box<dyn Element> = match on_open.clone() {
+                Some(callback) => {
+                    let kind = item.kind;
+                    let id = item.id.clone();
+                    HoverRow::new(line)
+                        .with_corner_radius(CARD_RADIUS)
+                        .with_hover_token(ColorToken::SurfaceRaised)
+                        .with_on_click(move || (callback.borrow_mut())(kind, id.clone()))
+                        .finish()
+                }
+                None => line,
+            };
             rows = rows.with_child(
                 Container::new(line)
                     .with_background(Fill::Solid(app.theme.color(ColorToken::ContentBg)))
@@ -355,10 +431,7 @@ impl RunningWorkSummary {
         let right = trigger.max_x().max(panel.max_x());
         let top = panel.max_y();
         let bottom = trigger.min_y();
-        position.x >= left
-            && position.x <= right
-            && position.y >= top
-            && position.y <= bottom
+        position.x >= left && position.x <= right && position.y >= top && position.y <= bottom
     }
 }
 
@@ -551,7 +624,7 @@ impl RunningWorkKind {
     pub fn icon(self) -> &'static str {
         match self {
             Self::Task => "terminal-input",
-            Self::SubAgent => "message-plus-square",
+            Self::SubAgent => "robot",
         }
     }
 }
@@ -562,6 +635,139 @@ mod tests {
 
     fn item(kind: RunningWorkKind, id: &str) -> RunningWorkItem {
         RunningWorkItem::new(id, kind, format!("work {id}"), "running")
+    }
+
+    /// The summary row itself carries the live spinner, the count line, the
+    /// first names and the longest observed clock; the popover's cards carry
+    /// the Open and Stop controls. This is the compact end-of-chat reading, not
+    /// a second list.
+    #[test]
+    fn the_summary_states_a_spinner_names_and_the_longest_clock() {
+        use crate::elements::EventContext;
+        use crate::event::DispatchedEvent;
+        use crate::geometry::vec2f;
+        use crate::test_util::render_element;
+
+        let app = AppContext::default();
+        let items = vec![
+            RunningWorkItem::new(
+                "t1",
+                RunningWorkKind::Task,
+                "Run cargo test",
+                "running · 42s",
+            )
+            .with_elapsed(std::time::Duration::from_secs(42)),
+            RunningWorkItem::new(
+                "s1",
+                RunningWorkKind::SubAgent,
+                "audit the migration",
+                "reading · 12s",
+            )
+            .with_elapsed(std::time::Duration::from_secs(12)),
+        ];
+        let open = Rc::new(RefCell::new(false));
+        let shared = Rc::new(RefCell::new(RunningWorkPanelState::default()));
+        let mut summary =
+            RunningWorkSummary::new(items, open, shared, None, None, 0.0, true, &app).finish();
+        let commands = render_element(&mut summary, vec2f(920.0, 120.0), &app);
+        let texts: Vec<String> = commands
+            .iter()
+            .filter_map(|command| match command {
+                crate::render::RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.iter().any(|text| text == "◐"),
+            "a live summary leads with the spinner frame: {texts:?}"
+        );
+        let line = texts
+            .iter()
+            .find(|text| text.contains("running"))
+            .unwrap_or_else(|| panic!("the summary line is drawn: {texts:?}"));
+        assert!(
+            line.contains("1 task and 1 subagent running"),
+            "the exact grammar is kept: {line:?}"
+        );
+        assert!(
+            line.contains("Run cargo test") && line.contains("audit the migration"),
+            "the first names are stated: {line:?}"
+        );
+        assert!(
+            line.ends_with("42s"),
+            "the longest observed clock trails the line: {line:?}"
+        );
+    }
+
+    /// A press on a card names the work it opens, so the app can open the
+    /// subagent's tab or the task's output. Stop remains its own trailing
+    /// control.
+    #[test]
+    fn a_card_press_opens_the_work_it_names() {
+        use crate::elements::{Element, EventContext};
+        use crate::event::DispatchedEvent;
+        use crate::geometry::vec2f;
+        use crate::test_util::render_element;
+
+        let app = AppContext::default();
+        let item = item(RunningWorkKind::SubAgent, "s1");
+        let opened = Rc::new(RefCell::new(Vec::<(RunningWorkKind, String)>::new()));
+        let sink = opened.clone();
+        let on_open: Rc<RefCell<dyn FnMut(RunningWorkKind, String)>> =
+            Rc::new(RefCell::new(move |kind: RunningWorkKind, id: String| {
+                sink.borrow_mut().push((kind, id))
+            }));
+        let open = Rc::new(RefCell::new(true));
+        let shared = Rc::new(RefCell::new(RunningWorkPanelState::default()));
+        let summary = RunningWorkSummary::new(
+            vec![item.clone()],
+            open,
+            shared,
+            Some(on_open),
+            None,
+            0.0,
+            true,
+            &app,
+        )
+        .finish();
+        // The cards are painted by the frame's hover layer, exactly as the app
+        // root mounts them; the test mounts that layer over the summary too.
+        let mut element = crate::elements::Stack::new()
+            .with_children(vec![
+                summary,
+                crate::elements::HoverChipLayer::new().finish(),
+            ])
+            .finish();
+        let commands = render_element(&mut element, vec2f(920.0, 240.0), &app);
+        let origin = commands
+            .iter()
+            .find_map(|command| match command {
+                crate::render::RenderCommand::DrawText { origin, text, .. }
+                    if text == "work s1" =>
+                {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the open card draws its name"));
+        let mut ctx = EventContext::default();
+        for event in [
+            DispatchedEvent::MouseDown {
+                position: origin + vec2f(2.0, 4.0),
+                button: 0,
+            },
+            DispatchedEvent::MouseUp {
+                position: origin + vec2f(2.0, 4.0),
+                button: 0,
+            },
+        ] {
+            element.dispatch_event(&event, &mut ctx, &app);
+        }
+        assert_eq!(
+            *opened.borrow(),
+            vec![(RunningWorkKind::SubAgent, "s1".to_string())],
+            "the card reports the child it opens"
+        );
     }
 
     #[test]
@@ -591,8 +797,7 @@ mod tests {
             Some("1 task and 1 subagent running")
         );
         assert_eq!(
-            summary_label(&[task("t1"), task("t2"), sub("s1"), sub("s2"), sub("s3")])
-                .as_deref(),
+            summary_label(&[task("t1"), task("t2"), sub("s1"), sub("s2"), sub("s3")]).as_deref(),
             Some("2 tasks and 3 subagents running")
         );
     }

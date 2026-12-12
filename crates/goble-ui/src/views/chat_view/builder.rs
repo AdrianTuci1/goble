@@ -2,7 +2,9 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::elements::chat_content::{ChatAction, ChatMessage, SubAgentRow, ToolDisplayMode};
+use crate::elements::chat_content::{
+    ChatAction, ChatMessage, RunningWorkItem, RunningWorkKind, SubAgentRow, ToolDisplayMode,
+};
 use crate::elements::{
     AskUserUi, CommandProposalUi, Element, PanelScroll, PopupMenuItem, ScrollState, ShortcutHint,
     SlashMenuItem, TerminalFilter, TurnStatus,
@@ -468,6 +470,41 @@ impl ChatView {
     /// Fork this conversation into a new one (the transcript footer's Fork).
     pub fn with_on_fork<F: FnMut() + 'static>(mut self, callback: F) -> Self {
         self.on_fork = Some(Rc::new(RefCell::new(callback)));
+        self
+    }
+
+    /// Set the live tasks and subagents the closing summary counts and its
+    /// popover lists. An empty list draws no summary row at all, which is how a
+    /// finished run makes the row disappear.
+    pub fn with_running_work(mut self, items: Vec<RunningWorkItem>) -> Self {
+        self.running_work = items;
+        self
+    }
+
+    /// Share the summary popover's open flag with the host, so a hover survives
+    /// the per-frame rebuild.
+    pub fn with_running_work_open(mut self, open: Rc<RefCell<bool>>) -> Self {
+        self.running_work_open = open;
+        self
+    }
+
+    /// Wire the popover's Stop control: it names the item's kind and id, and
+    /// the host stops that work and lets the next frame count what is left.
+    pub fn with_on_stop_running_work(
+        mut self,
+        callback: Rc<RefCell<dyn FnMut(RunningWorkKind, String) + 'static>>,
+    ) -> Self {
+        self.on_stop_running_work = Some(callback);
+        self
+    }
+
+    /// Wire a press on a popover card: it names the item's kind and id, and
+    /// the host opens that subagent's tab or that task's output.
+    pub fn with_on_open_running_work(
+        mut self,
+        callback: Rc<RefCell<dyn FnMut(RunningWorkKind, String) + 'static>>,
+    ) -> Self {
+        self.on_open_running_work = Some(callback);
         self
     }
 

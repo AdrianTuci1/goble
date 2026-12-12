@@ -4,7 +4,7 @@ use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use crate::elements::chat_content::{
-    changed_files_for_message, ChatFragmentKind, ChatMessage, ChatRole,
+    changed_files_for_message, ChatFragmentKind, ChatMessage, ChatRole, RunningWorkSummary,
 };
 use crate::elements::chat_content::{tool_fold_key, ToolDisplayMode};
 use crate::elements::chat_message_bubble::{
@@ -1400,7 +1400,24 @@ impl ChatView {
             .map(str::to_string);
         let has_branch = !in_flight && self.on_fork.is_some() && branch_label.is_some();
         let has_insert = self.on_insert_into_main.is_some();
-        if !has_branch && !has_usage && !has_insert {
+        // The live work summary closes the transcript while anything is still
+        // running, independent of the completed-turn footer below it. It takes
+        // no row at all once the list is empty, so a finished run makes it
+        // disappear on the next frame.
+        let summary = (!self.running_work.is_empty()).then(|| {
+            RunningWorkSummary::new(
+                self.running_work.clone(),
+                self.running_work_open.clone(),
+                self.running_work_overlay.clone(),
+                self.on_open_running_work.clone(),
+                self.on_stop_running_work.clone(),
+                self.spinner_phase,
+                self.animations,
+                app,
+            )
+            .finish()
+        });
+        if summary.is_none() && !has_branch && !has_usage && !has_insert {
             return None;
         }
         let sm = app.theme.spacing_px(SpacingToken::Sm);
@@ -1590,6 +1607,9 @@ impl ChatView {
             // transcript's LEFT text edge (inside the 15 px gutter).
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
             .with_spacing(2.0);
+        if let Some(summary) = summary {
+            footer = footer.with_child(summary);
+        }
         if has_branch || has_usage || has_insert {
             footer = footer.with_child(row.finish());
         }
@@ -1884,6 +1904,7 @@ impl ChatView {
         // Clear the previous frame's panel now, so a dismissed list can never
         // keep taking pointer events through the view's dispatch.
         *self.composer_slash_overlay.borrow_mut() = Default::default();
+        *self.running_work_overlay.borrow_mut() = Default::default();
 
         // The pane's chrome is its own full-width band, OUTSIDE the content
         // lane: the topbar (the height the floating bar takes) and the work
@@ -2032,7 +2053,14 @@ impl ChatView {
                     bubble = bubble.with_text_selection(self.text_recording.clone());
                 }
                 if message.role == ChatRole::User {
-                    if let (Some(origin), Some(callback)) =
+                    if message.parent_message {
+                        let key = message
+                            .id
+                            .as_deref()
+                            .map(|id| format!("subagent-parent:{id}"))
+                            .unwrap_or_else(|| "subagent-parent:first".to_string());
+                        bubble = bubble.with_parent_message_card(key);
+                    } else if let (Some(origin), Some(callback)) =
                         (self.side_origin.clone(), self.on_show_origin.clone())
                     {
                         bubble =

@@ -1803,7 +1803,6 @@ fn an_overflowing_side_panel_clamps_the_wheel_to_its_content() {
     );
 }
 
-
 /// IC: opening/focusing the Terminal tab repeatedly attaches the one existing
 /// terminal. It never spawns a second shell, never adds a second Terminal tab,
 /// and never lists a stray session the active space does not hold.
@@ -1870,7 +1869,6 @@ fn opening_terminal_repeatedly_keeps_one_terminal_and_no_duplicate_tabs() {
         "a session outside the pane tree is not a rail row: {texts:?}"
     );
 }
-
 
 /// IC: the terminal rail lists the tasks that have run, not only the ones in
 /// flight: one completed task keeps its name, status, time and output, and one
@@ -2009,7 +2007,6 @@ fn terminal_rail_shows_completed_and_running_tasks_without_artifacts() {
     }
 }
 
-
 /// IC: an honest empty state when nothing has run, and no overview search or
 /// artifact content in its place.
 #[test]
@@ -2039,5 +2036,102 @@ fn terminal_rail_states_that_no_background_task_has_run() {
     assert!(
         !texts.iter().any(|text| text == "Search or enter a URL"),
         "the Overview search stays out of the terminal rail: {texts:?}"
+    );
+}
+
+/// 1835/1836: a subagent opens in its OWN side-panel tab, not a pane takeover.
+/// The tab wears the robot mark in the topbar; before it is opened, the
+/// Overview roster draws the same child's small live status circle (the running
+/// spinner) instead of a generic card icon.
+#[test]
+fn a_subagent_opens_its_robot_tab_and_the_overview_shows_its_status_circle() {
+    let app = AppContext::default();
+    let (mut root, state, _dir) = app_root();
+    let before = state.borrow().pane_view(1);
+    {
+        let mut s = state.borrow_mut();
+        s.right_sidebar_open = true;
+        s.side_tabs = vec![SideTabKind::Overview];
+        s.active_side_tab = 0;
+        s.apply_subagent_spawned(&goble_desktop_service::SubAgentSpawnedEvent {
+            chat_id: String::new(),
+            subagent_id: "conv-child-1".into(),
+            subagent_type: "reviewer".into(),
+            description: "audit the migration".into(),
+            parent_call_id: "call_spawn".into(),
+            run_in_background: true,
+        });
+        s.apply_subagent_progress(&goble_desktop_service::SubAgentProgressEvent {
+            chat_id: String::new(),
+            subagent_id: "conv-child-1".into(),
+            status: "running".into(),
+            activity: "reading the schema".into(),
+            turns: 2,
+            tool_calls: 4,
+            tokens: 1234,
+            duration_ms: 4500,
+        });
+    }
+
+    // The Overview's same entry carries the live spinner circle, not the old
+    // static card glyph.
+    let overview = render_element(&mut root, window(), &app);
+    let overview_texts: Vec<String> = overview
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        overview_texts
+            .iter()
+            .any(|text| text.contains("audit the migration")),
+        "the Overview lists the child: {overview_texts:?}"
+    );
+    assert!(
+        overview_texts
+            .iter()
+            .any(|text| goble_ui::elements::SPINNER_FRAMES.contains(&text.as_str())),
+        "a running child's Overview entry draws the spinner circle: {overview_texts:?}"
+    );
+
+    state.borrow_mut().open_side_sub_agent("conv-child-1", None);
+    {
+        let mut s = state.borrow_mut();
+        // A committed open (the fixture never runs the animation clock).
+        s.side_panel_anim = None;
+    }
+    let commands = render_element(&mut root, window(), &app);
+    let active_kind = state.borrow().active_side_tab_kind();
+    assert_eq!(
+        active_kind,
+        SideTabKind::SubAgent,
+        "the child opens its own side-panel tab"
+    );
+    assert_eq!(
+        state.borrow().pane_view(1),
+        before,
+        "opening a child leaves the main pane exactly as it was — no takeover"
+    );
+    assert!(
+        commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawIcon { name, .. } if name == "robot"
+        )),
+        "the subagent tab and its topbar wear the robot mark"
+    );
+    let texts: Vec<String> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts
+            .iter()
+            .any(|text| text.contains("audit the migration")),
+        "the robot tab is labelled with the child's title: {texts:?}"
     );
 }

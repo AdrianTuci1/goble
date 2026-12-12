@@ -669,15 +669,95 @@ impl UiState {
     /// is left running. The row reaches the strip through the per-frame
     /// snapshot, so no store re-read is needed.
     pub fn cancel_sub_agent(&mut self, pane_id: u64, child_id: &str) {
+        // A side-tab card names the reserved side pane, which owns no runtime;
+        // resolve the pane that actually spawned the child, so Stop works from
+        // the tab exactly as it does from the parent transcript.
+        let owner = if self
+            .pane_runtime
+            .get(&pane_id)
+            .is_some_and(|rt| rt.sub_agents.contains_key(child_id))
+        {
+            pane_id
+        } else {
+            match self.pane_id_owning_sub_agent(child_id) {
+                Some(owner) => owner,
+                None => return,
+            }
+        };
         let Some(record) = self
             .pane_runtime
-            .get_mut(&pane_id)
+            .get_mut(&owner)
             .and_then(|rt| rt.sub_agents.get_mut(child_id))
         else {
             return;
         };
         record.row.status = SubAgentRowStatus::Cancelled;
         record.row.activity.clear();
+    }
+
+    /// Open a spawned child's own conversation in the SIDE PANEL's Subagent
+    /// tab: the panel is brought forward, the child's card is read from the
+    /// store under its own id, and the tab is selected. The pane the child was
+    /// spawned from is resolved from the live records, so a child opened from
+    /// the Overview, the parent transcript or the running summary all land on
+    /// the same tab.
+    pub fn open_side_sub_agent(&mut self, child_id: &str, desktop: Option<&DesktopState>) {
+        let owner = self
+            .pane_id_owning_sub_agent(child_id)
+            .unwrap_or(self.active_pane_id);
+        let row = self.live_sub_agent_row(owner, child_id);
+        let mut view = SubAgentChildView {
+            child_id: child_id.to_string(),
+            row,
+            messages: Vec::new(),
+            returned_to: self.pane_view(owner),
+            parse_cache: MessageParseCache::default(),
+            draft: Rc::new(RefCell::new(String::new())),
+            caret: Rc::new(RefCell::new(0)),
+            selection_anchor: Rc::new(RefCell::new(None)),
+        };
+        if let Some(desktop) = desktop {
+            let row = view.row.clone();
+            view.refresh(row, desktop);
+        }
+        self.side_sub_agent_view = Some(view);
+        self.add_side_tab(SideTabKind::SubAgent);
+        self.right_sidebar_open = true;
+        self.start_side_panel_animation();
+    }
+
+    /// Leave the side panel's Subagent tab: clear the mounted child view and
+    /// close the tab, selecting its neighbour. The parent transcript is left
+    /// exactly where it was.
+    pub fn close_side_sub_agent(&mut self) {
+        self.side_sub_agent_view = None;
+        if let Some(index) = self
+            .side_tabs
+            .iter()
+            .position(|tab| *tab == SideTabKind::SubAgent)
+        {
+            self.close_side_tab(index);
+        }
+    }
+
+    /// Re-read the side panel's mounted child from the store and refresh its
+    /// live row, so a child that keeps writing or changes status is current
+    /// while its tab is open.
+    pub fn refresh_side_sub_agent_view(&mut self, desktop: &DesktopState) {
+        let Some(child_id) = self
+            .side_sub_agent_view
+            .as_ref()
+            .map(|view| view.child_id.clone())
+        else {
+            return;
+        };
+        let owner = self
+            .pane_id_owning_sub_agent(&child_id)
+            .unwrap_or(self.active_pane_id);
+        let row = self.live_sub_agent_row(owner, &child_id);
+        if let Some(view) = self.side_sub_agent_view.as_mut() {
+            view.refresh(row, desktop);
+        }
     }
 
     /// Stop the in-flight task `call_id` in `pane_id`, from the running-work

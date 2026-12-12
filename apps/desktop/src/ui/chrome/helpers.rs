@@ -597,14 +597,38 @@ pub(super) fn overview_icon_card(
     selected: bool,
     on_click: impl FnMut() + 'static,
 ) -> Box<dyn Element> {
+    overview_icon_card_with_leading(
+        app,
+        Icon::new(icon)
+            .with_size(SIDEBAR_LEADING_SLOT_W)
+            .with_theme_color(ColorToken::Muted, app)
+            .finish(),
+        title,
+        meta,
+        selected,
+        on_click,
+    )
+}
+
+/// One Overview card whose leading slot is a caller-built mark instead of a
+/// static icon. The subagent roster uses it for the small status circle
+/// (seen/paused/spinner), while every other card keeps its icon.
+pub(super) fn overview_icon_card_with_leading(
+    app: &AppContext,
+    leading: Box<dyn Element>,
+    title: String,
+    meta: Option<String>,
+    selected: bool,
+    on_click: impl FnMut() + 'static,
+) -> Box<dyn Element> {
     let mut row = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(SIDEBAR_LABEL_GAP)
         .with_child(
-            Icon::new(icon)
-                .with_size(SIDEBAR_LEADING_SLOT_W)
-                .with_theme_color(ColorToken::Muted, app)
+            ConstrainedBox::new(leading)
+                .with_width(SIDEBAR_LEADING_SLOT_W)
+                .with_height(SIDEBAR_LEADING_SLOT_W)
                 .finish(),
         )
         .with_child(overview_card_title(app, title));

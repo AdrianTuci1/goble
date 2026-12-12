@@ -42,6 +42,7 @@ pub(super) struct ChatBindings {
     pub on_open_sub_agent: Rc<RefCell<dyn FnMut(u64, String)>>,
     pub on_stop_sub_agent: Rc<RefCell<dyn FnMut(u64, String)>>,
     pub on_stop_running_work: Rc<RefCell<dyn FnMut(u64, goble_ui::RunningWorkKind, String)>>,
+    pub on_open_running_work: Rc<RefCell<dyn FnMut(u64, goble_ui::RunningWorkKind, String)>>,
     pub on_close_sub_agent: Rc<RefCell<dyn FnMut(u64)>>,
     pub on_send_sub_agent_message: Rc<RefCell<dyn FnMut(u64, String)>>,
     pub on_toggle_work_section: Rc<RefCell<dyn FnMut(goble_ui::WorkSection)>>,
@@ -116,6 +117,7 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ChatBindings {
     let on_open_sub_agent = Rc::clone(&state);
     let on_stop_sub_agent = Rc::clone(&state);
     let on_stop_running_work = Rc::clone(&state);
+    let on_open_running_work = Rc::clone(&state);
     let on_close_sub_agent = Rc::clone(&state);
     let on_send_sub_agent_message = Rc::clone(&state);
     let desktop_send_sub_agent_message = desktop.clone();
@@ -128,6 +130,7 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ChatBindings {
     let desktop_open_sub_agent = desktop.clone();
     let desktop_stop_sub_agent = desktop.clone();
     let desktop_stop_running_work = desktop.clone();
+    let desktop_open_running_work = desktop.clone();
     let on_answer_ask = Rc::clone(&state);
     let on_skip_ask = Rc::clone(&state);
     let on_command_decision = Rc::clone(&state);
@@ -1175,16 +1178,14 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ChatBindings {
             state.stop_turn(pane_id);
             state.agent_busy = false;
         })),
-        // A sub-agent row's click enters the child's own conversation in the
-        // pane the row was drawn in (S6): the child's card goes into the pane's
-        // block list, the pane's filter points at the child, and the child's
-        // rows are read from the store under the child's chat id.
-        on_open_sub_agent: Rc::new(RefCell::new(move |pane_id: u64, child_id: String| {
-            on_open_sub_agent.borrow_mut().open_sub_agent(
-                pane_id,
-                &child_id,
-                desktop_open_sub_agent.as_deref(),
-            );
+        // A sub-agent row's click opens the child in the SIDE PANEL's own
+        // Subagent tab — never a modal and never a pane takeover. The same
+        // gesture is used by the parent transcript's Started row, the Overview
+        // roster and the running-work popover.
+        on_open_sub_agent: Rc::new(RefCell::new(move |_pane_id: u64, child_id: String| {
+            on_open_sub_agent
+                .borrow_mut()
+                .open_side_sub_agent(&child_id, desktop_open_sub_agent.as_deref());
         })),
         // The Stop on a running child's row cancels that child's own turn, by
         // the child's conversation id; the parent's turn is left running, and
@@ -1226,12 +1227,33 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ChatBindings {
                 }
             },
         )),
+        // A press on one of the running-work popover's cards opens that work:
+        // a subagent in its own side-panel tab, a task in the Background Task
+        // Output tab. The panel is brought forward when it was collapsed.
+        on_open_running_work: Rc::new(RefCell::new(
+            move |_pane_id: u64, kind: goble_ui::RunningWorkKind, id: String| {
+                let mut state = on_open_running_work.borrow_mut();
+                match kind {
+                    goble_ui::RunningWorkKind::SubAgent => {
+                        state.open_side_sub_agent(&id, desktop_open_running_work.as_deref());
+                    }
+                    goble_ui::RunningWorkKind::Task => {
+                        state.open_side_task_output(id);
+                        state.right_sidebar_open = true;
+                        state.start_side_panel_animation();
+                    }
+                }
+            },
+        )),
         // Esc from the child view puts the pane back on the conversation it came
         // from; the child's card stays in the block list.
         on_close_sub_agent: Rc::new(RefCell::new(move |pane_id: u64| {
-            on_close_sub_agent
-                .borrow_mut()
-                .close_sub_agent_view(pane_id);
+            let mut state = on_close_sub_agent.borrow_mut();
+            if pane_id == crate::state::SIDE_SUB_AGENT_PANE_ID {
+                state.close_side_sub_agent();
+            } else {
+                state.close_sub_agent_view(pane_id);
+            }
         })),
         // A message typed in a child view goes to that child's own
         // conversation, not to the pane's parent conversation: see

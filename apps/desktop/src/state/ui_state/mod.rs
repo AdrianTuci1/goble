@@ -89,6 +89,9 @@ pub const SIDE_AGENT_PANE_ID: u64 = u64::MAX - 1;
 /// The reserved pane id the right panel's Files tab reads a file under, so a
 /// file opens in the panel without touching the main pane tree.
 pub const SIDE_FILE_PANE_ID: u64 = u64::MAX - 2;
+/// The reserved id the side panel's Subagent tab uses for the child view's
+/// pane-bound actions. It is not a leaf and never enters the pane tree.
+pub const SIDE_SUB_AGENT_PANE_ID: u64 = u64::MAX - 3;
 
 /// The subject a fresh side-panel agent conversation starts under. It is a
 /// placeholder like [`NEW_CONVERSATION_TITLE`], replaced by the first prompt's
@@ -180,6 +183,10 @@ pub enum SideTabKind {
     ImagePreview(u32),
     /// A native video preview, keyed like [`Self::ImagePreview`].
     VideoPreview(u32),
+    /// A spawned sub-agent's own conversation in the side panel. It is its own
+    /// kind, distinct from [`Self::Agent`] (Side Question), and its chip wears
+    /// the robot mark. The child it shows is `side_sub_agent_id`.
+    SubAgent,
 }
 
 impl SideTabKind {
@@ -197,6 +204,7 @@ impl SideTabKind {
             Self::FileTab => "File",
             Self::ImagePreview(_) => "Image",
             Self::VideoPreview(_) => "Video",
+            Self::SubAgent => "Subagent",
         }
     }
 
@@ -214,6 +222,7 @@ impl SideTabKind {
             Self::FileTab => "file",
             Self::ImagePreview(_) => "image",
             Self::VideoPreview(_) => "video",
+            Self::SubAgent => "robot",
         }
     }
 
@@ -494,6 +503,13 @@ pub struct UiState {
     /// row ([`UiState::open_sub_agent`]) and left again with Esc
     /// ([`UiState::close_sub_agent_view`]).
     pub sub_agent_views: HashMap<u64, SubAgentChildView>,
+    /// The sub-agent child view open in the SIDE PANEL's Subagent tab. It is
+    /// one surface, like every side tab: opening another child replaces the
+    /// view and focuses the one tab.
+    pub side_sub_agent_view: Option<SubAgentChildView>,
+    /// The Subagent tab's own scroll, independent of the active pane's
+    /// transcript so reading a child never moves the parent.
+    pub side_sub_agent_scroll: Rc<RefCell<ScrollState>>,
     /// Whether each group of an agent pane's work dock is open, keyed by
     /// [`goble_ui::WorkSection::key`]. An absent key is an open group, so a
     /// section the user never folded lists its rows. Shared with the UI so a

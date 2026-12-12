@@ -141,6 +141,8 @@ impl UiState {
             right_sidebar_open: false,
             fullscreen: false,
             sub_agent_views: HashMap::new(),
+            side_sub_agent_view: None,
+            side_sub_agent_scroll: Rc::new(RefCell::new(goble_ui::ScrollState::following())),
             work_dock_open: Rc::new(RefCell::new(HashMap::new())),
             work_dock_show_all: Rc::new(RefCell::new(HashMap::new())),
             maximized_pane: None,

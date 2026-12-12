@@ -129,6 +129,7 @@ pub fn make_actions(
         on_open_sub_agent: chat.on_open_sub_agent,
         on_stop_sub_agent: chat.on_stop_sub_agent,
         on_stop_running_work: chat.on_stop_running_work,
+        on_open_running_work: chat.on_open_running_work,
         on_close_sub_agent: chat.on_close_sub_agent,
         on_send_sub_agent_message: chat.on_send_sub_agent_message,
         on_toggle_work_section: chat.on_toggle_work_section,

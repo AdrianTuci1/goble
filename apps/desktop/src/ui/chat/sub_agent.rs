@@ -30,6 +30,7 @@ pub(crate) fn build_sub_agent_child_view(
     active: bool,
     session: &PaneChatSnapshot,
     child: &SubAgentViewSnapshot,
+    allow_reply: bool,
 ) -> Box<dyn Element> {
     let sm = app.theme.spacing_px(SpacingToken::Sm);
     let md = app.theme.spacing_px(SpacingToken::Md);
@@ -132,7 +133,7 @@ pub(crate) fn build_sub_agent_child_view(
     // to the child's conversation, the way grok-build's takeover lets the user
     // type in the child's own input. A child still working owns that
     // conversation, so its view stays read-only until it settles.
-    let can_reply = child.row.as_ref().is_none_or(|row| !row.is_running());
+    let can_reply = allow_reply && child.row.as_ref().is_none_or(|row| !row.is_running());
     let draft = child.draft.clone();
     let on_change_draft = draft.clone();
     let on_send_child = actions.on_send_sub_agent_message.clone();
@@ -162,7 +163,7 @@ pub(crate) fn build_sub_agent_child_view(
         )
         // This pane's transcript scroll, block filters and fold map: a child's
         // rows are read with the same tools as any other conversation's.
-        .with_scroll_state(session.scroll.clone())
+        .with_scroll_state(child.scroll.clone())
         .with_terminal_filters(state.terminal_filters.clone())
         .with_reasoning_expanded(state.reasoning_expanded.clone())
         .with_card_fold(state.card_fold.clone())

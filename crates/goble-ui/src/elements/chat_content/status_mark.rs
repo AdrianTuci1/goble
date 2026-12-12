@@ -4,16 +4,19 @@
 //!
 //! The set is deliberately small and borrowed from the app's own artwork:
 //!
-//! - `seen` / `completed` — the muted grey eye inside a circle (never a green
-//!   check or a filled dot);
 //! - a running terminal task — the terminal frame with its live cursor; a
 //!   finished one — the terminal frame with the finished check, a distinct
 //!   glyph;
-//! - a timer — the stopwatch glyph;
-//! - a subagent — the robot bust; a paused child — the pause glyph;
-//! - a failed run — the circled X;
+//! - a timer — the stopwatch glyph, the only mark that carries a reading;
+//! - a subagent — the robot bust;
+//! - a failed run — the circled X, in the same muted grey as every other
+//!   neutral mark;
 //! - actively thinking — the shared [`RunningIndicator`](crate::elements::RunningIndicator)
 //!   spinner ring, and the only mark that animates.
+//!
+//! There is deliberately no seen/completed eye and no pause glyph: completion
+//! is the absence of live work and a current plan step is the plan card's own
+//! two-bar mark, not a status a shared row can be in.
 //!
 //! Keeping the mark here means the four surfaces cannot drift: the same enum
 //! maps to the same glyph in the transcript footer, the popover, the strip and
@@ -42,10 +45,6 @@ pub enum StatusMarkKind {
     Timer,
     /// A live subagent.
     SubAgent,
-    /// A paused child or suspended piece of work.
-    Paused,
-    /// Seen / completed work.
-    Seen,
     /// A failed run.
     Failed,
 }
@@ -60,21 +59,20 @@ impl StatusMarkKind {
             Self::TerminalFinished => Some("status-terminal-finished"),
             Self::Timer => Some("timer"),
             Self::SubAgent => Some("robot"),
-            Self::Paused => Some("pause"),
-            Self::Seen => Some("status-eye"),
             Self::Failed => Some("circle-x"),
         }
     }
 
-    /// The mark a live subagent record draws: a robot while it runs, the grey
-    /// eye once it is seen/completed, the pause glyph when it is cancelled,
-    /// and the circled X when it failed. A running child is never a spinner —
-    /// only an actively-thinking turn is.
+    /// The mark a live subagent record draws. A running child is the robot,
+    /// and an ended one keeps the same robot: the shared set has no eye for
+    /// "seen" and no pause glyph, so completion and cancellation are read from
+    /// the record's own copy, not a second status icon. A failed child keeps
+    /// the muted circled X.
     pub fn for_subagent(status: SubAgentRowStatus) -> Self {
         match status {
-            SubAgentRowStatus::Running => Self::SubAgent,
-            SubAgentRowStatus::Completed => Self::Seen,
-            SubAgentRowStatus::Cancelled => Self::Paused,
+            SubAgentRowStatus::Running
+            | SubAgentRowStatus::Completed
+            | SubAgentRowStatus::Cancelled => Self::SubAgent,
             SubAgentRowStatus::Failed => Self::Failed,
         }
     }
@@ -95,10 +93,8 @@ impl StatusMarkKind {
             // The shared spinner keeps the accent the RunningIndicator uses in
             // the turn footer and the sidebar.
             Self::Thinking => app.theme.color(ColorToken::Accent),
-            Self::Failed => app.theme.color(ColorToken::Error),
-            // The grey eye, the terminal frames, the stopwatch, the robot and
-            // the pause glyph are all quiet ink: state is the glyph, not a
-            // colour band.
+            // The terminal frames, the stopwatch, the robot and the failure
+            // ring are all quiet ink: state is the glyph, not a colour band.
             _ => app.theme.color(ColorToken::Muted),
         }
     }
@@ -231,21 +227,16 @@ mod tests {
     }
 
     #[test]
-    fn the_eye_is_the_seen_mark_not_a_dot_or_check() {
-        let (commands, app) = paint(StatusMarkKind::Seen);
-        let (name, color) = icon(&commands).expect("the seen mark draws its eye");
-        assert_eq!(name, "status-eye");
+    fn the_failure_ring_is_muted_grey_like_the_neutral_marks() {
+        let (commands, app) = paint(StatusMarkKind::Failed);
+        let (name, color) = icon(&commands).expect("the failed mark draws its ring");
+        assert_eq!(name, "circle-x");
         assert_eq!(
             color,
             app.theme.color(ColorToken::Muted),
-            "seen is muted grey, not success green"
+            "failure is quiet ink, not the error red"
         );
-        assert!(
-            !commands.iter().any(
-                |command| matches!(command, RenderCommand::DrawIcon { name, .. } if name == "check")
-            ),
-            "the seen mark is not a check"
-        );
+        assert_ne!(color, app.theme.color(ColorToken::Error));
     }
 
     #[test]
@@ -260,11 +251,10 @@ mod tests {
     }
 
     #[test]
-    fn timers_subagents_and_paused_use_the_real_icons() {
+    fn timers_subagents_and_failures_use_the_real_icons() {
         for (kind, expected) in [
             (StatusMarkKind::Timer, "timer"),
             (StatusMarkKind::SubAgent, "robot"),
-            (StatusMarkKind::Paused, "pause"),
             (StatusMarkKind::Failed, "circle-x"),
         ] {
             let (commands, _) = paint(kind);
@@ -274,6 +264,7 @@ mod tests {
                 "{kind:?} draws {expected:?}"
             );
         }
+        // The enum no longer has seen or paused variants at all.
     }
 
     #[test]
@@ -308,18 +299,18 @@ mod tests {
     }
 
     #[test]
-    fn a_subagent_maps_to_robot_then_eye_pause_and_failure() {
+    fn a_subagent_keeps_the_robot_and_a_failure_ring() {
         assert_eq!(
             StatusMarkKind::for_subagent(SubAgentRowStatus::Running),
             StatusMarkKind::SubAgent
         );
         assert_eq!(
             StatusMarkKind::for_subagent(SubAgentRowStatus::Completed),
-            StatusMarkKind::Seen
+            StatusMarkKind::SubAgent
         );
         assert_eq!(
             StatusMarkKind::for_subagent(SubAgentRowStatus::Cancelled),
-            StatusMarkKind::Paused
+            StatusMarkKind::SubAgent
         );
         assert_eq!(
             StatusMarkKind::for_subagent(SubAgentRowStatus::Failed),

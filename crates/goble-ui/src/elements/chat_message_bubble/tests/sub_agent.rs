@@ -47,9 +47,9 @@ fn sub_agent_call_shows_its_own_rows() {
 /// the parent transcript.
 ///
 /// A running child carries one frame of the shared spinner; an ended child
-/// settles into its check/status mark and states the terminal phrase. The row
-/// still names the description the parent gave it, and there is exactly one row
-/// per spawn.
+/// settles into its check/status mark. The mark alone carries the state: no
+/// `completed in …` word follows the title. The row still names the description
+/// the parent gave it, and there is exactly one row per spawn.
 #[test]
 fn each_sub_agent_status_draws_its_own_started_row() {
     let cases = [
@@ -59,7 +59,6 @@ fn each_sub_agent_status_draws_its_own_started_row() {
             Duration::from_millis(4500),
             None,
             "◐",
-            "",
         ),
         (
             SubAgentRowStatus::Completed,
@@ -67,7 +66,6 @@ fn each_sub_agent_status_draws_its_own_started_row() {
             Duration::from_secs(43),
             Some("migration audited"),
             "✓",
-            "completed in 43s",
         ),
         (
             SubAgentRowStatus::Failed,
@@ -75,7 +73,6 @@ fn each_sub_agent_status_draws_its_own_started_row() {
             Duration::from_secs(12),
             Some("child turn failed"),
             "✕",
-            "failed in 12s",
         ),
         (
             SubAgentRowStatus::Cancelled,
@@ -83,10 +80,9 @@ fn each_sub_agent_status_draws_its_own_started_row() {
             Duration::from_secs(5),
             Some("stopped by the user"),
             "■",
-            "cancelled in 5.0s",
         ),
     ];
-    for (status, activity, elapsed, outcome, mark, phrase) in cases {
+    for (status, activity, elapsed, outcome, mark) in cases {
         let call = spawn_call(ToolCallStatus::Finished);
         let record = record("conv-child-1", status, activity, elapsed, outcome);
         // A spawn call draws its own row, collapsed by default: no run has to be
@@ -110,10 +106,10 @@ fn each_sub_agent_status_draws_its_own_started_row() {
             row.contains("audit the migration"),
             "status {status:?} draws the description, got {row:?}"
         );
-        if !phrase.is_empty() {
+        for absent in ["completed in", "failed in", "cancelled in", " · running"] {
             assert!(
-                row.contains(phrase),
-                "status {status:?} must draw {phrase:?}, got {row:?}"
+                !row.contains(absent),
+                "status {status:?} carries no {absent:?}, got {row:?}"
             );
         }
         assert_eq!(
@@ -127,8 +123,8 @@ fn each_sub_agent_status_draws_its_own_started_row() {
 }
 
 /// A running child's Started row exposes neither the record's activity nor its
-/// clock — those belong to the pane's strip — and an ended one states its
-/// terminal phrase in the same row. The model label no longer appears here.
+/// clock, and an ended one states no terminal phrase either: the mark alone
+/// carries the state. The model label no longer appears here.
 #[test]
 fn a_running_sub_agent_row_states_started_and_the_terminal_phrase_settles() {
     let call = spawn_call(ToolCallStatus::Finished);
@@ -158,7 +154,7 @@ fn a_running_sub_agent_row_states_started_and_the_terminal_phrase_settles() {
         "the activity, clock and model are not the transcript row's, got {row:?}"
     );
 
-    // The terminal row states its duration after the settled mark.
+    // The terminal row has no duration after the settled mark.
     let record = record(
         "conv-child-1",
         SubAgentRowStatus::Completed,
@@ -173,9 +169,12 @@ fn a_running_sub_agent_row_states_started_and_the_terminal_phrase_settles() {
     );
     let rows = drawn_row_texts(&commands);
     assert!(
-        rows.iter()
-            .any(|row| row.contains("✓") && row.contains("completed in 30s")),
-        "a completed row states its duration once, got {rows:?}"
+        rows.iter().any(|row| row.contains("✓")),
+        "a completed row keeps its check mark, got {rows:?}"
+    );
+    assert!(
+        !rows.iter().any(|row| row.contains("completed in")),
+        "a completed row states no duration word, got {rows:?}"
     );
     assert!(
         !rows.iter().any(|row| row.contains("running the tests")),

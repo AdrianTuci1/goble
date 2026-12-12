@@ -2291,7 +2291,7 @@ fn spinner_frame(phase: f32) -> &'static str {
 fn sub_agent_result_mark(record: &SubAgentRow) -> (&'static str, ColorToken) {
     match record.status {
         super::super::chat_content::SubAgentRowStatus::Completed => ("✓", ColorToken::Success),
-        super::super::chat_content::SubAgentRowStatus::Failed => ("✕", ColorToken::Error),
+        super::super::chat_content::SubAgentRowStatus::Failed => ("✕", ColorToken::Muted),
         super::super::chat_content::SubAgentRowStatus::Cancelled => ("■", ColorToken::Muted),
         super::super::chat_content::SubAgentRowStatus::Running => ("◐", ColorToken::Warning),
     }
@@ -2665,18 +2665,13 @@ fn sub_agent_card(
     } else {
         sub_agent_result_mark(record)
     };
-    let mut spans = vec![
+    let spans = vec![
         row_span("Started ".to_string(), quiet, app),
         row_span(mark.to_string(), app.theme.color(mark_token), app),
         row_span(format!(" {}", sub_agent_title(record)), quiet, app),
     ];
-    if !running {
-        spans.push(row_span(
-            format!(" · {}", record.status_phrase()),
-            quiet,
-            app,
-        ));
-    }
+    // The mark alone carries the settled state; no ` · completed in 43s` word
+    // follows the title.
     let line = InlineText::new(spans)
         .with_font_size(chat_typography::ROW_SIZE)
         .with_line_height(chat_typography::ROW_LH)

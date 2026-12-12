@@ -1787,7 +1787,7 @@ fn work_step_row(step: &WorkStep, app: &crate::elements::AppContext) -> Box<dyn 
 }
 
 /// The status mark beside a checklist row: a check in a circle for a done step,
-/// the pause/running bars for the active one, and an empty circle while pending.
+/// the two progress bars for the active one, and an empty circle while pending.
 struct StepMark {
     status: WorkStepStatus,
     color: ColorU,

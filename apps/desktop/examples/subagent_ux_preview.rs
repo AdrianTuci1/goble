@@ -1,7 +1,7 @@
 //! Headless dark/light previews for the subagent UX (IF 1834-1839): the live
 //! end-of-chat running summary, the `Started` parent row (running and settled),
 //! the robot-marked side tab in the topbar, the Overview status circle
-//! (seen/paused/spinner) and the first parent-message card.
+//! (robot / muted failure ring) and the first parent-message card.
 //!
 //! Usage: cargo run -p goble-app --example subagent_ux_preview --no-default-features
 //! Output: docs/design/previews/subagent-*.png
@@ -289,11 +289,7 @@ fn overview_status(app: &AppContext) -> Box<dyn Element> {
         .with_child(heading)
         .with_child(row(SubAgentRowStatus::Running, "audit the migration", 0.0))
         .with_child(row(SubAgentRowStatus::Completed, "review the schema", 0.0))
-        .with_child(row(
-            SubAgentRowStatus::Cancelled,
-            "check the flaky suite",
-            0.0,
-        ))
+        .with_child(row(SubAgentRowStatus::Failed, "check the flaky suite", 0.0))
         .finish();
     Container::new(list)
         .with_padding(EdgeInsets::new(16.0, 14.0, 16.0, 14.0))

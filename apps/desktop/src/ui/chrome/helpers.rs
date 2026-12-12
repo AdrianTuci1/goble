@@ -610,7 +610,7 @@ pub(super) fn overview_icon_card(
 
 /// One Overview card whose leading slot is a caller-built mark instead of a
 /// static icon. The subagent roster uses it for the small status circle
-/// (seen/paused/spinner), while every other card keeps its icon.
+/// (robot/failure ring), while every other card keeps its icon.
 pub(super) fn overview_icon_card_with_leading(
     app: &AppContext,
     leading: Box<dyn Element>,

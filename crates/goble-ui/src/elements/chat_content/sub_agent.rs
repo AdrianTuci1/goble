@@ -27,15 +27,16 @@ impl SubAgentRowStatus {
     }
 
     /// The atlas glyph and ink the shared status mark uses for this status.
-    /// The marks are the real icon set — robot, grey eye, circled X, pause —
-    /// owned by [`super::StatusMarkKind::for_subagent`], so every surface
-    /// draws the same glyph for the same state.
+    /// The set is the real icon vocabulary — robot for a child, muted circled X
+    /// for a failure — owned by [`super::StatusMarkKind::for_subagent`]. There
+    /// is no eye for "seen" and no pause glyph: completion is the absence of
+    /// live work and cancelling is not a status the shared marks draw.
     pub fn affordance(self) -> (&'static str, crate::theme::ColorToken) {
         match self {
-            Self::Running => ("robot", crate::theme::ColorToken::Muted),
-            Self::Completed => ("status-eye", crate::theme::ColorToken::Muted),
-            Self::Failed => ("circle-x", crate::theme::ColorToken::Error),
-            Self::Cancelled => ("pause", crate::theme::ColorToken::Muted),
+            Self::Running | Self::Completed | Self::Cancelled => {
+                ("robot", crate::theme::ColorToken::Muted)
+            }
+            Self::Failed => ("circle-x", crate::theme::ColorToken::Muted),
         }
     }
 }
@@ -192,10 +193,10 @@ pub fn format_elapsed(elapsed: Duration) -> String {
 
 /// The small status circle the Overview's subagent roster draws at the leading
 /// edge of each row. It is the shared [`StatusMark`] in the roster's own
-/// sixteen-point slot: a running child is the robot, a completed one the muted
-/// grey eye, a cancelled one the pause glyph, a failed one the circled X. The
-/// spinner belongs only to an actively-thinking turn, never to a child that is
-/// merely running.
+/// sixteen-point slot: a child keeps the robot, and a failed one the muted
+/// circled X. There is no eye for "seen" and no pause glyph. The spinner
+/// belongs only to an actively-thinking turn, never to a child that is merely
+/// running.
 ///
 /// The circle lives here, beside [`SubAgentRow`], so the transcript's status
 /// vocabulary and the menu's mark cannot drift apart.
@@ -286,22 +287,30 @@ mod status_circle_tests {
     }
 
     #[test]
-    fn a_completed_child_is_the_muted_grey_eye_not_a_dot_or_check() {
+    fn a_completed_child_keeps_the_robot_and_has_no_eye() {
         let commands = paint(SubAgentRowStatus::Completed);
-        assert_eq!(icon(&commands), Some("status-eye"));
+        assert_eq!(icon(&commands), Some("robot"));
         assert!(
             !commands.iter().any(|command| matches!(
                 command,
-                RenderCommand::FillRect { rect, .. }
-                    if rect.width() == 8.0 && rect.height() == 8.0
+                RenderCommand::DrawIcon { name, .. } if name == "status-eye"
             )),
-            "the old filled accent dot is gone"
+            "the removed seen eye is never drawn"
         );
     }
 
     #[test]
-    fn a_cancelled_child_pauses_and_a_failed_one_keeps_the_circled_x() {
-        assert_eq!(icon(&paint(SubAgentRowStatus::Cancelled)), Some("pause"));
+    fn a_cancelled_child_has_no_pause_and_a_failed_one_keeps_the_grey_ring() {
+        assert_eq!(icon(&paint(SubAgentRowStatus::Cancelled)), Some("robot"));
+        assert!(
+            !paint(SubAgentRowStatus::Cancelled)
+                .iter()
+                .any(|command| matches!(
+                    command,
+                    RenderCommand::DrawIcon { name, .. } if name == "pause"
+                )),
+            "pause is not a child status mark"
+        );
         assert_eq!(icon(&paint(SubAgentRowStatus::Failed)), Some("circle-x"));
     }
 

@@ -192,12 +192,12 @@ impl SubAgentPanel {
         };
         // One wrapping flow: a description longer than the pane folds inside
         // it rather than running under the row's controls. The strip reads in
-        // DSH's process-row type: one quiet ink, the shared status mark (robot,
-        // eye, pause or failure) keeping its own glyph.
+        // DSH's process-row type: one quiet ink, the shared status mark (robot
+        // or the grey failure ring) keeping its own glyph. No lifecycle word
+        // follows the title — the mark alone carries the state.
         let line = InlineText::new(vec![
             run("Subagent".to_string(), quiet),
             run(format!(" {}", record.description), quiet),
-            run(format!(" · {}", record.panel_status()), quiet),
         ])
         .with_font_size(ROW_FONT_SIZE)
         .with_line_height(LINE_HEIGHT)
@@ -510,7 +510,7 @@ mod tests {
     }
 
     #[test]
-    fn a_running_row_states_its_activity_or_the_wait_for_one() {
+    fn a_running_row_is_mark_and_title_with_no_activity_suffix() {
         let rows = vec![
             row(
                 "child-1",
@@ -534,17 +534,19 @@ mod tests {
             .find(|line| line.starts_with("Subagent "))
             .unwrap_or_else(|| panic!("the strip draws its rows, got {rows:?}"));
         assert!(
-            first.contains("Subagent Write simple slugify function · reading the schema"),
-            "a running child states what it is doing, got {first:?}"
+            first.starts_with("Subagent Write simple slugify function"),
+            "the row is the mark and title, got {first:?}"
         );
         assert!(
             icon_centre(&commands, "robot", 0).is_some(),
             "a running child leads with the shared robot mark, got {rows:?}"
         );
         assert!(
-            rows.iter()
-                .any(|line| line.contains("· Waiting for response…")),
-            "a child with no activity yet waits for a response, got {rows:?}"
+            !rows
+                .iter()
+                .any(|line| line.contains("reading the schema")
+                    || line.contains("Waiting for response")),
+            "no activity status follows the title, got {rows:?}"
         );
     }
 
@@ -573,10 +575,10 @@ mod tests {
         let mut panel = SubAgentPanel::new(rows, "", true);
         let rows = row_texts(&paint(&mut panel, 900.0));
 
-        for phrase in ["completed in 43s", "failed in 12s", "cancelled in 5.0s"] {
+        for absent in ["completed in 43s", "failed in 12s", "cancelled in 5.0s"] {
             assert!(
-                rows.iter().any(|line| line.contains(phrase)),
-                "an ended row states {phrase:?}, got {rows:?}"
+                !rows.iter().any(|line| line.contains(absent)),
+                "the strip states no lifecycle phrase {absent:?}, got {rows:?}"
             );
         }
         assert!(
@@ -747,11 +749,7 @@ mod tests {
         let second_row = commands
             .iter()
             .find_map(|command| match command {
-                RenderCommand::DrawText { origin, text, .. }
-                    if text.contains("completed in 9.0s") =>
-                {
-                    Some(*origin)
-                }
+                RenderCommand::DrawText { origin, text, .. } if text == "9.0s" => Some(*origin),
                 _ => None,
             })
             .expect("the strip draws its second row");

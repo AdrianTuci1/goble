@@ -230,18 +230,17 @@ fn entering_a_sub_agent_row_shows_the_childs_conversation_and_esc_returns() {
         !texts.iter().any(|t| t.contains("PARENT TRANSCRIPT MARKER")),
         "the parent's transcript is off screen while the child is open: {texts:?}"
     );
-    // The framed title: type, description, activity and elapsed time.
+    // The framed title: the mark plus type and description, with no status word
+    // or clock after it.
     assert!(
         texts.iter().any(|t| t == "reviewer · audit the migration"),
         "the title names the child's type and description: {texts:?}"
     );
     assert!(
-        texts.iter().any(|t| t == "reading the schema"),
-        "the title carries the record's activity: {texts:?}"
-    );
-    assert!(
-        texts.iter().any(|t| t == "4.5s"),
-        "the title carries the child's elapsed time: {texts:?}"
+        !texts
+            .iter()
+            .any(|t| t == "reading the schema" || t == "4.5s"),
+        "the title carries no activity suffix or clock: {texts:?}"
     );
     assert!(
         texts.iter().any(|t| t == "Esc to return"),
@@ -312,8 +311,14 @@ fn entering_a_sub_agent_row_shows_the_childs_conversation_and_esc_returns() {
         "the second trip shows the child's conversation again: {texts:?}"
     );
     assert!(
-        texts.iter().any(|t| t == "completed in 12s"),
-        "the title follows the record's new status: {texts:?}"
+        !texts.iter().any(|t| t.contains("completed in")),
+        "the title carries no status word after a dot: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.contains("reviewer · audit the migration")),
+        "the title still names the finished child: {texts:?}"
     );
     // The child has ended, so its conversation can be woken with a
     // follow-up: the view offers its own composer (see

@@ -1,6 +1,11 @@
 //! Headless previews of the shared status-mark vocabulary: the running and
-//! finished terminal, the stopwatch, the robot, the muted grey eye, the pause
-//! glyph, the failure ring and the actively-thinking spinner. Dark and light.
+//! finished terminal, the stopwatch, the robot, the muted grey failure ring and
+//! the actively-thinking spinner. Each row is a real title with the mark alone —
+//! no `· running`/`· finished` status word, and only the stopwatch carries a
+//! reading. Dark and light.
+//!
+//! The active plan step's two-bar circle is the plan card's own progress mark,
+//! covered by the plan preview set, not a member of this shared status set.
 //!
 //! Usage: cargo run -p goble-app --example status_marks_preview --no-default-features
 //! Output: /tmp/goble-work/out/status-marks-{dark,light}.png
@@ -14,11 +19,15 @@ use goble_ui::elements::{
     AppContext, Container, CrossAxisAlignment, EdgeInsets, Element, Fill, Flex, MainAxisSize,
     StatusMark, StatusMarkKind, Text,
 };
-use goble_ui::geometry::vec2f;
 use goble_ui::theme::{ColorToken, Theme};
 
-fn row(app: &AppContext, kind: StatusMarkKind, title: &str, meta: &str) -> Box<dyn Element> {
-    Flex::row()
+fn row(
+    app: &AppContext,
+    kind: StatusMarkKind,
+    title: &str,
+    meta: Option<&str>,
+) -> Box<dyn Element> {
+    let mut line = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(10.0)
@@ -30,16 +39,18 @@ fn row(app: &AppContext, kind: StatusMarkKind, title: &str, meta: &str) -> Box<d
                 .with_line_height(1.4)
                 .with_max_lines(1)
                 .finish(),
-        )
-        .with_child(
+        );
+    if let Some(meta) = meta {
+        line = line.with_child(
             Text::new(meta.to_string())
                 .with_theme_color(ColorToken::Muted, app)
                 .with_font_size(12.0)
                 .with_line_height(1.4)
                 .with_max_lines(1)
                 .finish(),
-        )
-        .finish()
+        );
+    }
+    line.finish()
 }
 
 fn sheet(app: &AppContext) -> Box<dyn Element> {
@@ -48,18 +59,20 @@ fn sheet(app: &AppContext) -> Box<dyn Element> {
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
         .with_spacing(6.0);
     for (kind, title, meta) in [
-        (StatusMarkKind::TerminalRunning, "Terminal · running", "42s"),
+        (
+            StatusMarkKind::TerminalRunning,
+            "Run cargo test -p goble-ui",
+            None,
+        ),
         (
             StatusMarkKind::TerminalFinished,
-            "Terminal · finished",
-            "3m 21s",
+            "Run cargo build --release",
+            None,
         ),
-        (StatusMarkKind::Timer, "Timer", "1m 20s"),
-        (StatusMarkKind::SubAgent, "Subagent · running", "12s"),
-        (StatusMarkKind::Seen, "Completed · seen", "4m 12s"),
-        (StatusMarkKind::Paused, "Paused", "8s"),
-        (StatusMarkKind::Failed, "Failed", "5s"),
-        (StatusMarkKind::Thinking, "Actively thinking", "2s"),
+        (StatusMarkKind::Timer, "Deploy window", Some("1m20s")),
+        (StatusMarkKind::SubAgent, "audit the migration", None),
+        (StatusMarkKind::Failed, "Run cargo test -p goble-core", None),
+        (StatusMarkKind::Thinking, "Planning the next step", None),
     ] {
         rows = rows.with_child(row(app, kind, title, meta));
     }

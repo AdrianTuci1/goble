@@ -1,8 +1,8 @@
-//! The running-work summary that closes an agent's reply: one muted line, in the
-//! tool row's own ink, saying how much work is still live — `1 task running`,
-//! `2 tasks and 3 subagents running`, `1 subagent running` — and the popover its
-//! click opens with one row per item and the affordance that opens it in the
-//! side panel.
+//! The running-work summary that closes an agent's reply: one plain, muted line
+//! saying how much work is still live — `1 task running`, `2 tasks and 3
+//! subagents running`, `1 subagent running` — with no leading mark, names,
+//! commands or clock. A click opens the popover above it, whose muted
+//! `Background tasks` title sits over one row per item (mark + title only).
 //!
 //! The row belongs to the transcript's closing footer, just above the fork and
 //! usage affordances. It draws nothing when nothing is running: an idle
@@ -27,7 +27,6 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use crate::elements::chat_typography;
-use crate::elements::conversation_list_item::truncate_with_ellipsis;
 use crate::elements::popover;
 use crate::elements::{
     AppContext, Axis, Container, CrossAxisAlignment, EdgeInsets, Element, EventContext, Expanded,
@@ -49,7 +48,7 @@ const PANEL_EDGE: f32 = popover::EDGE_MARGIN;
 /// The popover's label in the window's shared open-menu state.
 const MENU_ID: MenuId = "chat.running-work";
 /// The widest the row list grows: wider than the standard menu because a row
-/// carries a mark, a title, an elapsed reading and an open affordance.
+/// carries a mark and a title.
 const PANEL_MAX_WIDTH: f32 = 440.0;
 /// One row's own padding.
 const ROW_PADDING: EdgeInsets = EdgeInsets {
@@ -60,11 +59,13 @@ const ROW_PADDING: EdgeInsets = EdgeInsets {
 };
 /// One row's hover band radius.
 const ROW_RADIUS: f32 = popover::ROW_RADIUS;
-/// A group heading's type size.
+/// The panel title's type size.
 const SECTION_FONT_SIZE: f32 = popover::SECTION_SIZE;
 /// The settled line the summary states when the last item finishes while the
 /// popover is open.
 const SETTLED_LABEL: &str = "All work finished";
+/// The popover's one muted section title.
+const PANEL_TITLE: &str = "Background tasks";
 /// The empty list's one line.
 const EMPTY_LABEL: &str = "Nothing running";
 
@@ -74,14 +75,13 @@ const EMPTY_LABEL: &str = "Nothing running";
 ///
 /// `Running` is the kind-derived default: a live task is a running terminal, a
 /// live child is the robot. The explicit variants exist for the states a
-/// record can report — a finished terminal, a timer, paused, seen, failed —
-/// and for tests/previews that need every mark in one list.
+/// record can report — a finished terminal, a timer, failed — and for tests
+/// and previews that need every mark in one list. There is no seen and no
+/// paused state: the shared set dropped both.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RunningWorkStatus {
     #[default]
     Running,
-    Paused,
-    Seen,
     TerminalRunning,
     TerminalFinished,
     Timer,
@@ -97,8 +97,6 @@ impl RunningWorkStatus {
                 RunningWorkKind::Task => StatusMarkKind::TerminalRunning,
                 RunningWorkKind::SubAgent => StatusMarkKind::SubAgent,
             },
-            Self::Paused => StatusMarkKind::Paused,
-            Self::Seen => StatusMarkKind::Seen,
             Self::TerminalRunning => StatusMarkKind::TerminalRunning,
             Self::TerminalFinished => StatusMarkKind::TerminalFinished,
             Self::Timer => StatusMarkKind::Timer,
@@ -128,14 +126,14 @@ pub struct RunningWorkItem {
     pub kind: RunningWorkKind,
     /// The row's one-line name: the task's own description or the child's.
     pub name: String,
-    /// The state the row states under the name (`running · 43s`, the child's
-    /// activity, `Waiting for response…`).
+    /// The record's activity/lifecycle text. It is deliberately not drawn on
+    /// the summary or the popover rows: those state the mark and the title
+    /// only, with no `running`/`finished` word after a dot.
     pub status: String,
     /// The row's status mark.
     pub mark: RunningWorkStatus,
-    /// The work's own clock, when the app observed it. The summary's one line
-    /// states the longest-running item's time; the row states its own clock at
-    /// the trailing edge.
+    /// The work's own clock, when the app observed it. Only a timer mark draws
+    /// it; terminal and subagent rows carry no elapsed reading.
     pub elapsed: Option<std::time::Duration>,
 }
 
@@ -156,8 +154,8 @@ impl RunningWorkItem {
         }
     }
 
-    /// Attach the observed elapsed time, which the summary line draws once and
-    /// the popover row draws at its trailing edge.
+    /// Attach the observed elapsed time. Only a row whose mark is a stopwatch
+    /// paints it; every other row stays icon + title.
     pub fn with_elapsed(mut self, elapsed: std::time::Duration) -> Self {
         self.elapsed = Some(elapsed);
         self
@@ -257,33 +255,6 @@ impl RunningWorkPanelState {
     }
 }
 
-/// The one mark the closing summary leads with. A single item keeps its own
-/// real mark; a mixed list leads with the terminal when any task is present,
-/// else the robot, and all-seen/all-paused lists keep those marks. Only an
-/// explicitly thinking item may animate.
-fn summary_mark(items: &[RunningWorkItem]) -> StatusMarkKind {
-    let Some(first) = items.first() else {
-        return StatusMarkKind::Seen;
-    };
-    if items.len() == 1 {
-        return first.mark.mark(first.kind);
-    }
-    if items
-        .iter()
-        .any(|item| item.mark == RunningWorkStatus::Thinking)
-    {
-        return StatusMarkKind::Thinking;
-    }
-    if items.iter().all(|item| item.mark == first.mark) {
-        return first.mark.mark(first.kind);
-    }
-    if items.iter().any(|item| item.kind == RunningWorkKind::Task) {
-        StatusMarkKind::TerminalRunning
-    } else {
-        StatusMarkKind::SubAgent
-    }
-}
-
 /// The muted summary row and, after a click on it, the floating list of the
 /// work it counts.
 pub struct RunningWorkSummary {
@@ -323,7 +294,7 @@ impl RunningWorkSummary {
         animations: bool,
         app: &AppContext,
     ) -> Self {
-        let trigger = Self::build_trigger(&items, spinner_phase, animations, app);
+        let trigger = Self::build_trigger(&items, app);
         let panel = (*open.borrow()).then(|| {
             let scroll = running_work_scroll();
             Rc::new(RefCell::new(Self::build_panel(
@@ -352,73 +323,22 @@ impl RunningWorkSummary {
         }
     }
 
-    /// The muted one-line row: the shared status mark, the exact count
-    /// grammar, the names of the first few items and the longest-running clock,
-    /// in the same quiet ink and type as a tool row, with no band while it
-    /// rests. The mark is the real one for the work it leads — a terminal, a
-    /// robot, a stopwatch, the grey eye or the pause glyph — and only an
-    /// actively-thinking item turns the shared spinner.
-    fn build_trigger(
-        items: &[RunningWorkItem],
-        spinner_phase: f32,
-        animations: bool,
-        app: &AppContext,
-    ) -> Box<dyn Element> {
-        let settled = items.is_empty();
-        let mark = summary_mark(items);
-        let mut line = if settled {
+    /// The muted one-line row: the exact count grammar and nothing else. No
+    /// leading mark, no names, no commands and no clock — the popover is where
+    /// the rows live. A settled empty list keeps its one quiet sentence while
+    /// the popover is open.
+    fn build_trigger(items: &[RunningWorkItem], app: &AppContext) -> Box<dyn Element> {
+        let line = if items.is_empty() {
             SETTLED_LABEL.to_string()
         } else {
             summary_label(items).unwrap_or_default()
         };
-        if !settled {
-            // Names are the count's evidence, not a second list: the first two
-            // one-line names, then `+N` for the rest. The popover carries them
-            // all.
-            const NAME_CAP: usize = 2;
-            let mut names: Vec<String> = items
-                .iter()
-                .take(NAME_CAP)
-                .map(|item| {
-                    let name = item.name.trim();
-                    let name = if name.is_empty() {
-                        item.kind.label()
-                    } else {
-                        name
-                    };
-                    truncate_with_ellipsis(name, chat_typography::SMALL_SIZE, 1.2, 180.0)
-                })
-                .collect();
-            if items.len() > NAME_CAP {
-                names.push(format!("+{}", items.len() - NAME_CAP));
-            }
-            if !names.is_empty() {
-                line.push_str(" · ");
-                line.push_str(&names.join(", "));
-            }
-            if let Some(elapsed) = items.iter().filter_map(|item| item.elapsed).max() {
-                line.push_str(" · ");
-                line.push_str(&super::format_elapsed(elapsed));
-            }
-        }
-        let row = Flex::row()
-            .with_main_axis_size(MainAxisSize::Min)
-            .with_cross_axis_alignment(CrossAxisAlignment::Center)
-            .with_spacing(chat_typography::GLYPH_GAP)
-            .with_child(
-                StatusMark::new(mark)
-                    .with_phase(if animations { spinner_phase } else { 0.0 })
-                    .finish(),
-            )
-            .with_child(
-                Text::new(line)
-                    .with_theme_color(ColorToken::Muted, app)
-                    .with_font_family(chat_typography::chat_font(app))
-                    .with_font_size(chat_typography::ROW_SIZE)
-                    .with_line_height(chat_typography::ROW_LH)
-                    .with_max_lines(1)
-                    .finish(),
-            )
+        let row = Text::new(line)
+            .with_theme_color(ColorToken::Muted, app)
+            .with_font_family(chat_typography::chat_font(app))
+            .with_font_size(chat_typography::ROW_SIZE)
+            .with_line_height(chat_typography::ROW_LH)
+            .with_max_lines(1)
             .finish();
         HoverRow::new(row)
             .with_quiet_hover()
@@ -426,8 +346,9 @@ impl RunningWorkSummary {
             .finish()
     }
 
-    /// The floating list: the shared popover casing over a scrolling body. Tasks
-    /// and subagents are grouped with muted headings only when both exist.
+    /// The floating list: the shared popover casing over a scrolling body, with
+    /// one muted `Background tasks` title above the one-line rows. Tasks come
+    /// before subagents; there are no per-kind headings under the title.
     fn build_panel(
         items: &[RunningWorkItem],
         on_open: Option<Rc<RefCell<dyn FnMut(RunningWorkKind, String) + 'static>>>,
@@ -442,40 +363,28 @@ impl RunningWorkSummary {
         let mut rows = Flex::column()
             .with_main_axis_size(MainAxisSize::Min)
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-            .with_spacing(2.0);
+            .with_spacing(2.0)
+            .with_child(Self::section_label(PANEL_TITLE, app));
 
         if items.is_empty() {
             rows = rows.with_child(
-                Flex::row()
-                    .with_main_axis_size(MainAxisSize::Max)
-                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                    .with_spacing(8.0)
-                    .with_child(StatusMark::new(StatusMarkKind::Seen).finish())
-                    .with_child(
-                        Text::new(EMPTY_LABEL)
-                            .with_theme_color(ColorToken::Muted, app)
-                            .with_font_family(family)
-                            .with_font_size(chat_typography::ROW_SIZE)
-                            .with_line_height(chat_typography::ROW_LH)
-                            .with_max_lines(1)
-                            .finish(),
-                    )
-                    .finish(),
+                Padding::new(
+                    Text::new(EMPTY_LABEL)
+                        .with_theme_color(ColorToken::Muted, app)
+                        .with_font_family(family)
+                        .with_font_size(chat_typography::ROW_SIZE)
+                        .with_line_height(chat_typography::ROW_LH)
+                        .with_max_lines(1)
+                        .finish(),
+                    EdgeInsets::new(8.0, 5.0, 8.0, 5.0),
+                )
+                .finish(),
             );
         } else {
-            let tasks: Vec<&RunningWorkItem> = items
+            for item in items
                 .iter()
                 .filter(|item| item.kind == RunningWorkKind::Task)
-                .collect();
-            let subagents: Vec<&RunningWorkItem> = items
-                .iter()
-                .filter(|item| item.kind == RunningWorkKind::SubAgent)
-                .collect();
-            let grouped = !tasks.is_empty() && !subagents.is_empty();
-            if grouped {
-                rows = rows.with_child(Self::section_label("Tasks", app));
-            }
-            for item in tasks {
+            {
                 rows = rows.with_child(Self::build_row(
                     item,
                     on_open.clone(),
@@ -484,10 +393,10 @@ impl RunningWorkSummary {
                     app,
                 ));
             }
-            if grouped {
-                rows = rows.with_child(Self::section_label("Subagents", app));
-            }
-            for item in subagents {
+            for item in items
+                .iter()
+                .filter(|item| item.kind == RunningWorkKind::SubAgent)
+            {
                 rows = rows.with_child(Self::build_row(
                     item,
                     on_open.clone(),
@@ -513,8 +422,8 @@ impl RunningWorkSummary {
             .finish()
     }
 
-    /// A muted group heading. It exists only when the panel carries both kinds,
-    /// so a list of tasks alone has no redundant "Tasks" band.
+    /// The panel's one muted section heading, in the same quiet label type the
+    /// other popovers use.
     fn section_label(label: &str, app: &AppContext) -> Box<dyn Element> {
         Padding::new(
             Text::new(label.to_string())
@@ -530,10 +439,11 @@ impl RunningWorkSummary {
         .finish()
     }
 
-    /// One row, and only one: the shared status mark, the title and the
-    /// elapsed clock, all vertically centred. The old second muted `running`
-    /// line and the trailing chevron are gone; a press anywhere on the row is
-    /// still the open gesture. Hover is a one-pixel bordered row at the
+    /// One row, and only one: the shared status mark and the title, all
+    /// vertically centred. A terminal or subagent row carries no clock and no
+    /// `running`/`finished` status word; only a stopwatch timer draws its
+    /// reading. The trailing chevron is gone, but a press anywhere on the row
+    /// is still the open gesture. Hover is a one-pixel bordered row at the
     /// popover's row radius and inset, never a fill band.
     fn build_row(
         item: &RunningWorkItem,
@@ -566,16 +476,20 @@ impl RunningWorkSummary {
                     .finish(),
             )
             .with_child(Expanded::new(title).with_flex(1.0).finish());
-        if let Some(elapsed) = item.elapsed {
-            row = row.with_child(
-                Text::new(super::format_elapsed(elapsed))
-                    .with_theme_color(ColorToken::Muted, app)
-                    .with_font_family(family)
-                    .with_font_size(chat_typography::SMALL_SIZE)
-                    .with_line_height(chat_typography::SMALL_LH)
-                    .with_max_lines(1)
-                    .finish(),
-            );
+        // The stopwatch is the one mark that carries a reading. A terminal
+        // row's clock is deliberately not drawn, and neither is a subagent's.
+        if item.mark == RunningWorkStatus::Timer {
+            if let Some(elapsed) = item.elapsed {
+                row = row.with_child(
+                    Text::new(super::format_elapsed(elapsed))
+                        .with_theme_color(ColorToken::Muted, app)
+                        .with_font_family(family)
+                        .with_font_size(chat_typography::SMALL_SIZE)
+                        .with_line_height(chat_typography::SMALL_LH)
+                        .with_max_lines(1)
+                        .finish(),
+                );
+            }
         }
         let line = row.finish();
         match on_open {
@@ -963,11 +877,10 @@ mod tests {
             .collect()
     }
 
-    /// The summary row itself carries the shared status mark, the count line,
-    /// the first names and the longest observed clock. This is the compact
-    /// end-of-chat reading, not a second list.
+    /// The summary is one plain, quiet line: the exact count grammar, no mark,
+    /// no names, no commands and no clock.
     #[test]
-    fn the_summary_states_the_shared_mark_names_and_the_longest_clock() {
+    fn the_summary_is_plain_count_text_with_no_mark_names_or_clock() {
         let app = AppContext::default();
         let items = vec![
             RunningWorkItem::new(
@@ -992,35 +905,24 @@ mod tests {
         let commands = render_element(&mut summary, vec2f(920.0, 120.0), &app);
         let texts = texts(&commands);
         assert!(
-            commands.iter().any(|command| matches!(
-                command,
-                RenderCommand::DrawIcon { name, .. } if name == "status-terminal-running"
-            )),
-            "a live summary leads with the terminal mark, not a spinner: {texts:?}"
-        );
-        assert!(
             !commands.iter().any(|command| matches!(
                 command,
-                RenderCommand::DrawText { text, .. } if crate::elements::SPINNER_FRAMES.contains(&text.as_str())
+                RenderCommand::DrawIcon { .. } | RenderCommand::StrokeRect { .. }
             )),
-            "running work never borrows the thinking spinner"
+            "the summary has no leading mark and no box: {texts:?}"
         );
-        let line = texts
-            .iter()
-            .find(|text| text.contains("running"))
-            .unwrap_or_else(|| panic!("the summary line is drawn: {texts:?}"));
-        assert!(
-            line.contains("1 task and 1 subagent running"),
-            "the exact grammar is kept: {line:?}"
+        assert_eq!(
+            texts,
+            vec!["1 task and 1 subagent running".to_string()],
+            "the summary is exactly the count line"
         );
-        assert!(
-            line.contains("Run cargo test") && line.contains("audit the migration"),
-            "the first names are stated: {line:?}"
-        );
-        assert!(
-            line.ends_with("42s"),
-            "the longest observed clock trails the line: {line:?}"
-        );
+        let line = &texts[0];
+        for absent in ["Run cargo test", "audit the migration", "42s", "12s", " · "] {
+            assert!(
+                !line.contains(absent),
+                "the summary carries no {absent:?}: {line:?}"
+            );
+        }
     }
 
     /// A click toggles the popover; Escape and an outside primary press close
@@ -1154,11 +1056,11 @@ mod tests {
         );
     }
 
-    /// The panel lists one row per item — mark, title, elapsed — with no
-    /// second status line and no trailing chevron; tasks and subagents get
-    /// muted headings only together.
+    /// The panel lists one row per item under a single muted `Background tasks`
+    /// title — mark and title, with no second status line, no task clock and no
+    /// trailing chevron.
     #[test]
-    fn the_panel_lists_one_row_per_item_and_groups_only_when_mixed() {
+    fn the_panel_has_one_title_and_one_row_per_item_with_no_terminal_clock() {
         let app = AppContext::default();
         let tasks_only = vec![
             item(RunningWorkKind::Task, "t1").with_elapsed(std::time::Duration::from_secs(42)),
@@ -1167,27 +1069,47 @@ mod tests {
         let (summary, _, _) = open_summary(tasks_only, &app);
         let commands = render_element(&mut framed(summary), vec2f(920.0, 300.0), &app);
         let labels = texts(&commands);
+        assert!(labels.iter().any(|text| text == PANEL_TITLE));
+        assert!(!labels.iter().any(|text| text == "Tasks"));
+        assert!(!labels.iter().any(|text| text == "Subagents"));
+        assert!(
+            !labels.iter().any(|text| text == "42s"),
+            "a running terminal row carries no clock: {labels:?}"
+        );
+
+        let subagents_only = vec![
+            item(RunningWorkKind::SubAgent, "s1"),
+            item(RunningWorkKind::SubAgent, "s2"),
+        ];
+        let (summary, _, _) = open_summary(subagents_only, &app);
+        let commands = render_element(&mut framed(summary), vec2f(920.0, 300.0), &app);
+        let labels = texts(&commands);
+        assert!(labels.iter().any(|text| text == PANEL_TITLE));
         assert!(!labels.iter().any(|text| text == "Tasks"));
         assert!(!labels.iter().any(|text| text == "Subagents"));
 
         let mixed = vec![
-            item(RunningWorkKind::Task, "t1")
-                .with_elapsed(std::time::Duration::from_secs(42))
-                .with_mark(RunningWorkStatus::Paused),
-            item(RunningWorkKind::SubAgent, "s1")
-                .with_elapsed(std::time::Duration::from_secs(12))
-                .with_mark(RunningWorkStatus::Seen),
+            item(RunningWorkKind::Task, "t1").with_elapsed(std::time::Duration::from_secs(42)),
+            item(RunningWorkKind::SubAgent, "s1").with_elapsed(std::time::Duration::from_secs(12)),
             item(RunningWorkKind::SubAgent, "s2"),
         ];
         let (summary, _, _) = open_summary(mixed, &app);
         let commands = render_element(&mut framed(summary), vec2f(920.0, 360.0), &app);
         let labels = texts(&commands);
-        for expected in ["Tasks", "Subagents", "work t1", "work s1", "42s", "12s"] {
+        for expected in [PANEL_TITLE, "work t1", "work s1", "work s2"] {
             assert!(
                 labels.iter().any(|text| text == expected),
                 "the panel states {expected:?}: {labels:?}"
             );
         }
+        assert!(
+            !labels.iter().any(|text| text == "42s" || text == "12s"),
+            "terminal and subagent rows carry no clock: {labels:?}"
+        );
+        assert!(
+            !labels.iter().any(|text| text.contains(" · ")),
+            "no status word follows a dot on a row: {labels:?}"
+        );
         for absent in ["chevron-right", "chevron-left", "arrow-up"] {
             assert!(
                 !commands.iter().any(
@@ -1196,15 +1118,7 @@ mod tests {
                 "the row carries no trailing {absent:?} affordance"
             );
         }
-        assert!(
-            !labels.iter().any(|text| text == "running"),
-            "the old second muted running line is gone: {labels:?}"
-        );
-        assert!(
-            !labels.iter().any(|text| text == "reading the schema"),
-            "the row states the title and clock only: {labels:?}"
-        );
-        for expected in ["pause", "status-eye", "robot"] {
+        for expected in ["status-terminal-running", "robot"] {
             assert!(
                 commands.iter().any(
                     |command| matches!(command, RenderCommand::DrawIcon { name, .. } if name == expected)
@@ -1214,10 +1128,9 @@ mod tests {
         }
     }
 
-    /// Every shared mark renders its real glyph on the summary/popover surface:
-    /// the two terminal states, the stopwatch, the robot, the grey eye, the
-    /// pause glyph and the failure ring. Only the explicit thinking state draws
-    /// the shared spinner.
+    /// Every shared mark renders its real glyph on the popover surface: the two
+    /// terminal states, the stopwatch, the robot and the muted failure ring.
+    /// Only the explicit thinking state draws the shared spinner.
     #[test]
     fn every_shared_mark_renders_its_real_glyph() {
         let cases = [
@@ -1236,16 +1149,6 @@ mod tests {
                 RunningWorkKind::SubAgent,
                 RunningWorkStatus::Running,
                 "robot",
-            ),
-            (
-                RunningWorkKind::SubAgent,
-                RunningWorkStatus::Seen,
-                "status-eye",
-            ),
-            (
-                RunningWorkKind::SubAgent,
-                RunningWorkStatus::Paused,
-                "pause",
             ),
             (
                 RunningWorkKind::SubAgent,
@@ -1272,6 +1175,35 @@ mod tests {
                 "{status:?} never borrows the thinking spinner"
             );
         }
+
+        let app = AppContext::default();
+        let (summary, _, _) = open_summary(
+            vec![item(RunningWorkKind::Task, "timer")
+                .with_mark(RunningWorkStatus::Timer)
+                .with_elapsed(std::time::Duration::from_secs(80))],
+            &app,
+        );
+        let commands = render_element(&mut framed(summary), vec2f(920.0, 260.0), &app);
+        assert!(
+            texts(&commands).iter().any(|text| text == "1m20s"),
+            "the stopwatch is the one mark that keeps its reading"
+        );
+
+        let app = AppContext::default();
+        let (summary, _, _) = open_summary(
+            vec![item(RunningWorkKind::SubAgent, "x").with_mark(RunningWorkStatus::Failed)],
+            &app,
+        );
+        let commands = render_element(&mut framed(summary), vec2f(920.0, 260.0), &app);
+        let failed = commands.iter().find_map(|command| match command {
+            RenderCommand::DrawIcon { name, color, .. } if name == "circle-x" => Some(*color),
+            _ => None,
+        });
+        assert_eq!(
+            failed,
+            Some(app.theme.color(ColorToken::Muted)),
+            "the failed mark is neutral grey, not the error red"
+        );
 
         let app = AppContext::default();
         let (summary, _, _) = open_summary(
@@ -1486,12 +1418,18 @@ mod tests {
         let (mut summary, _, _) = open_summary(Vec::new(), &app);
         let commands = render_element(&mut framed(summary), vec2f(920.0, 260.0), &app);
         let labels = texts(&commands);
-        for expected in [SETTLED_LABEL, EMPTY_LABEL] {
+        for expected in [SETTLED_LABEL, PANEL_TITLE, EMPTY_LABEL] {
             assert!(
                 labels.iter().any(|text| text == expected),
                 "the settled state states {expected:?}: {labels:?}"
             );
         }
+        assert!(
+            !commands
+                .iter()
+                .any(|command| matches!(command, RenderCommand::DrawIcon { .. })),
+            "the empty state has no eye or other status mark: {commands:?}"
+        );
 
         // The transcript drops the row when nothing runs and the popover is
         // closed; that is the IF rule the footer applies.

@@ -34,31 +34,23 @@ pub(crate) fn build_sub_agent_child_view(
 ) -> Box<dyn Element> {
     let sm = app.theme.spacing_px(SpacingToken::Sm);
     let md = app.theme.spacing_px(SpacingToken::Md);
-    // The title's status mark is the shared one, so the row and the view it
-    // enters agree on what each status looks like: a running child is the
-    // robot, a completed one the grey eye, a paused one the pause glyph.
+    // The title's status mark is the shared one: the robot for the child and
+    // the muted failure ring for a failed one. There is no eye for "seen" and
+    // no pause glyph. The mark alone carries state; the title draws no
+    // `completed in …` status word and no clock.
     let mark = match &child.row {
         Some(row) => goble_ui::elements::StatusMark::for_subagent(row.status),
         // A child whose live record the pane no longer holds still has its
-        // conversation; the settled eye is the honest seen mark.
-        None => goble_ui::elements::StatusMark::new(goble_ui::elements::StatusMarkKind::Seen),
+        // conversation; the robot is the shared child mark.
+        None => goble_ui::elements::StatusMark::new(goble_ui::elements::StatusMarkKind::SubAgent),
     };
-    let (subject, status) = match &child.row {
+    let subject = match &child.row {
         // The title names the child by its type and the description the parent
-        // gave it, and states what it is doing — its activity while it runs,
-        // its terminal phrase once it ends.
-        Some(row) => (
-            format!("{} · {}", row.subagent_type, row.description),
-            row.panel_status(),
-        ),
+        // gave it.
+        Some(row) => format!("{} · {}", row.subagent_type, row.description),
         // With no live record the conversation's own name is all there is.
-        None => (child.child_id.clone(), "no live record".to_string()),
+        None => child.child_id.clone(),
     };
-    let elapsed = child
-        .row
-        .as_ref()
-        .filter(|row| row.is_running())
-        .map(|row| goble_ui::elements::chat_content::format_elapsed(row.elapsed));
     let on_close = actions.on_close_sub_agent.clone();
     let close = {
         let on_close = on_close.clone();
@@ -71,7 +63,7 @@ pub(crate) fn build_sub_agent_child_view(
         .with_on_click(move || (on_close.borrow_mut())(pane_id))
         .finish()
     };
-    let mut title_row = Flex::row()
+    let title_row = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(sm)
@@ -82,21 +74,7 @@ pub(crate) fn build_sub_agent_child_view(
                 .with_font_size(12.0)
                 .finish(),
         )
-        .with_child(
-            Text::new(status)
-                .with_theme_color(ColorToken::Muted, app)
-                .with_font_size(11.0)
-                .finish(),
-        )
         .with_child(Spacer::new().finish());
-    if let Some(elapsed) = elapsed {
-        title_row = title_row.with_child(
-            Text::new(elapsed)
-                .with_theme_color(ColorToken::Muted, app)
-                .with_font_size(11.0)
-                .finish(),
-        );
-    }
     let title = Flex::column()
         .with_main_axis_size(MainAxisSize::Min)
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)

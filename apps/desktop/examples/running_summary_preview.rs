@@ -1,8 +1,9 @@
 //! Headless previews of the transcript's closing running-work summary and the
-//! popover a click opens above it: one row per running task/subagent with its
-//! status mark, title, elapsed reading and open affordance; the task/subagent
-//! group headings; the paused/seen marks; the internally scrolling long list;
-//! and the settled, empty state after the last item finishes. Dark and light.
+//! popover a click opens above it: the plain count-only summary; the popover's
+//! muted `Background tasks` title over one row per running task/subagent (mark
+//! and title only, no terminal clock or status word); the internally scrolling
+//! long list; and the settled, empty state after the last item finishes. Dark
+//! and light.
 //!
 //! Usage: cargo run -p goble-app --example running_summary_preview --no-default-features
 //! Output: /tmp/goble-work/out/running-work-*-{dark,light}.png
@@ -100,8 +101,10 @@ fn items(tasks: usize, subagents: usize) -> Vec<RunningWorkItem> {
                 "audit the migration"
             } else if index == 1 {
                 "check the flaky suite"
-            } else {
+            } else if index == 2 {
                 "review the previews"
+            } else {
+                "check the docs"
             },
             if index == 0 {
                 "reading the schema"
@@ -112,36 +115,6 @@ fn items(tasks: usize, subagents: usize) -> Vec<RunningWorkItem> {
         ));
     }
     items
-}
-
-/// The mixed list: both groups, one paused task and one seen subagent, so the
-/// preview shows every status mark beside the live spinners.
-fn paused_and_seen() -> Vec<RunningWorkItem> {
-    vec![
-        item(
-            "task-paused",
-            RunningWorkKind::Task,
-            "Run cargo test -p goble-core",
-            "paused",
-            RunningWorkStatus::Paused,
-            3 * 60 + 21,
-        ),
-        task("task-running", "Run cargo test -p goble-ui", 42),
-        item(
-            "agent-seen",
-            RunningWorkKind::SubAgent,
-            "review the schema",
-            "seen",
-            RunningWorkStatus::Seen,
-            2 * 60 + 8,
-        ),
-        subagent(
-            "agent-running",
-            "audit the migration",
-            "reading the schema",
-            12,
-        ),
-    ]
 }
 
 fn view(items: Vec<RunningWorkItem>, open: bool) -> Box<dyn Element> {
@@ -226,15 +199,14 @@ fn main() -> anyhow::Result<()> {
         }
 
         // The click-open popover, dark and light, with one task, one subagent,
-        // several of each, both groups, and the paused/seen marks. The window
-        // publishes its size so the panel clamps to the real frame.
+        // several of each and both kinds. The window publishes its size so the
+        // panel clamps to the real frame.
         for (form, list) in [
             ("1-task", items(1, 0)),
             ("several-tasks", items(4, 0)),
             ("1-subagent", items(0, 1)),
             ("several-subagents", items(0, 4)),
             ("mixed", items(2, 3)),
-            ("paused-seen", paused_and_seen()),
         ] {
             app.set_window_size(vec2f(920.0, 620.0));
             let mut element = popover(list);

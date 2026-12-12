@@ -7932,3 +7932,120 @@ fn tab_focuses_a_credential_card_and_enter_opens_its_flow() {
         }]
     );
 }
+
+/// IG: the real ChatView builder wires the closing summary to a click-opened
+/// popover; clicking a row names the work and dismisses the popover, so the app
+/// can open that task's or subagent's side-panel tab.
+#[test]
+fn clicking_the_running_summary_opens_the_popover_and_a_row_opens_its_work() {
+    use crate::elements::chat_content::{RunningWorkItem, RunningWorkKind};
+    use crate::elements::{EventContext, HoverChipLayer, Stack};
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+
+    fn commands(root: &mut Box<dyn Element>, app: &AppContext) -> Vec<RenderCommand> {
+        render_element(root, vec2f(640.0, 620.0), app)
+    }
+
+    let app = AppContext::default();
+    app.set_window_size(vec2f(640.0, 620.0));
+    let open = Rc::new(RefCell::new(false));
+    let opened = Rc::new(RefCell::new(Vec::<(RunningWorkKind, String)>::new()));
+    let sink = Rc::clone(&opened);
+    let on_open: Rc<RefCell<dyn FnMut(RunningWorkKind, String)>> =
+        Rc::new(RefCell::new(move |kind, id| {
+            sink.borrow_mut().push((kind, id));
+        }));
+    let items = vec![RunningWorkItem::new(
+        "task-1",
+        RunningWorkKind::Task,
+        "Run cargo test",
+        "running",
+    )
+    .with_elapsed(std::time::Duration::from_secs(42))];
+
+    let mut closed = Stack::new()
+        .with_children(vec![
+            ChatView::new()
+                .without_composer()
+                .with_messages(vec![ChatMessage::new(
+                    ChatRole::Assistant,
+                    vec![ChatFragment::text("The suite is still running.")],
+                )])
+                .with_running_work(items.clone())
+                .with_running_work_open(Rc::clone(&open))
+                .with_on_open_running_work(Rc::clone(&on_open))
+                .finish(),
+            HoverChipLayer::new().finish(),
+        ])
+        .finish();
+    let painted = commands(&mut closed, &app);
+    let trigger = painted
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { origin, text, .. } if text.contains("1 task running") => {
+                Some(*origin)
+            }
+            _ => None,
+        })
+        .expect("the closed summary paints its count");
+    let mut ctx = EventContext::default();
+    for event in [
+        DispatchedEvent::MouseDown {
+            position: trigger + vec2f(2.0, 2.0),
+            button: 0,
+        },
+        DispatchedEvent::MouseUp {
+            position: trigger + vec2f(2.0, 2.0),
+            button: 0,
+        },
+    ] {
+        closed.dispatch_event(&event, &mut ctx, &app);
+    }
+    assert!(*open.borrow(), "a click on the summary opens the popover");
+
+    let mut opened_panel = Stack::new()
+        .with_children(vec![
+            ChatView::new()
+                .without_composer()
+                .with_messages(vec![ChatMessage::new(
+                    ChatRole::Assistant,
+                    vec![ChatFragment::text("The suite is still running.")],
+                )])
+                .with_running_work(items)
+                .with_running_work_open(Rc::clone(&open))
+                .with_on_open_running_work(on_open)
+                .finish(),
+            HoverChipLayer::new().finish(),
+        ])
+        .finish();
+    let painted = commands(&mut opened_panel, &app);
+    let row = painted
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { origin, text, .. } if text == "Run cargo test" => Some(*origin),
+            _ => None,
+        })
+        .expect("the popover paints its row");
+    for event in [
+        DispatchedEvent::MouseDown {
+            position: row + vec2f(2.0, 2.0),
+            button: 0,
+        },
+        DispatchedEvent::MouseUp {
+            position: row + vec2f(2.0, 2.0),
+            button: 0,
+        },
+    ] {
+        opened_panel.dispatch_event(&event, &mut ctx, &app);
+    }
+    assert_eq!(
+        *opened.borrow(),
+        vec![(RunningWorkKind::Task, "task-1".to_string())],
+        "the row names the work the app opens in the side panel"
+    );
+    assert!(
+        !*open.borrow(),
+        "opening the work dismisses the popover"
+    );
+}

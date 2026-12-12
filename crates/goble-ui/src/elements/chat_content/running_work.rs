@@ -1114,7 +1114,7 @@ mod tests {
         let shared = Rc::new(RefCell::new(RunningWorkPanelState::default()));
         let summary = RunningWorkSummary::new(
             vec![item.clone()],
-            open,
+            Rc::clone(&open),
             shared,
             Some(on_open),
             None,
@@ -1153,6 +1153,10 @@ mod tests {
             *opened.borrow(),
             vec![(RunningWorkKind::SubAgent, "s1".to_string())],
             "the row reports the child it opens"
+        );
+        assert!(
+            !*open.borrow(),
+            "opening the work dismisses the running-work popover"
         );
     }
 

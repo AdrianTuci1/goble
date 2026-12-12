@@ -117,6 +117,8 @@ pub fn app_i64(state: &SettingsUiState, key: &str, default: i64) -> i64 {
     let app = app(state);
     match key {
         "scroll_speed" => app.scroll_speed.unwrap_or(default),
+        "max_subagent_depth" => app.max_subagent_depth.unwrap_or(default),
+        "subagent_parallelism" => app.subagent_parallelism.unwrap_or(default),
         _ => default,
     }
 }
@@ -186,6 +188,8 @@ pub fn display_value(state: &SettingsUiState, path: &str) -> Option<String> {
             "friendly_name" | "usage" | "approval_mode" | "interface_layout" | "font_family"
             | "conversation_width" => Some(app_text(state, key)),
             "scroll_speed" => Some(app_i64(state, key, 50).to_string()),
+            "max_subagent_depth" => Some(app_i64(state, key, 1).to_string()),
+            "subagent_parallelism" => Some(app_i64(state, key, 8).to_string()),
             "font_size" => Some(app_f64(state, key, 1.0).to_string()),
             "telemetry"
             | "in_app_notifications"

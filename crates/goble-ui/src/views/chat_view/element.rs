@@ -160,6 +160,7 @@ impl Element for ChatView {
     fn wants_animation(&self) -> bool {
         self.drag_autoscroll_step().is_some()
             || self.sub_agents.values().any(|row| row.is_running())
+            || (self.animations && !self.running_work.is_empty())
             || (self.animations
                 && (self.has_live_chain_row()
                     || self.messages.iter().any(|message| {
@@ -199,6 +200,24 @@ impl Element for ChatView {
             _ => None,
         };
         if let Some(position) = pointer {
+            // The running-work popover is painted by the frame's last layer,
+            // outside this tree; a press on one of its rows belongs to that
+            // row, not to a transcript row the panel covers.
+            let running_work = self.running_work_overlay.borrow().panel_at(position);
+            if let Some(panel) = running_work {
+                panel.borrow_mut().dispatch_event(event, ctx, app);
+                return true;
+            }
+            // A move over the rest of the pane still updates the panel's own
+            // scroll hit-test while it is open: the wheel that follows a move
+            // off a row must not scroll the transcript under the popover.
+            if *self.running_work_open.borrow()
+                && matches!(event, DispatchedEvent::MouseMove { .. })
+            {
+                if let Some(panel) = self.running_work_overlay.borrow().panel() {
+                    panel.borrow_mut().dispatch_event(event, ctx, app);
+                }
+            }
             let panel = self.composer_slash_overlay.borrow().panel_at(position);
             if let Some(panel) = panel {
                 // The card owns every pointer event on its surface, even one
@@ -206,6 +225,16 @@ impl Element for ChatView {
                 // behind it reacts to the same press.
                 panel.borrow_mut().dispatch_event(event, ctx, app);
                 return true;
+            }
+        }
+        // The wheel belongs to the open running-work list while it is up. The
+        // scroll body ignores it when the pointer is not over its own viewport,
+        // so the transcript keeps its wheel everywhere else.
+        if matches!(event, DispatchedEvent::Scroll { .. }) && *self.running_work_open.borrow() {
+            if let Some(panel) = self.running_work_overlay.borrow().panel() {
+                if panel.borrow_mut().dispatch_event(event, ctx, app) {
+                    return true;
+                }
             }
         }
 

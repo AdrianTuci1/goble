@@ -217,6 +217,9 @@ pub struct ChatMessageBubble {
     /// that reveals it.
     origin_header: Option<String>,
     on_show_origin: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
+    /// The fold key of the `Message from Parent Agent` card a sub-agent's first
+    /// user row is drawn as. `None` keeps the ordinary user bubble.
+    parent_message_key: Option<String>,
     band_padding: Option<EdgeInsets>,
     root: Option<Box<dyn Element>>,
     size: Option<Vector2F>,
@@ -252,6 +255,7 @@ impl ChatMessageBubble {
             on_copy_terminal: None,
             origin_header: None,
             on_show_origin: None,
+            parent_message_key: None,
             band_padding: None,
             root: None,
             size: None,
@@ -275,6 +279,14 @@ impl ChatMessageBubble {
     ) -> Self {
         self.origin_header = Some(text.into());
         self.on_show_origin = Some(Rc::new(RefCell::new(on_show)));
+        self
+    }
+
+    /// Draw this user row as the `Message from Parent Agent` disclosure card
+    /// that leads a sub-agent's own transcript. `key` is the shared card-fold
+    /// key, so the chevron's open state survives the per-frame rebuild.
+    pub fn with_parent_message_card(mut self, key: impl Into<String>) -> Self {
+        self.parent_message_key = Some(key.into());
         self
     }
 
@@ -470,7 +482,12 @@ impl ChatMessageBubble {
         // notice are steps of the reply rather than prose blocks).
         let prose_gap = chat_typography::block_gap(app);
         let process_gap = app.theme.spacing_px(SpacingToken::Sm);
-        let user = self.role == ChatRole::User;
+        let parent_message = self.parent_message_key.is_some();
+        // The parent-message card is flat prose inside a card, not a right-
+        // aligned user bubble: it takes the assistant's full width, body size
+        // and markdown rhythm so its rich body (paragraphs, code chips, bold,
+        // numbered list) reads exactly as it was written.
+        let user = self.role == ChatRole::User && !parent_message;
 
         // A user bubble hugs its widest block up to DSH's cap. The assistant's
         // rows stay a full-width stretch column.
@@ -659,6 +676,7 @@ impl ChatMessageBubble {
         });
         let band = Container::new(content).with_padding(band_padding);
         self.root = Some(match self.role {
+            ChatRole::User if parent_message => self.build_parent_message_card(band, app),
             ChatRole::User => {
                 // Goble's `SurfaceRaised` is its neutral raised surface — the
                 // equivalent of DSH's dark `--dsw-specific-bubble`
@@ -674,6 +692,72 @@ impl ChatMessageBubble {
             // padding is the transcript's own inset, not a surface.
             ChatRole::Assistant | ChatRole::Tool => band.finish(),
         });
+    }
+
+    /// The `Message from Parent Agent` card a sub-agent's first user row is
+    /// drawn as: a bordered disclosure panel whose header folds the rich body
+    /// (paragraphs, inline code chips, bold, numbered lists) the parent wrote.
+    fn build_parent_message_card(
+        &self,
+        band: Container,
+        app: &crate::elements::AppContext,
+    ) -> Box<dyn Element> {
+        let Some(key) = self.parent_message_key.clone() else {
+            return band.finish();
+        };
+        let open = *self.card_fold.borrow().get(&key).unwrap_or(&true);
+        let fold = self.card_fold.clone();
+        let toggle_key = key.clone();
+        let header = HoverRow::new(
+            Flex::row()
+                .with_main_axis_size(MainAxisSize::Max)
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_spacing(6.0)
+                .with_child(
+                    Icon::new(if open {
+                        "chevron-down"
+                    } else {
+                        "chevron-right"
+                    })
+                    .with_size(14.0)
+                    .with_theme_color(ColorToken::Muted, app)
+                    .finish(),
+                )
+                .with_child(
+                    Text::new("Message from Parent Agent")
+                        .with_theme_color(ColorToken::Text, app)
+                        .with_font_family(chat_typography::chat_font(app))
+                        .with_font_size(chat_typography::SMALL_SIZE)
+                        .with_line_height(chat_typography::PILL_LH)
+                        .with_weight(FontWeight::Medium)
+                        .with_max_lines(1)
+                        .finish(),
+                )
+                .finish(),
+        )
+        .with_padding(EdgeInsets::new(12.0, 8.0, 12.0, 8.0))
+        .with_corner_radius(8.0)
+        .with_quiet_hover()
+        .with_on_click(move || {
+            let mut folds = fold.borrow_mut();
+            let entry = folds.entry(toggle_key.clone()).or_insert(true);
+            *entry = !*entry;
+        })
+        .finish();
+        let mut column = Flex::column()
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_main_axis_size(MainAxisSize::Min)
+            .with_child(header);
+        if open {
+            column = column
+                .with_child(Divider::horizontal().finish())
+                .with_child(band.finish());
+        }
+        Container::new(column.finish())
+            .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
+            .with_border(chat_typography::card_border(app))
+            .with_corner_radius(10.0)
+            .finish()
     }
 
     /// The muted Side Question origin row: branch mark, `Started during “…“`

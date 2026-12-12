@@ -1,9 +1,11 @@
-//! Headless previews of the transcript's closing running-work summary: every
-//! form of its count line, and the hover popover with one card per task/subagent
-//! and its Stop, in the dark and light themes.
+//! Headless previews of the transcript's closing running-work summary and the
+//! popover a click opens above it: one row per running task/subagent with its
+//! status mark, title, elapsed reading and open affordance; the task/subagent
+//! group headings; the paused/seen marks; the internally scrolling long list;
+//! and the settled, empty state after the last item finishes. Dark and light.
 //!
 //! Usage: cargo run -p goble-app --example running_summary_preview --no-default-features
-//! Output: /tmp/goble-work/out/running-summary-*-{dark,light}.png
+//! Output: /tmp/goble-work/out/running-work-*-{dark,light}.png
 
 #[path = "../../../crates/goble-ui/examples/composer_preview/raster.rs"]
 mod raster;
@@ -11,12 +13,15 @@ mod raster;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Duration;
 
 use goble_core::llm::TokenUsage;
 use goble_ui::elements::{AppContext, Element, HoverChipLayer, Stack};
+use goble_ui::geometry::vec2f;
 use goble_ui::theme::Theme;
 use goble_ui::{
     ChatFragment, ChatMessage, ChatRole, ChatView, RunningWorkItem, RunningWorkKind,
+    RunningWorkStatus,
 };
 
 fn messages() -> Vec<ChatMessage> {
@@ -32,19 +37,46 @@ fn messages() -> Vec<ChatMessage> {
             vec![ChatFragment::text(
                 "The suite is green. Three checks are still working: one task is \
                  running the integration suite and two subagents are auditing the \
-                 migration. The summary under this reply counts them; hover it to \
-                 see and stop each one.",
+                 migration. The summary under this reply counts them; click it to \
+                 open each one in the side panel.",
             )],
         ),
     ]
 }
 
-fn task(id: &str, name: &str, status: &str) -> RunningWorkItem {
-    RunningWorkItem::new(id, RunningWorkKind::Task, name, status)
+fn item(
+    id: &str,
+    kind: RunningWorkKind,
+    name: &str,
+    status: &str,
+    mark: RunningWorkStatus,
+    seconds: u64,
+) -> RunningWorkItem {
+    RunningWorkItem::new(id, kind, name, status)
+        .with_mark(mark)
+        .with_elapsed(Duration::from_secs(seconds))
 }
 
-fn subagent(id: &str, name: &str, status: &str) -> RunningWorkItem {
-    RunningWorkItem::new(id, RunningWorkKind::SubAgent, name, status)
+fn task(id: &str, name: &str, seconds: u64) -> RunningWorkItem {
+    item(
+        id,
+        RunningWorkKind::Task,
+        name,
+        "running",
+        RunningWorkStatus::Running,
+        seconds,
+    )
+}
+
+fn subagent(id: &str, name: &str, status: &str, seconds: u64) -> RunningWorkItem {
+    item(
+        id,
+        RunningWorkKind::SubAgent,
+        name,
+        status,
+        RunningWorkStatus::Running,
+        seconds,
+    )
 }
 
 fn items(tasks: usize, subagents: usize) -> Vec<RunningWorkItem> {
@@ -57,7 +89,7 @@ fn items(tasks: usize, subagents: usize) -> Vec<RunningWorkItem> {
             } else {
                 "Run cargo test -p goble-app"
             },
-            "running · 42s",
+            42 + index as u64,
         ));
     }
     for index in 0..subagents {
@@ -71,19 +103,49 @@ fn items(tasks: usize, subagents: usize) -> Vec<RunningWorkItem> {
                 "review the previews"
             },
             if index == 0 {
-                "reading the schema · 12s"
+                "reading the schema"
             } else {
                 "Waiting for response…"
             },
+            12 + index as u64,
         ));
     }
     items
 }
 
+/// The mixed list: both groups, one paused task and one seen subagent, so the
+/// preview shows every status mark beside the live spinners.
+fn paused_and_seen() -> Vec<RunningWorkItem> {
+    vec![
+        item(
+            "task-paused",
+            RunningWorkKind::Task,
+            "Run cargo test -p goble-core",
+            "paused",
+            RunningWorkStatus::Paused,
+            3 * 60 + 21,
+        ),
+        task("task-running", "Run cargo test -p goble-ui", 42),
+        item(
+            "agent-seen",
+            RunningWorkKind::SubAgent,
+            "review the schema",
+            "seen",
+            RunningWorkStatus::Seen,
+            2 * 60 + 8,
+        ),
+        subagent(
+            "agent-running",
+            "audit the migration",
+            "reading the schema",
+            12,
+        ),
+    ]
+}
+
 fn view(items: Vec<RunningWorkItem>, open: bool) -> Box<dyn Element> {
     let open = Rc::new(RefCell::new(open));
-    let on_stop: Rc<RefCell<dyn FnMut(RunningWorkKind, String)>> =
-        Rc::new(RefCell::new(|_, _| {}));
+    let on_open: Rc<RefCell<dyn FnMut(RunningWorkKind, String)>> = Rc::new(RefCell::new(|_, _| {}));
     ChatView::new()
         .without_composer()
         .with_messages(messages())
@@ -95,7 +157,13 @@ fn view(items: Vec<RunningWorkItem>, open: bool) -> Box<dyn Element> {
         .with_on_fork(|| {})
         .with_running_work(items)
         .with_running_work_open(open)
-        .with_on_stop_running_work(on_stop)
+        .with_on_open_running_work(on_open)
+        .finish()
+}
+
+fn popover(items: Vec<RunningWorkItem>) -> Box<dyn Element> {
+    Stack::new()
+        .with_children(vec![view(items, true), HoverChipLayer::new().finish()])
         .finish()
 }
 
@@ -111,6 +179,8 @@ fn main() -> anyhow::Result<()> {
             theme,
             ..AppContext::default()
         };
+
+        // The closed summary line: the count grammar across every form.
         for (form, tasks, subagents) in [
             ("1-task", 1, 0),
             ("2-tasks", 2, 0),
@@ -119,24 +189,69 @@ fn main() -> anyhow::Result<()> {
             ("1-task-1-subagent", 1, 1),
             ("2-tasks-3-subagents", 2, 3),
         ] {
+            app.set_window_size(vec2f(920.0, 400.0));
             let mut element = view(items(tasks, subagents), false);
             let path = dir.join(format!("running-summary-{form}-{label}.png"));
             raster::render_element_to_png(
-                &assets, &app, &mut element, 920.0, 400.0, 2.0, None, &path,
+                &assets,
+                &app,
+                &mut element,
+                920.0,
+                400.0,
+                2.0,
+                None,
+                &path,
             )?;
             println!("wrote {}", path.display());
         }
 
-        // The popover is drawn by the frame's last layer, so the preview mounts
-        // that layer over the transcript exactly as the app root does.
-        let chat = view(items(2, 3), true);
-        let mut element = Stack::new()
-            .with_children(vec![chat, HoverChipLayer::new().finish()])
-            .finish();
+        // The click-open popover, dark and light, with one task, one subagent,
+        // several of each, both groups, and the paused/seen marks. The window
+        // publishes its size so the panel clamps to the real frame.
+        for (form, list) in [
+            ("1-task", items(1, 0)),
+            ("several-tasks", items(4, 0)),
+            ("1-subagent", items(0, 1)),
+            ("several-subagents", items(0, 4)),
+            ("mixed", items(2, 3)),
+            ("paused-seen", paused_and_seen()),
+        ] {
+            app.set_window_size(vec2f(920.0, 620.0));
+            let mut element = popover(list);
+            let path = dir.join(format!("running-work-popover-{form}-{label}.png"));
+            raster::render_element_to_png(
+                &assets,
+                &app,
+                &mut element,
+                920.0,
+                620.0,
+                2.0,
+                None,
+                &path,
+            )?;
+            println!("wrote {}", path.display());
+        }
+
+        // A long list: the panel stops at its window cap and the body scrolls.
+        app.set_window_size(vec2f(920.0, 560.0));
+        let mut element = popover(items(6, 6));
+        let path = dir.join(format!("running-work-popover-scroll-{label}.png"));
+        raster::render_element_to_png(&assets, &app, &mut element, 920.0, 560.0, 2.0, None, &path)?;
+        println!("wrote {}", path.display());
+
+        // The settled state: every item finished while the popover was up, so
+        // the summary states it and the panel states the empty list.
+        app.set_window_size(vec2f(920.0, 520.0));
+        let mut element = popover(Vec::new());
+        let path = dir.join(format!("running-work-popover-empty-{label}.png"));
+        raster::render_element_to_png(&assets, &app, &mut element, 920.0, 520.0, 2.0, None, &path)?;
+        println!("wrote {}", path.display());
+
+        // Keep the IF preview's open-summary shot in step with the new panel.
+        app.set_window_size(vec2f(960.0, 560.0));
+        let mut element = popover(items(2, 3));
         let path = dir.join(format!("running-summary-popover-{label}.png"));
-        raster::render_element_to_png(
-            &assets, &app, &mut element, 920.0, 520.0, 2.0, None, &path,
-        )?;
+        raster::render_element_to_png(&assets, &app, &mut element, 960.0, 560.0, 2.0, None, &path)?;
         println!("wrote {}", path.display());
     }
     Ok(())

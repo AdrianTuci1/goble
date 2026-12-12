@@ -48,8 +48,9 @@ mod pills;
 mod topbar;
 
 use helpers::{
-    muted_line, overview_card_meta, overview_icon_card, overview_section_block,
-    overview_section_see_all, panel_row, section_header, side_body_with_rail, task_output_view,
+    muted_line, overview_card_meta, overview_icon_card, overview_icon_card_with_leading,
+    overview_section_block, overview_section_see_all, panel_row, section_header,
+    side_body_with_rail, task_output_view,
 };
 use pills::side_tab_topbar;
 use topbar::button_small;
@@ -388,6 +389,35 @@ pub fn build_side_panel(
                     None,
                 )
             }
+            SideTabKind::SubAgent => {
+                // The child's own conversation, in its own panel tab: the same
+                // renderer as the pane takeover, but read-only (the child's
+                // takeover keeps the reply input) and with its own transcript
+                // scroll. The active pane's live records feed any nested child
+                // rows; the mounted child supplies its own scroll.
+                match state.side_sub_agent_view.as_ref() {
+                    Some(child) => {
+                        let session = state
+                            .pane_chat
+                            .get(&state.active_pane_id)
+                            .cloned()
+                            .unwrap_or_else(|| {
+                                crate::ui::chat::pane_session_snapshot(state, state.active_pane_id)
+                            });
+                        crate::ui::chat::build_sub_agent_child_view(
+                            app,
+                            state,
+                            actions,
+                            crate::state::SIDE_SUB_AGENT_PANE_ID,
+                            true,
+                            &session,
+                            child,
+                            false,
+                        )
+                    }
+                    None => side_tabs::no_file_message(app),
+                }
+            }
             SideTabKind::Terminal => {
                 // IC: the tab mounts the one terminal it is attached to, not
                 // whichever pane happens to be active. The attachment is
@@ -477,7 +507,7 @@ pub fn build_side_panel(
             // pane content is flush to the panel edges, exactly like a
             // main pane, so its composer shares the main composer's
             // baseline. No second inner frame.
-            SideTabKind::Agent => EdgeInsets::new(0.0, 0.0, 0.0, 0.0),
+            SideTabKind::Agent | SideTabKind::SubAgent => EdgeInsets::new(0.0, 0.0, 0.0, 0.0),
             // The file tab owns its own 6 px markdown inset and a flush
             // tree column; the tab wrapper must not add a second frame.
             SideTabKind::FileTab | SideTabKind::ImagePreview(_) | SideTabKind::VideoPreview(_) => {
@@ -913,9 +943,11 @@ fn build_overview_content(
             } else {
                 row.description.clone()
             };
-            rows.push(overview_icon_card(
+            rows.push(overview_icon_card_with_leading(
                 app,
-                "message-plus-square",
+                goble_ui::elements::SubAgentStatusCircle::new(row.status)
+                    .with_phase(state.work_dock_phase)
+                    .finish(),
                 title,
                 None,
                 false,

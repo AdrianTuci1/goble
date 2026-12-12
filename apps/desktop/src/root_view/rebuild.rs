@@ -1034,6 +1034,20 @@ impl RootView {
                 side_panel_maximized: s.side_panel_maximized,
                 side_tabs: s.side_tabs.clone(),
                 active_side_tab: s.active_side_tab,
+                side_sub_agent_view: s.side_sub_agent_view.as_ref().map(|view| {
+                    crate::ui::SubAgentViewSnapshot {
+                        child_id: view.child_id.clone(),
+                        // The refresh loop writes the current record onto the
+                        // view; the mounted copy is the fallback when the
+                        // child has left the pane's live set.
+                        row: view.row.clone(),
+                        messages: view.messages.clone(),
+                        draft: view.draft.clone(),
+                        caret: view.caret.clone(),
+                        selection_anchor: view.selection_anchor.clone(),
+                        scroll: s.side_sub_agent_scroll.clone(),
+                    }
+                }),
                 side_rail_open: s.side_rail_open,
                 side_file: s.side_file.clone(),
                 side_file_tab: s.side_file_tab.clone(),

@@ -613,7 +613,21 @@ impl SubAgentChildView {
     pub(crate) fn refresh(&mut self, row: Option<SubAgentRow>, desktop: &DesktopState) {
         self.row = row;
         match desktop.list_chat_messages(&self.child_id) {
-            Ok(rows) => self.messages = self.parse_cache.resolve(&rows),
+            Ok(rows) => {
+                let mut messages = self.parse_cache.resolve(&rows);
+                // The child's prompt is the first user row its parent wrote
+                // into its conversation (the run records it before the first
+                // model call). It is the hand-off, so the child view draws it
+                // as the parent-message card rather than as one more user
+                // bubble the child might appear to have typed.
+                if let Some(first) = messages
+                    .iter_mut()
+                    .find(|message| message.role == ChatRole::User)
+                {
+                    first.parent_message = true;
+                }
+                self.messages = messages;
+            }
             Err(e) => log::warn!("list_chat_messages({}): {e}", self.child_id),
         }
     }

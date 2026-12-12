@@ -1,4 +1,6 @@
-use super::helpers::{overview_icon_card, overview_section_see_all};
+use super::helpers::{
+    overview_icon_card, overview_icon_card_with_leading, overview_section_see_all,
+};
 use super::*;
 
 /// One row of the Overview popover that the keyboard can land on.
@@ -809,14 +811,51 @@ pub(super) fn overview_action_card(
     closes: bool,
     on_close: Rc<RefCell<dyn FnMut()>>,
 ) -> (Box<dyn Element>, OverviewAction) {
+    overview_action_card_with(
+        app,
+        |app| {
+            Icon::new(icon)
+                .with_size(SIDEBAR_LEADING_SLOT_W)
+                .with_theme_color(ColorToken::Muted, app)
+                .finish()
+        },
+        label,
+        meta,
+        selected,
+        run,
+        closes,
+        on_close,
+    )
+}
+
+/// The same action card with a caller-built leading mark, used by the subagent
+/// roster for its status circle. The title, meta, hit target and keyboard row
+/// are the shared card's, so only the 16 pt leading slot differs.
+pub(super) fn overview_action_card_with(
+    app: &AppContext,
+    leading: impl FnOnce(&AppContext) -> Box<dyn Element>,
+    label: &str,
+    meta: Option<String>,
+    selected: bool,
+    run: Rc<RefCell<dyn FnMut()>>,
+    closes: bool,
+    on_close: Rc<RefCell<dyn FnMut()>>,
+) -> (Box<dyn Element>, OverviewAction) {
     let click_run = Rc::clone(&run);
     let click_close = Rc::clone(&on_close);
-    let row = overview_icon_card(app, icon, label.to_string(), meta, selected, move || {
-        (click_run.borrow_mut())();
-        if closes {
-            (click_close.borrow_mut())();
-        }
-    });
+    let row = overview_icon_card_with_leading(
+        app,
+        leading(app),
+        label.to_string(),
+        meta,
+        selected,
+        move || {
+            (click_run.borrow_mut())();
+            if closes {
+                (click_close.borrow_mut())();
+            }
+        },
+    );
     let action = OverviewAction::new(run, closes);
     let row = track_bounds(row, action.bounds());
     (row, action)
@@ -1118,9 +1157,14 @@ pub(super) fn build_overview_popover_content(
                     (on_open.borrow_mut())(active, child.clone())
                 }));
                 let selected = Some(flat.len() + row_actions.len() + 1) == highlight;
-                let (row, action) = overview_action_card(
+                let status = subagent.status;
+                let (row, action) = overview_action_card_with(
                     app,
-                    "message-plus-square",
+                    move |app| {
+                        goble_ui::elements::SubAgentStatusCircle::new(status)
+                            .with_phase(state.work_dock_phase)
+                            .finish()
+                    },
                     &label,
                     None,
                     selected,

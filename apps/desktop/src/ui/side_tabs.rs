@@ -103,6 +103,24 @@ pub fn build_tab_strip(
                 Some(browser_tab_label(state)),
                 state.browser_favicon.clone(),
             )
+        } else if *kind == SideTabKind::SubAgent {
+            // The chip names the child it shows: the live description, or the
+            // child id when no record is held. The robot glyph is the kind's.
+            (
+                state.side_sub_agent_view.as_ref().map(|view| {
+                    view.row
+                        .as_ref()
+                        .map(|row| {
+                            if row.description.trim().is_empty() {
+                                row.subagent_type.clone()
+                            } else {
+                                row.description.clone()
+                            }
+                        })
+                        .unwrap_or_else(|| view.child_id.clone())
+                }),
+                None,
+            )
         } else if *kind == SideTabKind::FileTab {
             (
                 state

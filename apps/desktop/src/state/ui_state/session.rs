@@ -1169,6 +1169,7 @@ impl UiState {
                     ),
                     sub_agents: self.sub_agent_rows(*pane_id),
                     running_work: self.running_work_items(*pane_id),
+                    running_work_open: self.pane_running_work_open(*pane_id),
                     work_dock: self.work_dock_groups(*pane_id),
                     work_dock_phase: self.pane_work_dock_phase(*pane_id),
                     turn_error: rt.and_then(|r| r.turn_error.clone()),
@@ -1186,6 +1187,10 @@ impl UiState {
                             draft: view.draft.clone(),
                             caret: view.caret.clone(),
                             selection_anchor: view.selection_anchor.clone(),
+                            // A pane's child view borrows that pane's
+                            // transcript scroll, exactly as it did before the
+                            // side tab existed.
+                            scroll: self.pane_scroll(*pane_id),
                         }
                     }),
                     workflow_view: self.workflow_views.get(pane_id).map(|view| {

@@ -15,17 +15,15 @@ use crate::elements::chat_typography;
 use crate::elements::{
     file_icon_name, resolve_inline_span, Chip, ConstrainedBox, Container, CrossAxisAlignment,
     EdgeInsets, Element, Empty, EventContext, Expanded, FileTypeIcon, Fill, Flex, HoverRow, Icon,
-    InlineText, LayoutContext, MainAxisSize, Padding, PaintContext, Point, SizeConstraint,
-    Text, TextSpan, TurnActivity,
+    InlineText, LayoutContext, MainAxisSize, Padding, PaintContext, Point, SizeConstraint, Text,
+    TextSpan, TurnActivity, SPINNER_FRAMES,
 };
 use crate::event::DispatchedEvent;
 use crate::geometry::{rectf, vec2f, RectF, Vector2F};
 use crate::platform::text_atlas::FontWeight;
 use crate::theme::{ColorToken, FontFamily, SpacingToken};
 use chrono::{DateTime, Utc};
-use goble_core::harness::{
-    one_line, subagent_subject, tool_display_name, tool_row, ToolCallStatus, ToolKind,
-};
+use goble_core::harness::{one_line, tool_display_name, tool_row, ToolCallStatus, ToolKind};
 
 /// The prefix the app-owned fold map uses for a folded run, so a group's fold
 /// state never collides with the call that anchors the run.
@@ -1787,6 +1785,29 @@ fn build_work_run_rows(
                 );
             }
         }
+    } else {
+        // A spawned child's Started row is never hidden by the work run's
+        // default fold: starting a subagent is a transcript event the reader
+        // must see without opening the run. Every other member keeps the
+        // run's folded compression.
+        for (index, call) in tool_calls.iter().enumerate() {
+            if sub_agents.contains_key(&call.id) {
+                let (element, _) = single_call_column(
+                    call,
+                    index,
+                    false,
+                    fold,
+                    hover,
+                    sub_agents,
+                    sub_agent_model,
+                    spinner_phase,
+                    animations,
+                    on_action,
+                    app,
+                );
+                column = column.with_child(element);
+            }
+        }
     }
     column.finish()
 }
@@ -1922,15 +1943,17 @@ fn work_run_header(
         if let Some(plan) = plan {
             // The progress is part of the chain header, so it stays readable
             // when the run is collapsed: `Worked for 9m › ◐ 3/4 steps`.
-            row = row.with_child(build_plan_status_mark(plan, app)).with_child(
-                Text::new(plan_progress_label(plan))
-                    .with_font_family(chat_typography::chat_font(app))
-                    .with_font_size(TOOL_ROW_FONT_SIZE)
-                    .with_line_height(TOOL_ROW_LINE_HEIGHT)
-                    .with_weight(FontWeight::Medium)
-                    .with_theme_color(ColorToken::Text, app)
-                    .finish(),
-            );
+            row = row
+                .with_child(build_plan_status_mark(plan, app))
+                .with_child(
+                    Text::new(plan_progress_label(plan))
+                        .with_font_family(chat_typography::chat_font(app))
+                        .with_font_size(TOOL_ROW_FONT_SIZE)
+                        .with_line_height(TOOL_ROW_LINE_HEIGHT)
+                        .with_weight(FontWeight::Medium)
+                        .with_theme_color(ColorToken::Text, app)
+                        .finish(),
+                );
         }
     }
     let row = row.finish();
@@ -2241,32 +2264,35 @@ pub(super) fn build_tool_call_rows(
     column.finish()
 }
 
-/// The operand a live child's row draws: while it runs, the delegation itself
-/// (`running: “<description>”`); once it ends, the description alone, which is
-/// what grok-build's finished row reads.
-fn sub_agent_subject(record: &SubAgentRow) -> String {
-    let description = subagent_subject(&record.description);
-    if record.is_running() {
-        format!("running: {description}")
+/// The title a spawned child's row names after `Started`: the description its
+/// parent gave it, or its type when the description is empty.
+fn sub_agent_title(record: &SubAgentRow) -> String {
+    let description = one_line(&record.description);
+    if description.trim().is_empty() {
+        one_line(&record.subagent_type)
     } else {
         description
     }
 }
 
-/// The dim tail a live child's row draws: what the child is doing while it
-/// runs — `Responding`, and the model it is responding with when the pane knows
-/// one — and its terminal phrase and outcome once it ends.
-fn sub_agent_detail(record: &SubAgentRow, model: &str) -> String {
-    if !record.is_running() {
-        return record.status_line();
+/// The spinner glyph a running child's row draws for `phase`. The frames are
+/// the ones the pane's dock and the turn footer use, so every live mark in the
+/// app turns together.
+fn spinner_frame(phase: f32) -> &'static str {
+    let count = SPINNER_FRAMES.len();
+    let index = (phase.rem_euclid(1.0) * count as f32) as usize;
+    SPINNER_FRAMES[index.min(count - 1)]
+}
+
+/// The status mark an ended child's started row settles into: a check for a
+/// completed child, an x for a failed one and a quiet block for a cancellation.
+fn sub_agent_result_mark(record: &SubAgentRow) -> (&'static str, ColorToken) {
+    match record.status {
+        super::super::chat_content::SubAgentRowStatus::Completed => ("✓", ColorToken::Success),
+        super::super::chat_content::SubAgentRowStatus::Failed => ("✕", ColorToken::Error),
+        super::super::chat_content::SubAgentRowStatus::Cancelled => ("■", ColorToken::Muted),
+        super::super::chat_content::SubAgentRowStatus::Running => ("◐", ColorToken::Warning),
     }
-    let model = model.trim();
-    let doing = if model.is_empty() {
-        "Responding".to_string()
-    } else {
-        format!("Responding ({model})")
-    };
-    format!("· {doing}")
 }
 
 /// A one-line, right-clipped mono line at a fixed height. The expanded command
@@ -2620,41 +2646,39 @@ pub(super) fn tool_call_header(
 /// grok-build's selected sub-agent block opens its takeover.
 fn sub_agent_card(
     record: &SubAgentRow,
-    model: &str,
+    _model: &str,
     spinner_phase: f32,
-    animations: bool,
+    _animations: bool,
     on_action: &Option<Rc<RefCell<dyn FnMut(ChatAction) + 'static>>>,
     app: &crate::elements::AppContext,
 ) -> Box<dyn Element> {
     let running = record.is_running();
-    let _ = record.status_affordance();
-    // DSH's sub-agent row: one 13 / 24 process line in the quiet ink. The
-    // status is stated in the words; no mark or icon leads the row.
+    // The parent transcript's row: `Started <mark> <title>`. While the child
+    // runs the mark is one frame of the shared spinner; once it ends the mark
+    // settles into a check, an x or a quiet block and the row states the
+    // terminal phrase. A click anywhere on the line opens the child's tab.
     let quiet = chat_typography::chat_ink_quiet(app);
-    let detail = sub_agent_detail(record, model);
+    let (mark, mark_token) = if running {
+        (spinner_frame(spinner_phase), ColorToken::Warning)
+    } else {
+        sub_agent_result_mark(record)
+    };
     let mut spans = vec![
-        row_span("Agent ".to_string(), quiet, app),
-        row_span(sub_agent_subject(record), quiet, app),
+        row_span("Started ".to_string(), quiet, app),
+        row_span(mark.to_string(), app.theme.color(mark_token), app),
+        row_span(format!(" {}", sub_agent_title(record)), quiet, app),
     ];
-    if !detail.trim().is_empty() {
-        // A running child's detail already opens with its own `·`; an ended
-        // one's phrase gets one here, so every card reads as one line.
-        let separator = if detail.starts_with('·') {
-            " "
-        } else {
-            " · "
-        };
-        spans.push(row_span(format!("{separator}{detail}"), quiet, app));
+    if !running {
+        spans.push(row_span(
+            format!(" · {}", record.status_phrase()),
+            quiet,
+            app,
+        ));
     }
-    let line = shimmer_if(
-        InlineText::new(spans)
-            .with_font_size(chat_typography::ROW_SIZE)
-            .with_line_height(chat_typography::ROW_LH)
-            .finish(),
-        running,
-        spinner_phase,
-        animations,
-    );
+    let line = InlineText::new(spans)
+        .with_font_size(chat_typography::ROW_SIZE)
+        .with_line_height(chat_typography::ROW_LH)
+        .finish();
     let sm = app.theme.spacing_px(SpacingToken::Sm);
     let mut row = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)

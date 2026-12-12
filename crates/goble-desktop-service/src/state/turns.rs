@@ -153,6 +153,9 @@ impl DesktopState {
             permission_mode.label()
         ));
         let web_search = self.get_web_search_setting();
+        // The Plugins → Subagent limits surface persists these in [app]; the
+        // harness enforces them on every spawn in this turn's tree.
+        let subagent_limits = self.config().subagent_limits();
         // Resolve the harness the turn runs on. `None`/`internal` builds and
         // registers the native goble harness (historical behavior); any other id
         // names an already-registered BYOH harness the daemon drives unchanged.
@@ -183,6 +186,7 @@ impl DesktopState {
                     .with_catalog(self.composer_catalog(provider))
                     .with_permission_mode(permission_mode)
                     .with_web_search(web_search)
+                    .with_subagent_limits(subagent_limits)
                     .with_context_window(self.model_context_window(&model_name))
                     .with_runner(runner)
                     .with_id(hid.clone());

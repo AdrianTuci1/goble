@@ -748,6 +748,8 @@ pub struct AppView {
     pub conversation_width: Option<String>,
     pub context_quota_indicator: Option<bool>,
     pub screen_reader_mode: Option<bool>,
+    pub max_subagent_depth: Option<i64>,
+    pub subagent_parallelism: Option<i64>,
 }
 
 /// `[theme]` as the UI reads it.

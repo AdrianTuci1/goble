@@ -10,7 +10,10 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::elements::chat_content::{ChatAction, ChatMessage, SubAgentRow, ToolDisplayMode};
+use crate::elements::chat_content::{
+    ChatAction, ChatMessage, RunningWorkItem, RunningWorkKind, RunningWorkPanelState, SubAgentRow,
+    ToolDisplayMode,
+};
 use crate::elements::{
     ApprovalMode, AskUserUi, CommandProposalUi, CredentialActionCallback, CredentialEnvironment,
     DiffSummary, Element, LaneEdge, PanelScroll, Point, PopupMenuItem, ScrollState, SelectableText,
@@ -203,6 +206,18 @@ pub struct ChatView {
     /// Fork the conversation into a new one. `None` on a surface that cannot
     /// (a mock/dev transcript with no store behind it).
     on_fork: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
+    /// The live tasks and subagents the closing footer counts and lists, and
+    /// the app-owned flag that keeps the hover popover open across the rebuild.
+    running_work: Vec<RunningWorkItem>,
+    running_work_open: Rc<RefCell<bool>>,
+    /// Stops the work item the popover's card names, carrying its kind and id.
+    on_stop_running_work: Option<Rc<RefCell<dyn FnMut(RunningWorkKind, String) + 'static>>>,
+    /// Opens the work item the popover's card names, carrying its kind and id.
+    on_open_running_work: Option<Rc<RefCell<dyn FnMut(RunningWorkKind, String) + 'static>>>,
+    /// The panel the summary queued for the frame's last layer and its painted
+    /// rect, shared with this view so a press on a card reaches the card before
+    /// the transcript behind it.
+    running_work_overlay: Rc<RefCell<RunningWorkPanelState>>,
     composer_focused: bool,
     /// Whether this pane belongs to the floating mini composer state: the host
     /// sets it while the side panel is at full width and this pane is the
@@ -477,6 +492,11 @@ impl ChatView {
             usage_context_window: None,
             usage_open: Rc::new(RefCell::new(false)),
             on_fork: None,
+            running_work: Vec::new(),
+            running_work_open: Rc::new(RefCell::new(false)),
+            on_stop_running_work: None,
+            on_open_running_work: None,
+            running_work_overlay: Rc::new(RefCell::new(RunningWorkPanelState::default())),
             composer_focused: false,
             mini_composer: false,
             composer_compact_rest: false,

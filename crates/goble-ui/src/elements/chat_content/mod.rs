@@ -37,9 +37,10 @@ pub use fragment::{ChatFragment, ChatFragmentKind, ListItem};
 pub use message::{ChatAction, ChatMessage, ChatRole};
 pub use plan::{ChatPlan, PlanStep, PlanStepStatus, PLAN_ARTIFACT_PREFIX};
 pub use running_work::{
-    summary_label, RunningWorkItem, RunningWorkKind, RunningWorkPanelState, RunningWorkSummary,
+    summary_label, RunningWorkItem, RunningWorkKind, RunningWorkPanelState, RunningWorkStatus,
+    RunningWorkSummary,
 };
-pub use sub_agent::{format_elapsed, SubAgentRow, SubAgentRowStatus};
+pub use sub_agent::{format_elapsed, SubAgentRow, SubAgentRowStatus, SubAgentStatusCircle};
 pub use sub_agent_panel::SubAgentPanel;
 pub use tool_call::{tool_fold_key, ToolCall, ToolDisplayMode};
 pub use work_dock::{WorkDock, WorkGroup, WorkRow, WorkSection};

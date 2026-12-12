@@ -246,7 +246,9 @@ pub fn build_agent_chat(
     // conversation, not its own: the child's transcript under a title naming the
     // child, and no composer of the parent's.
     if let Some(child) = session.sub_agent_view.clone() {
-        return build_sub_agent_child_view(app, state, actions, pane_id, active, &session, &child);
+        return build_sub_agent_child_view(
+            app, state, actions, pane_id, active, &session, &child, true,
+        );
     }
 
     // The bar names the conversation this pane talks to, or the placeholder
@@ -362,9 +364,27 @@ pub fn build_agent_chat(
             (stop.borrow_mut())(pane_id, goble_ui::RunningWorkKind::Task, call_id)
         }))
     };
+    // The live-work summary's cards carry only the item's kind and id, so the
+    // pane id is baked in here, as the transcript's own sub-agent rows do.
+    let on_stop_running_work: Rc<RefCell<dyn FnMut(goble_ui::RunningWorkKind, String)>> = {
+        let stop = actions.on_stop_running_work.clone();
+        Rc::new(RefCell::new(
+            move |kind: goble_ui::RunningWorkKind, id: String| {
+                (stop.borrow_mut())(pane_id, kind, id);
+            },
+        ))
+    };
+    let on_open_running_work: Rc<RefCell<dyn FnMut(goble_ui::RunningWorkKind, String)>> = {
+        let open = actions.on_open_running_work.clone();
+        Rc::new(RefCell::new(
+            move |kind: goble_ui::RunningWorkKind, id: String| {
+                (open.borrow_mut())(pane_id, kind, id);
+            },
+        ))
+    };
     // No tasks/sub-agents strip in the chat panel header: work items live in
     // the side panel's rail/Overview and in the live "Working for …" transcript
-    // row/tool chain. 1385 removed the legacy closing summary row.
+    // row/tool chain.
     let work_dock: Option<Box<dyn Element>> = None;
     let on_select_harness = actions.on_select_harness.clone();
     let on_select_dir = actions.on_select_dir.clone();
@@ -656,6 +676,13 @@ pub fn build_agent_chat(
         .with_animations(!state.reduce_motion)
         // The pane's work dock: drawn under the header, above the transcript.
         .with_work_dock(work_dock)
+        // The closing summary of live tasks/subagents, its app-owned hover
+        // popover, and the controls that stop or open each entry. The list is
+        // empty once everything settles, which drops the row entirely.
+        .with_running_work(session.running_work.clone())
+        .with_running_work_open(session.running_work_open.clone())
+        .with_on_stop_running_work(on_stop_running_work)
+        .with_on_open_running_work(on_open_running_work)
         // A link inside a paragraph dispatches `ChatAction::OpenUrl`; a
         // sub-agent card's controls enter and stop the child this pane spawned.
         .with_on_action(chat_action_relay(

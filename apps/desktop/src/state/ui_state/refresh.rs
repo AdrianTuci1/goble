@@ -452,7 +452,10 @@ impl UiState {
         if index >= self.side_tabs.len() {
             return;
         }
-        self.side_tabs.remove(index);
+        let removed = self.side_tabs.remove(index);
+        if removed == super::SideTabKind::SubAgent {
+            self.side_sub_agent_view = None;
+        }
         if self.side_tabs.is_empty() {
             self.active_side_tab = 0;
             self.prune_preview_tabs();
@@ -550,6 +553,8 @@ impl UiState {
             right_sidebar_open: false,
             fullscreen: false,
             sub_agent_views: HashMap::new(),
+            side_sub_agent_view: None,
+            side_sub_agent_scroll: Rc::new(RefCell::new(ScrollState::following())),
             work_dock_open: Rc::new(RefCell::new(HashMap::new())),
             work_dock_show_all: Rc::new(RefCell::new(HashMap::new())),
             maximized_pane: None,
@@ -1747,6 +1752,7 @@ impl UiState {
                 view.refresh(row, desktop);
             }
         }
+        self.refresh_side_sub_agent_view(desktop);
         self.sync_active_view();
     }
 }

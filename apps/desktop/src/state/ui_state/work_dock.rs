@@ -3,9 +3,7 @@ use super::*;
 
 use goble_core::harness::is_hidden_tool;
 use goble_ui::elements::chat_content::format_elapsed;
-use goble_ui::{
-    RunningWorkItem, RunningWorkKind, WorkGroup, WorkRow, WorkSection,
-};
+use goble_ui::{RunningWorkItem, RunningWorkKind, WorkGroup, WorkRow, WorkSection};
 
 /// The pane's work dock, as the groups an agent pane draws under its header.
 ///
@@ -106,7 +104,11 @@ impl UiState {
                         RunningWorkKind::SubAgent => "Waiting for response…".to_string(),
                     },
                 };
-                items.push(RunningWorkItem::new(row.id, kind, row.description, status));
+                let mut item = RunningWorkItem::new(row.id, kind, row.description, status);
+                if let Some(elapsed) = row.elapsed {
+                    item = item.with_elapsed(elapsed);
+                }
+                items.push(item);
             }
         }
         // The grammar names tasks before subagents (`1 task and 1 subagent`),
@@ -155,7 +157,7 @@ impl UiState {
                     row = row.with_activity(format!("phase {phase}"));
                 }
                 if let Some(elapsed) = run.live_elapsed() {
-                    row = row.with_meta(format_elapsed(elapsed));
+                    row = row.with_meta(format_elapsed(elapsed)).with_elapsed(elapsed);
                 }
                 row
             })
@@ -172,7 +174,8 @@ impl UiState {
                 let mut row = WorkRow::new(record.child_id.clone(), "Subagent", record.description)
                     .spinning(running)
                     .openable(!record.child_id.is_empty())
-                    .with_meta(format_elapsed(record.elapsed));
+                    .with_meta(format_elapsed(record.elapsed))
+                    .with_elapsed(record.elapsed);
                 if running && !record.activity.is_empty() {
                     row = row.with_activity(record.activity);
                 }
@@ -231,7 +234,8 @@ impl UiState {
                 };
                 let mut row = WorkRow::new(call.id.clone(), kind, description).spinning(true);
                 if let Some(started) = rt.in_flight_since.get(&call.id) {
-                    row = row.with_meta(format_elapsed(started.elapsed()));
+                    let elapsed = started.elapsed();
+                    row = row.with_meta(format_elapsed(elapsed)).with_elapsed(elapsed);
                 }
                 row
             })

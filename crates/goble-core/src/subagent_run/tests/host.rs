@@ -20,9 +20,15 @@ async fn a_spawn_at_the_depth_limit_is_refused_and_the_tool_is_withheld() {
 
     // The tool going away is the bound: at the limit the child's list has
     // no spawn_subagent; one level below it does.
-    let at_limit = child_tool_definitions(MAX_SUBAGENT_DEPTH, &store, &mcp_manager);
+    let at_limit =
+        child_tool_definitions(MAX_SUBAGENT_DEPTH, MAX_SUBAGENT_DEPTH, &store, &mcp_manager);
     assert!(!at_limit.iter().any(|t| t.name == SPAWN_SUBAGENT_TOOL));
-    let below = child_tool_definitions(MAX_SUBAGENT_DEPTH - 1, &store, &mcp_manager);
+    let below = child_tool_definitions(
+        MAX_SUBAGENT_DEPTH - 1,
+        MAX_SUBAGENT_DEPTH,
+        &store,
+        &mcp_manager,
+    );
     assert!(below.iter().any(|t| t.name == SPAWN_SUBAGENT_TOOL));
 
     // And a call made anyway at the limit is refused before any child row,
@@ -182,4 +188,92 @@ async fn a_background_spawn_through_a_turn_ends_the_turn_while_the_child_is_park
             if output == "parked answer"),
         "{done:?}"
     );
+}
+
+#[tokio::test]
+async fn the_parallelism_limit_refuses_a_second_live_child() {
+    let store = Store::open_in_memory().unwrap();
+    let workspace = tempfile::TempDir::new().unwrap();
+    let parent_chat = parent_chat(&store);
+    // Both children park on their own gate: the first stays live while the
+    // second spawn is attempted, which is exactly the limit's premise.
+    let (llm, _gates) = GateProvider::gated(&["first routine", "second routine"]);
+    let mut host = host_for(&store, workspace.path(), llm);
+    host.max_parallel = 1;
+
+    spawn_through_tool(
+        &host,
+        &store,
+        workspace.path(),
+        &parent_chat,
+        background_args("first routine"),
+    )
+    .await
+    .expect("the first child fits the limit");
+    assert_eq!(host.registry.running_count(), 1);
+
+    let error = spawn_through_tool(
+        &host,
+        &store,
+        workspace.path(),
+        &parent_chat,
+        background_args("second routine"),
+    )
+    .await
+    .expect_err("the second live child is refused");
+    let message = error.to_string();
+    assert!(message.contains("parallelism limit"), "{message}");
+    assert!(
+        message.contains("limit 1"),
+        "the refusal names the applied limit: {message}"
+    );
+    assert_eq!(
+        host.registry.running_count(),
+        1,
+        "the refused spawn added no live child"
+    );
+    assert_eq!(
+        store.list_child_chats().unwrap().len(),
+        1,
+        "the refused spawn opened no child chat"
+    );
+}
+
+#[tokio::test]
+async fn the_configured_depth_limit_withholds_and_refuses_the_tool() {
+    let store = Store::open_in_memory().unwrap();
+    let workspace = tempfile::TempDir::new().unwrap();
+    let parent_chat = parent_chat(&store);
+    let llm = ScriptedProvider::scripted(Vec::new(), completion("", vec![]));
+    let mcp_manager = McpManager::new();
+    let mut host = host_for(&store, workspace.path(), llm);
+    host.max_depth = 1;
+
+    let depth_one = child_tool_definitions(1, host.max_depth, &store, &mcp_manager);
+    assert!(
+        !depth_one.iter().any(|t| t.name == SPAWN_SUBAGENT_TOOL),
+        "a child at the configured depth has no spawn tool"
+    );
+    let depth_zero = child_tool_definitions(0, host.max_depth, &store, &mcp_manager);
+    assert!(
+        depth_zero.iter().any(|t| t.name == SPAWN_SUBAGENT_TOOL),
+        "the main agent keeps its spawn tool"
+    );
+
+    let call = tool_call("tc-nested", SPAWN_SUBAGENT_TOOL, spawn_args("grandchild"));
+    let error = execute_tool_call(
+        &store,
+        &MockCommandRunner,
+        None,
+        &mcp_manager,
+        workspace.path(),
+        workspace.path(),
+        &call,
+        &WebSearchConfig::default(),
+        &turn_with(&host, &parent_chat, 1),
+    )
+    .await
+    .expect_err("a spawn at the configured depth is refused");
+    assert!(error.to_string().contains("limit 1"), "{error}");
+    assert_eq!(store.list_chats().unwrap().len(), 1);
 }

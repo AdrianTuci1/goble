@@ -25,6 +25,7 @@ mod cards;
 mod image;
 mod interaction;
 mod markdown;
+mod parent_message;
 mod pill;
 mod sub_agent;
 mod table_scroll;

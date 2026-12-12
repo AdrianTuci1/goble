@@ -2750,18 +2750,40 @@ impl ChatView {
                 if let Some(callback) = self.on_delete_queued.clone() {
                     card = card.with_on_delete(move |index| (callback.borrow_mut())(index));
                 }
-                column = column.with_child(
-                    Padding::new(
-                        card.finish(),
-                        EdgeInsets::new(
-                            crate::elements::COMPOSER_CARD_GUTTER,
-                            0.0,
-                            crate::elements::COMPOSER_CARD_GUTTER,
-                            0.0,
-                        ),
-                    )
-                    .finish(),
-                );
+                // The main input's unfocused resting state is a centred pill
+                // (at most 420 pt), not the pane-wide card. The queue follows
+                // that width so the two surfaces still share their edges;
+                // every other state keeps the composer card's side gutter.
+                let compact_rest = self.composer_compact_rest
+                    && !self.composer_focused
+                    && !waiting
+                    && self.composer_value.borrow().is_empty()
+                    && self.composer_attachments.is_empty();
+                if compact_rest {
+                    let card = ConstrainedBox::new(card.finish())
+                        .with_width(crate::elements::chat_composer::COMPACT_COMPOSER_MAX_PILL_WIDTH)
+                        .finish();
+                    column = column.with_child(
+                        Flex::row()
+                            .with_main_axis_size(MainAxisSize::Max)
+                            .with_main_axis_alignment(MainAxisAlignment::Center)
+                            .with_child(card)
+                            .finish(),
+                    );
+                } else {
+                    column = column.with_child(
+                        Padding::new(
+                            card.finish(),
+                            EdgeInsets::new(
+                                crate::elements::COMPOSER_CARD_GUTTER,
+                                0.0,
+                                crate::elements::COMPOSER_CARD_GUTTER,
+                                0.0,
+                            ),
+                        )
+                        .finish(),
+                    );
+                }
             }
             // No rule between the content and the card: the floating rich
             // input is the pane's bottom surface and the content simply ends

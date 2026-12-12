@@ -77,8 +77,18 @@ impl RootView {
                     // automatically now that the turn finished (warp-new model).
                     // The queue's head goes first; the rows behind it stay in
                     // order for the turns that follow.
-                    let queued = state.take_next_queued_prompt(pane_id);
-                    if let (Some(prompt), Some(conv)) = (queued, conv) {
+                    let Some(prompt) = state.take_next_queued_prompt(pane_id) else {
+                        state.sync_active_view();
+                        continue;
+                    };
+                    let Some(conv) = conv else {
+                        // No conversation to run on: put the head back instead
+                        // of dropping the user's words.
+                        state.restore_queued_prompt(pane_id, 0, prompt);
+                        state.sync_active_view();
+                        continue;
+                    };
+                    {
                         let model = if state.selected_model.trim().is_empty() {
                             state.settings_llm_model.clone()
                         } else {

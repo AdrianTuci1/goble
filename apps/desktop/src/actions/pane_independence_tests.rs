@@ -1867,8 +1867,9 @@ fn while_a_turn_runs_attachments_ride_the_queued_prompt() {
 
     let queued = state
         .borrow()
-        .queued_prompt
-        .clone()
+        .pane_runtime
+        .get(&1)
+        .and_then(|rt| rt.queued_prompts.first().cloned())
         .expect("the submit queued a prompt");
     assert!(queued.contains("next"), "the text is queued: {queued}");
     assert!(
@@ -1879,6 +1880,146 @@ fn while_a_turn_runs_attachments_ride_the_queued_prompt() {
         state.borrow().pane_attachments(1).is_empty(),
         "the queued submission spends the chips"
     );
+}
+
+/// Submissions made while the turn runs join one ordered queue; the second
+/// Enter on the empty composer flushes its head, and the rows behind it keep
+/// their order for the next finish.
+#[test]
+fn messages_sent_while_busy_queue_in_order_and_double_enter_flushes_the_head() {
+    let (desktop, _dir) = desktop_state();
+    let chat_id = desktop
+        .create_chat("Initial", None, None)
+        .expect("create chat");
+    let (state, actions, _media) = build(&desktop);
+    let runtime = configured(&state);
+    let _guard = runtime.enter();
+    let pane_id = state.borrow().active_pane_id;
+    state
+        .borrow_mut()
+        .bind_active_pane_conversation(chat_id, Some(&desktop));
+    state
+        .borrow_mut()
+        .pane_runtime
+        .entry(pane_id)
+        .or_default()
+        .busy = true;
+
+    for text in ["one", "two", "three"] {
+        (actions.on_send_message.borrow_mut())(text.to_string());
+    }
+    assert_eq!(
+        state
+            .borrow()
+            .pane_runtime
+            .get(&pane_id)
+            .map(|rt| rt.queued_prompts.clone())
+            .unwrap_or_default(),
+        vec!["one", "two", "three"],
+        "the queue keeps submission order"
+    );
+
+    // Single Enter queued only; the empty second Enter is the send-now flush.
+    (actions.on_send_message.borrow_mut())(String::new());
+    assert_eq!(
+        state
+            .borrow()
+            .pane_runtime
+            .get(&pane_id)
+            .map(|rt| rt.queued_prompts.clone())
+            .unwrap_or_default(),
+        vec!["two", "three"],
+        "double-Enter sends the head and leaves the rest queued"
+    );
+}
+
+/// Edit takes the row's words back into the composer and drops that row;
+/// delete removes only its row; send-now starts the chosen row immediately
+/// while the rows behind it stay queued in order.
+#[test]
+fn queued_rows_edit_delete_and_send_now_keep_the_remaining_order() {
+    let (desktop, _dir) = desktop_state();
+    let chat_id = desktop
+        .create_chat("Initial", None, None)
+        .expect("create chat");
+    let (state, actions, _media) = build(&desktop);
+    let runtime = configured(&state);
+    let _guard = runtime.enter();
+    let pane_id = state.borrow().active_pane_id;
+    state
+        .borrow_mut()
+        .bind_active_pane_conversation(chat_id, Some(&desktop));
+    state
+        .borrow_mut()
+        .pane_runtime
+        .entry(pane_id)
+        .or_default()
+        .busy = true;
+    for text in ["one", "two", "three"] {
+        (actions.on_send_message.borrow_mut())(text.to_string());
+    }
+
+    (actions.on_edit_queued.borrow_mut())(pane_id, 1);
+    {
+        let s = state.borrow();
+        assert_eq!(
+            s.pane_runtime
+                .get(&pane_id)
+                .map(|rt| rt.queued_prompts.clone())
+                .unwrap_or_default(),
+            vec!["one", "three"],
+            "the edited row is gone from the queue"
+        );
+        assert_eq!(
+            s.pane_sessions
+                .get(&pane_id)
+                .map(|session| session.draft.as_str()),
+            Some("two"),
+            "the edited words are back in the composer"
+        );
+    }
+
+    (actions.on_delete_queued.borrow_mut())(pane_id, 0);
+    assert_eq!(
+        state
+            .borrow()
+            .pane_runtime
+            .get(&pane_id)
+            .map(|rt| rt.queued_prompts.clone())
+            .unwrap_or_default(),
+        vec!["three"]
+    );
+
+    state.borrow_mut().queue_prompt(pane_id, "four".to_string());
+    (actions.on_send_queued.borrow_mut())(pane_id, 1);
+    assert_eq!(
+        state
+            .borrow()
+            .pane_runtime
+            .get(&pane_id)
+            .map(|rt| rt.queued_prompts.clone())
+            .unwrap_or_default(),
+        vec!["three"],
+        "send-now removes only the row it was asked for"
+    );
+}
+
+/// The card's fold is keyed by conversation: folding one leaves another open,
+/// and the pane's snapshot carries the conversation's own fold.
+#[test]
+fn the_queued_card_fold_is_per_conversation() {
+    let (desktop, _dir) = desktop_state();
+    let (state, _actions, _media) = build(&desktop);
+    let first = desktop.create_chat("First", None, None).expect("chat");
+    let second = desktop.create_chat("Second", None, None).expect("chat");
+    {
+        let mut s = state.borrow_mut();
+        s.toggle_queued_messages_collapsed(&first);
+        assert!(s.queued_messages_collapsed(&first));
+        assert!(!s.queued_messages_collapsed(&second));
+        s.toggle_queued_messages_collapsed(&first);
+        assert!(!s.queued_messages_collapsed(&first));
+    }
 }
 
 /// The side panel's Agent tab is a conversation of its own: its draft and its

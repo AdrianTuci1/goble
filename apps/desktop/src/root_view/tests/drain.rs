@@ -253,3 +253,49 @@ fn chat_events_follow_the_pane_that_started_the_turn_after_focus_moves() {
         "and both name A's conversation"
     );
 }
+
+/// A turn finishing sends the queue's head automatically, in order: the next
+/// row stays queued for the turn that just started, and the card's count drops.
+#[test]
+fn a_finished_turn_starts_the_queues_head_and_keeps_the_rest_in_order() {
+    let (moved, bus, _dir) = root_with_bus();
+    let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
+    let _guard = runtime.enter();
+    let mut root = moved;
+    let desktop = root.desktop.clone().expect("the root has a desktop");
+    let conversation = desktop
+        .create_chat("Queued", None, None)
+        .expect("create chat");
+    {
+        let state = root.state_rc();
+        let mut s = state.borrow_mut();
+        s.settings_llm_provider = "mock".to_string();
+        s.settings_llm_api_key = "test-key".to_string();
+        s.pane_sessions
+            .get_mut(&1)
+            .expect("the default pane session exists")
+            .conversation_id = conversation.clone();
+        s.pane_runtime.entry(1).or_default().queued_prompts = vec![
+            "first queued".to_string(),
+            "second queued".to_string(),
+            "third queued".to_string(),
+        ];
+    }
+
+    bus.emit(
+        "chat:turn_finished",
+        serde_json::json!({ "chat_id": conversation, "status": "success" }),
+    );
+    root.drain_events();
+
+    let state = root.state_rc();
+    let s = state.borrow();
+    assert_eq!(
+        s.pane_runtime
+            .get(&1)
+            .map(|rt| rt.queued_prompts.clone())
+            .unwrap_or_default(),
+        vec!["second queued", "third queued"],
+        "the head was sent and the remaining rows kept their order"
+    );
+}

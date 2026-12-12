@@ -580,66 +580,275 @@ fn the_work_dock_sits_under_the_header_and_above_the_transcript() {
 }
 
 #[test]
-fn chat_view_renders_the_queued_prompt_as_a_borderless_band() {
+fn the_queued_messages_card_sits_above_the_composer_at_the_composer_width() {
     use crate::render::RenderCommand;
-    use crate::test_util::{command_counts, render_element};
+    use crate::test_util::render_element;
 
     let app = AppContext::default();
-    // A message keeps the view on the transcript branch: the queued prompt
-    // only appears alongside a conversation.
     let messages = vec![ChatMessage::new(
         ChatRole::Assistant,
         vec![ChatFragment::text("working…")],
     )];
     let mut view = ChatView::new()
         .with_messages(messages)
-        .with_queued_prompt(Some("run the tests".to_string()))
+        .with_queued_messages(vec!["run the tests".to_string()])
         .finish();
     let commands = render_element(&mut view, vec2f(600.0, 800.0), &app);
-    let counts = command_counts(&commands);
-    assert!(
-        counts.draw_text > 0,
-        "the queued prompt should render its label and text"
-    );
-    // The composer is borderless (owner feedback), so the pane draws no
-    // outline at all; the queued prompt is a flat band rather than a card, so
-    // the only rounded surfaces in the pane are the composer's own card and
-    // input segment — the queued prompt adds none of its own.
-    let outlines = commands
-        .iter()
-        .filter(|command| matches!(command, RenderCommand::StrokeRect { .. }))
-        .count();
-    assert_eq!(
-        outlines, 0,
-        "the borderless composer and the queued band draw no outline"
-    );
-    let rounded: Vec<f32> = commands
+    let texts: Vec<&str> = commands
         .iter()
         .filter_map(|command| match command {
-            RenderCommand::FillRect { corner_radius, .. } if *corner_radius > 0.0 => {
-                Some(*corner_radius)
-            }
+            RenderCommand::DrawText { text, .. } => Some(text.as_str()),
             _ => None,
         })
         .collect();
-    // The composer's own rounded surfaces: the card and its input segment.
-    // The rich input draws no send control any more (the owner removed the
-    // circular send button), and nothing else in this pane is rounded.
-    let composer_radii = [
-        crate::elements::COMPOSER_CARD_RADIUS,
-        crate::elements::COMPOSER_INPUT_RADIUS,
-    ];
-    assert_eq!(
-        rounded.len(),
-        composer_radii.len(),
-        "only the composer's card and input segment are rounded; the queued prompt paints no card of its own: {rounded:?}"
-    );
+    for text in [
+        "Queued Messages",
+        "Sends after agent finishes working",
+        "1",
+        "run the tests",
+    ] {
+        assert!(
+            texts.iter().any(|drawn| *drawn == text),
+            "the card draws {text:?}: {texts:?}"
+        );
+    }
+
+    // The card's own border is the one outline in the pane (the composer is
+    // borderless), and its fill is the rounded card shape.
+    let card = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::StrokeRect { rect, width, .. } if *width <= 1.5 => Some(*rect),
+            _ => None,
+        })
+        .expect("the queued card draws its hairline border");
     assert!(
-        composer_radii
-            .iter()
-            .all(|wanted| rounded.iter().any(|radius| (radius - wanted).abs() < 0.01)),
-        "the rounded surfaces are the composer's own: {rounded:?}"
+        commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::FillRect { rect, corner_radius, .. }
+                if rect == &card && (*corner_radius - crate::elements::COMPOSER_CARD_RADIUS).abs() < 0.01
+        )),
+        "the card's fill is the composer card's radius"
     );
+
+    // The card and the composer card share their left and right edges: the
+    // card is inset by the composer's own gutter, not a differently sized sheet.
+    let composer = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::FillRect {
+                rect,
+                corner_radius,
+                ..
+            } if (*corner_radius - crate::elements::COMPOSER_CARD_RADIUS).abs() < 0.01
+                && rect.min_y() > card.max_y() =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .expect("the composer card below the queue");
+    assert!(
+        (composer.min_x() - card.min_x()).abs() < 0.5
+            && (composer.width() - card.width()).abs() < 0.5,
+        "the queue card matches the composer's width: card {card:?}, composer {composer:?}"
+    );
+}
+
+/// A collapsed card keeps the header (and count) and hides every prompt row;
+/// the fold is the caller's flag, so a rebuild with the same flag stays folded.
+#[test]
+fn the_queued_messages_card_folds_to_its_header() {
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+
+    let app = AppContext::default();
+    let messages = vec![ChatMessage::new(
+        ChatRole::Assistant,
+        vec![ChatFragment::text("working…")],
+    )];
+    let mut view = ChatView::new()
+        .with_messages(messages)
+        .with_queued_messages(vec!["run the tests".to_string()])
+        .with_queued_messages_collapsed(true)
+        .finish();
+    let commands = render_element(&mut view, vec2f(600.0, 800.0), &app);
+    let texts: Vec<&str> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(texts.iter().any(|text| *text == "Queued Messages"));
+    assert!(texts.iter().any(|text| *text == "1"));
+    assert!(texts
+        .iter()
+        .any(|text| *text == "Sends after agent finishes working"));
+    assert!(
+        !texts.iter().any(|text| *text == "run the tests"),
+        "the folded card hides its prompt rows: {texts:?}"
+    );
+}
+
+/// The pointer's row reveals the three trailing controls; they are laid out in
+/// the reserved action column instead of over the prompt's text.
+#[test]
+fn hovering_a_queued_row_reveals_its_three_actions() {
+    use crate::elements::EventContext;
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+
+    let app = AppContext::default();
+    let hover = Rc::new(RefCell::new(None));
+    let focus = Rc::new(RefCell::new(None));
+    let messages = vec![ChatMessage::new(
+        ChatRole::Assistant,
+        vec![ChatFragment::text("working…")],
+    )];
+    let mut view = ChatView::new()
+        .with_messages(messages)
+        .with_queued_messages(vec![
+            "run the tests".to_string(),
+            "then the linter".to_string(),
+        ])
+        .with_queued_messages_interaction(Rc::clone(&hover), Rc::clone(&focus))
+        .finish();
+    let first = render_element(&mut view, vec2f(600.0, 800.0), &app);
+    let row_text = first
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. } if text == "run the tests" => {
+                Some(*origin)
+            }
+            _ => None,
+        })
+        .expect("the first queued row draws its text");
+    let _ = view.dispatch_event(
+        &DispatchedEvent::MouseMove {
+            position: row_text + vec2f(4.0, 3.0),
+        },
+        &mut EventContext::default(),
+        &app,
+    );
+    assert_eq!(*hover.borrow(), Some(0), "the pointer names the first row");
+    let revealed = render_element(&mut view, vec2f(600.0, 800.0), &app);
+    let icons: Vec<String> = revealed
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawIcon { name, .. } => Some(name.clone()),
+            _ => None,
+        })
+        .collect();
+    for icon in ["arrow-up", "pencil", "trash-02"] {
+        assert!(
+            icons.iter().any(|name| name == icon),
+            "the hovered row reveals {icon:?}: {icons:?}"
+        );
+    }
+}
+
+/// The row controls answer the pointer with their own row index, and the
+/// keyboard can send / edit / delete the focused row as well.
+#[test]
+fn the_queued_row_controls_report_their_row_and_answer_the_keyboard() {
+    use crate::elements::EventContext;
+    use crate::event::ModifiersState;
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+
+    let app = AppContext::default();
+    let hover = Rc::new(RefCell::new(Some(1)));
+    let focus = Rc::new(RefCell::new(None));
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let edited = Rc::new(RefCell::new(Vec::new()));
+    let deleted = Rc::new(RefCell::new(Vec::new()));
+    let messages = vec![ChatMessage::new(
+        ChatRole::Assistant,
+        vec![ChatFragment::text("working…")],
+    )];
+    let with_callbacks = |view: ChatView| {
+        let s = Rc::clone(&sent);
+        let e = Rc::clone(&edited);
+        let d = Rc::clone(&deleted);
+        view.with_on_send_queued(move |index| s.borrow_mut().push(index))
+            .with_on_edit_queued(move |index| e.borrow_mut().push(index))
+            .with_on_delete_queued(move |index| d.borrow_mut().push(index))
+    };
+    let mut view = with_callbacks(
+        ChatView::new()
+            .with_messages(messages.clone())
+            .with_queued_messages(vec![
+                "run the tests".to_string(),
+                "then the linter".to_string(),
+            ])
+            .with_composer_focused(true)
+            .with_queued_messages_interaction(Rc::clone(&hover), Rc::clone(&focus)),
+    )
+    .finish();
+    let commands = render_element(&mut view, vec2f(600.0, 800.0), &app);
+    let icon_at = |name: &str| {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawIcon {
+                    name: drawn,
+                    origin,
+                    ..
+                } if *drawn == name => Some(*origin + vec2f(7.0, 7.0)),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the hovered row draws {name:?}"))
+    };
+    let click = |view: &mut Box<dyn Element>, at: Vector2F| {
+        let mut ctx = EventContext::default();
+        let _ = view.dispatch_event(
+            &DispatchedEvent::MouseDown {
+                position: at,
+                button: 0,
+            },
+            &mut ctx,
+            &app,
+        );
+        let _ = view.dispatch_event(
+            &DispatchedEvent::MouseUp {
+                position: at,
+                button: 0,
+            },
+            &mut ctx,
+            &app,
+        );
+    };
+    click(&mut view, icon_at("arrow-up"));
+    assert_eq!(
+        sent.borrow().as_slice(),
+        &[1],
+        "the send control names the row it belongs to"
+    );
+    click(&mut view, icon_at("pencil"));
+    assert_eq!(edited.borrow().as_slice(), &[1]);
+    click(&mut view, icon_at("trash-02"));
+    assert_eq!(deleted.borrow().as_slice(), &[1]);
+
+    // Keyboard: the focused row answers Enter / E / Delete, and each action
+    // takes the queue's focus away so the composer can own the keyboard again.
+    let key = |key: &str| DispatchedEvent::KeyDown {
+        key: key.to_string(),
+        modifiers: ModifiersState::none(),
+    };
+    let mut ctx = EventContext::default();
+    for pressed in ["Enter", "e", "Delete"] {
+        *focus.borrow_mut() = Some(1);
+        assert!(
+            view.dispatch_event(&key(pressed), &mut ctx, &app),
+            "the queued row consumes {pressed:?}"
+        );
+        assert_eq!(
+            *focus.borrow(),
+            None,
+            "the row action releases the queue focus after {pressed:?}"
+        );
+    }
 }
 
 /// `e` advances every tool call in the transcript through
@@ -1014,7 +1223,7 @@ fn the_agent_transcript_paints_no_pill() {
             "Which environment?",
             vec!["staging".to_string(), "production".to_string()],
         )))
-        .with_queued_prompt(Some("then run the linter".to_string()))
+        .with_queued_messages(vec!["then run the linter".to_string()])
         .with_turn_status(TurnStatus::still_running(vec![WorkKindCount {
             kind: WorkKind::Execution,
             count: 1,
@@ -5088,7 +5297,7 @@ fn the_notice_surfaces_draw_dsh_type() {
     )];
     let mut view = ChatView::new()
         .with_messages(messages)
-        .with_queued_prompt(Some("run the tests".to_string()))
+        .with_queued_messages(vec!["run the tests".to_string()])
         .with_turn_error(Some("Incorrect API key provided".to_string()))
         .with_usage(TokenUsage {
             input: 400,
@@ -5118,19 +5327,22 @@ fn the_notice_surfaces_draw_dsh_type() {
             .unwrap_or_else(|| panic!("the run {prefix:?} is drawn"))
     };
 
-    // The queued prompt: DSH's user-message type over the quiet label.
+    // The queued card: a 13 px row, a 13 px header and the 12 px sends-after
+    // line. The card's own ink is the text colour, its explanation muted.
     let prompt = run("run the tests");
-    assert_eq!(prompt.0, 14.0, "the queued prompt is the 14 px user line");
+    assert_eq!(prompt.0, 13.0, "the queued row is the process tier");
     assert!(
-        (prompt.1 - chat_typography::USER_LH).abs() < 1e-5,
-        "the queued prompt sits on the 22 px user line, got {}",
+        (prompt.1 - 1.35).abs() < 1e-5,
+        "the queued row is a single 13 / 18 line, got {}",
         prompt.1
     );
     assert_eq!(prompt.2, app.theme.color(ColorToken::Text));
-    let pending = run("Pending message");
-    assert_eq!(pending.0, 13.0, "the queued header is the process tier");
-    assert!((pending.1 - chat_typography::ROW_LH).abs() < 1e-5);
-    assert_eq!(pending.2, app.theme.color(ColorToken::Muted));
+    let header = run("Queued Messages");
+    assert_eq!(header.0, 13.0, "the queued header is the process tier");
+    assert_eq!(header.2, app.theme.color(ColorToken::Text));
+    let explanation = run("Sends after agent finishes working");
+    assert_eq!(explanation.0, 12.0);
+    assert_eq!(explanation.2, app.theme.color(ColorToken::Muted));
 
     // The failed turn: 13 / 20 semibold error title, 13 / 20 quiet reason.
     let title = run("Agent turn failed");
@@ -6788,7 +7000,7 @@ fn the_context_row_is_only_drawn_while_the_conversation_is_empty() {
             .with_composer_branch_label("main")
             .with_composer_model_label("DeepSeek Flash")
             .with_composer_value("keep this draft")
-            .with_queued_prompt(Some("queued follow-up".to_string()))
+            .with_queued_messages(vec!["queued follow-up".to_string()])
             .with_composer_on_attach(|| {})
             .finish()
     };

@@ -191,6 +191,7 @@ impl QueuedMessagesCard {
         let header = super::HoverRow::new(header.finish())
             .with_fill_width()
             .with_corner_radius(ROW_RADIUS)
+            .with_hover_token(ColorToken::Selected)
             .with_on_click(toggle)
             .finish();
 
@@ -207,9 +208,7 @@ impl QueuedMessagesCard {
 
         Container::new(body.finish())
             .with_background(Fill::Solid(app.theme.color(ColorToken::SurfaceRaised)))
-            .with_border(
-                Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)),
-            )
+            .with_border(Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)))
             .with_corner_radius(COMPOSER_CARD_RADIUS)
             .with_padding(EdgeInsets::new(PAD_X, PAD_Y, PAD_X, PAD_Y))
             .finish()
@@ -225,7 +224,7 @@ impl QueuedMessagesCard {
                 .with_theme_color(ColorToken::Muted, app)
                 .finish(),
         )
-        .with_background(Fill::Solid(app.theme.color(ColorToken::Hover)))
+        .with_background(Fill::Solid(app.theme.color(ColorToken::Selected)))
         .with_corner_radius(CHIP_RADIUS)
         .with_padding(EdgeInsets::new(6.0, 1.0, 6.0, 1.0))
         .finish()
@@ -294,10 +293,8 @@ impl QueuedMessagesCard {
             )
             .with_child(actions)
             .finish();
-        let background = if focused {
+        let background = if focused || hovered {
             Fill::Solid(app.theme.color(ColorToken::Selected))
-        } else if hovered {
-            Fill::Solid(app.theme.color(ColorToken::Hover))
         } else {
             Fill::None
         };

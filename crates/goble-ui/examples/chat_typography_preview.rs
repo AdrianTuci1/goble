@@ -97,10 +97,7 @@ fn scene() -> Box<dyn Element> {
     for (index, call) in [&read, &edit].iter().enumerate() {
         fold.insert(tool_fold_key(call, index), ToolDisplayMode::Collapsed);
     }
-    fold.insert(
-        tool_fold_key(&failed, 2),
-        ToolDisplayMode::Expanded,
-    );
+    fold.insert(tool_fold_key(&failed, 2), ToolDisplayMode::Expanded);
 
     let running = std::env::var("GOBLE_RUNNING").is_ok();
     if std::env::var("GOBLE_EXPANDED").is_ok() {
@@ -178,7 +175,7 @@ fn scene() -> Box<dyn Element> {
             "call_run_agent".to_string(),
             sub_agent_row(),
         )]))
-        .with_queued_prompt(Some("then run the linter".to_string()))
+        .with_queued_messages(vec!["then run the linter".to_string()])
         .with_turn_error(Some(
             "LLM request failed: 400 Bad Request {\"error\":{\"message\":\"The reasoning_content in the assistant message is not supported\"}}"
                 .to_string(),

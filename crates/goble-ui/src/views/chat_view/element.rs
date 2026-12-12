@@ -256,7 +256,8 @@ impl Element for ChatView {
             let transcript_keyboard = self.pane_active
                 && !self.composer_focused
                 && self.composer_proposal.is_none()
-                && self.pending_ask.is_none();
+                && self.pending_ask.is_none()
+                && self.queued_messages_focus.borrow().is_none();
             if transcript_keyboard && !modifiers.ctrl && !modifiers.command && !modifiers.alt {
                 let requests: Vec<CredentialRequest> = self
                     .messages
@@ -479,9 +480,11 @@ impl Element for ChatView {
                 && !self.composer_focused
                 // A card waiting on the user owns the keys: the command
                 // editor's arrows, and the question panel's arrows and
-                // letters, would otherwise be taken by these folds.
+                // letters, would otherwise be taken by these folds. A queued
+                // row the keyboard focused owns the same keys first.
                 && self.composer_proposal.is_none()
                 && self.pending_ask.is_none()
+                && self.queued_messages_focus.borrow().is_none()
                 && !modifiers.ctrl
                 && !modifiers.command
                 && !modifiers.alt;

@@ -17,11 +17,11 @@ use crate::elements::terminal_block::{terminal_filter_bar, TerminalFilter};
 use crate::elements::{
     command_approval_card, slash_menu_open, Align, Alignment, AppContext, AppMark, AskUserCard,
     Axis, Border, Button, ButtonVariant, ChatComposer, ChatMessageBubble, CommandApprovalState,
-    ConstrainedBox, Container, ContentLane, CredentialCard, CrossAxisAlignment, Divider,
-    EdgeFade, EdgeInsets, Element, Empty, Expanded, Fill, Flex, HistoryLoadStatus, HoverRow, Icon,
-    MainAxisAlignment, MainAxisSize, MemoizedElement, ModelMenu, Padding, Point, QuickActionButton,
-    QueuedMessagesCard, RunningIndicator, ScrollState, Scrollable, SlashMenu, Spacer, Stack, Text,
-    Tooltip, TooltipPosition, TurnActivity, TurnStatus, TurnStatusFooter,
+    ConstrainedBox, Container, ContentLane, CredentialCard, CrossAxisAlignment, Divider, EdgeFade,
+    EdgeInsets, Element, Empty, Expanded, Fill, Flex, HistoryLoadStatus, HoverRow, Icon,
+    MainAxisAlignment, MainAxisSize, MemoizedElement, ModelMenu, Padding, Point,
+    QueuedMessagesCard, QuickActionButton, RunningIndicator, ScrollState, Scrollable, SlashMenu,
+    Spacer, Stack, Text, Tooltip, TooltipPosition, TurnActivity, TurnStatus, TurnStatusFooter,
     CREDENTIAL_CARD_MAX_WIDTH,
 };
 use crate::geometry::{rectf, vec2f, Vector2F};
@@ -2729,11 +2729,20 @@ impl ChatView {
                     column = column.with_child(menu);
                 }
             }
-            // The queued-messages card sits directly above the composer and
-            // takes the composer's own side gutter, so its left and right edges
-            // line up with the input card below it. The host owns the collapse
-            // per conversation and every row action; the view only draws them.
-            if !self.queued_messages.is_empty() {
+            // The queued-messages card is the second anchored panel, directly
+            // above the composer and taking its exact side edges: the queue is
+            // an overlay too, so sending the first queued prompt does not move
+            // the composer or reflow the transcript under it. The host owns
+            // the collapse per conversation and every row action; the view
+            // only draws the card.
+            let compact_rest = self.composer_compact_rest
+                && !self.composer_focused
+                && !waiting
+                && self.composer_value.borrow().is_empty()
+                && self.composer_attachments.is_empty();
+            let queue_panel = if self.queued_messages.is_empty() {
+                None
+            } else {
                 let mut card = QueuedMessagesCard::new(self.queued_messages.clone())
                     .with_expanded(!self.queued_messages_collapsed)
                     .with_hover(Rc::clone(&self.queued_messages_hover))
@@ -2750,41 +2759,8 @@ impl ChatView {
                 if let Some(callback) = self.on_delete_queued.clone() {
                     card = card.with_on_delete(move |index| (callback.borrow_mut())(index));
                 }
-                // The main input's unfocused resting state is a centred pill
-                // (at most 420 pt), not the pane-wide card. The queue follows
-                // that width so the two surfaces still share their edges;
-                // every other state keeps the composer card's side gutter.
-                let compact_rest = self.composer_compact_rest
-                    && !self.composer_focused
-                    && !waiting
-                    && self.composer_value.borrow().is_empty()
-                    && self.composer_attachments.is_empty();
-                if compact_rest {
-                    let card = ConstrainedBox::new(card.finish())
-                        .with_width(crate::elements::chat_composer::COMPACT_COMPOSER_MAX_PILL_WIDTH)
-                        .finish();
-                    column = column.with_child(
-                        Flex::row()
-                            .with_main_axis_size(MainAxisSize::Max)
-                            .with_main_axis_alignment(MainAxisAlignment::Center)
-                            .with_child(card)
-                            .finish(),
-                    );
-                } else {
-                    column = column.with_child(
-                        Padding::new(
-                            card.finish(),
-                            EdgeInsets::new(
-                                crate::elements::COMPOSER_CARD_GUTTER,
-                                0.0,
-                                crate::elements::COMPOSER_CARD_GUTTER,
-                                0.0,
-                            ),
-                        )
-                        .finish(),
-                    );
-                }
-            }
+                Some(card.finish())
+            };
             // No rule between the content and the card: the floating rich
             // input is the pane's bottom surface and the content simply ends
             // above it (the column's own `md` spacing is the only gap). The
@@ -2796,15 +2772,33 @@ impl ChatView {
             // the answer settles it. The turn-status row stays as the mark
             // that the turn is suspended.
             if !waiting {
-                let composer: Box<dyn Element> = match slash_panel {
-                    Some(panel) => ComposerOverlay::new(composer, Some(panel))
-                        // The menu hangs off the composer card by the shared
+                // The draft's command list and the queued card are both
+                // anchored panels over the input, stacked bottom-up: the queue
+                // sits on the composer, the command list above it. Both ride
+                // the frame's last-painted layer, so opening or closing either
+                // leaves the composer rect and the transcript layout untouched.
+                let has_panels = slash_panel.is_some() || queue_panel.is_some();
+                let composer: Box<dyn Element> = if has_panels {
+                    let mut overlay = ComposerOverlay::new(composer, None)
+                        // The panels hang off the composer card by the shared
                         // popover gap, with the card's exact left/right edges.
                         .with_gap(popover::GAP)
                         .with_anchor_inset(crate::elements::COMPOSER_CARD_GUTTER)
-                        .with_shared_state(self.composer_slash_overlay.clone())
-                        .finish(),
-                    None => composer,
+                        .with_shared_state(self.composer_slash_overlay.clone());
+                    if compact_rest {
+                        overlay = overlay.with_anchored_width(
+                            crate::elements::chat_composer::COMPACT_COMPOSER_MAX_PILL_WIDTH,
+                        );
+                    }
+                    if let Some(panel) = queue_panel {
+                        overlay = overlay.with_panel(panel);
+                    }
+                    if let Some(panel) = slash_panel {
+                        overlay = overlay.with_panel(panel);
+                    }
+                    overlay.finish()
+                } else {
+                    composer
                 };
                 column = column.with_child(composer);
             }

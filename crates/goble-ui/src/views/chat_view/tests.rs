@@ -8,6 +8,19 @@ use crate::geometry::vec2f;
 use crate::render::{RenderCommand, Renderer};
 use crate::theme::{ColorToken, SpacingToken};
 
+/// A frame's own tree plus the last-painted layer: the composer overlays (the
+/// slash/@ list and the queued card) draw there, so a test that wants to see
+/// the whole frame reads both.
+fn render_chat_with_layer(
+    view: &mut Box<dyn Element>,
+    size: Vector2F,
+    app: &AppContext,
+) -> Vec<RenderCommand> {
+    let (mut frame, layer) = chat_frame_and_layer(view, size, app);
+    frame.extend(layer);
+    frame
+}
+
 #[test]
 fn a_failed_turn_draws_its_reason_in_the_transcript() {
     use crate::render::RenderCommand;
@@ -593,7 +606,7 @@ fn the_queued_messages_card_sits_above_the_composer_at_the_composer_width() {
         .with_messages(messages)
         .with_queued_messages(vec!["run the tests".to_string()])
         .finish();
-    let commands = render_element(&mut view, vec2f(600.0, 800.0), &app);
+    let commands = render_chat_with_layer(&mut view, vec2f(600.0, 800.0), &app);
     let texts: Vec<&str> = commands
         .iter()
         .filter_map(|command| match command {
@@ -672,7 +685,7 @@ fn the_queued_messages_card_folds_to_its_header() {
         .with_queued_messages(vec!["run the tests".to_string()])
         .with_queued_messages_collapsed(true)
         .finish();
-    let commands = render_element(&mut view, vec2f(600.0, 800.0), &app);
+    let commands = render_chat_with_layer(&mut view, vec2f(600.0, 800.0), &app);
     let texts: Vec<&str> = commands
         .iter()
         .filter_map(|command| match command {
@@ -714,7 +727,7 @@ fn hovering_a_queued_row_reveals_its_three_actions() {
         ])
         .with_queued_messages_interaction(Rc::clone(&hover), Rc::clone(&focus))
         .finish();
-    let first = render_element(&mut view, vec2f(600.0, 800.0), &app);
+    let first = render_chat_with_layer(&mut view, vec2f(600.0, 800.0), &app);
     let row_text = first
         .iter()
         .find_map(|command| match command {
@@ -732,7 +745,7 @@ fn hovering_a_queued_row_reveals_its_three_actions() {
         &app,
     );
     assert_eq!(*hover.borrow(), Some(0), "the pointer names the first row");
-    let revealed = render_element(&mut view, vec2f(600.0, 800.0), &app);
+    let revealed = render_chat_with_layer(&mut view, vec2f(600.0, 800.0), &app);
     let icons: Vec<String> = revealed
         .iter()
         .filter_map(|command| match command {
@@ -786,7 +799,7 @@ fn the_queued_row_controls_report_their_row_and_answer_the_keyboard() {
             .with_queued_messages_interaction(Rc::clone(&hover), Rc::clone(&focus)),
     )
     .finish();
-    let commands = render_element(&mut view, vec2f(600.0, 800.0), &app);
+    let commands = render_chat_with_layer(&mut view, vec2f(600.0, 800.0), &app);
     let icon_at = |name: &str| {
         commands
             .iter()
@@ -1686,7 +1699,7 @@ fn a_composerless_view_shows_no_input_line_and_hands_escape_to_its_handler() {
         .without_composer()
         .with_on_escape(move || *fired_clone.borrow_mut() += 1)
         .finish();
-    let commands = render_element(&mut view, vec2f(600.0, 800.0), &app);
+    let commands = render_chat_with_layer(&mut view, vec2f(600.0, 800.0), &app);
     let texts: Vec<&str> = commands
         .iter()
         .filter_map(|c| match c {
@@ -2834,6 +2847,7 @@ fn the_usage_popover_closes_without_a_second_click() {
         &DispatchedEvent::Scroll {
             delta: vec2f(0.0, -10.0),
             precise: false,
+            position: None,
         },
         &mut ctx,
         &app,
@@ -3927,6 +3941,214 @@ fn the_slash_and_mention_popovers_match_the_composer_card_edges() {
             );
         }
     }
+}
+
+/// The queued-messages card is an overlay too: a conversation with queued
+/// prompts paints exactly the same composer and transcript frame as one without
+/// them, and the card rides the last-painted layer instead of taking a row.
+#[test]
+fn the_queued_card_overlays_without_moving_the_composer() {
+    use crate::elements::popover;
+    use crate::test_util::render_element;
+
+    let app = AppContext::default();
+    let build = |queued: bool| {
+        let mut view = ChatView::new()
+            .with_messages(vec![
+                ChatMessage::new(ChatRole::User, vec![ChatFragment::text("Run the tests")]),
+                ChatMessage::new(ChatRole::Assistant, vec![ChatFragment::text("Working…")]),
+            ])
+            .with_composer_focused(true)
+            .with_composer_value("keep this draft");
+        if queued {
+            view = view.with_queued_messages(vec![
+                "run the tests".to_string(),
+                "then the linter".to_string(),
+            ]);
+        }
+        view.finish()
+    };
+
+    let mut closed = build(false);
+    let closed_frame = render_element(&mut closed, vec2f(600.0, 800.0), &app);
+    let closed_composer = composer_surface_card(
+        &closed_frame,
+        &app,
+        ColorToken::Surface,
+        crate::elements::COMPOSER_CARD_RADIUS,
+    );
+
+    let mut queued = build(true);
+    let (open_frame, layer) = chat_frame_and_layer(&mut queued, vec2f(600.0, 800.0), &app);
+    assert_eq!(
+        format!("{closed_frame:?}"),
+        format!("{open_frame:?}"),
+        "the queued card is an overlay: the transcript and composer frame is          identical with and without it"
+    );
+    let open_composer = composer_surface_card(
+        &open_frame,
+        &app,
+        ColorToken::Surface,
+        crate::elements::COMPOSER_CARD_RADIUS,
+    );
+    assert_eq!(
+        closed_composer, open_composer,
+        "the composer keeps its rect while the card is up"
+    );
+    assert!(
+        layer.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawText { text, .. } if text == "Queued Messages"
+        )),
+        "the card draws on the overlay layer: {layer:?}"
+    );
+    let card = composer_surface_card(
+        &layer,
+        &app,
+        ColorToken::SurfaceRaised,
+        crate::elements::COMPOSER_CARD_RADIUS,
+    );
+    assert!(
+        (card.min_x() - open_composer.min_x()).abs() < 0.5
+            && (card.max_x() - open_composer.max_x()).abs() < 0.5,
+        "the queue card takes the composer's exact edges: {card:?} vs {open_composer:?}"
+    );
+    assert!(
+        (card.max_y() - (open_composer.min_y() - popover::GAP)).abs() < 0.5,
+        "the card hangs directly above the composer: {card:?} vs {open_composer:?}"
+    );
+}
+
+/// Every suggestion draft leaves the composer, caret and transcript exactly
+/// where they were closed, on a wide and a narrow pane, for `/` and `@`.
+#[test]
+fn suggestion_overlays_leave_closed_open_closed_frames_identical() {
+    use crate::elements::SlashMenuItem;
+
+    for width in [920.0_f32, 380.0] {
+        for prefix in ['/', '@'] {
+            let items: Vec<SlashMenuItem> = (0..14)
+                .map(|index| {
+                    SlashMenuItem::new(
+                        format!("item-{index}"),
+                        format!("Long description for row {index} that clips"),
+                    )
+                    .with_prefix(prefix)
+                    .with_icon("file")
+                })
+                .collect();
+            let dismissed = Rc::new(RefCell::new(true));
+            let mut view = ChatView::new()
+                .with_messages(vec![
+                    ChatMessage::new(ChatRole::User, vec![ChatFragment::text("Hello there")]),
+                    ChatMessage::new(ChatRole::Assistant, vec![ChatFragment::text("Hi")]),
+                ])
+                .with_composer_focused(true)
+                .with_composer_value(prefix.to_string())
+                .with_composer_caret(Rc::new(RefCell::new(1)))
+                .with_composer_slash_menu(items, Rc::new(RefCell::new(0)), Rc::clone(&dismissed))
+                .finish();
+            let app = AppContext::default();
+            let (before, _) = chat_frame_and_layer(&mut view, vec2f(width, 650.0), &app);
+            let before_composer = composer_surface_card(
+                &before,
+                &app,
+                ColorToken::Surface,
+                crate::elements::COMPOSER_CARD_RADIUS,
+            );
+
+            *dismissed.borrow_mut() = false;
+            let (open, layer) = chat_frame_and_layer(&mut view, vec2f(width, 650.0), &app);
+            let open_composer = composer_surface_card(
+                &open,
+                &app,
+                ColorToken::Surface,
+                crate::elements::COMPOSER_CARD_RADIUS,
+            );
+            assert_eq!(
+                before_composer, open_composer,
+                "{prefix} at {width}: opening the list must not move the composer"
+            );
+            assert_eq!(
+                format!("{before:?}"),
+                format!("{open:?}"),
+                "{prefix} at {width}: the whole tree (transcript, composer, caret) is \
+                 identical open and closed"
+            );
+            assert!(!layer.is_empty(), "{prefix} at {width}: the list is open");
+
+            *dismissed.borrow_mut() = true;
+            let (after, _) = chat_frame_and_layer(&mut view, vec2f(width, 650.0), &app);
+            assert_eq!(
+                format!("{before:?}"),
+                format!("{after:?}"),
+                "{prefix} at {width}: closing leaves no gap and moves nothing"
+            );
+        }
+    }
+}
+
+/// The wheel belongs to the overlay only inside its own rect. Over the
+/// transcript the transcript keeps it: a wheel above the open card does not
+/// move the list's rows.
+#[test]
+fn a_wheel_over_the_transcript_does_not_scroll_the_suggestion_card() {
+    use crate::elements::{popover, SlashMenuItem};
+
+    let app = AppContext::default();
+    let items: Vec<SlashMenuItem> = (0..18)
+        .map(|index| SlashMenuItem::new(format!("item-{index}"), format!("Row {index}")))
+        .collect();
+    let mut view = ChatView::new()
+        .with_messages(vec![
+            ChatMessage::new(ChatRole::User, vec![ChatFragment::text("Hello")]),
+            ChatMessage::new(ChatRole::Assistant, vec![ChatFragment::text("Hi")]),
+        ])
+        .with_composer_focused(true)
+        .with_composer_value("/")
+        .with_composer_slash_menu(
+            items,
+            Rc::new(RefCell::new(0)),
+            Rc::new(RefCell::new(false)),
+        )
+        .finish();
+    let (frame, layer) = chat_frame_and_layer(&mut view, vec2f(600.0, 520.0), &app);
+    let card = composer_surface_card(&layer, &app, ColorToken::SurfaceRaised, popover::RADIUS);
+    let labels = menu_labels(&layer);
+    assert!(labels.iter().any(|label| label == "/item-0"), "{labels:?}");
+
+    // The pointer is on the transcript above the card, not on the card.
+    let above = vec2f(card.min_x() + 12.0, (card.min_y() - 24.0).max(1.0));
+    assert!(!crate::elements::interactive::contains(card, above));
+    let _ = view.dispatch_event(
+        &DispatchedEvent::scroll_at(vec2f(0.0, -popover::ROW_HEIGHT * 7.0), above),
+        &mut crate::elements::EventContext::default(),
+        &app,
+    );
+    let (_, layer) = chat_frame_and_layer(&mut view, vec2f(600.0, 520.0), &app);
+    let after_outside = menu_labels(&layer);
+    assert!(
+        after_outside.iter().any(|label| label == "/item-0"),
+        "the transcript's wheel did not move the card's rows: {after_outside:?}"
+    );
+
+    // Now the pointer is on the card: the same wheel scrolls its list.
+    let inside = vec2f(card.min_x() + 12.0, card.min_y() + 12.0);
+    assert!(view.dispatch_event(
+        &DispatchedEvent::scroll_at(vec2f(0.0, -popover::ROW_HEIGHT * 7.0), inside,),
+        &mut crate::elements::EventContext::default(),
+        &app,
+    ));
+    let (_, layer) = chat_frame_and_layer(&mut view, vec2f(600.0, 520.0), &app);
+    let after_inside = menu_labels(&layer);
+    assert!(
+        !after_inside.iter().any(|label| label == "/item-0"),
+        "the card's own wheel scrolled its rows: {after_inside:?}"
+    );
+    assert!(
+        after_inside.iter().any(|label| label == "/item-7"),
+        "later rows came into the card: {after_inside:?}"
+    );
 }
 
 /// A many-result list stops at the room above the composer and scrolls inside
@@ -5305,7 +5527,7 @@ fn the_notice_surfaces_draw_dsh_type() {
             output: 90,
         })
         .finish();
-    let commands = render_element(&mut view, vec2f(600.0, 900.0), &app);
+    let commands = render_chat_with_layer(&mut view, vec2f(600.0, 900.0), &app);
 
     let run = |prefix: &str| {
         commands
@@ -6537,6 +6759,7 @@ fn top_edge_sentinel_loads_older_pages_and_reports_status() {
             &crate::event::DispatchedEvent::Scroll {
                 delta: vec2f(0.0, 2_000.0),
                 precise: false,
+                position: None,
             },
             &mut event_ctx,
             &app,
@@ -8588,11 +8811,8 @@ fn a_scrolled_transcript_fades_its_top_edge_and_the_row_above_the_composer() {
         .iter()
         .position(|command| matches!(command, RenderCommand::FillRectFadeBottom { .. }))
         .expect("bottom fade painted");
-    let composer_index = commands
-        .iter()
-        .enumerate()
-        .skip(bottom_index + 1)
-        .find_map(|(index, command)| match command {
+    let composer_index = commands.iter().enumerate().skip(bottom_index + 1).find_map(
+        |(index, command)| match command {
             RenderCommand::FillRect {
                 color,
                 corner_radius,
@@ -8603,7 +8823,8 @@ fn a_scrolled_transcript_fades_its_top_edge_and_the_row_above_the_composer() {
                 Some(index)
             }
             _ => None,
-        });
+        },
+    );
     if let Some(composer_index) = composer_index {
         let composer_top = commands[composer_index - 1..=composer_index]
             .iter()
@@ -8684,7 +8905,10 @@ fn a_wheel_over_the_top_fade_reaches_the_transcript() {
         &app,
     );
     let before = scroll.borrow().offset();
-    assert!(before > 100.0, "the fixture starts at the end of its stream");
+    assert!(
+        before > 100.0,
+        "the fixture starts at the end of its stream"
+    );
 
     let mut paint_ctx = PaintContext::new(Renderer::new());
     view.paint(vec2f(0.0, 0.0), &mut paint_ctx, &app);
@@ -8700,6 +8924,7 @@ fn a_wheel_over_the_top_fade_reaches_the_transcript() {
         &DispatchedEvent::Scroll {
             delta: vec2f(0.0, 120.0),
             precise: false,
+            position: None,
         },
         &mut event_ctx,
         &app,

@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use goble_ui::elements::{
-    popover, slash_menu_open, AppContext, CrossAxisAlignment, EdgeInsets, Element, Flex, Padding,
+    popover, slash_menu_open, AppContext, ComposerOverlay, Element, OverlayPanelState,
     ShortcutHint, SlashMenu,
 };
 use goble_ui::ChatComposer;
@@ -47,7 +47,7 @@ pub(crate) fn build_terminal_composer(
     focused: bool,
     agent: Option<&'static goble_core::harness::HarnessSpec>,
     placeholder: String,
-) -> Box<dyn Element> {
+) -> (Box<dyn Element>, Rc<RefCell<OverlayPanelState>>) {
     let session = pane_session_snapshot(state, pane_id);
     let controls = state
         .pane_controls
@@ -334,10 +334,11 @@ pub(crate) fn build_terminal_composer(
     // it — over the instruction strip the composer carries at its bottom — the
     // way grok-build puts it over the prompt.
     let composer = composer.finish();
+    let overlay = Rc::new(RefCell::new(OverlayPanelState::default()));
     if session.pending_command.is_some()
         || !slash_menu_open(&session.composer_draft, *controls.slash_dismissed.borrow())
     {
-        return composer;
+        return (composer, overlay);
     }
     // The card is one of the window's menus: opening it dismisses any other
     // menu, a press outside it closes it, and the pointer over its rows belongs
@@ -354,14 +355,15 @@ pub(crate) fn build_terminal_composer(
             on_slash_close_menu,
             on_composer_insert,
         ));
-    // The in-flow card keeps the shared gap under it, so the band reads as
-    // the input's own menu exactly like the chat view's anchored overlay.
-    let menu = Padding::new(menu.finish(), EdgeInsets::new(0.0, 0.0, 0.0, popover::GAP)).finish();
-    Flex::column()
-        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .with_child(menu)
-        .with_child(composer)
-        .finish()
+    // The card is an overlay anchored above the input, exactly like the chat
+    // view's composer panels: the bar keeps the composer's own height and the
+    // shell's pty keeps every row it had, whether the list is up or down.
+    let overlay = Rc::new(RefCell::new(OverlayPanelState::default()));
+    let composer = ComposerOverlay::new(composer, Some(menu.finish()))
+        .with_gap(popover::GAP)
+        .with_shared_state(Rc::clone(&overlay))
+        .finish();
+    (composer, overlay)
 }
 /// The approval card for the command this pane's harness is suspended on, with
 /// the height the pane reserves for it so its pty keeps the rows it can see.

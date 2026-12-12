@@ -2790,6 +2790,7 @@ fn main() -> anyhow::Result<()> {
                     &DispatchedEvent::Scroll {
                         delta: vec2f(0.0, -160.0),
                         precise: false,
+                        position: None,
                     },
                     &mut ctx,
                     &app,

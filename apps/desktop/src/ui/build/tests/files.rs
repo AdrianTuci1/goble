@@ -731,6 +731,7 @@ fn a_side_file_tab_scrolls_to_the_end_and_resets_for_a_new_file() {
         &DispatchedEvent::Scroll {
             delta: Vector2F::new(0.0, -240.0),
             precise: true,
+            position: None,
         },
         &mut ctx,
         &app,
@@ -743,6 +744,7 @@ fn a_side_file_tab_scrolls_to_the_end_and_resets_for_a_new_file() {
         &DispatchedEvent::Scroll {
             delta: Vector2F::new(0.0, -1_000_000.0),
             precise: true,
+            position: None,
         },
         &mut ctx,
         &app,
@@ -845,6 +847,7 @@ fn a_side_file_tab_scrolls_the_tree_independently() {
         &DispatchedEvent::Scroll {
             delta: Vector2F::new(0.0, -200.0),
             precise: true,
+            position: None,
         },
         &mut ctx,
         &app,

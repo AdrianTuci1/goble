@@ -89,6 +89,7 @@ fn a_scrolled_strip_chip_click_selects_through_the_scroll_offset() {
             &DispatchedEvent::Scroll {
                 delta: vec2f(-340.0, 0.0),
                 precise: false,
+                position: None,
             },
             &mut ctx,
             &app,
@@ -999,6 +1000,7 @@ fn the_side_tab_strip_clips_and_scrolls_horizontally() {
         &DispatchedEvent::Scroll {
             delta: vec2f(-80.0, 0.0),
             precise: false,
+            position: None,
         },
         &mut ctx,
         &app,
@@ -1395,6 +1397,7 @@ fn many_long_overview_search_results_scroll_in_the_narrow_side_panel() {
             &DispatchedEvent::Scroll {
                 delta: vec2f(0.0, -240.0),
                 precise: false,
+                position: None,
             },
             &mut ctx,
             &app,
@@ -1652,6 +1655,7 @@ fn the_empty_side_panel_wheel_does_not_scroll() {
         &DispatchedEvent::Scroll {
             delta: vec2f(0.0, -480.0),
             precise: false,
+            position: None,
         },
         &mut ctx,
         &app,
@@ -1724,6 +1728,7 @@ fn an_overflowing_side_panel_clamps_the_wheel_to_its_content() {
             &DispatchedEvent::Scroll {
                 delta: vec2f(0.0, delta),
                 precise: false,
+                position: None,
             },
             &mut ctx,
             &app,

@@ -133,6 +133,7 @@ fn overview_see_all_opens_the_full_page_and_back_returns() {
                 &DispatchedEvent::Scroll {
                     delta: vec2f(0.0, -180.0),
                     precise: false,
+                    position: None,
                 },
                 &mut ctx,
                 &app,
@@ -712,6 +713,7 @@ fn overview_search_header_scrolls_with_the_list() {
             &DispatchedEvent::Scroll {
                 delta: vec2f(0.0, -180.0),
                 precise: false,
+                position: None,
             },
             &mut ctx,
             &app,
@@ -2148,6 +2150,7 @@ fn overview_popover_caps_to_the_window_and_pins_its_header() {
             &DispatchedEvent::Scroll {
                 delta: vec2f(0.0, -60.0),
                 precise: false,
+                position: None,
             },
             &mut ctx,
             &app,

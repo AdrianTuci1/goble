@@ -385,6 +385,7 @@ fn the_settings_wheel_reaches_the_page_scroll() {
         &DispatchedEvent::Scroll {
             delta: vec2f(0.0, -120.0),
             precise: false,
+            position: None,
         },
         &mut ctx,
         &app,
@@ -567,7 +568,10 @@ fn a_press_inside_the_model_sheet_is_consumed_and_keeps_the_sheet_open() {
     // The card's left padding overlaps the Settings rail horizontally; a press
     // here is inside the model sheet but on no model control.
     let target = vec2f(card.min_x() + 5.0, appearance.y + 6.0);
-    assert!(target.x < card.min_x() + 24.0, "the press is in the padding");
+    assert!(
+        target.x < card.min_x() + 24.0,
+        "the press is in the padding"
+    );
 
     mouse_down(&mut root, &app, target);
     mouse_up(&mut root, &app, target);
@@ -612,11 +616,11 @@ fn a_dirty_model_overlay_asks_before_discarding_on_an_outside_press() {
         panic!("the dirty form stays open behind the confirmation");
     };
     assert!(form.dirty);
-    assert!(form.confirm_discard, "the outside press asks before discarding");
-    assert_eq!(
-        state.settings.page,
-        crate::ui::SettingsCategory::Providers
+    assert!(
+        form.confirm_discard,
+        "the outside press asks before discarding"
     );
+    assert_eq!(state.settings.page, crate::ui::SettingsCategory::Providers);
     assert!(state.settings_overlay_open);
 }
 
@@ -634,7 +638,10 @@ fn escape_closes_the_model_overlay_and_dirty_escape_confirms() {
     press_key(&mut root, &app, "Escape", false);
     {
         let state = state.borrow();
-        assert!(state.settings.form.is_none(), "Escape closes the model overlay");
+        assert!(
+            state.settings.form.is_none(),
+            "Escape closes the model overlay"
+        );
         assert!(state.settings_overlay_open, "Settings stays behind it");
     }
 
@@ -708,7 +715,10 @@ fn the_model_overlay_traps_focus_and_focuses_its_first_field() {
     );
 
     let state = state.borrow();
-    assert_eq!(state.settings.sheet_row, sheet_row, "the sheet's row focus is untouched");
+    assert_eq!(
+        state.settings.sheet_row, sheet_row,
+        "the sheet's row focus is untouched"
+    );
     assert_eq!(state.settings.page, crate::ui::SettingsCategory::Providers);
     assert!(state.settings_overlay_open);
     assert!(matches!(state.settings.form, Some(SettingsForm::Model(_))));

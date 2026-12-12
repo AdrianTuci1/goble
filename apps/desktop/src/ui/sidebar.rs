@@ -1757,6 +1757,7 @@ mod sidebar_surface_tests {
                 &DispatchedEvent::Scroll {
                     delta: vec2f(0.0, dy),
                     precise: true,
+                    position: None,
                 },
                 &mut ctx,
                 &app,
@@ -1847,6 +1848,7 @@ mod sidebar_surface_tests {
             &DispatchedEvent::Scroll {
                 delta: vec2f(0.0, -20.0),
                 precise: true,
+                position: None,
             },
             &mut ctx,
             &app,

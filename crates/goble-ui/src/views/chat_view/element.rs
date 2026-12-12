@@ -237,10 +237,33 @@ impl Element for ChatView {
                 }
             }
         }
-        // The same for the composer's command list: a wheel over the open card
-        // scrolls its rows instead of the transcript behind it.
-        if matches!(event, DispatchedEvent::Scroll { .. }) {
-            if let Some(panel) = self.composer_slash_overlay.borrow().panel() {
+        // The same for the composer's open panels, but only while the pointer
+        // is over a panel's own rect: a wheel over the transcript keeps
+        // scrolling the transcript even when the command list is up. A wheel
+        // without a position (a test/scripted dispatch) goes to the topmost
+        // panel as the fallback.
+        if let DispatchedEvent::Scroll { position, .. } = event {
+            let state = self.composer_slash_overlay.borrow();
+            let panel = match position {
+                Some(position) => state.panel_at(*position),
+                None => state.panel(),
+            };
+            drop(state);
+            if let Some(panel) = panel {
+                if panel.borrow_mut().dispatch_event(event, ctx, app) {
+                    return true;
+                }
+            }
+        }
+
+        // A queued row holds the keyboard focus: its card is painted by the
+        // last layer, outside this tree, so dispatch its keys here before the
+        // composer and the transcript see them. The topmost panel is tried
+        // first; the slash list leaves keys to the composer, which owns the
+        // draft that filters it.
+        if self.queued_messages_focus.borrow().is_some() {
+            let panels = self.composer_slash_overlay.borrow().panels();
+            for panel in panels {
                 if panel.borrow_mut().dispatch_event(event, ctx, app) {
                     return true;
                 }

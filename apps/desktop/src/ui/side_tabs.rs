@@ -1342,6 +1342,7 @@ mod tests {
             &DispatchedEvent::Scroll {
                 delta: vertical,
                 precise: true,
+                position: None,
             },
             &mut ctx,
             &app,
@@ -1355,6 +1356,7 @@ mod tests {
             &DispatchedEvent::Scroll {
                 delta: vec2f(-40.0, 0.0),
                 precise: false,
+                position: None,
             },
             &mut ctx,
             &app,
@@ -1370,6 +1372,7 @@ mod tests {
                 &DispatchedEvent::Scroll {
                     delta: vec2f(-10.0, 0.0),
                     precise: true,
+                    position: None,
                 },
                 &mut ctx,
                 &app,
@@ -1395,6 +1398,7 @@ mod tests {
             &DispatchedEvent::Scroll {
                 delta: vec2f(-100.0, 0.0),
                 precise: false,
+                position: None,
             },
             &mut ctx,
             &app,

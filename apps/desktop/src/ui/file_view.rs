@@ -1279,8 +1279,7 @@ pub(crate) fn build_artifact_view(
                     // fenced blocks stay copyable but not mentionable.
                     ChatAction::InsertCodeBlock { .. } => {}
                     _ => {}
-                },
-            );
+                });
             Flex::row()
                 .with_main_axis_size(MainAxisSize::Max)
                 .with_cross_axis_alignment(CrossAxisAlignment::Start)
@@ -3868,6 +3867,7 @@ mod tests {
             &DispatchedEvent::Scroll {
                 delta: Vector2F::new(-20.0, 0.0),
                 precise: true,
+                position: None,
             },
             &mut ctx,
             &app,

@@ -512,6 +512,7 @@ fn main() -> anyhow::Result<()> {
                     &DispatchedEvent::Scroll {
                         delta: vec2f(0.0, scene.wheel_delta()),
                         precise: false,
+                        position: None,
                     },
                     &mut ctx,
                     &app,
@@ -534,7 +535,8 @@ fn main() -> anyhow::Result<()> {
                         scene.name()
                     ),
                     Scene::ScrollClamped => assert_eq!(
-                        offset, max,
+                        offset,
+                        max,
                         "{}: the over-scrolled panel must clamp at the content end",
                         scene.name()
                     ),

@@ -323,6 +323,7 @@ mod tests {
             DispatchedEvent::Scroll {
                 delta: vec2f(0.0, -40.0),
                 precise: false,
+                position: None,
             },
         ] {
             assert!(

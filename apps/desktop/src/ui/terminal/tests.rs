@@ -738,6 +738,106 @@ fn the_shells_composer_sits_at_the_bottom_of_the_pane() {
     );
 }
 
+/// The shell's `/` list is an overlay above the rich input: opening it leaves
+/// the composer's text and the pty's rows exactly where they were, and the
+/// card is drawn over the shell instead of taking a row of the pane.
+#[test]
+fn the_shells_suggestion_menu_is_an_overlay_above_the_composer() {
+    let app = AppContext::default();
+    let (mut root, state, _dir) = shell_root();
+    {
+        let mut s = state.borrow_mut();
+        s.composer_focused = true;
+        let session = s
+            .pane_sessions
+            .get_mut(&1)
+            .expect("the shell pane has a session");
+        session.draft = "@".to_string();
+        session.path = env!("CARGO_MANIFEST_DIR").to_string();
+        *s.pane_controls
+            .get(&1)
+            .expect("the shell pane has controls")
+            .slash_dismissed
+            .borrow_mut() = true;
+    }
+    let origin_of = |commands: &[RenderCommand], text: &str| -> f32 {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText {
+                    origin,
+                    text: drawn,
+                    ..
+                } if drawn == text => Some(origin.y),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{text:?} is drawn: {commands:?}"))
+    };
+    let closed = render_element(&mut root, vec2f(1024.0, 768.0), &app);
+    let closed_composer = origin_of(&closed, "@");
+    let closed_rows = state
+        .borrow()
+        .terminal
+        .borrow()
+        .sessions
+        .get(&1)
+        .expect("the pty session is there")
+        .size();
+
+    *state
+        .borrow()
+        .pane_controls
+        .get(&1)
+        .expect("the shell pane has controls")
+        .slash_dismissed
+        .borrow_mut() = false;
+    let open = render_element(&mut root, vec2f(1024.0, 768.0), &app);
+    assert_eq!(
+        closed_composer,
+        origin_of(&open, "@"),
+        "opening the slash list leaves the composer's line where it was"
+    );
+    assert_eq!(
+        closed_rows,
+        state
+            .borrow()
+            .terminal
+            .borrow()
+            .sessions
+            .get(&1)
+            .expect("the pty session is there")
+            .size(),
+        "the pty keeps every row it had; the overlay reserves no height"
+    );
+    assert!(
+        open.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawText { text, .. } if text == "Paths"
+        )),
+        "the command card is drawn above the shell: {open:?}"
+    );
+    let menu_y = origin_of(&open, "Paths");
+    assert!(
+        menu_y < closed_composer,
+        "the card hangs above the composer: {menu_y} against {closed_composer}"
+    );
+
+    // Closing the list returns the frame to the closed state exactly.
+    *state
+        .borrow()
+        .pane_controls
+        .get(&1)
+        .expect("the shell pane has controls")
+        .slash_dismissed
+        .borrow_mut() = true;
+    let closed_again = render_element(&mut root, vec2f(1024.0, 768.0), &app);
+    assert_eq!(
+        closed_composer,
+        origin_of(&closed_again, "@"),
+        "closing the list leaves no gap and moves nothing"
+    );
+}
+
 /// The shell pane's rich input is the pane's bottom band, not a floating card:
 /// its outer box runs the pane's full width (zero side inset), ends at the pane's
 /// bottom edge, is square on top and carries the pane card's own radius on its
@@ -1405,6 +1505,7 @@ fn precise_wheel_deltas_add_up_before_a_row_scrolls() {
             &DispatchedEvent::Scroll {
                 delta: vec2f(0.0, dy),
                 precise: true,
+                position: None,
             },
             &mut ctx,
             &app,

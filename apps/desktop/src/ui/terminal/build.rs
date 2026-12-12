@@ -9,9 +9,10 @@ use goble_terminal::SearchMatch;
 use goble_ui::elements::terminal_block::terminal_filter_bar;
 use goble_ui::elements::{
     AppContext, Axis, Container, CrossAxisAlignment, Divider, EdgeInsets, Element, Empty, Expanded,
-    Fill, Flex, MainAxisAlignment, MainAxisSize, PopupMenu, PopupMenuItem, Scrollable, SearchInput,
-    SizeConstraint, Stack, TerminalBlockCursor, TerminalBlockPlumbing, TerminalCursorShape,
-    TerminalFilter, TerminalTextSelection, TerminalTextStyle, Text, TopbarButton,
+    Fill, Flex, MainAxisAlignment, MainAxisSize, OverlayPanelState, PopupMenu, PopupMenuItem,
+    Scrollable, SearchInput, SizeConstraint, Stack, TerminalBlockCursor, TerminalBlockPlumbing,
+    TerminalCursorShape, TerminalFilter, TerminalTextSelection, TerminalTextStyle, Text,
+    TopbarButton,
 };
 use goble_ui::geometry::Vector2F;
 use goble_ui::theme::{ColorToken, FontFamily, SpacingToken};
@@ -165,15 +166,18 @@ pub fn build_terminal(
         Some(spec) => format!("Message {}…", spec.name),
         None => goble_ui::elements::chat_composer::TERMINAL_COMPOSER_PLACEHOLDER.to_string(),
     };
+    let mut composer_overlay = None;
     let bar = if approval.is_none() && (!owns_screen || agent.is_some()) {
-        Some(chat::build_terminal_composer(
+        let (bar, overlay) = chat::build_terminal_composer(
             state,
             actions,
             pane_id,
             bar_focused,
             agent,
             bar_placeholder,
-        ))
+        );
+        composer_overlay = Some(overlay);
+        Some(bar)
     } else {
         None
     };
@@ -206,6 +210,7 @@ pub fn build_terminal(
     )
     .with_harness_refusal(refusal)
     .with_conversation_info(card_infos(state))
+    .with_composer_overlay(composer_overlay)
     .with_approval(approval)
     // The pane's history scrolls on the app's own per-pane state, and each
     // section draws through the same block plumbing the transcript uses, so a
@@ -483,6 +488,7 @@ impl TerminalView {
             active,
             view,
             bar,
+            composer_overlay: None,
             approval: None,
             approval_pending: false,
             harness_refusal: None,
@@ -515,6 +521,16 @@ impl TerminalView {
     /// Terminal tab are a full-screen terminal, not a command-block history.
     pub(super) fn with_grid_only(mut self, grid_only: bool) -> Self {
         self.grid_only = grid_only;
+        self
+    }
+
+    /// Share the floating panels the bar's menus painted, so the pane routes a
+    /// pointer or wheel over one of them before the block view behind it.
+    pub(super) fn with_composer_overlay(
+        mut self,
+        overlay: Option<Rc<RefCell<OverlayPanelState>>>,
+    ) -> Self {
+        self.composer_overlay = overlay;
         self
     }
 

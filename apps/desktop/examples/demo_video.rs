@@ -40,9 +40,7 @@ use goble_ui::elements::{AppContext, Element, LayoutContext, PaintContext, SizeC
 use goble_ui::geometry::{vec2f, Vector2F};
 use goble_ui::render::{RenderCommand, Renderer};
 use goble_ui::theme::Theme;
-use goble_ui::{
-    ChatMessage, ChatRole, ConversationEntry, ConversationStatus, ToolCall,
-};
+use goble_ui::{ChatMessage, ChatRole, ConversationEntry, ConversationStatus, ToolCall};
 
 const WIDTH: f32 = 1600.0;
 const HEIGHT: f32 = 1000.0;
@@ -406,7 +404,10 @@ fn base_checkout_messages(started: String, running: bool) -> Vec<ChatMessage> {
             ("Trace the rounding path", PlanStepStatus::Done),
             ("Fix refund totals", PlanStepStatus::Done),
             ("Make refund credits idempotent", PlanStepStatus::Done),
-            ("Run checkout and webhook suites", PlanStepStatus::InProgress),
+            (
+                "Run checkout and webhook suites",
+                PlanStepStatus::InProgress,
+            ),
         ]),
         status: ToolCallStatus::Finished,
         result: None,
@@ -590,11 +591,7 @@ impl Demo {
     }
 }
 
-fn seed(
-    state: &mut UiState,
-    demo: &Demo,
-    apple: Vec<ChatMessage>,
-) {
+fn seed(state: &mut UiState, demo: &Demo, apple: Vec<ChatMessage>) {
     state.show_workspace_choice = false;
     state.show_llm_key_banner = false;
     state.show_onboarding_tip = false;
@@ -668,7 +665,9 @@ fn seed(
             output: 860,
         },
     );
-    state.conversation_usage_calls.insert(APPLE_ID.to_string(), 2);
+    state
+        .conversation_usage_calls
+        .insert(APPLE_ID.to_string(), 2);
 
     state.ensure_pane_controls();
     let controls = state.pane_controls_mut(PANE_ID);
@@ -692,7 +691,11 @@ fn seed(
 /// change can never leak into an earlier beat.
 fn apply_timeline(state: &mut UiState, demo: &mut Demo, t: f32) {
     let apple_selected = t < 1.8;
-    let conversation = if apple_selected { APPLE_ID } else { CHECKOUT_ID };
+    let conversation = if apple_selected {
+        APPLE_ID
+    } else {
+        CHECKOUT_ID
+    };
     state.selected_id = Some(conversation.to_string());
     if let Some(session) = state.pane_sessions.get_mut(&PANE_ID) {
         session.conversation_id = conversation.to_string();
@@ -793,8 +796,8 @@ fn apply_timeline(state: &mut UiState, demo: &mut Demo, t: f32) {
         let edit_done = t >= 14.5;
         let run_done = t >= 21.0;
         let reveal = (((t - 10.25).max(0.0) * 54.0) as usize).min(FOLLOWUP_ANSWER.chars().count());
-        let started = (Utc::now() - ChronoDuration::milliseconds((since_send * 1000.0) as i64))
-            .to_rfc3339();
+        let started =
+            (Utc::now() - ChronoDuration::milliseconds((since_send * 1000.0) as i64)).to_rfc3339();
         let finished = if busy {
             None
         } else {
@@ -1070,12 +1073,7 @@ fn blend(img: &mut image::RgbaImage, x: i32, y: i32, color: [f32; 3], alpha: f32
     pixel[3] = 255;
 }
 
-fn draw_polygon(
-    img: &mut image::RgbaImage,
-    points: &[(f32, f32)],
-    color: [f32; 3],
-    alpha: f32,
-) {
+fn draw_polygon(img: &mut image::RgbaImage, points: &[(f32, f32)], color: [f32; 3], alpha: f32) {
     let min_x = points.iter().map(|p| p.0).fold(f32::INFINITY, f32::min) - 2.0;
     let max_x = points.iter().map(|p| p.0).fold(f32::NEG_INFINITY, f32::max) + 2.0;
     let min_y = points.iter().map(|p| p.1).fold(f32::INFINITY, f32::min) - 2.0;
@@ -1104,12 +1102,7 @@ fn draw_polygon(
     }
 }
 
-fn draw_click_pulse(
-    img: &mut image::RgbaImage,
-    center: (f32, f32),
-    age: f32,
-    fade: f32,
-) {
+fn draw_click_pulse(img: &mut image::RgbaImage, center: (f32, f32), age: f32, fade: f32) {
     let progress = (age / 0.42).clamp(0.0, 1.0);
     let radius = 5.0 + progress * 20.0;
     let alpha = (1.0 - progress) * 0.55 * fade;
@@ -1214,12 +1207,7 @@ fn paint_frame(
         .unwrap_or_default()
 }
 
-fn scroll_review(
-    root: &mut Box<dyn Element>,
-    app: &AppContext,
-    pointer: Vector2F,
-    delta: f32,
-) {
+fn scroll_review(root: &mut Box<dyn Element>, app: &AppContext, pointer: Vector2F, delta: f32) {
     let mut ctx = goble_ui::EventContext::default();
     let _ = root.dispatch_event(
         &goble_ui::event::DispatchedEvent::MouseMove { position: pointer },
@@ -1230,6 +1218,7 @@ fn scroll_review(
         &goble_ui::event::DispatchedEvent::Scroll {
             delta: vec2f(0.0, delta),
             precise: true,
+            position: None,
         },
         &mut ctx,
         app,
@@ -1279,12 +1268,11 @@ fn arg_value(args: &[String], name: &str) -> Option<String> {
 
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
-    let frame_dir = PathBuf::from(arg_value(&args, "--frames").unwrap_or_else(|| {
-        format!("{OUT_DIR}/frames")
-    }));
-    let poster = PathBuf::from(arg_value(&args, "--poster").unwrap_or_else(|| {
-        format!("{OUT_DIR}/goble-demo-poster.png")
-    }));
+    let frame_dir =
+        PathBuf::from(arg_value(&args, "--frames").unwrap_or_else(|| format!("{OUT_DIR}/frames")));
+    let poster = PathBuf::from(
+        arg_value(&args, "--poster").unwrap_or_else(|| format!("{OUT_DIR}/goble-demo-poster.png")),
+    );
     let stills_dir = arg_value(&args, "--stills").map(PathBuf::from);
     let scale = arg_value(&args, "--scale")
         .and_then(|value| value.parse::<f32>().ok())

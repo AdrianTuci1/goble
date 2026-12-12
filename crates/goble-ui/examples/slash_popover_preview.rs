@@ -70,7 +70,7 @@ fn mention_items(many: bool) -> Vec<SlashMenuItem> {
     items
 }
 
-fn scene(draft: &str, items: Vec<SlashMenuItem>) -> Box<dyn Element> {
+fn scene(draft: &str, items: Vec<SlashMenuItem>, open: bool) -> Box<dyn Element> {
     let view = ChatView::new()
         .with_messages(vec![ChatMessage::new(
             ChatRole::Assistant,
@@ -81,7 +81,7 @@ fn scene(draft: &str, items: Vec<SlashMenuItem>) -> Box<dyn Element> {
         .with_composer_slash_menu(
             items,
             Rc::new(RefCell::new(0)),
-            Rc::new(RefCell::new(false)),
+            Rc::new(RefCell::new(!open)),
         )
         .with_on_review_changes(|| {})
         .finish();
@@ -95,14 +95,14 @@ fn card(
     app: &AppContext,
     color: ColorToken,
     radius: f32,
-) -> Option<(f32, f32)> {
+) -> Option<(f32, f32, f32)> {
     commands.iter().find_map(|command| match command {
         RenderCommand::FillRect {
             rect,
             color: command_color,
             corner_radius,
         } if *command_color == app.theme.color(color) && (*corner_radius - radius).abs() < 0.01 => {
-            Some((rect.min_x(), rect.max_x()))
+            Some((rect.min_x(), rect.max_x(), rect.min_y()))
         }
         _ => None,
     })
@@ -118,22 +118,40 @@ fn report_widths(
     height: f32,
     app: &AppContext,
 ) {
-    let mut probe = scene(draft, items);
-    let commands = raster::render_commands(&mut probe, vec2f(width, height), app);
-    let composer = card(&commands, app, ColorToken::Surface, COMPOSER_CARD_RADIUS)
-        .unwrap_or_else(|| panic!("{name}-{label}: the composer card is drawn"));
+    // Measure the real composer rect with the list closed, open and closed
+    // again: the overlay must not move it in either direction.
+    let composer_card = |open: bool| {
+        let mut probe = scene(draft, items.clone(), open);
+        let commands = raster::render_commands(&mut probe, vec2f(width, height), app);
+        let composer = card(&commands, app, ColorToken::Surface, COMPOSER_CARD_RADIUS)
+            .unwrap_or_else(|| panic!("{name}-{label}: the composer card is drawn"));
+        (composer, commands)
+    };
+    let (closed, _) = composer_card(false);
+    let (open, commands) = composer_card(true);
+    let (closed_again, _) = composer_card(false);
     let menu = card(&commands, app, ColorToken::SurfaceRaised, popover::RADIUS)
         .unwrap_or_else(|| panic!("{name}-{label}: the suggestion card is drawn"));
+    let stable = closed == open && open == closed_again;
     println!(
-        "{name}-{label}: pane {width}x{height} | composer {:.1}..{:.1} (w {:.1}) | \
-         menu {:.1}..{:.1} (w {:.1}) | edges equal: {}",
-        composer.0,
-        composer.1,
-        composer.1 - composer.0,
+        "{name}-{label}: pane {width}x{height} | composer closed/open/closed \
+         y {:.1}/{:.1}/{:.1} x {:.1}..{:.1} (w {:.1}) | menu {:.1}..{:.1} (w {:.1}) | \
+         position stable: {stable} | edges equal: {}",
+        closed.2,
+        open.2,
+        closed_again.2,
+        open.0,
+        open.1,
+        open.1 - open.0,
         menu.0,
         menu.1,
         menu.1 - menu.0,
-        (composer.0 - menu.0).abs() < 0.01 && (composer.1 - menu.1).abs() < 0.01
+        (open.0 - menu.0).abs() < 0.01 && (open.1 - menu.1).abs() < 0.01
+    );
+    assert!(
+        stable,
+        "{name}-{label}: opening/closing the list moved the composer \
+         {closed:?} -> {open:?} -> {closed_again:?}"
     );
 }
 
@@ -174,7 +192,7 @@ fn main() -> anyhow::Result<()> {
                 mention_items(many)
             };
             report_widths(name, label, draft, items.clone(), width, height, &app);
-            let mut element = scene(draft, items);
+            let mut element = scene(draft, items, true);
             let path = dir.join(format!("{name}-{label}.png"));
             raster::render_element_to_png(
                 &assets,

@@ -7248,7 +7248,7 @@ fn the_context_row_is_only_drawn_while_the_conversation_is_empty() {
     // One message: only the context row retires; the rest of the rich composer
     // (draft, model seat, attach) is unchanged.
     let mut existing = build(vec![message]);
-    let existing_commands = render_element(&mut existing, vec2f(width, height), &app);
+    let existing_commands = render_chat_with_layer(&mut existing, vec2f(width, height), &app);
     let existing_texts: Vec<&str> = existing_commands
         .iter()
         .filter_map(|command| match command {

@@ -535,8 +535,8 @@ mod tests {
             "a panel with no room above is clamped to the window's inset: {rect:?}"
         );
         assert!(
-            rect.max_y() <= 172.0 + 0.01,
-            "the clamped panel stays above the trigger: {rect:?}"
+            rect.max_y() <= 312.0 + 0.01,
+            "the clamped panel stays inside the pane while it covers the input: {rect:?}"
         );
         // It still rides the last layer, so even an unavoidable overlap is
         // painted above the composer rather than behind it.

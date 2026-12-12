@@ -25,7 +25,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use goble_ui::elements::chat_content::{ChatFragment, ChatMessage, ChatRole};
-use goble_ui::elements::{AppContext, Element, TurnActivity, TurnStatus};
+use goble_ui::elements::{AppContext, Element, HoverChipLayer, Stack, TurnActivity, TurnStatus};
 use goble_ui::theme::Theme;
 use goble_ui::ChatView;
 
@@ -40,6 +40,16 @@ const SEVERAL: &[&str] = &[
 
 fn messages() -> Vec<ChatMessage> {
     vec![
+        ChatMessage::new(
+            ChatRole::User,
+            vec![ChatFragment::text("Start the release checklist.")],
+        ),
+        ChatMessage::new(
+            ChatRole::Assistant,
+            vec![ChatFragment::text(
+                "The checklist is open; the version and changelog are current.",
+            )],
+        ),
         ChatMessage::new(
             ChatRole::User,
             vec![ChatFragment::text("Run the full test suite.")],
@@ -85,8 +95,12 @@ fn scene(
             Some(Duration::from_secs(12)),
             0,
         ));
+    // The queued card is an overlay now: the real app paints it on the frame's
+    // last layer, so the preview wraps the view with that same layer.
     let _ = app;
-    view.finish()
+    Stack::new()
+        .with_children(vec![view.finish(), HoverChipLayer::new().finish()])
+        .finish()
 }
 
 fn render(

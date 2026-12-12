@@ -258,7 +258,12 @@ no tiled duplicate) and the changed-files card. Next to them: the DSH-style righ
 inline image message (`chat-parity-*`), the `/` and `@` suggestion popovers
 sharing the composer card's exact width above an unchanged composer — few
 results, a many-row list scrolling inside its capped card, and a narrow pane
-(`slash-menu-*`, `mention-menu-*`) — the
+(`slash-menu-*`, `mention-menu-*`). The same last-painted overlay carries the
+queued-messages card (`queued-messages-*`): it hangs above the composer at the
+composer's exact width and covers the transcript without taking a row, so the
+composer stays put while prompts are queued. The preview example also measures
+the composer card closed, open and closed again and asserts the three rects are
+identical. The
 Review tab (all changed files in one scroller, not one expanded file) beside the main chat
 (`split-review-*`), the file viewer with Review beside it
 (`split-file-viewer-*`) and the narrow split (`split-review-narrow-*`). The

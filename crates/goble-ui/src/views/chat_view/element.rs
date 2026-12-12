@@ -237,6 +237,15 @@ impl Element for ChatView {
                 }
             }
         }
+        // The same for the composer's command list: a wheel over the open card
+        // scrolls its rows instead of the transcript behind it.
+        if matches!(event, DispatchedEvent::Scroll { .. }) {
+            if let Some(panel) = self.composer_slash_overlay.borrow().panel() {
+                if panel.borrow_mut().dispatch_event(event, ctx, app) {
+                    return true;
+                }
+            }
+        }
 
         // Inline credential cards are keyboard reachable without a pointer:
         // Tab walks the cards in transcript order, Enter/Space fires the

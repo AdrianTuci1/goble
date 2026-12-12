@@ -15,10 +15,14 @@
 //! the list away — and a band draws what it was given and reports what the
 //! pointer chose.
 //!
-//! A band is a DSH card, not a slab: it is inset to line up with the composer
-//! card under it, rounded, padded and lifted by 4pt of air, so the two read as
-//! one composite input. Both menus are the same band (`MenuBand`), so the two
-//! can never drift apart in their geometry or in how a row answers the pointer.
+//! The slash `@`/`/` band is not a content-sized sheet: it takes the composer
+//! card's exact width, edge for edge, so its rows are full-width hit targets and
+//! the menu reads as the input's own surface. A list taller than the room above
+//! the composer stops at [`SLASH_MENU_ROWS`] (or the room the host gives it) and
+//! scrolls inside the card instead of growing over the transcript. The legacy
+//! model list keeps the shared popover width with the same [`MenuBand`], so the
+//! two cards can never drift apart in their geometry or in how a row answers the
+//! pointer.
 //!
 //! Self-drawn rather than composed from children: every row has the same fixed
 //! height, so the panel's own geometry is the hit-test geometry, and the row
@@ -36,26 +40,31 @@ use crate::elements::{
 };
 use crate::event::DispatchedEvent;
 use crate::geometry::{rectf, RectF, Vector2F};
-use crate::platform::text_atlas::{measure_text_family, FontWeight};
+use crate::platform::text_atlas::{advance_width, measure_text_family, FontWeight};
 use crate::theme::{ColorToken, FontFamily};
 
-/// How many rows are drawn at once. A longer list is windowed around the
-/// selection instead of growing up over the transcript.
+/// How many rows are drawn at once. A longer list scrolls inside the card
+/// instead of growing up over the transcript.
 pub const SLASH_MENU_ROWS: usize = 8;
+
+/// The scrollbar's width and the inset it keeps from the card's trailing edge.
+const SCROLLBAR_WIDTH: f32 = 3.0;
+const SCROLLBAR_INSET: f32 = 5.0;
+const SCROLLBAR_MIN_HEIGHT: f32 = 16.0;
 
 /// The width the band falls back to when its constraint is unbounded. The host
 /// hands it the input's own width, so this only covers a caller that measures it
 /// with no width at all.
 const FALLBACK_WIDTH: f32 = 360.0;
 
-/// The card's side inset: the composer card keeps this gutter from the surface
-/// it is drawn on, so the menu card lines up with it exactly.
+/// The side inset the legacy model band keeps inside its full-width slot. The
+/// slash band fills its slot, which is already the composer card's exact width.
 const CARD_INSET: f32 = 12.0;
 /// The casing's padding: the shared popover inset.
 const CARD_PADDING: f32 = popover::PADDING;
-/// The air between the menu card and the input block under it (DSH's
-/// `bottom: calc(100% + 4px)`).
-const CARD_GAP: f32 = 4.0;
+/// The air the in-flow model band keeps under its card. The slash band is an
+/// overlay and the host's anchor supplies the gap, so it has none of its own.
+const MODEL_BAND_TAIL_GAP: f32 = 4.0;
 /// The radius of the menu card and of the row highlight inside it.
 const CARD_RADIUS: f32 = popover::RADIUS;
 const ROW_RADIUS: f32 = popover::ROW_RADIUS;
@@ -86,6 +95,123 @@ const HEADING_LINE_HEIGHT: f32 = 13.2;
 /// The title keeps its own column: a long command name never runs into what the
 /// description says about it.
 const NAME_COLUMN_SHARE: f32 = 0.4;
+
+/// `text` cut to one line that fits `max_width`, with an ellipsis where it was
+/// cut. The menu rows are a fixed height, so a long label or description must
+/// never fold into the row under it.
+fn ellipsize(text: &str, font_size: f32, line_height: f32, max_width: f32) -> String {
+    if max_width <= 0.0 {
+        return String::new();
+    }
+    if !max_width.is_finite() {
+        return text.to_string();
+    }
+    let natural = measure_text_family(
+        text,
+        font_size,
+        line_height,
+        f32::INFINITY,
+        FontWeight::Regular,
+        FontFamily::System,
+        false,
+    )
+    .x;
+    if natural <= max_width {
+        return text.to_string();
+    }
+    let ellipsis = advance_width(
+        "…",
+        font_size,
+        FontWeight::Regular,
+        FontFamily::System,
+        false,
+    );
+    let mut out = String::new();
+    let mut width = 0.0;
+    for ch in text.chars() {
+        let mut buffer = [0u8; 4];
+        let advance = advance_width(
+            ch.encode_utf8(&mut buffer),
+            font_size,
+            FontWeight::Regular,
+            FontFamily::System,
+            false,
+        );
+        if width + advance + ellipsis > max_width {
+            out.push('…');
+            return out;
+        }
+        out.push(ch);
+        width += advance;
+    }
+    out
+}
+
+/// The slash band's scroll position, owned by the host.
+///
+/// The element is rebuilt every frame, so the first visible row has to live
+/// outside it exactly like the highlighted row does. `revealed` remembers which
+/// row the offset was last moved to show: arrow keys move the selection and the
+/// card follows it, while a wheel moves the offset without dragging the
+/// selection back on screen.
+#[derive(Clone, Debug, Default)]
+pub struct SlashMenuScroll {
+    offset: Rc<RefCell<usize>>,
+    revealed: Rc<RefCell<Option<usize>>>,
+}
+
+impl SlashMenuScroll {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The first row drawn, as a row index.
+    pub fn offset(&self) -> usize {
+        *self.offset.borrow()
+    }
+
+    /// Put the list back at its first row (a new draft's list starts at the top).
+    pub fn reset(&self) {
+        *self.offset.borrow_mut() = 0;
+        *self.revealed.borrow_mut() = None;
+    }
+
+    /// Keep `selected` inside the window. The offset only moves when the
+    /// selection changes, so a wheel scroll is not undone by the next frame.
+    fn reveal(&self, selected: Option<usize>, visible: usize, max: usize) {
+        let Some(selected) = selected else {
+            return;
+        };
+        if *self.revealed.borrow() == Some(selected) {
+            return;
+        }
+        let offset = *self.offset.borrow();
+        let next = if selected < offset {
+            selected
+        } else if selected >= offset + visible.max(1) {
+            selected + 1 - visible.max(1)
+        } else {
+            offset
+        };
+        *self.offset.borrow_mut() = next.min(max);
+        *self.revealed.borrow_mut() = Some(selected);
+    }
+
+    /// Clamp the offset after a resize or a filtered list narrowed.
+    fn clamp(&self, max: usize) {
+        let mut offset = self.offset.borrow_mut();
+        *offset = (*offset).min(max);
+    }
+
+    /// Move by `steps` rows (positive scrolls towards the end). Returns whether
+    /// the offset actually moved.
+    fn scroll_by(&self, steps: i32, max: usize) -> bool {
+        let before = *self.offset.borrow();
+        let next = (before as i64 + steps as i64).clamp(0, max as i64) as usize;
+        *self.offset.borrow_mut() = next;
+        next != before
+    }
+}
 
 /// What a draft's first character asks the input to list: the harness's
 /// commands, the skills it can load, or the workspace's paths.
@@ -242,8 +368,22 @@ struct MenuBand {
     /// (the slash card and the model card are). `None` leaves a bare band — the
     /// one a test lays out — out of the open-menu state.
     menu: Option<(MenuId, MenuClose)>,
-    /// The capped card's left edge inside the band's own full-width slot.
+    /// Whether the card fills the band's slot edge to edge (the slash band) or
+    /// keeps the shared popover width inside it (the legacy model band).
+    fill_width: bool,
+    /// The air under the card that belongs to the band instead of the host's
+    /// anchor.
+    tail_gap: f32,
+    /// The slash band's host-owned scroll position. `None` leaves the band
+    /// windowed around the selection (the in-flow model list).
+    scroll: Option<SlashMenuScroll>,
+    /// The card's left edge inside the band's own full-width slot.
     card_left: f32,
+    card_width: f32,
+    /// How many rows fit the height the host allowed.
+    visible: usize,
+    /// The first drawn row.
+    first: usize,
     size: Option<Vector2F>,
     origin: Option<Point>,
 }
@@ -254,6 +394,8 @@ impl MenuBand {
         heading: Option<&'static str>,
         empty_text: &'static str,
         index: Rc<RefCell<usize>>,
+        fill_width: bool,
+        tail_gap: f32,
     ) -> Self {
         Self {
             rows,
@@ -264,10 +406,23 @@ impl MenuBand {
             on_accept: None,
             drawn: Vec::new(),
             menu: None,
-            card_left: CARD_INSET,
+            fill_width,
+            tail_gap,
+            scroll: None,
+            card_left: 0.0,
+            card_width: 0.0,
+            visible: 0,
+            first: 0,
             size: None,
             origin: None,
         }
+    }
+
+    /// Read the slash band's scroll from the host cell and keep the selection
+    /// visible when it moves.
+    fn with_scroll(mut self, scroll: SlashMenuScroll) -> Self {
+        self.scroll = Some(scroll);
+        self
     }
 
     /// Carry the host menu identity a [`SlashMenu`]/[`ModelMenu`] was given into
@@ -307,14 +462,18 @@ impl MenuBand {
         Some((*self.index.borrow()).min(self.rows.len() - 1))
     }
 
-    /// How many rows are drawn: the rows, capped at [`SLASH_MENU_ROWS`].
+    /// How many rows are drawn: the rows that fit the host's height, capped at
+    /// [`SLASH_MENU_ROWS`].
     fn visible_rows(&self) -> usize {
-        self.rows.len().min(SLASH_MENU_ROWS)
+        if self.rows.is_empty() {
+            return 0;
+        }
+        self.visible.clamp(1, SLASH_MENU_ROWS).min(self.rows.len())
     }
 
-    /// The first row drawn: the window that keeps the selection visible.
-    fn window_start(&self) -> usize {
-        let visible = self.visible_rows();
+    /// The first row drawn when the band has no host scroll: the window that
+    /// keeps the selection visible.
+    fn selection_window(&self, visible: usize) -> usize {
         if self.rows.len() <= visible {
             return 0;
         }
@@ -326,6 +485,23 @@ impl MenuBand {
         }
     }
 
+    /// How many rows the height the host allowed can show. The card's padding,
+    /// heading and the band's own tail air are all outside the row body.
+    fn visible_for_height(&self, max_height: f32) -> usize {
+        if self.rows.is_empty() {
+            return 0;
+        }
+        let heading = if self.heading.is_some() {
+            HEADING_HEIGHT
+        } else {
+            0.0
+        };
+        let body = (max_height - self.tail_gap - CARD_PADDING * 2.0 - heading).max(0.0);
+        ((body / ROW_HEIGHT).floor() as usize)
+            .clamp(1, SLASH_MENU_ROWS)
+            .min(self.rows.len())
+    }
+
     /// The heading row's height, when the band draws one.
     fn heading_height(&self) -> f32 {
         if self.heading.is_some() && !self.rows.is_empty() {
@@ -335,7 +511,7 @@ impl MenuBand {
         }
     }
 
-    /// The card's height, excluding the 4pt of air under it.
+    /// The card's height, excluding the band's own tail air.
     fn card_height(&self) -> f32 {
         let body = if self.rows.is_empty() {
             STATUS_HEIGHT
@@ -411,20 +587,52 @@ impl Element for MenuBand {
         } else {
             FALLBACK_WIDTH
         };
-        let available = (width - CARD_INSET * 2.0).max(0.0);
-        let card_width = available.min(popover::WIDTH);
-        self.card_left = CARD_INSET + (available - card_width).max(0.0) / 2.0;
-        let row_width = (card_width - CARD_PADDING * 2.0).max(0.0);
-        let first = self.window_start();
-        self.drawn = (0..self.visible_rows())
-            .map(|position| DrawnRow {
-                row: first + position,
-                rect: self.row_rect(position, row_width),
-                state: InteractiveState::default(),
+        if self.fill_width {
+            // The slash band is handed the composer card's exact width by the
+            // overlay: it fills that slot edge for edge, never a content sheet.
+            self.card_left = 0.0;
+            self.card_width = width;
+        } else {
+            // The legacy model band keeps the shared popover width, centred in
+            // the full-width slot it was given.
+            let available = (width - CARD_INSET * 2.0).max(0.0);
+            let card_width = available.min(popover::WIDTH);
+            self.card_left = CARD_INSET + (available - card_width).max(0.0) / 2.0;
+            self.card_width = card_width;
+        }
+        let max_height = if constraint.max.y.is_finite() {
+            constraint.max.y.max(0.0)
+        } else {
+            f32::INFINITY
+        };
+        self.visible = if self.fill_width || self.scroll.is_some() {
+            self.visible_for_height(max_height)
+        } else {
+            self.rows.len().min(SLASH_MENU_ROWS)
+        };
+        let visible = self.visible_rows();
+        self.first = match self.scroll.as_ref() {
+            Some(scroll) => {
+                let max = self.rows.len().saturating_sub(visible);
+                scroll.reveal(self.selection(), visible, max);
+                scroll.clamp(max);
+                scroll.offset().min(max)
+            }
+            None => self.selection_window(visible),
+        };
+        let row_width = (self.card_width - CARD_PADDING * 2.0).max(0.0);
+        self.drawn = (0..visible)
+            .filter_map(|position| {
+                let row = self.first + position;
+                (row < self.rows.len()).then(|| DrawnRow {
+                    row,
+                    rect: self.row_rect(position, row_width),
+                    state: InteractiveState::default(),
+                })
             })
             .collect();
 
-        let size = Vector2F::new(width, self.card_height() + CARD_GAP);
+        let size = Vector2F::new(width, self.card_height() + self.tail_gap);
         self.size = Some(size);
         size
     }
@@ -445,12 +653,11 @@ impl Element for MenuBand {
         self.track_hover(ctx);
 
         let size = self.size.unwrap_or(Vector2F::zero());
-        let card_width = (size.x - CARD_INSET * 2.0).max(0.0).min(popover::WIDTH);
         let card = rectf(
             origin.x + self.card_left,
             origin.y,
-            card_width,
-            (size.y - CARD_GAP).max(0.0),
+            self.card_width,
+            (size.y - self.tail_gap).max(0.0),
         );
         let radius = CARD_RADIUS;
         let height = self.heading_height();
@@ -468,7 +675,7 @@ impl Element for MenuBand {
         };
         // The DSH menu surface: one rounded card over the input block, with the
         // surface's own fill and a hairline so it separates from the card under
-        // it. Not a slab: the card is the menu, and the 4pt under it is air.
+        // it. The slash band's card is exactly as wide as the composer card.
         renderer.fill_rounded_rect(card, app.theme.color(ColorToken::SurfaceRaised), radius);
         renderer.stroke_rect(card, app.theme.color(ColorToken::Border), 1.0, radius);
 
@@ -545,19 +752,37 @@ impl Element for MenuBand {
             .x;
             let name_area = measured_name.min(available * NAME_COLUMN_SHARE);
             let name_y = Self::line_y(bounds, NAME_LINE_HEIGHT);
+            // One line, never a wrapped second row: a longer label is cut with
+            // an ellipsis inside its column, and the extra point keeps the
+            // rasterizer's glyph rounding from wrapping a label that just fits.
+            let label = ellipsize(
+                &row.label,
+                NAME_FONT_SIZE,
+                NAME_LINE_HEIGHT / NAME_FONT_SIZE,
+                name_area,
+            );
             renderer.draw_text(
                 Vector2F::new(text_left, name_y),
-                row.label.clone(),
+                label,
                 NAME_FONT_SIZE,
                 app.theme.color(ColorToken::Text),
-                name_area,
+                name_area + 1.0,
                 NAME_LINE_HEIGHT / NAME_FONT_SIZE,
             );
             if !row.description.is_empty() {
                 let desc_area = (available - name_area - ROW_GAP).max(0.0);
                 if desc_area > 0.0 {
-                    let measured = measure_text_family(
+                    // DSH right-aligns the description so every row ends on the
+                    // same edge. A description too long for the column is cut
+                    // with an ellipsis so it can never wrap onto the next row.
+                    let description = ellipsize(
                         &row.description,
+                        DESCRIPTION_FONT_SIZE,
+                        DESCRIPTION_LINE_HEIGHT / DESCRIPTION_FONT_SIZE,
+                        desc_area,
+                    );
+                    let measured = measure_text_family(
+                        &description,
                         DESCRIPTION_FONT_SIZE,
                         DESCRIPTION_LINE_HEIGHT / DESCRIPTION_FONT_SIZE,
                         f32::INFINITY,
@@ -566,20 +791,14 @@ impl Element for MenuBand {
                         false,
                     )
                     .x;
-                    // DSH right-aligns the description so every row ends on the
-                    // same edge; a description too long for the column starts
-                    // at the column's left edge and ellipsizes there.
-                    let desc_x = if measured <= desc_area {
-                        bounds.max_x() - ROW_PAD_X - check_width - measured
-                    } else {
-                        text_left + name_area + ROW_GAP
-                    };
+                    let desc_x = (bounds.max_x() - ROW_PAD_X - check_width - measured)
+                        .max(text_left + name_area + ROW_GAP);
                     renderer.draw_text(
                         Vector2F::new(desc_x, Self::line_y(bounds, DESCRIPTION_LINE_HEIGHT)),
-                        row.description.clone(),
+                        description,
                         DESCRIPTION_FONT_SIZE,
                         app.theme.color(ColorToken::Muted),
-                        desc_area,
+                        desc_area + 1.0,
                         DESCRIPTION_LINE_HEIGHT / DESCRIPTION_FONT_SIZE,
                     );
                 }
@@ -596,6 +815,28 @@ impl Element for MenuBand {
                 );
             }
         }
+        // A capped list says there is more: a thin thumb on the card's trailing
+        // edge tracks the visible window, inside the composer width.
+        if self.scroll.is_some() && rows.len() > drawn.len() && !drawn.is_empty() {
+            let body_top = card.min_y() + CARD_PADDING + height;
+            let body_height = drawn.len() as f32 * ROW_HEIGHT;
+            let thumb_height = (body_height * drawn.len() as f32 / rows.len() as f32)
+                .max(SCROLLBAR_MIN_HEIGHT)
+                .min(body_height);
+            let max_first = rows.len().saturating_sub(drawn.len());
+            let progress = if max_first == 0 {
+                0.0
+            } else {
+                self.first as f32 / max_first as f32
+            };
+            let thumb = rectf(
+                card.max_x() - SCROLLBAR_INSET - SCROLLBAR_WIDTH,
+                body_top + progress * (body_height - thumb_height),
+                SCROLLBAR_WIDTH,
+                thumb_height,
+            );
+            renderer.fill_rounded_rect(thumb, app.theme.color(ColorToken::Border), 1.5);
+        }
         self.publish(ctx, app, card);
     }
 
@@ -611,8 +852,30 @@ impl Element for MenuBand {
         &mut self,
         event: &DispatchedEvent,
         ctx: &mut EventContext,
-        _app: &AppContext,
+        app: &AppContext,
     ) -> bool {
+        if let DispatchedEvent::Scroll { delta, .. } = event {
+            let Some(scroll) = self.scroll.as_ref() else {
+                return false;
+            };
+            let visible = self.visible_rows();
+            if self.rows.len() <= visible {
+                return false;
+            }
+            let mut steps = (-delta.y / ROW_HEIGHT).round() as i32;
+            if steps == 0 && delta.y != 0.0 {
+                steps = -delta.y.signum() as i32;
+            }
+            if steps == 0 {
+                return false;
+            }
+            let max = self.rows.len().saturating_sub(visible);
+            if scroll.scroll_by(steps, max) {
+                app.note_scroll_move();
+                return true;
+            }
+            return false;
+        }
         let position = match event {
             DispatchedEvent::MouseMove { position } => *position,
             DispatchedEvent::MouseDown { position, .. }
@@ -661,6 +924,9 @@ pub struct SlashMenu {
     /// and hands the dismiss handle). `None` for a card a caller draws outside
     /// the window's menu state (tests, the render tools).
     menu: Option<(MenuId, MenuClose)>,
+    /// The host-owned scroll position, so a wheel notch survives the per-frame
+    /// rebuild.
+    scroll: SlashMenuScroll,
     band: Option<MenuBand>,
     size: Option<Vector2F>,
     origin: Option<Point>,
@@ -674,10 +940,18 @@ impl SlashMenu {
             on_move: None,
             on_accept: None,
             menu: None,
+            scroll: SlashMenuScroll::new(),
             band: None,
             size: None,
             origin: None,
         }
+    }
+
+    /// Share the host's scroll position: the first row a wheel left the list
+    /// on. The host owns it because the element is rebuilt every frame.
+    pub fn with_scroll(mut self, scroll: SlashMenuScroll) -> Self {
+        self.scroll = scroll;
+        self
     }
 
     /// Register the card as the window's open menu while it is up: opening it
@@ -740,7 +1014,10 @@ impl SlashMenu {
             self.heading(),
             self.empty_label(),
             self.index.clone(),
+            true,
+            0.0,
         )
+        .with_scroll(self.scroll.clone())
         .with_on_move(self.on_move.clone())
         .with_on_accept(self.on_accept.clone())
         .apply_menu(self.menu.clone())
@@ -860,6 +1137,8 @@ impl ModelMenu {
             Some("Models"),
             "No models configured",
             self.index.clone(),
+            false,
+            MODEL_BAND_TAIL_GAP,
         )
         .with_on_move(self.on_move.clone())
         .with_on_accept(self.on_accept.clone())
@@ -944,6 +1223,20 @@ mod tests {
             .unwrap_or_default()
     }
 
+    fn drawn_into(
+        menu: &mut dyn Element,
+        app: &AppContext,
+        constraint: SizeConstraint,
+    ) -> Vec<RenderCommand> {
+        menu.layout(constraint, &mut LayoutContext::default(), app);
+        let mut ctx = PaintContext::new(Renderer::new());
+        menu.paint(vec2f(0.0, 0.0), &mut ctx, app);
+        ctx.renderer
+            .take()
+            .map(|renderer| renderer.commands().to_vec())
+            .unwrap_or_default()
+    }
+
     fn texts(commands: &[RenderCommand]) -> Vec<String> {
         commands
             .iter()
@@ -1001,12 +1294,10 @@ mod tests {
         assert_eq!(DraftTrigger::Mention.heading(), "Paths");
     }
 
-    /// The band spans the whole slot it is given; its card is inset to line up
-    /// with the composer card under it and keeps the 4pt of air beneath it.
+    /// The slash band is the composer card's exact width: it fills the slot it
+    /// is given edge to edge, not a content-sized sheet.
     #[test]
-    fn the_band_is_the_dsh_card_over_the_composer() {
-        use crate::elements::COMPOSER_CARD_GUTTER;
-
+    fn the_slash_band_fills_the_composer_width() {
         let app = AppContext::default();
         let mut menu = SlashMenu::new(items(), Rc::new(RefCell::new(0)));
         let size = menu.layout(
@@ -1030,21 +1321,152 @@ mod tests {
             })
             .expect("the menu card is a raised fill");
         assert!(
-            (card.0.width() - popover::WIDTH).abs() < 0.5,
-            "the card uses the shared Overview width: {card:?}"
+            (card.0.width() - 640.0).abs() < 0.5,
+            "the card is the full composer width, not popover::WIDTH: {card:?}"
         );
         assert!(
-            card.0.min_x() > COMPOSER_CARD_GUTTER && card.0.max_x() < 640.0,
-            "the capped card stays inside the composer card: {card:?}"
+            card.0.min_x().abs() < 0.5 && (card.0.max_x() - 640.0).abs() < 0.5,
+            "the card's edges are the slot's edges: {card:?}"
         );
         assert!(
             (card.1 - CARD_RADIUS).abs() < 0.01,
             "the card is rounded, not a slab"
         );
         assert!(
-            (size.y - (card.0.height() + CARD_GAP)).abs() < 0.5,
-            "the band keeps the DSH air between the card and the input"
+            (size.y - card.0.height()).abs() < 0.5,
+            "the band's size is its card: the overlay owns the gap"
         );
+    }
+
+    /// The model band keeps the shared popover width and its old tail air: only
+    /// the slash band changed to fill the composer.
+    #[test]
+    fn the_model_band_keeps_the_shared_popover_width() {
+        let app = AppContext::default();
+        let mut menu = ModelMenu::new(models(), Rc::new(RefCell::new(0)));
+        let size = menu.layout(
+            SizeConstraint::loose(vec2f(640.0, 400.0)),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        let commands = drawn(&mut menu, &app);
+        let card = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::FillRect {
+                    rect,
+                    color,
+                    corner_radius,
+                } if *color == app.theme.color(ColorToken::SurfaceRaised) => {
+                    Some((*rect, *corner_radius))
+                }
+                _ => None,
+            })
+            .expect("the model card is a raised fill");
+        assert!(
+            (card.0.width() - popover::WIDTH).abs() < 0.5,
+            "the model list keeps the shared width: {card:?}"
+        );
+        assert!(
+            (size.y - (card.0.height() + MODEL_BAND_TAIL_GAP)).abs() < 0.5,
+            "the in-flow model band keeps its own tail air"
+        );
+    }
+
+    /// A list taller than the room the host allows stops at that height and
+    /// scrolls inside the card: the wheel reveals later rows without moving the
+    /// composer or the transcript.
+    #[test]
+    fn a_capped_list_scrolls_inside_the_card() {
+        let app = AppContext::default();
+        let items: Vec<SlashMenuItem> = (0..6)
+            .map(|index| SlashMenuItem::new(format!("item-{index}"), format!("Row {index}")))
+            .collect();
+        let scroll = SlashMenuScroll::new();
+        let mut menu = SlashMenu::new(items, Rc::new(RefCell::new(0))).with_scroll(scroll.clone());
+        let cap = CARD_PADDING * 2.0 + HEADING_HEIGHT + ROW_HEIGHT * 3.0;
+        let constraint = SizeConstraint::new(vec2f(400.0, 0.0), vec2f(400.0, cap));
+        let size = menu.layout(constraint, &mut LayoutContext::default(), &app);
+        assert!(
+            size.y <= cap + 0.01,
+            "the card stops at the room the host gave it: {size:?} vs {cap}"
+        );
+        let labels = texts(&drawn_into(&mut menu, &app, constraint));
+        assert!(labels.iter().any(|text| text == "/item-0"), "{labels:?}");
+        assert!(
+            !labels.iter().any(|text| text == "/item-3"),
+            "only the rows that fit are drawn: {labels:?}"
+        );
+
+        let scrolled = menu.dispatch_event(
+            &DispatchedEvent::scroll(vec2f(0.0, -ROW_HEIGHT * 2.0)),
+            &mut EventContext::default(),
+            &app,
+        );
+        assert!(scrolled, "the wheel is the card's while the list overflows");
+        assert_eq!(scroll.offset(), 2, "two rows of travel");
+        menu.layout(constraint, &mut LayoutContext::default(), &app);
+        let labels = texts(&drawn_into(&mut menu, &app, constraint));
+        assert!(
+            !labels.iter().any(|text| text == "/item-0"),
+            "the first row scrolled away: {labels:?}"
+        );
+        assert!(
+            labels.iter().any(|text| text == "/item-3"),
+            "the next rows came into the card: {labels:?}"
+        );
+    }
+
+    /// A long label or description is cut with an ellipsis inside the card:
+    /// the row is one line and nothing spills past the composer width.
+    #[test]
+    fn long_rows_are_clipped_inside_the_composer_width() {
+        let app = AppContext::default();
+        let items = vec![SlashMenuItem::new(
+            "a-really-long-command-name-that-would-never-fit-in-the-row",
+            "An equally long description that would run past the suggestion card's width",
+        )];
+        let mut menu = SlashMenu::new(items, Rc::new(RefCell::new(0)));
+        let constraint = SizeConstraint::loose(vec2f(260.0, 400.0));
+        let commands = drawn_into(&mut menu, &app, constraint);
+        let card = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::FillRect {
+                    rect,
+                    color,
+                    corner_radius,
+                } if *color == app.theme.color(ColorToken::SurfaceRaised)
+                    && (*corner_radius - CARD_RADIUS).abs() < 0.01 =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .expect("the menu card is drawn");
+        let mut checked = 0;
+        for command in &commands {
+            if let RenderCommand::DrawText {
+                text,
+                origin,
+                max_width,
+                ..
+            } = command
+            {
+                if text.starts_with("/a-really-long") || text.starts_with("An equally long") {
+                    assert!(
+                        text.ends_with('…'),
+                        "the long row is ellipsized, not wrapped: {text:?}"
+                    );
+                    assert!(
+                        origin.x + max_width <= card.max_x() + 0.5,
+                        "the clipped row stays inside the card: {text:?} at {origin:?} + {max_width}"
+                    );
+                    checked += 1;
+                }
+            }
+        }
+        assert_eq!(checked, 2, "the label and the description are both clipped");
     }
 
     /// The list opens under a source heading (DSH's `Commands` group title) and

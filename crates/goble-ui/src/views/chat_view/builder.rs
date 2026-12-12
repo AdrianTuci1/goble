@@ -7,7 +7,7 @@ use crate::elements::chat_content::{
 };
 use crate::elements::{
     AskUserUi, CommandProposalUi, Element, PanelScroll, PopupMenuItem, ScrollState, ShortcutHint,
-    SlashMenuItem, TerminalFilter, TurnStatus,
+    SlashMenuItem, SlashMenuScroll, TerminalFilter, TurnStatus,
 };
 use crate::vim::{Clipboard, VimState};
 use goble_core::harness::CommandDecision;
@@ -848,6 +848,14 @@ impl ChatView {
         self.composer_slash_items = items;
         self.composer_slash_index = index;
         self.composer_slash_dismissed = dismissed;
+        self
+    }
+
+    /// Share the app-owned first visible row of the slash menu. The view is
+    /// rebuilt every frame, so the host keeps the scroll position the wheel
+    /// left the list at.
+    pub fn with_composer_slash_scroll(mut self, scroll: SlashMenuScroll) -> Self {
+        self.composer_slash_scroll = scroll;
         self
     }
 

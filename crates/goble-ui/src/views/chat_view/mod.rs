@@ -17,7 +17,7 @@ use crate::elements::chat_content::{
 use crate::elements::{
     ApprovalMode, AskUserUi, CommandProposalUi, CredentialActionCallback, CredentialEnvironment,
     DiffSummary, Element, LaneEdge, PanelScroll, Point, PopupMenuItem, ScrollState, SelectableText,
-    ShortcutHint, SlashMenuItem, TerminalFilter, TranscriptSelection, TurnStatus,
+    ShortcutHint, SlashMenuItem, SlashMenuScroll, TerminalFilter, TranscriptSelection, TurnStatus,
 };
 use crate::geometry::{RectF, Vector2F};
 use crate::vim::{Clipboard, VimState};
@@ -322,6 +322,9 @@ pub struct ChatView {
     composer_slash_items: Vec<SlashMenuItem>,
     composer_slash_index: Rc<RefCell<usize>>,
     composer_slash_dismissed: Rc<RefCell<bool>>,
+    /// The command list's scroll position: the host owns it so a wheel notch
+    /// survives the per-frame rebuild.
+    composer_slash_scroll: SlashMenuScroll,
     /// The floating command list the last rebuild mounted. The view holds it so
     /// its own dispatch can give the out-of-tree panel the first chance at a
     /// pointer event, before the transcript's rows behind it.
@@ -552,6 +555,7 @@ impl ChatView {
             composer_slash_items: Vec::new(),
             composer_slash_index: Rc::new(RefCell::new(0)),
             composer_slash_dismissed: Rc::new(RefCell::new(false)),
+            composer_slash_scroll: SlashMenuScroll::new(),
             composer_slash_overlay: Rc::new(RefCell::new(Default::default())),
             on_composer_slash_move: None,
             on_composer_slash_accept: None,

@@ -1,9 +1,11 @@
 use super::*;
 use crate::elements::chat_content::{ChatFragment, ChatRole};
-use crate::elements::{AppContext, HistoryLoadStatus, LayoutContext, PaintContext, SizeConstraint};
+use crate::elements::{
+    AppContext, HistoryLoadStatus, HoverChipLayer, LayoutContext, PaintContext, SizeConstraint,
+};
 use crate::event::DispatchedEvent;
 use crate::geometry::vec2f;
-use crate::render::Renderer;
+use crate::render::{RenderCommand, Renderer};
 use crate::theme::{ColorToken, SpacingToken};
 
 #[test]
@@ -3271,9 +3273,14 @@ fn the_model_band_opens_over_the_strip_like_the_command_list() {
             .unwrap_or_default(),
     );
     let command_row = line_of(&frame, "/clear");
+    // The slash card is an overlay with the shared popover gap; the model list
+    // still takes the in-flow slot with its own tail air. They sit within one
+    // gap of each other rather than on the same pixel, and both are above the
+    // composer.
     assert!(
-        (command_row - model_row).abs() < 0.5,
-        "the two bands share one slot: command row at {command_row}, model row at {model_row}"
+        (command_row - model_row).abs() <= 12.5,
+        "the two bands share the slot above the input: command row at {command_row}, \
+         model row at {model_row}"
     );
 }
 
@@ -3549,6 +3556,247 @@ fn the_slash_menu_opens_above_the_composer_without_moving_anything() {
     assert!(
         app.hover_chips.borrow().is_empty(),
         "a dismissed list queues no overlay"
+    );
+}
+
+/// A card at `radius` in `color`: the composer card is the `Surface` 26pt
+/// rounding, the menu card the `SurfaceRaised` 12pt popover casing.
+fn composer_surface_card(
+    commands: &[RenderCommand],
+    app: &AppContext,
+    color: ColorToken,
+    radius: f32,
+) -> RectF {
+    commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::FillRect {
+                rect,
+                color: command_color,
+                corner_radius,
+            } if *command_color == app.theme.color(color)
+                && (*corner_radius - radius).abs() < 0.01 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("the {color:?} {radius}pt card is drawn: {commands:?}"))
+}
+
+/// Render the view's own tree and then the last-painted layer the composer
+/// overlay queues, returning both command lists so a test reads what a frame
+/// really painted.
+fn chat_frame_and_layer(
+    view: &mut Box<dyn Element>,
+    size: Vector2F,
+    app: &AppContext,
+) -> (Vec<RenderCommand>, Vec<RenderCommand>) {
+    let frame = crate::test_util::render_element(view, size, app);
+    let mut layer_ctx = PaintContext::new(Renderer::new());
+    HoverChipLayer::new().paint(vec2f(0.0, 0.0), &mut layer_ctx, app);
+    let layer = layer_ctx
+        .renderer
+        .take()
+        .map(|renderer| renderer.commands().to_vec())
+        .unwrap_or_default();
+    (frame, layer)
+}
+
+fn menu_labels(commands: &[RenderCommand]) -> Vec<String> {
+    commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. }
+                if text.starts_with('/') || text.starts_with('@') =>
+            {
+                Some(text.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The `/` and `@` suggestion popovers take the composer card's exact width,
+/// not a content sheet: same left/right edges, directly above it with the
+/// shared gap, on a wide and a narrow pane, while the composer keeps its rect.
+#[test]
+fn the_slash_and_mention_popovers_match_the_composer_card_edges() {
+    use crate::elements::{popover, SlashMenuItem};
+    use crate::render::{RenderCommand, Renderer};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    for width in [600.0_f32, 380.0] {
+        for (prefix, heading) in [('/', "Commands"), ('@', "Paths")] {
+            let items: Vec<SlashMenuItem> = (0..12)
+                .map(|index| {
+                    SlashMenuItem::new(
+                        format!("item-{index}"),
+                        format!("Long description for row {index} that clips"),
+                    )
+                    .with_prefix(prefix)
+                    .with_icon("file")
+                })
+                .collect();
+            let build = |dismissed: bool| {
+                ChatView::new()
+                    .with_messages(vec![ChatMessage::new(
+                        ChatRole::Assistant,
+                        vec![ChatFragment::text("Type / to run a command.")],
+                    )])
+                    .with_composer_hints(vec![crate::elements::ShortcutHint::new(
+                        &["⌘", "K"],
+                        "commands",
+                    )])
+                    .with_composer_focused(true)
+                    .with_composer_value(prefix.to_string())
+                    .with_composer_slash_menu(
+                        items.clone(),
+                        Rc::new(RefCell::new(0)),
+                        Rc::new(RefCell::new(dismissed)),
+                    )
+                    .finish()
+            };
+            let app = AppContext::default();
+            let mut closed = build(true);
+            let (closed_frame, _) = chat_frame_and_layer(&mut closed, vec2f(width, 520.0), &app);
+            let composer = composer_surface_card(
+                &closed_frame,
+                &app,
+                ColorToken::Surface,
+                crate::elements::COMPOSER_CARD_RADIUS,
+            );
+
+            let mut open = build(false);
+            let (open_frame, layer) = chat_frame_and_layer(&mut open, vec2f(width, 520.0), &app);
+            let open_composer = composer_surface_card(
+                &open_frame,
+                &app,
+                ColorToken::Surface,
+                crate::elements::COMPOSER_CARD_RADIUS,
+            );
+            assert_eq!(
+                composer, open_composer,
+                "{prefix} popover at {width}: opening it must not move the composer"
+            );
+            let menu =
+                composer_surface_card(&layer, &app, ColorToken::SurfaceRaised, popover::RADIUS);
+            assert!(
+                (menu.min_x() - open_composer.min_x()).abs() < 0.5
+                    && (menu.max_x() - open_composer.max_x()).abs() < 0.5,
+                "{prefix} popover at {width}: the card's edges are the composer card's \
+                 ({menu:?} vs {open_composer:?})"
+            );
+            assert!(
+                (menu.max_y() - (open_composer.min_y() - popover::GAP)).abs() < 0.5,
+                "{prefix} popover at {width}: it hangs off the composer by the shared gap \
+                 ({menu:?} vs {open_composer:?})"
+            );
+            assert!(
+                menu.min_y() >= 0.5 && menu.max_x() <= width + 0.5,
+                "{prefix} popover at {width}: the card stays inside the window: {menu:?}"
+            );
+            let labels = menu_labels(&layer);
+            assert!(
+                labels
+                    .iter()
+                    .any(|label| *label == format!("{prefix}item-0")),
+                "{prefix} popover at {width}: its rows are drawn: {labels:?}"
+            );
+            assert!(
+                !labels
+                    .iter()
+                    .any(|label| *label == format!("{prefix}item-11")),
+                "{prefix} popover at {width}: a many-row list is capped, not grown: {labels:?}"
+            );
+            assert!(
+                layer.iter().any(
+                    |command| matches!(command, RenderCommand::DrawText { text, .. } if text == heading)
+                ),
+                "{prefix} popover at {width}: the source heading is drawn: {layer:?}"
+            );
+        }
+    }
+}
+
+/// A many-result list stops at the room above the composer and scrolls inside
+/// the card: the wheel shows later rows instead of moving the transcript.
+#[test]
+fn a_long_suggestion_popover_scrolls_inside_its_card() {
+    use crate::elements::{popover, SlashMenuItem};
+    use crate::event::{DispatchedEvent, ModifiersState};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let app = AppContext::default();
+    let items: Vec<SlashMenuItem> = (0..14)
+        .map(|index| SlashMenuItem::new(format!("item-{index}"), format!("Row {index}")))
+        .collect();
+    let mut view = ChatView::new()
+        .with_composer_focused(true)
+        .with_composer_value("/")
+        .with_composer_slash_menu(
+            items,
+            Rc::new(RefCell::new(0)),
+            Rc::new(RefCell::new(false)),
+        )
+        .finish();
+    let (frame, layer) = chat_frame_and_layer(&mut view, vec2f(600.0, 520.0), &app);
+    let composer = composer_surface_card(
+        &frame,
+        &app,
+        ColorToken::Surface,
+        crate::elements::COMPOSER_CARD_RADIUS,
+    );
+    let first = composer_surface_card(&layer, &app, ColorToken::SurfaceRaised, popover::RADIUS);
+    assert!(
+        first.height() < 14.0 * popover::ROW_HEIGHT,
+        "a many-row list is shorter than its rows: {first:?}"
+    );
+    assert!(
+        first.max_y() <= composer.min_y() - popover::GAP + 0.5,
+        "the capped card still hangs above the composer: {first:?} vs {composer:?}"
+    );
+    let labels = menu_labels(&layer);
+    assert!(labels.iter().any(|label| label == "/item-0"), "{labels:?}");
+    assert!(
+        !labels.iter().any(|label| label == "/item-13"),
+        "the last row starts below the fold: {labels:?}"
+    );
+
+    // A wheel with no pointer position still reaches the open card's list.
+    assert!(
+        view.dispatch_event(
+            &DispatchedEvent::scroll(vec2f(0.0, -popover::ROW_HEIGHT * 6.0)),
+            &mut crate::elements::EventContext::default(),
+            &app,
+        ),
+        "the open card takes the wheel"
+    );
+    let (_, layer) = chat_frame_and_layer(&mut view, vec2f(600.0, 520.0), &app);
+    let labels = menu_labels(&layer);
+    assert!(
+        !labels.iter().any(|label| label == "/item-0"),
+        "the first rows scrolled away: {labels:?}"
+    );
+    assert!(
+        labels.iter().any(|label| label == "/item-6"),
+        "later rows came into the card: {labels:?}"
+    );
+
+    // Escape still dismisses; the wheel route must not have taken the keys.
+    let key = |key: &str| DispatchedEvent::KeyDown {
+        key: key.to_string(),
+        modifiers: ModifiersState::none(),
+    };
+    assert!(
+        view.dispatch_event(
+            &key("Escape"),
+            &mut crate::elements::EventContext::default(),
+            &app
+        ),
+        "Escape belongs to the open list"
     );
 }
 
@@ -7965,13 +8213,11 @@ fn clicking_the_running_summary_opens_the_popover_and_a_row_opens_its_work() {
         Rc::new(RefCell::new(move |kind, id| {
             sink.borrow_mut().push((kind, id));
         }));
-    let items = vec![RunningWorkItem::new(
-        "task-1",
-        RunningWorkKind::Task,
-        "Run cargo test",
-        "running",
-    )
-    .with_elapsed(std::time::Duration::from_secs(42))];
+    let items =
+        vec![
+            RunningWorkItem::new("task-1", RunningWorkKind::Task, "Run cargo test", "running")
+                .with_elapsed(std::time::Duration::from_secs(42)),
+        ];
 
     let mut closed = Stack::new()
         .with_children(vec![
@@ -8032,7 +8278,9 @@ fn clicking_the_running_summary_opens_the_popover_and_a_row_opens_its_work() {
     let row = painted
         .iter()
         .find_map(|command| match command {
-            RenderCommand::DrawText { origin, text, .. } if text == "Run cargo test" => Some(*origin),
+            RenderCommand::DrawText { origin, text, .. } if text == "Run cargo test" => {
+                Some(*origin)
+            }
             _ => None,
         })
         .expect("the popover paints its row");
@@ -8053,10 +8301,7 @@ fn clicking_the_running_summary_opens_the_popover_and_a_row_opens_its_work() {
         vec![(RunningWorkKind::Task, "task-1".to_string())],
         "the row names the work the app opens in the side panel"
     );
-    assert!(
-        !*open.borrow(),
-        "opening the work dismisses the popover"
-    );
+    assert!(!*open.borrow(), "opening the work dismisses the popover");
 }
 
 /// The chat column's two soft edges are the one shared `EdgeFade` treatment:

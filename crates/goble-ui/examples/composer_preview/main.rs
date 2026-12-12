@@ -69,7 +69,7 @@ use goble_ui::elements::{
     Divider, EdgeInsets, Element, Expanded, Fill, Flex, LaneEdge, LayoutContext, MainAxisSize,
     ModelTrayHarness, ModelTrayModel, ModelTrayState, Padding, PaintContext, Point, PopupMenuItem,
     SettingsRow, SettingsToggle, ShortcutHint, SizeConstraint, SlashMenu, SlashMenuItem, Stack,
-    Text,
+    Text, COMPOSER_CARD_GUTTER,
 };
 use goble_ui::geometry::{vec2f, Vector2F};
 use goble_ui::theme::{ColorToken, Theme};
@@ -659,9 +659,16 @@ fn slash_scene(flags: &MenuFlags, focused: bool) -> Box<dyn Element> {
         let slash_index = slash_index.clone();
         move |index| *slash_index.borrow_mut() = index
     });
+    // The slash card is the composer card's exact width, not the full element
+    // slot: inset it by the same surface gutter the composer keeps.
+    let menu = Padding::new(
+        menu.finish(),
+        EdgeInsets::new(COMPOSER_CARD_GUTTER, 0.0, COMPOSER_CARD_GUTTER, 0.0),
+    )
+    .finish();
     Flex::column()
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .with_child(menu.finish())
+        .with_child(menu)
         .with_child(composer)
         .finish()
 }

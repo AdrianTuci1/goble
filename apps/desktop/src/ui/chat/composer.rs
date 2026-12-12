@@ -2,7 +2,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use goble_ui::elements::{
-    slash_menu_open, AppContext, CrossAxisAlignment, Element, Flex, ShortcutHint, SlashMenu,
+    popover, slash_menu_open, AppContext, CrossAxisAlignment, EdgeInsets, Element, Flex, Padding,
+    ShortcutHint, SlashMenu,
 };
 use goble_ui::ChatComposer;
 
@@ -345,6 +346,7 @@ pub(crate) fn build_terminal_composer(
     let slash_close: goble_ui::elements::MenuClose =
         Rc::new(RefCell::new(move || *dismiss.borrow_mut() = true));
     let menu = SlashMenu::new(slash_items, controls.slash_index.clone())
+        .with_scroll(controls.slash_scroll.clone())
         .with_menu("composer.slash", slash_close)
         .with_on_move(move |index| (on_slash_move_menu.borrow_mut())(index))
         .with_on_accept(slash_accept(
@@ -352,9 +354,12 @@ pub(crate) fn build_terminal_composer(
             on_slash_close_menu,
             on_composer_insert,
         ));
+    // The in-flow card keeps the shared gap under it, so the band reads as
+    // the input's own menu exactly like the chat view's anchored overlay.
+    let menu = Padding::new(menu.finish(), EdgeInsets::new(0.0, 0.0, 0.0, popover::GAP)).finish();
     Flex::column()
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .with_child(menu.finish())
+        .with_child(menu)
         .with_child(composer)
         .finish()
 }

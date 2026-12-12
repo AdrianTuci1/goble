@@ -1053,6 +1053,9 @@ pub struct PaneControls {
     /// clear what was typed to close it; the flag lets the menu close and the
     /// draft stay. The next edit clears it, so typing brings the menu back.
     pub slash_dismissed: Rc<RefCell<bool>>,
+    /// The command list's first visible row. App-owned like `slash_index`: the
+    /// menu is rebuilt every frame, and a wheel notch has to survive that.
+    pub slash_scroll: SlashMenuScroll,
 }
 
 impl PaneControls {
@@ -1118,6 +1121,7 @@ impl PaneControls {
             vim: Rc::new(RefCell::new(VimState::new())),
             slash_index: Rc::new(RefCell::new(0)),
             slash_dismissed: Rc::new(RefCell::new(false)),
+            slash_scroll: SlashMenuScroll::new(),
         }
     }
 

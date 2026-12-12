@@ -215,13 +215,6 @@ fn apply_scenario(name: &str, state: &mut UiState, repo_path: &Path) {
                 .borrow_mut()
                 .menu_open = true;
         }
-        "slash-menu" => {
-            let pane = state.active_pane_id;
-            state.composer_draft = "/".to_string();
-            state.composer_focused = true;
-            state.pane_sessions.entry(pane).or_default().draft = "/".to_string();
-            *state.pane_controls_mut(pane).slash_dismissed.borrow_mut() = false;
-        }
         other => panic!("unknown popover scenario {other}"),
     }
 }
@@ -377,7 +370,6 @@ fn main() -> anyhow::Result<()> {
         "view-options-hover",
         "add-workspace",
         "session-tray",
-        "slash-menu",
     ];
 
     for (label, theme) in [("dark", Theme::dark()), ("light", Theme::light())] {

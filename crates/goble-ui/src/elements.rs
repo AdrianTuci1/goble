@@ -136,7 +136,8 @@ pub use shortcut_hints::{key_has_icon, ShortcutHint, ShortcutHints};
 pub use sidebar::Sidebar;
 pub use sidebar_item::SidebarItem;
 pub use slash_menu::{
-    slash_menu_open, DraftTrigger, ModelMenu, SlashMenu, SlashMenuItem, SLASH_MENU_ROWS,
+    slash_menu_open, DraftTrigger, ModelMenu, SlashMenu, SlashMenuItem, SlashMenuScroll,
+    SLASH_MENU_ROWS,
 };
 pub use spacer::Spacer;
 pub use split::SplitNode;

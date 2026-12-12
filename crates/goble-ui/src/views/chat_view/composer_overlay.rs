@@ -60,6 +60,12 @@ impl OverlayPanelState {
             .then(|| self.panel.clone())
             .flatten()
     }
+
+    /// The open panel, whatever the pointer says: a wheel carries no position,
+    /// so the view hands it to the panel while the card is up.
+    pub(super) fn panel(&self) -> Option<Rc<RefCell<Box<dyn Element>>>> {
+        self.panel.clone()
+    }
 }
 
 /// A panel anchored above a composer-sized trigger.
@@ -75,11 +81,15 @@ pub(super) struct ComposerOverlay {
     /// which draws it while this wrapper keeps the same handle to lay it out
     /// and to dispatch pointer events into it. `None` while closed.
     panel: Option<Rc<RefCell<Box<dyn Element>>>>,
-    /// The gap between the panel's bottom and the trigger's top. The view passes
-    /// the column's own spacing here, so the card sits exactly where the
-    /// in-flow band used to: the overlay changed how the menu is painted, not
-    /// where the anchors put it.
+    /// The gap between the panel's bottom and the trigger's top: the shared
+    /// popover gap, so the card hangs off the composer like every other menu.
     gap: f32,
+    /// How far the trigger's visible card is inset from its own full-width
+    /// element. The composer card keeps the surface gutter inside a full-width
+    /// slot; the panel is given the card's width and left edge, not the slot's.
+    anchor_inset: f32,
+    /// The width the panel was measured at this frame.
+    panel_width: Option<f32>,
     panel_size: Option<Vector2F>,
     /// The panel's window-space rect from the last paint. Pointer presses are
     /// read against it, so the clamped position is also the hit-test position.
@@ -102,6 +112,8 @@ impl ComposerOverlay {
             trigger,
             panel: panel.map(|panel| Rc::new(RefCell::new(panel))),
             gap: 0.0,
+            anchor_inset: 0.0,
+            panel_width: None,
             panel_size: None,
             panel_rect: None,
             available_width: None,
@@ -111,10 +123,17 @@ impl ComposerOverlay {
         }
     }
 
-    /// The air between the panel and the trigger's top edge. Defaults to zero
-    /// (the panel's own padding is then the whole gap).
+    /// The air between the panel and the trigger's top edge.
     pub(super) fn with_gap(mut self, gap: f32) -> Self {
         self.gap = gap;
+        self
+    }
+
+    /// Align the panel with the trigger's visible card instead of its full
+    /// element: the composer keeps a gutter inside its own slot, and the menu
+    /// takes the card's exact left/right edges.
+    pub(super) fn with_anchor_inset(mut self, inset: f32) -> Self {
+        self.anchor_inset = inset.max(0.0);
         self
     }
 
@@ -149,11 +168,12 @@ impl Element for ComposerOverlay {
         self.available_width = constraint.max.x.is_finite().then_some(constraint.max.x);
 
         self.panel_size = None;
+        self.panel_width = None;
         if let Some(panel) = self.panel.as_ref() {
-            // DSH's menu band spans the input block. The composer's own width is
-            // the band's width, so the card lines up with the input card under
-            // it instead of reading as a different surface.
-            let width = size.x.max(0.0);
+            // The panel takes the trigger's visible card, not its full slot:
+            // the composer keeps a gutter inside its own element, and the menu
+            // lines up with the card's exact left and right edges.
+            let mut width = (size.x - self.anchor_inset * 2.0).max(0.0);
             let mut max_height = if constraint.max.y.is_finite() {
                 constraint.max.y.max(0.0)
             } else {
@@ -161,10 +181,12 @@ impl Element for ComposerOverlay {
             };
             if let Some(window) = app.window_size() {
                 // The panel is a last-layer surface, but it still has to fit
-                // between the window's edges: cap its measured height here so
+                // between the window's edges: cap its width and height here so
                 // a resize re-windows the command list instead of clipping it.
+                width = width.min((window.x - WINDOW_INSET * 2.0).max(0.0));
                 max_height = max_height.min((window.y - WINDOW_INSET * 2.0).max(0.0));
             }
+            self.panel_width = Some(width);
             let panel_size = panel.borrow_mut().layout(
                 SizeConstraint::new(vec2f(width, 0.0), vec2f(width, max_height)),
                 ctx,
@@ -180,7 +202,7 @@ impl Element for ComposerOverlay {
         // The composer paints first, in its normal place.
         self.trigger.paint(origin, ctx, app);
 
-        let (Some(panel), Some(panel_size)) = (self.panel.as_ref(), self.panel_size) else {
+        let (Some(panel), Some(mut panel_size)) = (self.panel.as_ref(), self.panel_size) else {
             self.panel_rect = None;
             if let Some(shared) = self.shared.as_ref() {
                 *shared.borrow_mut() = OverlayPanelState::default();
@@ -189,16 +211,36 @@ impl Element for ComposerOverlay {
         };
 
         let trigger_size = self.size.unwrap_or(panel_size);
-        // Above the trigger, with the gap the view asks for. The x is the
-        // trigger's own edge (the band already carries the card's inset), and a
-        // pane narrower than the band pulls it back so it never spills past the
-        // trailing edge. With a real window the shared rule chooses the roomier
-        // side and clamps the whole panel inside it; without one, the historical
-        // top clamp stands.
+        let width = self.panel_width.unwrap_or(trigger_size.x);
+        // The room actually above the composer, not the pane's whole height:
+        // the card hangs there, so a short window caps the list to that room
+        // and the rows scroll inside instead of covering the input. Layout ran
+        // before the trigger's origin was known, so the first frame that finds
+        // the panel taller than its room re-measures it here.
+        let room_above = (origin.y - self.gap - WINDOW_INSET).max(0.0);
+        if panel_size.y > room_above + 0.01 {
+            panel_size = panel.borrow_mut().layout(
+                SizeConstraint::new(vec2f(width, 0.0), vec2f(width, room_above)),
+                &mut LayoutContext::default(),
+                app,
+            );
+            self.panel_size = Some(panel_size);
+        }
+        // Above the trigger's visible card, with the shared gap. The anchor is
+        // the card itself (inset inside the trigger's slot) and the panel has
+        // the card's exact width, so opening the menu never shifts its edges.
+        // With a real window the shared rule keeps the whole panel inside it;
+        // without one, the historical top clamp stands.
+        let anchor = rectf(
+            origin.x + self.anchor_inset,
+            origin.y,
+            width,
+            trigger_size.y,
+        );
         let at = match app.window_size() {
             Some(window) => {
                 let placed = popover::place_with_margin(
-                    rectf(origin.x, origin.y, trigger_size.x, trigger_size.y),
+                    anchor,
                     panel_size,
                     rectf(0.0, 0.0, window.x, window.y),
                     popover::PlacementSide::Above,
@@ -209,12 +251,14 @@ impl Element for ComposerOverlay {
                 vec2f(placed.rect.min_x(), placed.rect.min_y())
             }
             None => {
-                let mut at = vec2f(origin.x, origin.y - panel_size.y - self.gap);
+                let mut at = vec2f(anchor.min_x(), origin.y - panel_size.y - self.gap);
                 if at.y < WINDOW_INSET {
                     at.y = WINDOW_INSET;
                 }
                 if let Some(available) = self.available_width {
-                    at.x = at.x.clamp(0.0, (available - panel_size.x).max(0.0));
+                    at.x =
+                        at.x.min((available - self.anchor_inset - panel_size.x).max(0.0))
+                            .max(0.0);
                 }
                 at
             }
@@ -249,6 +293,16 @@ impl Element for ComposerOverlay {
         ctx: &mut EventContext,
         app: &AppContext,
     ) -> bool {
+        // A wheel carries no position to hit-test with, so while the card is up
+        // it goes to the panel's own scroll region, the way the shared popup
+        // menu routes one. A list with nothing to scroll says so and lets the
+        // transcript keep the wheel.
+        if matches!(event, DispatchedEvent::Scroll { .. }) {
+            if let Some(panel) = self.panel.as_ref() {
+                return panel.borrow_mut().dispatch_event(event, ctx, app);
+            }
+            return false;
+        }
         // A pointer event on the floating panel belongs to the menu: forward it
         // to the same panel the last layer painted. A press on the card's empty
         // casing is still the menu's, not a click-through to the transcript.

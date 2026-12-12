@@ -964,6 +964,7 @@ impl UiState {
         *controls.caret.borrow_mut() = text.chars().count();
         *controls.slash_index.borrow_mut() = 0;
         *controls.slash_dismissed.borrow_mut() = true;
+        controls.slash_scroll.reset();
     }
 
     /// Put a transcript code block into the active pane's composer as a fenced
@@ -999,6 +1000,7 @@ impl UiState {
         *controls.caret.borrow_mut() = draft.chars().count();
         *controls.slash_index.borrow_mut() = 0;
         *controls.slash_dismissed.borrow_mut() = true;
+        controls.slash_scroll.reset();
     }
 
     /// Set the active pane's working directory label and the global active view.

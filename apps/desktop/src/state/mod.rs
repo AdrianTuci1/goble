@@ -17,7 +17,7 @@ use goble_core::agent::Trigger;
 use goble_core::harness::{is_hidden_tool, tool_kind_for, ToolCallStatus, ToolKind};
 use goble_core::store::SecretGroup;
 use goble_desktop_service::DesktopState;
-use goble_ui::elements::PanelScroll;
+use goble_ui::elements::{PanelScroll, SlashMenuScroll};
 use goble_ui::vim::VimState;
 use goble_ui::{
     AgentCardUi, ApprovalMode, AskUserUi, ChatFragment, ChatMessage, ChatRole, CommandProposalUi,

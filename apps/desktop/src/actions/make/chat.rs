@@ -548,11 +548,10 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ChatBindings {
             // menu's selection over at the first row — and typing brings the
             // menu back after Escape put it away.
             let pane_id = state.active_pane_id;
-            *state.pane_controls_mut(pane_id).slash_index.borrow_mut() = 0;
-            *state
-                .pane_controls_mut(pane_id)
-                .slash_dismissed
-                .borrow_mut() = false;
+            let controls = state.pane_controls_mut(pane_id);
+            *controls.slash_index.borrow_mut() = 0;
+            *controls.slash_dismissed.borrow_mut() = false;
+            controls.slash_scroll.reset();
         })),
         on_composer_focus_change: Rc::new(RefCell::new(move |focused: bool| {
             on_composer_focus_change.borrow_mut().composer_focused = focused;
@@ -571,11 +570,10 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ChatBindings {
                     // The draft is the slash menu's query: typing restarts the
                     // menu and brings it back after Escape, exactly as it does
                     // in a pane's composer.
-                    *state.pane_controls_mut(pane_id).slash_index.borrow_mut() = 0;
-                    *state
-                        .pane_controls_mut(pane_id)
-                        .slash_dismissed
-                        .borrow_mut() = false;
+                    let controls = state.pane_controls_mut(pane_id);
+                    *controls.slash_index.borrow_mut() = 0;
+                    *controls.slash_dismissed.borrow_mut() = false;
+                    controls.slash_scroll.reset();
                 }
                 SideChatAction::Focus(focused) => {
                     state.side_composer_focused = focused;
@@ -909,18 +907,19 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ChatBindings {
             // draft empties the editor and closes the menu with it.
             state.set_active_pane_draft(String::new());
             let pane_id = state.active_pane_id;
-            *state.pane_controls_mut(pane_id).slash_index.borrow_mut() = 0;
+            let controls = state.pane_controls_mut(pane_id);
+            *controls.slash_index.borrow_mut() = 0;
+            controls.slash_scroll.reset();
         })),
         on_slash_dismiss: Rc::new(RefCell::new(move || {
             let mut state = on_slash_dismiss.borrow_mut();
             // Escape: the menu goes away and the draft stays as typed, so the
             // flag — not the draft — is what closes it.
             let pane_id = state.active_pane_id;
-            *state
-                .pane_controls_mut(pane_id)
-                .slash_dismissed
-                .borrow_mut() = true;
-            *state.pane_controls_mut(pane_id).slash_index.borrow_mut() = 0;
+            let controls = state.pane_controls_mut(pane_id);
+            *controls.slash_index.borrow_mut() = 0;
+            *controls.slash_dismissed.borrow_mut() = true;
+            controls.slash_scroll.reset();
         })),
         on_composer_insert: Rc::new(RefCell::new(move |text: String| {
             on_composer_insert

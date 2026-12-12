@@ -1144,7 +1144,8 @@ impl ChatView {
         let mut menu = SlashMenu::new(
             self.composer_slash_items.clone(),
             self.composer_slash_index.clone(),
-        );
+        )
+        .with_scroll(self.composer_slash_scroll.clone());
         // The card is one of the window's menus: it dismisses any other menu
         // when it opens, an outside press closes it, and the pointer over it
         // belongs to it (see `OpenMenus`). The view's own dismissal is the
@@ -2808,10 +2809,10 @@ impl ChatView {
             if !waiting {
                 let composer: Box<dyn Element> = match slash_panel {
                     Some(panel) => ComposerOverlay::new(composer, Some(panel))
-                        // Keep the exact anchor the in-flow band had: the
-                        // column's own gap now belongs to the overlay instead
-                        // of to a row that pushed the composer.
-                        .with_gap(spacing)
+                        // The menu hangs off the composer card by the shared
+                        // popover gap, with the card's exact left/right edges.
+                        .with_gap(popover::GAP)
+                        .with_anchor_inset(crate::elements::COMPOSER_CARD_GUTTER)
                         .with_shared_state(self.composer_slash_overlay.clone())
                         .finish(),
                     None => composer,

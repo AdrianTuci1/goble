@@ -1046,6 +1046,7 @@ pub fn build_agent_chat(
             controls.slash_index.clone(),
             controls.slash_dismissed.clone(),
         )
+        .with_composer_slash_scroll(controls.slash_scroll.clone())
         .with_composer_on_slash_move(move |index| (on_slash_move.borrow_mut())(index))
         .with_composer_on_slash_accept(in_pane_with(
             &on_pane_activate,

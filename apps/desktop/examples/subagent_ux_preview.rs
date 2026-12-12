@@ -24,6 +24,7 @@ use goble_ui::elements::{
     AppContext, Container, CrossAxisAlignment, EdgeInsets, Element, Fill, Flex, HoverChipLayer,
     MainAxisSize, Stack, SubAgentStatusCircle, Text,
 };
+use goble_ui::geometry::vec2f;
 use goble_ui::theme::{ColorToken, Theme};
 use goble_ui::{ChatFragment, ChatMessage, ChatRole, ChatView, RunningWorkItem, RunningWorkKind};
 
@@ -336,6 +337,7 @@ fn main() -> anyhow::Result<()> {
                 overview_status(&app),
             ),
         ] {
+            app.set_window_size(vec2f(width, height));
             let path = out_dir.join(format!("{name}-{label}.png"));
             raster::render_element_to_png(
                 &assets,

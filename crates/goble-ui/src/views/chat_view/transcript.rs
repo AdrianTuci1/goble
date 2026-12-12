@@ -1402,9 +1402,11 @@ impl ChatView {
         let has_insert = self.on_insert_into_main.is_some();
         // The live work summary closes the transcript while anything is still
         // running, independent of the completed-turn footer below it. It takes
-        // no row at all once the list is empty, so a finished run makes it
-        // disappear on the next frame.
-        let summary = (!self.running_work.is_empty()).then(|| {
+        // no row at all once the list is empty and the popover is closed, so a
+        // finished run makes it disappear on the next frame; while the popover
+        // is open it keeps a settled row so the empty list can be seen.
+        let summary_open = *self.running_work_open.borrow();
+        let summary = (!self.running_work.is_empty() || summary_open).then(|| {
             RunningWorkSummary::new(
                 self.running_work.clone(),
                 self.running_work_open.clone(),
@@ -1904,7 +1906,7 @@ impl ChatView {
         // Clear the previous frame's panel now, so a dismissed list can never
         // keep taking pointer events through the view's dispatch.
         *self.composer_slash_overlay.borrow_mut() = Default::default();
-        *self.running_work_overlay.borrow_mut() = Default::default();
+        self.running_work_overlay.borrow_mut().begin_frame();
 
         // The pane's chrome is its own full-width band, OUTSIDE the content
         // lane: the topbar (the height the floating bar takes) and the work

@@ -5,9 +5,8 @@ use std::sync::Arc;
 use goble_core::harness::Harness;
 use goble_desktop_service::DesktopState;
 
-static HARNESS_CANCEL: once_cell::sync::Lazy<
-    std::sync::Mutex<HashMap<String, Arc<AtomicBool>>>,
-> = once_cell::sync::Lazy::new(|| std::sync::Mutex::new(HashMap::new()));
+static HARNESS_CANCEL: once_cell::sync::Lazy<std::sync::Mutex<HashMap<String, Arc<AtomicBool>>>> =
+    once_cell::sync::Lazy::new(|| std::sync::Mutex::new(HashMap::new()));
 
 pub fn list_harness_tools() -> anyhow::Result<Vec<goble_core::harness::ToolSchema>> {
     let harness = Harness::new(goble_core::store::Store::open_in_memory()?);

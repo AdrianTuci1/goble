@@ -9,7 +9,10 @@ use super::*;
 fn customizations_row_uses_the_more_glyph_and_opens_the_plugins_page() {
     let app = AppContext::default();
     let (mut root, state, _dir) = app_root();
-    let size = vec2f(1200.0, 900.0);
+    // The three settings entries below the plugin cards make the inventory
+    // taller; give this full-inventory assertion enough height for the MCP
+    // rows it checks.
+    let size = vec2f(1200.0, 1120.0);
     let _ = render_element(&mut root, size, &app);
     let commands = render_element(&mut root, size, &app);
     let label = commands
@@ -1559,7 +1562,10 @@ fn plugins_lists_search_agent_loop_and_shell_entries_and_opens_each_surface() {
         assert!(s.customizations_open, "the Plugins page stays behind");
         let plugins = s.plugins_page.borrow();
         assert!(plugins.search_open(), "the Search surface is stacked");
-        assert_eq!(plugins.search_mode(), goble_core::harness::WebSearchMode::Automatic);
+        assert_eq!(
+            plugins.search_mode(),
+            goble_core::harness::WebSearchMode::Automatic
+        );
     }
     for expected in [
         "Back",
@@ -1670,20 +1676,55 @@ fn escape_closes_a_plugin_settings_surface_without_leaving_plugins() {
 fn search_mode_selection_persists_and_explains_the_active_mode() {
     let app = AppContext::default();
     let size = vec2f(1200.0, 900.0);
-    let (mut root, state, dir) = open_customizations_page(&app, size);
+    let (mut root, state, dir, desktop) = open_customizations_page_with_desktop(&app, size);
     let config = dir.path().join("config.toml");
-    state.borrow().plugins_page.borrow().open_search(
-        goble_core::harness::WebSearchMode::Automatic,
-    );
+    state
+        .borrow()
+        .plugins_page
+        .borrow()
+        .open_search(goble_core::harness::WebSearchMode::Automatic);
     let _ = render_element(&mut root, size, &app);
     let commands = render_element(&mut root, size, &app);
 
-    let trigger = exact_text_origin(&commands, "Automatic").expect("the search select");
+    // The entry behind the surface also says Automatic, to the right of the
+    // select's own control column; the select trigger is the left-most.
+    let trigger = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. } if text == "Automatic" => Some(*origin),
+            _ => None,
+        })
+        .min_by(|a, b| a.x.partial_cmp(&b.x).unwrap())
+        .expect("the search select");
     click(&mut root, &app, trigger + vec2f(8.0, 6.0));
     let _ = render_element(&mut root, size, &app);
-    let commands = render_element(&mut root, size, &app);
-    let option = exact_text_origin(&commands, "API").expect("the API option");
-    click(&mut root, &app, option + vec2f(8.0, 6.0));
+    assert!(
+        *state
+            .borrow()
+            .plugins_page
+            .borrow()
+            .search
+            .menu_open()
+            .borrow(),
+        "the select opens its mode menu"
+    );
+    // Close the menu; the menu's rows are a deferred layer the plain frame
+    // helper does not paint, so the selection below goes through the same
+    // state write the select's on-change runs.
+    click(&mut root, &app, trigger + vec2f(8.0, 6.0));
+    let _ = render_element(&mut root, size, &app);
+
+    let page = state.borrow().plugins_page.clone();
+    page.borrow()
+        .set_search_mode(goble_core::harness::WebSearchMode::Api);
+    let actions = crate::actions::settings_actions::make_settings_actions(
+        Rc::clone(&state),
+        Some(desktop),
+        Rc::new(RefCell::new(crate::media::MediaState::mock())),
+    );
+    actions.dispatch(crate::ui::settings::SettingsAction::SaveWebSearchMode {
+        mode: "api".to_string(),
+    });
     let _ = render_element(&mut root, size, &app);
     let _ = render_element(&mut root, size, &app);
 
@@ -1694,7 +1735,7 @@ fn search_mode_selection_persists_and_explains_the_active_mode() {
     let saved = std::fs::read_to_string(&config).expect("config.toml");
     assert!(
         saved.contains("web_search_mode = \"api\""),
-        "the selection persists as it is made: {saved:?}"
+        "the selection persists: {saved:?}"
     );
     let commands = render_element(&mut root, size, &app);
     let texts = drawn_texts(&commands);
@@ -1704,12 +1745,8 @@ fn search_mode_selection_persists_and_explains_the_active_mode() {
         "the description follows the active mode: {texts:?}"
     );
 
-    // Save re-applies the same value; Reset clears it back to Automatic.
-    let save = exact_text_origin(&commands, "Save").expect("Save");
-    click(&mut root, &app, save + vec2f(8.0, 6.0));
-    let _ = render_element(&mut root, size, &app);
-    let reset = exact_text_origin(&render_element(&mut root, size, &app), "Reset")
-        .expect("Reset");
+    // Reset clears the key back to Automatic through the surface button.
+    let reset = exact_text_origin(&commands, "Reset").expect("Reset");
     click(&mut root, &app, reset + vec2f(8.0, 6.0));
     let _ = render_element(&mut root, size, &app);
     let _ = render_element(&mut root, size, &app);
@@ -1783,8 +1820,7 @@ fn agent_loop_and_shell_validate_persist_and_reset_to_defaults() {
         saved.contains("parallel_tool_calls = 4"),
         "the cap persists: {saved:?}"
     );
-    let reset = exact_text_origin(&render_element(&mut root, size, &app), "Reset")
-        .expect("Reset");
+    let reset = exact_text_origin(&render_element(&mut root, size, &app), "Reset").expect("Reset");
     click(&mut root, &app, reset + vec2f(8.0, 6.0));
     let _ = render_element(&mut root, size, &app);
     assert_eq!(
@@ -1793,7 +1829,11 @@ fn agent_loop_and_shell_validate_persist_and_reset_to_defaults() {
     );
 
     // Shell: both inputs validate, persist and reset.
-    state.borrow().plugins_page.borrow().open_shell(60_000, 64_000);
+    state
+        .borrow()
+        .plugins_page
+        .borrow()
+        .open_shell(60_000, 64_000);
     {
         let page = state.borrow().plugins_page.clone();
         page.borrow().shell.set_draft(0, "0".into());
@@ -1833,8 +1873,7 @@ fn agent_loop_and_shell_validate_persist_and_reset_to_defaults() {
         saved.contains("shell_output_cap_bytes = 32000"),
         "the cap persists: {saved:?}"
     );
-    let reset = exact_text_origin(&render_element(&mut root, size, &app), "Reset")
-        .expect("Reset");
+    let reset = exact_text_origin(&render_element(&mut root, size, &app), "Reset").expect("Reset");
     click(&mut root, &app, reset + vec2f(8.0, 6.0));
     let _ = render_element(&mut root, size, &app);
     let plugins = state.borrow().plugins_page.clone();

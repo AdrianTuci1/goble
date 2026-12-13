@@ -227,11 +227,7 @@ impl PluginSurfaceState {
     }
 
     pub fn draft(&self, index: usize) -> String {
-        self.drafts
-            .borrow()
-            .get(index)
-            .cloned()
-            .unwrap_or_default()
+        self.drafts.borrow().get(index).cloned().unwrap_or_default()
     }
 
     pub fn set_draft(&self, index: usize, value: String) {
@@ -582,12 +578,7 @@ impl PluginsPageState {
         self.shell.close();
     }
 
-    pub fn mark_shell_saved(
-        &self,
-        timeout_ms: u32,
-        output_cap_bytes: u32,
-        message: String,
-    ) {
+    pub fn mark_shell_saved(&self, timeout_ms: u32, output_cap_bytes: u32, message: String) {
         self.shell.mark_saved(
             &[timeout_ms.to_string(), output_cap_bytes.to_string()],
             message,
@@ -1048,12 +1039,7 @@ pub fn stored_shell_limits(state: &UiSnapshot) -> (u32, u32) {
         .unwrap_or_default();
     let timeout = app
         .shell_command_timeout_ms
-        .map(|value| {
-            value.clamp(
-                MIN_SHELL_TIMEOUT_MS as i64,
-                MAX_SHELL_TIMEOUT_MS as i64,
-            ) as u32
-        })
+        .map(|value| value.clamp(MIN_SHELL_TIMEOUT_MS as i64, MAX_SHELL_TIMEOUT_MS as i64) as u32)
         .unwrap_or(DEFAULT_SHELL_TIMEOUT_MS as u32);
     let cap = app
         .shell_output_cap_bytes
@@ -1707,9 +1693,7 @@ fn build_search_surface(
     let row = SettingsRow::new(app, "Search mode", mode.description())
         .with_control(select)
         .finish();
-    let section = SettingsSection::new("Web search")
-        .with_row(row)
-        .finish();
+    let section = SettingsSection::new("Web search").with_row(row).finish();
 
     let mut column = Flex::column()
         .with_main_axis_size(MainAxisSize::Min)
@@ -1746,12 +1730,14 @@ fn build_search_surface(
     });
     let save_page = Rc::clone(page);
     let save_dispatch = actions.settings.clone();
-    let save = SettingsButton::new("Save").primary().with_on_click(move || {
-        let mode = save_page.borrow().search_mode();
-        save_dispatch.dispatch(SettingsAction::SaveWebSearchMode {
-            mode: mode.as_str().to_string(),
+    let save = SettingsButton::new("Save")
+        .primary()
+        .with_on_click(move || {
+            let mode = save_page.borrow().search_mode();
+            save_dispatch.dispatch(SettingsAction::SaveWebSearchMode {
+                mode: mode.as_str().to_string(),
+            });
         });
-    });
     let footer = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_main_axis_alignment(MainAxisAlignment::End)

@@ -548,10 +548,9 @@ fn handle(
         }
         SettingsAction::SaveWebSearchMode { mode } => {
             let Some(desktop) = desktop else {
-                state
-                    .plugins_page
-                    .borrow()
-                    .set_search_error("This build has no desktop service, so the mode was not saved.".into());
+                state.plugins_page.borrow().set_search_error(
+                    "This build has no desktop service, so the mode was not saved.".into(),
+                );
                 no_service(state);
                 return;
             };
@@ -564,10 +563,10 @@ fn handle(
                     ConfigValue::Str(mode.clone()),
                 )],
             ) {
-                Ok(_) => state.plugins_page.borrow().mark_search_saved(
-                    &mode,
-                    format!("Saved search mode: {mode}."),
-                ),
+                Ok(_) => state
+                    .plugins_page
+                    .borrow()
+                    .mark_search_saved(&mode, format!("Saved search mode: {mode}.")),
                 Err(error) => state.plugins_page.borrow().set_search_error(error.notice()),
             }
         }
@@ -585,9 +584,10 @@ fn handle(
                 ConfigFile::Config,
                 vec![ConfigOp::unset(&["app", "web_search_mode"])],
             ) {
-                Ok(_) => state.plugins_page.borrow().mark_search_reset(
-                    "Reset to the default: Automatic.".into(),
-                ),
+                Ok(_) => state
+                    .plugins_page
+                    .borrow()
+                    .mark_search_reset("Reset to the default: Automatic.".into()),
                 Err(error) => state.plugins_page.borrow().set_search_error(error.notice()),
             }
         }
@@ -632,9 +632,10 @@ fn handle(
                 ConfigFile::Config,
                 vec![ConfigOp::unset(&["app", "parallel_tool_calls"])],
             ) {
-                Ok(_) => state.plugins_page.borrow().mark_agent_loop_reset(
-                    "Reset to the default: 10 parallel tool calls.".into(),
-                ),
+                Ok(_) => state
+                    .plugins_page
+                    .borrow()
+                    .mark_agent_loop_reset("Reset to the default: 10 parallel tool calls.".into()),
                 Err(error) => state
                     .plugins_page
                     .borrow()

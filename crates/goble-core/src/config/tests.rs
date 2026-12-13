@@ -957,8 +957,8 @@ fn subagent_limits_default_to_one_and_eight_and_parse_from_app() {
 #[test]
 fn plugin_surface_settings_default_and_parse_from_app() {
     use crate::harness::{
-        ShellLimits, WebSearchMode, DEFAULT_PARALLEL_TOOL_CALLS,
-        DEFAULT_SHELL_OUTPUT_CAP_BYTES, DEFAULT_SHELL_TIMEOUT_MS,
+        ShellLimits, WebSearchMode, DEFAULT_PARALLEL_TOOL_CALLS, DEFAULT_SHELL_OUTPUT_CAP_BYTES,
+        DEFAULT_SHELL_TIMEOUT_MS,
     };
 
     let default = GobleConfig::default();

@@ -115,6 +115,34 @@ reuse the sidebar conversation row's rule exactly:
   `Muted` to `Text` under the pointer/selection (the row's one-frame hover cell
   is shared with the app, exactly like the sidebar rows).
 
+## Plugin settings surfaces
+
+Four settings entries sit in the Plugins inventory, after their matching plugin
+row: **Search mode** (after Web Search and fetch), **Agent loop** (after Agent
+Loop), **Shell limits** (after Shell) and **Subagent limits** (after the last
+built-in). Each entry shows the stored value on its right and a chevron.
+
+Clicking an entry stacks a full surface over the Plugins page, using the same
+chrome as Subagent limits: **Back** and a `Plugins / <name>` breadcrumb at the
+top, the surface title and description, one bordered settings card, and
+`Reset` / `Save` below the card, right-aligned. Back and Escape return to the
+Plugins page exactly where it was (scroll, hover, selection and unsaved drafts
+are kept), and only one surface is open at a time.
+
+| Surface | Controls | Default | Persisted keys |
+| --- | --- | --- | --- |
+| **Search** | One select: Automatic, API, Model server-side search. The hint and the active-mode line explain the selection. Selecting writes immediately. | Automatic | `[app] web_search_mode` |
+| **Agent loop** | One integer: **Parallel tool calls**. | 10 | `[app] parallel_tool_calls` |
+| **Shell** | **Command timeout (ms)** — "How long one command may run before it is terminated." — and **Output cap per stream (bytes)**. | 60000 / 64000 | `[app] shell_command_timeout_ms`, `[app] shell_output_cap_bytes` |
+| **Subagent limits** | **Maximum recursion depth** and **Subagent parallelism limit**. | 1 / 8 | `[app] max_subagent_depth`, `[app] subagent_parallelism` |
+
+All numeric inputs are integer-only, validated inline, and Save is disabled
+while any value is empty or out of range. The runtime reads the same keys when
+it builds a turn: the search mode chooses the web-search route, the agent-loop
+cap bounds each parallel-safe tool batch, and the shell bounds are applied by
+the command runner (and by the pane route) to the timeout and to each output
+stream separately.
+
 ## Previews
 
 All sheets are dark + light and rendered at 2× from the real tree.
@@ -135,6 +163,9 @@ All sheets are dark + light and rendered at 2× from the real tree.
 | Hover-only MCP kebab on the Browser row | [`plugins-mcp-kebab-dark.png`](previews/plugins-mcp-kebab-dark.png) | [`plugins-mcp-kebab-light.png`](previews/plugins-mcp-kebab-light.png) |
 | MCP kebab popover: Restart, Disable, Delete | [`plugins-mcp-menu-dark.png`](previews/plugins-mcp-menu-dark.png) | [`plugins-mcp-menu-light.png`](previews/plugins-mcp-menu-light.png) |
 | Narrow width: the same single-column lists | [`plugins-narrow-dark.png`](previews/plugins-narrow-dark.png) | [`plugins-narrow-light.png`](previews/plugins-narrow-light.png) |
+| Search entry / surface / API / Model / Back | [`plugins-search-entry-dark.png`](previews/plugins-search-entry-dark.png), [`plugins-search-surface-dark.png`](previews/plugins-search-surface-dark.png), [`plugins-search-api-dark.png`](previews/plugins-search-api-dark.png), [`plugins-search-model-dark.png`](previews/plugins-search-model-dark.png), [`plugins-search-back-dark.png`](previews/plugins-search-back-dark.png) | [`plugins-search-entry-light.png`](previews/plugins-search-entry-light.png), [`plugins-search-surface-light.png`](previews/plugins-search-surface-light.png), [`plugins-search-api-light.png`](previews/plugins-search-api-light.png), [`plugins-search-model-light.png`](previews/plugins-search-model-light.png), [`plugins-search-back-light.png`](previews/plugins-search-back-light.png) |
+| Agent loop entry / 10 / 4 / validation / Back | [`plugins-agent-loop-entry-dark.png`](previews/plugins-agent-loop-entry-dark.png), [`plugins-agent-loop-surface-dark.png`](previews/plugins-agent-loop-surface-dark.png), [`plugins-agent-loop-changed-dark.png`](previews/plugins-agent-loop-changed-dark.png), [`plugins-agent-loop-validation-dark.png`](previews/plugins-agent-loop-validation-dark.png), [`plugins-agent-loop-back-dark.png`](previews/plugins-agent-loop-back-dark.png) | [`plugins-agent-loop-entry-light.png`](previews/plugins-agent-loop-entry-light.png), [`plugins-agent-loop-surface-light.png`](previews/plugins-agent-loop-surface-light.png), [`plugins-agent-loop-changed-light.png`](previews/plugins-agent-loop-changed-light.png), [`plugins-agent-loop-validation-light.png`](previews/plugins-agent-loop-validation-light.png), [`plugins-agent-loop-back-light.png`](previews/plugins-agent-loop-back-light.png) |
+| Shell entry / defaults / changed / validation / Back | [`plugins-shell-limits-entry-dark.png`](previews/plugins-shell-limits-entry-dark.png), [`plugins-shell-limits-surface-dark.png`](previews/plugins-shell-limits-surface-dark.png), [`plugins-shell-limits-changed-dark.png`](previews/plugins-shell-limits-changed-dark.png), [`plugins-shell-limits-validation-dark.png`](previews/plugins-shell-limits-validation-dark.png), [`plugins-shell-limits-back-dark.png`](previews/plugins-shell-limits-back-dark.png) | [`plugins-shell-limits-entry-light.png`](previews/plugins-shell-limits-entry-light.png), [`plugins-shell-limits-surface-light.png`](previews/plugins-shell-limits-surface-light.png), [`plugins-shell-limits-changed-light.png`](previews/plugins-shell-limits-changed-light.png), [`plugins-shell-limits-validation-light.png`](previews/plugins-shell-limits-validation-light.png), [`plugins-shell-limits-back-light.png`](previews/plugins-shell-limits-back-light.png) |
 
 The full-page and narrow shots show the long Subagent/Web Search descriptions
 clipped to one line inside their row; the row's measured height is unchanged by

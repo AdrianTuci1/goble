@@ -182,17 +182,13 @@ impl SandboxedCommandRunner {
                 Err(e) => return Err(e.into()),
             }
         }
-        command
-            .to_tokio_command()
-            .output()
-            .await
-            .map_err(|error| {
-                anyhow::anyhow!(
-                    "failed to execute command `{}` in `{}`: {error}",
-                    command.program,
-                    command.cwd.display()
-                )
-            })
+        command.to_tokio_command().output().await.map_err(|error| {
+            anyhow::anyhow!(
+                "failed to execute command `{}` in `{}`: {error}",
+                command.program,
+                command.cwd.display()
+            )
+        })
     }
 }
 
@@ -389,7 +385,10 @@ impl RoutedCommandRunner {
                     self.shell_limits.command_timeout_ms
                 )
             })??;
-        Ok(cap_stream(output.as_bytes(), self.shell_limits.output_cap_bytes))
+        Ok(cap_stream(
+            output.as_bytes(),
+            self.shell_limits.output_cap_bytes,
+        ))
     }
 }
 
@@ -401,7 +400,10 @@ fn cap_stream(bytes: &[u8], cap: usize) -> String {
     if text.len() <= cap {
         return text.into_owned();
     }
-    let boundary = (0..=cap).rev().find(|index| text.is_char_boundary(*index)).unwrap_or(0);
+    let boundary = (0..=cap)
+        .rev()
+        .find(|index| text.is_char_boundary(*index))
+        .unwrap_or(0);
     let cut = text.len() - boundary;
     format!("{}\n… {cut} bytes cut …\n", &text[..boundary])
 }

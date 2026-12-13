@@ -62,7 +62,11 @@ async fn a_side_questions_hidden_context_is_system_material_before_the_question(
         .unwrap();
 
     let history = stored_history(&store, &chat_id).await;
-    assert_eq!(history.len(), 2, "the hidden row and the question: {history:?}");
+    assert_eq!(
+        history.len(),
+        2,
+        "the hidden row and the question: {history:?}"
+    );
     assert_eq!(history[0].role, Role::System);
     assert!(
         history[0].content.contains("What changed in the parser?"),

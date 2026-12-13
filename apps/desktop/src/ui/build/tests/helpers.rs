@@ -1045,6 +1045,35 @@ pub(super) fn tree_label(commands: &[RenderCommand], label: &str) -> Vector2F {
 }
 
 /// GQ: open the Customizations page and return the steady frame.
+pub(super) fn open_customizations_page_with_desktop(
+    app: &AppContext,
+    size: Vector2F,
+) -> (
+    Box<dyn Element>,
+    Rc<RefCell<crate::state::UiState>>,
+    tempfile::TempDir,
+    Arc<DesktopState>,
+) {
+    let (mut root, state, dir, desktop) = app_root_for_with_desktop(app);
+    let _ = render_element(&mut root, size, app);
+    let commands = render_element(&mut root, size, app);
+    let label = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. }
+                if text == "Customizations" && origin.x < 260.0 =>
+            {
+                Some(*origin)
+            }
+            _ => None,
+        })
+        .expect("the Customizations row");
+    click(&mut root, app, label + vec2f(8.0, 6.0));
+    let _ = render_element(&mut root, size, app);
+    let _ = render_element(&mut root, size, app);
+    (root, state, dir, desktop)
+}
+
 pub(super) fn open_customizations_page(
     app: &AppContext,
     size: Vector2F,

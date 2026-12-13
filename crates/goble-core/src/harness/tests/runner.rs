@@ -276,11 +276,12 @@ async fn sandboxed_runner_degrades_when_backend_unavailable() {
 /// IV: Plugins → Shell applies its timeout to the command it starts.
 #[tokio::test]
 async fn shell_limits_stop_a_command_at_the_configured_timeout() {
-    let runner = SandboxedCommandRunner::new(["sh"], 60, std::env::temp_dir())
-        .with_shell_limits(ShellLimits {
+    let runner = SandboxedCommandRunner::new(["sh"], 60, std::env::temp_dir()).with_shell_limits(
+        ShellLimits {
             command_timeout_ms: 30,
             output_cap_bytes: DEFAULT_SHELL_OUTPUT_CAP_BYTES,
-        });
+        },
+    );
     assert_eq!(runner.timeout_ms(), 30);
     let error = runner
         .run("sh", &["-c".to_string(), "sleep 5".to_string()])
@@ -296,11 +297,12 @@ async fn shell_limits_stop_a_command_at_the_configured_timeout() {
 /// the stderr that explains a failure; the cut is named.
 #[tokio::test]
 async fn shell_limits_cap_each_output_stream_separately() {
-    let runner = SandboxedCommandRunner::new(["sh"], 60, std::env::temp_dir())
-        .with_shell_limits(ShellLimits {
+    let runner = SandboxedCommandRunner::new(["sh"], 60, std::env::temp_dir()).with_shell_limits(
+        ShellLimits {
             command_timeout_ms: DEFAULT_SHELL_TIMEOUT_MS,
             output_cap_bytes: 10,
-        });
+        },
+    );
     assert_eq!(runner.output_cap_bytes(), 10);
     let output = runner
         .run(

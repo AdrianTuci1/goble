@@ -2,6 +2,7 @@ pub mod agent;
 pub mod agent_memory;
 pub mod agent_runtime;
 pub mod app_home;
+pub mod bundled_skills;
 pub mod audit;
 pub mod binaries;
 pub mod cluster_key;

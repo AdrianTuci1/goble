@@ -451,6 +451,7 @@ pub(crate) fn run_mission(
             model: &model,
             depth: 0,
             host: &subagents,
+            skills_dirs: &subagents.skills_dirs,
         };
         let mut execution_iteration = 0;
         // Action stationarity: how many rounds in a row asked for the same

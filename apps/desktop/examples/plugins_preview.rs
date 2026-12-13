@@ -1,4 +1,5 @@
-//! Headless dark+light previews of the Customizations -> Plugins surface.
+//! Headless dark+light previews of the Customizations -> Plugins surface,
+//! including the sixteen bundled Skills & Rules rows.
 //!
 //! The shots come from the real `RootView` tree, exactly like the other design
 //! previews: the sidebar is the product sidebar, the page is
@@ -9,6 +10,7 @@
 //! Output:
 //!   docs/design/previews/plugins-title-{dark,light}.png
 //!   docs/design/previews/plugins-page-{dark,light}.png
+//!   docs/design/previews/plugins-skills-builtins-{dark,light}.png
 //!   docs/design/previews/plugins-hover-plugin-{dark,light}.png
 //!   docs/design/previews/plugins-hover-skill-{dark,light}.png
 //!   docs/design/previews/plugins-hover-agent-{dark,light}.png
@@ -43,9 +45,9 @@ use goble_ui::theme::{ColorToken, Theme};
 use goble_ui::ConversationEntry;
 
 const PAGE_W: f32 = 1400.0;
-const PAGE_H: f32 = 1240.0;
+const PAGE_H: f32 = 1900.0;
 const NARROW_W: f32 = 840.0;
-const NARROW_H: f32 = 1200.0;
+const NARROW_H: f32 = 1900.0;
 const TITLE_H: f32 = 130.0;
 
 /// The `[app]` view the preview's saved config projects through. The live
@@ -274,6 +276,25 @@ fn main() -> anyhow::Result<()> {
             "page",
             &out,
         )?;
+
+        // The Skills & Rules section holds all sixteen bundled skills; the
+        // tall page shot above keeps them all in one frame, and this shot
+        // scrolls the list so the section reads as its own evidence sheet.
+        plugins.borrow().scroll.borrow_mut().scroll_by(240.0);
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        page_shot(
+            &assets,
+            &app,
+            &mut root,
+            vec2f(PAGE_W, PAGE_H),
+            None,
+            "skills-builtins",
+            &out,
+        )?;
+        plugins.borrow().scroll.borrow_mut().scroll_by(-240.0);
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
 
         // Plugins → Subagent limits: the entry in the Plugins inventory.
         let entry_point = text_at(&commands, "Subagent limits").expect("the Subagent limits entry")
@@ -591,7 +612,7 @@ fn main() -> anyhow::Result<()> {
         // gains a band at the same time.
         for (label, offset, name) in [
             ("Subagent", vec2f(48.0, 8.0), "hover-plugin"),
-            ("/commit", vec2f(30.0, 8.0), "hover-skill"),
+            ("/octomus-guide", vec2f(48.0, 8.0), "hover-skill"),
             ("Explore", vec2f(30.0, 8.0), "hover-agent"),
             ("Browser", vec2f(30.0, 8.0), "hover-mcp"),
         ] {

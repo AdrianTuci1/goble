@@ -243,6 +243,7 @@ fn host_with_wait(
         deploy_sender: None,
         mcp_manager: McpManager::new(),
         docs_dir: workspace.to_path_buf(),
+        skills_dirs: Vec::new(),
         worktrees_dir: workspace.to_path_buf(),
         registry: SubAgentRegistry::default(),
         parent_cancel: Arc::new(AtomicBool::new(false)),
@@ -373,6 +374,7 @@ async fn spawn_through_tool(
         model: "model",
         depth: 0,
         host,
+        skills_dirs: &host.skills_dirs,
     };
     execute_tool_call(
         store,
@@ -434,5 +436,6 @@ fn turn_with<'a>(host: &'a SubAgentHost, chat_id: &'a str, depth: u32) -> ToolTu
         model: "model",
         depth,
         host,
+        skills_dirs: &host.skills_dirs,
     }
 }

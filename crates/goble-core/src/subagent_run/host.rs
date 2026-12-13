@@ -43,6 +43,9 @@ pub(crate) struct SubAgentHost {
         Option<Arc<dyn Fn(&WorkerId, DesktopMessage) -> Result<()> + Send + Sync>>,
     pub(crate) mcp_manager: McpManager,
     pub(crate) docs_dir: PathBuf,
+    /// Nearent-first roots for skills a child may load, the same catalog the
+    /// parent uses (`~/.goble/skills`, then `~/.goble/bundled/skills`).
+    pub(crate) skills_dirs: Vec<PathBuf>,
     /// Root the children's own working directories are made under, outside any
     /// project (`~/.goble/worktrees` for the app).
     pub(crate) worktrees_dir: PathBuf,

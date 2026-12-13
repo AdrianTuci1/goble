@@ -9,10 +9,7 @@ use super::*;
 fn customizations_row_uses_the_more_glyph_and_opens_the_plugins_page() {
     let app = AppContext::default();
     let (mut root, state, _dir) = app_root();
-    // The three settings entries below the plugin cards make the inventory
-    // taller; give this full-inventory assertion enough height for the MCP
-    // rows it checks.
-    let size = vec2f(1200.0, 1120.0);
+    let size = vec2f(1200.0, 2400.0);
     let _ = render_element(&mut root, size, &app);
     let commands = render_element(&mut root, size, &app);
     let label = commands
@@ -76,14 +73,14 @@ fn customizations_row_uses_the_more_glyph_and_opens_the_plugins_page() {
             "the page draws the {section:?} section: {texts:?}"
         );
     }
-    for expected in ["+ Create", "Built In", "/commit", "9 tools enabled"] {
+    for expected in ["+ Create", "Built In", "/octomus-guide", "9 tools enabled"] {
         assert!(
             texts.iter().any(|text| text == expected),
             "the page draws {expected:?}: {texts:?}"
         );
     }
     assert!(
-        texts.iter().any(|text| text == "5"),
+        texts.iter().any(|text| text == "16"),
         "the Plugins count badge is drawn: {texts:?}"
     );
     for icon in ["agentmode", "globe", "refresh", "terminal-square", "cloud"] {
@@ -206,10 +203,10 @@ fn plugin_rows_follow_the_sidebar_hover_and_selected_treatment() {
     let row_origin = hovered
         .iter()
         .find_map(|command| match command {
-            RenderCommand::DrawText { text, origin, .. } if text == "/commit" => Some(*origin),
+            RenderCommand::DrawText { text, origin, .. } if text == "/octomus-guide" => Some(*origin),
             _ => None,
         })
-        .expect("the /commit row");
+        .expect("the /octomus-guide row");
     let row_point = row_origin + vec2f(12.0, 8.0);
     let _ = render_at(&mut root, &app, size, row_point);
     let row_hover = render_at(&mut root, &app, size, row_point);
@@ -229,13 +226,13 @@ fn plugin_rows_follow_the_sidebar_hover_and_selected_treatment() {
         .iter()
         .find_map(|command| match command {
             RenderCommand::DrawText { text, color, .. }
-                if text.starts_with("Create a clean commit") =>
+                if text.starts_with("Guide to Octomus CLI") =>
             {
                 Some(*color)
             }
             _ => None,
         })
-        .expect("the /commit description");
+        .expect("the /octomus-guide description");
     assert_eq!(
         row_description,
         app.theme.color(ColorToken::Text),
@@ -308,8 +305,8 @@ fn plugin_rows_are_list_rows_without_a_kebab() {
     };
     let subagent = origin_of("Subagent");
     let web = origin_of("Web Search and fetch");
-    let commit = origin_of("/commit");
-    let review = origin_of("/review");
+    let commit = origin_of("/octomus-guide");
+    let review = origin_of("/automation");
     assert!(
         (subagent.x - web.x).abs() < 0.5,
         "plugin entries share one list column: {subagent:?} {web:?}"
@@ -403,20 +400,20 @@ fn plugin_group_sections_collapse_and_show_empty_states() {
     );
     let skills = header_at(&commands, "Skills & Rules");
     assert!(
-        drawn_texts(&commands).iter().any(|text| text == "/commit"),
+        drawn_texts(&commands).iter().any(|text| text == "/octomus-guide"),
         "the Skills & Rules group starts expanded"
     );
     click(&mut root, &app, skills + vec2f(6.0, 6.0));
     let collapsed = render_element(&mut root, size, &app);
     assert!(
-        !drawn_texts(&collapsed).iter().any(|text| text == "/commit"),
+        !drawn_texts(&collapsed).iter().any(|text| text == "/octomus-guide"),
         "the chevron collapses the group"
     );
     assert!(state.borrow().plugins_page.borrow().is_collapsed("skills"));
     click(&mut root, &app, skills + vec2f(6.0, 6.0));
     let reopened = render_element(&mut root, size, &app);
     assert!(
-        drawn_texts(&reopened).iter().any(|text| text == "/commit"),
+        drawn_texts(&reopened).iter().any(|text| text == "/octomus-guide"),
         "the chevron reopens the group"
     );
 
@@ -462,8 +459,8 @@ fn plugin_rows_keep_the_list_pitch_at_wide_and_narrow_widths() {
     };
     let subagent = origin(&wide, "Subagent");
     let web = origin(&wide, "Web Search and fetch");
-    let commit = origin(&wide, "/commit");
-    let review = origin(&wide, "/review");
+    let commit = origin(&wide, "/octomus-guide");
+    let review = origin(&wide, "/automation");
     assert!(
         (subagent.x - web.x).abs() < 0.5 && web.y > subagent.y,
         "wide is one list column: {subagent:?} {web:?}"
@@ -477,8 +474,8 @@ fn plugin_rows_keep_the_list_pitch_at_wide_and_narrow_widths() {
     let narrow = render_element(&mut root, vec2f(820.0, 900.0), &app);
     let subagent = origin(&narrow, "Subagent");
     let web = origin(&narrow, "Web Search and fetch");
-    let commit = origin(&narrow, "/commit");
-    let review = origin(&narrow, "/review");
+    let commit = origin(&narrow, "/octomus-guide");
+    let review = origin(&narrow, "/automation");
     assert!(
         (subagent.x - web.x).abs() < 0.5 && web.y > subagent.y,
         "narrow is still one list column: {subagent:?} {web:?}"
@@ -494,7 +491,7 @@ fn plugin_rows_keep_the_list_pitch_at_wide_and_narrow_widths() {
 #[test]
 fn customizations_page_has_one_large_title_and_no_tagline() {
     let app = AppContext::default();
-    let size = vec2f(1400.0, 1200.0);
+    let size = vec2f(1400.0, 2400.0);
     let (mut root, state, _dir) = open_customizations_page(&app, size);
     let commands = render_element(&mut root, size, &app);
     let sidebar_width = state.borrow().sidebar_width;
@@ -560,11 +557,11 @@ fn customizations_page_has_one_large_title_and_no_tagline() {
 /// GQ/1508-1512: plugin cards and every grouped row are flat at rest, become
 /// one independent 12pt sidebar-style hover card under the pointer, keep
 /// their text at the same origin while hovering, and Skills & Rules rows
-/// carry no leading icon.
+/// carry the bundled skill's leading icon.
 #[test]
 fn customizations_rows_are_independent_hover_only_cards() {
     let app = AppContext::default();
-    let size = vec2f(1400.0, 1200.0);
+    let size = vec2f(1400.0, 2400.0);
     let (mut root, state, _dir) = open_customizations_page(&app, size);
     let sidebar_width = state.borrow().sidebar_width;
     let hover = app.theme.color(ColorToken::Hover);
@@ -611,7 +608,7 @@ fn customizations_rows_are_independent_hover_only_cards() {
                 "Subagent",
                 origin_of(commands, "Subagent") + vec2f(10.0, 6.0),
             ),
-            ("/commit", origin_of(commands, "/commit") + vec2f(10.0, 6.0)),
+            ("/octomus-guide", origin_of(commands, "/octomus-guide") + vec2f(10.0, 6.0)),
             ("Explore", origin_of(commands, "Explore") + vec2f(10.0, 6.0)),
             ("Browser", origin_of(commands, "Browser") + vec2f(10.0, 6.0)),
         ]
@@ -655,24 +652,26 @@ fn customizations_rows_are_independent_hover_only_cards() {
         "rows have no persistent card border or shared group panel"
     );
 
-    // Skills & Rules: only /command + Built In badge + description. No icon
-    // is drawn inside the row's band.
-    let skill = origin_of(&rest, "/commit");
+    // Skills & Rules: bundled icon + slash command + Built In badge +
+    // one-line description. The icon comes from the bundled catalog's own
+    // metadata, so the row and the harness agree on the skill.
+    let skill = origin_of(&rest, "/octomus-guide");
     let skill_band = goble_ui::geometry::rectf(
-        skill.x - 12.0,
+        skill.x - 34.0,
         skill.y - 10.0,
         size.x - sidebar_width - 64.0,
         36.0,
     );
     assert!(
-        !rest.iter().any(|command| matches!(
+        rest.iter().any(|command| matches!(
             command,
-            RenderCommand::DrawIcon { origin, .. }
-                if origin.x > sidebar_width
+            RenderCommand::DrawIcon { name, origin, .. }
+                if *name == "info"
+                    && origin.x > sidebar_width
                     && origin.y >= skill_band.min_y()
                     && origin.y <= skill_band.max_y()
         )),
-        "Skills & Rules rows draw no leading icon"
+        "Skills & Rules rows lead with the bundled skill's icon"
     );
     let skill_texts: Vec<&str> = rest
         .iter()
@@ -690,11 +689,11 @@ fn customizations_rows_are_independent_hover_only_cards() {
     assert_eq!(
         skill_texts,
         vec![
-            "/commit",
+            "/octomus-guide",
             "Built In",
-            "Create a clean commit from the current changes.",
+            "Guide to Octomus CLI, desktop, slash commands, keys and customizations.",
         ],
-        "a Skills & Rules row is only the slash command, badge and description"
+        "a Skills & Rules row carries the icon, name, badge and one-line description"
     );
     // GS/1517: Custom Agents draw no leading icon either — only the name,
     // Built In badge and description.
@@ -795,7 +794,7 @@ fn customizations_rows_are_independent_hover_only_cards() {
 #[test]
 fn mcp_rows_expand_and_toggle_enabled_and_disabled_tools() {
     let app = AppContext::default();
-    let size = vec2f(1400.0, 1200.0);
+    let size = vec2f(1400.0, 2400.0);
     let (mut root, state, _dir) = open_customizations_page(&app, size);
     let commands = render_element(&mut root, size, &app);
     let origin_of = |commands: &[RenderCommand], needle: &str| {
@@ -921,7 +920,7 @@ fn mcp_rows_expand_and_toggle_enabled_and_disabled_tools() {
 #[test]
 fn mcp_kebab_is_hover_only_and_its_actions_change_the_page() {
     let app = AppContext::default();
-    let size = vec2f(1400.0, 1200.0);
+    let size = vec2f(1400.0, 2400.0);
     let (mut root, state, _dir) = open_customizations_page(&app, size);
     let sidebar_width = state.borrow().sidebar_width;
     let origin_of = |commands: &[RenderCommand], needle: &str| {

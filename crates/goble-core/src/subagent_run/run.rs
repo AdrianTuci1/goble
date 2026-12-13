@@ -318,6 +318,7 @@ pub(crate) fn run_child_turn<'a>(
                     model: &deps.model,
                     depth: spec.depth,
                     host: &deps.host,
+                    skills_dirs: &deps.host.skills_dirs,
                 };
                 // The child's file tools and commands are scoped to its own cwd,
                 // exactly as the parent's are scoped to the workspace dir. A

@@ -141,6 +141,7 @@ async fn every_advertised_tool_reaches_a_handler() {
         deploy_sender: None,
         mcp_manager: McpManager::new(),
         docs_dir: workspace.path().to_path_buf(),
+        skills_dirs: Vec::new(),
         worktrees_dir: workspace.path().to_path_buf(),
         registry: Default::default(),
         parent_cancel: Arc::new(AtomicBool::new(false)),
@@ -154,6 +155,7 @@ async fn every_advertised_tool_reaches_a_handler() {
         model: "mock",
         depth: 0,
         host: &host,
+        skills_dirs: &host.skills_dirs,
     };
     let mcp_manager = McpManager::new();
 

@@ -11,12 +11,13 @@
 //! the pointer with the same band and text brightening as a sidebar
 //! conversation row; no group casing or persistent card is invented here.
 //!
-//! There is no plugin-management backend yet. The five built-in plugin entries
-//! are the product's own set, the grouped rows are built-in reference data, and
-//! the local page state (create/remove, collapse/expand, tool toggles, hover,
-//! selection) is real and survives the per-frame element rebuild because the
-//! app owns it in [`UiState`](crate::state::UiState). A future host seam can
-//! replace the builders' data source without redesigning the page.
+//! The five built-in plugin entries are the product's own set. The Skills &
+//! Rules section is not page data: it lists the sixteen skills embedded under
+//! `crates/goble-core/assets/bundled/skills`, the same catalog the harness
+//! materializes into `~/.goble/bundled/skills` on first run. The local page
+//! state (create/remove, collapse/expand, tool toggles, hover, selection) is
+//! real and survives the per-frame element rebuild because the app owns it in
+//! [`UiState`](crate::state::UiState).
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -111,11 +112,14 @@ pub struct PluginCardEntry {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PluginListEntry {
     pub id: String,
-    /// The visible name: a slash-name for Skills & Rules (`/commit`), a plain
-    /// agent name for Custom Agents.
+    /// The visible name: a slash-name for Skills & Rules
+    /// (`/octomus-guide`), a plain agent name for Custom Agents.
     pub name: String,
     pub badge: Option<String>,
     pub description: String,
+    /// The leading icon for a built-in skill. Skills & Rules rows show the
+    /// icon the skill declares in its bundled metadata; Custom Agents have none.
+    pub icon: Option<&'static str>,
 }
 
 /// One tool exposed by an MCP server. The expanded server lists these and a
@@ -662,6 +666,7 @@ impl PluginsPageState {
             } else {
                 "A custom skill the agent can load when the task needs it.".into()
             },
+            icon: Some("sparkle"),
         });
         *self.status.borrow_mut() = Some(if rule {
             "Created a custom rule.".into()
@@ -678,6 +683,7 @@ impl PluginsPageState {
             name: format!("Custom agent {n}"),
             badge: Some("Custom".into()),
             description: "A custom agent you can route work to from the composer.".into(),
+            icon: None,
         });
         *self.status.borrow_mut() = Some("Created a custom agent.".into());
     }
@@ -825,27 +831,20 @@ fn built_in_plugins() -> Vec<PluginCardEntry> {
     ]
 }
 
+/// The Skills & Rules inventory is the bundled skill catalog, not a page
+/// fixture: the sixteen entries come from the same embedded assets the harness
+/// materializes into `~/.goble/bundled/skills` on first run.
 fn built_in_skills() -> Vec<PluginListEntry> {
-    vec![
-        PluginListEntry {
-            id: "skill-commit".into(),
-            name: "/commit".into(),
+    goble_core::bundled_skills::all()
+        .iter()
+        .map(|skill| PluginListEntry {
+            id: format!("skill-{}", skill.name),
+            name: format!("/{}", skill.name),
             badge: Some("Built In".into()),
-            description: "Create a clean commit from the current changes.".into(),
-        },
-        PluginListEntry {
-            id: "skill-review".into(),
-            name: "/review".into(),
-            badge: Some("Built In".into()),
-            description: "Review the working tree for correctness and regressions.".into(),
-        },
-        PluginListEntry {
-            id: "skill-simplify".into(),
-            name: "/simplify".into(),
-            badge: Some("Built In".into()),
-            description: "Simplify changed code without changing its behaviour.".into(),
-        },
-    ]
+            description: skill.summary.to_string(),
+            icon: Some(skill.icon),
+        })
+        .collect()
 }
 
 fn built_in_agents() -> Vec<PluginListEntry> {
@@ -856,6 +855,7 @@ fn built_in_agents() -> Vec<PluginListEntry> {
             badge: Some("Built In".into()),
             description: "Read-only agent that searches the workspace and reports what it finds."
                 .into(),
+            icon: None,
         },
         PluginListEntry {
             id: "agent-review".into(),
@@ -863,6 +863,7 @@ fn built_in_agents() -> Vec<PluginListEntry> {
             badge: Some("Built In".into()),
             description: "Independent reviewer focused on bugs, regressions and missing tests."
                 .into(),
+            icon: None,
         },
     ]
 }
@@ -2635,8 +2636,8 @@ fn group_section(
 
 /// A Skills & Rules / Custom Agents row. At rest it draws no casing at all;
 /// under the pointer it is the sidebar conversation row's 12pt `Hover` card,
-/// and its muted description brightens to the primary ink. Neither list draws a
-/// leading icon: only the name, its badge and the description.
+/// and its muted description brightens to the primary ink. A skill leads with
+/// the icon from its bundled metadata; a custom agent has no leading icon.
 fn list_row(
     app: &AppContext,
     page: &Rc<RefCell<PluginsPageState>>,
@@ -2651,14 +2652,29 @@ fn list_row(
     let mut row = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_spacing(10.0)
-        .with_child(
-            Text::new(entry.name.clone())
-                .with_font_size(13.0)
-                .with_weight(FontWeight::Medium)
-                .with_theme_color(ColorToken::Text, app)
+        .with_spacing(10.0);
+    if let Some(icon) = entry.icon {
+        row = row.with_child(
+            Icon::new(icon)
+                .with_size(16.0)
+                .with_theme_color(
+                    if bright {
+                        ColorToken::Text
+                    } else {
+                        ColorToken::Muted
+                    },
+                    app,
+                )
                 .finish(),
         );
+    }
+    row = row.with_child(
+        Text::new(entry.name.clone())
+            .with_font_size(13.0)
+            .with_weight(FontWeight::Medium)
+            .with_theme_color(ColorToken::Text, app)
+            .finish(),
+    );
     if let Some(badge) = &entry.badge {
         row = row.with_child(name_badge(app, badge));
     }

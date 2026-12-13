@@ -13,7 +13,8 @@
 //! to and recognised through the same [`goble_core::harness::harness_for`] map
 //! the sidebar and the pane bar use.
 
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 use goble_harness_types::{HarnessCatalog, HarnessCommand, HarnessModel};
 
@@ -64,30 +65,35 @@ pub fn harness_commands() -> Vec<HarnessCommand> {
     ]
 }
 
-/// The skills the harness can load, read from every `<dir>/SKILL.md` under the
-/// home's `skills/` directory.
+/// The skills the harness can load from `roots`, nearest first.
 ///
-/// A skill is named by its front matter's `name` (the directory's name when the
-/// file states none) and described by its `description`. Discovery is tolerant:
-/// a directory without a readable `SKILL.md` offers nothing, so a half-written
-/// skill never breaks the menu.
-pub fn discover_skills(root: &Path) -> Vec<HarnessCommand> {
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return Vec::new();
-    };
-    let mut skills = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-        let Some((name, description)) = read_skill(&path) else {
+/// `roots` is the user catalog followed by the bundled catalog in the app, so
+/// a user skill of the same name wins outright: the bundled copy is skipped
+/// rather than listed twice. Comparison is case-insensitive because a skill is
+/// typed as a composer token.
+pub fn discover_skills_in(roots: &[PathBuf]) -> Vec<HarnessCommand> {
+    let mut by_name: BTreeMap<String, HarnessCommand> = BTreeMap::new();
+    for root in roots {
+        let Ok(entries) = std::fs::read_dir(root) else {
             continue;
         };
-        skills.push(HarnessCommand::skill(name, description));
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let Some((name, description)) = read_skill(&path) else {
+                continue;
+            };
+            let key = name.trim().to_ascii_lowercase();
+            if key.is_empty() {
+                continue;
+            }
+            // First root wins: a user skill overrides the bundled copy.
+            by_name.entry(key).or_insert_with(|| HarnessCommand::skill(name, description));
+        }
     }
-    skills.sort_by(|a, b| a.name.cmp(&b.name));
-    skills
+    by_name.into_values().collect()
 }
 
 /// A skill's name and description, from its `SKILL.md` front matter. `None`
@@ -215,8 +221,10 @@ impl DesktopState {
                 format!("model:{model}"),
             ));
         }
-        if let Some(home) = goble_core::app_home::GobleHome::locate().ok() {
-            commands.extend(discover_skills(&home.root().join("skills")));
+        if let Ok(home) = goble_core::app_home::GobleHome::locate() {
+            // The user's catalog first, then the bundled app assets: a user
+            // skill with the same name overrides the bundled procedure.
+            commands.extend(discover_skills_in(&home.skill_roots()));
         }
         HarnessCatalog::empty()
             .with_commands(commands)
@@ -287,5 +295,86 @@ impl DesktopState {
             );
         }
         groups
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use goble_core::bundled_skills;
+
+    fn skill_dir(root: &Path, name: &str, description: &str) -> PathBuf {
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: {description}\n---\n\n# {name}\n"),
+        )
+        .unwrap();
+        dir
+    }
+
+    #[test]
+    fn bundled_catalog_discovers_sixteen_once() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let bundled = tmp.path().join("bundled");
+        bundled_skills::materialize(&bundled).unwrap();
+
+        let skills = discover_skills_in(std::slice::from_ref(&bundled));
+        assert_eq!(skills.len(), 16);
+        let mut names: Vec<&str> = skills.iter().map(|skill| skill.name.as_str()).collect();
+        names.sort_unstable();
+        let mut expected: Vec<&str> = bundled_skills::BUNDLED_SKILLS
+            .iter()
+            .map(|skill| skill.name)
+            .collect();
+        expected.sort_unstable();
+        assert_eq!(names, expected);
+        assert!(skills
+            .iter()
+            .all(|skill| !skill.description.trim().is_empty()));
+    }
+
+    #[test]
+    fn a_user_skill_overrides_the_bundled_one_and_is_listed_once() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let user = tmp.path().join("user");
+        let bundled = tmp.path().join("bundled");
+        bundled_skills::materialize(&bundled).unwrap();
+        skill_dir(&user, "octomus-guide", "my guide");
+        skill_dir(&user, "my-own-skill", "a local procedure");
+
+        let roots = vec![user, bundled];
+        let skills = discover_skills_in(&roots);
+        assert_eq!(
+            skills.len(),
+            17,
+            "sixteen bundled skills plus one extra user skill"
+        );
+        let guide = skills
+            .iter()
+            .find(|skill| skill.name == "octomus-guide")
+            .expect("the user's guide");
+        assert_eq!(guide.description, "my guide");
+        assert_eq!(
+            skills
+                .iter()
+                .filter(|skill| skill.name.eq_ignore_ascii_case("octomus-guide"))
+                .count(),
+            1
+        );
+        assert!(skills.iter().any(|skill| skill.name == "my-own-skill"));
+    }
+
+    #[test]
+    fn discovery_is_tolerant_of_half_written_skill_directories() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = tmp.path().join("skills");
+        std::fs::create_dir_all(root.join("empty")).unwrap();
+        skill_dir(&root, "real", "a real skill");
+        let skills = discover_skills_in(std::slice::from_ref(&root));
+        assert_eq!(skills.len(), 1);
+        assert_eq!(skills[0].name, "real");
     }
 }

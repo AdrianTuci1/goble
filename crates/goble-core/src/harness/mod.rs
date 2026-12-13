@@ -74,8 +74,12 @@ pub use runner::{
 };
 pub use text_diff::{unified_diff, unified_diff_with_context, DIFF_CONTEXT};
 pub use types::{
-    ChatToolCall, CommandDecision, HarnessEvent, ThinkingMode, ToolCallStatus, ToolOutcome,
-    ToolSchema, WebSearchConfig, MAX_RECORDED_DIFF, MAX_TOOL_OUTPUT_BYTES,
+    ChatToolCall, CommandDecision, HarnessEvent, ShellLimits, ThinkingMode, ToolCallStatus,
+    ToolOutcome, ToolSchema, WebSearchConfig, WebSearchMode, DEFAULT_PARALLEL_TOOL_CALLS,
+    DEFAULT_SHELL_OUTPUT_CAP_BYTES, DEFAULT_SHELL_TIMEOUT_MS, MAX_PARALLEL_TOOL_CALLS,
+    MAX_RECORDED_DIFF, MAX_SHELL_OUTPUT_CAP_BYTES, MAX_SHELL_TIMEOUT_MS,
+    MAX_TOOL_OUTPUT_BYTES, MIN_PARALLEL_TOOL_CALLS, MIN_SHELL_OUTPUT_CAP_BYTES,
+    MIN_SHELL_TIMEOUT_MS,
 };
 
 pub(crate) use commands::{command_candidates, run_approved_command, COMMAND_TOOL};
@@ -134,6 +138,8 @@ pub struct Harness {
     subagents: SubAgentRegistry,
     /// The recursion-depth and parallelism bounds the spawn tree enforces.
     subagent_limits: SubagentLimits,
+    /// How many parallel-safe tool calls one model step may run at once.
+    max_parallel_tool_calls: u32,
 }
 
 impl Harness {
@@ -162,6 +168,7 @@ impl Harness {
             context_window: None,
             subagents: SubAgentRegistry::default(),
             subagent_limits: SubagentLimits::default(),
+            max_parallel_tool_calls: DEFAULT_PARALLEL_TOOL_CALLS,
         }
     }
 
@@ -170,6 +177,13 @@ impl Harness {
     /// `[app] subagent_parallelism` when it builds a turn.
     pub fn with_subagent_limits(mut self, limits: SubagentLimits) -> Self {
         self.subagent_limits = limits;
+        self
+    }
+
+    /// Apply the Plugins → Agent Loop limit: how many parallel-safe tool calls
+    /// one model step may run at once.
+    pub fn with_parallel_tool_calls(mut self, max_parallel: u32) -> Self {
+        self.max_parallel_tool_calls = max_parallel.max(MIN_PARALLEL_TOOL_CALLS);
         self
     }
 
@@ -384,6 +398,7 @@ impl Harness {
                 permission_mode,
                 self.web_search.clone(),
                 self.context_window,
+                self.max_parallel_tool_calls,
                 self.subagent_host(),
             ),
         );
@@ -450,6 +465,7 @@ impl Harness {
                 permission_mode,
                 self.web_search.clone(),
                 self.context_window,
+                self.max_parallel_tool_calls,
                 self.subagent_host(),
             ),
         );
@@ -493,6 +509,7 @@ impl Harness {
                 permission_mode,
                 self.web_search.clone(),
                 self.context_window,
+                self.max_parallel_tool_calls,
                 self.subagent_host(),
             ),
         );

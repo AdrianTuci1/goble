@@ -385,8 +385,10 @@ impl DesktopState {
 
     /// Web-search backend (hosted xAI-style endpoint + API key + optional model),
     /// persisted alongside the LLM/model settings. When neither key nor URL is
-    /// set, the harness falls back to DuckDuckGo for the `web_search` tool.
+    /// set, the harness falls back to DuckDuckGo for the `web_search` tool. The
+    /// selected Plugins → Search mode rides the same config.
     pub fn get_web_search_setting(&self) -> WebSearchConfig {
+        let mode = self.config().web_search_mode();
         let store = self.store.lock();
         let api_key = store
             .get_setting("web_search_api_key")
@@ -407,6 +409,7 @@ impl DesktopState {
             api_key,
             base_url,
             model,
+            mode,
         }
     }
 

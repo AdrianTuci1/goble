@@ -951,3 +951,67 @@ fn subagent_limits_default_to_one_and_eight_and_parse_from_app() {
     assert!(parallel_spec.kind.check(&toml_edit::value(0)).is_some());
     assert!(parallel_spec.kind.check(&toml_edit::value(64)).is_none());
 }
+
+/// IV: the three Plugins surfaces' keys resolve to their runtime values and
+/// default to Automatic / 10 / 60000 / 64000 when absent.
+#[test]
+fn plugin_surface_settings_default_and_parse_from_app() {
+    use crate::harness::{
+        ShellLimits, WebSearchMode, DEFAULT_PARALLEL_TOOL_CALLS,
+        DEFAULT_SHELL_OUTPUT_CAP_BYTES, DEFAULT_SHELL_TIMEOUT_MS,
+    };
+
+    let default = GobleConfig::default();
+    assert_eq!(default.web_search_mode(), WebSearchMode::Automatic);
+    assert_eq!(default.parallel_tool_calls(), DEFAULT_PARALLEL_TOOL_CALLS);
+    assert_eq!(
+        default.shell_limits(),
+        ShellLimits {
+            command_timeout_ms: DEFAULT_SHELL_TIMEOUT_MS,
+            output_cap_bytes: DEFAULT_SHELL_OUTPUT_CAP_BYTES,
+        }
+    );
+
+    let (config, problems) = GobleConfig::load_toml(
+        "[app]\nweb_search_mode = \"model\"\nparallel_tool_calls = 4\nshell_command_timeout_ms = 9000\nshell_output_cap_bytes = 32000\n",
+    )
+    .expect("valid TOML");
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(config.web_search_mode(), WebSearchMode::Model);
+    assert_eq!(config.parallel_tool_calls(), 4);
+    assert_eq!(
+        config.shell_limits(),
+        ShellLimits {
+            command_timeout_ms: 9000,
+            output_cap_bytes: 32000,
+        }
+    );
+
+    // Out-of-range values are clamped, and the schema rejects them before a
+    // hand-edited file can raise the runtime's hard cap.
+    let (clamped, _) = GobleConfig::load_toml(
+        "[app]\nparallel_tool_calls = 999\nshell_command_timeout_ms = 0\nshell_output_cap_bytes = 999999999\n",
+    )
+    .expect("valid TOML");
+    assert_eq!(
+        clamped.parallel_tool_calls(),
+        crate::harness::MAX_PARALLEL_TOOL_CALLS
+    );
+    assert_eq!(
+        clamped.shell_limits().command_timeout_ms,
+        crate::harness::MIN_SHELL_TIMEOUT_MS
+    );
+    assert_eq!(
+        clamped.shell_limits().output_cap_bytes,
+        crate::harness::MAX_SHELL_OUTPUT_CAP_BYTES
+    );
+
+    let search_path = ["app".to_string(), "web_search_mode".to_string()];
+    let search_spec = field_spec(&search_path).expect("the search-mode spec");
+    assert!(search_spec.kind.check(&toml_edit::value("model")).is_none());
+    assert!(search_spec.kind.check(&toml_edit::value("bogus")).is_some());
+    let parallel_path = ["app".to_string(), "parallel_tool_calls".to_string()];
+    let parallel_spec = field_spec(&parallel_path).expect("the parallel-calls spec");
+    assert!(parallel_spec.kind.check(&toml_edit::value(0)).is_some());
+    assert!(parallel_spec.kind.check(&toml_edit::value(64)).is_none());
+}

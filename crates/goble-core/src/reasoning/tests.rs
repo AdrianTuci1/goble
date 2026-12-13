@@ -1620,3 +1620,89 @@ async fn a_second_refusal_ends_the_turn_without_looping() {
     let notices = rows.iter().filter(|(_, role, ..)| role == "notice").count();
     assert_eq!(notices, 1, "one compaction attempt, not one per retry");
 }
+
+/// IV: Plugins → Agent Loop bounds a step made of independent calls. Three
+/// `update_plan` calls with a cap of two run as one two-call chunk and then the
+/// third, and every result still lands in the model's call order.
+#[tokio::test]
+async fn parallel_tool_calls_run_in_bounded_chunks_and_finish_in_order() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct BatchProvider {
+        calls: AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl LlmProvider for BatchProvider {
+        fn name(&self) -> &str {
+            "batch"
+        }
+
+        async fn complete(&self, _req: CompletionRequest) -> anyhow::Result<CompletionResponse> {
+            unreachable!("the harness streams")
+        }
+
+        async fn complete_stream(
+            &self,
+            _req: CompletionRequest,
+        ) -> anyhow::Result<Pin<Box<dyn Stream<Item = CompletionStreamEvent> + Send>>> {
+            let call = self.calls.fetch_add(1, Ordering::SeqCst);
+            let events = if call == 0 {
+                vec![CompletionStreamEvent::ToolCalls(
+                    (1..=3)
+                        .map(|n| LlmToolCall {
+                            id: format!("plan-{n}"),
+                            name: "update_plan".to_string(),
+                            arguments: serde_json::json!({
+                                "plan": [{ "step": format!("step {n}"), "status": "pending" }]
+                            }),
+                        })
+                        .collect(),
+                )]
+            } else {
+                vec![
+                    CompletionStreamEvent::AssistantDelta("done".to_string()),
+                    CompletionStreamEvent::Done,
+                ]
+            };
+            Ok(Box::pin(futures::stream::iter(events)))
+        }
+    }
+
+    let store = Store::open_in_memory().unwrap();
+    let chat_id = chat(&store);
+    let provider = Arc::new(BatchProvider {
+        calls: AtomicUsize::new(0),
+    });
+    let harness = Harness::new(store)
+        .with_llm(provider)
+        .with_parallel_tool_calls(2);
+    let events: Vec<_> = harness
+        .run_turn(&chat_id, "make a plan", "mock", "mock")
+        .collect()
+        .await;
+
+    let mut order: Vec<String> = Vec::new();
+    for event in &events {
+        match event {
+            HarnessEvent::ToolCallStarted { id, .. } => order.push(format!("start {id}")),
+            HarnessEvent::ToolCallFinished { id, .. } => order.push(format!("finish {id}")),
+            HarnessEvent::ToolCallError { id, message } => {
+                panic!("{id} failed: {message}")
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(
+        order,
+        [
+            "start plan-1",
+            "start plan-2",
+            "finish plan-1",
+            "finish plan-2",
+            "start plan-3",
+            "finish plan-3",
+        ],
+        "the cap bounds the in-flight chunk and results keep call order"
+    );
+}

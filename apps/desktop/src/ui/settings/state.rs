@@ -2047,6 +2047,26 @@ pub enum SettingsAction {
     },
     /// Plugins → Subagent limits: unset both keys, restoring the 1/8 defaults.
     ResetSubagentLimits,
+    /// Plugins → Search: write the selected mode. Choosing a mode in the
+    /// surface dispatches this immediately.
+    SaveWebSearchMode {
+        mode: String,
+    },
+    /// Plugins → Search: unset the key, restoring Automatic.
+    ResetWebSearchMode,
+    /// Plugins → Agent Loop: write the parallel tool-call cap.
+    SaveParallelToolCalls {
+        max_parallel: u32,
+    },
+    /// Plugins → Agent Loop: unset the key, restoring 10.
+    ResetParallelToolCalls,
+    /// Plugins → Shell: write the command timeout and per-stream output cap.
+    SaveShellLimits {
+        timeout_ms: u32,
+        output_cap_bytes: u32,
+    },
+    /// Plugins → Shell: unset both keys, restoring 60000/64000.
+    ResetShellLimits,
     /// Restore every theme channel override and the preset to the built-in
     /// base: five unsets in one write.
     ResetThemeColours,

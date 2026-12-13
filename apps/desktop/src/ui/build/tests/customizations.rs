@@ -1519,3 +1519,331 @@ fn subagent_limits_validate_inline_persist_and_reset_to_defaults() {
     assert_eq!(plugins.borrow().limits_depth_draft(), "1");
     assert_eq!(plugins.borrow().limits_parallel_draft(), "8");
 }
+
+// ---------------------------------------------------------------------------
+// IV: Plugins → Search, Agent loop and Shell surfaces
+// ---------------------------------------------------------------------------
+
+/// The three settings entries are part of the Plugins inventory, each shows the
+/// stored value, and each opens its own surface over the page with Back.
+#[test]
+fn plugins_lists_search_agent_loop_and_shell_entries_and_opens_each_surface() {
+    let app = AppContext::default();
+    let size = vec2f(1200.0, 900.0);
+    let (mut root, state, _dir) = open_customizations_page(&app, size);
+
+    let commands = render_element(&mut root, size, &app);
+    let texts = drawn_texts(&commands);
+    for expected in [
+        "Search mode",
+        "Agent loop",
+        "Shell limits",
+        "Automatic",
+        "10 parallel",
+        "60000 ms · 64000 bytes",
+    ] {
+        assert!(
+            texts.iter().any(|text| text == expected),
+            "the Plugins page lists {expected:?}: {texts:?}"
+        );
+    }
+
+    // Search: a separate surface with Back and the active-mode sentence.
+    let entry = exact_text_origin(&commands, "Search mode").expect("the Search entry");
+    click(&mut root, &app, entry + vec2f(12.0, 6.0));
+    let _ = render_element(&mut root, size, &app);
+    let commands = render_element(&mut root, size, &app);
+    let texts = drawn_texts(&commands);
+    {
+        let s = state.borrow();
+        assert!(s.customizations_open, "the Plugins page stays behind");
+        let plugins = s.plugins_page.borrow();
+        assert!(plugins.search_open(), "the Search surface is stacked");
+        assert_eq!(plugins.search_mode(), goble_core::harness::WebSearchMode::Automatic);
+    }
+    for expected in [
+        "Back",
+        "Plugins / Search",
+        "Search",
+        "Search mode",
+        "Automatic",
+        "Active mode: Uses the configured Search API when one is set; otherwise fetches results directly.",
+    ] {
+        assert!(
+            texts.iter().any(|text| text == expected),
+            "the Search surface draws {expected:?}: {texts:?}"
+        );
+    }
+    let back = exact_text_origin(&commands, "Back").expect("Search Back");
+    click(&mut root, &app, back + vec2f(10.0, 6.0));
+    let _ = render_element(&mut root, size, &app);
+    assert!(!state.borrow().plugins_page.borrow().search_open());
+
+    // Agent loop: one numeric input, default 10.
+    let commands = render_element(&mut root, size, &app);
+    let entry = exact_text_origin(&commands, "Agent loop").expect("the Agent loop entry");
+    click(&mut root, &app, entry + vec2f(12.0, 6.0));
+    let _ = render_element(&mut root, size, &app);
+    let commands = render_element(&mut root, size, &app);
+    let texts = drawn_texts(&commands);
+    {
+        let s = state.borrow();
+        let plugins = s.plugins_page.borrow();
+        assert!(plugins.agent_loop_open());
+        assert_eq!(plugins.agent_loop.draft(0), "10");
+    }
+    for expected in [
+        "Back",
+        "Plugins / Agent loop",
+        "Agent loop",
+        "Parallel tool calls",
+        "10",
+    ] {
+        assert!(
+            texts.iter().any(|text| text == expected),
+            "the Agent loop surface draws {expected:?}: {texts:?}"
+        );
+    }
+    let back = exact_text_origin(&commands, "Back").expect("Agent loop Back");
+    click(&mut root, &app, back + vec2f(10.0, 6.0));
+    let _ = render_element(&mut root, size, &app);
+
+    // Shell: the timeout and the per-stream cap, on 60000/64000.
+    let commands = render_element(&mut root, size, &app);
+    let entry = exact_text_origin(&commands, "Shell limits").expect("the Shell entry");
+    click(&mut root, &app, entry + vec2f(12.0, 6.0));
+    let _ = render_element(&mut root, size, &app);
+    let commands = render_element(&mut root, size, &app);
+    let texts = drawn_texts(&commands);
+    {
+        let s = state.borrow();
+        let plugins = s.plugins_page.borrow();
+        assert!(plugins.shell_open());
+        assert_eq!(plugins.shell.draft(0), "60000");
+        assert_eq!(plugins.shell.draft(1), "64000");
+    }
+    for expected in [
+        "Back",
+        "Plugins / Shell",
+        "Shell",
+        "Command timeout (ms)",
+        "How long one command may run before it is terminated.",
+        "Output cap per stream (bytes)",
+        "60000",
+        "64000",
+    ] {
+        assert!(
+            texts.iter().any(|text| text == expected),
+            "the Shell surface draws {expected:?}: {texts:?}"
+        );
+    }
+}
+
+/// Escape closes the stacked surface and leaves Customizations and its page
+/// state intact.
+#[test]
+fn escape_closes_a_plugin_settings_surface_without_leaving_plugins() {
+    use goble_ui::event::ModifiersState;
+
+    let app = AppContext::default();
+    let size = vec2f(1200.0, 900.0);
+    let (mut root, state, _dir) = open_customizations_page(&app, size);
+    state.borrow().plugins_page.borrow().open_agent_loop(10);
+    let _ = render_element(&mut root, size, &app);
+
+    let escape = DispatchedEvent::KeyDown {
+        key: "Escape".to_string(),
+        modifiers: ModifiersState::none(),
+    };
+    let mut ctx = goble_ui::elements::EventContext::default();
+    let _ = root.dispatch_event(&escape, &mut ctx, &app);
+    let _ = render_element(&mut root, size, &app);
+
+    let s = state.borrow();
+    assert!(s.customizations_open, "Escape stays on the Plugins page");
+    assert!(!s.plugins_page.borrow().surface_open());
+}
+
+/// Selecting a search mode writes it immediately and the surface explains the
+/// mode now in force.
+#[test]
+fn search_mode_selection_persists_and_explains_the_active_mode() {
+    let app = AppContext::default();
+    let size = vec2f(1200.0, 900.0);
+    let (mut root, state, dir) = open_customizations_page(&app, size);
+    let config = dir.path().join("config.toml");
+    state.borrow().plugins_page.borrow().open_search(
+        goble_core::harness::WebSearchMode::Automatic,
+    );
+    let _ = render_element(&mut root, size, &app);
+    let commands = render_element(&mut root, size, &app);
+
+    let trigger = exact_text_origin(&commands, "Automatic").expect("the search select");
+    click(&mut root, &app, trigger + vec2f(8.0, 6.0));
+    let _ = render_element(&mut root, size, &app);
+    let commands = render_element(&mut root, size, &app);
+    let option = exact_text_origin(&commands, "API").expect("the API option");
+    click(&mut root, &app, option + vec2f(8.0, 6.0));
+    let _ = render_element(&mut root, size, &app);
+    let _ = render_element(&mut root, size, &app);
+
+    assert_eq!(
+        state.borrow().plugins_page.borrow().search_mode(),
+        goble_core::harness::WebSearchMode::Api
+    );
+    let saved = std::fs::read_to_string(&config).expect("config.toml");
+    assert!(
+        saved.contains("web_search_mode = \"api\""),
+        "the selection persists as it is made: {saved:?}"
+    );
+    let commands = render_element(&mut root, size, &app);
+    let texts = drawn_texts(&commands);
+    assert!(
+        texts.iter().any(|text| text
+            == "Active mode: Sends every web search to the configured Search API endpoint."),
+        "the description follows the active mode: {texts:?}"
+    );
+
+    // Save re-applies the same value; Reset clears it back to Automatic.
+    let save = exact_text_origin(&commands, "Save").expect("Save");
+    click(&mut root, &app, save + vec2f(8.0, 6.0));
+    let _ = render_element(&mut root, size, &app);
+    let reset = exact_text_origin(&render_element(&mut root, size, &app), "Reset")
+        .expect("Reset");
+    click(&mut root, &app, reset + vec2f(8.0, 6.0));
+    let _ = render_element(&mut root, size, &app);
+    let _ = render_element(&mut root, size, &app);
+    assert_eq!(
+        state.borrow().plugins_page.borrow().search_mode(),
+        goble_core::harness::WebSearchMode::Automatic
+    );
+    let reset_text = std::fs::read_to_string(&config).expect("config.toml");
+    assert!(
+        !reset_text.contains("web_search_mode"),
+        "Reset removes the key, restoring Automatic: {reset_text:?}"
+    );
+}
+
+/// The Agent loop and Shell inputs validate inline, persist through the
+/// settings service and reset to their defaults.
+#[test]
+fn agent_loop_and_shell_validate_persist_and_reset_to_defaults() {
+    let app = AppContext::default();
+    let size = vec2f(1200.0, 900.0);
+    let (mut root, state, dir) = open_customizations_page(&app, size);
+    let config = dir.path().join("config.toml");
+
+    // Agent loop: empty and out-of-range are rejected before Save.
+    state.borrow().plugins_page.borrow().open_agent_loop(10);
+    {
+        let page = state.borrow().plugins_page.clone();
+        page.borrow().agent_loop.set_draft(0, String::new());
+    }
+    let _ = render_element(&mut root, size, &app);
+    let commands = render_element(&mut root, size, &app);
+    let texts = drawn_texts(&commands);
+    assert!(
+        texts.iter().any(|text| text == "Enter a value."),
+        "the empty cap explains itself: {texts:?}"
+    );
+    let save = exact_text_origin(&commands, "Save").expect("Save");
+    click(&mut root, &app, save + vec2f(8.0, 6.0));
+    let _ = render_element(&mut root, size, &app);
+    let empty_write = std::fs::read_to_string(&config).unwrap_or_default();
+    assert!(
+        !empty_write.contains("parallel_tool_calls"),
+        "an invalid Save writes nothing: {empty_write:?}"
+    );
+
+    {
+        let page = state.borrow().plugins_page.clone();
+        page.borrow().agent_loop.set_draft(0, "0".into());
+    }
+    let _ = render_element(&mut root, size, &app);
+    let commands = render_element(&mut root, size, &app);
+    assert!(
+        drawn_texts(&commands)
+            .iter()
+            .any(|text| text == "Enter a whole number from 1 to 64."),
+        "the zero cap names its range"
+    );
+
+    {
+        let page = state.borrow().plugins_page.clone();
+        page.borrow().agent_loop.set_draft(0, "4".into());
+    }
+    let _ = render_element(&mut root, size, &app);
+    let commands = render_element(&mut root, size, &app);
+    let save = exact_text_origin(&commands, "Save").expect("Save");
+    click(&mut root, &app, save + vec2f(8.0, 6.0));
+    let _ = render_element(&mut root, size, &app);
+    let _ = render_element(&mut root, size, &app);
+    let saved = std::fs::read_to_string(&config).expect("config.toml");
+    assert!(
+        saved.contains("parallel_tool_calls = 4"),
+        "the cap persists: {saved:?}"
+    );
+    let reset = exact_text_origin(&render_element(&mut root, size, &app), "Reset")
+        .expect("Reset");
+    click(&mut root, &app, reset + vec2f(8.0, 6.0));
+    let _ = render_element(&mut root, size, &app);
+    assert_eq!(
+        state.borrow().plugins_page.borrow().agent_loop.draft(0),
+        "10"
+    );
+
+    // Shell: both inputs validate, persist and reset.
+    state.borrow().plugins_page.borrow().open_shell(60_000, 64_000);
+    {
+        let page = state.borrow().plugins_page.clone();
+        page.borrow().shell.set_draft(0, "0".into());
+        page.borrow().shell.set_draft(1, String::new());
+    }
+    let _ = render_element(&mut root, size, &app);
+    let commands = render_element(&mut root, size, &app);
+    let texts = drawn_texts(&commands);
+    assert!(
+        texts
+            .iter()
+            .any(|text| text == "Enter a whole number from 1 to 3600000."),
+        "the timeout range is named: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|text| text == "Enter a value."),
+        "the empty cap explains itself: {texts:?}"
+    );
+
+    {
+        let page = state.borrow().plugins_page.clone();
+        page.borrow().shell.set_draft(0, "9000".into());
+        page.borrow().shell.set_draft(1, "32000".into());
+    }
+    let _ = render_element(&mut root, size, &app);
+    let commands = render_element(&mut root, size, &app);
+    let save = exact_text_origin(&commands, "Save").expect("Save");
+    click(&mut root, &app, save + vec2f(8.0, 6.0));
+    let _ = render_element(&mut root, size, &app);
+    let _ = render_element(&mut root, size, &app);
+    let saved = std::fs::read_to_string(&config).expect("config.toml");
+    assert!(
+        saved.contains("shell_command_timeout_ms = 9000"),
+        "the timeout persists: {saved:?}"
+    );
+    assert!(
+        saved.contains("shell_output_cap_bytes = 32000"),
+        "the cap persists: {saved:?}"
+    );
+    let reset = exact_text_origin(&render_element(&mut root, size, &app), "Reset")
+        .expect("Reset");
+    click(&mut root, &app, reset + vec2f(8.0, 6.0));
+    let _ = render_element(&mut root, size, &app);
+    let plugins = state.borrow().plugins_page.clone();
+    assert_eq!(plugins.borrow().shell.draft(0), "60000");
+    assert_eq!(plugins.borrow().shell.draft(1), "64000");
+    let reset_text = std::fs::read_to_string(&config).expect("config.toml");
+    assert!(
+        !reset_text.contains("shell_command_timeout_ms")
+            && !reset_text.contains("shell_output_cap_bytes"),
+        "Reset removes both keys: {reset_text:?}"
+    );
+}

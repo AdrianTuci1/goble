@@ -391,6 +391,46 @@ pub const FIELDS: &[ConfigFieldSpec] = &[
         page: SettingsPage::Agent,
         secret: false,
     },
+    // [app] — Plugins → Search. Not a Settings rail row; the Plugins surface
+    // writes the mode and the harness reads it when a turn is built.
+    ConfigFieldSpec {
+        path: &["app", "web_search_mode"],
+        label: "Search mode",
+        description: "Automatic, API, or Model server-side search. Default automatic.",
+        kind: FieldKind::Enum(&["automatic", "api", "model"]),
+        default: Some("automatic"),
+        page: SettingsPage::Agent,
+        secret: false,
+    },
+    // [app] — Plugins → Agent Loop.
+    ConfigFieldSpec {
+        path: &["app", "parallel_tool_calls"],
+        label: "Parallel tool calls",
+        description: "How many parallel-safe tool calls one model step may run. Default 10.",
+        kind: FieldKind::Integer { min: 1, max: 64 },
+        default: Some("10"),
+        page: SettingsPage::Agent,
+        secret: false,
+    },
+    // [app] — Plugins → Shell.
+    ConfigFieldSpec {
+        path: &["app", "shell_command_timeout_ms"],
+        label: "Command timeout (ms)",
+        description: "How long one command may run before it is terminated. Default 60000.",
+        kind: FieldKind::Integer { min: 1, max: 3600000 },
+        default: Some("60000"),
+        page: SettingsPage::Agent,
+        secret: false,
+    },
+    ConfigFieldSpec {
+        path: &["app", "shell_output_cap_bytes"],
+        label: "Output cap per stream (bytes)",
+        description: "How many bytes of each output stream are retained. Default 64000.",
+        kind: FieldKind::Integer { min: 1, max: 16777216 },
+        default: Some("64000"),
+        page: SettingsPage::Agent,
+        secret: false,
+    },
     // [theme] — Appearance
     ConfigFieldSpec {
         path: &["theme", "dark"],
@@ -1486,6 +1526,10 @@ fn app_view(app: &crate::config::AppConfig) -> AppView {
         screen_reader_mode: app.screen_reader_mode,
         max_subagent_depth: app.max_subagent_depth,
         subagent_parallelism: app.subagent_parallelism,
+        web_search_mode: app.web_search_mode.clone(),
+        parallel_tool_calls: app.parallel_tool_calls,
+        shell_command_timeout_ms: app.shell_command_timeout_ms,
+        shell_output_cap_bytes: app.shell_output_cap_bytes,
     }
 }
 

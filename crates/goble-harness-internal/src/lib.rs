@@ -126,6 +126,12 @@ impl InternalHarness {
         self
     }
 
+    /// Apply the Plugins → Agent Loop parallel tool-call cap.
+    pub fn with_parallel_tool_calls(mut self, max_parallel: u32) -> Self {
+        self.harness = self.harness.with_parallel_tool_calls(max_parallel);
+        self
+    }
+
     pub fn with_auto_approve(mut self, auto_approve: bool) -> Self {
         self.harness = self.harness.with_auto_approve(auto_approve);
         self

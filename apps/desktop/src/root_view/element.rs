@@ -310,12 +310,12 @@ impl Element for RootView {
                     return true;
                 }
                 if state.customizations_open {
-                    // The Plugins → Subagent limits surface is stacked over the
-                    // page: Escape leaves that surface first, preserving the
-                    // page and any unsaved draft, and only a second Escape
-                    // leaves Customizations.
-                    if state.plugins_page.borrow().limits_open() {
-                        state.plugins_page.borrow().close_limits();
+                    // A Plugins settings surface is stacked over the page:
+                    // Escape leaves that surface first, preserving the page and
+                    // any unsaved draft, and only a second Escape leaves
+                    // Customizations.
+                    if state.plugins_page.borrow().surface_open() {
+                        state.plugins_page.borrow().close_surface();
                     } else {
                         state.leave_customizations();
                     }

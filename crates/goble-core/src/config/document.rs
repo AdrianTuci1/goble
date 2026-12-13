@@ -750,6 +750,10 @@ pub struct AppView {
     pub screen_reader_mode: Option<bool>,
     pub max_subagent_depth: Option<i64>,
     pub subagent_parallelism: Option<i64>,
+    pub web_search_mode: Option<String>,
+    pub parallel_tool_calls: Option<i64>,
+    pub shell_command_timeout_ms: Option<i64>,
+    pub shell_output_cap_bytes: Option<i64>,
 }
 
 /// `[theme]` as the UI reads it.

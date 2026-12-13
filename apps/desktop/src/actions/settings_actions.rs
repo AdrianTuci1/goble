@@ -546,6 +546,160 @@ fn handle(
                 Err(error) => state.plugins_page.borrow().set_limits_error(error.notice()),
             }
         }
+        SettingsAction::SaveWebSearchMode { mode } => {
+            let Some(desktop) = desktop else {
+                state
+                    .plugins_page
+                    .borrow()
+                    .set_search_error("This build has no desktop service, so the mode was not saved.".into());
+                no_service(state);
+                return;
+            };
+            match write_ops_result(
+                state,
+                desktop,
+                ConfigFile::Config,
+                vec![ConfigOp::set(
+                    &["app", "web_search_mode"],
+                    ConfigValue::Str(mode.clone()),
+                )],
+            ) {
+                Ok(_) => state.plugins_page.borrow().mark_search_saved(
+                    &mode,
+                    format!("Saved search mode: {mode}."),
+                ),
+                Err(error) => state.plugins_page.borrow().set_search_error(error.notice()),
+            }
+        }
+        SettingsAction::ResetWebSearchMode => {
+            let Some(desktop) = desktop else {
+                state.plugins_page.borrow().set_search_error(
+                    "This build has no desktop service, so the default was not written.".into(),
+                );
+                no_service(state);
+                return;
+            };
+            match write_ops_result(
+                state,
+                desktop,
+                ConfigFile::Config,
+                vec![ConfigOp::unset(&["app", "web_search_mode"])],
+            ) {
+                Ok(_) => state.plugins_page.borrow().mark_search_reset(
+                    "Reset to the default: Automatic.".into(),
+                ),
+                Err(error) => state.plugins_page.borrow().set_search_error(error.notice()),
+            }
+        }
+        SettingsAction::SaveParallelToolCalls { max_parallel } => {
+            let Some(desktop) = desktop else {
+                state.plugins_page.borrow().set_agent_loop_error(
+                    "This build has no desktop service, so the limit was not saved.".into(),
+                );
+                no_service(state);
+                return;
+            };
+            match write_ops_result(
+                state,
+                desktop,
+                ConfigFile::Config,
+                vec![ConfigOp::set(
+                    &["app", "parallel_tool_calls"],
+                    ConfigValue::Int(i64::from(max_parallel)),
+                )],
+            ) {
+                Ok(_) => state.plugins_page.borrow().mark_agent_loop_saved(
+                    max_parallel,
+                    format!("Saved to config.toml: {max_parallel} parallel tool calls."),
+                ),
+                Err(error) => state
+                    .plugins_page
+                    .borrow()
+                    .set_agent_loop_error(error.notice()),
+            }
+        }
+        SettingsAction::ResetParallelToolCalls => {
+            let Some(desktop) = desktop else {
+                state.plugins_page.borrow().set_agent_loop_error(
+                    "This build has no desktop service, so the default was not written.".into(),
+                );
+                no_service(state);
+                return;
+            };
+            match write_ops_result(
+                state,
+                desktop,
+                ConfigFile::Config,
+                vec![ConfigOp::unset(&["app", "parallel_tool_calls"])],
+            ) {
+                Ok(_) => state.plugins_page.borrow().mark_agent_loop_reset(
+                    "Reset to the default: 10 parallel tool calls.".into(),
+                ),
+                Err(error) => state
+                    .plugins_page
+                    .borrow()
+                    .set_agent_loop_error(error.notice()),
+            }
+        }
+        SettingsAction::SaveShellLimits {
+            timeout_ms,
+            output_cap_bytes,
+        } => {
+            let Some(desktop) = desktop else {
+                state.plugins_page.borrow().set_shell_error(
+                    "This build has no desktop service, so the limits were not saved.".into(),
+                );
+                no_service(state);
+                return;
+            };
+            match write_ops_result(
+                state,
+                desktop,
+                ConfigFile::Config,
+                vec![
+                    ConfigOp::set(
+                        &["app", "shell_command_timeout_ms"],
+                        ConfigValue::Int(i64::from(timeout_ms)),
+                    ),
+                    ConfigOp::set(
+                        &["app", "shell_output_cap_bytes"],
+                        ConfigValue::Int(i64::from(output_cap_bytes)),
+                    ),
+                ],
+            ) {
+                Ok(_) => state.plugins_page.borrow().mark_shell_saved(
+                    timeout_ms,
+                    output_cap_bytes,
+                    format!(
+                        "Saved to config.toml: {timeout_ms} ms timeout, {output_cap_bytes} bytes per stream."
+                    ),
+                ),
+                Err(error) => state.plugins_page.borrow().set_shell_error(error.notice()),
+            }
+        }
+        SettingsAction::ResetShellLimits => {
+            let Some(desktop) = desktop else {
+                state.plugins_page.borrow().set_shell_error(
+                    "This build has no desktop service, so the defaults were not written.".into(),
+                );
+                no_service(state);
+                return;
+            };
+            match write_ops_result(
+                state,
+                desktop,
+                ConfigFile::Config,
+                vec![
+                    ConfigOp::unset(&["app", "shell_command_timeout_ms"]),
+                    ConfigOp::unset(&["app", "shell_output_cap_bytes"]),
+                ],
+            ) {
+                Ok(_) => state.plugins_page.borrow().mark_shell_reset(
+                    "Reset to the defaults: 60000 ms, 64000 bytes per stream.".into(),
+                ),
+                Err(error) => state.plugins_page.borrow().set_shell_error(error.notice()),
+            }
+        }
         SettingsAction::ResetThemeColours => {
             let Some(desktop) = desktop else {
                 no_service(state);

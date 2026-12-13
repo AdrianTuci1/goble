@@ -25,7 +25,7 @@ use std::rc::Rc;
 use goble_ui::elements::interactive::{handle_mouse_event, InteractiveState};
 use goble_ui::elements::settings::{
     SettingsButton, SettingsRow, SettingsRowStatus, SettingsRowStatusKind, SettingsSection,
-    SettingsTextField,
+    SettingsSelect, SettingsTextField,
 };
 use goble_ui::elements::text::measure_text;
 use goble_ui::elements::{
@@ -45,6 +45,12 @@ use super::snapshot::UiSnapshot;
 use super::UiActions;
 use crate::ui::settings::SettingsAction;
 
+use goble_core::harness::{
+    WebSearchMode, DEFAULT_PARALLEL_TOOL_CALLS, DEFAULT_SHELL_OUTPUT_CAP_BYTES,
+    DEFAULT_SHELL_TIMEOUT_MS, MAX_PARALLEL_TOOL_CALLS, MAX_SHELL_OUTPUT_CAP_BYTES,
+    MAX_SHELL_TIMEOUT_MS, MIN_PARALLEL_TOOL_CALLS, MIN_SHELL_OUTPUT_CAP_BYTES,
+    MIN_SHELL_TIMEOUT_MS,
+};
 use goble_core::subagent::{
     DEFAULT_SUBAGENT_MAX_DEPTH, DEFAULT_SUBAGENT_PARALLELISM, MAX_SUBAGENT_DEPTH,
     MAX_SUBAGENT_PARALLELISM,
@@ -160,6 +166,126 @@ fn tool_word(n: usize) -> &'static str {
     }
 }
 
+/// One Plugins overlay surface's app-owned state: its open flag, its numeric
+/// (or select) drafts, which input holds the caret, whether an edit happened,
+/// the last save/reset sentence and its scroll position. The tree is rebuilt
+/// every frame, so none of this can live in the elements themselves.
+#[derive(Clone, Debug)]
+pub struct PluginSurfaceState {
+    open: Rc<RefCell<bool>>,
+    drafts: Rc<RefCell<Vec<String>>>,
+    focus: Rc<RefCell<Option<u8>>>,
+    dirty: Rc<RefCell<bool>>,
+    status: Rc<RefCell<Option<(bool, String)>>>,
+    scroll: Rc<RefCell<ScrollState>>,
+    /// The select's open flag, shared so the menu survives a rebuild.
+    menu_open: Rc<RefCell<bool>>,
+}
+
+impl Default for PluginSurfaceState {
+    fn default() -> Self {
+        Self::new(&[""])
+    }
+}
+
+impl PluginSurfaceState {
+    fn new(defaults: &[&str]) -> Self {
+        Self {
+            open: Rc::new(RefCell::new(false)),
+            drafts: Rc::new(RefCell::new(
+                defaults.iter().map(|value| value.to_string()).collect(),
+            )),
+            focus: Rc::new(RefCell::new(None)),
+            dirty: Rc::new(RefCell::new(false)),
+            status: Rc::new(RefCell::new(None)),
+            scroll: Rc::new(RefCell::new(ScrollState::default())),
+            menu_open: Rc::new(RefCell::new(false)),
+        }
+    }
+
+    pub fn is_open(&self) -> bool {
+        *self.open.borrow()
+    }
+
+    /// Stack this surface. A clean surface adopts the stored values; a dirty
+    /// one keeps the draft Back/Escape left behind.
+    fn open(&self, stored: &[String]) {
+        if !*self.dirty.borrow() {
+            *self.drafts.borrow_mut() = stored.to_vec();
+        }
+        *self.focus.borrow_mut() = None;
+        *self.status.borrow_mut() = None;
+        *self.menu_open.borrow_mut() = false;
+        *self.open.borrow_mut() = true;
+    }
+
+    /// Back/Escape: hide the surface and leave every draft untouched.
+    fn close(&self) {
+        *self.open.borrow_mut() = false;
+        *self.focus.borrow_mut() = None;
+        *self.menu_open.borrow_mut() = false;
+    }
+
+    pub fn draft(&self, index: usize) -> String {
+        self.drafts
+            .borrow()
+            .get(index)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub fn set_draft(&self, index: usize, value: String) {
+        let mut drafts = self.drafts.borrow_mut();
+        if drafts.len() <= index {
+            drafts.resize(index + 1, String::new());
+        }
+        drafts[index] = value;
+        drop(drafts);
+        *self.dirty.borrow_mut() = true;
+        *self.status.borrow_mut() = None;
+    }
+
+    pub fn set_focus(&self, input: u8, focused: bool) {
+        if focused {
+            *self.focus.borrow_mut() = Some(input);
+        } else if *self.focus.borrow() == Some(input) {
+            *self.focus.borrow_mut() = None;
+        }
+    }
+
+    pub fn focus(&self) -> Option<u8> {
+        *self.focus.borrow()
+    }
+
+    pub fn mark_saved(&self, values: &[String], message: String) {
+        *self.drafts.borrow_mut() = values.to_vec();
+        *self.dirty.borrow_mut() = false;
+        *self.status.borrow_mut() = Some((true, message));
+    }
+
+    pub fn mark_reset(&self, defaults: &[String], message: String) {
+        *self.drafts.borrow_mut() = defaults.to_vec();
+        *self.dirty.borrow_mut() = false;
+        *self.status.borrow_mut() = Some((true, message));
+    }
+
+    pub fn set_error(&self, message: String) {
+        *self.status.borrow_mut() = Some((false, message));
+    }
+
+    pub fn status(&self) -> Option<(bool, String)> {
+        self.status.borrow().clone()
+    }
+
+    pub fn scroll(&self) -> Rc<RefCell<ScrollState>> {
+        Rc::clone(&self.scroll)
+    }
+
+    pub fn menu_open(&self) -> Rc<RefCell<bool>> {
+        Rc::clone(&self.menu_open)
+    }
+}
+
 /// App-owned state for the Plugins page, shared by the per-frame builder.
 ///
 /// The vectors are the page's live data. The `Rc` cells are the interaction
@@ -196,6 +322,12 @@ pub struct PluginsPageState {
     /// The last save/reset outcome: `(success, sentence)`.
     pub limits_status: Rc<RefCell<Option<(bool, String)>>>,
     pub limits_scroll: Rc<RefCell<ScrollState>>,
+    /// Plugins → Search: a select whose draft is the mode's stable key.
+    pub search: PluginSurfaceState,
+    /// Plugins → Agent Loop: one numeric draft.
+    pub agent_loop: PluginSurfaceState,
+    /// Plugins → Shell: timeout and output-cap drafts, in that order.
+    pub shell: PluginSurfaceState,
     status: Rc<RefCell<Option<String>>>,
     flags: Rc<RefCell<HashMap<String, Rc<RefCell<bool>>>>>,
     next_id: u64,
@@ -221,6 +353,9 @@ impl Default for PluginsPageState {
             limits_dirty: Rc::new(RefCell::new(false)),
             limits_status: Rc::new(RefCell::new(None)),
             limits_scroll: Rc::new(RefCell::new(ScrollState::default())),
+            search: PluginSurfaceState::new(&["automatic"]),
+            agent_loop: PluginSurfaceState::new(&["10"]),
+            shell: PluginSurfaceState::new(&["60000", "64000"]),
             status: Rc::new(RefCell::new(None)),
             flags: Rc::new(RefCell::new(HashMap::new())),
             next_id: 1,
@@ -258,6 +393,7 @@ impl PluginsPageState {
     /// Stack the limits surface over the Plugins page. A clean surface adopts
     /// the values in the file; a dirty one keeps the draft Back/Escape left.
     pub fn open_limits(&self, stored_depth: u32, stored_parallel: u32) {
+        self.hide_overlay_surfaces();
         if !*self.limits_dirty.borrow() {
             *self.limits_depth_draft.borrow_mut() = stored_depth.to_string();
             *self.limits_parallel_draft.borrow_mut() = stored_parallel.to_string();
@@ -330,6 +466,146 @@ impl PluginsPageState {
 
     pub fn limits_status(&self) -> Option<(bool, String)> {
         self.limits_status.borrow().clone()
+    }
+
+    /// Hide every overlay surface, so opening one never leaves another stacked
+    /// under it. The Plugins page itself is untouched.
+    fn hide_overlay_surfaces(&self) {
+        *self.limits_open.borrow_mut() = false;
+        *self.limits_focus.borrow_mut() = None;
+        self.search.close();
+        self.agent_loop.close();
+        self.shell.close();
+    }
+
+    /// Whether any settings surface is stacked over the Plugins page.
+    pub fn surface_open(&self) -> bool {
+        self.limits_open() || self.search_open() || self.agent_loop_open() || self.shell_open()
+    }
+
+    /// Escape/Back from the top: close the one open surface and leave the page.
+    pub fn close_surface(&self) {
+        if self.limits_open() {
+            self.close_limits();
+        } else if self.search_open() {
+            self.close_search();
+        } else if self.agent_loop_open() {
+            self.close_agent_loop();
+        } else if self.shell_open() {
+            self.close_shell();
+        }
+    }
+
+    // ---- Plugins → Search ----------------------------------------------
+
+    pub fn search_open(&self) -> bool {
+        self.search.is_open()
+    }
+
+    pub fn open_search(&self, stored: WebSearchMode) {
+        self.hide_overlay_surfaces();
+        self.search.open(&[stored.as_str().to_string()]);
+    }
+
+    pub fn close_search(&self) {
+        self.search.close();
+    }
+
+    pub fn search_mode(&self) -> WebSearchMode {
+        self.search
+            .draft(0)
+            .parse()
+            .unwrap_or(WebSearchMode::Automatic)
+    }
+
+    pub fn set_search_mode(&self, mode: WebSearchMode) {
+        self.search.set_draft(0, mode.as_str().to_string());
+    }
+
+    pub fn mark_search_saved(&self, mode: &str, message: String) {
+        let mode = mode.parse().unwrap_or(WebSearchMode::Automatic);
+        self.search
+            .mark_saved(&[mode.as_str().to_string()], message);
+    }
+
+    pub fn mark_search_reset(&self, message: String) {
+        self.search
+            .mark_reset(&[WebSearchMode::Automatic.as_str().to_string()], message);
+    }
+
+    pub fn set_search_error(&self, message: String) {
+        self.search.set_error(message);
+    }
+
+    // ---- Plugins → Agent Loop ------------------------------------------
+
+    pub fn agent_loop_open(&self) -> bool {
+        self.agent_loop.is_open()
+    }
+
+    pub fn open_agent_loop(&self, stored: u32) {
+        self.hide_overlay_surfaces();
+        self.agent_loop.open(&[stored.to_string()]);
+    }
+
+    pub fn close_agent_loop(&self) {
+        self.agent_loop.close();
+    }
+
+    pub fn mark_agent_loop_saved(&self, max_parallel: u32, message: String) {
+        self.agent_loop
+            .mark_saved(&[max_parallel.to_string()], message);
+    }
+
+    pub fn mark_agent_loop_reset(&self, message: String) {
+        self.agent_loop
+            .mark_reset(&[DEFAULT_PARALLEL_TOOL_CALLS.to_string()], message);
+    }
+
+    pub fn set_agent_loop_error(&self, message: String) {
+        self.agent_loop.set_error(message);
+    }
+
+    // ---- Plugins → Shell -----------------------------------------------
+
+    pub fn shell_open(&self) -> bool {
+        self.shell.is_open()
+    }
+
+    pub fn open_shell(&self, timeout_ms: u32, output_cap_bytes: u32) {
+        self.hide_overlay_surfaces();
+        self.shell
+            .open(&[timeout_ms.to_string(), output_cap_bytes.to_string()]);
+    }
+
+    pub fn close_shell(&self) {
+        self.shell.close();
+    }
+
+    pub fn mark_shell_saved(
+        &self,
+        timeout_ms: u32,
+        output_cap_bytes: u32,
+        message: String,
+    ) {
+        self.shell.mark_saved(
+            &[timeout_ms.to_string(), output_cap_bytes.to_string()],
+            message,
+        );
+    }
+
+    pub fn mark_shell_reset(&self, message: String) {
+        self.shell.mark_reset(
+            &[
+                DEFAULT_SHELL_TIMEOUT_MS.to_string(),
+                DEFAULT_SHELL_OUTPUT_CAP_BYTES.to_string(),
+            ],
+            message,
+        );
+    }
+
+    pub fn set_shell_error(&self, message: String) {
+        self.shell.set_error(message);
     }
 
     /// Add a custom plugin card (the Plugins section's `+ Create`).
@@ -705,6 +981,236 @@ pub fn stored_subagent_limits(state: &UiSnapshot) -> (u32, u32) {
     (depth, parallel)
 }
 
+/// The stored Plugins → Search mode, defaulting to Automatic.
+pub fn stored_search_mode(state: &UiSnapshot) -> WebSearchMode {
+    state
+        .settings
+        .config
+        .as_ref()
+        .and_then(|view| view.sections.app.web_search_mode.as_deref())
+        .and_then(|value| value.parse().ok())
+        .unwrap_or_default()
+}
+
+/// Parse the Agent Loop parallel cap against its schema range.
+pub fn parse_parallel_tool_calls(raw: &str) -> Result<u32, String> {
+    parse_subagent_limit(
+        raw,
+        i64::from(MIN_PARALLEL_TOOL_CALLS),
+        i64::from(MAX_PARALLEL_TOOL_CALLS),
+    )
+}
+
+/// The stored Agent Loop cap, clamped as the config reader does.
+pub fn stored_parallel_tool_calls(state: &UiSnapshot) -> u32 {
+    let app = state
+        .settings
+        .config
+        .as_ref()
+        .map(|view| view.sections.app.clone())
+        .unwrap_or_default();
+    app.parallel_tool_calls
+        .map(|value| {
+            value.clamp(
+                i64::from(MIN_PARALLEL_TOOL_CALLS),
+                i64::from(MAX_PARALLEL_TOOL_CALLS),
+            ) as u32
+        })
+        .unwrap_or(DEFAULT_PARALLEL_TOOL_CALLS)
+}
+
+/// Both Shell inputs' validation, in surface order.
+pub fn validate_shell_limits(
+    timeout_ms: &str,
+    output_cap_bytes: &str,
+) -> (Result<u32, String>, Result<u32, String>) {
+    (
+        parse_subagent_limit(
+            timeout_ms,
+            MIN_SHELL_TIMEOUT_MS as i64,
+            MAX_SHELL_TIMEOUT_MS as i64,
+        ),
+        parse_subagent_limit(
+            output_cap_bytes,
+            MIN_SHELL_OUTPUT_CAP_BYTES as i64,
+            MAX_SHELL_OUTPUT_CAP_BYTES as i64,
+        ),
+    )
+}
+
+/// The stored Shell pair, clamped as the config reader does.
+pub fn stored_shell_limits(state: &UiSnapshot) -> (u32, u32) {
+    let app = state
+        .settings
+        .config
+        .as_ref()
+        .map(|view| view.sections.app.clone())
+        .unwrap_or_default();
+    let timeout = app
+        .shell_command_timeout_ms
+        .map(|value| {
+            value.clamp(
+                MIN_SHELL_TIMEOUT_MS as i64,
+                MAX_SHELL_TIMEOUT_MS as i64,
+            ) as u32
+        })
+        .unwrap_or(DEFAULT_SHELL_TIMEOUT_MS as u32);
+    let cap = app
+        .shell_output_cap_bytes
+        .map(|value| {
+            value.clamp(
+                MIN_SHELL_OUTPUT_CAP_BYTES as i64,
+                MAX_SHELL_OUTPUT_CAP_BYTES as i64,
+            ) as u32
+        })
+        .unwrap_or(DEFAULT_SHELL_OUTPUT_CAP_BYTES as u32);
+    (timeout, cap)
+}
+
+/// The Plugins entry row for one overlay surface: same geometry as a plugin
+/// row, a leading icon, the name and Built In badge, a one-line description,
+/// the current stored value and a trailing chevron.
+fn settings_entry(
+    app: &AppContext,
+    page: &Rc<RefCell<PluginsPageState>>,
+    view: &PluginsPageState,
+    key: &'static str,
+    icon: &'static str,
+    name: &'static str,
+    description: &'static str,
+    value: String,
+    open: impl Fn(&PluginsPageState) + 'static,
+) -> Box<dyn Element> {
+    let hovered = view.is_hovered(key);
+    let row = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(10.0)
+        .with_child(
+            Icon::new(icon)
+                .with_size(16.0)
+                .with_theme_color(
+                    if hovered {
+                        ColorToken::Text
+                    } else {
+                        ColorToken::Muted
+                    },
+                    app,
+                )
+                .finish(),
+        )
+        .with_child(
+            Text::new(name)
+                .with_font_size(13.0)
+                .with_weight(FontWeight::Medium)
+                .with_theme_color(ColorToken::Text, app)
+                .finish(),
+        )
+        .with_child(name_badge(app, "Built In"))
+        .with_child(
+            goble_ui::elements::Expanded::new(
+                SingleLineText {
+                    text: description.into(),
+                    font_size: PLUGINS_META_SIZE,
+                    line_height: PLUGINS_META_LINE,
+                    color: app.theme.color(if hovered {
+                        ColorToken::Text
+                    } else {
+                        ColorToken::Muted
+                    }),
+                    weight: FontWeight::Regular,
+                    size: None,
+                    origin: None,
+                }
+                .finish(),
+            )
+            .finish(),
+        )
+        .with_child(
+            Text::new(value)
+                .with_font_size(12.0)
+                .with_theme_color(ColorToken::Muted, app)
+                .finish(),
+        )
+        .with_child(
+            Icon::new("chevron-right")
+                .with_size(13.0)
+                .with_theme_color(ColorToken::Muted, app)
+                .finish(),
+        );
+
+    let state = Rc::clone(page);
+    HoverRow::new(row.finish())
+        .with_padding(EdgeInsets::new(
+            PLUGINS_ROW_PADDING_X,
+            PLUGINS_ROW_PADDING_Y,
+            PLUGINS_ROW_PADDING_X,
+            PLUGINS_ROW_PADDING_Y,
+        ))
+        .with_corner_radius(PLUGINS_RADIUS)
+        .with_fill_width()
+        .with_hover_key(view.hover.clone(), key)
+        .with_on_click(move || open(&state.borrow()))
+        .finish()
+}
+
+fn search_mode_entry(
+    app: &AppContext,
+    page: &Rc<RefCell<PluginsPageState>>,
+    view: &PluginsPageState,
+    stored: WebSearchMode,
+) -> Box<dyn Element> {
+    settings_entry(
+        app,
+        page,
+        view,
+        "plugin:search-mode",
+        "globe",
+        "Search mode",
+        "Automatic, API, or Model server-side search.",
+        stored.label().to_string(),
+        move |page| page.open_search(stored),
+    )
+}
+
+fn agent_loop_entry(
+    app: &AppContext,
+    page: &Rc<RefCell<PluginsPageState>>,
+    view: &PluginsPageState,
+    stored: u32,
+) -> Box<dyn Element> {
+    settings_entry(
+        app,
+        page,
+        view,
+        "plugin:agent-loop",
+        "refresh",
+        "Agent loop",
+        "How many parallel-safe tool calls one step may run.",
+        format!("{stored} parallel"),
+        move |page| page.open_agent_loop(stored),
+    )
+}
+
+fn shell_limits_entry(
+    app: &AppContext,
+    page: &Rc<RefCell<PluginsPageState>>,
+    view: &PluginsPageState,
+    stored: (u32, u32),
+) -> Box<dyn Element> {
+    settings_entry(
+        app,
+        page,
+        view,
+        "plugin:shell-limits",
+        "terminal-square",
+        "Shell limits",
+        "Command timeout and per-stream output cap.",
+        format!("{} ms · {} bytes", stored.0, stored.1),
+        move |page| page.open_shell(stored.0, stored.1),
+    )
+}
+
 /// The Plugins entry row that pushes the limits surface. It sits directly
 /// under the built-in Subagent plugin and carries the currently stored pair,
 /// so the defaults (1/8) are visible without opening the surface.
@@ -1016,6 +1522,467 @@ fn build_subagent_limits_surface(
     .finish()
 }
 
+/// The three search modes in select order. Automatic is the default and is
+/// checked when the key is absent.
+pub const SEARCH_MODES: [WebSearchMode; 3] = [
+    WebSearchMode::Automatic,
+    WebSearchMode::Api,
+    WebSearchMode::Model,
+];
+
+fn search_mode_index(mode: WebSearchMode) -> usize {
+    SEARCH_MODES
+        .iter()
+        .position(|candidate| *candidate == mode)
+        .unwrap_or(0)
+}
+
+/// The shared overlay chrome for every Plugins settings surface: a Back control
+/// and breadcrumb at the top, then the surface title, description and the
+/// page's own body inside the same rounded sheet the Plugins page uses.
+fn plugins_overlay_surface(
+    app: &AppContext,
+    page: &Rc<RefCell<PluginsPageState>>,
+    area_width: f32,
+    breadcrumb: String,
+    title: &str,
+    description: &str,
+    body: Box<dyn Element>,
+    scroll: Rc<RefCell<ScrollState>>,
+    close: fn(&PluginsPageState),
+) -> Box<dyn Element> {
+    let back_page = Rc::clone(page);
+    let back = SettingsButton::new("Back")
+        .with_icon("arrow-left")
+        .with_on_click(move || close(&back_page.borrow()))
+        .finish();
+    let header = Container::new(
+        Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(10.0)
+            .with_child(back)
+            .with_child(Spacer::new().finish())
+            .with_child(
+                Text::new(breadcrumb)
+                    .with_font_size(12.0)
+                    .with_theme_color(ColorToken::Muted, app)
+                    .finish(),
+            )
+            .finish(),
+    )
+    .with_padding(EdgeInsets::new(24.0, 16.0, 24.0, 4.0))
+    .finish();
+
+    let title = Text::new(title.to_string())
+        .with_font_size(24.0)
+        .with_line_height(1.2)
+        .with_weight(FontWeight::Bold)
+        .with_theme_color(ColorToken::Text, app)
+        .finish();
+    let description = Text::new(description.to_string())
+        .with_font_size(13.0)
+        .with_line_height(1.35)
+        .with_max_lines(3)
+        .with_theme_color(ColorToken::Muted, app)
+        .finish();
+
+    let column = Flex::column()
+        .with_main_axis_size(MainAxisSize::Min)
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .with_spacing(14.0)
+        .with_child(title)
+        .with_child(description)
+        .with_child(body)
+        .finish();
+    let body = Container::new(column)
+        .with_padding(EdgeInsets::new(24.0, 12.0, 24.0, 32.0))
+        .finish();
+    let sized = ConstrainedBox::new(body)
+        .with_width(area_width.clamp(360.0, SUBAGENT_LIMITS_MAX_WIDTH + 48.0))
+        .finish();
+    let centered = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_main_axis_alignment(MainAxisAlignment::Center)
+        .with_cross_axis_alignment(CrossAxisAlignment::Start)
+        .with_child(sized)
+        .finish();
+    let scroll = Scrollable::new(centered, goble_ui::elements::Axis::Vertical)
+        .with_state(scroll)
+        .with_scrollbar(false)
+        .finish();
+    let close_page = Rc::clone(page);
+    let surface = Flex::column()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .with_child(header)
+        .with_child(goble_ui::elements::Expanded::new(scroll).finish())
+        .finish();
+    let surface = Container::new(surface)
+        .with_background(Fill::Solid(app.theme.color(ColorToken::ContentBg)))
+        .with_corner_radius(WORKSPACE_RADIUS)
+        .finish();
+    let surface = Container::new(surface)
+        .with_padding(EdgeInsets::new(
+            0.0,
+            0.0,
+            WORKSPACE_MARGIN,
+            WORKSPACE_MARGIN,
+        ))
+        .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
+        .finish();
+    KeyHandler::new(surface, move |key, _modifiers| {
+        if key == "Escape" {
+            close(&close_page.borrow());
+            true
+        } else {
+            false
+        }
+    })
+    .finish()
+}
+
+/// One numeric input row on a Plugins settings surface, backed by the shared
+/// [`PluginSurfaceState`] drafts.
+fn plugin_number_input(
+    app: &AppContext,
+    surface: &PluginSurfaceState,
+    label: &str,
+    hint: &str,
+    value: String,
+    focused: bool,
+    error: Option<String>,
+    input: u8,
+) -> Box<dyn Element> {
+    let change = surface.clone();
+    let focus = surface.clone();
+    let field = SettingsTextField::new()
+        .with_value(value)
+        .with_focused(focused)
+        .with_width(160.0)
+        .with_on_change(move |value| change.set_draft(input as usize, value))
+        .with_on_focus_change(move |focused| focus.set_focus(input, focused));
+    let mut row = SettingsRow::new(app, label, hint).with_control(field.finish());
+    if let Some(error) = error {
+        row = row.with_status(SettingsRowStatus::new(error, SettingsRowStatusKind::Error));
+    }
+    row.finish()
+}
+
+/// The Plugins → Search surface: one select over the three search modes. The
+/// selected mode is written immediately; Save re-applies it and Reset restores
+/// Automatic.
+fn build_search_surface(
+    app: &AppContext,
+    page: &Rc<RefCell<PluginsPageState>>,
+    actions: &UiActions,
+    area_width: f32,
+) -> Box<dyn Element> {
+    let model = page.borrow();
+    let mode = model.search_mode();
+    let status = model.search.status();
+    let menu_open = model.search.menu_open();
+    let scroll = model.search.scroll();
+    drop(model);
+
+    let select_page = Rc::clone(page);
+    let select_dispatch = actions.settings.clone();
+    let select = SettingsSelect::new(
+        SEARCH_MODES
+            .iter()
+            .map(|mode| mode.label().to_string())
+            .collect::<Vec<_>>(),
+    )
+    .with_selected(search_mode_index(mode))
+    .with_width(240.0)
+    .with_open(menu_open)
+    .with_on_change(move |index| {
+        let mode = SEARCH_MODES.get(index).copied().unwrap_or_default();
+        select_page.borrow().set_search_mode(mode);
+        select_dispatch.dispatch(SettingsAction::SaveWebSearchMode {
+            mode: mode.as_str().to_string(),
+        });
+    })
+    .finish();
+    let row = SettingsRow::new(app, "Search mode", mode.description())
+        .with_control(select)
+        .finish();
+    let section = SettingsSection::new("Web search")
+        .with_row(row)
+        .finish();
+
+    let mut column = Flex::column()
+        .with_main_axis_size(MainAxisSize::Min)
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .with_spacing(14.0);
+    if let Some((success, text)) = status {
+        column = column.with_child(
+            Text::new(text)
+                .with_font_size(12.0)
+                .with_theme_color(
+                    if success {
+                        ColorToken::Success
+                    } else {
+                        ColorToken::Error
+                    },
+                    app,
+                )
+                .finish(),
+        );
+    }
+    column = column.with_child(section);
+    column = column.with_child(
+        Text::new(format!("Active mode: {}", mode.description()))
+            .with_font_size(12.0)
+            .with_theme_color(ColorToken::Muted, app)
+            .finish(),
+    );
+
+    let reset_page = Rc::clone(page);
+    let reset_dispatch = actions.settings.clone();
+    let reset = SettingsButton::new("Reset").with_on_click(move || {
+        reset_page.borrow().search.set_focus(0, false);
+        reset_dispatch.dispatch(SettingsAction::ResetWebSearchMode);
+    });
+    let save_page = Rc::clone(page);
+    let save_dispatch = actions.settings.clone();
+    let save = SettingsButton::new("Save").primary().with_on_click(move || {
+        let mode = save_page.borrow().search_mode();
+        save_dispatch.dispatch(SettingsAction::SaveWebSearchMode {
+            mode: mode.as_str().to_string(),
+        });
+    });
+    let footer = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_main_axis_alignment(MainAxisAlignment::End)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(8.0)
+        .with_child(reset.finish())
+        .with_child(save.finish())
+        .finish();
+    column = column.with_child(footer);
+
+    plugins_overlay_surface(
+        app,
+        page,
+        area_width,
+        "Plugins / Search".to_string(),
+        "Search",
+        "Choose how web search runs. Selecting a mode saves it immediately.",
+        column.finish(),
+        scroll,
+        PluginsPageState::close_search,
+    )
+}
+
+/// The Plugins → Agent Loop surface: one numeric parallel tool-call cap.
+fn build_agent_loop_surface(
+    app: &AppContext,
+    page: &Rc<RefCell<PluginsPageState>>,
+    actions: &UiActions,
+    area_width: f32,
+) -> Box<dyn Element> {
+    let model = page.borrow();
+    let draft = model.agent_loop.draft(0);
+    let focus = model.agent_loop.focus();
+    let status = model.agent_loop.status();
+    let scroll = model.agent_loop.scroll();
+    let surface = model.agent_loop.clone();
+    drop(model);
+
+    let parsed = parse_parallel_tool_calls(&draft);
+    let error = parsed.as_ref().err().cloned();
+    let row = plugin_number_input(
+        app,
+        &surface,
+        "Parallel tool calls",
+        "How many independent tool calls the loop may run at once. 1 runs them one at a time.",
+        draft,
+        focus == Some(0),
+        error,
+        0,
+    );
+    let valid = parsed.is_ok();
+
+    let mut column = Flex::column()
+        .with_main_axis_size(MainAxisSize::Min)
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .with_spacing(14.0);
+    if let Some((success, text)) = status {
+        column = column.with_child(
+            Text::new(text)
+                .with_font_size(12.0)
+                .with_theme_color(
+                    if success {
+                        ColorToken::Success
+                    } else {
+                        ColorToken::Error
+                    },
+                    app,
+                )
+                .finish(),
+        );
+    }
+    column = column.with_child(
+        SettingsSection::new("Tool execution")
+            .with_row(row)
+            .finish(),
+    );
+
+    let reset_page = Rc::clone(page);
+    let reset_dispatch = actions.settings.clone();
+    let reset = SettingsButton::new("Reset").with_on_click(move || {
+        reset_page.borrow().agent_loop.set_focus(0, false);
+        reset_dispatch.dispatch(SettingsAction::ResetParallelToolCalls);
+    });
+    let save_page = Rc::clone(page);
+    let save_dispatch = actions.settings.clone();
+    let save = SettingsButton::new("Save")
+        .primary()
+        .with_disabled(!valid)
+        .with_on_click(move || {
+            let value = parse_parallel_tool_calls(&save_page.borrow().agent_loop.draft(0));
+            if let Ok(max_parallel) = value {
+                save_dispatch.dispatch(SettingsAction::SaveParallelToolCalls { max_parallel });
+            }
+        });
+    let footer = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_main_axis_alignment(MainAxisAlignment::End)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(8.0)
+        .with_child(reset.finish())
+        .with_child(save.finish())
+        .finish();
+    column = column.with_child(footer);
+
+    plugins_overlay_surface(
+        app,
+        page,
+        area_width,
+        "Plugins / Agent loop".to_string(),
+        "Agent loop",
+        "Bound how many independent tool calls one model step may run at once.",
+        column.finish(),
+        scroll,
+        PluginsPageState::close_agent_loop,
+    )
+}
+
+/// The Plugins → Shell surface: the command timeout and per-stream output cap.
+fn build_shell_surface(
+    app: &AppContext,
+    page: &Rc<RefCell<PluginsPageState>>,
+    actions: &UiActions,
+    area_width: f32,
+) -> Box<dyn Element> {
+    let model = page.borrow();
+    let timeout_text = model.shell.draft(0);
+    let cap_text = model.shell.draft(1);
+    let focus = model.shell.focus();
+    let status = model.shell.status();
+    let scroll = model.shell.scroll();
+    let surface = model.shell.clone();
+    drop(model);
+
+    let (timeout, cap) = validate_shell_limits(&timeout_text, &cap_text);
+    let timeout_error = timeout.as_ref().err().cloned();
+    let cap_error = cap.as_ref().err().cloned();
+    let timeout_row = plugin_number_input(
+        app,
+        &surface,
+        "Command timeout (ms)",
+        "How long one command may run before it is terminated.",
+        timeout_text,
+        focus == Some(0),
+        timeout_error,
+        0,
+    );
+    let cap_row = plugin_number_input(
+        app,
+        &surface,
+        "Output cap per stream (bytes)",
+        "How many bytes of stdout and stderr are kept; output beyond this is cut.",
+        cap_text,
+        focus == Some(1),
+        cap_error,
+        1,
+    );
+    let valid = timeout.is_ok() && cap.is_ok();
+
+    let mut column = Flex::column()
+        .with_main_axis_size(MainAxisSize::Min)
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .with_spacing(14.0);
+    if let Some((success, text)) = status {
+        column = column.with_child(
+            Text::new(text)
+                .with_font_size(12.0)
+                .with_theme_color(
+                    if success {
+                        ColorToken::Success
+                    } else {
+                        ColorToken::Error
+                    },
+                    app,
+                )
+                .finish(),
+        );
+    }
+    column = column.with_child(
+        SettingsSection::new("Command execution")
+            .with_row(timeout_row)
+            .with_row(cap_row)
+            .finish(),
+    );
+
+    let reset_page = Rc::clone(page);
+    let reset_dispatch = actions.settings.clone();
+    let reset = SettingsButton::new("Reset").with_on_click(move || {
+        reset_page.borrow().shell.set_focus(0, false);
+        reset_page.borrow().shell.set_focus(1, false);
+        reset_dispatch.dispatch(SettingsAction::ResetShellLimits);
+    });
+    let save_page = Rc::clone(page);
+    let save_dispatch = actions.settings.clone();
+    let save = SettingsButton::new("Save")
+        .primary()
+        .with_disabled(!valid)
+        .with_on_click(move || {
+            let (timeout, cap) = {
+                let model = save_page.borrow();
+                validate_shell_limits(&model.shell.draft(0), &model.shell.draft(1))
+            };
+            if let (Ok(timeout_ms), Ok(output_cap_bytes)) = (timeout, cap) {
+                save_dispatch.dispatch(SettingsAction::SaveShellLimits {
+                    timeout_ms,
+                    output_cap_bytes,
+                });
+            }
+        });
+    let footer = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_main_axis_alignment(MainAxisAlignment::End)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(8.0)
+        .with_child(reset.finish())
+        .with_child(save.finish())
+        .finish();
+    column = column.with_child(footer);
+
+    plugins_overlay_surface(
+        app,
+        page,
+        area_width,
+        "Plugins / Shell".to_string(),
+        "Shell",
+        "Bound how long a command runs and how much of each output stream is kept.",
+        column.finish(),
+        scroll,
+        PluginsPageState::close_shell,
+    )
+}
+
 /// Draws the Plugins page first and the limits surface over it (when open),
 /// routing pointer events to the surface before the page. The page stays
 /// mounted behind the surface, so Back returns to the exact scroll/hover/
@@ -1107,6 +2074,9 @@ pub fn build_customizations_page(
             .max(0.0);
     let content_width = available.clamp(PLUGINS_PAGE_MIN_WIDTH, PLUGINS_PAGE_MAX_WIDTH);
     let stored_limits = stored_subagent_limits(state);
+    let stored_search = stored_search_mode(state);
+    let stored_parallel = stored_parallel_tool_calls(state);
+    let stored_shell = stored_shell_limits(state);
     let surface_area = available + 2.0 * PLUGINS_PAGE_PADDING;
 
     let mut section = Flex::column()
@@ -1158,6 +2128,9 @@ pub fn build_customizations_page(
         "No plugins yet. Use + Create to add one.",
         content_width,
         stored_limits,
+        stored_search,
+        stored_parallel,
+        stored_shell,
         create_menu(
             app,
             &page,
@@ -1180,6 +2153,9 @@ pub fn build_customizations_page(
         "No skills or rules yet.",
         content_width,
         stored_limits,
+        stored_search,
+        stored_parallel,
+        stored_shell,
         create_menu(
             app,
             &page,
@@ -1207,6 +2183,9 @@ pub fn build_customizations_page(
         "No custom agents yet.",
         content_width,
         stored_limits,
+        stored_search,
+        stored_parallel,
+        stored_shell,
         create_menu(
             app,
             &page,
@@ -1229,6 +2208,9 @@ pub fn build_customizations_page(
         "No MCP servers yet.",
         content_width,
         stored_limits,
+        stored_search,
+        stored_parallel,
+        stored_shell,
         create_menu(
             app,
             &page,
@@ -1279,11 +2261,49 @@ pub fn build_customizations_page(
         ))
         .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
         .finish();
-    // The limits surface is a second page stacked over Plugins, not a dialog:
+    // A settings surface is a second page stacked over Plugins, not a dialog:
     // it fills the content sheet, and Back/Escape returns to the page (and its
-    // scroll position) still mounted underneath.
-    let surface = page_state_limits_open(&state.plugins_page)
-        .then(|| build_subagent_limits_surface(app, &state.plugins_page, actions, surface_area));
+    // scroll position) still mounted underneath. Only one is ever open.
+    let (limits_open, search_open, agent_loop_open, shell_open) = {
+        let page = state.plugins_page.borrow();
+        (
+            page.limits_open(),
+            page.search_open(),
+            page.agent_loop_open(),
+            page.shell_open(),
+        )
+    };
+    let surface = if limits_open {
+        Some(build_subagent_limits_surface(
+            app,
+            &state.plugins_page,
+            actions,
+            surface_area,
+        ))
+    } else if search_open {
+        Some(build_search_surface(
+            app,
+            &state.plugins_page,
+            actions,
+            surface_area,
+        ))
+    } else if agent_loop_open {
+        Some(build_agent_loop_surface(
+            app,
+            &state.plugins_page,
+            actions,
+            surface_area,
+        ))
+    } else if shell_open {
+        Some(build_shell_surface(
+            app,
+            &state.plugins_page,
+            actions,
+            surface_area,
+        ))
+    } else {
+        None
+    };
     PluginsPageStack {
         page,
         surface,
@@ -1291,10 +2311,6 @@ pub fn build_customizations_page(
         origin: None,
     }
     .finish()
-}
-
-fn page_state_limits_open(page: &Rc<RefCell<PluginsPageState>>) -> bool {
-    page.borrow().limits_open()
 }
 
 /// A section header: its leading content (title/count or a clickable disclosure)
@@ -1541,6 +2557,9 @@ fn group_section(
     empty_text: &str,
     content_width: f32,
     stored_limits: (u32, u32),
+    stored_search: WebSearchMode,
+    stored_parallel: u32,
+    stored_shell: (u32, u32),
     create: Box<dyn Element>,
 ) -> Box<dyn Element> {
     let header = collapsible_header(app, page, key, title, count, create);
@@ -1564,6 +2583,21 @@ fn group_section(
             for card in &view.cards {
                 rows = rows.with_child(plugin_list_row(app, page, view, card));
                 painted += 1;
+                match card.id.as_str() {
+                    "web-search" => {
+                        rows = rows.with_child(search_mode_entry(app, page, view, stored_search));
+                        painted += 1;
+                    }
+                    "agent-loop" => {
+                        rows = rows.with_child(agent_loop_entry(app, page, view, stored_parallel));
+                        painted += 1;
+                    }
+                    "shell" => {
+                        rows = rows.with_child(shell_limits_entry(app, page, view, stored_shell));
+                        painted += 1;
+                    }
+                    _ => {}
+                }
             }
             // The limits entry is part of the Plugins inventory, after the
             // built-ins so the plugin rows keep their shared list pitch.

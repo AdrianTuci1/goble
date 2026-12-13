@@ -166,10 +166,12 @@ impl DesktopState {
                 let hid = goble_harness_types::HarnessId::new(format!("internal-{chat_id}"));
                 let sandbox = Arc::new(
                     goble_core::harness::SandboxedCommandRunner::default_tools()
+                        .with_shell_limits(self.config().shell_limits())
                         .with_sandbox(goble_core::harness::harness_sandbox_for(permission_mode)),
                 );
                 let runner = Arc::new(
                     goble_core::harness::RoutedCommandRunner::new(sandbox)
+                        .with_shell_limits(self.config().shell_limits())
                         .with_pane_session(pane_session),
                 );
                 let mut internal = goble_harness_internal::InternalHarness::new(store)
@@ -187,6 +189,7 @@ impl DesktopState {
                     .with_permission_mode(permission_mode)
                     .with_web_search(web_search)
                     .with_subagent_limits(subagent_limits)
+                    .with_parallel_tool_calls(self.config().parallel_tool_calls())
                     .with_context_window(self.model_context_window(&model_name))
                     .with_runner(runner)
                     .with_id(hid.clone());

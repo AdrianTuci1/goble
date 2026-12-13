@@ -273,6 +273,60 @@ async fn sandboxed_runner_degrades_when_backend_unavailable() {
     assert!(out.contains("degraded"));
 }
 
+/// IV: Plugins → Shell applies its timeout to the command it starts.
+#[tokio::test]
+async fn shell_limits_stop_a_command_at_the_configured_timeout() {
+    let runner = SandboxedCommandRunner::new(["sh"], 60, std::env::temp_dir())
+        .with_shell_limits(ShellLimits {
+            command_timeout_ms: 30,
+            output_cap_bytes: DEFAULT_SHELL_OUTPUT_CAP_BYTES,
+        });
+    assert_eq!(runner.timeout_ms(), 30);
+    let error = runner
+        .run("sh", &["-c".to_string(), "sleep 5".to_string()])
+        .await
+        .expect_err("the command is terminated at the bound");
+    assert!(
+        error.to_string().contains("timed out after 30 ms"),
+        "the error names the configured bound: {error}"
+    );
+}
+
+/// IV: each stream keeps its own budget, so a flood on stdout does not hide
+/// the stderr that explains a failure; the cut is named.
+#[tokio::test]
+async fn shell_limits_cap_each_output_stream_separately() {
+    let runner = SandboxedCommandRunner::new(["sh"], 60, std::env::temp_dir())
+        .with_shell_limits(ShellLimits {
+            command_timeout_ms: DEFAULT_SHELL_TIMEOUT_MS,
+            output_cap_bytes: 10,
+        });
+    assert_eq!(runner.output_cap_bytes(), 10);
+    let output = runner
+        .run(
+            "sh",
+            &[
+                "-c".to_string(),
+                "printf 'AAAAAAAAAAAAAAAAAAAA'; printf 'BBBBBBBBBBBBBBBBBBBB' >&2; exit 1"
+                    .to_string(),
+            ],
+        )
+        .await
+        .expect_err("exit 1 is a failed command");
+    assert!(
+        output.to_string().matches('A').count() <= 10,
+        "stdout is capped: {output}"
+    );
+    assert!(
+        output.to_string().matches('B').count() <= 10,
+        "stderr keeps its own budget: {output}"
+    );
+    assert!(
+        output.to_string().matches("bytes cut").count() >= 2,
+        "both streams name their cut: {output}"
+    );
+}
+
 /// A tool that printed a whole tree, or a read of a generated file, is cut
 /// before its row is written: that row is replayed in every request after it,
 /// and a body past the provider's own limit is refused with 413 whatever the

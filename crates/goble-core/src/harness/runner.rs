@@ -9,7 +9,7 @@ use goble_sandbox::{
     sandbox_for, PreparedCommand, Sandbox, SandboxError, SandboxGuard, SandboxProfile,
 };
 
-use super::PermissionMode;
+use super::{PermissionMode, ShellLimits, DEFAULT_SHELL_OUTPUT_CAP_BYTES};
 
 /// A command that the harness can execute directly from a tool call.
 #[async_trait::async_trait]
@@ -50,7 +50,8 @@ impl CommandRunner for MockCommandRunner {
 /// regardless of the sandbox configuration.
 pub struct SandboxedCommandRunner {
     allowed_commands: HashSet<String>,
-    timeout_seconds: u64,
+    timeout_ms: u64,
+    output_cap_bytes: usize,
     working_dir: PathBuf,
     sandbox: Option<Box<dyn Sandbox>>,
 }
@@ -63,7 +64,8 @@ impl SandboxedCommandRunner {
     ) -> Self {
         Self {
             allowed_commands: allowed.into_iter().map(Into::into).collect(),
-            timeout_seconds,
+            timeout_ms: timeout_seconds.saturating_mul(1000),
+            output_cap_bytes: DEFAULT_SHELL_OUTPUT_CAP_BYTES,
             working_dir,
             sandbox: None,
         }
@@ -88,6 +90,24 @@ impl SandboxedCommandRunner {
         self
     }
 
+    /// Apply the Plugins → Shell limits: the per-command timeout and the
+    /// per-stream output cap.
+    pub fn with_shell_limits(mut self, limits: ShellLimits) -> Self {
+        self.timeout_ms = limits.command_timeout_ms.max(1);
+        self.output_cap_bytes = limits.output_cap_bytes.max(1);
+        self
+    }
+
+    /// The timeout in force for one command.
+    pub fn timeout_ms(&self) -> u64 {
+        self.timeout_ms
+    }
+
+    /// The retained byte count in force for each output stream.
+    pub fn output_cap_bytes(&self) -> usize {
+        self.output_cap_bytes
+    }
+
     /// Run `command` with its arguments, with no allow-list check.
     ///
     /// This is the body both entry points share: [`CommandRunner::run`] checks
@@ -99,14 +119,22 @@ impl SandboxedCommandRunner {
             .args(args.iter().cloned())
             .cwd(self.working_dir.clone());
         let output = tokio::time::timeout(
-            Duration::from_secs(self.timeout_seconds),
+            Duration::from_millis(self.timeout_ms.max(1)),
             self.run_prepared(&prepared),
         )
         .await
-        .context("command timed out")?
+        .with_context(|| {
+            format!(
+                "command timed out after {} ms and was terminated",
+                self.timeout_ms
+            )
+        })?
         .map_err(|error| anyhow::anyhow!("failed to execute command: {error}"))?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
+        // Each stream is capped separately: a command that floods stdout must
+        // not consume the budget stderr needs to explain a failure. The cap is
+        // the one Plugins → Shell stores, defaulting to 64 000 bytes.
+        let stdout = cap_stream(&output.stdout, self.output_cap_bytes);
+        let stderr = cap_stream(&output.stderr, self.output_cap_bytes);
         let body = format!("{stdout}{stderr}").trim().to_string();
         if !output.status.success() {
             // A search that selected no line exits 1, which is an answer and
@@ -292,6 +320,9 @@ pub struct RoutedCommandRunner {
     /// The pane's own shell; `None` for a pane with no terminal.
     pane: Option<Arc<dyn PaneSession>>,
     sandbox: Arc<dyn CommandRunner>,
+    /// The same Plugins → Shell bounds applied when the command runs in a
+    /// pane instead of the sandbox. The pane hands back one merged stream.
+    shell_limits: ShellLimits,
 }
 
 impl RoutedCommandRunner {
@@ -300,7 +331,15 @@ impl RoutedCommandRunner {
         Self {
             pane: None,
             sandbox,
+            shell_limits: ShellLimits::default(),
         }
+    }
+
+    /// Apply the Plugins → Shell limits to the pane route. The sandbox route
+    /// carries its own copy of the same values.
+    pub fn with_shell_limits(mut self, limits: ShellLimits) -> Self {
+        self.shell_limits = limits;
+        self
     }
 
     /// Route through `pane` when the turn's pane has a terminal.
@@ -322,7 +361,7 @@ impl CommandRunner for RoutedCommandRunner {
             Some(pane) => {
                 let line =
                     shell_line(command, args).context("the agent asked for an empty command")?;
-                pane.run_in_pane(&line).await
+                self.run_in_pane(pane, &line).await
             }
             None => self.sandbox.run(command, args).await,
         }
@@ -332,10 +371,39 @@ impl CommandRunner for RoutedCommandRunner {
         match &self.pane {
             // The pane's shell gets the approved text exactly as the user saw
             // it, so pipes and redirections behave the way that shell does.
-            Some(pane) => pane.run_in_pane(line).await,
+            Some(pane) => self.run_in_pane(pane, line).await,
             None => self.sandbox.run_line(line).await,
         }
     }
+}
+
+impl RoutedCommandRunner {
+    /// Run one line in the pane under the configured timeout and output cap.
+    async fn run_in_pane(&self, pane: &Arc<dyn PaneSession>, line: &str) -> Result<String> {
+        let timeout = Duration::from_millis(self.shell_limits.command_timeout_ms.max(1));
+        let output = tokio::time::timeout(timeout, pane.run_in_pane(line))
+            .await
+            .with_context(|| {
+                format!(
+                    "command timed out after {} ms and was terminated",
+                    self.shell_limits.command_timeout_ms
+                )
+            })??;
+        Ok(cap_stream(output.as_bytes(), self.shell_limits.output_cap_bytes))
+    }
+}
+
+/// Retain at most `cap` bytes of one output stream, cutting on a character
+/// boundary and naming how many bytes were dropped. An uncapped stream is
+/// returned verbatim.
+fn cap_stream(bytes: &[u8], cap: usize) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    if text.len() <= cap {
+        return text.into_owned();
+    }
+    let boundary = (0..=cap).rev().find(|index| text.is_char_boundary(*index)).unwrap_or(0);
+    let cut = text.len() - boundary;
+    format!("{}\n… {cut} bytes cut …\n", &text[..boundary])
 }
 
 /// Compose the command line the pane's shell will run, or `None` for an empty

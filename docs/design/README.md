@@ -300,6 +300,21 @@ at the standard row radius/inset and never a fill band
 (`running-work-popover-hover-1-*`, `running-work-popover-hover-many-*`). The
 set covers tasks only, subagents only and the mixed list, dark and light.
 
+The summary is the newest item only while the main thread is idle. A running
+turn hides it, and a prompt that arrives later hides it until that prompt is
+answered and the pane is idle again; the tasks themselves keep running and stay
+reachable from the terminal rail and history. `running-summary-visible-idle-*`
+shows it at the new end, `running-summary-hidden-working-*` and
+`running-summary-hidden-later-message-*` show the two hidden states, dark and
+light.
+
+Transcript chronology (`transcript-message-during-chain-*`,
+`transcript-queued-autosend-order-*`): a message that arrives while a tool chain
+is still running stays after the chain it followed, with the chain's live phase
+above it and no duplicate placeholder below it. Queued prompts append after the
+run they waited on, in send order, with each answer between its prompt and the
+next one.
+
 The shared status-mark vocabulary (`status-marks-*`) is the real icon set used
 by the popover, the side-panel subagent strip and the Overview menu: a running
 terminal and a distinct finished terminal, the stopwatch for timers, the robot

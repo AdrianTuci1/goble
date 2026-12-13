@@ -861,3 +861,86 @@ fn a_plan_call_keeps_the_live_phase_instead_of_naming_a_tool() {
         other => panic!("expected a busy turn, got {other:?}"),
     }
 }
+
+/// IU: the thinking block belongs to the turn that produced it. A prompt that
+/// arrives while the chain still runs stays after the chain; the block is not
+/// dragged below that newer prompt.
+#[test]
+fn reasoning_stays_with_its_turn_when_a_later_message_arrives() {
+    use crate::state::transcript::overlay_reasoning;
+
+    let mut messages = vec![
+        ChatMessage::new(ChatRole::User, vec![ChatFragment::text("run the suite")]),
+        ChatMessage::new(
+            ChatRole::Assistant,
+            vec![ChatFragment::text("Starting the suite.")],
+        ),
+        ChatMessage::new(
+            ChatRole::User,
+            vec![ChatFragment::text("also check the docs")],
+        ),
+    ];
+    let rows = vec![ReasoningRow {
+        chat_id: "c1".into(),
+        step: 0,
+        mode: "contemplating".into(),
+        text: "weighing the options".into(),
+        done: false,
+    }];
+
+    overlay_reasoning(&mut messages, "c1", &rows);
+
+    assert_eq!(messages.len(), 4, "one synthetic block is added");
+    assert_eq!(messages[0].role, ChatRole::User);
+    assert!(
+        crate::state::transcript::is_reasoning_overlay(&messages[1]),
+        "the block stays at the start of its own turn"
+    );
+    assert_eq!(messages[2].role, ChatRole::Assistant);
+    assert_eq!(messages[3].role, ChatRole::User);
+    assert!(
+        messages[3]
+            .fragments
+            .iter()
+            .any(|fragment| matches!(&fragment.kind, goble_ui::ChatFragmentKind::Text(text) if text.contains("also check"))),
+        "the later message stays after the chain it followed"
+    );
+}
+
+/// Once the later prompt has its own reply, the block follows that newer turn:
+/// the anchor moves forward only when a turn is actually answered.
+#[test]
+fn the_reasoning_anchor_moves_to_the_newest_answered_prompt() {
+    use crate::state::transcript::overlay_reasoning;
+
+    let mut messages = vec![
+        ChatMessage::new(ChatRole::User, vec![ChatFragment::text("first")]),
+        ChatMessage::new(ChatRole::Assistant, vec![ChatFragment::text("done")]),
+        ChatMessage::new(ChatRole::User, vec![ChatFragment::text("second")]),
+        ChatMessage::new(ChatRole::Assistant, vec![ChatFragment::text("working")]),
+    ];
+    let rows = vec![ReasoningRow {
+        chat_id: "c1".into(),
+        step: 0,
+        mode: "contemplating".into(),
+        text: "thinking about the second turn".into(),
+        done: false,
+    }];
+
+    overlay_reasoning(&mut messages, "c1", &rows);
+
+    assert_eq!(
+        messages.len(),
+        5,
+        "the block joins the newest answered turn"
+    );
+    assert!(crate::state::transcript::is_reasoning_overlay(&messages[3]));
+    assert_eq!(messages[4].role, ChatRole::Assistant);
+    assert!(
+        messages[4]
+            .fragments
+            .iter()
+            .any(|fragment| matches!(&fragment.kind, goble_ui::ChatFragmentKind::Text(text) if text.contains("working"))),
+        "the second turn's reply stays after its thinking"
+    );
+}

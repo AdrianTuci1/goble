@@ -9007,3 +9007,154 @@ fn the_edge_bands_stay_inside_the_narrow_content_lane() {
         );
     }
 }
+
+/// IU: a message sent while a tool chain is still running keeps its place
+/// after the chain. The live phase stays on the newest assistant row above it
+/// and is not duplicated as a placeholder below the newer user bubble.
+#[test]
+fn a_message_sent_during_a_tool_chain_stays_after_it() {
+    use std::time::Duration;
+
+    use crate::elements::chat_content::ToolCall;
+    use crate::elements::{TurnActivity, TurnStatus};
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+    use goble_core::harness::ToolCallStatus;
+
+    let app = AppContext::default();
+    let size = vec2f(760.0, 700.0);
+    let first_prompt = ChatMessage::new(
+        ChatRole::User,
+        vec![ChatFragment::text("Run the suite and tell me what broke.")],
+    );
+    let running_chain =
+        ChatMessage::new(ChatRole::Assistant, Vec::new()).with_tool_calls(vec![ToolCall {
+            id: "call-1".to_string(),
+            name: "read_file".to_string(),
+            arguments: r#"{"path":"src/parser.rs"}"#.to_string(),
+            status: ToolCallStatus::Running,
+            result: None,
+            diff: None,
+        }]);
+    let later_prompt = ChatMessage::new(
+        ChatRole::User,
+        vec![ChatFragment::text("One more thing: check the docs.")],
+    );
+    let status = TurnStatus::busy(
+        TurnActivity::Tool {
+            name: "read_file".to_string(),
+            arguments: r#"{"path":"src/parser.rs"}"#.to_string(),
+        },
+        Some(Duration::from_secs(5)),
+        1,
+    );
+    let mut view = ChatView::new()
+        .without_composer()
+        .with_messages(vec![first_prompt, running_chain, later_prompt])
+        .with_turn_status(status)
+        .with_animations(false)
+        .finish();
+    let commands = render_element(&mut view, size, &app);
+    let origin = |needle: &str| {
+        commands.iter().find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. } if text.starts_with(needle) => {
+                Some(*origin)
+            }
+            _ => None,
+        })
+    };
+    let live = origin("Reading files").expect("the chain paints its live phase");
+    let later = origin("One more thing").expect("the later message paints");
+    assert!(
+        later.y > live.y,
+        "the later message stays after the chain that preceded it: \
+         chain at {live:?}, message at {later:?}"
+    );
+    let live_rows = commands
+        .iter()
+        .filter(|command| matches!(command, RenderCommand::DrawText { text, .. } if text.starts_with("Reading files")))
+        .count();
+    assert_eq!(
+        live_rows, 1,
+        "the running phase is not duplicated below the later message"
+    );
+}
+
+/// IU: the closing running-work summary is the newest item only while the
+/// pane is idle. A running turn hides it; a later unanswered prompt hides it;
+/// the same live tasks bring it back once that prompt is answered and the pane
+/// is idle again.
+#[test]
+fn the_running_summary_shows_only_when_idle_and_newest() {
+    use std::time::Duration;
+
+    use crate::elements::chat_content::{RunningWorkItem, RunningWorkKind};
+    use crate::elements::{TurnActivity, TurnStatus};
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+
+    let app = AppContext::default();
+    let items = vec![RunningWorkItem::new(
+        "task-1",
+        RunningWorkKind::Task,
+        "Run cargo test -p goble-ui",
+        "running",
+    )
+    .with_elapsed(Duration::from_secs(42))];
+    let user = ChatMessage::new(ChatRole::User, vec![ChatFragment::text("Run the suite.")]);
+    let assistant = ChatMessage::new(
+        ChatRole::Assistant,
+        vec![ChatFragment::text("The suite is still running.")],
+    );
+    let labels = |messages: Vec<ChatMessage>, status: TurnStatus| -> Vec<String> {
+        let mut view = ChatView::new()
+            .without_composer()
+            .with_messages(messages)
+            .with_running_work(items.clone())
+            .with_turn_status(status)
+            .with_animations(false)
+            .finish();
+        render_element(&mut view, vec2f(640.0, 620.0), &app)
+            .into_iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect()
+    };
+    let has_summary = |labels: &[String]| labels.iter().any(|text| text == "1 task running");
+    let idle = TurnStatus::Idle;
+    let busy = TurnStatus::busy(TurnActivity::Thinking, None, 1);
+
+    assert!(
+        has_summary(&labels(vec![user.clone(), assistant.clone()], idle.clone())),
+        "idle with the reply newest draws the summary"
+    );
+    assert!(
+        !has_summary(&labels(vec![user.clone(), assistant.clone()], busy.clone())),
+        "a running main turn hides the summary"
+    );
+    assert!(
+        !has_summary(&labels(
+            vec![user.clone(), assistant.clone(), user.clone()],
+            idle.clone()
+        )),
+        "a later unanswered prompt hides the summary"
+    );
+    assert!(
+        !has_summary(&labels(
+            vec![user.clone(), assistant.clone(), user.clone()],
+            busy.clone()
+        )),
+        "a running turn with a later prompt hides it too"
+    );
+    // The later prompt is answered and the turn is idle again: the same live
+    // work brings the summary back at the new end of the conversation.
+    assert!(
+        has_summary(&labels(
+            vec![user, assistant.clone(), assistant.clone()],
+            idle.clone()
+        )),
+        "idle again with live work draws the summary at the new end"
+    );
+}

@@ -1351,6 +1351,25 @@ impl ChatView {
         }
     }
 
+    /// Whether the closing running-work summary belongs at the end of the
+    /// transcript this frame.
+    ///
+    /// It is the newest item only while the main thread is idle and the last
+    /// thing said is not an unanswered prompt. A running turn hides it (its
+    /// live chain owns the tail already); a message that arrives later hides it
+    /// until that message is answered and the conversation is idle again. The
+    /// list itself is never emptied here: the work stays alive, the row is just
+    /// not drawn.
+    fn running_summary_visible(&self) -> bool {
+        if matches!(self.turn_status, TurnStatus::Busy { .. }) {
+            return false;
+        }
+        !matches!(
+            self.messages.last().map(|message| message.role),
+            Some(ChatRole::User)
+        )
+    }
+
     /// The conversation's own footer, at the end of its transcript: the branch
     /// the turn ran on (the branch glyph, its name, no "Fork"/"Branch" word),
     /// the tokens the conversation has spent (the usage glyph and its value, no
@@ -1407,20 +1426,29 @@ impl ChatView {
         // no row at all once the list is empty and the popover is closed, so a
         // finished run makes it disappear on the next frame; while the popover
         // is open it keeps a settled row so the empty list can be seen.
-        let summary_open = *self.running_work_open.borrow();
-        let summary = (!self.running_work.is_empty() || summary_open).then(|| {
-            RunningWorkSummary::new(
-                self.running_work.clone(),
-                self.running_work_open.clone(),
-                self.running_work_overlay.clone(),
-                self.on_open_running_work.clone(),
-                self.on_stop_running_work.clone(),
-                self.spinner_phase,
-                self.animations,
-                app,
-            )
-            .finish()
-        });
+        let summary_visible = self.running_summary_visible();
+        let mut summary_open = *self.running_work_open.borrow();
+        // Hiding the row is presentational: the work itself is untouched, and
+        // the terminal rail / history still opens it. A popover cannot outlive
+        // the trigger it hangs from, so a hidden summary closes it.
+        if !summary_visible && summary_open {
+            *self.running_work_open.borrow_mut() = false;
+            summary_open = false;
+        }
+        let summary =
+            (summary_visible && (!self.running_work.is_empty() || summary_open)).then(|| {
+                RunningWorkSummary::new(
+                    self.running_work.clone(),
+                    self.running_work_open.clone(),
+                    self.running_work_overlay.clone(),
+                    self.on_open_running_work.clone(),
+                    self.on_stop_running_work.clone(),
+                    self.spinner_phase,
+                    self.animations,
+                    app,
+                )
+                .finish()
+            });
         if summary.is_none() && !has_branch && !has_usage && !has_insert {
             return None;
         }
@@ -2078,6 +2106,20 @@ impl ChatView {
             // newest turn is always drawn: it is the one being read or streamed.
             let batches = turn_batches(&self.messages);
             let last_batch = batches.len().saturating_sub(1);
+            // The live turn is the turn whose assistant row is the newest one,
+            // not necessarily the turn opened by the newest user message. A
+            // message can arrive while the previous turn's chain is still
+            // running (a queued prompt delivered by another client, a steer, a
+            // re-read that lands a new prompt mid-chain): that message belongs
+            // after the chain that preceded it, so the live phase stays on the
+            // assistant row above it and no placeholder is appended below it.
+            let live_batch = if matches!(self.turn_status, TurnStatus::Busy { .. }) {
+                last_assistant
+                    .and_then(|index| batches.iter().position(|(_, _, end)| *end >= index))
+                    .unwrap_or(last_batch)
+            } else {
+                last_batch
+            };
             let folds = self.turn_fold.borrow().clone();
             let mut retained_keys = std::collections::HashSet::new();
             let mut turn_index = 0usize;
@@ -2103,12 +2145,12 @@ impl ChatView {
                         .clone()
                         .unwrap_or_else(|| format!("anon-{index}-{}", message.revision));
                     retained_keys.insert(row_key.clone());
-                    let live_turn = batch_index == last_batch
+                    let live_turn = batch_index == live_batch
                         && matches!(self.turn_status, TurnStatus::Busy { .. });
-                    let live = if batch_index == last_batch
-                        && Some(index) == last_assistant
-                        && live_phase.is_some()
-                    {
+                    // The live phase rides the newest assistant row wherever it
+                    // sits: a later user message must not drag the running
+                    // chain's own row below itself.
+                    let live = if Some(index) == last_assistant && live_phase.is_some() {
                         live_phase
                             .as_ref()
                             .map(|(label, elapsed)| (label.as_str(), *elapsed))

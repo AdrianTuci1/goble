@@ -584,6 +584,15 @@ fn restamp_live_calls(message: &mut ChatMessage) {
 /// up under the tools it drove. The synthetic block is replaced on every call,
 /// so a live delta or a refresh never duplicates it.
 ///
+/// The block belongs to the turn that produced it, so it is anchored to the
+/// newest prompt that already has a reply, not blindly to the newest prompt.
+/// A message sent while the chain still runs arrived after the thinking that
+/// preceded it: anchoring to the newest user message would move the block below
+/// that message and make the message read as if it came before the chain. When
+/// a new turn starts, [`PaneRuntime::apply_reasoning`] replaces these rows and
+/// [`crate::state::UiState::begin_turn`] clears them, so the anchor moves to the
+/// new prompt then.
+///
 /// Only the rows of the conversation on screen are drawn: a pane holds its own
 /// conversation and the children it spawned, and a child's thinking is that
 /// child's record, never a block in the parent's transcript. A row with no text
@@ -615,11 +624,32 @@ pub(crate) fn overlay_reasoning(
             )
         })
         .collect();
-    let index = match messages.iter().rposition(|m| m.role == ChatRole::User) {
-        Some(index) => index + 1,
-        None => 0,
-    };
+    let index = reasoning_anchor(messages);
     messages.insert(index, ChatMessage::new(ChatRole::Assistant, fragments));
+}
+
+/// The index after the prompt whose turn the reasoning block belongs to: the
+/// newest user message that already has an assistant row after it, or the
+/// newest user message when nothing has answered yet (the first turn's plan
+/// lands before its own reply).
+fn reasoning_anchor(messages: &[ChatMessage]) -> usize {
+    let mut newest_prompt = None;
+    let mut answered_prompt = None;
+    for (index, message) in messages.iter().enumerate() {
+        match message.role {
+            ChatRole::User => newest_prompt = Some(index),
+            ChatRole::Assistant => {
+                if newest_prompt.is_some() {
+                    answered_prompt = newest_prompt;
+                }
+            }
+            _ => {}
+        }
+    }
+    answered_prompt
+        .or(newest_prompt)
+        .map(|index| index + 1)
+        .unwrap_or(0)
 }
 
 /// The app-owned expand-state key for one reasoning step. It is stable while

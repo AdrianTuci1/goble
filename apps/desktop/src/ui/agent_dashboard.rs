@@ -140,18 +140,7 @@ fn row_state(state: &UiSnapshot, entry: &ConversationEntry) -> RowState {
 /// there is one, the latest response otherwise.
 fn row_activity(state: &UiSnapshot, entry: &ConversationEntry) -> String {
     awaiting_item(state, entry)
-        .map(|item| {
-            // A question/approval report titles itself generically ("Agent
-            // asked a question"); its detail is the question the row should
-            // name. Other reports keep their title.
-            let detail = item.detail.trim();
-            if matches!(item.kind, InboxKind::Question | InboxKind::Approval) && !detail.is_empty()
-            {
-                preview(detail, 80)
-            } else {
-                preview(&item.title, 80)
-            }
-        })
+        .map(|item| preview(&item.title, 80))
         .unwrap_or_else(|| preview(&entry.last_response, 80))
 }
 
@@ -1697,7 +1686,7 @@ mod ui_tests {
         }
         let texts = drawn_texts(&render_element(&mut root, window(), &app));
         assert!(
-            texts.iter().any(|text| text == "Which branch?"),
+            texts.iter().any(|text| text == "Agent asked a question"),
             "the row shows the question it waits on: {texts:?}"
         );
         assert!(

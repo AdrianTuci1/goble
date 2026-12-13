@@ -398,6 +398,8 @@ impl UiState {
             side_file_formatted: false,
             markdown_preview_modes: HashMap::new(),
             conversation_artifacts: HashMap::new(),
+            artifact_claims: HashMap::new(),
+            artifact_claim_workspaces: HashSet::new(),
             side_file_tab: None,
             preview_tabs: Vec::new(),
             preview_next_id: 1,

@@ -925,11 +925,13 @@ pub(super) fn seed_artifact_conversation(
         let path = workspace.join(".goble").join(name);
         std::fs::write(&path, body).expect("seed markdown");
         // Distinct mtimes make "newest first" deterministic even though the
-        // stored artifact timestamp has second precision.
+        // stored artifact timestamp has second precision. They sit just after
+        // the fixture's conversation start, so the workspace discovery bound
+        // keeps them: these files are this conversation's documents.
         if let Ok(file) = std::fs::OpenOptions::new().write(true).open(&path) {
             let _ = file.set_modified(
                 std::time::SystemTime::now()
-                    - std::time::Duration::from_secs((files.len() - index) as u64),
+                    + std::time::Duration::from_secs((index + 1) as u64),
             );
         }
     }
@@ -1336,6 +1338,7 @@ pub(super) fn seed_overview_sections(state: &Rc<RefCell<UiState>>) {
             crate::state::Artifact {
                 path: "/tmp/overview/long-artifact-one.md".to_string(),
                 display_path: ".goble/long-artifact-one.md".to_string(),
+                workspace: String::new(),
                 conversation_id: "overview-artifacts".to_string(),
                 title: "Q4 reliability review: incident timelines, mitigation notes and the deployment gate checklist for the desktop redesign".to_string(),
                 preview: "The long document name must stay on one line.".to_string(),
@@ -1348,6 +1351,7 @@ pub(super) fn seed_overview_sections(state: &Rc<RefCell<UiState>>) {
             crate::state::Artifact {
                 path: "/tmp/overview/long-artifact-two.md".to_string(),
                 display_path: ".goble/long-artifact-two.md".to_string(),
+                workspace: String::new(),
                 conversation_id: "overview-artifacts".to_string(),
                 title: "Cross-region failover rehearsal — validation matrix for primary and secondary promotion, rollback boundaries and operator notes".to_string(),
                 preview: "A second long document name.".to_string(),

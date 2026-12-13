@@ -87,6 +87,170 @@ fn seed(state: &mut UiState, desktop: &DesktopState) {
     );
 }
 
+/// IZ3: seed real project workspaces and conversations for the artifact-scope
+/// previews. Two projects each own one `.goble` document; the "home" fallback
+/// carries unrelated documents that must never appear. The scene selects one
+/// project, so the pairs prove the list switches with the active project.
+fn seed_artifact_scope(
+    state: &mut UiState,
+    desktop: &DesktopState,
+    root: &Path,
+    scene: &str,
+) -> anyhow::Result<()> {
+    let home = root.join("artifact-scope-home");
+    std::fs::create_dir_all(home.join(".goble"))?;
+    for index in 1..=22 {
+        std::fs::write(
+            home.join(".goble").join(format!("private-{index:02}.md")),
+            format!("# Private home document {index:02}\n"),
+        )?;
+    }
+    let make_project = |name: &str, title: &str, body: &str| -> anyhow::Result<(String, PathBuf)> {
+        let workspace = root.join(name);
+        std::fs::create_dir_all(workspace.join(".goble"))?;
+        let document = workspace.join(".goble").join("report.md");
+        std::fs::write(&document, format!("# {title}\n\n{body}\n"))?;
+        let chat = desktop.create_chat(title, None, None)?;
+        desktop.set_chat_working_dir(&chat, workspace.to_str().expect("workspace"))?;
+        let now = chrono::Utc::now().to_rfc3339();
+        let store = desktop.store_clone();
+        store.insert_chat_message(
+            &format!("{name}-user"),
+            &chat,
+            "user",
+            "write the project document",
+            None,
+            &now,
+        )?;
+        let calls = serde_json::json!([{
+            "id": format!("{name}-write"),
+            "name": "write_file",
+            "arguments": { "path": document.to_string_lossy() },
+            "status": "finished"
+        }])
+        .to_string();
+        store.insert_chat_message(
+            &format!("{name}-assistant"),
+            &chat,
+            "assistant",
+            "Wrote the project document.",
+            Some(&calls),
+            &now,
+        )?;
+        Ok((chat, workspace))
+    };
+    let (alpha, alpha_workspace) =
+        make_project("artifact-scope-alpha", "Alpha project report", "Only Alpha owns this document.")?;
+    let (beta, beta_workspace) =
+        make_project("artifact-scope-beta", "Beta project notes", "Only Beta owns this document.")?;
+    let (plan_chat, plan_workspace) = make_project(
+        "artifact-scope-plan",
+        "Plan workspace",
+        "The plan lives beside this note.",
+    )?;
+    let plan_arguments = serde_json::json!({
+        "explanation": "Ship the scoped artifacts",
+        "plan": [
+            { "step": "Record ownership", "status": "completed" },
+            { "step": "Render the live plan", "status": "in_progress" },
+            { "step": "Verify the switch", "status": "pending" }
+        ]
+    })
+    .to_string();
+    {
+        let store = desktop.store_clone();
+        let now = chrono::Utc::now().to_rfc3339();
+        store.insert_chat_message(
+            "artifact-scope-planning-user",
+            &plan_chat,
+            "user",
+            "plan the artifact work",
+            None,
+            &now,
+        )?;
+        let calls = serde_json::json!([{
+            "id": "artifact-scope-plan-1",
+            "name": "update_plan",
+            "arguments": serde_json::from_str::<serde_json::Value>(&plan_arguments).expect("plan json"),
+            "status": "finished"
+        }])
+        .to_string();
+        store.insert_chat_message(
+            "artifact-scope-planning-assistant",
+            &plan_chat,
+            "assistant",
+            "Here is the plan.",
+            Some(&calls),
+            &now,
+        )?;
+    }
+
+    state.composer_path = home.to_string_lossy().into_owned();
+    state.conversations.push(
+        ConversationEntry::new(
+            alpha.clone(),
+            "Alpha project report",
+            "Scoped to the Alpha workspace.",
+            "now",
+        )
+        .with_folder("Project Alpha"),
+    );
+    state.conversations.push(
+        ConversationEntry::new(
+            beta.clone(),
+            "Beta project notes",
+            "Scoped to the Beta workspace.",
+            "now",
+        )
+        .with_folder("Project Beta"),
+    );
+    state.conversations.push(
+        ConversationEntry::new(
+            plan_chat.clone(),
+            "Plan workspace",
+            "A live plan artifact beside its workspace note.",
+            "now",
+        )
+        .with_folder("Project Alpha"),
+    );
+    let bind = |state: &mut UiState, chat: &str, workspace: &Path| {
+        state.selected_id = Some(chat.to_string());
+        let pane = state.active_pane_id;
+        let session = state.pane_sessions.entry(pane).or_default();
+        session.conversation_id = chat.to_string();
+        session.path = workspace.to_string_lossy().into_owned();
+        state.refresh_messages(desktop);
+    };
+    // Both conversations are refreshed, so the shot proves the active one's
+    // list excludes the sibling project's record (and the home's documents).
+    bind(state, &alpha, &alpha_workspace);
+    bind(state, &beta, &beta_workspace);
+    match scene {
+        "artifacts-scope-beta" => bind(state, &beta, &beta_workspace),
+        "artifacts-scope-plan" => {
+            bind(state, &plan_chat, &plan_workspace);
+            let pane = state.active_pane_id;
+            state.record_plan_update(
+                &plan_chat,
+                pane,
+                "artifact-scope-plan-1",
+                &plan_arguments,
+            );
+        }
+        _ => bind(state, &alpha, &alpha_workspace),
+    }
+    // The end-of-turn card is the evidence in the "one artifact" shot, so that
+    // scene keeps the side panel closed and the transcript at full width.
+    if scene == "artifacts-scope-turn" {
+        state.right_sidebar_open = false;
+        return Ok(());
+    }
+    state.right_sidebar_open = true;
+    state.side_tabs = vec![goble_app::state::SideTabKind::Overview];
+    state.active_side_tab = 0;
+    Ok(())
+}
+
 /// HK/HL: the live Overview fixture. Every conditional section gets real
 /// content, with names long enough to prove the one-line ellipsis; the empty
 /// variant leaves Workflows and Background Tasks out entirely.
@@ -189,6 +353,7 @@ fn seed_overview_showcase(state: &mut UiState, include_workflows: bool, include_
             goble_app::state::Artifact {
                 path: "/tmp/overview/q4-reliability.md".to_string(),
                 display_path: ".goble/q4-reliability.md".to_string(),
+                workspace: String::new(),
                 conversation_id: "overview-showcase-artifacts".to_string(),
                 title: "Q4 reliability review: incident timelines, mitigation notes and the deployment gate checklist for the desktop redesign".to_string(),
                 preview: "The long document name must stay on one line.".to_string(),
@@ -201,6 +366,7 @@ fn seed_overview_showcase(state: &mut UiState, include_workflows: bool, include_
             goble_app::state::Artifact {
                 path: "/tmp/overview/failover.md".to_string(),
                 display_path: ".goble/failover.md".to_string(),
+                workspace: String::new(),
                 conversation_id: "overview-showcase-artifacts".to_string(),
                 title: "Cross-region failover rehearsal — validation matrix for primary and secondary promotion, rollback boundaries and operator notes".to_string(),
                 preview: "A second long document name.".to_string(),
@@ -958,6 +1124,30 @@ fn main() -> anyhow::Result<()> {
             ),
             (
                 "artifacts-overview",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "artifacts-scope-alpha",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "artifacts-scope-beta",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "artifacts-scope-turn",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "artifacts-scope-plan",
                 vec2f(1600.0, 1000.0),
                 false,
                 SettingsCategory::General,
@@ -1800,6 +1990,7 @@ fn main() -> anyhow::Result<()> {
                             vec![goble_app::state::Artifact {
                                 path: file.clone(),
                                 display_path: ".goble/report.md".to_string(),
+                                workspace: String::new(),
                                 conversation_id: conversation,
                                 title: "PPO training report".to_string(),
                                 preview: "Reward rose 32% and KL stayed under target.".to_string(),
@@ -1822,6 +2013,9 @@ fn main() -> anyhow::Result<()> {
                     s.active_side_tab = 0;
                     s.overview_hidden_sections.insert("Artifacts".to_string());
                     s.overview_hidden_sections.insert("Links".to_string());
+                }
+                if name.starts_with("artifacts-scope-") {
+                    seed_artifact_scope(&mut s, &desktop, repo.path(), name)?;
                 }
                 if name == "artifacts-overview"
                     || name == "artifacts-rail"
@@ -1855,6 +2049,7 @@ fn main() -> anyhow::Result<()> {
                                 goble_app::state::Artifact {
                                     path: path.to_string_lossy().to_string(),
                                     display_path: format!(".goble/{index}.md"),
+                                    workspace: String::new(),
                                     conversation_id: conversation.clone(),
                                     title: (*title).to_string(),
                                     preview: format!("Preview for {title}."),

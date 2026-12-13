@@ -888,6 +888,14 @@ pub struct UiState {
     /// id and kept oldest first. Refreshed from real files on conversation load
     /// and after an agent write, never synthesized.
     pub conversation_artifacts: HashMap<String, Vec<crate::state::Artifact>>,
+    /// Which conversation wrote each real `.goble` document, keyed by the
+    /// canonical file path. Two conversations can share a project directory;
+    /// this is what keeps a document out of the sibling conversation's list.
+    pub artifact_claims: HashMap<String, String>,
+    /// Project workspaces whose artifact claims have already been rebuilt from
+    /// the store, so the scan runs once per workspace per session rather than
+    /// on every write.
+    pub artifact_claim_workspaces: HashSet<String>,
     /// Q: the centered spotlight window opened by the topbar Search.
     pub spotlight: crate::ui::spotlight::SpotlightState,
     /// Whether the topbar workspace frame is in inline-rename mode (entered by

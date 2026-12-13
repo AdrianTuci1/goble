@@ -129,7 +129,22 @@ impl UiState {
                 .get(&pane_id)
                 .map(|session| session.path.clone())
                 .unwrap_or_default();
-            self.record_artifact_write(&call.chat_id, &call.arguments, &workspace);
+            // The live event names the tool call; the transcript row that owns
+            // it names the turn. The record keeps that row so the end-of-turn
+            // card attaches to the turn that wrote the document.
+            let message_id = self.pane_runtime.get(&pane_id).and_then(|runtime| {
+                runtime
+                    .messages
+                    .iter()
+                    .find(|message| message.tool_calls.iter().any(|tool| tool.id == call.id))
+                    .and_then(|message| message.id.clone())
+            });
+            self.record_artifact_write(
+                &call.chat_id,
+                &call.arguments,
+                &workspace,
+                message_id.as_deref(),
+            );
         }
         if pane_id == self.active_pane_id {
             self.sync_active_view();

@@ -1943,6 +1943,7 @@ fn terminal_rail_shows_completed_and_running_tasks_without_artifacts() {
                 vec![Artifact {
                     path: "/tmp/terminal-rail-design.md".to_string(),
                     display_path: "docs/terminal-rail-design.md".to_string(),
+                    workspace: String::new(),
                     conversation_id: conversation,
                     title: "Terminal rail design".to_string(),
                     preview: String::new(),

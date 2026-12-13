@@ -214,6 +214,7 @@ fn build_scene(
             vec![Artifact {
                 path: "/tmp/terminal-side-design.md".to_string(),
                 display_path: "docs/terminal-side-design.md".to_string(),
+                workspace: String::new(),
                 conversation_id: conversation,
                 title: "Terminal side panel design".to_string(),
                 preview: String::new(),

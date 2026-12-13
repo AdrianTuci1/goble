@@ -389,6 +389,10 @@ pub struct Artifact {
     /// The path as the row draws it: relative to the conversation's workspace
     /// when it lives there, otherwise the usual collapsed home path.
     pub display_path: String,
+    /// The canonical project/workspace root this artifact belongs to. A plan
+    /// artifact without a project carries an empty string, but it is still
+    /// scoped to its conversation and writing turn.
+    pub workspace: String,
     /// The conversation this document belongs to.
     pub conversation_id: String,
     /// The first Markdown heading, or the file name when the document has none.

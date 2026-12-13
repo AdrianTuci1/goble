@@ -368,6 +368,7 @@ fn seed_overview(s: &mut UiState, root: &str) {
         vec![Artifact {
             path: format!("{root}/docs/side-panels.md"),
             display_path: "docs/side-panels.md".to_string(),
+            workspace: String::new(),
             conversation_id: conversation,
             title: "Side panel design sheet".to_string(),
             preview: "Rendered from the real builders, in dark and light.".to_string(),

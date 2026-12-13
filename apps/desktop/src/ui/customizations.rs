@@ -11,7 +11,11 @@
 //! the pointer with the same band and text brightening as a sidebar
 //! conversation row; no group casing or persistent card is invented here.
 //!
-//! The five built-in plugin entries are the product's own set. The Skills &
+//! The two built-in plugin cards (Subagent and Remote Execution) are the
+//! product's own set, followed by four configurable surfaces (Search mode,
+//! Agent loop, Shell limits and Subagent limits) as list rows of their own.
+//! Each surface appears once: the old Web Search and fetch, Agent Loop and
+//! Shell cards were folded into those four entries. The Skills &
 //! Rules section is not page data: it lists the sixteen skills embedded under
 //! `crates/goble-core/assets/bundled/skills`, the same catalog the harness
 //! materializes into `~/.goble/bundled/skills` on first run. The local page
@@ -361,7 +365,10 @@ impl Default for PluginsPageState {
 }
 
 impl PluginsPageState {
-    /// The five built-in plugin entries, exactly the product's own set.
+    /// The two built-in plugin cards, exactly the product's own set. The four
+    /// configurable surfaces are separate rows rendered by the page, so no
+    /// surface is represented twice (no "Agent Loop" card next to an
+    /// "Agent loop" entry).
     pub fn built_in_cards() -> Vec<PluginCardEntry> {
         built_in_plugins()
     }
@@ -793,27 +800,6 @@ fn built_in_plugins() -> Vec<PluginCardEntry> {
             name: "Subagent".into(),
             description: "Delegate focused work to child agents that run with their own context and tool set.".into(),
             icon: "agentmode",
-            built_in: true,
-        },
-        PluginCardEntry {
-            id: "web-search".into(),
-            name: "Web Search and fetch".into(),
-            description: "Search the web, fetch pages and pull live information into an agent's context without leaving the conversation.".into(),
-            icon: "globe",
-            built_in: true,
-        },
-        PluginCardEntry {
-            id: "agent-loop".into(),
-            name: "Agent Loop".into(),
-            description: "Run the core think, act and observe loop that drives every agent turn.".into(),
-            icon: "refresh",
-            built_in: true,
-        },
-        PluginCardEntry {
-            id: "shell".into(),
-            name: "Shell".into(),
-            description: "Execute shell commands in a managed terminal environment.".into(),
-            icon: "terminal-square",
             built_in: true,
         },
         PluginCardEntry {
@@ -2096,6 +2082,14 @@ pub fn build_customizations_page(
     }
 
     // ---- Plugins ---------------------------------------------------------
+    // The section counts every inventory row: the plugin cards plus the four
+    // configurable surfaces. An empty card list (only reachable by clearing
+    // the model) keeps the section's empty state.
+    let plugin_count = if view.cards.is_empty() {
+        0
+    } else {
+        view.cards.len() + 4
+    };
     section = section.with_child(group_section(
         app,
         &page,
@@ -2103,7 +2097,7 @@ pub fn build_customizations_page(
         GroupKind::Plugins,
         "Plugins",
         "plugins",
-        view.cards.len(),
+        plugin_count,
         "No plugins yet. Use + Create to add one.",
         content_width,
         stored_limits,
@@ -2562,27 +2556,17 @@ fn group_section(
             for card in &view.cards {
                 rows = rows.with_child(plugin_list_row(app, page, view, card));
                 painted += 1;
-                match card.id.as_str() {
-                    "web-search" => {
-                        rows = rows.with_child(search_mode_entry(app, page, view, stored_search));
-                        painted += 1;
-                    }
-                    "agent-loop" => {
-                        rows = rows.with_child(agent_loop_entry(app, page, view, stored_parallel));
-                        painted += 1;
-                    }
-                    "shell" => {
-                        rows = rows.with_child(shell_limits_entry(app, page, view, stored_shell));
-                        painted += 1;
-                    }
-                    _ => {}
-                }
             }
-            // The limits entry is part of the Plugins inventory, after the
-            // built-ins so the plugin rows keep their shared list pitch.
-            if view.cards.iter().any(|card| card.id == "subagent") {
+            // The four configurable surfaces are inventory rows of their own,
+            // in a stable order, after the plugin cards. Each concept has
+            // exactly one row: there is no separate Web Search and fetch,
+            // Agent Loop or Shell card behind these entries.
+            if !view.cards.is_empty() {
+                rows = rows.with_child(search_mode_entry(app, page, view, stored_search));
+                rows = rows.with_child(agent_loop_entry(app, page, view, stored_parallel));
+                rows = rows.with_child(shell_limits_entry(app, page, view, stored_shell));
                 rows = rows.with_child(subagent_limits_entry(app, page, view, stored_limits));
-                painted += 1;
+                painted += 4;
             }
         }
         GroupKind::Skills => {
@@ -3235,19 +3219,10 @@ mod tests {
     }
 
     #[test]
-    fn the_built_in_set_is_exactly_the_five_product_plugins() {
+    fn the_built_in_set_is_exactly_the_two_product_plugins() {
         let cards = PluginsPageState::built_in_cards();
         let names: Vec<&str> = cards.iter().map(|card| card.name.as_str()).collect();
-        assert_eq!(
-            names,
-            vec![
-                "Subagent",
-                "Web Search and fetch",
-                "Agent Loop",
-                "Shell",
-                "Remote Execution",
-            ]
-        );
+        assert_eq!(names, vec!["Subagent", "Remote Execution"]);
         assert!(cards.iter().all(|card| card.built_in));
         assert!(cards.iter().all(|card| !card.icon.is_empty()));
     }
@@ -3255,17 +3230,17 @@ mod tests {
     #[test]
     fn create_duplicate_and_remove_change_the_live_counts() {
         let mut page = PluginsPageState::default();
-        assert_eq!(page.cards.len(), 5);
+        assert_eq!(page.cards.len(), 2);
         page.create_plugin();
-        assert_eq!(page.cards.len(), 6);
+        assert_eq!(page.cards.len(), 3);
         let id = page.cards.last().unwrap().id.clone();
         page.duplicate_plugin(&id);
-        assert_eq!(page.cards.len(), 7);
+        assert_eq!(page.cards.len(), 4);
         page.remove_plugin(&id);
-        assert_eq!(page.cards.len(), 6);
+        assert_eq!(page.cards.len(), 3);
         // A built-in cannot be removed.
         page.remove_plugin("subagent");
-        assert_eq!(page.cards.len(), 6);
+        assert_eq!(page.cards.len(), 3);
     }
 
     #[test]

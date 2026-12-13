@@ -126,7 +126,7 @@ fn seed(state: &mut UiState, workspace: &Path) {
         .with_folder("Goble")
         .with_directory("/workspace"),
     ];
-    // Keep the shipped page state, so the shots render the real five built-ins
+    // Keep the shipped page state, so the shots render the real plugin inventory
     // and the real grouped rows; no fixture data or preview-only row builder.
 }
 

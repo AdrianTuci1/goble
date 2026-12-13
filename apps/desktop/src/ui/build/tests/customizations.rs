@@ -57,14 +57,31 @@ fn customizations_row_uses_the_more_glyph_and_opens_the_plugins_page() {
     let texts = drawn_texts(&commands);
     for plugin in [
         "Subagent",
-        "Web Search and fetch",
-        "Agent Loop",
-        "Shell",
         "Remote Execution",
+        "Search mode",
+        "Agent loop",
+        "Shell limits",
+        "Subagent limits",
     ] {
         assert!(
             texts.iter().any(|text| text == plugin),
             "the Plugins surface draws {plugin:?}: {texts:?}"
+        );
+    }
+    // Each configurable surface is one row only: the old Web Search and
+    // fetch, Agent Loop and Shell plugin cards must not come back next to
+    // their settings entries.
+    for removed in ["Web Search and fetch", "Agent Loop", "Shell"] {
+        assert!(
+            !texts.iter().any(|text| text == removed),
+            "the duplicate {removed:?} plugin card is gone: {texts:?}"
+        );
+    }
+    for surface in ["Search mode", "Agent loop", "Shell limits", "Subagent limits"] {
+        assert_eq!(
+            texts.iter().filter(|text| *text == surface).count(),
+            1,
+            "the {surface:?} surface has exactly one entry: {texts:?}"
         );
     }
     for section in ["Plugins", "Skills & Rules", "Custom Agents", "MCP Servers"] {
@@ -83,7 +100,14 @@ fn customizations_row_uses_the_more_glyph_and_opens_the_plugins_page() {
         texts.iter().any(|text| text == "16"),
         "the Plugins count badge is drawn: {texts:?}"
     );
-    for icon in ["agentmode", "globe", "refresh", "terminal-square", "cloud"] {
+    for icon in [
+        "agentmode",
+        "globe",
+        "refresh",
+        "terminal-square",
+        "cloud",
+        "sliders",
+    ] {
         assert!(
             commands.iter().any(|command| matches!(
                 command,
@@ -306,18 +330,18 @@ fn plugin_rows_are_list_rows_without_a_kebab() {
             .unwrap_or_else(|| panic!("the {needle:?} row"))
     };
     let subagent = origin_of("Subagent");
-    let web = origin_of("Web Search and fetch");
+    let remote = origin_of("Remote Execution");
     let commit = origin_of("/octomus-guide");
     let review = origin_of("/automation");
     assert!(
-        (subagent.x - web.x).abs() < 0.5,
-        "plugin entries share one list column: {subagent:?} {web:?}"
+        (subagent.x - remote.x).abs() < 0.5,
+        "plugin entries share one list column: {subagent:?} {remote:?}"
     );
     assert!(
-        web.y > subagent.y,
-        "plugin entries stack as rows: {subagent:?} {web:?}"
+        remote.y > subagent.y,
+        "plugin entries stack as rows: {subagent:?} {remote:?}"
     );
-    let plugin_pitch = web.y - subagent.y;
+    let plugin_pitch = remote.y - subagent.y;
     let skill_pitch = review.y - commit.y;
     assert!(
         (plugin_pitch - skill_pitch).abs() < 1.0,
@@ -327,7 +351,7 @@ fn plugin_rows_are_list_rows_without_a_kebab() {
     assert!(texts.iter().any(|text| text == "Built In"));
     assert!(texts
         .iter()
-        .any(|text| text.starts_with("Search the web, fetch pages")));
+        .any(|text| text.starts_with("Run agent work on a connected remote host")));
 
     // + Create -> New plugin appends a custom row and the count follows.
     let create = commands
@@ -350,7 +374,7 @@ fn plugin_rows_are_list_rows_without_a_kebab() {
     click(&mut root, &app, new_plugin + vec2f(8.0, 4.0));
     let after = render_element(&mut root, size, &app);
     let page = state.borrow().plugins_page.clone();
-    assert_eq!(page.borrow().cards.len(), 6, "+ Create adds a plugin row");
+    assert_eq!(page.borrow().cards.len(), 3, "+ Create adds a plugin row");
     assert!(
         drawn_texts(&after)
             .iter()
@@ -466,30 +490,30 @@ fn plugin_rows_keep_the_list_pitch_at_wide_and_narrow_widths() {
             .unwrap_or_else(|| panic!("the {name:?} row"))
     };
     let subagent = origin(&wide, "Subagent");
-    let web = origin(&wide, "Web Search and fetch");
+    let remote = origin(&wide, "Remote Execution");
     let commit = origin(&wide, "/octomus-guide");
     let review = origin(&wide, "/automation");
     assert!(
-        (subagent.x - web.x).abs() < 0.5 && web.y > subagent.y,
-        "wide is one list column: {subagent:?} {web:?}"
+        (subagent.x - remote.x).abs() < 0.5 && remote.y > subagent.y,
+        "wide is one list column: {subagent:?} {remote:?}"
     );
     assert!(
-        ((web.y - subagent.y) - (review.y - commit.y)).abs() < 1.0,
+        ((remote.y - subagent.y) - (review.y - commit.y)).abs() < 1.0,
         "wide plugin rows share the list pitch"
     );
 
     let _ = render_element(&mut root, vec2f(820.0, 900.0), &app);
     let narrow = render_element(&mut root, vec2f(820.0, 900.0), &app);
     let subagent = origin(&narrow, "Subagent");
-    let web = origin(&narrow, "Web Search and fetch");
+    let remote = origin(&narrow, "Remote Execution");
     let commit = origin(&narrow, "/octomus-guide");
     let review = origin(&narrow, "/automation");
     assert!(
-        (subagent.x - web.x).abs() < 0.5 && web.y > subagent.y,
-        "narrow is still one list column: {subagent:?} {web:?}"
+        (subagent.x - remote.x).abs() < 0.5 && remote.y > subagent.y,
+        "narrow is still one list column: {subagent:?} {remote:?}"
     );
     assert!(
-        ((web.y - subagent.y) - (review.y - commit.y)).abs() < 1.0,
+        ((remote.y - subagent.y) - (review.y - commit.y)).abs() < 1.0,
         "narrow plugin rows share the list pitch"
     );
 }
@@ -790,13 +814,13 @@ fn customizations_rows_are_independent_hover_only_cards() {
     // the next plugin row.
     let rest = render_element(&mut root, size, &app);
     let subagent = origin_of(&rest, "Subagent") + vec2f(10.0, 6.0);
-    let web = origin_of(&rest, "Web Search and fetch") + vec2f(10.0, 6.0);
+    let remote = origin_of(&rest, "Remote Execution") + vec2f(10.0, 6.0);
     let _ = render_at(&mut root, &app, size, subagent);
     let hovered = render_at(&mut root, &app, size, subagent);
     let cards = hover_cards(&hovered);
     assert_eq!(cards.len(), 1, "one plugin row is hovered at a time");
     assert!(
-        !contains(&cards[0], web),
+        !contains(&cards[0], remote),
         "the Subagent row's card does not sit over the next plugin row: {cards:?}"
     );
     assert!(

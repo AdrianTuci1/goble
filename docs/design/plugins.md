@@ -39,15 +39,18 @@ The plugin section is a collapsible list, not a grid: every entry is one
 full-width row with the same height, inset and spacing as Skills & Rules,
 Custom Agents and MCP Servers. A row is
 `icon | name + Built In badge | one-line muted description`. It has no kebab.
-Clicking the row selects it. The five shipped entries are exactly:
+Clicking the row selects it. The two shipped plugin cards are exactly:
 
 | Entry | DSH icon name | Asset | Notes |
 | --- | --- | --- | --- |
 | **Subagent** | `agentmode` | [`agentmode.svg`](../../crates/goble-ui/assets/icons/agentmode.svg) | Built In |
-| **Web Search and fetch** | `globe` | [`globe.svg`](../../crates/goble-ui/assets/icons/globe.svg) | Built In; long description exercises clipping |
-| **Agent Loop** | `refresh` | [`refresh.svg`](../../crates/goble-ui/assets/icons/refresh.svg) | Built In |
-| **Shell** | `terminal-square` | [`terminal-square.svg`](../../crates/goble-ui/assets/icons/terminal-square.svg) | Built In |
 | **Remote Execution** | `cloud` | [`cloud.svg`](../../crates/goble-ui/assets/icons/cloud.svg) | Built In |
+
+They are followed by four configurable-surface rows (Search mode, Agent loop,
+Shell limits, Subagent limits) documented below. Each surface has exactly one
+entry: the former **Web Search and fetch**, **Agent Loop** and **Shell** cards
+were folded into their settings rows and are deliberately not rendered, so no
+label appears twice.
 
 These are logical `Icon` names resolved by
 `crates/goble-ui/src/elements/icon.rs`; the row stores the logical name, so a
@@ -147,10 +150,10 @@ reuse the sidebar conversation row's rule exactly:
 
 ## Plugin settings surfaces
 
-Four settings entries sit in the Plugins inventory, after their matching plugin
-row: **Search mode** (after Web Search and fetch), **Agent loop** (after Agent
-Loop), **Shell limits** (after Shell) and **Subagent limits** (after the last
-built-in). Each entry shows the stored value on its right and a chevron.
+Four settings entries sit in the Plugins inventory, after the two plugin
+cards and in a stable order: **Search mode**, **Agent loop**, **Shell limits**
+and **Subagent limits**. Each entry shows the stored value on its right and a
+chevron. The Plugins count badge includes all six rows.
 
 Clicking an entry stacks a full surface over the Plugins page, using the same
 chrome as Subagent limits: **Back** and a `Plugins / <name>` breadcrumb at the
@@ -198,8 +201,8 @@ All sheets are dark + light and rendered at 2× from the real tree.
 | Agent loop entry / 10 / 4 / validation / Back | [`plugins-agent-loop-entry-dark.png`](previews/plugins-agent-loop-entry-dark.png), [`plugins-agent-loop-surface-dark.png`](previews/plugins-agent-loop-surface-dark.png), [`plugins-agent-loop-changed-dark.png`](previews/plugins-agent-loop-changed-dark.png), [`plugins-agent-loop-validation-dark.png`](previews/plugins-agent-loop-validation-dark.png), [`plugins-agent-loop-back-dark.png`](previews/plugins-agent-loop-back-dark.png) | [`plugins-agent-loop-entry-light.png`](previews/plugins-agent-loop-entry-light.png), [`plugins-agent-loop-surface-light.png`](previews/plugins-agent-loop-surface-light.png), [`plugins-agent-loop-changed-light.png`](previews/plugins-agent-loop-changed-light.png), [`plugins-agent-loop-validation-light.png`](previews/plugins-agent-loop-validation-light.png), [`plugins-agent-loop-back-light.png`](previews/plugins-agent-loop-back-light.png) |
 | Shell entry / defaults / changed / validation / Back | [`plugins-shell-limits-entry-dark.png`](previews/plugins-shell-limits-entry-dark.png), [`plugins-shell-limits-surface-dark.png`](previews/plugins-shell-limits-surface-dark.png), [`plugins-shell-limits-changed-dark.png`](previews/plugins-shell-limits-changed-dark.png), [`plugins-shell-limits-validation-dark.png`](previews/plugins-shell-limits-validation-dark.png), [`plugins-shell-limits-back-dark.png`](previews/plugins-shell-limits-back-dark.png) | [`plugins-shell-limits-entry-light.png`](previews/plugins-shell-limits-entry-light.png), [`plugins-shell-limits-surface-light.png`](previews/plugins-shell-limits-surface-light.png), [`plugins-shell-limits-changed-light.png`](previews/plugins-shell-limits-changed-light.png), [`plugins-shell-limits-validation-light.png`](previews/plugins-shell-limits-validation-light.png), [`plugins-shell-limits-back-light.png`](previews/plugins-shell-limits-back-light.png) |
 
-The full-page and narrow shots show the long Subagent/Web Search descriptions
-clipped to one line inside their row; the row's measured height is unchanged by
+The full-page and narrow shots show the long Subagent/Remote Execution
+descriptions clipped to one line inside their row; the row's measured height is unchanged by
 description length. Each hover sheet is the same page with the pointer over one
 row, so the single independent band and brightened meta line can be compared
 with the conversation rows in the same frame's sidebar. The expanded MCP sheets

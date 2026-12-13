@@ -469,11 +469,13 @@ with an 8 pt gap.
 
 The Customizations page opens with one large **Customizations** heading (no
 tagline) and hosts the real Plugins inventory: section headers with count
-badges and `+ Create`, a two-column plugin card grid (one column below 800
-content points), and the grouped Skills & Rules, Custom Agents and MCP Servers
-lists. The five plugin cards are exactly Subagent, Web Search and fetch, Agent
-Loop, Shell, and Remote Execution; every card carries a DSH icon and the icon
-mapping table (with the swap path) lives in [`plugins.md`](plugins.md).
+badges and `+ Create`, a single-column plugin list, and the grouped Skills &
+Rules, Custom Agents and MCP Servers lists. The inventory has two plugin cards, Subagent and Remote Execution,
+followed by four settings rows: Search mode, Agent loop, Shell limits and
+Subagent limits. Each configurable surface has exactly one entry — the former
+Web Search and fetch, Agent Loop and Shell cards were folded into those rows,
+so no label appears twice. Every row carries a DSH icon and the icon mapping
+table (with the swap path) lives in [`plugins.md`](plugins.md).
 
 Every card and row is flat at rest — no card fill, border, divider or shared
 group panel — and becomes the sidebar conversation row's 12 pt `Hover` card

@@ -29,6 +29,23 @@ pub(crate) fn command_candidates(call: &LlmToolCall) -> Vec<String> {
     shell_line(command, &args).into_iter().collect()
 }
 
+/// The exact shell line a `run_command` call executes, with the same quoting
+/// [`command_candidates`] shows the user: the command followed by each argument
+/// as the one word the model asked for. Empty for a call with no command, so a
+/// task detail can fall back to its row title.
+pub fn command_line(arguments: &serde_json::Value) -> String {
+    let command = arguments["command"].as_str().unwrap_or_default();
+    let args: Vec<String> = arguments["args"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    shell_line(command, &args).unwrap_or_default()
+}
+
 /// Run one approved command line verbatim through the harness's runner.
 ///
 /// The approved text is the shell line the user saw; credential placeholders are

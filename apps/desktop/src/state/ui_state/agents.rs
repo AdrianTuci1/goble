@@ -102,6 +102,7 @@ impl UiState {
                         BackgroundTaskRecord {
                             id: call.id.clone(),
                             description,
+                            command: work_call_command(&renderable),
                             status: call.status,
                             output: call.result.clone().unwrap_or_default(),
                             elapsed,
@@ -1415,6 +1416,7 @@ impl UiState {
             .map(|call| BackgroundTaskRecord {
                 id: call.id.clone(),
                 description: work_call_description(call),
+                command: work_call_command(call),
                 status: ToolCallStatus::Running,
                 output: call.result.clone().unwrap_or_default(),
                 elapsed: rt
@@ -1720,6 +1722,19 @@ pub(super) fn work_call_description(call: &ToolCall) -> String {
     format!("{}{}", row.verb, row.subject)
         .trim_end()
         .to_string()
+}
+
+/// The exact command line a tool call executed: the call's own `command`
+/// argument, untouched (line breaks and all), so the task detail can show what
+/// ran rather than a paraphrased row title. Empty for a call with no command
+/// line (a timer, a lookup, a subagent), which the detail falls back to naming
+/// with [`work_call_description`].
+pub(super) fn work_call_command(call: &ToolCall) -> String {
+    let arguments: serde_json::Value =
+        serde_json::from_str(&call.arguments).unwrap_or(serde_json::Value::Null);
+    // The same line the approval card showed and the harness ran, arguments
+    // included and quoted exactly as the shell receives them.
+    goble_core::harness::command_line(&arguments)
 }
 
 /// The one line a finished background child's inbox item carries: what it was

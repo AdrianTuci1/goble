@@ -1927,6 +1927,7 @@ fn terminal_rail_shows_completed_and_running_tasks_without_artifacts() {
                 runtime.task_history.push(BackgroundTaskRecord {
                     id: "task-done".to_string(),
                     description: "Run cargo build".to_string(),
+                    command: "cargo build".to_string(),
                     status: ToolCallStatus::Finished,
                     output: completed_output.to_string(),
                     elapsed: Some(Duration::from_millis(3200)),
@@ -1987,6 +1988,7 @@ fn terminal_rail_shows_completed_and_running_tasks_without_artifacts() {
                 _ => None,
             })
             .unwrap_or_else(|| panic!("{theme_name}: the completed row is drawn: {texts:?}"));
+        let terminal_sessions_before = state.borrow().terminal.borrow().sessions.len();
         click(&mut root, &app, completed + vec2f(14.0, 6.0));
         assert_eq!(
             state.borrow().active_side_tab_kind(),
@@ -2004,12 +2006,322 @@ fn terminal_rail_shows_completed_and_running_tasks_without_artifacts() {
             "{theme_name}: the output view shows the completed run's output: {texts:?}"
         );
         assert!(
-            texts
-                .iter()
-                .any(|text| text == "Run cargo build · Completed · 3.2s"),
-            "{theme_name}: the output view names the run, status and time: {texts:?}"
+            texts.iter().any(|text| text == "cargo build"),
+            "{theme_name}: the task detail states the exact executed command: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|text| text == "Completed · 3.2s"),
+            "{theme_name}: the task detail names the status and time: {texts:?}"
+        );
+        assert_eq!(
+            state.borrow().terminal.borrow().sessions.len(),
+            terminal_sessions_before,
+            "{theme_name}: opening a task detail never spawns a PTY/shell"
+        );
+        assert!(
+            !texts.iter().any(|text| text.contains("$ ")),
+            "{theme_name}: the task detail draws no shell prompt: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|text| text == "1" || text == "2"),
+            "{theme_name}: the log keeps its line gutter: {texts:?}"
         );
     }
+}
+
+/// IZ2: a background task opens a TASK DETAIL, not an interactive terminal.
+/// The pinned header carries the exact command and its status/time; the body is
+/// the captured log line-numbered, with no shell prompt, cursor or input.
+#[test]
+fn task_detail_shows_the_exact_command_and_captured_output_without_a_shell() {
+    use crate::state::BackgroundTaskRecord;
+    use goble_core::harness::ToolCallStatus;
+    use std::time::Duration;
+
+    for (theme_name, theme) in [
+        ("dark", goble_ui::theme::Theme::dark()),
+        ("light", goble_ui::theme::Theme::light()),
+    ] {
+        let app = AppContext {
+            theme,
+            ..AppContext::default()
+        };
+        let (mut root, state, _dir) = app_root_for(&app);
+        {
+            let mut s = state.borrow_mut();
+            s.right_sidebar_open = true;
+            s.side_rail_open = false;
+            s.side_tabs = vec![SideTabKind::TaskOutput];
+            s.active_side_tab = 0;
+            s.side_task_output = Some("task-detail".to_string());
+            let pane = s.active_pane_id;
+            s.pane_runtime
+                .entry(pane)
+                .or_default()
+                .task_history
+                .push(BackgroundTaskRecord {
+                    id: "task-detail".to_string(),
+                    description: "Run cargo test --lib".to_string(),
+                    command: "cargo test --lib -- side_panel".to_string(),
+                    status: ToolCallStatus::Finished,
+                    output: "running 27 tests\n\
+                             test result: ok. 27 passed"
+                        .to_string(),
+                    elapsed: Some(Duration::from_millis(4200)),
+                });
+        }
+        let commands = render_element(&mut root, vec2f(1200.0, 760.0), &app);
+        let texts = drawn_texts(&commands);
+        for expected in [
+            "cargo test --lib -- side_panel",
+            "Completed · 4.2s",
+            "running 27 tests",
+            "test result: ok. 27 passed",
+        ] {
+            assert!(
+                texts.iter().any(|text| text == expected),
+                "{theme_name}: the task detail draws {expected:?}: {texts:?}"
+            );
+        }
+        assert!(
+            !texts.iter().any(|text| text == "zsh" || text == "$ "),
+            "{theme_name}: the detail does not mount a terminal: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|text| text.contains('\u{1b}')),
+            "{theme_name}: raw escape bytes are never painted: {texts:?}"
+        );
+    }
+}
+
+/// IZ2: a timer that produced no output states the muted `Empty log`; it never
+/// leaves an empty black terminal or reuses the row title as fake output. A
+/// panel with no task at all says the same honest thing.
+#[test]
+fn task_detail_shows_a_muted_empty_log_for_a_timer_with_no_output() {
+    use crate::state::BackgroundTaskRecord;
+    use goble_core::harness::ToolCallStatus;
+    use std::time::Duration;
+
+    for (theme_name, theme) in [
+        ("dark", goble_ui::theme::Theme::dark()),
+        ("light", goble_ui::theme::Theme::light()),
+    ] {
+        let app = AppContext {
+            theme,
+            ..AppContext::default()
+        };
+        let (mut root, state, _dir) = app_root_for(&app);
+        {
+            let mut s = state.borrow_mut();
+            s.right_sidebar_open = true;
+            s.side_rail_open = false;
+            s.side_tabs = vec![SideTabKind::TaskOutput];
+            s.active_side_tab = 0;
+            s.side_task_output = Some("task-timer".to_string());
+            let pane = s.active_pane_id;
+            s.pane_runtime
+                .entry(pane)
+                .or_default()
+                .task_history
+                .push(BackgroundTaskRecord {
+                    id: "task-timer".to_string(),
+                    description: "Wait 30 seconds".to_string(),
+                    command: String::new(),
+                    status: ToolCallStatus::Running,
+                    output: String::new(),
+                    elapsed: Some(Duration::from_secs(30)),
+                });
+        }
+        let commands = render_element(&mut root, vec2f(1200.0, 760.0), &app);
+        let texts = drawn_texts(&commands);
+        for expected in ["Wait 30 seconds", "Running · 30s", "Empty log"] {
+            assert!(
+                texts.iter().any(|text| text == expected),
+                "{theme_name}: the empty timer draws {expected:?}: {texts:?}"
+            );
+        }
+        for absent in [
+            "No output yet",
+            "No output captured",
+            "Wait 30 seconds\n",
+            "$ ",
+        ] {
+            assert!(
+                !texts.iter().any(|text| text == absent),
+                "{theme_name}: the empty timer does not fake {absent:?}: {texts:?}"
+            );
+        }
+
+        // No task selected/recorded: the detail still shows the muted state,
+        // never a blank terminal surface.
+        {
+            let mut s = state.borrow_mut();
+            s.side_task_output = None;
+            let pane = s.active_pane_id;
+            if let Some(runtime) = s.pane_runtime.get_mut(&pane) {
+                runtime.task_history.clear();
+            }
+        }
+        let commands = render_element(&mut root, vec2f(1200.0, 760.0), &app);
+        let texts = drawn_texts(&commands);
+        assert!(
+            texts.iter().any(|text| text == "Empty log"),
+            "{theme_name}: an empty panel still states Empty log: {texts:?}"
+        );
+    }
+}
+
+/// IZ2: the command/status header and its one-pixel rule stay pinned while the
+/// long captured log scrolls beneath them. The offset is app-owned, so it
+/// survives the per-frame element rebuild.
+#[test]
+fn task_detail_sticky_header_and_rule_hold_while_a_long_log_scrolls() {
+    use crate::state::BackgroundTaskRecord;
+    use goble_core::harness::ToolCallStatus;
+    use std::time::Duration;
+
+    let app = AppContext::default();
+    let (mut root, state, _dir) = app_root();
+    let long = (0..60)
+        .map(|index| format!("scroll-line-{index:03} captured stdout"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    {
+        let mut s = state.borrow_mut();
+        s.right_sidebar_open = true;
+        s.side_rail_open = false;
+        s.side_tabs = vec![SideTabKind::TaskOutput];
+        s.active_side_tab = 0;
+        s.side_task_output = Some("task-long".to_string());
+        let pane = s.active_pane_id;
+        s.pane_runtime
+            .entry(pane)
+            .or_default()
+            .task_history
+            .push(BackgroundTaskRecord {
+                id: "task-long".to_string(),
+                description: "Run cargo test --lib".to_string(),
+                command: "cargo test --lib".to_string(),
+                status: ToolCallStatus::Finished,
+                output: long,
+                elapsed: Some(Duration::from_millis(12300)),
+            });
+    }
+    crate::ui::chrome::preview_reset_task_detail_scroll();
+    let before = render_element(&mut root, vec2f(1200.0, 620.0), &app);
+    let command_y = text_origin(&before, "cargo test --lib")
+        .expect("the detail header states the command")
+        .y;
+    let first_line_y = text_origin(&before, "scroll-line-000")
+        .expect("the detail body draws the first captured line")
+        .y;
+    let divider_y = before
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::FillRect { rect, .. }
+                if (rect.height() - 1.0).abs() < 0.01
+                    && rect.origin.y > command_y
+                    && rect.origin.y < first_line_y =>
+            {
+                Some(rect.origin.y)
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("the pinned header is closed by a one-pixel rule: {before:?}"));
+    assert!(
+        divider_y > command_y && divider_y < first_line_y,
+        "the rule cuts across the header, between the command and the log: \
+         command {command_y}, rule {divider_y}, first line {first_line_y}"
+    );
+
+    crate::ui::chrome::preview_scroll_task_detail_to(0.15);
+    let after = render_element(&mut root, vec2f(1200.0, 620.0), &app);
+    let command_after = text_origin(&after, "cargo test --lib")
+        .expect("the pinned header still states the command")
+        .y;
+    let divider_after = after
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::FillRect { rect, .. }
+                if (rect.height() - 1.0).abs() < 0.01
+                    && (rect.origin.y - divider_y).abs() < 0.01 =>
+            {
+                Some(rect.origin.y)
+            }
+            _ => None,
+        })
+        .expect("the pinned rule is still painted");
+    assert!(
+        (command_after - command_y).abs() < 0.01,
+        "the command header stays pinned: {command_y} -> {command_after}"
+    );
+    assert!(
+        (divider_after - divider_y).abs() < 0.01,
+        "the rule stays pinned: {divider_y} -> {divider_after}"
+    );
+    let line_before = text_origin(&before, "scroll-line-010")
+        .expect("line 10 is laid out in the first viewport")
+        .y;
+    let line_after = text_origin(&after, "scroll-line-010")
+        .expect("line 10 is still painted after a short scroll")
+        .y;
+    assert!(
+        line_before - line_after > 20.0,
+        "the captured log scrolls under the pinned header: {line_before} -> {line_after}"
+    );
+    crate::ui::chrome::preview_reset_task_detail_scroll();
+}
+
+/// IZ2: captured ANSI output is drawn by the terminal's own styled runs, so
+/// the colours survive and the escape bytes never appear as literal text.
+#[test]
+fn task_detail_preserves_ansi_output_as_styled_runs() {
+    use crate::state::BackgroundTaskRecord;
+    use goble_core::harness::ToolCallStatus;
+    use std::time::Duration;
+
+    let app = AppContext::default();
+    let (mut root, state, _dir) = app_root();
+    {
+        let mut s = state.borrow_mut();
+        s.right_sidebar_open = true;
+        s.side_rail_open = false;
+        s.side_tabs = vec![SideTabKind::TaskOutput];
+        s.active_side_tab = 0;
+        s.side_task_output = Some("task-ansi".to_string());
+        let pane = s.active_pane_id;
+        s.pane_runtime
+            .entry(pane)
+            .or_default()
+            .task_history
+            .push(BackgroundTaskRecord {
+                id: "task-ansi".to_string(),
+                description: "Run coloured command".to_string(),
+                command: "printf '\\033[31mred\\033[0m plain'".to_string(),
+                status: ToolCallStatus::Finished,
+                output: "\u{1b}[31mred\u{1b}[0m plain\nsecond line".to_string(),
+                elapsed: Some(Duration::from_millis(120)),
+            });
+    }
+    let commands = render_element(&mut root, vec2f(1200.0, 760.0), &app);
+    let texts = drawn_texts(&commands);
+    assert!(
+        texts.iter().any(|text| text.contains("red")),
+        "the captured red run is drawn: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|text| text.contains("plain")),
+        "the captured plain run is drawn: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|text| text.contains("second line")),
+        "the next captured line is drawn: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|text| text.contains('\u{1b}')),
+        "no raw escape byte is painted: {texts:?}"
+    );
 }
 
 /// IC: an honest empty state when nothing has run, and no overview search or

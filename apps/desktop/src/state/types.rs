@@ -296,6 +296,11 @@ pub struct BackgroundTaskRecord {
     pub id: String,
     /// The one-line name the row draws, phrased by the call's tool family.
     pub description: String,
+    /// The exact command the task executed, when the tool call carries one
+    /// (`run_command`/`Shell` arguments). Empty for a task with no command
+    /// line, such as a timer or a lookup; the detail view then falls back to
+    /// the row's description so the header still names the work.
+    pub command: String,
     /// The call's lifecycle: `Running` for live work, `Finished`/`Error` once
     /// it has ended.
     pub status: ToolCallStatus,

@@ -52,6 +52,8 @@ use helpers::{
     overview_section_block, overview_section_see_all, panel_row, section_header,
     side_body_with_rail, task_output_view,
 };
+#[doc(hidden)]
+pub use helpers::{preview_reset_task_detail_scroll, preview_scroll_task_detail_to};
 use pills::side_tab_topbar;
 use topbar::button_small;
 
@@ -513,6 +515,10 @@ pub fn build_side_panel(
             SideTabKind::FileTab | SideTabKind::ImagePreview(_) | SideTabKind::VideoPreview(_) => {
                 EdgeInsets::new(0.0, 0.0, 0.0, 0.0)
             }
+            // IZ2: the task detail's command header and its one-pixel rule span
+            // the panel content edge to edge, so the generic content inset is
+            // not added around it.
+            SideTabKind::TaskOutput => EdgeInsets::new(0.0, 0.0, 0.0, 0.0),
             _ => EdgeInsets::uniform(
                 crate::ui::panes::PANE_AREA_INSET + crate::ui::panes::PANE_INSET + 8.0,
             ),

@@ -1,12 +1,15 @@
 //! Dark+light previews for the terminal side panel: one terminal, no
-//! Artifacts, completed task history and the task output view.
+//! Artifacts, completed task history and the task detail (exact command,
+//! captured output, muted Empty log for a timer, and a long log scrolled under
+//! its pinned header).
 //!
 //! The scenes mount the real `RootView` over a real store, seed the same
 //! `UiState` the product uses (a live terminal session plus finished/running
 //! task records) and rasterize one frame at the panel's production split.
 //!
 //! Usage: cargo run -p goble-app --example terminal_side_panel_preview
-//! Output: docs/design/previews/terminal-side-{tasks,task-output,empty}-{dark,light}.png
+//! Output: docs/design/previews/terminal-side-{tasks,empty}-{dark,light}.png and
+//!         docs/design/previews/task-detail-{output,empty,long}-{dark,light}.png
 
 #[path = "../../../crates/goble-ui/examples/composer_preview/raster.rs"]
 mod raster;
@@ -36,21 +39,38 @@ const OUT_DIR: &str = "docs/design/previews";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Scene {
     Tasks,
-    TaskOutput,
+    TaskDetailOutput,
+    TaskDetailEmpty,
+    TaskDetailLong,
     Empty,
 }
 
 impl Scene {
-    fn all() -> [Self; 3] {
-        [Self::Tasks, Self::TaskOutput, Self::Empty]
+    fn all() -> [Self; 5] {
+        [
+            Self::Tasks,
+            Self::TaskDetailOutput,
+            Self::TaskDetailEmpty,
+            Self::TaskDetailLong,
+            Self::Empty,
+        ]
     }
 
     fn name(self) -> &'static str {
         match self {
             Self::Tasks => "terminal-side-tasks",
-            Self::TaskOutput => "terminal-side-task-output",
+            Self::TaskDetailOutput => "task-detail-output",
+            Self::TaskDetailEmpty => "task-detail-empty",
+            Self::TaskDetailLong => "task-detail-long",
             Self::Empty => "terminal-side-empty",
         }
+    }
+
+    fn opens_detail(self) -> bool {
+        matches!(
+            self,
+            Self::TaskDetailOutput | Self::TaskDetailEmpty | Self::TaskDetailLong
+        )
     }
 }
 
@@ -107,12 +127,17 @@ fn build_scene(
             .sessions
             .insert(pane, TerminalSession::preview_screen(terminal_screen()));
         s.side_tabs = match scene {
-            Scene::TaskOutput => vec![SideTabKind::Terminal, SideTabKind::TaskOutput],
+            scene if scene.opens_detail() => vec![SideTabKind::Terminal, SideTabKind::TaskOutput],
             _ => vec![SideTabKind::Terminal],
         };
         s.active_side_tab = s.side_tabs.len() - 1;
         s.side_rail_open = true;
-        s.side_task_output = (scene == Scene::TaskOutput).then(|| "task-done".to_string());
+        s.side_task_output = match scene {
+            Scene::TaskDetailOutput => Some("task-done".to_string()),
+            Scene::TaskDetailEmpty => Some("task-timer".to_string()),
+            Scene::TaskDetailLong => Some("task-long".to_string()),
+            _ => None,
+        };
 
         if scene != Scene::Empty {
             let runtime = s.pane_runtime.entry(pane).or_default();
@@ -134,12 +159,49 @@ fn build_scene(
             runtime.task_history.push(BackgroundTaskRecord {
                 id: "task-done".to_string(),
                 description: "Run cargo build".to_string(),
+                command: "cargo build".to_string(),
                 status: ToolCallStatus::Finished,
                 output: "    Finished dev profile [unoptimized] target(s) in 3.20s\n\
                          warning: `goble-app` (lib) generated 12 warnings"
                     .to_string(),
                 elapsed: Some(Duration::from_millis(3200)),
             });
+            if scene == Scene::TaskDetailEmpty {
+                // A timer that has not produced any output: the detail must
+                // state a muted `Empty log`, never an empty terminal.
+                runtime.task_history.insert(
+                    0,
+                    BackgroundTaskRecord {
+                        id: "task-timer".to_string(),
+                        description: "Wait 30 seconds".to_string(),
+                        command: String::new(),
+                        status: ToolCallStatus::Running,
+                        output: String::new(),
+                        elapsed: Some(Duration::from_secs(30)),
+                    },
+                );
+            }
+            if scene == Scene::TaskDetailLong {
+                let long = (0..80)
+                    .map(|index| {
+                        format!("test ui::build::tests::side_panel::case_{index:03} ... ok")
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                runtime.task_history.insert(
+                    0,
+                    BackgroundTaskRecord {
+                        id: "task-long".to_string(),
+                        description: "Run cargo test --lib".to_string(),
+                        command: "cargo test -p goble-app --lib side_panel".to_string(),
+                        status: ToolCallStatus::Finished,
+                        output: format!(
+                            "running 80 tests\n{long}\ntest result: ok. 80 passed; 0 failed"
+                        ),
+                        elapsed: Some(Duration::from_millis(12300)),
+                    },
+                );
+            }
         }
 
         // A real artifact exists in this conversation; the terminal panel must
@@ -200,7 +262,14 @@ fn main() -> anyhow::Result<()> {
         app.set_window_size(window());
         for scene in Scene::all() {
             let (mut root, _state, _store_dir, _workspace) = build_scene(&app, scene)?;
-            let commands = render_frame(&app, &mut root);
+            goble_app::ui::chrome::preview_reset_task_detail_scroll();
+            let mut commands = render_frame(&app, &mut root);
+            if scene == Scene::TaskDetailLong {
+                // A measuring frame sets the scroll range; then the long log
+                // is painted like a wheel scrolled it under the pinned header.
+                goble_app::ui::chrome::preview_scroll_task_detail_to(0.4);
+                commands = render_frame(&app, &mut root);
+            }
             let out = out_dir.join(format!("{}-{theme_name}.png", scene.name()));
             raster::rasterize_to_png(&assets, &app, &commands, window(), SCALE, None, &out)?;
             println!("wrote {}", out.display());

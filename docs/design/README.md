@@ -359,7 +359,15 @@ end-of-turn artifact card (`chat-artifact-card-*`, `chat-artifact-cards-*`,
 `chat-artifact-none-*`) sits directly above "N files changed": a 1 px-border
 rounded card with the document mark, the bold title and the Markdown-stripped
 opening clamped to three lines; several artifacts stack newest first, and a
-turn that wrote no `.goble` document draws no card at all.
+turn that wrote no `.goble` document draws no card at all. Artifact ownership
+is scoped to one project workspace, one conversation, and the turn that wrote
+the document (`artifacts-scope-alpha-*`, `artifacts-scope-beta-*`,
+`artifacts-scope-turn-*`): switching projects switches the list instead of
+showing the home directory's or a sibling conversation's documents, and a
+turn's card names only that turn's file. A plan is an artifact of its own
+`update_plan` call and updates its row in place, with the same title and live
+done/total progress, without stacking a second plan
+(`artifacts-scope-plan-*`).
 
 The topbar Search opens the centered spotlight (`spotlight-*`): scope pill,
 query field, sort/filter menu and real conversation rows. `spotlight-compare-*`

@@ -143,17 +143,16 @@ fn seed_artifact_scope(
         make_project("artifact-scope-alpha", "Alpha project report", "Only Alpha owns this document.")?;
     let (beta, beta_workspace) =
         make_project("artifact-scope-beta", "Beta project notes", "Only Beta owns this document.")?;
-    let (plan_chat, plan_workspace) = make_project(
-        "artifact-scope-plan",
-        "Plan workspace",
-        "The plan lives beside this note.",
-    )?;
+    let plan_workspace = root.join("artifact-scope-plan");
+    std::fs::create_dir_all(plan_workspace.join(".goble"))?;
+    let plan_chat = desktop.create_chat("Plan workspace", None, None)?;
+    desktop.set_chat_working_dir(&plan_chat, plan_workspace.to_str().expect("workspace"))?;
     let plan_arguments = serde_json::json!({
         "explanation": "Ship the scoped artifacts",
         "plan": [
             { "step": "Record ownership", "status": "completed" },
-            { "step": "Render the live plan", "status": "in_progress" },
-            { "step": "Verify the switch", "status": "pending" }
+            { "step": "Render the live plan", "status": "completed" },
+            { "step": "Verify the switch", "status": "in_progress" }
         ]
     })
     .to_string();

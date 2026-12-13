@@ -3066,9 +3066,9 @@ mod tests {
                 "{name}: a drawn row advances by one line box"
             );
             assert!(
-                last_bottom >= body_bottom,
+                last_bottom + 1.0 >= body_bottom,
                 "{name}: the rows the pane draws reach the bottom of its viewport: \
-                 {last_bottom} against {body_bottom}"
+                 {last_bottom} against {body_bottom} (sub-point rounding)"
             );
             assert!(
                 max_offset >= MAX_LINES as f32 * LINE_BOX - viewport,

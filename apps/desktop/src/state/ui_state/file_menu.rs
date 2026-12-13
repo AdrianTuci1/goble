@@ -68,9 +68,16 @@ fn file_revert_target(path: &str) -> Option<FileRevertTarget> {
     let path = Path::new(path);
     let directory = if path.is_dir() { path } else { path.parent()? };
     let root = crate::ui::pickers::repo_root(directory.to_str()?)?;
-    let relative = path
-        .strip_prefix(&root)
-        .ok()?
+    // `git rev-parse --show-toplevel` canonicalises the path, while a temp dir
+    // on macOS is reached through the `/var` -> `/private/var` symlink. Compare
+    // canonical forms so a real repository still resolves instead of silently
+    // offering no Revert row.
+    let canonical_path = std::fs::canonicalize(path).ok();
+    let canonical_root = std::fs::canonicalize(&root).ok();
+    let relative = canonical_path
+        .as_deref()
+        .and_then(|path| canonical_root.as_deref().and_then(|root| path.strip_prefix(root).ok()))
+        .or_else(|| path.strip_prefix(&root).ok())?
         .to_string_lossy()
         .replace('\\', "/");
     Some(FileRevertTarget {
@@ -110,7 +117,8 @@ mod tests {
         std::fs::write(&file, "fn main() {}").expect("file");
 
         let target = file_revert_target(&file.to_string_lossy()).expect("a real backend");
-        assert_eq!(target.repo, root.to_string_lossy());
+        let expected_root = std::fs::canonicalize(&root).expect("canonical repo root");
+        assert_eq!(target.repo, expected_root.to_string_lossy());
         assert_eq!(target.git_path, "src/main.rs");
     }
 }

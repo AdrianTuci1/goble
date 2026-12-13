@@ -565,7 +565,8 @@ fn customizations_page_has_one_large_title_and_no_tagline() {
 /// GQ/1508-1512: plugin cards and every grouped row are flat at rest, become
 /// one independent 12pt sidebar-style hover card under the pointer, keep
 /// their text at the same origin while hovering, and Skills & Rules rows
-/// carry the bundled skill's leading icon.
+/// draw no leading icon. Their slash-name starts at the same content gutter
+/// as the other iconless rows.
 #[test]
 fn customizations_rows_are_independent_hover_only_cards() {
     let app = AppContext::default();
@@ -663,10 +664,16 @@ fn customizations_rows_are_independent_hover_only_cards() {
         "rows have no persistent card border or shared group panel"
     );
 
-    // Skills & Rules: bundled icon + slash command + Built In badge +
-    // one-line description. The icon comes from the bundled catalog's own
-    // metadata, so the row and the harness agree on the skill.
+    // Skills & Rules: slash command + Built In badge + one-line description,
+    // with no leading icon and no icon-sized placeholder gap. The slash-name
+    // starts at the row's content gutter, so it aligns with the Custom Agents
+    // rows that have never drawn an icon.
     let skill = origin_of(&rest, "/octomus-guide");
+    let agent = origin_of(&rest, "Explore");
+    assert!(
+        (skill.x - agent.x).abs() < 0.5,
+        "Skills & Rules names align left with the iconless Custom Agents rows: {skill:?} {agent:?}"
+    );
     let skill_band = goble_ui::geometry::rectf(
         skill.x - 34.0,
         skill.y - 10.0,
@@ -674,15 +681,14 @@ fn customizations_rows_are_independent_hover_only_cards() {
         36.0,
     );
     assert!(
-        rest.iter().any(|command| matches!(
+        !rest.iter().any(|command| matches!(
             command,
-            RenderCommand::DrawIcon { name, origin, .. }
-                if *name == "info"
-                    && origin.x > sidebar_width
+            RenderCommand::DrawIcon { origin, .. }
+                if origin.x > sidebar_width
                     && origin.y >= skill_band.min_y()
                     && origin.y <= skill_band.max_y()
         )),
-        "Skills & Rules rows lead with the bundled skill's icon"
+        "Skills & Rules rows draw no leading icon (and no placeholder glyph)"
     );
     let skill_texts: Vec<&str> = rest
         .iter()
@@ -704,7 +710,7 @@ fn customizations_rows_are_independent_hover_only_cards() {
             "Built In",
             "Guide to Octomus CLI, desktop, slash commands, keys and customizations.",
         ],
-        "a Skills & Rules row carries the icon, name, badge and one-line description"
+        "a Skills & Rules row is only the name, badge and one-line description"
     );
     // GS/1517: Custom Agents draw no leading icon either — only the name,
     // Built In badge and description.

@@ -117,9 +117,6 @@ pub struct PluginListEntry {
     pub name: String,
     pub badge: Option<String>,
     pub description: String,
-    /// The leading icon for a built-in skill. Skills & Rules rows show the
-    /// icon the skill declares in its bundled metadata; Custom Agents have none.
-    pub icon: Option<&'static str>,
 }
 
 /// One tool exposed by an MCP server. The expanded server lists these and a
@@ -666,7 +663,6 @@ impl PluginsPageState {
             } else {
                 "A custom skill the agent can load when the task needs it.".into()
             },
-            icon: Some("sparkle"),
         });
         *self.status.borrow_mut() = Some(if rule {
             "Created a custom rule.".into()
@@ -683,7 +679,6 @@ impl PluginsPageState {
             name: format!("Custom agent {n}"),
             badge: Some("Custom".into()),
             description: "A custom agent you can route work to from the composer.".into(),
-            icon: None,
         });
         *self.status.borrow_mut() = Some("Created a custom agent.".into());
     }
@@ -842,7 +837,6 @@ fn built_in_skills() -> Vec<PluginListEntry> {
             name: format!("/{}", skill.name),
             badge: Some("Built In".into()),
             description: skill.summary.to_string(),
-            icon: Some(skill.icon),
         })
         .collect()
 }
@@ -855,7 +849,6 @@ fn built_in_agents() -> Vec<PluginListEntry> {
             badge: Some("Built In".into()),
             description: "Read-only agent that searches the workspace and reports what it finds."
                 .into(),
-            icon: None,
         },
         PluginListEntry {
             id: "agent-review".into(),
@@ -863,7 +856,6 @@ fn built_in_agents() -> Vec<PluginListEntry> {
             badge: Some("Built In".into()),
             description: "Independent reviewer focused on bugs, regressions and missing tests."
                 .into(),
-            icon: None,
         },
     ]
 }
@@ -2636,8 +2628,9 @@ fn group_section(
 
 /// A Skills & Rules / Custom Agents row. At rest it draws no casing at all;
 /// under the pointer it is the sidebar conversation row's 12pt `Hover` card,
-/// and its muted description brightens to the primary ink. A skill leads with
-/// the icon from its bundled metadata; a custom agent has no leading icon.
+/// and its muted description brightens to the primary ink. Neither a skill nor
+/// a custom agent draws a leading icon: the slash-name (or agent name) starts
+/// at the row's content gutter, aligned with the other iconless sections.
 fn list_row(
     app: &AppContext,
     page: &Rc<RefCell<PluginsPageState>>,
@@ -2652,29 +2645,14 @@ fn list_row(
     let mut row = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_spacing(10.0);
-    if let Some(icon) = entry.icon {
-        row = row.with_child(
-            Icon::new(icon)
-                .with_size(16.0)
-                .with_theme_color(
-                    if bright {
-                        ColorToken::Text
-                    } else {
-                        ColorToken::Muted
-                    },
-                    app,
-                )
+        .with_spacing(10.0)
+        .with_child(
+            Text::new(entry.name.clone())
+                .with_font_size(13.0)
+                .with_weight(FontWeight::Medium)
+                .with_theme_color(ColorToken::Text, app)
                 .finish(),
         );
-    }
-    row = row.with_child(
-        Text::new(entry.name.clone())
-            .with_font_size(13.0)
-            .with_weight(FontWeight::Medium)
-            .with_theme_color(ColorToken::Text, app)
-            .finish(),
-    );
     if let Some(badge) = &entry.badge {
         row = row.with_child(name_badge(app, badge));
     }

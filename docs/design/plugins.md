@@ -63,9 +63,10 @@ custom row and the count follows.
 
 ## Grouped lists
 
-- **Skills & Rules** rows: the skill's declared icon, slash-name, the
-  **Built In** badge, then the one-line description. The section is not page
-  data: it lists the sixteen skills compiled into
+- **Skills & Rules** rows: the slash-name, the **Built In** badge, then the
+  one-line description — no leading icon and no icon-sized placeholder gap, so
+  the slash-name starts at the row's content gutter like Custom Agents. The
+  section is not page data: it lists the sixteen skills compiled into
   `crates/goble-core/assets/bundled/skills/`, the same catalog the harness
   materializes into `~/.goble/bundled/skills` on first run. A user skill of the
   same name overrides the bundled procedure in the agent catalog; the shipped
@@ -80,28 +81,28 @@ custom row and the count follows.
 
 ### The sixteen bundled skills
 
-| Name | Icon | One-line description |
-| --- | --- | --- |
-| `/octomus-customizations` | `sliders-two` | How skills, rules, plugins, hooks and MCP servers customize Octomus. |
-| `/octomus-guide` | `info` | Guide to Octomus CLI, desktop, slash commands, keys and customizations. |
-| `/automation` | `clock` | Create and manage scheduled background automations. |
-| `/conversations` | `message-chat-square` | Create, list, organize and delete conversations over the local API. |
-| `/document-deliverables` | `file-markdown` | Create and verify xlsx, docx, pptx and PDF deliverables. |
-| `/generative-ui` | `sparkle` | Build rich HTML artifacts and inline widgets for chat. |
-| `/mcp-app-development` | `plug` | Build MCP servers that render interactive UI in Octomus. |
-| `/migrate-agent-settings` | `download` | Import MCP servers, skills, commands, agents and rules from other tools. |
-| `/migrate-workflows` | `workflow` | Migrate legacy workflow files to Octomus skills. |
-| `/permissioned-github` | `github` | Work with GitHub and request the permissions a task needs. |
-| `/plugin` | `apps-add` | Manage, enable and author Octomus plugins. |
-| `/run-workflow` | `layers-three-01` | Run multi-agent Rhai workflows with phases, fan-out and budgets. |
-| `/swarm` | `users-02` | Coordinate a swarm of agents over a shared message board. |
-| `/swarm-monitor` | `activity` | Watch a swarm for stalls and wake the member who can unstick it. |
-| `/swarm-pane` | `overview` | Write the coordinator plan the Swarm Overview reads. |
-| `/swarm-narrator` | `eye` | Maintain the narrator's view.json for the Swarm Overview. |
+| Name | One-line description |
+| --- | --- |
+| `/octomus-customizations` | How skills, rules, plugins, hooks and MCP servers customize Octomus. |
+| `/octomus-guide` | Guide to Octomus CLI, desktop, slash commands, keys and customizations. |
+| `/automation` | Create and manage scheduled background automations. |
+| `/conversations` | Create, list, organize and delete conversations over the local API. |
+| `/document-deliverables` | Create and verify xlsx, docx, pptx and PDF deliverables. |
+| `/generative-ui` | Build rich HTML artifacts and inline widgets for chat. |
+| `/mcp-app-development` | Build MCP servers that render interactive UI in Octomus. |
+| `/migrate-agent-settings` | Import MCP servers, skills, commands, agents and rules from other tools. |
+| `/migrate-workflows` | Migrate legacy workflow files to Octomus skills. |
+| `/permissioned-github` | Work with GitHub and request the permissions a task needs. |
+| `/plugin` | Manage, enable and author Octomus plugins. |
+| `/run-workflow` | Run multi-agent Rhai workflows with phases, fan-out and budgets. |
+| `/swarm` | Coordinate a swarm of agents over a shared message board. |
+| `/swarm-monitor` | Watch a swarm for stalls and wake the member who can unstick it. |
+| `/swarm-pane` | Write the coordinator plan the Swarm Overview reads. |
+| `/swarm-narrator` | Maintain the narrator's view.json for the Swarm Overview. |
 
 The count pill beside **Skills & Rules** is the catalog length: **16** at first
-run, plus any user-created skills. The rows are flat like every other list; the
-icon and text share one origin so hovering never shifts the row.
+run, plus any user-created skills. The rows are flat like every other list;
+the name starts at the row's content gutter, so hovering never shifts it.
 
 ### MCP tools and kebab
 
@@ -183,7 +184,7 @@ All sheets are dark + light and rendered at 2× from the real tree.
 | Full page with all sixteen bundled skills visible | [`plugins-skills-builtins-dark.png`](previews/plugins-skills-builtins-dark.png) | [`plugins-skills-builtins-light.png`](previews/plugins-skills-builtins-light.png) |
 | Plugins section collapsed (chevron + count) | [`plugins-collapsed-dark.png`](previews/plugins-collapsed-dark.png) | [`plugins-collapsed-light.png`](previews/plugins-collapsed-light.png) |
 | Hover on the Subagent plugin row | [`plugins-hover-plugin-dark.png`](previews/plugins-hover-plugin-dark.png) | [`plugins-hover-plugin-light.png`](previews/plugins-hover-plugin-light.png) |
-| Hover on the `/octomus-guide` Skills & Rules row (bundled icon) | [`plugins-hover-skill-dark.png`](previews/plugins-hover-skill-dark.png) | [`plugins-hover-skill-light.png`](previews/plugins-hover-skill-light.png) |
+| Hover on the `/octomus-guide` Skills & Rules row (no leading icon) | [`plugins-hover-skill-dark.png`](previews/plugins-hover-skill-dark.png) | [`plugins-hover-skill-light.png`](previews/plugins-hover-skill-light.png) |
 | Hover on the Explore Custom Agents row (no leading icon) | [`plugins-hover-agent-dark.png`](previews/plugins-hover-agent-dark.png) | [`plugins-hover-agent-light.png`](previews/plugins-hover-agent-light.png) |
 | Hover on the Browser MCP Servers row | [`plugins-hover-mcp-dark.png`](previews/plugins-hover-mcp-dark.png) | [`plugins-hover-mcp-light.png`](previews/plugins-hover-mcp-light.png) |
 | Browser MCP expanded: enabled + disabled (struck) tool pills | [`plugins-mcp-expanded-dark.png`](previews/plugins-mcp-expanded-dark.png) | [`plugins-mcp-expanded-light.png`](previews/plugins-mcp-expanded-light.png) |

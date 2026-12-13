@@ -768,6 +768,18 @@ mod tests {
             ThreadStore::new(dir.path()).expect("thread store"),
         ));
         let view = RootView::new(&AppContext::default(), &desktop, None);
+        // Mounting the first window starts the app's background integration
+        // detection pass, which deliberately holds the frame clock open until
+        // it lands. A case about an idle window measures the window, not that
+        // startup pass, so let it finish first.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while goble_core::integration::snapshot_all_pending() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the startup integration detection pass settles"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         (view, dir)
     }
 

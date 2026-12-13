@@ -88,6 +88,18 @@ fn review_root_with_app(
         ThreadStore::new(dir.path()).expect("thread store"),
     );
     let view = RootView::new(&app, &desktop, None);
+    // Mounting the first window starts the app's background integration
+    // detection pass, and the frame clock deliberately stays at the active
+    // rate until it lands. A review case times the review's own glide, not
+    // that startup pass, so let the pass finish before the frames begin.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while goble_core::integration::snapshot_all_pending() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the startup integration detection pass settles"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     let state = view.state_rc();
     {
         let mut s = state.borrow_mut();

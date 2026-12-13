@@ -1126,13 +1126,22 @@ mod plan_artifact_tests {
     use goble_core::store::Store;
     use goble_desktop_service::{DesktopState, ThreadStore};
 
-    fn desktop_with_plan() -> (std::sync::Arc<DesktopState>, String) {
+    /// A conversation pinned to its own empty temporary project. The artifact
+    /// list is scoped to that project, so a document in the developer's home
+    /// `.goble` directory (the fixture's fallback workspace) cannot leak into
+    /// the set this case asserts.
+    fn desktop_with_plan() -> (std::sync::Arc<DesktopState>, String, tempfile::TempDir) {
         let dir = tempfile::tempdir().expect("temp dir");
         let desktop = DesktopState::new(
             Store::open_in_memory().expect("store"),
             ThreadStore::new(dir.path()).expect("thread store"),
         );
+        let workspace = dir.path().join("workspace");
+        std::fs::create_dir_all(&workspace).expect("workspace");
         let chat = desktop.create_chat("Plan", None, None).expect("chat");
+        desktop
+            .set_chat_working_dir(&chat, workspace.to_str().expect("workspace"))
+            .expect("working dir");
         let store = desktop.store_clone();
         store
             .insert_chat_message(
@@ -1168,14 +1177,14 @@ mod plan_artifact_tests {
                 "2026-01-01T00:00:01Z",
             )
             .expect("assistant row");
-        (desktop, chat)
+        (desktop, chat, dir)
     }
 
     /// 1166: a plan tool call is an artifact of the turn, in the same list the
     /// Artifacts UI already draws, with its title, status and steps.
     #[test]
     fn a_plan_call_lists_as_an_artifact_and_updates_live() {
-        let (desktop, chat) = desktop_with_plan();
+        let (desktop, chat, _dir) = desktop_with_plan();
         let mut state = UiState::mock();
         state.selected_id = Some(chat.clone());
         let active = state.active_pane_id;

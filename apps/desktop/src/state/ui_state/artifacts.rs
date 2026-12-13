@@ -1677,7 +1677,7 @@ mod plan_artifact_tests {
     /// Artifacts UI already draws, with its title, status and steps.
     #[test]
     fn a_plan_call_lists_as_an_artifact_and_updates_live() {
-        let (desktop, chat) = desktop_with_plan();
+        let (desktop, chat, _dir) = desktop_with_plan();
         // A no-project conversation must not scan the OS home's `.goble`; the
         // fixture gives that fallback a real directory with unrelated files.
         let home = tempfile::tempdir().expect("temp home");
@@ -1721,6 +1721,9 @@ mod plan_artifact_tests {
         assert_eq!(record.preview, "1/3 · In progress");
 
         // A live update of the SAME plan call keeps its key and row in place.
+        // The pane is bound to the same workspace the store names, so the live
+        // record joins the conversation's artifact set.
+        state.set_active_pane_path(_dir.path().join("workspace").to_string_lossy().into_owned());
         state.record_plan_update(
             &chat,
             active,

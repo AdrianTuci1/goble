@@ -351,8 +351,8 @@ mod tests {
         )
         .unwrap();
         home.ensure_workspace().unwrap();
-        let user = fs::read_to_string(home.skills_dir().join("octomus-guide").join("SKILL.md"))
-            .unwrap();
+        let user =
+            fs::read_to_string(home.skills_dir().join("octomus-guide").join("SKILL.md")).unwrap();
         assert!(user.contains("user body"));
     }
 

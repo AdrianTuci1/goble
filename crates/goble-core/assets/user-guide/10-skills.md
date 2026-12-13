@@ -6,17 +6,25 @@ Skills and personas give the agent reusable instructions and a consistent voice,
 
 ## Skills
 
-A **skill** is a documented procedure the agent can load into context. A skill lives under `~/.goble/skills/<name>/` (user-installed) or `~/.goble/bundles/skills/<name>/` (bundled), as a `SKILL.md` plus optional reference files and scripts.
+A **skill** is a documented procedure the agent can load into context. A skill lives under `~/.goble/skills/<name>/` (user-installed) or `~/.goble/bundled/skills/<name>/` (bundled), as a `SKILL.md` plus optional reference files and scripts.
 
 Typical structure:
 
 ```
-~/.goble/bundles/skills/<name>/SKILL.md
-~/.goble/bundles/skills/<name>/reference.md
-~/.goble/bundles/skills/<name>/scripts/...
+~/.goble/bundled/skills/<name>/SKILL.md
+~/.goble/bundled/skills/<name>/reference.md
+~/.goble/bundled/skills/<name>/scripts/...
 ```
 
-Skills are loaded as tool-adjacent docs and injected into context so the agent follows the documented workflow. Ask the agent to "use the `<name>` skill" or let it discover one relevant to the task.
+Octomus ships **16 built-in skills**, materialized from the application's
+bundled assets into `~/.goble/bundled/skills/` on first run. They are listed in
+Customizations → Skills & Rules and appear in the composer's `$` catalog. A
+user skill with the same name overrides the built-in one without deleting it.
+
+Skills are loaded as tool-adjacent docs and injected into context so the agent
+follows the documented workflow. Type `$` in the composer to pick a skill, ask
+the agent to "use the `<name>` skill", or let it discover one relevant to the
+task. The agent loads the full `SKILL.md` only when the skill applies.
 
 ## Personas
 

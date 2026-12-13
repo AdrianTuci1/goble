@@ -31,11 +31,7 @@ macro_rules! bundled {
             name: $name,
             summary: $summary,
             icon: $icon,
-            body: include_str!(concat!(
-                "../assets/bundled/skills/",
-                $name,
-                "/SKILL.md"
-            )),
+            body: include_str!(concat!("../assets/bundled/skills/", $name, "/SKILL.md")),
         }
     };
 }
@@ -92,7 +88,11 @@ pub const BUNDLED_SKILLS: &[BundledSkill] = &[
         "Work with GitHub and request the permissions a task needs.",
         "github"
     ),
-    bundled!("plugin", "Manage, enable and author Octomus plugins.", "apps-add"),
+    bundled!(
+        "plugin",
+        "Manage, enable and author Octomus plugins.",
+        "apps-add"
+    ),
     bundled!(
         "run-workflow",
         "Run multi-agent Rhai workflows with phases, fan-out and budgets.",
@@ -161,7 +161,8 @@ pub fn front_matter_value(body: &str, key: &str) -> Option<String> {
 /// the application, so the files are rewritten when their contents change; a
 /// user override belongs in `~/.goble/skills`, not here.
 pub fn materialize(root: &Path) -> Result<()> {
-    fs::create_dir_all(root).with_context(|| format!("create bundled skills dir {}", root.display()))?;
+    fs::create_dir_all(root)
+        .with_context(|| format!("create bundled skills dir {}", root.display()))?;
     for skill in BUNDLED_SKILLS {
         let dir = root.join(skill.name);
         fs::create_dir_all(&dir)
@@ -229,9 +230,14 @@ mod tests {
                 skill.name
             );
             let lower = skill.body.to_ascii_lowercase();
-            assert!(!lower.contains("antigravity"), "{} is Octomus-branded", skill.name);
             assert!(
-                !lower.split(|ch: char| !ch.is_ascii_alphanumeric())
+                !lower.contains("antigravity"),
+                "{} is Octomus-branded",
+                skill.name
+            );
+            assert!(
+                !lower
+                    .split(|ch: char| !ch.is_ascii_alphanumeric())
                     .any(|word| word == "agy"),
                 "{} has no agy reference",
                 skill.name

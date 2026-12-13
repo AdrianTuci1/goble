@@ -90,7 +90,9 @@ pub fn discover_skills_in(roots: &[PathBuf]) -> Vec<HarnessCommand> {
                 continue;
             }
             // First root wins: a user skill overrides the bundled copy.
-            by_name.entry(key).or_insert_with(|| HarnessCommand::skill(name, description));
+            by_name
+                .entry(key)
+                .or_insert_with(|| HarnessCommand::skill(name, description));
         }
     }
     by_name.into_values().collect()
@@ -206,6 +208,24 @@ pub struct ModelGroup {
     pub models: Vec<HarnessModel>,
 }
 
+/// The skill entries a composer can list from `roots`.
+///
+/// Every procedure is offered both ways: `$name` inserts the skill token and
+/// `/name` is its slash-command entry. The palette turns the `skill:<name>`
+/// action into the same `$name` insertion, so the two lists never drift.
+pub fn skill_catalog_commands(roots: &[PathBuf]) -> Vec<HarnessCommand> {
+    let mut commands = Vec::new();
+    for skill in discover_skills_in(roots) {
+        commands.push(HarnessCommand::slash(
+            skill.name.clone(),
+            skill.description.clone(),
+            format!("skill:{}", skill.name),
+        ));
+        commands.push(skill);
+    }
+    commands
+}
+
 impl DesktopState {
     /// What the native harness advertises to a composer: its commands, the
     /// skills the home holds, and the models `provider` offers with the
@@ -222,9 +242,7 @@ impl DesktopState {
             ));
         }
         if let Ok(home) = goble_core::app_home::GobleHome::locate() {
-            // The user's catalog first, then the bundled app assets: a user
-            // skill with the same name overrides the bundled procedure.
-            commands.extend(discover_skills_in(&home.skill_roots()));
+            commands.extend(skill_catalog_commands(&home.skill_roots()));
         }
         HarnessCatalog::empty()
             .with_commands(commands)
@@ -298,7 +316,6 @@ impl DesktopState {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -334,6 +351,23 @@ mod tests {
         assert!(skills
             .iter()
             .all(|skill| !skill.description.trim().is_empty()));
+        // The catalog offers each procedure as both a `$` skill and a `/`
+        // command; the command's action inserts the skill token.
+        let listed = skill_catalog_commands(std::slice::from_ref(&bundled));
+        assert_eq!(listed.len(), 32, "sixteen skills, two entries each");
+        let slash: Vec<&HarnessCommand> = listed
+            .iter()
+            .filter(|command| command.trigger == goble_harness_types::ComposerTrigger::Slash)
+            .collect();
+        assert_eq!(slash.len(), 16);
+        for command in slash {
+            assert!(command.action.starts_with("skill:"));
+            assert_eq!(
+                command.action,
+                format!("skill:{}", command.name),
+                "the slash action names the same skill"
+            );
+        }
     }
 
     #[test]

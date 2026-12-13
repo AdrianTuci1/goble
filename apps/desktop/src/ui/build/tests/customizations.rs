@@ -203,7 +203,9 @@ fn plugin_rows_follow_the_sidebar_hover_and_selected_treatment() {
     let row_origin = hovered
         .iter()
         .find_map(|command| match command {
-            RenderCommand::DrawText { text, origin, .. } if text == "/octomus-guide" => Some(*origin),
+            RenderCommand::DrawText { text, origin, .. } if text == "/octomus-guide" => {
+                Some(*origin)
+            }
             _ => None,
         })
         .expect("the /octomus-guide row");
@@ -400,20 +402,26 @@ fn plugin_group_sections_collapse_and_show_empty_states() {
     );
     let skills = header_at(&commands, "Skills & Rules");
     assert!(
-        drawn_texts(&commands).iter().any(|text| text == "/octomus-guide"),
+        drawn_texts(&commands)
+            .iter()
+            .any(|text| text == "/octomus-guide"),
         "the Skills & Rules group starts expanded"
     );
     click(&mut root, &app, skills + vec2f(6.0, 6.0));
     let collapsed = render_element(&mut root, size, &app);
     assert!(
-        !drawn_texts(&collapsed).iter().any(|text| text == "/octomus-guide"),
+        !drawn_texts(&collapsed)
+            .iter()
+            .any(|text| text == "/octomus-guide"),
         "the chevron collapses the group"
     );
     assert!(state.borrow().plugins_page.borrow().is_collapsed("skills"));
     click(&mut root, &app, skills + vec2f(6.0, 6.0));
     let reopened = render_element(&mut root, size, &app);
     assert!(
-        drawn_texts(&reopened).iter().any(|text| text == "/octomus-guide"),
+        drawn_texts(&reopened)
+            .iter()
+            .any(|text| text == "/octomus-guide"),
         "the chevron reopens the group"
     );
 
@@ -608,7 +616,10 @@ fn customizations_rows_are_independent_hover_only_cards() {
                 "Subagent",
                 origin_of(commands, "Subagent") + vec2f(10.0, 6.0),
             ),
-            ("/octomus-guide", origin_of(commands, "/octomus-guide") + vec2f(10.0, 6.0)),
+            (
+                "/octomus-guide",
+                origin_of(commands, "/octomus-guide") + vec2f(10.0, 6.0),
+            ),
             ("Explore", origin_of(commands, "Explore") + vec2f(10.0, 6.0)),
             ("Browser", origin_of(commands, "Browser") + vec2f(10.0, 6.0)),
         ]

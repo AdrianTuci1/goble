@@ -270,6 +270,11 @@ pub fn slash_commands(state: &UiSnapshot, actions: &UiActions) -> Vec<SlashComma
                 CommandEffect::Run(Rc::new(RefCell::new(move || {
                     (act.borrow_mut())(pane_id, model.clone())
                 })))
+            } else if let Some(skill) = command.action.strip_prefix("skill:") {
+                // `/name` is the slash-command entry for a skill: taking it
+                // writes the same `$name` token the `$` list writes, so the
+                // agent loads the skill from one spelling.
+                CommandEffect::Insert(format!("${skill} "))
             } else {
                 CommandEffect::Run(table.get(&command.action)?.clone())
             };

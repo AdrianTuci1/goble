@@ -495,6 +495,10 @@ pub struct UiActions {
     pub on_reveal_side_folder: Rc<RefCell<dyn FnMut(String)>>,
     /// Open a Markdown artifact in the side panel's file tab, formatted.
     pub on_open_artifact: Rc<RefCell<dyn FnMut(String)>>,
+    /// Open a skill's `SKILL.md` from the Customizations skill list, leaving the
+    /// full page for the side panel's formatted document view. The argument is
+    /// the skill name (`octomus-guide`, without the leading slash).
+    pub on_open_skill: Rc<RefCell<dyn FnMut(String)>>,
     /// Y/849: the "Open File" launcher opens the recent-file spotlight.
     pub on_open_files_tab: Rc<RefCell<dyn FnMut()>>,
     /// 849: one dispatch for the recent-file spotlight (open, query, choose).

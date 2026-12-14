@@ -15,6 +15,7 @@ pub mod docs;
 pub mod encrypted_wallet;
 pub mod environment;
 pub mod execution;
+pub mod front_matter;
 pub mod harness;
 pub mod hosts;
 pub mod identity;

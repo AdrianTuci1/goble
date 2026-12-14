@@ -19,6 +19,16 @@ pub fn is_markdown_file(path: &str) -> bool {
         .is_some_and(|extension| matches!(extension.to_ascii_lowercase().as_str(), "md" | "markdown"))
 }
 
+/// Whether `path` is a skill document (`SKILL.md`). A skill file opens in the
+/// formatted document view so its front matter is parsed into document
+/// metadata instead of appearing as raw YAML/source lines.
+pub fn is_skill_document(path: &str) -> bool {
+    Path::new(path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case("SKILL.md"))
+}
+
 impl UiState {
     /// Open the "Open File" spotlight, re-reading the workspace's files. The
     /// launcher action and the Files tab's folder control both land here.
@@ -127,6 +137,9 @@ impl UiState {
     /// this path, or source (the ordinary editor) when it has never been
     /// toggled.
     pub(crate) fn remembered_markdown_preview(&self, path: &str) -> bool {
-        self.markdown_preview_modes.get(path).copied().unwrap_or(false)
+        self.markdown_preview_modes
+            .get(path)
+            .copied()
+            .unwrap_or_else(|| is_skill_document(path))
     }
 }

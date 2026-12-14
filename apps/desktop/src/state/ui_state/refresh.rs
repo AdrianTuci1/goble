@@ -276,6 +276,43 @@ impl UiState {
         self.right_sidebar_open = true;
     }
 
+    /// JI 2018-2021: open a skill's `SKILL.md` from the Customizations skill
+    /// list in the side panel's formatted document view. A user skill under
+    /// `~/.goble/skills/<name>/SKILL.md` wins over the bundled copy in
+    /// `~/.goble/bundled/skills/<name>/SKILL.md`; a bundled skill is
+    /// materialized on demand so the viewer always reads a real file.
+    pub fn open_skill_document(&mut self, name: String) {
+        let name = name.trim().trim_start_matches('/').trim();
+        if name.is_empty() || name.contains(['/', '\\']) || name == "." || name == ".." {
+            return;
+        }
+        let Ok(home) = goble_core::app_home::GobleHome::locate() else {
+            return;
+        };
+        let mut path = None;
+        for root in home.skill_roots() {
+            let candidate = root.join(name).join("SKILL.md");
+            if candidate.is_file() {
+                path = Some(candidate);
+                break;
+            }
+        }
+        if path.is_none() && goble_core::bundled_skills::get(name).is_some() {
+            let bundled = home.bundled_skills_dir();
+            if goble_core::bundled_skills::materialize(&bundled).is_ok() {
+                let candidate = bundled.join(name).join("SKILL.md");
+                if candidate.is_file() {
+                    path = Some(candidate);
+                }
+            }
+        }
+        let Some(path) = path else {
+            return;
+        };
+        self.leave_content_pages();
+        self.open_file_side(path.to_string_lossy().into_owned());
+    }
+
     /// 1611: open a file the transcript links to in its own File tab.
     ///
     /// The generic Files tab belongs to the explicit Open File/Overview

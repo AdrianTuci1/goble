@@ -103,31 +103,17 @@ pub fn discover_skills_in(roots: &[PathBuf]) -> Vec<HarnessCommand> {
 fn read_skill(dir: &Path) -> Option<(String, String)> {
     let text = std::fs::read_to_string(dir.join("SKILL.md")).ok()?;
     let fallback_name = dir.file_name()?.to_string_lossy().to_string();
-    let mut name = String::new();
-    let mut description = String::new();
-    for line in text.lines().take(20) {
-        let line = line.trim();
-        let Some((key, value)) = line.split_once(':') else {
-            continue;
-        };
-        let value = value
-            .trim()
-            .trim_matches('"')
-            .trim_matches('\'')
-            .to_string();
-        match key.trim() {
-            "name" if name.is_empty() => name = value,
-            "description" if description.is_empty() => description = value,
-            _ => {}
-        }
-    }
+    let document = goble_core::front_matter::parse_document(&text);
+    let mut name = document.metadata.name.unwrap_or_default();
+    let mut description = document.metadata.description.unwrap_or_default();
     if name.trim().is_empty() {
         name = fallback_name;
     }
     if description.trim().is_empty() {
         // The first prose line under the front matter is the description the
         // file never labelled.
-        description = text
+        description = document
+            .body
             .lines()
             .map(str::trim)
             .find(|line| {

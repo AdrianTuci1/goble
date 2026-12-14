@@ -548,6 +548,21 @@ decoder. Previews: `preview-image-{fit,zoom,transparent}-*`,
 `preview-multiple-tabs-*` and `preview-non-media-*`, dark and light, generated
 by `apps/desktop/examples/media_preview_preview.rs`.
 
+## Skill document front matter in the Markdown viewer
+
+Opening a `SKILL.md` (from the Customizations skill list or the file tree) lands
+in the formatted Markdown document view by default. Its leading YAML front
+matter is parsed instead of drawn as Markdown/source: the viewer shows a muted
+`name` label with its value and a muted `description` label with its wrapped
+value in one aligned two-column metadata block, then the Markdown body without
+the block. Single/double quoted and folded/literal/multiline descriptions
+resolve to their text; skill UI keys (`metadata.icon`, `metadata.summary`,
+`disable-slash-command`, nested mappings) never appear as document metadata.
+Missing or malformed front matter falls back gracefully: no metadata rows and
+no raw YAML block in the formatted view. Previews:
+`skill-frontmatter-{mcp-app-development,quoted-folded,missing-frontmatter}-{dark,light}`
+from `apps/desktop/examples/skill_frontmatter_preview.rs`.
+
 ## Composer caret stays on the glyph boundary (device scale)
 
 The composer editor rasterizes its run at `font_size * render_scale`, and

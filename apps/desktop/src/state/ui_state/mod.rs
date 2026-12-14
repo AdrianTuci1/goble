@@ -47,7 +47,7 @@ mod workspace_rows;
 
 pub use agents::{side_question_context, PaneAgentState, TurnOutcome};
 pub use file_menu::{FileMenu, FileRevertTarget};
-pub use file_spotlight::is_markdown_file;
+pub use file_spotlight::{is_markdown_file, is_skill_document};
 pub use inbox::{InboxItem, InboxKind};
 pub use onboarding::{ONBOARDING_STEPS, ONBOARDING_USAGE};
 pub use pane_move::{PaneDrag, PaneDrop, PaneMove};

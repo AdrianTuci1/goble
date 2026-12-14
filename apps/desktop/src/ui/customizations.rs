@@ -2092,6 +2092,7 @@ pub fn build_customizations_page(
     };
     section = section.with_child(group_section(
         app,
+        actions,
         &page,
         &view,
         GroupKind::Plugins,
@@ -2117,6 +2118,7 @@ pub fn build_customizations_page(
     // ---- Skills & Rules --------------------------------------------------
     section = section.with_child(group_section(
         app,
+        actions,
         &page,
         &view,
         GroupKind::Skills,
@@ -2147,6 +2149,7 @@ pub fn build_customizations_page(
     // ---- Custom Agents ---------------------------------------------------
     section = section.with_child(group_section(
         app,
+        actions,
         &page,
         &view,
         GroupKind::Agents,
@@ -2172,6 +2175,7 @@ pub fn build_customizations_page(
     // ---- MCP Servers -----------------------------------------------------
     section = section.with_child(group_section(
         app,
+        actions,
         &page,
         &view,
         GroupKind::Mcp,
@@ -2521,6 +2525,7 @@ fn collapsible_header(
 #[allow(clippy::too_many_arguments)]
 fn group_section(
     app: &AppContext,
+    actions: &UiActions,
     page: &Rc<RefCell<PluginsPageState>>,
     view: &PluginsPageState,
     kind: GroupKind,
@@ -2571,13 +2576,19 @@ fn group_section(
         }
         GroupKind::Skills => {
             for entry in &view.skills {
-                rows = rows.with_child(list_row(app, page, view, entry));
+                rows = rows.with_child(list_row(
+                    app,
+                    page,
+                    view,
+                    entry,
+                    Some(actions.on_open_skill.clone()),
+                ));
                 painted += 1;
             }
         }
         GroupKind::Agents => {
             for entry in &view.agents {
-                rows = rows.with_child(list_row(app, page, view, entry));
+                rows = rows.with_child(list_row(app, page, view, entry, None));
                 painted += 1;
             }
         }
@@ -2620,6 +2631,7 @@ fn list_row(
     page: &Rc<RefCell<PluginsPageState>>,
     view: &PluginsPageState,
     entry: &PluginListEntry,
+    open_skill: Option<Rc<RefCell<dyn FnMut(String)>>>,
 ) -> Box<dyn Element> {
     let key = format!("row:{}", entry.id);
     let selected = view.is_selected(&key);
@@ -2662,6 +2674,7 @@ fn list_row(
 
     let state = Rc::clone(page);
     let id = key.clone();
+    let skill_name = entry.name.trim_start_matches('/').to_string();
     HoverRow::new(row.finish())
         .with_padding(EdgeInsets::new(
             PLUGINS_ROW_PADDING_X,
@@ -2673,7 +2686,12 @@ fn list_row(
         .with_fill_width()
         .with_selected(selected)
         .with_hover_key(view.hover.clone(), key)
-        .with_on_click(move || state.borrow().select(&id))
+        .with_on_click(move || {
+            state.borrow().select(&id);
+            if let Some(open) = &open_skill {
+                (open.borrow_mut())(skill_name.clone());
+            }
+        })
         .finish()
 }
 

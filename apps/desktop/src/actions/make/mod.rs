@@ -227,6 +227,7 @@ pub fn make_actions(
         on_open_file_from_chat: panels.on_open_file_from_chat,
         on_reveal_side_folder: panels.on_reveal_side_folder,
         on_open_artifact: panels.on_open_artifact,
+        on_open_skill: panels.on_open_skill,
         on_open_files_tab: panels.on_open_files_tab,
         on_file_spotlight: panels.on_file_spotlight,
         on_toggle_side_file_tree: panels.on_toggle_side_file_tree,

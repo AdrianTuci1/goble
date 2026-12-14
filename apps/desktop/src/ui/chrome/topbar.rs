@@ -145,10 +145,10 @@ fn topbar_tabs_scroll() -> Rc<RefCell<ScrollState>> {
     TOPBAR_TABS_SCROLL.with(Rc::clone)
 }
 
-/// The general topbar's own task/terminal tab strip. Each background task the
-/// user opened owns one tab here (its command/name), and a single `Terminals`
-/// tab appears only while a terminal is open. The tabs are independent of the
-/// side panel's chip strip: selecting one brings its side-panel surface
+/// The general topbar's own task tab strip. Each background task the user
+/// opened owns one tab here (its command/name); terminals never get a tab, so
+/// the strip carries only opened background tasks. The tabs are independent of
+/// the side panel's chip strip: selecting one brings its side-panel surface
 /// forward, and closing a task tab never stops the task.
 fn topbar_task_mark(state: &UiSnapshot, id: &str) -> StatusMarkKind {
     let task = state
@@ -225,57 +225,8 @@ fn topbar_task_tab_chip(
     ConstrainedBox::new(tab).with_height(26.0).finish()
 }
 
-fn topbar_terminals_tab_chip(
-    app: &AppContext,
-    selected: bool,
-    on_select: Rc<RefCell<dyn FnMut()>>,
-) -> Box<dyn Element> {
-    let content = Flex::row()
-        .with_main_axis_size(MainAxisSize::Min)
-        .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_spacing(6.0)
-        .with_child(
-            Icon::new("terminal-square")
-                .with_size(12.0)
-                .with_theme_color(
-                    if selected {
-                        ColorToken::Text
-                    } else {
-                        ColorToken::Muted
-                    },
-                    app,
-                )
-                .finish(),
-        )
-        .with_child(
-            Text::new("Terminals")
-                .with_font_size(12.0)
-                .with_weight(FontWeight::Medium)
-                .with_theme_color(
-                    if selected {
-                        ColorToken::Text
-                    } else {
-                        ColorToken::Muted
-                    },
-                    app,
-                )
-                .with_max_lines(1)
-                .finish(),
-        )
-        .finish();
-    let tab = HoverRow::new(content)
-        .with_padding(EdgeInsets::new(8.0, 4.0, 8.0, 4.0))
-        .with_corner_radius(6.0)
-        .with_hover_token(ColorToken::Selected)
-        .with_selected(selected)
-        .with_on_click(move || (on_select.borrow_mut())())
-        .finish();
-    ConstrainedBox::new(tab).with_height(26.0).finish()
-}
-
 /// The general tab strip, or `None` when there is nothing to show. Task tabs
-/// come in open order; the conditional `Terminals` tab closes the row and is
-/// never mixed into the task list.
+/// come in open order; there is no terminals chip, only the opened tasks.
 fn build_general_topbar_tabs(
     app: &AppContext,
     state: &UiSnapshot,
@@ -307,18 +258,6 @@ fn build_general_topbar_tabs(
             })),
             Rc::new(RefCell::new(move || {
                 (on_close.borrow_mut())(crate::state::TopbarTabAction::CloseTask(close_id.clone()))
-            })),
-        ));
-        any = true;
-    }
-    if state.terminal_open {
-        let on_select = actions.on_topbar_tab.clone();
-        let selected = state.right_sidebar_open && active_kind == Some(SideTabKind::Terminal);
-        row = row.with_child(topbar_terminals_tab_chip(
-            app,
-            selected,
-            Rc::new(RefCell::new(move || {
-                (on_select.borrow_mut())(crate::state::TopbarTabAction::OpenTerminals)
             })),
         ));
         any = true;
@@ -563,7 +502,7 @@ pub fn build_chrome_row(
         } else {
             advance_width(&shown, 14.5, FontWeight::Regular, FontFamily::System, false) + 20.0
         };
-        let tabs_present = !state.topbar_task_tabs.is_empty() || state.terminal_open;
+        let tabs_present = !state.topbar_task_tabs.is_empty();
         let editor_width = natural_width.min(if tabs_present {
             (box_max * 0.42).max(96.0)
         } else {
@@ -648,13 +587,11 @@ pub fn build_chrome_row(
                 false,
             ) + 20.0
         }
-        .min(
-            if !state.topbar_task_tabs.is_empty() || state.terminal_open {
-                (box_max * 0.42).max(96.0)
-            } else {
-                box_max
-            },
-        );
+        .min(if !state.topbar_task_tabs.is_empty() {
+            (box_max * 0.42).max(96.0)
+        } else {
+            box_max
+        });
         let label: Box<dyn Element> = if label_text.is_empty() {
             Empty::new().finish()
         } else {

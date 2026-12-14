@@ -802,7 +802,6 @@ impl RootView {
             let side_terminal_ids = s.side_terminal_ids();
             let side_task_output = s.side_task_output.clone();
             let topbar_task_tabs = s.topbar_task_tabs.clone();
-            let terminal_open = s.has_open_terminal();
             // The panes a lifted pane can be dropped on are the ones this frame
             // draws: the live registry is cleared and rebuilt by the paint that
             // follows. This copy is the frame before, and it is what a pane's
@@ -882,7 +881,6 @@ impl RootView {
                 side_terminal_ids,
                 side_task_output,
                 topbar_task_tabs,
-                terminal_open,
                 auto_approve: s.auto_approve,
                 agent_teamwork: s.agent_teamwork,
                 approval_mode: s.approval_mode,

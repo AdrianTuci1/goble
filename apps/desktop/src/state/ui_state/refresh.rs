@@ -180,33 +180,6 @@ impl UiState {
         self.topbar_task_tabs.retain(|tab| tab.id != task_id);
     }
 
-    /// Focus the general topbar's Terminals tab: show the side panel's live
-    /// terminal surface, starting the panel's one attached shell only when no
-    /// session exists yet.
-    pub fn focus_topbar_terminals(&mut self) {
-        self.add_side_tab(SideTabKind::Terminal);
-        self.ensure_side_terminal();
-        self.right_sidebar_open = true;
-        self.start_side_panel_animation();
-    }
-
-    /// Whether at least one terminal is open: a live shell session or an
-    /// explicit terminal leaf in the active space. This is the general topbar
-    /// Terminals tab's only visibility rule, so closing the last terminal
-    /// removes the tab.
-    pub fn has_open_terminal(&self) -> bool {
-        if !self.terminal.borrow().sessions.is_empty() {
-            return true;
-        }
-        self.spaces.iter().any(|space| {
-            let mut leaves = Vec::new();
-            collect_leaf_pane_ids(&space.root, &mut leaves);
-            leaves
-                .into_iter()
-                .any(|id| space.root.leaf_kind(id) == Some(&PaneKind::Terminal))
-        })
-    }
-
     /// The tab the side panel is showing. Overview is the fallback, so the
     /// panel has a surface even before the first [`Self::ensure_side_tabs`].
     pub fn active_side_tab_kind(&self) -> SideTabKind {

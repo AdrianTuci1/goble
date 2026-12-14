@@ -1866,8 +1866,17 @@ fn opening_terminal_repeatedly_keeps_one_terminal_and_no_duplicate_tabs() {
     let texts = drawn_texts(&commands);
     assert_eq!(
         texts.iter().filter(|text| *text == "Terminals").count(),
-        2,
-        "the general-topbar Terminals tab and the rail's Terminals heading: {texts:?}"
+        1,
+        "only the side panel's rail draws a Terminals heading; the general \
+         topbar never gets a Terminals tab: {texts:?}"
+    );
+    assert!(
+        !commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawText { text, origin, .. }
+                if text == "Terminals" && origin.y < crate::ui::chrome::CHROME_HEIGHT
+        )),
+        "the Terminals heading stays below the general topbar: {texts:?}"
     );
     assert!(
         !texts.iter().any(|text| text == "$ orphan"),

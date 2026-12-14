@@ -360,7 +360,7 @@ pub struct UiActions {
     /// or cycle a tab. The app state machine keeps the strip and its selection.
     pub on_side_tab: Rc<RefCell<dyn FnMut(SideTabAction)>>,
     /// One interaction in the general topbar's own task tabs: focus a task's
-    /// tab + side-panel detail, close the tab, or focus the live Terminals tab.
+    /// tab + side-panel detail, or close the tab. Terminals have no topbar tab.
     pub on_topbar_tab: Rc<RefCell<dyn FnMut(TopbarTabAction)>>,
     /// The settings tab's one dispatch: every rail row, control, field commit,
     /// dialog button and keyboard gesture the surface makes. The handler in

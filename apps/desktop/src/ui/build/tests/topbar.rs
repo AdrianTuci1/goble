@@ -1730,10 +1730,16 @@ fn background_tasks_get_one_general_topbar_tab_each_and_closing_keeps_the_task()
     );
 }
 
-/// JA2: the general topbar's Terminals tab exists only while a terminal is
-/// open. Closing the last shell removes it; the task tabs are unaffected.
+/// JA2: the general topbar never carries a Terminals chip. A live terminal is
+/// reached through the side panel's Terminal tab (and its rail), and opening or
+/// closing it neither adds nor removes a general-topbar tab; the opened task
+/// tabs stay exactly as they were.
 #[test]
-fn the_general_terminals_tab_tracks_whether_a_terminal_is_open() {
+fn the_general_topbar_never_adds_a_terminals_tab_for_a_live_terminal() {
+    use crate::state::BackgroundTaskRecord;
+    use goble_core::harness::ToolCallStatus;
+    use std::time::Duration;
+
     let app = AppContext::default();
     let (mut root, state, _dir) = app_root();
     seed_active_conversation(&state);
@@ -1743,9 +1749,48 @@ fn the_general_terminals_tab_tracks_whether_a_terminal_is_open() {
         s.right_sidebar_open = false;
         s.side_tabs = vec![SideTabKind::Overview];
         s.active_side_tab = 0;
-        s.terminal.borrow_mut().sessions.clear();
+        s.side_task_output = None;
+        let pane = s.active_pane_id;
+        s.pane_runtime
+            .entry(pane)
+            .or_default()
+            .task_history
+            .push(BackgroundTaskRecord {
+                id: "task-keep".to_string(),
+                description: "Run cargo build".to_string(),
+                command: "cargo build".to_string(),
+                status: ToolCallStatus::Finished,
+                output: "Finished dev profile".to_string(),
+                elapsed: Some(Duration::from_millis(3200)),
+            });
+        // One opened task is the only general-topbar tab this test allows.
+        s.open_side_task_output("task-keep".to_string());
+        s.side_tabs = vec![SideTabKind::Overview];
+        s.active_side_tab = 0;
+        s.side_task_output = None;
+        s.right_sidebar_open = false;
     }
+    let topbar_texts = |commands: &[RenderCommand]| -> Vec<String> {
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. }
+                    if origin.y < crate::ui::chrome::CHROME_HEIGHT =>
+                {
+                    Some(text.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    };
+
+    // No terminal open: the task tab is there, and so is no Terminals chip.
     let commands = render_element(&mut root, vec2f(1200.0, 900.0), &app);
+    let topbar = topbar_texts(&commands);
+    assert!(
+        topbar.iter().any(|text| text == "cargo build"),
+        "the opened task keeps its general tab: {topbar:?}"
+    );
     assert!(
         !drawn_texts(&commands)
             .iter()
@@ -1753,6 +1798,8 @@ fn the_general_terminals_tab_tracks_whether_a_terminal_is_open() {
         "no terminal open: no Terminals tab"
     );
 
+    // A live shell appears only in the side panel. The general topbar keeps
+    // exactly the task tab and gains no Terminals chip.
     {
         let mut s = state.borrow_mut();
         let pane = s.active_pane_id;
@@ -1760,39 +1807,69 @@ fn the_general_terminals_tab_tracks_whether_a_terminal_is_open() {
             .borrow_mut()
             .sessions
             .insert(pane, crate::terminal::TerminalSession::preview_screen("$ "));
+        s.add_side_tab(SideTabKind::Terminal);
+        s.ensure_side_terminal();
+        s.right_sidebar_open = true;
     }
     let commands = render_element(&mut root, vec2f(1200.0, 900.0), &app);
-    let texts = drawn_texts(&commands);
+    let topbar = topbar_texts(&commands);
+    assert!(
+        topbar.iter().any(|text| text == "cargo build"),
+        "the task tab survives the terminal opening: {topbar:?}"
+    );
+    assert!(
+        !topbar.iter().any(|text| text == "Terminals"),
+        "a live terminal adds no general Terminals chip: {topbar:?}"
+    );
+    let terminals: Vec<Vector2F> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. } if text == "Terminals" => Some(*origin),
+            _ => None,
+        })
+        .collect();
     assert_eq!(
-        texts.iter().filter(|text| *text == "Terminals").count(),
+        terminals.len(),
         1,
-        "one terminal open: exactly one general Terminals tab: {texts:?}"
+        "only the side panel's rail draws its Terminals heading: {terminals:?}"
+    );
+    assert!(
+        terminals[0].y > crate::ui::chrome::CHROME_HEIGHT,
+        "the Terminals heading lives below the general topbar: {terminals:?}"
+    );
+    assert_eq!(
+        state.borrow().active_side_tab_kind(),
+        SideTabKind::Terminal,
+        "the side panel's Terminal tab is the way in"
     );
 
-    // Clicking it focuses the side panel's live terminal surface.
-    let tab = text_origin(&commands, "Terminals").expect("the Terminals tab");
-    click(&mut root, &app, tab + vec2f(3.0, 6.0));
-    {
-        let s = state.borrow();
-        assert_eq!(s.active_side_tab_kind(), SideTabKind::Terminal);
-        assert!(s.right_sidebar_open);
-    }
-
-    // Closing the last terminal removes the general tab even while the panel
-    // is open. The panel is moved to Overview here so the rail's own
-    // `Terminals` heading cannot stand in for the tab.
+    // Closing the last shell removes no general-topbar tab either.
     {
         let mut s = state.borrow_mut();
         s.terminal.borrow_mut().sessions.clear();
         s.right_sidebar_open = false;
         s.side_tabs = vec![SideTabKind::Overview];
         s.active_side_tab = 0;
+        s.side_task_output = None;
     }
     let commands = render_element(&mut root, vec2f(1200.0, 900.0), &app);
+    let topbar = topbar_texts(&commands);
+    assert!(
+        topbar.iter().any(|text| text == "cargo build"),
+        "the task tab survives the terminal closing: {topbar:?}"
+    );
     assert!(
         !drawn_texts(&commands)
             .iter()
             .any(|text| text == "Terminals"),
-        "the last shell closed: the Terminals tab is gone"
+        "the last shell closed: no general Terminals tab appears or disappears"
+    );
+    assert!(
+        state
+            .borrow()
+            .topbar_task_tabs
+            .iter()
+            .any(|tab| tab.id == "task-keep"),
+        "opening/closing terminals never changes the opened task tabs"
     );
 }

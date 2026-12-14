@@ -304,9 +304,6 @@ pub enum TopbarTabAction {
     SelectTask(String),
     /// Close this task's topbar tab without touching the task itself.
     CloseTask(String),
-    /// Focus the side panel's live terminal surface. The tab only exists while
-    /// at least one terminal is open, so this is never sent for a dead shell.
-    OpenTerminals,
 }
 
 /// A request to bring one message row into view in a mounted pane. The app

@@ -44,10 +44,12 @@ enum Scene {
     TaskDetailEmpty,
     TaskDetailLong,
     Empty,
-    /// Two opened background tasks in the general topbar, the Terminals tab
-    /// while a shell is live, and the sidebar's minimal Terminals/task cards.
+    /// Two opened background tasks in the general topbar, a live shell in the
+    /// side panel's Terminal tab, and the rail's minimal task cards. The topbar
+    /// carries only the two task tabs — never a Terminals chip.
     TopbarTaskTabs,
-    /// The same task tabs with every terminal closed: no Terminals tab.
+    /// The same task tabs with every terminal closed: the topbar is unchanged,
+    /// because it never had a Terminals chip to remove.
     TopbarTaskTabsNoTerminal,
 }
 
@@ -76,8 +78,9 @@ impl Scene {
         }
     }
 
-    /// The terminal is live in every scene except the no-terminal topbar one,
-    /// which exists precisely to prove the general Terminals tab disappears.
+    /// The terminal is live in every scene except the no-terminal topbar one.
+    /// Both topbar scenes exist to prove a live shell never adds a chip: the
+    /// general topbar shows the task tabs, and Terminal lives in the panel.
     fn opens_terminal(self) -> bool {
         self != Self::TopbarTaskTabsNoTerminal
     }
@@ -137,7 +140,8 @@ fn build_scene(
         s.ensure_pane_controls();
         let pane = s.active_pane_id;
         // The one terminal session the panel attaches to. The no-terminal
-        // topbar scene clears it so the general Terminals tab is absent.
+        // topbar scene clears it; the other keeps it live in the side panel,
+        // where the topbar still shows no Terminals chip.
         s.pane_sessions.entry(pane).or_default().path = root_path;
         if scene.opens_terminal() {
             s.terminal
@@ -230,8 +234,9 @@ fn build_scene(
             Scene::TopbarTaskTabs | Scene::TopbarTaskTabsNoTerminal
         ) {
             // Two opened tasks = two general-topbar tabs, each named after the
-            // command that ran. One scene keeps the live terminal (and its
-            // Terminals tab); the other closes it to show the tab disappear.
+            // command that ran. One scene keeps the live terminal in the side
+            // panel; the other closes it. Neither topbar carries a Terminals
+            // chip: opening/closing a shell never changes the task tabs.
             s.open_side_task_output("task-done".to_string());
             s.open_side_task_output("task-running".to_string());
             if scene == Scene::TopbarTaskTabs {

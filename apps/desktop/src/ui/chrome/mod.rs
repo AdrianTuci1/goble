@@ -1081,6 +1081,7 @@ fn build_overview_content(
                 task.description.as_str()
             };
             let on_side_tab = on_side_tab.clone();
+            let task_id = task.id.clone();
             let mark = StatusMark::new(StatusMarkKind::for_terminal(
                 task.is_running(),
                 task.status == goble_core::harness::ToolCallStatus::Error,
@@ -1091,7 +1092,7 @@ fn build_overview_content(
                 label.to_string(),
                 None,
                 false,
-                move || (on_side_tab.borrow_mut())(SideTabAction::Add(SideTabKind::TaskOutput)),
+                move || (on_side_tab.borrow_mut())(SideTabAction::OpenTaskOutput(task_id.clone())),
             ));
         }
         let see_all = (total > 4).then(|| {

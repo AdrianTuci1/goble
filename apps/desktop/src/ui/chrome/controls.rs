@@ -1321,8 +1321,9 @@ pub(super) fn build_overview_popover_content(
                 let running = task.is_running();
                 let failed = task.status == goble_core::harness::ToolCallStatus::Error;
                 let on_side_tab = actions.on_side_tab.clone();
+                let task_id = task.id.clone();
                 let run: Rc<RefCell<dyn FnMut()>> = Rc::new(RefCell::new(move || {
-                    (on_side_tab.borrow_mut())(SideTabAction::Add(SideTabKind::TaskOutput))
+                    (on_side_tab.borrow_mut())(SideTabAction::OpenTaskOutput(task_id.clone()))
                 }));
                 let selected = Some(flat.len() + row_actions.len() + 1) == highlight;
                 let (row, action) = overview_action_card_with(

@@ -385,6 +385,12 @@ pub struct UiSnapshot {
     /// The background task the Background Task Output tab shows. `None` asks
     /// the tab for the newest run.
     pub side_task_output: Option<String>,
+    /// The background-task tabs the general topbar keeps open, in open order.
+    /// Each carries its own task id and captured command/name.
+    pub topbar_task_tabs: Vec<crate::state::TopbarTaskTab>,
+    /// Whether at least one terminal is open. The general topbar's Terminals
+    /// tab is drawn only while this is true.
+    pub terminal_open: bool,
     /// Whether the agent auto-approves `ask_user` questions.
     pub auto_approve: bool,
     /// Whether the model popover's agent-teamwork switch is on, as persisted in

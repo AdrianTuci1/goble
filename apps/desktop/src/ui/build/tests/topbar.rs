@@ -1630,3 +1630,169 @@ fn more_split_right_replaces_the_open_side_panel_with_x_only_topbar() {
         );
     }
 }
+
+/// JA2: every opened background task owns one general-topbar tab, titled by
+/// its command/name. Re-opening the same task focuses the existing tab (no
+/// duplicate), clicking a tab focuses its task detail, and closing the tab
+/// leaves the task and its output in place.
+#[test]
+fn background_tasks_get_one_general_topbar_tab_each_and_closing_keeps_the_task() {
+    use crate::state::BackgroundTaskRecord;
+    use goble_core::harness::ToolCallStatus;
+    use std::time::Duration;
+
+    let app = AppContext::default();
+    let (mut root, state, _dir) = app_root();
+    seed_active_conversation(&state);
+    {
+        let mut s = state.borrow_mut();
+        let pane = s.active_pane_id;
+        let runtime = s.pane_runtime.entry(pane).or_default();
+        runtime.task_history.push(BackgroundTaskRecord {
+            id: "task-build".to_string(),
+            description: "Run cargo build".to_string(),
+            command: "cargo build".to_string(),
+            status: ToolCallStatus::Finished,
+            output: "Finished dev profile".to_string(),
+            elapsed: Some(Duration::from_millis(3200)),
+        });
+        runtime.task_history.push(BackgroundTaskRecord {
+            id: "task-test".to_string(),
+            description: "Run cargo test --lib".to_string(),
+            command: "cargo test --lib".to_string(),
+            status: ToolCallStatus::Running,
+            output: String::new(),
+            elapsed: Some(Duration::from_secs(1)),
+        });
+        s.open_side_task_output("task-build".to_string());
+        s.open_side_task_output("task-test".to_string());
+        // Opening the same task again must focus the tab, not stack another.
+        s.open_side_task_output("task-test".to_string());
+        assert_eq!(s.topbar_task_tabs.len(), 2, "one tab per task");
+        // Keep the panel on Overview so the tab labels are unique in the frame.
+        s.side_tabs = vec![SideTabKind::Overview];
+        s.active_side_tab = 0;
+        s.side_task_output = None;
+    }
+    let commands = render_element(&mut root, vec2f(1400.0, 1000.0), &app);
+    let texts = drawn_texts(&commands);
+    for expected in ["cargo build", "cargo test --lib"] {
+        assert_eq!(
+            texts.iter().filter(|text| *text == expected).count(),
+            1,
+            "exactly one general tab titled {expected:?}: {texts:?}"
+        );
+    }
+
+    // Clicking the test task's tab focuses its task detail in the side panel.
+    let tab = text_origin(&commands, "cargo test --lib").expect("the test task tab");
+    click(&mut root, &app, tab + vec2f(8.0, 6.0));
+    {
+        let s = state.borrow();
+        assert_eq!(s.active_side_tab_kind(), SideTabKind::TaskOutput);
+        assert_eq!(s.side_task_output.as_deref(), Some("task-test"));
+        assert!(s.right_sidebar_open, "the tab brings the panel forward");
+    }
+
+    // Closing the tab does not stop or delete the task: its record survives.
+    state.borrow_mut().close_topbar_task("task-build");
+    {
+        let s = state.borrow();
+        assert_eq!(
+            s.topbar_task_tabs
+                .iter()
+                .map(|tab| tab.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["task-test"],
+            "the closed tab is gone, the other stays"
+        );
+        let pane = s.active_pane_id;
+        let tasks = s.pane_background_tasks(pane);
+        assert!(
+            tasks.iter().any(|task| task.id == "task-build"),
+            "closing a tab never kills the task: {tasks:?}"
+        );
+    }
+
+    // Re-opening the closed task recreates exactly one tab.
+    state
+        .borrow_mut()
+        .open_side_task_output("task-build".to_string());
+    assert_eq!(
+        state
+            .borrow()
+            .topbar_task_tabs
+            .iter()
+            .filter(|tab| tab.id == "task-build")
+            .count(),
+        1,
+        "no duplicate tabs for the same task"
+    );
+}
+
+/// JA2: the general topbar's Terminals tab exists only while a terminal is
+/// open. Closing the last shell removes it; the task tabs are unaffected.
+#[test]
+fn the_general_terminals_tab_tracks_whether_a_terminal_is_open() {
+    let app = AppContext::default();
+    let (mut root, state, _dir) = app_root();
+    seed_active_conversation(&state);
+    state.borrow_mut().terminal.borrow_mut().sessions.clear();
+    {
+        let mut s = state.borrow_mut();
+        s.right_sidebar_open = false;
+        s.side_tabs = vec![SideTabKind::Overview];
+        s.active_side_tab = 0;
+        s.terminal.borrow_mut().sessions.clear();
+    }
+    let commands = render_element(&mut root, vec2f(1200.0, 900.0), &app);
+    assert!(
+        !drawn_texts(&commands)
+            .iter()
+            .any(|text| text == "Terminals"),
+        "no terminal open: no Terminals tab"
+    );
+
+    {
+        let mut s = state.borrow_mut();
+        let pane = s.active_pane_id;
+        s.terminal
+            .borrow_mut()
+            .sessions
+            .insert(pane, crate::terminal::TerminalSession::preview_screen("$ "));
+    }
+    let commands = render_element(&mut root, vec2f(1200.0, 900.0), &app);
+    let texts = drawn_texts(&commands);
+    assert_eq!(
+        texts.iter().filter(|text| *text == "Terminals").count(),
+        1,
+        "one terminal open: exactly one general Terminals tab: {texts:?}"
+    );
+
+    // Clicking it focuses the side panel's live terminal surface.
+    let tab = text_origin(&commands, "Terminals").expect("the Terminals tab");
+    click(&mut root, &app, tab + vec2f(3.0, 6.0));
+    {
+        let s = state.borrow();
+        assert_eq!(s.active_side_tab_kind(), SideTabKind::Terminal);
+        assert!(s.right_sidebar_open);
+    }
+
+    // Closing the last terminal removes the general tab even while the panel
+    // is open. The panel is moved to Overview here so the rail's own
+    // `Terminals` heading cannot stand in for the tab.
+    {
+        let mut s = state.borrow_mut();
+        s.terminal.borrow_mut().sessions.clear();
+        s.right_sidebar_open = false;
+        s.side_tabs = vec![SideTabKind::Overview];
+        s.active_side_tab = 0;
+    }
+    let commands = render_element(&mut root, vec2f(1200.0, 900.0), &app);
+    assert!(
+        !drawn_texts(&commands)
+            .iter()
+            .any(|text| text == "Terminals"),
+        "the last shell closed: the Terminals tab is gone"
+    );
+}

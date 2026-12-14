@@ -180,18 +180,24 @@ Every side-panel tab owns a content topbar under the general bar: Terminal
 toggle), Side Question (`New side question`), Files (path), Agent and Overview;
 Terminal and Task Output share the inner Terminals/Background Tasks rail with a
 full-height 1 px separator. The rail lists the panel's one attached terminal
-(`zsh`), then the Background Tasks that have run — finished and running, with
-status and time — and it deliberately carries no Artifacts or other Overview
-content; a task row opens that run's TASK DETAIL — no PTY or input, a pinned
-command/status header over a 1 px rule, the captured log scrolling beneath it,
-and a muted `Empty log` when the run produced nothing. The floating file panel
-is movable by its titlebar, resizes from the bottom-right grip, raises on click,
-and keeps its dock toggle.
+(`zsh`) and the Background Tasks that have run on the same minimal card
+anatomy: status icon + one-line command/title, with no `running`/`finished`
+word and no elapsed clock. It deliberately carries no Artifacts or other
+Overview content; a task row opens that run's TASK DETAIL — no PTY or input, a
+pinned command/status header over a 1 px rule, the captured log scrolling
+beneath it, and a muted `Empty log` when the run produced nothing. The general
+topbar itself gives every opened background task its own tab (named by its
+command/name; closing the tab only forgets the tab and never stops the task)
+and shows one `Terminals` tab only while at least one shell is open. The
+floating file panel is movable by its titlebar, resizes from the bottom-right
+grip, raises on click, and keeps its dock toggle.
 Previews: `side-terminal-*`, `side-task-output-*`,
 `terminal-side-{tasks,empty}-{dark,light}` (one terminal, no Artifacts, one
-completed + one running task, empty state),
+completed + one running task, empty state, minimal cards),
 `task-detail-{output,empty,long}-{dark,light}` (exact command + output, a timer
 with `Empty log`, and a long log scrolled under the pinned header),
+`topbar-task-tabs{,-no-terminal}-{dark,light}` (two task tabs plus the live
+Terminals tab and rail cards, then the same tabs with every shell closed),
 `side-question-*`, `side-origin-*`, `side-insert-chip-*`, `floating-file-*`,
 `floating-file-small-*`.
 The dedicated measured side-panel sheets are linked from `side-panels.md`.

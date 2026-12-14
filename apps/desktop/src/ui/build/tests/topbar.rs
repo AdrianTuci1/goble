@@ -1747,7 +1747,9 @@ fn the_general_terminals_tab_tracks_whether_a_terminal_is_open() {
     }
     let commands = render_element(&mut root, vec2f(1200.0, 900.0), &app);
     assert!(
-        !drawn_texts(&commands).iter().any(|text| text == "Terminals"),
+        !drawn_texts(&commands)
+            .iter()
+            .any(|text| text == "Terminals"),
         "no terminal open: no Terminals tab"
     );
 
@@ -1788,7 +1790,9 @@ fn the_general_terminals_tab_tracks_whether_a_terminal_is_open() {
     }
     let commands = render_element(&mut root, vec2f(1200.0, 900.0), &app);
     assert!(
-        !drawn_texts(&commands).iter().any(|text| text == "Terminals"),
+        !drawn_texts(&commands)
+            .iter()
+            .any(|text| text == "Terminals"),
         "the last shell closed: the Terminals tab is gone"
     );
 }

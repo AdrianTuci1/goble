@@ -225,7 +225,10 @@ fn build_scene(
             }
         }
 
-        if matches!(scene, Scene::TopbarTaskTabs | Scene::TopbarTaskTabsNoTerminal) {
+        if matches!(
+            scene,
+            Scene::TopbarTaskTabs | Scene::TopbarTaskTabsNoTerminal
+        ) {
             // Two opened tasks = two general-topbar tabs, each named after the
             // command that ran. One scene keeps the live terminal (and its
             // Terminals tab); the other closes it to show the tab disappear.

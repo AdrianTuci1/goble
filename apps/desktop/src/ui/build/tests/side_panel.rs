@@ -1866,8 +1866,8 @@ fn opening_terminal_repeatedly_keeps_one_terminal_and_no_duplicate_tabs() {
     let texts = drawn_texts(&commands);
     assert_eq!(
         texts.iter().filter(|text| *text == "Terminals").count(),
-        1,
-        "exactly one Terminals heading: {texts:?}"
+        2,
+        "the general-topbar Terminals tab and the rail's Terminals heading: {texts:?}"
     );
     assert!(
         !texts.iter().any(|text| text == "$ orphan"),
@@ -1875,10 +1875,10 @@ fn opening_terminal_repeatedly_keeps_one_terminal_and_no_duplicate_tabs() {
     );
 }
 
-/// IC: the terminal rail lists the tasks that have run, not only the ones in
-/// flight: one completed task keeps its name, status, time and output, and one
-/// running task keeps its live row. The rail carries no Artifacts section even
-/// when the conversation has a real artifact.
+/// IC + JA2: the terminal rail lists the tasks that have run, not only the ones
+/// in flight: one completed task and one running task keep their icon + name
+/// rows, with no `running`/`finished`/elapsed line. The rail carries no
+/// Artifacts section even when the conversation has a real artifact.
 #[test]
 fn terminal_rail_shows_completed_and_running_tasks_without_artifacts() {
     use crate::state::{Artifact, ArtifactSource, BackgroundTaskRecord};
@@ -1962,16 +1962,24 @@ fn terminal_rail_shows_completed_and_running_tasks_without_artifacts() {
             "Terminals",
             "Background Tasks",
             "Run cargo build",
-            "Completed · 3.2s",
             "Run cargo test --lib",
-            "Running · 1.0s",
         ] {
             assert!(
                 texts.iter().any(|text| text == expected),
                 "{theme_name}: the task rail draws {expected:?}: {texts:?}"
             );
         }
-        for absent in ["Artifacts", "Terminal rail design", "No background tasks"] {
+        // JA2: the cards are status icon + title only. No lifecycle word and
+        // no clock survives into the rail, in either theme.
+        for absent in [
+            "Artifacts",
+            "Terminal rail design",
+            "No background tasks",
+            "Completed · 3.2s",
+            "Running · 1.0s",
+            "Completed",
+            "Running",
+        ] {
             assert!(
                 !texts.iter().any(|text| text == absent),
                 "{theme_name}: the task rail does not draw {absent:?}: {texts:?}"
@@ -2459,4 +2467,69 @@ fn a_subagent_opens_its_robot_tab_and_the_overview_shows_its_status_circle() {
             .any(|text| text.contains("audit the migration")),
         "the robot tab is labelled with the child's title: {texts:?}"
     );
+}
+
+/// JA2: the side-panel Overview's task cards are icon + title only too — no
+/// `running`/`finished` word and no elapsed clock — in both themes.
+#[test]
+fn overview_task_cards_are_icon_plus_title_only_in_both_themes() {
+    use crate::state::BackgroundTaskRecord;
+    use goble_core::harness::ToolCallStatus;
+    use std::time::Duration;
+
+    for (theme_name, theme) in [
+        ("dark", goble_ui::theme::Theme::dark()),
+        ("light", goble_ui::theme::Theme::light()),
+    ] {
+        let app = AppContext {
+            theme,
+            ..AppContext::default()
+        };
+        let (mut root, state, _dir) = app_root_for(&app);
+        {
+            let mut s = state.borrow_mut();
+            s.right_sidebar_open = true;
+            s.side_tabs = vec![SideTabKind::Overview];
+            s.active_side_tab = 0;
+            let pane = s.active_pane_id;
+            let runtime = s.pane_runtime.entry(pane).or_default();
+            runtime.in_flight_tools.insert(
+                "task-running".to_string(),
+                goble_ui::elements::ToolCall {
+                    id: "task-running".to_string(),
+                    name: "Shell".to_string(),
+                    arguments: r#"{"command":"cargo test --lib"}"#.to_string(),
+                    status: ToolCallStatus::Running,
+                    result: None,
+                    diff: None,
+                },
+            );
+            runtime.in_flight_since.insert(
+                "task-running".to_string(),
+                std::time::Instant::now() - Duration::from_secs(1),
+            );
+            runtime.task_history.push(BackgroundTaskRecord {
+                id: "task-done".to_string(),
+                description: "Run cargo build".to_string(),
+                command: "cargo build".to_string(),
+                status: ToolCallStatus::Finished,
+                output: "Finished dev profile".to_string(),
+                elapsed: Some(Duration::from_millis(3200)),
+            });
+        }
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+        let texts = drawn_texts(&commands);
+        for expected in ["Run cargo build", "Run cargo test --lib"] {
+            assert!(
+                texts.iter().any(|text| text == expected),
+                "{theme_name}: the Overview task card draws {expected:?}: {texts:?}"
+            );
+        }
+        for absent in ["Completed", "Running", "Completed · 3.2s", "Running · 1.0s"] {
+            assert!(
+                !texts.iter().any(|text| text == absent),
+                "{theme_name}: the task card draws no {absent:?}: {texts:?}"
+            );
+        }
+    }
 }

@@ -276,6 +276,39 @@ pub enum SideTabAction {
     InsertSideQuestionIntoMain,
 }
 
+/// One open background-task tab in the general topbar. The id is the task's
+/// stable tool-call id and the title is the command/name captured when the tab
+/// was created, so the tab keeps its label when the task leaves the live map.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TopbarTaskTab {
+    pub id: String,
+    pub title: String,
+}
+
+impl TopbarTaskTab {
+    pub fn new(id: impl Into<String>, title: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+        }
+    }
+}
+
+/// What the general topbar's own tabs dispatch. They are separate from
+/// [`SideTabAction`]: a task tab focuses the side panel's task detail, while
+/// closing it only removes the tab and never stops the background task.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TopbarTabAction {
+    /// Focus the task's tab and its side-panel detail, creating the tab when
+    /// this task has never been opened.
+    SelectTask(String),
+    /// Close this task's topbar tab without touching the task itself.
+    CloseTask(String),
+    /// Focus the side panel's live terminal surface. The tab only exists while
+    /// at least one terminal is open, so this is never sent for a dead shell.
+    OpenTerminals,
+}
+
 /// A request to bring one message row into view in a mounted pane. The app
 /// owns it so the transcript can paint the row first and scroll it into view
 /// on the next frame, then report the reveal as spent.
@@ -1116,6 +1149,10 @@ pub struct UiState {
     /// The background task whose output the panel's Background Task Output tab
     /// shows. `None` asks the tab for the newest run.
     pub side_task_output: Option<String>,
+    /// The background-task tabs the general topbar keeps open, newest last. A
+    /// tab is created when its task is opened and removed only by its close X;
+    /// the task itself (its history and output) is never touched by a close.
+    pub topbar_task_tabs: Vec<TopbarTaskTab>,
     /// The pane + working directory a Review side tab shows. The tab reads the
     /// pane's own diff controls and `pane_diffs[pane]`, so opening Review does
     /// not split a diff pane into the layout.

@@ -318,6 +318,19 @@ impl BackgroundTaskRecord {
         self.status == ToolCallStatus::Running
     }
 
+    /// The one-line name every card and topbar tab gives the task: the exact
+    /// command when the call carried one, else the row's description, else
+    /// the generic fallback. Status and time are deliberately not part of it.
+    pub fn title(&self) -> &str {
+        if !self.command.trim().is_empty() {
+            return self.command.trim();
+        }
+        if !self.description.trim().is_empty() {
+            return self.description.trim();
+        }
+        "Background task"
+    }
+
     /// The status word the row states beside the name.
     pub fn status_label(&self) -> &'static str {
         match self.status {

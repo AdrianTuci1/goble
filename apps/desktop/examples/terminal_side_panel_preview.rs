@@ -8,8 +8,9 @@
 //! task records) and rasterize one frame at the panel's production split.
 //!
 //! Usage: cargo run -p goble-app --example terminal_side_panel_preview
-//! Output: docs/design/previews/terminal-side-{tasks,empty}-{dark,light}.png and
+//! Output: docs/design/previews/terminal-side-{tasks,empty}-{dark,light}.png,
 //!         docs/design/previews/task-detail-{output,empty,long}-{dark,light}.png
+//!         and docs/design/previews/topbar-task-tabs{,-no-terminal}-{dark,light}.png
 
 #[path = "../../../crates/goble-ui/examples/composer_preview/raster.rs"]
 mod raster;
@@ -43,16 +44,23 @@ enum Scene {
     TaskDetailEmpty,
     TaskDetailLong,
     Empty,
+    /// Two opened background tasks in the general topbar, the Terminals tab
+    /// while a shell is live, and the sidebar's minimal Terminals/task cards.
+    TopbarTaskTabs,
+    /// The same task tabs with every terminal closed: no Terminals tab.
+    TopbarTaskTabsNoTerminal,
 }
 
 impl Scene {
-    fn all() -> [Self; 5] {
+    fn all() -> [Self; 7] {
         [
             Self::Tasks,
             Self::TaskDetailOutput,
             Self::TaskDetailEmpty,
             Self::TaskDetailLong,
             Self::Empty,
+            Self::TopbarTaskTabs,
+            Self::TopbarTaskTabsNoTerminal,
         ]
     }
 
@@ -63,7 +71,15 @@ impl Scene {
             Self::TaskDetailEmpty => "task-detail-empty",
             Self::TaskDetailLong => "task-detail-long",
             Self::Empty => "terminal-side-empty",
+            Self::TopbarTaskTabs => "topbar-task-tabs",
+            Self::TopbarTaskTabsNoTerminal => "topbar-task-tabs-no-terminal",
         }
+    }
+
+    /// The terminal is live in every scene except the no-terminal topbar one,
+    /// which exists precisely to prove the general Terminals tab disappears.
+    fn opens_terminal(self) -> bool {
+        self != Self::TopbarTaskTabsNoTerminal
     }
 
     fn opens_detail(self) -> bool {
@@ -120,13 +136,18 @@ fn build_scene(
         s.set_active_pane_path(root_path.clone());
         s.ensure_pane_controls();
         let pane = s.active_pane_id;
-        // The one terminal session the panel attaches to.
+        // The one terminal session the panel attaches to. The no-terminal
+        // topbar scene clears it so the general Terminals tab is absent.
         s.pane_sessions.entry(pane).or_default().path = root_path;
-        s.terminal
-            .borrow_mut()
-            .sessions
-            .insert(pane, TerminalSession::preview_screen(terminal_screen()));
+        if scene.opens_terminal() {
+            s.terminal
+                .borrow_mut()
+                .sessions
+                .insert(pane, TerminalSession::preview_screen(terminal_screen()));
+        }
         s.side_tabs = match scene {
+            Scene::TopbarTaskTabs => vec![SideTabKind::Terminal],
+            Scene::TopbarTaskTabsNoTerminal => vec![SideTabKind::TaskOutput],
             scene if scene.opens_detail() => vec![SideTabKind::Terminal, SideTabKind::TaskOutput],
             _ => vec![SideTabKind::Terminal],
         };
@@ -204,6 +225,23 @@ fn build_scene(
             }
         }
 
+        if matches!(scene, Scene::TopbarTaskTabs | Scene::TopbarTaskTabsNoTerminal) {
+            // Two opened tasks = two general-topbar tabs, each named after the
+            // command that ran. One scene keeps the live terminal (and its
+            // Terminals tab); the other closes it to show the tab disappear.
+            s.open_side_task_output("task-done".to_string());
+            s.open_side_task_output("task-running".to_string());
+            if scene == Scene::TopbarTaskTabs {
+                s.side_tabs = vec![SideTabKind::Terminal];
+                s.active_side_tab = 0;
+                s.side_task_output = None;
+            } else {
+                s.side_tabs = vec![SideTabKind::TaskOutput];
+                s.active_side_tab = 0;
+                s.side_task_output = Some("task-done".to_string());
+            }
+        }
+
         // A real artifact exists in this conversation; the terminal panel must
         // not draw it. Overview owns it, not the terminal rail.
         let conversation = "terminal-preview".to_string();
@@ -225,7 +263,9 @@ fn build_scene(
                 message_id: None,
             }],
         );
-        s.ensure_side_terminal();
+        if scene.opens_terminal() {
+            s.ensure_side_terminal();
+        }
     }
     Ok((Box::new(view), state, store_dir, workspace))
 }

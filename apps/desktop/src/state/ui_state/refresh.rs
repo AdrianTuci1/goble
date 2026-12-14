@@ -73,9 +73,9 @@ impl UiState {
     /// neighbour takes over). The same tab is the only terminal surface: there
     /// is no separate general-topbar chip.
     ///
-    /// A tab restored from a saved panel is kept until the app has actually
-    /// seen a terminal open and then close, so a launch whose shells have not
-    /// started yet does not drop it on the first frame.
+    /// The strip is a direct function of the live terminals, not a history:
+    /// a stale tab from a saved panel, a test fixture or a shell that has
+    /// already started is kept only while [`Self::has_open_terminal`] is true.
     pub fn sync_terminal_side_tab(&mut self) {
         let open = self.has_open_terminal();
         if self.side_tabs.is_empty() {
@@ -86,16 +86,13 @@ impl UiState {
             if !self.side_tabs.contains(&super::SideTabKind::Terminal) {
                 self.side_tabs.push(super::SideTabKind::Terminal);
             }
-        } else if self.terminal_was_open {
-            if let Some(index) = self
-                .side_tabs
-                .iter()
-                .position(|kind| *kind == super::SideTabKind::Terminal)
-            {
-                self.close_side_tab(index);
-            }
+        } else if let Some(index) = self
+            .side_tabs
+            .iter()
+            .position(|kind| *kind == super::SideTabKind::Terminal)
+        {
+            self.close_side_tab(index);
         }
-        self.terminal_was_open = open;
         // Closing the last tab leaves the list empty; the panel always draws a
         // surface, so restore Overview before the snapshot reads the strip.
         self.ensure_side_tabs();
@@ -904,7 +901,6 @@ impl UiState {
             active_side_tab: 0,
             side_rail_open: true,
             side_terminal_pane: None,
-            terminal_was_open: false,
             side_task_output: None,
             topbar_task_tabs: Vec::new(),
             side_tab_add_menu_open: Rc::new(RefCell::new(false)),
@@ -1955,21 +1951,21 @@ mod tests {
         assert!(!state.has_open_terminal());
     }
 
-    /// A saved Terminal tab survives until the app has seen a terminal open and
-    /// close, so a launch that has not started its shells yet keeps the saved
-    /// panel instead of dropping the tab on the first frame.
+    /// The strip is an invariant, not a history: a Terminal tab left in a
+    /// saved panel (or a stale fixture) is removed on the first sync when no
+    /// terminal is actually open, and the selection falls back to Overview.
     #[test]
-    fn a_saved_terminal_tab_survives_the_first_sync_before_its_shell_starts() {
+    fn a_stale_terminal_tab_is_removed_when_no_shell_is_open() {
         let mut state = UiState::mock();
         state.side_tabs = vec![SideTabKind::Overview, SideTabKind::Terminal];
         state.active_side_tab = 1;
         state.sync_terminal_side_tab();
         assert_eq!(
             state.side_tabs,
-            vec![SideTabKind::Overview, SideTabKind::Terminal],
-            "the saved tab is kept until a real open/close cycle"
+            vec![SideTabKind::Overview],
+            "no live shell means no Terminal tab"
         );
-        assert_eq!(state.active_side_tab_kind(), SideTabKind::Terminal);
+        assert_eq!(state.active_side_tab_kind(), SideTabKind::Overview);
     }
 
     /// 1611: a file opened from the transcript replaces the generic Files tab

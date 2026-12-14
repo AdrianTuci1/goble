@@ -14,6 +14,11 @@ fn automations_opens_a_real_task_popover_and_rows_lose_the_harness_mark() {
         s.right_sidebar_open = true;
         s.side_tabs = vec![crate::state::SideTabKind::Terminal];
         s.active_side_tab = 0;
+        let pane = s.active_pane_id;
+        s.terminal
+            .borrow_mut()
+            .sessions
+            .insert(pane, crate::terminal::TerminalSession::preview_screen("$ "));
         s.crons = vec![crate::ui::CronEntry::new(
             "auto-1",
             "Nightly audit",

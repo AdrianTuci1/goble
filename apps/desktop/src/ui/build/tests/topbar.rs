@@ -1286,6 +1286,11 @@ fn the_maximized_panel_topbar_hides_the_panel_one_title() {
         s.side_panel_maximized = true;
         s.side_tabs = vec![crate::state::SideTabKind::Terminal];
         s.active_side_tab = 0;
+        let pane = s.active_pane_id;
+        s.terminal
+            .borrow_mut()
+            .sessions
+            .insert(pane, crate::terminal::TerminalSession::preview_screen("$ "));
     }
     let commands = render_element(&mut root, vec2f(1600.0, 1000.0), &app);
     let topbar: Vec<&str> = commands

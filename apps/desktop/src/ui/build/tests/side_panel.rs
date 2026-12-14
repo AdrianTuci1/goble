@@ -18,6 +18,11 @@ fn every_side_tab_chip_centre_switches_the_active_tab() {
         s.right_sidebar_open = true;
         s.side_tabs = kinds.to_vec();
         s.active_side_tab = 0;
+        let pane = s.active_pane_id;
+        s.terminal
+            .borrow_mut()
+            .sessions
+            .insert(pane, crate::terminal::TerminalSession::preview_screen("$ "));
     }
     let wide = vec2f(1600.0, 1000.0);
     for (index, kind) in kinds.iter().enumerate().skip(1) {
@@ -72,6 +77,11 @@ fn a_scrolled_strip_chip_click_selects_through_the_scroll_offset() {
             SideTabKind::Browser,
         ];
         s.active_side_tab = 0;
+        let pane = s.active_pane_id;
+        s.terminal
+            .borrow_mut()
+            .sessions
+            .insert(pane, crate::terminal::TerminalSession::preview_screen("$ "));
     }
     let size = window();
     let commands = render_element(&mut root, size, &app);
@@ -141,6 +151,11 @@ fn a_chip_close_click_closes_the_tab_without_selecting_it() {
             SideTabKind::Files,
         ];
         s.active_side_tab = 0;
+        let pane = s.active_pane_id;
+        s.terminal
+            .borrow_mut()
+            .sessions
+            .insert(pane, crate::terminal::TerminalSession::preview_screen("$ "));
     }
     let size = vec2f(1200.0, 1400.0);
     let commands = render_element(&mut root, size, &app);
@@ -199,6 +214,11 @@ fn a_closeable_chip_centre_selects_and_does_not_close() {
             SideTabKind::Files,
         ];
         s.active_side_tab = 0;
+        let pane = s.active_pane_id;
+        s.terminal
+            .borrow_mut()
+            .sessions
+            .insert(pane, crate::terminal::TerminalSession::preview_screen("$ "));
     }
     let size = vec2f(1200.0, 1400.0);
     let commands = render_element(&mut root, size, &app);
@@ -489,6 +509,11 @@ fn the_add_button_is_pinned_beside_the_scrolling_chips() {
         s.right_sidebar_open = true;
         s.add_side_tab(SideTabKind::Terminal);
         s.add_side_tab(SideTabKind::Agent);
+        let pane = s.active_pane_id;
+        s.terminal
+            .borrow_mut()
+            .sessions
+            .insert(pane, crate::terminal::TerminalSession::preview_screen("$ "));
     }
     let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
     let icon_x = |name: &str| -> Option<f32> {
@@ -747,6 +772,11 @@ fn side_tab_chips_switch_the_panel_with_real_clicks() {
             crate::state::SideTabKind::TaskOutput,
         ];
         s.active_side_tab = 4;
+        let pane = s.active_pane_id;
+        s.terminal
+            .borrow_mut()
+            .sessions
+            .insert(pane, crate::terminal::TerminalSession::preview_screen("$ "));
     }
     for (label, kind) in [
         ("Side Question", crate::state::SideTabKind::Agent),
@@ -790,6 +820,11 @@ fn plus_opens_the_in_panel_add_tab_surface() {
         ];
         s.active_side_tab = 1;
         *s.side_tab_add_menu_open.borrow_mut() = false;
+        let pane = s.active_pane_id;
+        s.terminal
+            .borrow_mut()
+            .sessions
+            .insert(pane, crate::terminal::TerminalSession::preview_screen("$ "));
     }
     let commands = render_element(&mut root, vec2f(1600.0, 1000.0), &app);
     let plus = commands

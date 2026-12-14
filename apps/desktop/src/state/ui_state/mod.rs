@@ -1143,11 +1143,6 @@ pub struct UiState {
     /// re-opens, so focusing Terminal never attaches a second shell. An
     /// explicit New Terminal adds another pane; this stays the panel's own.
     pub side_terminal_pane: Option<u64>,
-    /// Whether a terminal was open the last time the strip synced. The
-    /// side-panel `Terminal` tab is added while a terminal lives and removed
-    /// when the last one closes; this remembers the previous frame so a saved
-    /// tab is not dropped before its shell has started.
-    pub terminal_was_open: bool,
     /// The background task whose output the panel's Background Task Output tab
     /// shows. `None` asks the tab for the newest run.
     pub side_task_output: Option<String>,

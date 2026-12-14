@@ -146,10 +146,10 @@ fn topbar_tabs_scroll() -> Rc<RefCell<ScrollState>> {
 }
 
 /// The general topbar's own task tab strip. Each background task the user
-/// opened owns one tab here (its command/name); terminals never get a tab, so
-/// the strip carries only opened background tasks. The tabs are independent of
-/// the side panel's chip strip: selecting one brings its side-panel surface
-/// forward, and closing a task tab never stops the task.
+/// opened owns one tab here (its command/name); a terminal never gets a chip
+/// here — its tab lives in the side panel's own strip. The tabs are independent
+/// of that strip: selecting one brings its side-panel surface forward, and
+/// closing a task tab never stops the task.
 fn topbar_task_mark(state: &UiSnapshot, id: &str) -> StatusMarkKind {
     let task = state
         .pane_background_tasks
@@ -226,7 +226,8 @@ fn topbar_task_tab_chip(
 }
 
 /// The general tab strip, or `None` when there is nothing to show. Task tabs
-/// come in open order; there is no terminals chip, only the opened tasks.
+/// come in open order; the terminal's chip belongs to the side-panel strip,
+/// never to this one.
 fn build_general_topbar_tabs(
     app: &AppContext,
     state: &UiSnapshot,

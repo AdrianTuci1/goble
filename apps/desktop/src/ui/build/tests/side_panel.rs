@@ -1879,6 +1879,15 @@ fn opening_terminal_repeatedly_keeps_one_terminal_and_no_duplicate_tabs() {
         "the Terminals heading stays below the general topbar: {texts:?}"
     );
     assert!(
+        commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawText { text, origin, .. }
+                if text == "Terminal" && origin.y < crate::ui::chrome::CHROME_HEIGHT
+        )),
+        "the live shell owns a Terminal chip in the side-panel topbar, not a \
+         Terminals chip beside the main title: {texts:?}"
+    );
+    assert!(
         !texts.iter().any(|text| text == "$ orphan"),
         "a session outside the pane tree is not a rail row: {texts:?}"
     );

@@ -50,6 +50,57 @@ impl UiState {
         self.prune_preview_tabs();
     }
 
+    /// Whether at least one terminal is open: a live shell session or an
+    /// explicit terminal leaf in any space. The side-panel `Terminal` tab is
+    /// driven by this, so opening a terminal adds the tab and closing the last
+    /// one removes it, whatever path performed the open or close.
+    pub fn has_open_terminal(&self) -> bool {
+        if !self.terminal.borrow().sessions.is_empty() {
+            return true;
+        }
+        self.spaces.iter().any(|space| {
+            let mut leaves = Vec::new();
+            collect_leaf_pane_ids(&space.root, &mut leaves);
+            leaves
+                .into_iter()
+                .any(|id| space.root.leaf_kind(id) == Some(&PaneKind::Terminal))
+        })
+    }
+
+    /// Keep the side-panel strip in step with the live terminals. Opening a
+    /// terminal appends the panel's `Terminal` tab without stealing the
+    /// current selection; closing the last terminal closes that tab (and its
+    /// neighbour takes over). The same tab is the only terminal surface: there
+    /// is no separate general-topbar chip.
+    ///
+    /// A tab restored from a saved panel is kept until the app has actually
+    /// seen a terminal open and then close, so a launch whose shells have not
+    /// started yet does not drop it on the first frame.
+    pub fn sync_terminal_side_tab(&mut self) {
+        let open = self.has_open_terminal();
+        if self.side_tabs.is_empty() {
+            self.side_tabs.push(super::SideTabKind::Overview);
+            self.active_side_tab = 0;
+        }
+        if open {
+            if !self.side_tabs.contains(&super::SideTabKind::Terminal) {
+                self.side_tabs.push(super::SideTabKind::Terminal);
+            }
+        } else if self.terminal_was_open {
+            if let Some(index) = self
+                .side_tabs
+                .iter()
+                .position(|kind| *kind == super::SideTabKind::Terminal)
+            {
+                self.close_side_tab(index);
+            }
+        }
+        self.terminal_was_open = open;
+        // Closing the last tab leaves the list empty; the panel always draws a
+        // surface, so restore Overview before the snapshot reads the strip.
+        self.ensure_side_tabs();
+    }
+
     /// The terminal pane the side panel's Terminal tab is attached to.
     ///
     /// The panel attaches to a terminal that already exists instead of
@@ -853,6 +904,7 @@ impl UiState {
             active_side_tab: 0,
             side_rail_open: true,
             side_terminal_pane: None,
+            terminal_was_open: false,
             side_task_output: None,
             topbar_task_tabs: Vec::new(),
             side_tab_add_menu_open: Rc::new(RefCell::new(false)),
@@ -1848,6 +1900,77 @@ fn sessions_for_chats(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// JA2 revised: the side panel's Terminal tab is tied to the live shells.
+    /// Opening one appends it without stealing the current tab, a second sync
+    /// never duplicates it, and closing the last shell removes it.
+    #[test]
+    fn the_side_terminal_tab_tracks_live_shells() {
+        let mut state = UiState::mock();
+        state.side_tabs = vec![SideTabKind::Overview];
+        state.active_side_tab = 0;
+        assert!(!state.has_open_terminal());
+
+        state.sync_terminal_side_tab();
+        assert_eq!(state.side_tabs, vec![SideTabKind::Overview]);
+        assert_eq!(state.active_side_tab_kind(), SideTabKind::Overview);
+
+        let pane = state.active_pane_id;
+        state
+            .terminal
+            .borrow_mut()
+            .sessions
+            .insert(pane, crate::terminal::TerminalSession::preview_screen("$ "));
+        state.sync_terminal_side_tab();
+        assert_eq!(
+            state.side_tabs,
+            vec![SideTabKind::Overview, SideTabKind::Terminal],
+            "opening a shell adds the panel's Terminal tab"
+        );
+        assert_eq!(
+            state.active_side_tab_kind(),
+            SideTabKind::Overview,
+            "adding the terminal tab does not steal the selection"
+        );
+        assert!(state.has_open_terminal());
+
+        state.sync_terminal_side_tab();
+        assert_eq!(
+            state
+                .side_tabs
+                .iter()
+                .filter(|kind| **kind == SideTabKind::Terminal)
+                .count(),
+            1,
+            "a second frame never duplicates the tab"
+        );
+
+        state.terminal.borrow_mut().sessions.clear();
+        state.sync_terminal_side_tab();
+        assert_eq!(
+            state.side_tabs,
+            vec![SideTabKind::Overview],
+            "closing the last shell removes the terminal tab"
+        );
+        assert!(!state.has_open_terminal());
+    }
+
+    /// A saved Terminal tab survives until the app has seen a terminal open and
+    /// close, so a launch that has not started its shells yet keeps the saved
+    /// panel instead of dropping the tab on the first frame.
+    #[test]
+    fn a_saved_terminal_tab_survives_the_first_sync_before_its_shell_starts() {
+        let mut state = UiState::mock();
+        state.side_tabs = vec![SideTabKind::Overview, SideTabKind::Terminal];
+        state.active_side_tab = 1;
+        state.sync_terminal_side_tab();
+        assert_eq!(
+            state.side_tabs,
+            vec![SideTabKind::Overview, SideTabKind::Terminal],
+            "the saved tab is kept until a real open/close cycle"
+        );
+        assert_eq!(state.active_side_tab_kind(), SideTabKind::Terminal);
+    }
 
     /// 1611: a file opened from the transcript replaces the generic Files tab
     /// with the file's own tab; a second file from chat updates that tab and

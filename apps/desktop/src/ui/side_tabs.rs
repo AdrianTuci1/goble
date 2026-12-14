@@ -141,13 +141,18 @@ pub fn build_tab_strip(
         } else {
             (None, None)
         };
+        // A terminal's tab lives exactly as long as a terminal does: closing
+        // the last shell removes it, and an X while the shell is still running
+        // would only be re-added on the next frame. Every other tab keeps its
+        // hover close control.
+        let closeable = *kind != SideTabKind::Terminal;
         let chip = SideTabChip::new(
             app,
             *kind,
             label,
             favicon,
             selected,
-            true,
+            closeable,
             move || (on_select.borrow_mut())(SideTabAction::Select(index)),
             move || (on_close.borrow_mut())(SideTabAction::Close(index)),
         )

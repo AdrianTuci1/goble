@@ -132,6 +132,11 @@ impl RootView {
         // The side panel always has a tab surface to draw: the strip is never
         // empty and its selected index is always one of its tabs.
         self.state.borrow_mut().ensure_side_tabs();
+        // The side-panel strip follows the live terminals: opening one adds
+        // its `Terminal` tab, closing the last one removes it. This runs
+        // before the snapshot, so every open/close path (pane, space, rail or
+        // dock) is reflected in the same frame without a general-topbar chip.
+        self.state.borrow_mut().sync_terminal_side_tab();
         // Native preview decoders run on their own threads: fold their decoded
         // pixels, metadata and playback events into the tab state before the
         // snapshot is taken, so the frame draws the newest result.

@@ -188,19 +188,21 @@ pinned command/status header over a 1 px rule, the captured log scrolling
 beneath it, and a muted `Empty log` when the run produced nothing. The general
 topbar itself gives every opened background task its own tab (named by its
 command/name; closing the tab only forgets the tab and never stops the task)
-and carries the conversation title plus those task tabs only: terminals never
-get a topbar chip. A terminal is reached through the side panel's Terminal tab
-(and its rail), and opening or closing one neither adds nor removes a tab. The
-floating file panel is movable by its titlebar, resizes from the bottom-right
-grip, raises on click, and keeps its dock toggle.
+and carries the conversation title plus those task tabs only: a terminal never
+gets a chip there. The terminal lives in the SIDE-PANEL topbar instead: its
+`Terminal` tab is added when a shell opens and removed when the last one
+closes (the inner rail keeps the live terminal and Background Tasks cards).
+The floating file panel is movable by its titlebar, resizes from the
+bottom-right grip, raises on click, and keeps its dock toggle.
 Previews: `side-terminal-*`, `side-task-output-*`,
 `terminal-side-{tasks,empty}-{dark,light}` (one terminal, no Artifacts, one
 completed + one running task, empty state, minimal cards),
 `task-detail-{output,empty,long}-{dark,light}` (exact command + output, a timer
 with `Empty log`, and a long log scrolled under the pinned header),
-`topbar-task-tabs{,-no-terminal}-{dark,light}` (two task tabs with a live
-shell in the side panel's Terminal tab, then the same tabs with every shell
-closed; neither general topbar carries a Terminals chip),
+`topbar-task-tabs{,-no-terminal}-{dark,light}` (two general task tabs with a
+live shell in the side panel's Terminal tab, then the same task tabs with every
+shell closed; the Terminal chip is in the side-panel topbar and disappears with
+the last shell, while the general topbar never carries a Terminals chip),
 `side-question-*`, `side-origin-*`, `side-insert-chip-*`, `floating-file-*`,
 `floating-file-small-*`.
 The dedicated measured side-panel sheets are linked from `side-panels.md`.

@@ -128,10 +128,91 @@ impl UiState {
         self.ensure_side_terminal();
     }
 
-    /// Show `task_id`'s output in the Background Task Output tab.
+    /// Show `task_id`'s output in the Background Task Output tab and focus (or
+    /// create) its OWN general-topbar tab. One tab per task id: opening the
+    /// same task twice focuses the existing tab instead of stacking a
+    /// duplicate. The panel is brought forward when it was collapsed.
     pub fn open_side_task_output(&mut self, task_id: String) {
+        self.open_topbar_task(task_id);
+    }
+
+    /// The task record's one-line title from any pane's background list, used
+    /// when the tab is created. A task that is no longer listed keeps the
+    /// title it already had.
+    fn topbar_task_title(&self, task_id: &str) -> String {
+        let pane_ids: Vec<u64> = self.pane_runtime.keys().copied().collect();
+        for pane_id in pane_ids {
+            if let Some(task) = self
+                .pane_background_tasks(pane_id)
+                .into_iter()
+                .find(|task| task.id == task_id)
+            {
+                return task.title().to_string();
+            }
+        }
+        "Background task".to_string()
+    }
+
+    /// Open the general topbar's task tab for `task_id`: create it when the
+    /// task has no tab yet, focus it, and bring its side-panel detail forward.
+    /// Closing the tab later only forgets the tab; nothing here stops the work.
+    pub fn focus_topbar_task(&mut self, task_id: String) {
+        let title = self.topbar_task_title(&task_id);
+        match self
+            .topbar_task_tabs
+            .iter_mut()
+            .find(|tab| tab.id == task_id)
+        {
+            Some(tab) => tab.title = title,
+            None => self
+                .topbar_task_tabs
+                .push(super::TopbarTaskTab::new(task_id.clone(), title)),
+        }
         self.side_task_output = Some(task_id);
         self.add_side_tab(SideTabKind::TaskOutput);
+        self.right_sidebar_open = true;
+        self.start_side_panel_animation();
+    }
+
+    /// Compatibility name used by the existing task cards/rail.
+    pub fn open_topbar_task(&mut self, task_id: String) {
+        self.focus_topbar_task(task_id);
+    }
+
+    /// Close a task's general-topbar tab. The task keeps running and its
+    /// history/output stay intact; opening it again recreates the tab.
+    pub fn close_topbar_task(&mut self, task_id: &str) {
+        self.topbar_task_tabs.retain(|tab| tab.id != task_id);
+    }
+
+    /// Focus the general topbar's Terminals tab: show the side panel's live
+    /// terminal surface, starting the panel's one attached shell only when no
+    /// session exists yet.
+    pub fn focus_topbar_terminals(&mut self) {
+        self.add_side_tab(SideTabKind::Terminal);
+        self.ensure_side_terminal();
+        self.right_sidebar_open = true;
+        self.start_side_panel_animation();
+    }
+
+    /// Whether at least one terminal is open: a live shell session or an
+    /// explicit terminal leaf in the active space. This is the general topbar
+    /// Terminals tab's only visibility rule, so closing the last terminal
+    /// removes the tab.
+    pub fn has_open_terminal(&self) -> bool {
+        if !self.terminal.borrow().sessions.is_empty() {
+            return true;
+        }
+        if !self.terminal.borrow().agent_sessions.is_empty() {
+            return true;
+        }
+        self.spaces.iter().any(|space| {
+            let mut leaves = Vec::new();
+            collect_leaf_pane_ids(&space.root, &mut leaves);
+            leaves
+                .into_iter()
+                .any(|id| space.root.leaf_kind(id) == Some(&PaneKind::Terminal))
+        })
     }
 
     /// The tab the side panel is showing. Overview is the fallback, so the
@@ -808,6 +889,7 @@ impl UiState {
             side_rail_open: true,
             side_terminal_pane: None,
             side_task_output: None,
+            topbar_task_tabs: Vec::new(),
             side_tab_add_menu_open: Rc::new(RefCell::new(false)),
             side_swipe_accum: Rc::new(RefCell::new(0.0)),
             send_immediately: false,

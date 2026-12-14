@@ -30,7 +30,8 @@ use super::prompt::{
 use crate::media::MediaState;
 use crate::state::{
     default_pane_path, home_workspace_path, routing_to_str, DiffGitResult, InboxKind,
-    MediaPreviewAction, SideTabAction, SideTabKind, SpaceMenu, SpacePressRun, UiState,
+    MediaPreviewAction, SideTabAction, SideTabKind, SpaceMenu, SpacePressRun, TopbarTabAction,
+    UiState,
     MULTI_CLICK_INTERVAL_MS, NEW_CONVERSATION_TITLE,
 };
 use crate::terminal::{classify_input, InputClass};
@@ -173,6 +174,7 @@ pub fn make_actions(
         on_close_settings_overlay: shell.on_close_settings_overlay,
         on_toggle_side_panel_maximized: shell.on_toggle_side_panel_maximized,
         on_side_tab: shell.on_side_tab,
+        on_topbar_tab: shell.on_topbar_tab,
         settings: shell.settings,
         on_toggle_sidebar: panels.on_toggle_sidebar,
         on_nav_back: panels.on_nav_back,

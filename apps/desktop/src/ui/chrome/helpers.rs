@@ -434,14 +434,23 @@ pub(super) fn side_tasks_rail(
         };
         let on_select = actions.on_side_tab.clone();
         let select_id = *id;
-        let mut row = Flex::row()
+        // The terminal card is the background-task card's anatomy: its icon,
+        // then the one-line title, with no `running`/elapsed line under it.
+        let mut content = Flex::row()
             .with_main_axis_size(MainAxisSize::Max)
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(SIDEBAR_LABEL_GAP)
+            .with_child(
+                Icon::new("terminal-square")
+                    .with_size(16.0)
+                    .with_theme_color(ColorToken::Muted, app)
+                    .finish(),
+            )
             .with_child(
                 Expanded::new(
                     Text::new(title)
-                        .with_font_family(FontFamily::Mono)
-                        .with_font_size(12.0)
+                        .with_font_size(SIDEBAR_TITLE_SIZE)
+                        .with_line_height(SIDEBAR_TITLE_LINE / SIDEBAR_TITLE_SIZE)
                         .with_theme_color(ColorToken::Text, app)
                         .with_max_lines(1)
                         .finish(),
@@ -455,7 +464,7 @@ pub(super) fn side_tasks_rail(
             let on_close = actions.on_close_pane.clone();
             let on_select_close = actions.on_pane_activate.clone();
             let close_id = *id;
-            row = row.with_child(
+            content = content.with_child(
                 Tooltip::new(
                     TopbarButton::new(
                         Icon::new("x")
@@ -475,18 +484,11 @@ pub(super) fn side_tasks_rail(
                 .finish(),
             );
         }
-        column = column.with_child(
-            HoverRow::new(
-                Container::new(row.finish())
-                    .with_padding(EdgeInsets::new(4.0, 8.0, 4.0, 4.0))
-                    .finish(),
-            )
-            .with_selected(*id == state.side_terminal_pane)
-            .with_on_click(move || {
-                (on_select.borrow_mut())(SideTabAction::SelectTerminal(select_id))
-            })
-            .finish(),
-        );
+        column = column.with_child(overview_card_row(
+            content.finish(),
+            *id == state.side_terminal_pane,
+            move || (on_select.borrow_mut())(SideTabAction::SelectTerminal(select_id)),
+        ));
     }
     // IC: the rail lists only the terminals and the background tasks that have
     // run. It deliberately has no Artifacts (or any other Overview) section.
@@ -523,25 +525,18 @@ pub(super) fn side_tasks_rail(
                     task.status == goble_core::harness::ToolCallStatus::Error,
                 ),
             );
-            let meta = match task.elapsed {
-                Some(elapsed) => format!(
-                    "{} · {}",
-                    task.status_label(),
-                    goble_ui::elements::chat_content::format_elapsed(elapsed)
-                ),
-                None => task.status_label().to_string(),
-            };
+            // Cards keep the task's descriptive row name; only the general
+            // topbar tab uses the exact command line.
             let label = if task.description.trim().is_empty() {
-                "Background task".to_string()
+                task.title().to_string()
             } else {
                 task.description.clone()
             };
             let on_side = on_side.clone();
             let id = task.id.clone();
             let selected = state.side_task_output.as_deref() == Some(task.id.as_str());
-            // The name gets its own line so the 188 pt rail never truncates it
-            // merely to make room for the status/time; the second line states
-            // status and time. The reference's muted row anatomy is kept.
+            // The card is status icon + title only: no `running`, no
+            // `finished`, no elapsed seconds and no second line.
             let content = Flex::row()
                 .with_main_axis_size(MainAxisSize::Max)
                 .with_cross_axis_alignment(CrossAxisAlignment::Center)
@@ -549,24 +544,11 @@ pub(super) fn side_tasks_rail(
                 .with_child(mark.with_size(SIDEBAR_LEADING_SLOT_W).finish())
                 .with_child(
                     Expanded::new(
-                        Flex::column()
-                            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-                            .with_spacing(1.0)
-                            .with_child(
-                                Text::new(label)
-                                    .with_font_size(12.0)
-                                    .with_theme_color(ColorToken::Text, app)
-                                    .with_max_lines(1)
-                                    .finish(),
-                            )
-                            .with_child(
-                                Text::new(meta)
-                                    .with_font_size(SIDEBAR_MUTED_SIZE)
-                                    .with_line_height(SIDEBAR_MUTED_LINE / SIDEBAR_MUTED_SIZE)
-                                    .with_theme_color(ColorToken::Muted, app)
-                                    .with_max_lines(1)
-                                    .finish(),
-                            )
+                        Text::new(label)
+                            .with_font_size(SIDEBAR_TITLE_SIZE)
+                            .with_line_height(SIDEBAR_TITLE_LINE / SIDEBAR_TITLE_SIZE)
+                            .with_theme_color(ColorToken::Text, app)
+                            .with_max_lines(1)
                             .finish(),
                     )
                     .finish(),

@@ -182,8 +182,11 @@ Terminal and Task Output share the inner Terminals/Background Tasks rail with a
 full-height 1 px separator. The rail lists the panel's one attached terminal
 (`zsh`) and the Background Tasks that have run on the same minimal card
 anatomy: status icon + one-line command/title, with no `running`/`finished`
-word and no elapsed clock. It deliberately carries no Artifacts or other
-Overview content; a task row opens that run's TASK DETAIL — no PTY or input, a
+word and no elapsed clock. Both rail headings use the same muted section-header
+component and count chip on one left edge and card rhythm (`Terminals` matches
+`Background Tasks` in size, weight, colour, padding and header height). It
+deliberately carries no Artifacts or other Overview content; a task row opens
+that run's TASK DETAIL — no PTY or input, a
 pinned command/status header over a 1 px rule, the captured log scrolling
 beneath it, and a muted `Empty log` when the run produced nothing. The general
 topbar itself gives every opened background task its own tab (named by its

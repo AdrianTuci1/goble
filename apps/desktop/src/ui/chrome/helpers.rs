@@ -406,18 +406,20 @@ pub(super) fn side_tasks_rail(
         }
     })
     .finish();
-    let header = Flex::row()
-        .with_main_axis_size(MainAxisSize::Max)
-        .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_child(muted_line(app, "Terminals"))
-        .with_child(Spacer::new().finish())
-        .with_child(prev_button)
-        .with_child(next_button)
-        .finish();
-    let mut column = Flex::column()
-        .with_main_axis_size(MainAxisSize::Max)
+    let header = rail_section_heading(
+        Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_child(section_header(app, "Terminals", terminal_ids.len()))
+            .with_child(Spacer::new().finish())
+            .with_child(prev_button)
+            .with_child(next_button)
+            .finish(),
+    );
+    let mut terminals = Flex::column()
+        .with_main_axis_size(MainAxisSize::Min)
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .with_spacing(1.0)
+        .with_spacing(SIDEBAR_ROW_GAP)
         .with_child(header);
     let leaf_ids = active_terminal_leaf_ids(state);
     for id in &terminal_ids {
@@ -484,7 +486,7 @@ pub(super) fn side_tasks_rail(
                 .finish(),
             );
         }
-        column = column.with_child(overview_card_row(
+        terminals = terminals.with_child(overview_card_row(
             content.finish(),
             *id == state.side_terminal_pane,
             move || (on_select.borrow_mut())(SideTabAction::SelectTerminal(select_id)),
@@ -501,11 +503,11 @@ pub(super) fn side_tasks_rail(
         .with_main_axis_size(MainAxisSize::Min)
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
         .with_spacing(SIDEBAR_ROW_GAP)
-        .with_child(
-            Container::new(section_header(app, "Background Tasks", tasks.len()))
-                .with_padding(EdgeInsets::new(12.0, 8.0, 4.0, 2.0))
-                .finish(),
-        );
+        .with_child(rail_section_heading(section_header(
+            app,
+            "Background Tasks",
+            tasks.len(),
+        )));
     if tasks.is_empty() {
         // IC: an honest empty state when nothing has run, instead of an empty
         // section that looks like a rendering failure.
@@ -559,7 +561,12 @@ pub(super) fn side_tasks_rail(
             }));
         }
     }
-    column = column.with_child(body.finish());
+    let column = Flex::column()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .with_spacing(1.0)
+        .with_child(terminals.finish())
+        .with_child(body.finish());
     let scroll = Scrollable::new(column.finish(), Axis::Vertical).finish();
     let rail = Flex::column()
         .with_main_axis_size(MainAxisSize::Max)
@@ -846,6 +853,15 @@ pub(super) fn overview_section_see_all(
         ),
     )
     .finish()
+}
+
+/// JH: one padded wrapper for every heading in the terminal rail, so the
+/// Terminals and Background Tasks titles share the same left edge, header
+/// height and count-chip treatment instead of growing separate styles.
+fn rail_section_heading(content: Box<dyn Element>) -> Box<dyn Element> {
+    Container::new(content)
+        .with_padding(EdgeInsets::new(12.0, 8.0, 4.0, 2.0))
+        .finish()
 }
 
 /// HK: a section heading is muted at rest and normal ink only while its own

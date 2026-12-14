@@ -2091,6 +2091,196 @@ fn terminal_rail_shows_completed_and_running_tasks_without_artifacts() {
     }
 }
 
+/// JH (2013-2015): the terminal rail's Terminals heading is the same
+/// `section_header` component as Background Tasks — same muted 14pt title,
+/// same count chip, same left edge and header height — and its card list
+/// starts at the same gap below the heading; dark and light.
+#[test]
+fn terminal_rail_headings_share_the_same_header_and_grid() {
+    use crate::state::BackgroundTaskRecord;
+    use goble_core::harness::ToolCallStatus;
+    use goble_ui::elements::conversation_list_item::{SIDEBAR_MUTED_SIZE, SIDEBAR_TITLE_SIZE};
+
+    for (theme_name, theme) in [
+        ("dark", goble_ui::theme::Theme::dark()),
+        ("light", goble_ui::theme::Theme::light()),
+    ] {
+        let app = AppContext {
+            theme,
+            ..AppContext::default()
+        };
+        let (mut root, state, _dir) = app_root_for(&app);
+        {
+            let mut s = state.borrow_mut();
+            s.right_sidebar_open = true;
+            s.side_rail_open = true;
+            s.side_tabs = vec![SideTabKind::Terminal];
+            s.active_side_tab = 0;
+            s.side_task_output = None;
+            let pane = s.active_pane_id;
+            s.terminal
+                .borrow_mut()
+                .sessions
+                .insert(pane, crate::terminal::TerminalSession::preview_screen("$ "));
+            s.ensure_side_terminal();
+            let runtime = s.pane_runtime.entry(pane).or_default();
+            for (id, description, command) in [
+                ("jh-task-build", "Run cargo build", "cargo build"),
+                ("jh-task-test", "Run cargo test", "cargo test"),
+            ] {
+                runtime.task_history.push(BackgroundTaskRecord {
+                    id: id.to_string(),
+                    description: description.to_string(),
+                    command: command.to_string(),
+                    status: ToolCallStatus::Finished,
+                    output: String::new(),
+                    elapsed: None,
+                });
+            }
+        }
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+        let heading = |label: &str| {
+            commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText {
+                        text,
+                        origin,
+                        font_size,
+                        color,
+                        line_height,
+                        font_weight,
+                        font_family,
+                        font_italic,
+                        ..
+                    } if text == label => Some((
+                        *origin,
+                        *font_size,
+                        *color,
+                        *line_height,
+                        *font_weight,
+                        *font_family,
+                        *font_italic,
+                    )),
+                    _ => None,
+                })
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{theme_name}: {label:?} heading is drawn: {:?}",
+                        drawn_texts(&commands)
+                    )
+                })
+        };
+        let terminals = heading("Terminals");
+        let tasks = heading("Background Tasks");
+        assert_eq!(
+            terminals.1, SIDEBAR_TITLE_SIZE,
+            "{theme_name}: Terminals uses the section-header title size"
+        );
+        assert_eq!(
+            tasks.1, terminals.1,
+            "{theme_name}: both headings share the section-header title size"
+        );
+        assert_eq!(
+            terminals.3, tasks.3,
+            "{theme_name}: both headings share the section-header line height"
+        );
+        assert_eq!(
+            terminals.4, tasks.4,
+            "{theme_name}: both headings share the section-header weight"
+        );
+        assert_eq!(
+            terminals.5, tasks.5,
+            "{theme_name}: both headings share the section-header family"
+        );
+        assert_eq!(
+            terminals.6, tasks.6,
+            "{theme_name}: both headings share the section-header posture"
+        );
+        assert_eq!(
+            terminals.2,
+            app.theme.color(ColorToken::Muted),
+            "{theme_name}: Terminals keeps the section header's muted rest ink"
+        );
+        assert_eq!(
+            terminals.2, tasks.2,
+            "{theme_name}: both headings share the section-header muted ink"
+        );
+        assert!(
+            (terminals.0.x - tasks.0.x).abs() < 0.01,
+            "{theme_name}: both headings share one left edge: {} vs {}",
+            terminals.0.x,
+            tasks.0.x
+        );
+        // Both sections keep a count chip on the same muted-type treatment.
+        let count_near = |origin: Vector2F, expected: &str| {
+            commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText {
+                        text,
+                        origin: at,
+                        font_size,
+                        color,
+                        ..
+                    } if text == expected
+                        && at.x > origin.x
+                        && at.x < origin.x + 140.0
+                        && (at.y - origin.y).abs() < 8.0 =>
+                    {
+                        Some((*font_size, *color))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{theme_name}: heading at {origin:?} draws its count {expected:?}: {:?}",
+                        drawn_texts(&commands)
+                    )
+                })
+        };
+        let terminals_count = count_near(terminals.0, "1");
+        let tasks_count = count_near(tasks.0, "2");
+        assert!(
+            (terminals_count.0 - SIDEBAR_MUTED_SIZE).abs() < 0.01,
+            "{theme_name}: Terminals renders the section count at the muted size: {}",
+            terminals_count.0
+        );
+        assert_eq!(
+            terminals_count, tasks_count,
+            "{theme_name}: the Terminals and Background Tasks counts share one treatment"
+        );
+        // The first card below each heading sits at the same title-to-card gap.
+        let card_title = |label: &str, min_y: f32| {
+            commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. }
+                        if text == label && origin.y > min_y =>
+                    {
+                        Some(*origin)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{theme_name}: card title {label:?} is drawn below {min_y}: {:?}",
+                        drawn_texts(&commands)
+                    )
+                })
+        };
+        let terminal_card = card_title("zsh", terminals.0.y);
+        let task_card = card_title("Run cargo build", tasks.0.y);
+        let terminal_gap = terminal_card.y - terminals.0.y;
+        let task_gap = task_card.y - tasks.0.y;
+        assert!(
+            (terminal_gap - task_gap).abs() < 0.01,
+            "{theme_name}: the terminal card list starts at the same gap below its \
+             heading as the task cards ({terminal_gap} vs {task_gap})"
+        );
+    }
+}
+
 /// IZ2: a background task opens a TASK DETAIL, not an interactive terminal.
 /// The pinned header carries the exact command and its status/time; the body is
 /// the captured log line-numbered, with no shell prompt, cursor or input.

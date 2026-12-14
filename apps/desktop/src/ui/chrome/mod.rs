@@ -1092,9 +1092,7 @@ fn build_overview_content(
                 label.to_string(),
                 None,
                 false,
-                move || {
-                    (on_side_tab.borrow_mut())(SideTabAction::OpenTaskOutput(task_id.clone()))
-                },
+                move || (on_side_tab.borrow_mut())(SideTabAction::OpenTaskOutput(task_id.clone())),
             ));
         }
         let see_all = (total > 4).then(|| {

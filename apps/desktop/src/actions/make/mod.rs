@@ -31,8 +31,7 @@ use crate::media::MediaState;
 use crate::state::{
     default_pane_path, home_workspace_path, routing_to_str, DiffGitResult, InboxKind,
     MediaPreviewAction, SideTabAction, SideTabKind, SpaceMenu, SpacePressRun, TopbarTabAction,
-    UiState,
-    MULTI_CLICK_INTERVAL_MS, NEW_CONVERSATION_TITLE,
+    UiState, MULTI_CLICK_INTERVAL_MS, NEW_CONVERSATION_TITLE,
 };
 use crate::terminal::{classify_input, InputClass};
 use crate::ui::pickers::{change_directory_command, checkout_branch_command};

@@ -132,6 +132,19 @@ pub(super) fn topbar_pane_split(state: &UiSnapshot) -> Option<TopbarPaneSplit> {
     })
 }
 
+/// The general tab strip's scroll offset. The tabs are rebuilt every frame, so
+/// the wheel offset lives in a thread-local cell that survives the rebuild
+/// (each window owns one thread). It also makes the strip a real clipped
+/// viewport: a row of task tabs never paints under the trailing controls.
+thread_local! {
+    static TOPBAR_TABS_SCROLL: Rc<RefCell<ScrollState>> =
+        Rc::new(RefCell::new(ScrollState::default()));
+}
+
+fn topbar_tabs_scroll() -> Rc<RefCell<ScrollState>> {
+    TOPBAR_TABS_SCROLL.with(Rc::clone)
+}
+
 /// The general topbar's own task/terminal tab strip. Each background task the
 /// user opened owns one tab here (its command/name), and a single `Terminals`
 /// tab appears only while a terminal is open. The tabs are independent of the
@@ -165,23 +178,20 @@ fn topbar_task_tab_chip(
     on_select: Rc<RefCell<dyn FnMut()>>,
     on_close: Rc<RefCell<dyn FnMut()>>,
 ) -> Box<dyn Element> {
-    let label_width = advance_width(
-        label,
-        12.0,
-        FontWeight::Medium,
-        FontFamily::System,
-        false,
-    )
-    .min(TOPBAR_TAB_LABEL_MAX);
+    let label_width = advance_width(label, 12.0, FontWeight::Medium, FontFamily::System, false)
+        .min(TOPBAR_TAB_LABEL_MAX);
     let label = ConstrainedBox::new(
         Text::new(label.to_string())
             .with_font_size(12.0)
             .with_weight(FontWeight::Medium)
-            .with_theme_color(if selected {
-                ColorToken::Text
-            } else {
-                ColorToken::Muted
-            }, app)
+            .with_theme_color(
+                if selected {
+                    ColorToken::Text
+                } else {
+                    ColorToken::Muted
+                },
+                app,
+            )
             .with_max_lines(1)
             .finish(),
     )
@@ -227,22 +237,28 @@ fn topbar_terminals_tab_chip(
         .with_child(
             Icon::new("terminal-square")
                 .with_size(12.0)
-                .with_theme_color(if selected {
-                    ColorToken::Text
-                } else {
-                    ColorToken::Muted
-                }, app)
+                .with_theme_color(
+                    if selected {
+                        ColorToken::Text
+                    } else {
+                        ColorToken::Muted
+                    },
+                    app,
+                )
                 .finish(),
         )
         .with_child(
             Text::new("Terminals")
                 .with_font_size(12.0)
                 .with_weight(FontWeight::Medium)
-                .with_theme_color(if selected {
-                    ColorToken::Text
-                } else {
-                    ColorToken::Muted
-                }, app)
+                .with_theme_color(
+                    if selected {
+                        ColorToken::Text
+                    } else {
+                        ColorToken::Muted
+                    },
+                    app,
+                )
                 .with_max_lines(1)
                 .finish(),
         )
@@ -290,17 +306,14 @@ fn build_general_topbar_tabs(
                 ))
             })),
             Rc::new(RefCell::new(move || {
-                (on_close.borrow_mut())(crate::state::TopbarTabAction::CloseTask(
-                    close_id.clone(),
-                ))
+                (on_close.borrow_mut())(crate::state::TopbarTabAction::CloseTask(close_id.clone()))
             })),
         ));
         any = true;
     }
     if state.terminal_open {
         let on_select = actions.on_topbar_tab.clone();
-        let selected =
-            state.right_sidebar_open && active_kind == Some(SideTabKind::Terminal);
+        let selected = state.right_sidebar_open && active_kind == Some(SideTabKind::Terminal);
         row = row.with_child(topbar_terminals_tab_chip(
             app,
             selected,
@@ -635,11 +648,13 @@ pub fn build_chrome_row(
                 false,
             ) + 20.0
         }
-        .min(if !state.topbar_task_tabs.is_empty() || state.terminal_open {
-            (box_max * 0.42).max(96.0)
-        } else {
-            box_max
-        });
+        .min(
+            if !state.topbar_task_tabs.is_empty() || state.terminal_open {
+                (box_max * 0.42).max(96.0)
+            } else {
+                box_max
+            },
+        );
         let label: Box<dyn Element> = if label_text.is_empty() {
             Empty::new().finish()
         } else {
@@ -845,7 +860,9 @@ pub fn build_chrome_row(
         title_row = title_row.with_child(
             Expanded::new(
                 Scrollable::new(tabs, Axis::Horizontal)
+                    .with_state(topbar_tabs_scroll())
                     .with_scrollbar(false)
+                    .with_edge_fades(true)
                     .finish(),
             )
             .finish(),

@@ -133,7 +133,7 @@ impl UiState {
     /// same task twice focuses the existing tab instead of stacking a
     /// duplicate. The panel is brought forward when it was collapsed.
     pub fn open_side_task_output(&mut self, task_id: String) {
-        self.open_topbar_task(task_id);
+        self.focus_topbar_task(task_id);
     }
 
     /// The task record's one-line title from any pane's background list, used
@@ -174,11 +174,6 @@ impl UiState {
         self.start_side_panel_animation();
     }
 
-    /// Compatibility name used by the existing task cards/rail.
-    pub fn open_topbar_task(&mut self, task_id: String) {
-        self.focus_topbar_task(task_id);
-    }
-
     /// Close a task's general-topbar tab. The task keeps running and its
     /// history/output stay intact; opening it again recreates the tab.
     pub fn close_topbar_task(&mut self, task_id: &str) {
@@ -201,9 +196,6 @@ impl UiState {
     /// removes the tab.
     pub fn has_open_terminal(&self) -> bool {
         if !self.terminal.borrow().sessions.is_empty() {
-            return true;
-        }
-        if !self.terminal.borrow().agent_sessions.is_empty() {
             return true;
         }
         self.spaces.iter().any(|space| {

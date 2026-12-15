@@ -973,6 +973,27 @@ fn a_skill_document_parses_front_matter_into_two_definition_rows() {
         (name_label.x - desc_label.x).abs() < 0.01,
         "the two labels share one aligned column: {name_label:?} {desc_label:?}"
     );
+    // The definition rows sit directly on the document surface: no rounded
+    // card fill, casing or inner padding box surrounds them.
+    assert!(
+        !commands.iter().any(|command| match command {
+            RenderCommand::FillRect {
+                rect,
+                color,
+                corner_radius,
+            } if *color == app.theme.color(ColorToken::Surface)
+                && (*corner_radius - 8.0).abs() < 0.01
+                && name_label.x >= rect.min_x()
+                && name_label.x <= rect.max_x()
+                && name_label.y >= rect.min_y()
+                && name_label.y <= rect.max_y() =>
+            {
+                true
+            }
+            _ => false,
+        }),
+        "the metadata definition rows are not wrapped in a filled card"
+    );
     let (name_value, name_value_color, _) = text_at("mcp-app-development")
         .or_else(|| {
             commands.iter().find_map(|command| match command {

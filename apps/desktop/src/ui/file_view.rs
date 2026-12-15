@@ -35,7 +35,7 @@ use goble_ui::elements::{
     file_icon_name, AppContext, Axis, Border, Button, ButtonVariant, ChatMessageBubble, Code,
     ConstrainedBox, Container, CrossAxisAlignment, Dialog, EdgeInsets, Element, Empty,
     EventContext, Expanded, Fill, Flex, Icon, KeyHandler, LayoutContext, LineRuns, MainAxisSize,
-    PaintContext, Point, Scrollable, SizeConstraint, Spacer, Stack, Text, TextArea, Tooltip,
+    Padding, PaintContext, Point, Scrollable, SizeConstraint, Spacer, Stack, Text, TextArea, Tooltip,
     TooltipPosition, TopbarButton,
 };
 use goble_ui::event::DispatchedEvent;
@@ -1344,12 +1344,10 @@ fn document_metadata_block(
     if let Some(description) = &metadata.description {
         rows = rows.with_child(definition_row(app, "description", description));
     }
-    Container::new(rows.finish())
-        .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
-        .with_border(Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)))
-        .with_corner_radius(8.0)
-        .with_padding(EdgeInsets::new(12.0, 10.0, 12.0, 10.0))
-        .finish()
+    // The metadata sits directly on the document surface: definition rows
+    // only, no card, fill, border or rounding. The outer spacing keeps it
+    // distinct from the Markdown body below.
+    Padding::new(rows.finish(), EdgeInsets::new(0.0, 8.0, 0.0, 4.0)).finish()
 }
 
 /// One definition row: a fixed-width muted label column so `name` and

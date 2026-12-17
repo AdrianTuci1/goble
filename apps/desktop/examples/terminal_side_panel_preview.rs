@@ -8,9 +8,8 @@
 //! task records) and rasterize one frame at the panel's production split.
 //!
 //! Usage: cargo run -p goble-app --example terminal_side_panel_preview
-//! Output: docs/design/previews/terminal-side-{tasks,empty}-{dark,light}.png,
-//!         docs/design/previews/task-detail-{output,empty,long}-{dark,light}.png
-//!         and docs/design/previews/topbar-task-tabs{,-no-terminal}-{dark,light}.png
+//! Output: docs/design/previews/terminal-side-{tasks,empty}-{dark,light}.png
+//!         and docs/design/previews/task-detail-{output,empty,long}-{dark,light}.png
 
 #[path = "../../../crates/goble-ui/examples/composer_preview/raster.rs"]
 mod raster;
@@ -44,25 +43,16 @@ enum Scene {
     TaskDetailEmpty,
     TaskDetailLong,
     Empty,
-    /// Two opened background tasks in the general topbar, a live shell whose
-    /// Terminal chip sits in the side-panel topbar, and the rail's minimal task
-    /// cards. The general topbar carries only the two task tabs.
-    TopbarTaskTabs,
-    /// The same task tabs with every terminal closed: the general topbar is
-    /// unchanged and the side-panel topbar loses its Terminal chip.
-    TopbarTaskTabsNoTerminal,
 }
 
 impl Scene {
-    fn all() -> [Self; 7] {
+    fn all() -> [Self; 5] {
         [
             Self::Tasks,
             Self::TaskDetailOutput,
             Self::TaskDetailEmpty,
             Self::TaskDetailLong,
             Self::Empty,
-            Self::TopbarTaskTabs,
-            Self::TopbarTaskTabsNoTerminal,
         ]
     }
 
@@ -73,17 +63,13 @@ impl Scene {
             Self::TaskDetailEmpty => "task-detail-empty",
             Self::TaskDetailLong => "task-detail-long",
             Self::Empty => "terminal-side-empty",
-            Self::TopbarTaskTabs => "topbar-task-tabs",
-            Self::TopbarTaskTabsNoTerminal => "topbar-task-tabs-no-terminal",
         }
     }
 
-    /// The terminal is live in every scene except the no-terminal topbar one.
-    /// Both topbar scenes exist to show where the terminal chip lives: the
-    /// general topbar keeps the task tabs, and the side-panel topbar gains or
-    /// loses its Terminal chip with the live shell.
+    /// Every scene mounts the live terminal session.
     fn opens_terminal(self) -> bool {
-        self != Self::TopbarTaskTabsNoTerminal
+        let _ = self;
+        true
     }
 
     fn opens_detail(self) -> bool {
@@ -140,9 +126,8 @@ fn build_scene(
         s.set_active_pane_path(root_path.clone());
         s.ensure_pane_controls();
         let pane = s.active_pane_id;
-        // The one terminal session the panel attaches to. The no-terminal
-        // topbar scene clears it; the other keeps it live in the side panel,
-        // whose topbar carries the Terminal chip.
+        // The one terminal session the panel attaches to, live in the side
+        // panel whose topbar carries the Terminal chip.
         s.pane_sessions.entry(pane).or_default().path = root_path;
         if scene.opens_terminal() {
             s.terminal
@@ -150,11 +135,10 @@ fn build_scene(
                 .sessions
                 .insert(pane, TerminalSession::preview_screen(terminal_screen()));
         }
-        s.side_tabs = match scene {
-            Scene::TopbarTaskTabs => vec![SideTabKind::Terminal],
-            Scene::TopbarTaskTabsNoTerminal => vec![SideTabKind::TaskOutput],
-            scene if scene.opens_detail() => vec![SideTabKind::Terminal, SideTabKind::TaskOutput],
-            _ => vec![SideTabKind::Terminal],
+        s.side_tabs = if scene.opens_detail() {
+            vec![SideTabKind::Terminal, SideTabKind::TaskOutput]
+        } else {
+            vec![SideTabKind::Terminal]
         };
         s.active_side_tab = s.side_tabs.len() - 1;
         s.side_rail_open = true;
@@ -172,7 +156,8 @@ fn build_scene(
                 ToolCall {
                     id: "task-running".to_string(),
                     name: "Shell".to_string(),
-                    arguments: r#"{"command":"cargo test --lib"}"#.to_string(),
+                    arguments: r#"{"command":"cargo test --lib","run_in_background":true}"#
+                        .to_string(),
                     status: ToolCallStatus::Running,
                     result: None,
                     diff: None,
@@ -228,27 +213,6 @@ fn build_scene(
                         elapsed: Some(Duration::from_millis(12300)),
                     },
                 );
-            }
-        }
-
-        if matches!(
-            scene,
-            Scene::TopbarTaskTabs | Scene::TopbarTaskTabsNoTerminal
-        ) {
-            // Two opened tasks = two general-topbar tabs, each named after the
-            // command that ran. One scene keeps the live terminal, so the
-            // side-panel topbar shows its Terminal chip; the other closes it,
-            // so that chip is gone. The general task tabs never change.
-            s.open_side_task_output("task-done".to_string());
-            s.open_side_task_output("task-running".to_string());
-            if scene == Scene::TopbarTaskTabs {
-                s.side_tabs = vec![SideTabKind::Terminal];
-                s.active_side_tab = 0;
-                s.side_task_output = None;
-            } else {
-                s.side_tabs = vec![SideTabKind::TaskOutput];
-                s.active_side_tab = 0;
-                s.side_task_output = Some("task-done".to_string());
             }
         }
 

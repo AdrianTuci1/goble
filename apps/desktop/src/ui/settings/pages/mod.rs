@@ -28,7 +28,8 @@ mod connectors;
 pub mod environment;
 mod environments;
 mod general;
-mod hosts;
+pub mod hosts;
+pub mod project;
 mod providers;
 mod shortcuts;
 mod updates;
@@ -274,7 +275,18 @@ pub fn form_section(state: &SettingsUiState) -> Option<SectionModel> {
 /// The form rendered as a docked side sheet. The model form is deliberately
 /// absent: it is a centred modal over the settings sheet, not a right sidebar.
 pub fn side_sheet_section(state: &SettingsUiState) -> Option<SectionModel> {
-    form_section(state).filter(|section| section.id != "model-form")
+    form_section(state).filter(|section| section.id != "model-form" && section.id != "host-form")
+}
+
+/// The individual project page for `project`, drawn in the settings content
+/// column with the settings chrome and a Back control.
+pub fn project_page(
+    app: &goble_ui::elements::AppContext,
+    project: &super::state::SettingsProject,
+    settings: &SettingsUiState,
+    actions: &super::state::SettingsActions,
+) -> Box<dyn goble_ui::elements::Element> {
+    project::render_project_page(app, project, settings, actions)
 }
 
 /// The keyboard hint strip every page's footer names.

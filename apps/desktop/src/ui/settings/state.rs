@@ -1149,6 +1149,230 @@ pub struct HostForm {
     pub user: String,
     pub port: String,
     pub identity: String,
+    /// Field-keyed validation messages, drawn under the field they name.
+    pub errors: BTreeMap<String, String>,
+    /// The form-level sentence (a save failure).
+    pub status: Option<(StatusKind, String)>,
+    /// Whether an editable value changed since the overlay opened.
+    pub dirty: bool,
+}
+
+impl HostForm {
+    /// The overlay's focus order, in the order the fields are drawn.
+    pub fn focus_fields(&self) -> Vec<String> {
+        [
+            HostFormField::Name,
+            HostFormField::Host,
+            HostFormField::User,
+            HostFormField::Port,
+            HostFormField::Identity,
+        ]
+        .into_iter()
+        .map(|field| field.id().to_string())
+        .collect()
+    }
+
+    pub fn first_focus_field(&self) -> Option<String> {
+        self.focus_fields().into_iter().next()
+    }
+
+    /// The next field in the overlay's focus cycle, wrapping at both ends.
+    pub fn cycle_focus(&self, current: Option<&str>, backwards: bool) -> Option<String> {
+        let fields = self.focus_fields();
+        if fields.is_empty() {
+            return None;
+        }
+        let current = current.and_then(|id| fields.iter().position(|field| field == id));
+        let next = match current {
+            Some(index) if backwards => (index + fields.len() - 1) % fields.len(),
+            Some(index) => (index + 1) % fields.len(),
+            None if backwards => fields.len() - 1,
+            None => 0,
+        };
+        fields.get(next).cloned()
+    }
+
+    /// Validate the whole form; an empty map means ready to save.
+    pub fn validate(&self, existing_names: &[String]) -> BTreeMap<String, String> {
+        let mut errors = BTreeMap::new();
+        let name = self.name.trim();
+        if name.is_empty() {
+            errors.insert(
+                "host-form.name".to_string(),
+                "A host needs a name.".to_string(),
+            );
+        } else if existing_names.iter().any(|existing| existing == name)
+            && self.editing.as_deref() != Some(name)
+        {
+            errors.insert(
+                "host-form.name".to_string(),
+                "Another saved host already uses this name.".to_string(),
+            );
+        }
+        if self.host.trim().is_empty() {
+            errors.insert(
+                "host-form.host".to_string(),
+                "Enter the host address or hostname.".to_string(),
+            );
+        }
+        let port = self.port.trim();
+        if !port.is_empty() {
+            match port.parse::<u16>() {
+                Ok(0) | Err(_) => {
+                    errors.insert(
+                        "host-form.port".to_string(),
+                        "The port must be between 1 and 65535.".to_string(),
+                    );
+                }
+                Ok(_) => {}
+            }
+        }
+        errors
+    }
+}
+
+/// One plugin row on a project's individual settings page.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ProjectPlugin {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    #[serde(default)]
+    pub global: bool,
+    #[serde(default = "project_plugin_enabled_default")]
+    pub enabled: bool,
+}
+
+fn project_plugin_enabled_default() -> bool {
+    true
+}
+
+impl ProjectPlugin {
+    pub fn new(
+        id: impl Into<String>,
+        name: impl Into<String>,
+        description: impl Into<String>,
+        global: bool,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            description: description.into(),
+            global,
+            enabled: true,
+        }
+    }
+}
+
+/// The plugins a fresh project carries; the Customizations inventory's
+/// built-in entries are added as global project plugins.
+pub fn default_project_plugins() -> Vec<ProjectPlugin> {
+    vec![
+        ProjectPlugin::new(
+            "subagent",
+            "Subagent",
+            "Delegate focused work to child agents that run with their own context and tool set.",
+            true,
+        ),
+        ProjectPlugin::new(
+            "remote-execution",
+            "Remote Execution",
+            "Run agent work on a connected remote host or sandbox.",
+            true,
+        ),
+    ]
+}
+
+/// One detailed breakdown under a project customization category (`Skills`,
+/// `Mcp Tools`, ...).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ProjectBreakdownDetail {
+    pub name: String,
+    pub tokens: u64,
+}
+
+/// One customization token-usage category row.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ProjectBreakdown {
+    pub id: String,
+    pub label: String,
+    pub tokens: u64,
+    #[serde(default)]
+    pub details: Vec<ProjectBreakdownDetail>,
+}
+
+impl ProjectBreakdown {
+    pub fn new(id: impl Into<String>, label: impl Into<String>, tokens: u64) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            tokens,
+            details: Vec::new(),
+        }
+    }
+
+    pub fn with_details(mut self, details: Vec<ProjectBreakdownDetail>) -> Self {
+        self.details = details;
+        self
+    }
+
+    pub fn percent(&self, total: u64) -> u32 {
+        percent_of(self.tokens, total)
+    }
+}
+
+/// The token-usage customizations for one project.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ProjectCustomizations {
+    #[serde(default)]
+    pub breakdowns: Vec<ProjectBreakdown>,
+}
+
+impl ProjectCustomizations {
+    /// The empty honest shape: both standard rows, zero tokens.
+    pub fn empty() -> Self {
+        Self {
+            breakdowns: vec![
+                ProjectBreakdown::new("skills", "Skills", 0),
+                ProjectBreakdown::new("mcp-tools", "Mcp Tools", 0),
+            ],
+        }
+    }
+
+    pub fn total_tokens(&self) -> u64 {
+        self.breakdowns.iter().map(|row| row.tokens).sum()
+    }
+}
+
+/// A project as Settings → Projects lists it: one workspace record and its
+/// individual settings page (folders, customizations, plugins).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SettingsProject {
+    /// The stable identity, the workspace's path.
+    pub id: String,
+    pub name: String,
+    pub folders: Vec<String>,
+    pub plugins: Vec<ProjectPlugin>,
+    pub customizations: ProjectCustomizations,
+    /// Whether the workspace runs on a remote target.
+    pub remote_target: Option<String>,
+}
+
+impl SettingsProject {
+    pub fn breakdown(&self, id: &str) -> Option<&ProjectBreakdown> {
+        self.customizations
+            .breakdowns
+            .iter()
+            .find(|row| row.id == id)
+    }
+}
+
+/// The share of `total` one category holds, rounded to a whole percent.
+pub fn percent_of(tokens: u64, total: u64) -> u32 {
+    if total == 0 {
+        return 0;
+    }
+    ((tokens as f64 * 100.0) / total as f64).round() as u32
 }
 
 /// The Add/Edit agent-CLI override form (`[harness.<id>]`).
@@ -1533,6 +1757,19 @@ pub struct SettingsUiState {
     pub env_var_value: String,
     /// The Secrets page's vault.
     pub vault: VaultState,
+    /// The projects listed at the end of the settings rail and their
+    /// individual project settings pages.
+    pub projects: Vec<SettingsProject>,
+    /// The open individual project page, by project id, if any.
+    pub open_project: Option<String>,
+    /// Whether the project header's name is being edited, its draft and focus.
+    pub project_name_editing: bool,
+    pub project_name_draft: String,
+    pub project_name_focused: bool,
+    /// Expanded per-category breakdown rows, keyed by `project:breakdown`.
+    pub project_breakdowns_open: BTreeSet<String>,
+    /// Projects whose Plugins section is collapsed (open by default).
+    pub project_plugins_collapsed: BTreeSet<String>,
     /// Settings -> Environment: the saved global network secrets and
     /// environment variables, plus the open Add/Edit overlay.
     pub network_secrets: Vec<NetworkSecretEntry>,
@@ -1638,6 +1875,13 @@ impl Default for SettingsUiState {
             env_var_name: String::new(),
             env_var_value: String::new(),
             vault: VaultState::default(),
+            projects: Vec::new(),
+            open_project: None,
+            project_name_editing: false,
+            project_name_draft: String::new(),
+            project_name_focused: false,
+            project_breakdowns_open: BTreeSet::new(),
+            project_plugins_collapsed: BTreeSet::new(),
             network_secrets: Vec::new(),
             environment_variables: Vec::new(),
             environment_modal: None,
@@ -2176,7 +2420,49 @@ pub enum SettingsAction {
         field: HostFormField,
         value: String,
     },
+    HostFormFocus(Option<HostFormField>),
+    HostFocusStep {
+        backwards: bool,
+    },
     SaveHostForm,
+    RequestCloseHost,
+
+    // ---- project pages --------------------------------------------------
+    /// Open the individual project page for the workspace with this id.
+    OpenProject(String),
+    /// Leave the individual project page, back to the settings page behind it.
+    CloseProject,
+    ProjectRenameStart,
+    ProjectRenameDraft(String),
+    ProjectRenameFocus(bool),
+    ProjectRenameCommit,
+    ProjectRenameCancel,
+    /// Open the platform directory picker and add the picked folder.
+    ProjectAddFolder,
+    /// Add a folder to the open project by path (the picker/test path).
+    ProjectAddFolderPath(String),
+    ProjectRemoveFolder {
+        project: String,
+        path: String,
+    },
+    ProjectPluginToggle {
+        project: String,
+        plugin: String,
+    },
+    ProjectPluginCopy {
+        project: String,
+        plugin: String,
+    },
+    ProjectPluginDelete {
+        project: String,
+        plugin: String,
+    },
+    ProjectTogglePlugins(String),
+    ProjectToggleBreakdown {
+        project: String,
+        breakdown: String,
+    },
+    ProjectDelete(String),
 
     // ---- harnesses (side sheet) ----------------------------------------
     EditHarness(String),
@@ -2356,6 +2642,19 @@ pub enum HostFormField {
     User,
     Port,
     Identity,
+}
+
+impl HostFormField {
+    /// The draft/focus id the host overlay fields use.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Name => "host-form.name",
+            Self::Host => "host-form.host",
+            Self::User => "host-form.user",
+            Self::Port => "host-form.port",
+            Self::Identity => "host-form.identity",
+        }
+    }
 }
 
 #[cfg(test)]

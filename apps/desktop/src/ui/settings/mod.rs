@@ -238,6 +238,51 @@ pub fn settings_key_with_close(
             _ => {}
         }
     }
+    // The Add host overlay is a centred modal: Escape discards it, Enter saves,
+    // and Tab cycles its fields instead of leaving for the page behind it.
+    if matches!(state.form, Some(crate::ui::settings::state::SettingsForm::Host(_))) {
+        match key {
+            "Escape" => {
+                dispatch_action(dispatch, SettingsAction::RequestCloseHost);
+                return true;
+            }
+            "Enter" => {
+                dispatch_action(dispatch, SettingsAction::SaveHostForm);
+                return true;
+            }
+            "Tab" => {
+                dispatch_action(
+                    dispatch,
+                    SettingsAction::HostFocusStep {
+                        backwards: modifiers.shift,
+                    },
+                );
+                return true;
+            }
+            _ => return false,
+        }
+    }
+    // The individual project page owns the page's Escape/rename keys.
+    if state.open_project.is_some() && state.form.is_none() {
+        if state.project_name_editing {
+            match key {
+                "Enter" => {
+                    dispatch_action(dispatch, SettingsAction::ProjectRenameCommit);
+                    return true;
+                }
+                "Escape" => {
+                    dispatch_action(dispatch, SettingsAction::ProjectRenameCancel);
+                    return true;
+                }
+                _ => return false,
+            }
+        }
+        if key == "Escape" {
+            dispatch_action(dispatch, SettingsAction::CloseProject);
+            return true;
+        }
+        return false;
+    }
     // 368: while the inline recorder is up it owns every key, including the
     // app's own chords, and reports the chord instead of running it.
     if state.shortcuts_recording.is_some() {

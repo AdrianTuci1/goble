@@ -283,10 +283,10 @@ impl Element for RootView {
                     return true;
                 }
                 if state.settings_overlay_open {
-                    // Models -> Add/Edit is the topmost modal: Escape asks that
-                    // overlay to close (and a dirty form raises its discard
-                    // confirmation) instead of tearing down the Settings sheet
-                    // underneath it.
+                    // Models -> Add/Edit and Conversations -> Add host are the
+                    // topmost modals: Escape closes that overlay (or raises the
+                    // model form's discard confirmation) instead of tearing down
+                    // the Settings sheet underneath it.
                     if matches!(
                         state.settings.form.as_ref(),
                         Some(crate::ui::settings::SettingsForm::Model(_))
@@ -296,6 +296,35 @@ impl Element for RootView {
                             (actions.settings.dispatch.borrow_mut())(
                                 crate::ui::settings::state::SettingsAction::RequestCloseModel,
                             );
+                        }
+                        self.redraw_requested = true;
+                        return true;
+                    }
+                    if matches!(
+                        state.settings.form.as_ref(),
+                        Some(crate::ui::settings::SettingsForm::Host(_))
+                    ) {
+                        drop(state);
+                        if let Some(actions) = &self.actions {
+                            (actions.settings.dispatch.borrow_mut())(
+                                crate::ui::settings::state::SettingsAction::RequestCloseHost,
+                            );
+                        }
+                        self.redraw_requested = true;
+                        return true;
+                    }
+                    // The individual project page steps Back before the
+                    // settings sheet itself closes; an active rename cancels
+                    // first.
+                    if state.settings.open_project.is_some() {
+                        let action = if state.settings.project_name_editing {
+                            crate::ui::settings::state::SettingsAction::ProjectRenameCancel
+                        } else {
+                            crate::ui::settings::state::SettingsAction::CloseProject
+                        };
+                        drop(state);
+                        if let Some(actions) = &self.actions {
+                            (actions.settings.dispatch.borrow_mut())(action);
                         }
                         self.redraw_requested = true;
                         return true;

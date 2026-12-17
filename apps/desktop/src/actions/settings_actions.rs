@@ -1212,6 +1212,163 @@ fn handle(
             }
         }
         SettingsAction::SaveHostForm => save_host_form(state, desktop),
+        SettingsAction::RequestCloseHost => close_sheet(state),
+        // ---- project pages ---------------------------------------------
+        SettingsAction::OpenProject(id) => {
+            state.sync_settings_projects();
+            state.settings.open_project = Some(id);
+            state.settings.project_name_editing = false;
+            state.settings.project_name_focused = false;
+            state.settings.project_name_draft.clear();
+            state.settings.focused_field = None;
+            state.settings.region = crate::ui::settings::SettingsRegion::Rail;
+            state.settings.scroll.borrow_mut().reset();
+            state.settings.close_select_menus();
+        }
+        SettingsAction::CloseProject => {
+            state.settings.open_project = None;
+            state.settings.project_name_editing = false;
+            state.settings.project_name_focused = false;
+            state.settings.project_name_draft.clear();
+            state.settings.focused_field = None;
+            state.settings.scroll.borrow_mut().reset();
+        }
+        SettingsAction::ProjectRenameStart => {
+            let name = state
+                .settings
+                .open_project
+                .as_ref()
+                .and_then(|id| state.settings.projects.iter().find(|project| &project.id == id))
+                .map(|project| project.name.clone());
+            if let Some(name) = name {
+                state.settings.project_name_editing = true;
+                state.settings.project_name_draft = name;
+                state.settings.project_name_focused = true;
+                state.settings.focused_field = None;
+            }
+        }
+        SettingsAction::ProjectRenameDraft(value) => {
+            state.settings.project_name_draft = value;
+            state.settings.project_name_focused = true;
+        }
+        SettingsAction::ProjectRenameFocus(focused) => {
+            state.settings.project_name_focused = focused;
+            if !focused && state.settings.project_name_editing {
+                commit_project_rename(state, desktop);
+            }
+        }
+        SettingsAction::ProjectRenameCommit => commit_project_rename(state, desktop),
+        SettingsAction::ProjectRenameCancel => {
+            state.settings.project_name_editing = false;
+            state.settings.project_name_focused = false;
+            state.settings.project_name_draft.clear();
+        }
+        SettingsAction::ProjectAddFolder => {
+            match goble_ui::platform::current::pick_directory() {
+                Some(path) => add_folder_to_open_project(state, desktop, &path),
+                None => {
+                    state.settings.set_status(
+                        StatusKind::Warning,
+                        "No folder picker is available in this build.",
+                    );
+                }
+            }
+        }
+        SettingsAction::ProjectAddFolderPath(path) => {
+            add_folder_to_open_project(state, desktop, &path);
+        }
+        SettingsAction::ProjectRemoveFolder { project, path } => {
+            let desktop_state = desktop.map(|desktop| &**desktop);
+            if state.remove_project_folder(&project, &path, desktop_state) {
+                state
+                    .settings
+                    .set_status(StatusKind::Success, format!("Removed folder {path}."));
+            }
+        }
+        SettingsAction::ProjectPluginToggle { project, plugin } => {
+            let desktop_state = desktop.map(|desktop| &**desktop);
+            if let Some(target) = state
+                .settings
+                .projects
+                .iter()
+                .find(|candidate| candidate.id == project)
+                .and_then(|candidate| {
+                    candidate
+                        .plugins
+                        .iter()
+                        .find(|entry| entry.id == plugin)
+                        .map(|entry| (entry.name.clone(), entry.enabled))
+                })
+            {
+                if state.toggle_project_plugin(&project, &plugin, desktop_state) {
+                    let next = !target.1;
+                    state.settings.set_status(
+                        StatusKind::Success,
+                        format!(
+                            "{} {}.",
+                            target.0,
+                            if next { "enabled" } else { "disabled" }
+                        ),
+                    );
+                }
+            }
+        }
+        SettingsAction::ProjectPluginCopy { project, plugin } => {
+            let desktop_state = desktop.map(|desktop| &**desktop);
+            if state.copy_project_plugin(&project, &plugin, desktop_state) {
+                state
+                    .settings
+                    .set_status(StatusKind::Success, "Copied the plugin.".to_string());
+            }
+        }
+        SettingsAction::ProjectPluginDelete { project, plugin } => {
+            let desktop_state = desktop.map(|desktop| &**desktop);
+            if state.delete_project_plugin(&project, &plugin, desktop_state) {
+                state
+                    .settings
+                    .set_status(StatusKind::Success, "Deleted the plugin.".to_string());
+            }
+        }
+        SettingsAction::ProjectTogglePlugins(project) => {
+            if !state.settings.project_plugins_collapsed.remove(&project) {
+                state.settings.project_plugins_collapsed.insert(project);
+            }
+        }
+        SettingsAction::ProjectToggleBreakdown {
+            project,
+            breakdown,
+        } => {
+            let key = format!("{project}:{breakdown}");
+            if !state.settings.project_breakdowns_open.remove(&key) {
+                state.settings.project_breakdowns_open.insert(key);
+            }
+        }
+        SettingsAction::ProjectDelete(project) => {
+            let name = state
+                .settings
+                .projects
+                .iter()
+                .find(|candidate| candidate.id == project)
+                .map(|candidate| candidate.name.clone())
+                .unwrap_or_else(|| project.clone());
+            let desktop_state = desktop.map(|desktop| &**desktop);
+            state.delete_workspace(&project, desktop_state);
+            if state.settings.open_project.as_deref() == Some(project.as_str()) {
+                state.settings.open_project = None;
+                state.settings.project_name_editing = false;
+                state.settings.project_name_focused = false;
+                state.settings.project_name_draft.clear();
+                state.settings.focused_field = None;
+            }
+            state.settings.project_plugins_collapsed.remove(&project);
+            state
+                .settings
+                .project_breakdowns_open
+                .retain(|key| !key.starts_with(&format!("{project}:")));
+            state
+                .settings
+                .set_status(StatusKind::Success, format!("Deleted project {name}."));
+        }
         // ---- environments ----------------------------------------------
         SettingsAction::EnvNewGroup(value) => {
             state.settings.env_new_group = value.clone();

@@ -743,7 +743,6 @@ mod tests {
                 "Environment",
                 "Models",
                 "Browser",
-                "Projects",
                 "Conversations",
                 "About",
             ]

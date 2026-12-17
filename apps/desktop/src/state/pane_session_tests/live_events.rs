@@ -75,7 +75,7 @@ fn finished_tool_calls_stay_in_the_background_task_history() {
         chat_id: "c1".into(),
         id: "task-1".into(),
         name: "Shell".into(),
-        arguments: serde_json::json!({"command": "cargo test --lib"}),
+        arguments: serde_json::json!({"command": "cargo test --lib", "run_in_background": true}),
         status: ToolCallStatus::Running,
         result: None,
         auto_approved_sensitive: false,
@@ -142,6 +142,7 @@ fn background_task_keeps_the_commands_arguments_as_one_exact_line() {
         arguments: serde_json::json!({
             "command": "cargo",
             "args": ["test", "--lib", "--", "side panel"],
+            "run_in_background": true,
         }),
         status: ToolCallStatus::Running,
         result: None,
@@ -151,6 +152,193 @@ fn background_task_keeps_the_commands_arguments_as_one_exact_line() {
     assert_eq!(
         tasks[0].command, "cargo test --lib -- 'side panel'",
         "the stored command is the same quoted line the approval card showed"
+    );
+}
+
+/// JM: only a call DSH classifies as background is a background task. A
+/// foreground shell command (even a long-running one), a timer/schedule call,
+/// a lookup and a plan call never appear in the rail or task history.
+#[test]
+fn foreground_shell_timer_and_plan_calls_are_not_background_tasks() {
+    let mut state = UiState::mock();
+    let events = [
+        (
+            "fg-shell",
+            "Shell",
+            serde_json::json!({"command": "cargo test --lib"}),
+        ),
+        (
+            "fg-run-command",
+            "run_command",
+            serde_json::json!({"command": "cargo", "args": ["build"]}),
+        ),
+        (
+            "fg-bash-false",
+            "bash",
+            serde_json::json!({"command": "sleep 300", "description": "Long command", "run_in_background": false}),
+        ),
+        (
+            "timer",
+            "timer",
+            serde_json::json!({"seconds": 30}),
+        ),
+        (
+            "schedule",
+            "schedule_create",
+            serde_json::json!({"title": "Later", "rrule": "FREQ=DAILY"}),
+        ),
+        (
+            "plan",
+            "update_plan",
+            serde_json::json!({"plan": [{"step": "Read", "status": "in_progress"}]}),
+        ),
+    ];
+    for (id, name, arguments) in &events {
+        state.apply_tool_event(&goble_desktop_service::ToolCallEvent {
+            chat_id: "c1".into(),
+            id: (*id).into(),
+            name: (*name).into(),
+            arguments: arguments.clone(),
+            status: ToolCallStatus::Running,
+            result: None,
+        });
+    }
+    // A foreground command may run for a long time; duration alone never
+    // makes it a background task.
+    state
+        .pane_runtime
+        .get_mut(&1)
+        .unwrap()
+        .in_flight_since
+        .insert("fg-shell".into(), std::time::Instant::now() - std::time::Duration::from_secs(90));
+    assert!(
+        state.pane_background_tasks(1).is_empty(),
+        "no foreground command/timer/plan is a background task: {:?}",
+        state.pane_background_tasks(1)
+    );
+    assert!(
+        state.selected_background_task(1).is_none(),
+        "nothing opens a Background Task Output detail"
+    );
+
+    // Their finish events leave no task history either.
+    for (id, name, arguments) in &events {
+        state.apply_tool_event(&goble_desktop_service::ToolCallEvent {
+            chat_id: "c1".into(),
+            id: (*id).into(),
+            name: (*name).into(),
+            arguments: arguments.clone(),
+            status: ToolCallStatus::Finished,
+            result: Some("ok".into()),
+        });
+    }
+    assert!(
+        state.pane_background_tasks(1).is_empty(),
+        "finished foreground calls stay out of Background Tasks: {:?}",
+        state.pane_background_tasks(1)
+    );
+    assert!(
+        state.pane_runtime[&1].task_history.is_empty(),
+        "foreground work is not stored as background history"
+    );
+}
+
+/// JM: a true DSH background task is recognized: a shell/terminal/workflow
+/// started with `run_in_background: true`, or a foreground shell promoted to a
+/// background job on timeout. Invalid/string flags do not qualify.
+#[test]
+fn true_background_tasks_are_recognized_with_dsh_criteria() {
+    let mut state = UiState::mock();
+    let background = [
+        (
+            "bg-shell",
+            "bash",
+            serde_json::json!({"command": "sleep 60", "description": "Wait", "run_in_background": true}),
+        ),
+        (
+            "bg-terminal",
+            "terminal_send",
+            serde_json::json!({"sessionId": "pty-1", "text": "make", "run_in_background": true}),
+        ),
+        (
+            "bg-workflow",
+            "workflow",
+            serde_json::json!({"script": "return 1", "run_in_background": true}),
+        ),
+    ];
+    for (id, name, arguments) in &background {
+        state.apply_tool_event(&goble_desktop_service::ToolCallEvent {
+            chat_id: "c1".into(),
+            id: (*id).into(),
+            name: (*name).into(),
+            arguments: arguments.clone(),
+            status: ToolCallStatus::Running,
+            result: None,
+        });
+    }
+    let tasks = state.pane_background_tasks(1);
+    let ids: Vec<&str> = tasks.iter().map(|task| task.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec!["bg-shell", "bg-terminal", "bg-workflow"],
+        "explicit background calls are the background tasks"
+    );
+    assert_eq!(tasks[0].command, "sleep 60");
+
+    // Non-boolean or false flags are not background; DSH validates the flag.
+    state.apply_tool_event(&goble_desktop_service::ToolCallEvent {
+        chat_id: "c1".into(),
+        id: "bad-flag".into(),
+        name: "bash".into(),
+        arguments: serde_json::json!({"command": "echo x", "description": "Bad", "run_in_background": "yes"}),
+        status: ToolCallStatus::Running,
+        result: None,
+    });
+    assert!(
+        state
+            .pane_background_tasks(1)
+            .iter()
+            .all(|task| task.id != "bad-flag"),
+        "a non-boolean run_in_background is not background"
+    );
+
+    // Finishing keeps the true background task in history with its output.
+    state.apply_tool_event(&goble_desktop_service::ToolCallEvent {
+        chat_id: "c1".into(),
+        id: "bg-shell".into(),
+        name: "bash".into(),
+        arguments: serde_json::json!({"command": "sleep 60", "description": "Wait", "run_in_background": true}),
+        status: ToolCallStatus::Finished,
+        result: Some("started background job bash-1".into()),
+    });
+    let tasks = state.pane_background_tasks(1);
+    assert!(tasks.iter().any(|task| task.id == "bg-shell"
+        && task.status == ToolCallStatus::Finished
+        && task.output == "started background job bash-1"));
+
+    // A foreground shell promoted after its timeout is a background job too.
+    state.apply_tool_event(&goble_desktop_service::ToolCallEvent {
+        chat_id: "c1".into(),
+        id: "promoted".into(),
+        name: "bash".into(),
+        arguments: serde_json::json!({"command": "sleep 120", "description": "Long foreground"}),
+        status: ToolCallStatus::Running,
+        result: None,
+    });
+    state.apply_tool_event(&goble_desktop_service::ToolCallEvent {
+        chat_id: "c1".into(),
+        id: "promoted".into(),
+        name: "bash".into(),
+        arguments: serde_json::json!({"command": "sleep 120", "description": "Long foreground"}),
+        status: ToolCallStatus::Finished,
+        result: Some("output\n[still running after 60000ms; moved to background job bash-2]".into()),
+    });
+    assert!(
+        state
+            .pane_background_tasks(1)
+            .iter()
+            .any(|task| task.id == "promoted"),
+        "a timeout-promoted foreground command becomes a background task"
     );
 }
 
@@ -1236,13 +1424,14 @@ fn a_sent_prompt_draws_working_before_the_first_tool_and_the_tool_replaces_it() 
     );
 }
 
-/// A multi-step planner's live updates rewrite the card, progress and artifact
-/// in place: same artifact path, no duplicate, no stale steps after a finish.
+
+/// JM/1400: a multi-step planner's live updates rewrite the card in place:
+/// same plan, no duplicate, no stale steps after a finish, and NO artifact.
 #[test]
-fn planner_updates_progress_and_artifact_in_place_live() {
+fn planner_updates_progress_live_without_creating_an_artifact() {
     let plan_args = |statuses: [&str; 3]| {
         serde_json::json!({
-            "explanation": "Ship the artifact",
+            "explanation": "Ship the work",
             "plan": [
                 { "step": "Parse the call", "status": statuses[0] },
                 { "step": "Render the card", "status": statuses[1] },
@@ -1286,23 +1475,17 @@ fn planner_updates_progress_and_artifact_in_place_live() {
         .expect("the live plan");
     assert_eq!(plan.done_count(), 1);
     assert_eq!(plan.active_count(), 1);
-    let records = state
-        .conversation_artifacts
-        .get("c1")
-        .cloned()
-        .expect("the live plan artifact");
-    let plans: Vec<_> = records
-        .iter()
-        .filter(|record| record.source == crate::state::ArtifactSource::Plan)
-        .collect();
-    assert_eq!(plans.len(), 1, "one standing plan artifact: {records:?}");
-    let path = plans[0].path.clone();
-    assert_eq!(path, "plan:plan-1");
-    assert_eq!(plans[0].preview, "1/3 · In progress");
-    assert_eq!(plans[0].plan.as_ref().expect("plan").done_count(), 1);
+    assert!(
+        state.artifacts().is_empty()
+            && state
+                .conversation_artifacts
+                .get("c1")
+                .is_none_or(|records| records.is_empty()),
+        "a plan tool call creates no artifact"
+    );
 
-    // The same call rewrites the checklist while running: both the card and
-    // the artifact update in place.
+    // The same call rewrites the checklist while running: the chat card
+    // updates in place and still creates no artifact.
     state.apply_tool_event(&event(
         "plan-1",
         ToolCallStatus::Running,
@@ -1314,18 +1497,16 @@ fn planner_updates_progress_and_artifact_in_place_live() {
         .as_ref()
         .expect("the live plan");
     assert_eq!(plan.done_count(), 2);
-    let records = &state.conversation_artifacts["c1"];
-    let plans: Vec<_> = records
-        .iter()
-        .filter(|record| record.source == crate::state::ArtifactSource::Plan)
-        .collect();
-    assert_eq!(plans.len(), 1);
-    assert_eq!(plans[0].path, path, "same artifact path");
-    assert_eq!(plans[0].preview, "2/3 · In progress");
-    assert_eq!(plans[0].plan.as_ref().expect("plan").done_count(), 2);
+    assert!(
+        state
+            .conversation_artifacts
+            .get("c1")
+            .is_none_or(|records| records.is_empty()),
+        "the live rewrite creates no synthetic plan artifact"
+    );
 
     // The finish arrives after the call left the in-flight map: the card still
-    // shows the final 3/3 immediately, and the artifact stays one row.
+    // shows the final 3/3 immediately, and the artifact list stays empty.
     state.apply_tool_event(&event(
         "plan-1",
         ToolCallStatus::Finished,
@@ -1337,17 +1518,16 @@ fn planner_updates_progress_and_artifact_in_place_live() {
     assert_eq!(plan.done_count(), 3);
     assert_eq!(plan.progress(), "3/3 · Done");
     assert_eq!(message.tool_calls[0].status, ToolCallStatus::Finished);
-    let records = &state.conversation_artifacts["c1"];
-    let plans: Vec<_> = records
-        .iter()
-        .filter(|record| record.source == crate::state::ArtifactSource::Plan)
-        .collect();
-    assert_eq!(plans.len(), 1, "still one artifact after finish");
-    assert_eq!(plans[0].path, path);
-    assert_eq!(plans[0].preview, "3/3 · Done");
+    assert!(
+        state
+            .conversation_artifacts
+            .get("c1")
+            .is_none_or(|records| records.is_empty()),
+        "finishing the plan creates no artifact"
+    );
 
-    // A newer plan tool call (new call id, as DSH's todo_write uses) replaces
-    // the steps in the SAME standing artifact rather than minting a new path.
+    // A newer plan tool call (new call id, as DSH's todo_write uses) rewrites
+    // the card; still no artifact and no synthetic plan:<id> path.
     state.apply_tool_event(&goble_desktop_service::ToolCallEvent {
         chat_id: "c1".into(),
         id: "plan-2".into(),
@@ -1368,14 +1548,13 @@ fn planner_updates_progress_and_artifact_in_place_live() {
         .expect("the newest plan");
     assert_eq!(plan.total(), 2);
     assert_eq!(plan.done_count(), 1);
-    let records = &state.conversation_artifacts["c1"];
-    let plans: Vec<_> = records
-        .iter()
-        .filter(|record| record.source == crate::state::ArtifactSource::Plan)
-        .collect();
-    assert_eq!(plans.len(), 1, "no duplicate plan artifact: {records:?}");
-    assert_eq!(plans[0].path, path, "the standing artifact keeps its path");
-    assert_eq!(plans[0].preview, "1/2 · In progress");
+    assert!(
+        state
+            .conversation_artifacts
+            .get("c1")
+            .is_none_or(|records| records.is_empty()),
+        "no synthetic plan:<id> artifact is ever recorded"
+    );
 }
 
 /// JL: the live tool event carries the sensitive auto-run flag through to the

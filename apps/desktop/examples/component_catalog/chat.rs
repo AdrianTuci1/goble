@@ -431,11 +431,7 @@ fn terminal_bubble(app: &AppContext, data: TerminalData, width: f32) -> Box<dyn 
 }
 
 fn plan_card(app: &AppContext, plan: &ChatPlan, width: f32) -> Box<dyn Element> {
-    let card = build_plan_card(
-        app,
-        plan,
-        Rc::new(RefCell::new(|_: String| {})),
-    );
+    let card = build_plan_card(app, plan);
     constrain(card, width)
 }
 

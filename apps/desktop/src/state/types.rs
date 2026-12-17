@@ -402,9 +402,7 @@ pub struct Artifact {
     /// The path as the row draws it: relative to the conversation's workspace
     /// when it lives there, otherwise the usual collapsed home path.
     pub display_path: String,
-    /// The canonical project/workspace root this artifact belongs to. A plan
-    /// artifact without a project carries an empty string, but it is still
-    /// scoped to its conversation and writing turn.
+    /// The canonical project/workspace root this artifact belongs to.
     pub workspace: String,
     /// The conversation this document belongs to.
     pub conversation_id: String,
@@ -418,16 +416,11 @@ pub struct Artifact {
     pub created_at: String,
     /// The file's modification time (RFC3339).
     pub updated_at: String,
-    /// How the app found it: an agent's write tool call, a Markdown file
-    /// created/updated in the conversation's workspace, or a plan tool call.
+    /// How the app found it: an agent's write tool call or a Markdown file
+    /// created/updated in the conversation's workspace.
     pub source: ArtifactSource,
-    /// The plan this artifact records, when the artifact IS the turn's plan.
-    /// The row draws it with the plan mark and its done/total status instead
-    /// of a file's path; the full steps travel with the record so the chat card
-    /// and the Artifacts row read one value.
-    pub plan: Option<goble_ui::elements::chat_content::ChatPlan>,
-    /// The store row that carried the plan call, when one is known. The
-    /// Artifacts row uses it to reveal the plan card in the transcript.
+    /// The store row whose write call produced the document, when one is known.
+    /// The end-of-turn chat card attaches to that writing turn.
     pub message_id: Option<String>,
 }
 
@@ -439,10 +432,6 @@ pub enum ArtifactSource {
     /// A Markdown file in the conversation's workspace whose mtime falls in
     /// the conversation's lifetime.
     Workspace,
-    /// A plan recorded by the turn's plan tool (`update_plan`, `todo_write`,
-    /// `exit_plan_mode`). It is not a file: its path is the synthetic
-    /// `plan:<key>` the Artifacts list and its opener understand.
-    Plan,
 }
 
 impl ArtifactSource {
@@ -451,7 +440,6 @@ impl ArtifactSource {
         match self {
             Self::AgentWrite => "agent",
             Self::Workspace => "workspace",
-            Self::Plan => "plan",
         }
     }
 }

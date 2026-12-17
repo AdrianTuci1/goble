@@ -77,12 +77,13 @@ impl UiState {
                     .or_insert_with(std::time::Instant::now);
                 rt.work_started_at
                     .get_or_insert_with(std::time::Instant::now);
-                rt.in_flight_tools
-                    .insert(call.id.clone(), tool_call_from_event(call));
-                // A call id that starts again (a retry, a rerun of the same
-                // row) is live now, so its previous finished row is replaced
-                // by the running one instead of both being listed.
-                rt.task_history.retain(|task| task.id != call.id);
+                let renderable = tool_call_from_event(call);
+                if is_background_task_call(&renderable) {
+                    // A retry of a background call id replaces its old row so
+                    // the rail never lists the same background task twice.
+                    rt.task_history.retain(|task| task.id != call.id);
+                }
+                rt.in_flight_tools.insert(call.id.clone(), renderable);
                 overlay_in_flight(&mut rt.messages, &rt.in_flight_tools);
             } else {
                 rt.in_flight_tools.remove(&call.id);
@@ -90,12 +91,13 @@ impl UiState {
                     .in_flight_since
                     .remove(&call.id)
                     .map(|started| started.elapsed());
-                // Keep the finished run so the terminal rail's Background
-                // Tasks section and the output tab can list what has already
-                // run, not only what is in flight. The harness's hidden
-                // lookups are not user-facing tasks.
-                if !is_hidden_tool(&call.name) {
-                    let renderable = tool_call_from_event(call);
+                // Keep only the runs the DSH harness classifies as background
+                // tasks (a detached shell/terminal/workflow started with
+                // `run_in_background: true`, or a foreground shell promoted to
+                // a background job on timeout). Foreground commands, timers,
+                // lookups and plan calls are not background tasks.
+                let renderable = tool_call_from_event(call);
+                if is_background_task_call(&renderable) {
                     let description = work_call_description(&renderable);
                     rt.task_history.retain(|task| task.id != call.id);
                     rt.task_history.insert(
@@ -116,16 +118,8 @@ impl UiState {
                 // apply its terminal state to the row it belongs to directly:
                 // a fast plan/tool update must not wait for the next store
                 // re-read to show its final steps/status.
-                let renderable = tool_call_from_event(call);
                 overlay_terminal_call(&mut rt.messages, &renderable);
             }
-        }
-        // A plan is an artifact as well as a card: a live plan call updates the
-        // Artifacts list in the same frame, without waiting for the store's
-        // next re-read. A newer plan call replaces the standing list.
-        if goble_ui::elements::chat_content::ChatPlan::is_plan_tool(&call.name) {
-            let arguments = serde_json::to_string(&call.arguments).unwrap_or_default();
-            self.record_plan_update(&call.chat_id, pane_id, &call.id, &arguments);
         }
         // A finished write is the moment a document appears or changes, so
         // the artifact list is refreshed from that tool call immediately: the
@@ -1429,7 +1423,7 @@ impl UiState {
         let mut calls: Vec<&ToolCall> = rt
             .in_flight_tools
             .values()
-            .filter(|call| !is_hidden_tool(&call.name))
+            .filter(|call| is_background_task_call(call))
             .filter(|call| !spawn_calls.contains(call.id.as_str()))
             .collect();
         calls.sort_by(|a, b| a.id.cmp(&b.id));
@@ -1732,6 +1726,47 @@ fn fragment_plain_text(fragments: &[ChatFragment]) -> String {
         }
     }
     out.trim().to_string()
+}
+
+/// Whether the DSH harness would classify this call as a background task.
+///
+/// DSH only detaches work that carries explicit background semantics: a shell
+/// tool (`bash`/`pwsh` and the shell names this app maps to the same family)
+/// started with `run_in_background: true`, a `terminal_send` started in the
+/// background, or a grouped workflow started in the background. A foreground
+/// shell that times out and is promoted to a job is recognized from its
+/// promoted-result marker. A foreground shell call, a timer/schedule/lookup,
+/// a plan call or a spawned child (the sub-agent rows own those) is never a
+/// background task merely because it is a tool call or takes a while.
+fn is_background_task_call(call: &ToolCall) -> bool {
+    if is_hidden_tool(&call.name) {
+        return false;
+    }
+    let name = call.name.trim().to_ascii_lowercase();
+    if name == "spawn_subagent" || name.ends_with("__spawn_subagent") {
+        return false;
+    }
+    let arguments: serde_json::Value =
+        serde_json::from_str(&call.arguments).unwrap_or(serde_json::Value::Null);
+    let run_in_background = arguments
+        .get("run_in_background")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true);
+    match name.as_str() {
+        "terminal_send" => run_in_background,
+        "workflow" | "run_workflow" => run_in_background,
+        _ if tool_kind_for(&call.name) == ToolKind::Execute => {
+            if run_in_background {
+                return true;
+            }
+            // DSH promotes a foreground shell that outlives its timeout to a
+            // background job and returns the promoted marker in the result.
+            call.result
+                .as_deref()
+                .is_some_and(|result| result.contains("moved to background job"))
+        }
+        _ => false,
+    }
 }
 
 /// The chip's line for one in-flight tool call: the row its family gives it,

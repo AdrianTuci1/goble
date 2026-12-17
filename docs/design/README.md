@@ -391,10 +391,16 @@ is scoped to one project workspace, one conversation, and the turn that wrote
 the document (`artifacts-scope-alpha-*`, `artifacts-scope-beta-*`,
 `artifacts-scope-turn-*`): switching projects switches the list instead of
 showing the home directory's or a sibling conversation's documents, and a
-turn's card names only that turn's file. A plan is an artifact of its own
-`update_plan` call and updates its row in place, with the same title and live
-done/total progress, without stacking a second plan
-(`artifacts-scope-plan-*`).
+turn's card names only that turn's file (`artifacts-scope-plan-*` now shows a
+written `plan-delivery.md`). A multi-step plan checklist (`update_plan` / todo
+list) stays in the chat tool flow and never creates an artifact or a synthetic
+`plan:<id>` row (`plan-tool-no-artifact-*`); only a real detailed plan `.md`
+file the model writes becomes the turn's artifact card and project artifact
+(`plan-doc-artifact-*`). Background Tasks follow the DSH harness classification:
+only a detached shell/terminal/workflow started with `run_in_background: true`
+(or a foreground shell promoted to a background job on timeout) is listed;
+foreground commands, timers, lookups and plan calls are not
+(`background-foreground-only-*`, `background-true-task-*`).
 
 The topbar Search opens the centered spotlight (`spotlight-*`): scope pill,
 query field, sort/filter menu and real conversation rows. `spotlight-compare-*`

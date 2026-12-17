@@ -145,17 +145,13 @@ fn seed_artifact_scope(
         make_project("artifact-scope-beta", "Beta project notes", "Only Beta owns this document.")?;
     let plan_workspace = root.join("artifact-scope-plan");
     std::fs::create_dir_all(plan_workspace.join(".goble"))?;
+    let plan_document = plan_workspace.join(".goble").join("plan-delivery.md");
+    std::fs::write(
+        &plan_document,
+        "# Release delivery plan\n\nDetailed delivery steps for the desktop release, written as a real Markdown plan document.\n\n## Steps\n\n1. Verify the build\n2. Ship the previews\n",
+    )?;
     let plan_chat = desktop.create_chat("Plan workspace", None, None)?;
     desktop.set_chat_working_dir(&plan_chat, plan_workspace.to_str().expect("workspace"))?;
-    let plan_arguments = serde_json::json!({
-        "explanation": "Ship the scoped artifacts",
-        "plan": [
-            { "step": "Record ownership", "status": "completed" },
-            { "step": "Render the live plan", "status": "completed" },
-            { "step": "Verify the switch", "status": "in_progress" }
-        ]
-    })
-    .to_string();
     {
         let store = desktop.store_clone();
         let now = chrono::Utc::now().to_rfc3339();
@@ -163,22 +159,37 @@ fn seed_artifact_scope(
             "artifact-scope-planning-user",
             &plan_chat,
             "user",
-            "plan the artifact work",
+            "write the detailed plan document",
             None,
             &now,
         )?;
-        let calls = serde_json::json!([{
-            "id": "artifact-scope-plan-1",
-            "name": "update_plan",
-            "arguments": serde_json::from_str::<serde_json::Value>(&plan_arguments).expect("plan json"),
-            "status": "finished"
-        }])
+        let calls = serde_json::json!([
+            {
+                "id": "artifact-scope-plan-1",
+                "name": "update_plan",
+                "arguments": {
+                    "explanation": "Ship the scoped artifacts",
+                    "plan": [
+                        { "step": "Record ownership", "status": "completed" },
+                        { "step": "Write the plan document", "status": "completed" },
+                        { "step": "Verify the switch", "status": "in_progress" }
+                    ]
+                },
+                "status": "finished"
+            },
+            {
+                "id": "artifact-scope-plan-write",
+                "name": "write_file",
+                "arguments": { "path": plan_document.to_string_lossy() },
+                "status": "finished"
+            }
+        ])
         .to_string();
         store.insert_chat_message(
             "artifact-scope-planning-assistant",
             &plan_chat,
             "assistant",
-            "Here is the plan.",
+            "The detailed plan document is written.",
             Some(&calls),
             &now,
         )?;
@@ -207,7 +218,7 @@ fn seed_artifact_scope(
         ConversationEntry::new(
             plan_chat.clone(),
             "Plan workspace",
-            "A live plan artifact beside its workspace note.",
+            "A written plan document; the checklist call stays in chat.",
             "now",
         )
         .with_folder("Project Alpha"),
@@ -226,16 +237,7 @@ fn seed_artifact_scope(
     bind(state, &beta, &beta_workspace);
     match scene {
         "artifacts-scope-beta" => bind(state, &beta, &beta_workspace),
-        "artifacts-scope-plan" => {
-            bind(state, &plan_chat, &plan_workspace);
-            let pane = state.active_pane_id;
-            state.record_plan_update(
-                &plan_chat,
-                pane,
-                "artifact-scope-plan-1",
-                &plan_arguments,
-            );
-        }
+        "artifacts-scope-plan" => bind(state, &plan_chat, &plan_workspace),
         _ => bind(state, &alpha, &alpha_workspace),
     }
     // The end-of-turn card is the evidence in the "one artifact" shot, so that
@@ -311,7 +313,7 @@ fn seed_overview_showcase(state: &mut UiState, include_workflows: bool, include_
                     goble_ui::ToolCall {
                         id,
                         name: "Shell".to_string(),
-                        arguments: format!("{{\"command\":\"{command}\"}}"),
+                        arguments: format!("{{\"command\":\"{command}\",\"run_in_background\":true}}"),
                         status: goble_core::harness::ToolCallStatus::Running,
                         result: None,
                         diff: None,
@@ -360,7 +362,6 @@ fn seed_overview_showcase(state: &mut UiState, include_workflows: bool, include_
                 created_at: "2026-12-01T10:00:00Z".to_string(),
                 updated_at: "2026-12-01T10:30:00Z".to_string(),
                 source: goble_app::state::ArtifactSource::Workspace,
-                plan: None,
                 message_id: None,
             },
             goble_app::state::Artifact {
@@ -373,7 +374,6 @@ fn seed_overview_showcase(state: &mut UiState, include_workflows: bool, include_
                 created_at: "2026-12-01T10:00:00Z".to_string(),
                 updated_at: "2026-12-01T10:30:00Z".to_string(),
                 source: goble_app::state::ArtifactSource::Workspace,
-                plan: None,
                 message_id: None,
             },
         ],
@@ -1997,7 +1997,6 @@ fn main() -> anyhow::Result<()> {
                                 created_at: "2026-12-01T10:00:00Z".to_string(),
                                 updated_at: "2026-12-01T10:30:00Z".to_string(),
                                 source: goble_app::state::ArtifactSource::Workspace,
-                                plan: None,
                                 message_id: None,
                             }],
                         );
@@ -2056,7 +2055,6 @@ fn main() -> anyhow::Result<()> {
                                     created_at: "2026-12-01T10:00:00Z".to_string(),
                                     updated_at: format!("2026-12-01T10:3{index}:00Z"),
                                     source: goble_app::state::ArtifactSource::Workspace,
-                                    plan: None,
                                     message_id: None,
                                 }
                             })
@@ -2291,7 +2289,7 @@ fn main() -> anyhow::Result<()> {
                             goble_ui::ToolCall {
                                 id,
                                 name: "Shell".to_string(),
-                                arguments: format!("{{\"command\":\"{command} {index:02}\"}}"),
+                                arguments: format!("{{\"command\":\"{command} {index:02}\",\"run_in_background\":true}}"),
                                 status: goble_core::harness::ToolCallStatus::Running,
                                 result: None,
                                 diff: None,
@@ -2328,7 +2326,7 @@ fn main() -> anyhow::Result<()> {
                             goble_ui::ToolCall {
                                 id,
                                 name: "Shell".to_string(),
-                                arguments: format!("{{\"command\":\"{command}\"}}"),
+                                arguments: format!("{{\"command\":\"{command}\",\"run_in_background\":true}}"),
                                 status: goble_core::harness::ToolCallStatus::Running,
                                 result: None,
                                 diff: None,
@@ -2702,7 +2700,7 @@ fn main() -> anyhow::Result<()> {
                             goble_ui::ToolCall {
                                 id,
                                 name: "Shell".to_string(),
-                                arguments: format!("{{\"command\":\"{command}\"}}"),
+                                arguments: format!("{{\"command\":\"{command}\",\"run_in_background\":true}}"),
                                 status: goble_core::harness::ToolCallStatus::Running,
                                 result: None,
                                 diff: None,

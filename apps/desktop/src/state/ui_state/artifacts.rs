@@ -22,7 +22,6 @@ use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use goble_desktop_service::DesktopState;
-use goble_ui::elements::chat_content::{ChatPlan, PLAN_ARTIFACT_PREFIX};
 use goble_ui::{ChatArtifact, ChatRole, ToolCall};
 
 use super::UiState;
@@ -148,20 +147,6 @@ impl UiState {
             .cloned()
             .unwrap_or_default();
         let mut records: Vec<Artifact> = Vec::new();
-        // The turn's plan is an artifact of the conversation, but not a file:
-        // it is parsed from the newest plan tool call in the stored rows. One
-        // record is kept per conversation (the standing plan) and the newest
-        // call replaces the previous one. A live plan update that the store has
-        // not written yet survives the refresh instead of reverting.
-        let stored_plan = plan_artifact_for_messages(
-            conversation_id,
-            &messages,
-            &workspace_key,
-            &previous_records,
-        );
-        if let Some(plan) = newest_plan_artifact(stored_plan, &previous_records, &workspace_key) {
-            records.push(plan);
-        }
         for (path, source, message_id) in candidates {
             let Some(path) = existing_markdown_path(&path) else {
                 continue;
@@ -196,7 +181,6 @@ impl UiState {
         // other's documents between refreshes.
         let owned: Vec<String> = records
             .iter()
-            .filter(|record| record.source != ArtifactSource::Plan)
             .map(|record| record.path.clone())
             .collect();
         for path in owned {
@@ -204,9 +188,7 @@ impl UiState {
                 .insert(path.clone(), conversation_id.to_string());
             for (other_id, other_records) in self.conversation_artifacts.iter_mut() {
                 if other_id != conversation_id {
-                    other_records.retain(|record| {
-                        record.source == ArtifactSource::Plan || record.path != path
-                    });
+                    other_records.retain(|record| record.path != path);
                 }
             }
         }
@@ -393,9 +375,6 @@ impl UiState {
             let message_id = message.id.as_deref();
             let mut matched = vec![false; records.len()];
             for (index, record) in records.iter().enumerate() {
-                if record.source == ArtifactSource::Plan {
-                    continue;
-                }
                 if let Some(owner) = record.message_id.as_deref() {
                     matched[index] = message_id == Some(owner);
                 } else if message
@@ -416,118 +395,6 @@ impl UiState {
                 }
             }
             message.artifacts = turn.clone();
-        }
-    }
-
-    /// Record a live plan update: the plan tool's call is overlaid on the
-    /// transcript before the store re-reads it, and the Artifacts list must
-    /// reflect the same steps in the same frame. The plan's own path is stable
-    /// per call, and a newer plan call replaces the previous one in the list.
-    pub fn record_plan_update(
-        &mut self,
-        conversation_id: &str,
-        pane_id: u64,
-        call_id: &str,
-        arguments: &str,
-    ) {
-        if conversation_id.trim().is_empty() {
-            return;
-        }
-        let Some(plan) = ChatPlan::from_arguments(call_id, arguments) else {
-            return;
-        };
-        let path = plan.artifact_path();
-        let message_id = self.pane_runtime.get(&pane_id).and_then(|runtime| {
-            runtime
-                .messages
-                .iter()
-                .find(|message| message.tool_calls.iter().any(|call| call.id == call_id))
-                .and_then(|message| message.id.clone())
-        });
-        let workspace = self
-            .workspace_for_conversation(conversation_id)
-            .and_then(|path| explicit_workspace(&path))
-            .map(|path| path.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        // Nanosecond precision keeps a live update newer than the store row it
-        // overlays even when both were written in the same wall-clock second.
-        let now = Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true);
-        let title = plan.title.clone();
-        let preview = plan.progress();
-        let records = self
-            .conversation_artifacts
-            .entry(conversation_id.to_string())
-            .or_default();
-        // Only the standing plan is listed: a plan call that updates the list
-        // supersedes the previous artifact rather than stacking beside it, and
-        // a rewritten plan keeps the standing artifact's path and created time
-        // so it updates in place.
-        let existing = records
-            .iter()
-            .find(|record| record.source == ArtifactSource::Plan)
-            .cloned();
-        let path = existing
-            .as_ref()
-            .map(|record| record.path.clone())
-            .unwrap_or(path);
-        let workspace = if workspace.trim().is_empty() {
-            existing
-                .as_ref()
-                .map(|record| record.workspace.clone())
-                .unwrap_or_default()
-        } else {
-            workspace
-        };
-        let created_at = existing
-            .as_ref()
-            .map(|record| record.created_at.clone())
-            .unwrap_or_else(|| now.clone());
-        let message_id = message_id.or_else(|| existing.and_then(|record| record.message_id));
-        records.retain(|record| record.source != ArtifactSource::Plan);
-        records.push(Artifact {
-            path: path.clone(),
-            display_path: path,
-            workspace,
-            conversation_id: conversation_id.to_string(),
-            title,
-            preview,
-            created_at,
-            updated_at: now,
-            source: ArtifactSource::Plan,
-            plan: Some(plan),
-            message_id,
-        });
-        records.sort_by(|left, right| {
-            right
-                .updated_at
-                .cmp(&left.updated_at)
-                .then_with(|| left.path.cmp(&right.path))
-        });
-    }
-
-    /// Focus the plan's entry in the side panel's Artifacts section and reveal
-    /// the plan card in the transcript. This is the plan card's "Open" action
-    /// and the Artifacts row's own click: both land on the same real plan.
-    pub fn focus_plan_artifact(&mut self, path: &str) {
-        if !path.starts_with(PLAN_ARTIFACT_PREFIX) {
-            return;
-        }
-        let artifacts = self.artifacts();
-        let message_id = artifacts
-            .iter()
-            .find(|artifact| artifact.path == path)
-            .or_else(|| {
-                artifacts
-                    .iter()
-                    .find(|artifact| artifact.source == ArtifactSource::Plan)
-            })
-            .and_then(|artifact| artifact.message_id.clone());
-        self.open_overview_section_page("artifacts");
-        if let Some(message_id) = message_id {
-            self.reveal_request = Some(super::PaneMessageReveal {
-                pane_id: self.active_pane_id,
-                reveal: goble_ui::MessageReveal::new(message_id),
-            });
         }
     }
 
@@ -570,85 +437,6 @@ impl UiState {
             .filter(|dir| !dir.trim().is_empty())
             .or_else(|| self.workspace_for_conversation(conversation_id))?;
         explicit_workspace(&raw)
-    }
-}
-
-/// Build the one plan artifact the conversation's stored rows carry: the
-/// newest plan tool call in transcript order, with the store row that wrote it.
-/// The record's path is the plan's synthetic `plan:<key>` path, and the call
-/// that produced it is re-parsed from the row's own JSON so a restart and a
-/// live update agree.
-fn plan_artifact_for_messages(
-    conversation_id: &str,
-    messages: &[goble_desktop_service::ChatMessage],
-    workspace: &str,
-    previous: &[Artifact],
-) -> Option<Artifact> {
-    let mut latest: Option<(ChatPlan, String, Option<String>)> = None;
-    for message in messages {
-        let Some(tool_calls) = message.tool_calls.as_deref() else {
-            continue;
-        };
-        for call in ToolCall::from_llm_json(tool_calls) {
-            if let Some(plan) = ChatPlan::from_tool_call(&call) {
-                latest = Some((
-                    plan,
-                    message.created_at.clone(),
-                    (!message.id.trim().is_empty()).then(|| message.id.clone()),
-                ));
-            }
-        }
-    }
-    let (plan, updated_at, message_id) = latest?;
-    // The standing plan is one artifact for the conversation: a rewritten plan
-    // (even under a newer tool-call id) updates the existing record in place
-    // rather than minting a second path and losing the selected row's identity.
-    let existing = previous
-        .iter()
-        .find(|record| record.source == ArtifactSource::Plan && record.workspace == workspace)
-        .or_else(|| {
-            previous
-                .iter()
-                .find(|record| record.source == ArtifactSource::Plan)
-        });
-    let path = existing
-        .map(|record| record.path.clone())
-        .unwrap_or_else(|| plan.artifact_path());
-    let created_at = existing
-        .map(|record| record.created_at.clone())
-        .unwrap_or_else(|| updated_at.clone());
-    Some(Artifact {
-        path: path.clone(),
-        display_path: path,
-        workspace: workspace.to_string(),
-        conversation_id: conversation_id.to_string(),
-        title: plan.title.clone(),
-        preview: plan.progress(),
-        created_at,
-        updated_at,
-        source: ArtifactSource::Plan,
-        plan: Some(plan),
-        message_id,
-    })
-}
-
-/// The standing plan for a conversation: the stored plan, unless a live update
-/// the store has not re-read yet is newer. Only one plan is ever returned, so
-/// an update can never duplicate or mix two plans in the same list.
-fn newest_plan_artifact(
-    stored: Option<Artifact>,
-    previous: &[Artifact],
-    workspace: &str,
-) -> Option<Artifact> {
-    let live = previous
-        .iter()
-        .filter(|record| record.source == ArtifactSource::Plan && record.workspace == workspace)
-        .max_by(|left, right| left.updated_at.cmp(&right.updated_at));
-    match (stored, live) {
-        (Some(stored), Some(live)) if live.updated_at >= stored.updated_at => Some(live.clone()),
-        (Some(stored), _) => Some(stored),
-        (None, Some(live)) => Some(live.clone()),
-        (None, None) => None,
     }
 }
 
@@ -718,7 +506,7 @@ fn artifact_index_for_call(records: &[Artifact], call: &ToolCall) -> Option<usiz
 /// through a symlink (`/tmp` vs `/private/tmp`). Relative paths are matched
 /// against the `.goble`-relative display path and the path's stable suffix.
 fn artifact_path_matches(record: &Artifact, raw: &str) -> bool {
-    if record.source == ArtifactSource::Plan || raw.trim().is_empty() {
+    if raw.trim().is_empty() {
         return false;
     }
     let raw = raw.trim();
@@ -940,7 +728,6 @@ fn read_artifact(
         created_at: rfc3339(created),
         updated_at: rfc3339(modified),
         source,
-        plan: None,
         message_id: message_id.map(str::to_string),
     })
 }
@@ -1641,43 +1428,64 @@ mod tests {
 }
 
 #[cfg(test)]
-mod plan_artifact_tests {
+mod plan_document_tests {
     use super::*;
     use goble_core::store::Store;
     use goble_desktop_service::{DesktopState, ThreadStore};
 
-    /// A conversation pinned to its own empty temporary project. The artifact
-    /// list is scoped to that project, so a document in the developer's home
-    /// `.goble` directory (the fixture's fallback workspace) cannot leak into
-    /// the set this case asserts.
-    fn desktop_with_plan() -> (std::sync::Arc<DesktopState>, String, tempfile::TempDir) {
+    /// A conversation pinned to its own temporary project with an unrelated
+    /// populated home fallback; the artifact list must never pick up the home
+    /// documents.
+    fn desktop_with_chat(
+        messages: &[(&str, &str, &str, Option<String>, &str)],
+    ) -> (std::sync::Arc<DesktopState>, String, std::path::PathBuf, tempfile::TempDir, tempfile::TempDir) {
         let dir = tempfile::tempdir().expect("temp dir");
         let desktop = DesktopState::new(
             Store::open_in_memory().expect("store"),
             ThreadStore::new(dir.path()).expect("thread store"),
         );
         let workspace = dir.path().join("workspace");
-        std::fs::create_dir_all(&workspace).expect("workspace");
+        std::fs::create_dir_all(workspace.join(".goble")).expect("workspace");
         let chat = desktop.create_chat("Plan", None, None).expect("chat");
         desktop
             .set_chat_working_dir(&chat, workspace.to_str().expect("workspace"))
             .expect("working dir");
         let store = desktop.store_clone();
-        store
-            .insert_chat_message(
-                "u1",
-                &chat,
-                "user",
-                "plan the work",
-                None,
-                "2026-01-01T00:00:00Z",
+        for (id, role, content, calls, at) in messages {
+            store
+                .insert_chat_message(id, &chat, role, content, calls.as_deref(), at)
+                .expect("store row");
+        }
+        let home = tempfile::tempdir().expect("temp home");
+        std::fs::create_dir_all(home.path().join(".goble")).expect("home .goble");
+        for index in 1..=22 {
+            std::fs::write(
+                home.path().join(".goble").join(format!("home-{index:02}.md")),
+                format!("# Unrelated home artifact {index:02}\n"),
             )
-            .expect("user row");
+            .expect("home document");
+        }
+        (desktop, chat, workspace, home, dir)
+    }
+
+    fn bind(state: &mut UiState, chat: &str, workspace: &Path, home: &Path) {
+        state.composer_path = home.to_string_lossy().into_owned();
+        state.selected_id = Some(chat.to_string());
+        let active = state.active_pane_id;
+        let session = state.pane_sessions.entry(active).or_default();
+        session.conversation_id = chat.to_string();
+        session.path = workspace.to_string_lossy().into_owned();
+    }
+
+    /// JM: following `update_plan` / checklist steps stays in the chat tool
+    /// flow and never creates a `plan:<id>` artifact in the project's list.
+    #[test]
+    fn a_plan_tool_call_creates_no_artifact() {
         let calls = serde_json::json!([{
             "id": "plan-1",
             "name": "update_plan",
             "arguments": {
-                "explanation": "Ship the artifact",
+                "explanation": "Ship the work",
                 "plan": [
                     { "step": "Parse the call", "status": "completed" },
                     { "step": "Render the card", "status": "in_progress" },
@@ -1687,146 +1495,113 @@ mod plan_artifact_tests {
             "status": "finished"
         }])
         .to_string();
+        let (desktop, chat, workspace, home, _dir) = desktop_with_chat(&[
+            ("u1", "user", "plan the work", None, "2026-01-01T00:00:00Z"),
+            (
+                "a1",
+                "assistant",
+                "working",
+                Some(calls),
+                "2026-01-01T00:00:01Z",
+            ),
+        ]);
+        let mut state = UiState::mock();
+        bind(&mut state, &chat, &workspace, home.path());
+        let active = state.active_pane_id;
+        state.refresh_pane(active, &chat, &desktop);
+        assert!(
+            state.artifacts().is_empty(),
+            "the plan call is not an artifact: {:?}",
+            state.artifacts()
+        );
+        let messages = &state.pane_runtime[&active].messages;
+        let plan = messages
+            .iter()
+            .find(|message| message.id.as_deref() == Some("a1"))
+            .and_then(|message| message.plan.as_ref())
+            .expect("the plan card still parses in the chat flow");
+        assert_eq!(plan.steps.len(), 3);
+        assert!(
+            messages
+                .iter()
+                .all(|message| message.artifacts.is_empty()),
+            "no turn carries a synthetic plan artifact card"
+        );
+    }
+
+    /// JM: a real detailed plan document the model writes as a `.md` file is
+    /// an artifact of its project and attaches to the writing turn's chat.
+    #[test]
+    fn a_written_plan_document_becomes_the_turn_artifact() {
+        let (desktop, chat, workspace, home, _dir) = desktop_with_chat(&[]);
+        let plan_file = workspace.join(".goble").join("plan-delivery.md");
+        std::fs::write(
+            &plan_file,
+            "# Delivery plan\n\nDetailed steps for the release, written as a real Markdown document.\n",
+        )
+        .expect("plan document");
+        let calls = serde_json::json!([
+            {
+                "id": "plan-1",
+                "name": "update_plan",
+                "arguments": {
+                    "plan": [
+                        { "step": "Record the checklist", "status": "completed" },
+                        { "step": "Write the document", "status": "completed" }
+                    ]
+                },
+                "status": "finished"
+            },
+            {
+                "id": "write-plan",
+                "name": "write_file",
+                "arguments": { "path": plan_file.to_string_lossy() },
+                "status": "finished"
+            }
+        ])
+        .to_string();
+        let store = desktop.store_clone();
+        store
+            .insert_chat_message(
+                "u1",
+                &chat,
+                "user",
+                "write the detailed plan",
+                None,
+                "2026-01-01T00:00:00Z",
+            )
+            .expect("user row");
         store
             .insert_chat_message(
                 "a1",
                 &chat,
                 "assistant",
-                "working",
+                "The plan is written.",
                 Some(&calls),
                 "2026-01-01T00:00:01Z",
             )
             .expect("assistant row");
-        (desktop, chat, dir)
-    }
-
-    /// 1166: a plan tool call is an artifact of the turn, in the same list the
-    /// Artifacts UI already draws, with its title, status and steps.
-    #[test]
-    fn a_plan_call_lists_as_an_artifact_and_updates_live() {
-        let (desktop, chat, _dir) = desktop_with_plan();
-        // A no-project conversation must not scan the OS home's `.goble`; the
-        // fixture gives that fallback a real directory with unrelated files.
-        let home = tempfile::tempdir().expect("temp home");
-        let home_goble = home.path().join(".goble");
-        std::fs::create_dir_all(&home_goble).expect("home .goble");
-        for index in 1..=22 {
-            std::fs::write(
-                home_goble.join(format!("home-{index:02}.md")),
-                format!("# Unrelated home artifact {index:02}\n"),
-            )
-            .expect("home document");
-        }
         let mut state = UiState::mock();
-        state.composer_path = home.path().to_string_lossy().into_owned();
-        state.selected_id = Some(chat.clone());
+        bind(&mut state, &chat, &workspace, home.path());
         let active = state.active_pane_id;
-        state
-            .pane_sessions
-            .entry(active)
-            .or_default()
-            .conversation_id = chat.clone();
-        state.refresh_artifacts(&chat, &desktop);
-        let records = state
-            .conversation_artifacts
-            .get(&chat)
-            .cloned()
-            .expect("records");
-        assert_eq!(
-            records.len(),
-            1,
-            "exactly the plan, never the home's documents: {records:?}"
-        );
-        let record = &records[0];
-        assert_eq!(record.source, ArtifactSource::Plan);
-        assert_eq!(record.title, "Ship the artifact");
-        assert_eq!(record.message_id.as_deref(), Some("a1"));
-        let plan = record.plan.as_ref().expect("the plan travels with it");
-        assert_eq!(plan.steps.len(), 3);
-        assert_eq!(plan.done_count(), 1);
-        assert_eq!(record.path, "plan:plan-1");
-        assert_eq!(record.preview, "1/3 · In progress");
-
-        // A live update of the SAME plan call keeps its key and row in place.
-        // The pane is bound to the same workspace the store names, so the live
-        // record joins the conversation's artifact set.
-        state.set_active_pane_path(_dir.path().join("workspace").to_string_lossy().into_owned());
-        state.record_plan_update(
-            &chat,
-            active,
-            "plan-1",
-            r#"{"explanation":"Ship the artifact","plan":[{"step":"Parse the call","status":"completed"},{"step":"Render the card","status":"completed"},{"step":"Add tests","status":"in_progress"}]}"#,
-        );
-        let records = state
-            .conversation_artifacts
-            .get(&chat)
-            .cloned()
-            .expect("records");
-        let plans: Vec<&Artifact> = records
+        state.refresh_pane(active, &chat, &desktop);
+        let artifacts = state.artifacts();
+        assert_eq!(artifacts.len(), 1, "only the written plan document: {artifacts:?}");
+        assert_eq!(artifacts[0].title, "Delivery plan");
+        assert_eq!(artifacts[0].source, ArtifactSource::AgentWrite);
+        assert_eq!(artifacts[0].message_id.as_deref(), Some("a1"));
+        assert_eq!(artifacts[0].display_path, ".goble/plan-delivery.md");
+        assert!(!artifacts[0].path.starts_with("plan:"));
+        let message = state.pane_runtime[&active]
+            .messages
             .iter()
-            .filter(|record| record.source == ArtifactSource::Plan)
-            .collect();
-        assert_eq!(plans.len(), 1, "one standing plan: {records:?}");
-        assert_eq!(plans[0].path, "plan:plan-1");
-        assert_eq!(plans[0].preview, "2/3 · In progress");
-        assert_eq!(plans[0].plan.as_ref().expect("plan").done_count(), 2);
-
-        // The store has not re-read the live call yet; a refresh must preserve
-        // the same live row instead of reverting to the stale stored plan.
-        state.refresh_artifacts(&chat, &desktop);
-        let plans: Vec<&Artifact> = state
-            .conversation_artifacts
-            .get(&chat)
-            .expect("records")
-            .iter()
-            .filter(|record| record.source == ArtifactSource::Plan)
-            .collect();
-        assert_eq!(plans.len(), 1, "still one plan after refresh");
-        assert_eq!(plans[0].path, "plan:plan-1");
-        assert_eq!(plans[0].preview, "2/3 · In progress");
-
-        // A newer plan call replaces the standing plan with the rewritten list.
-        state.record_plan_update(
-            &chat,
-            active,
-            "plan-2",
-            r#"{"explanation":"Ship the artifact","plan":[{"step":"Parse the call","status":"completed"},{"step":"Render the card","status":"completed"}]}"#,
-        );
-        let records = state
-            .conversation_artifacts
-            .get(&chat)
-            .cloned()
-            .expect("records");
-        let plans: Vec<&Artifact> = records
-            .iter()
-            .filter(|record| record.source == ArtifactSource::Plan)
-            .collect();
+            .find(|message| message.id.as_deref() == Some("a1"))
+            .expect("writing turn");
+        assert_eq!(message.artifacts.len(), 1, "the chat turn shows its artifact card");
+        assert_eq!(message.artifacts[0].title, "Delivery plan");
         assert_eq!(
-            plans.len(),
-            1,
-            "a newer plan replaces the old one: {records:?}"
-        );
-        assert_eq!(
-            plans[0].path, "plan:plan-1",
-            "the standing plan updates in place, keeping its artifact path"
-        );
-        assert_eq!(plans[0].preview, "2/2 · Done");
-        assert_eq!(plans[0].plan.as_ref().expect("plan").done_count(), 2);
-
-        // Opening the plan artifact focuses the side panel's Artifacts section.
-        state.open_artifact("plan:plan-2".to_string());
-        assert!(
-            state.right_sidebar_open,
-            "the side panel is open on the plan"
-        );
-        assert_eq!(
-            state.overview_section_page.as_deref(),
-            Some("artifacts"),
-            "the Artifacts full page is open"
-        );
-        assert_eq!(
-            state.active_side_tab_kind(),
-            super::super::SideTabKind::Overview
+            message.artifacts[0].preview,
+            "Detailed steps for the release, written as a real Markdown document."
         );
     }
 }

@@ -887,7 +887,9 @@ pub(super) fn seed_overview_live(state: &Rc<RefCell<UiState>>) -> Vec<String> {
                 goble_ui::ToolCall {
                     id,
                     name: "Shell".to_string(),
-                    arguments: format!("{{\"command\":\"background task {index:02}\"}}"),
+                    arguments: format!(
+                        "{{\"command\":\"background task {index:02}\",\"run_in_background\":true}}"
+                    ),
                     status: ToolCallStatus::Running,
                     result: None,
                     diff: None,
@@ -1303,7 +1305,9 @@ pub(super) fn seed_overview_sections(state: &Rc<RefCell<UiState>>) {
                 goble_ui::ToolCall {
                     id,
                     name: "Shell".to_string(),
-                    arguments: format!("{{\"command\":\"{command}\"}}"),
+                    arguments: format!(
+                        "{{\"command\":\"{command}\",\"run_in_background\":true}}"
+                    ),
                     status: ToolCallStatus::Running,
                     result: None,
                     diff: None,
@@ -1348,7 +1352,6 @@ pub(super) fn seed_overview_sections(state: &Rc<RefCell<UiState>>) {
                 created_at: "2026-12-01T10:00:00Z".to_string(),
                 updated_at: "2026-12-01T10:30:00Z".to_string(),
                 source: crate::state::ArtifactSource::Workspace,
-                plan: None,
                 message_id: None,
             },
             crate::state::Artifact {
@@ -1361,7 +1364,6 @@ pub(super) fn seed_overview_sections(state: &Rc<RefCell<UiState>>) {
                 created_at: "2026-12-01T10:00:00Z".to_string(),
                 updated_at: "2026-12-01T10:30:00Z".to_string(),
                 source: crate::state::ArtifactSource::Workspace,
-                plan: None,
                 message_id: None,
             },
         ],

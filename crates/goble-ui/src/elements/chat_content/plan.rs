@@ -1,9 +1,9 @@
 //! The plan an agent produced for a turn: its title and its steps.
 //!
-//! A plan is not a separate kind of message: the harness records it as a tool
-//! call, and this module parses that call into the one value the transcript
-//! card and the app's Artifacts list both read. The conventions this accepts are
-//! the plan tools the reference harnesses expose:
+//! A plan is not a separate kind of message and never an artifact: the harness
+//! records it as a tool call, and this module parses that call into the one
+//! value the transcript card reads. The conventions this accepts are the plan
+//! tools the reference harnesses expose:
 //!
 //! * `update_plan` / `todo_write` with a whole-list `todos`/`plan` array, each
 //!   item carrying `content`/`step` and a `pending | in_progress | completed`
@@ -11,18 +11,13 @@
 //! * `exit_plan_mode` with a Markdown `plan` document whose checklist and
 //!   headings are the steps.
 //!
-//! Keeping the parser here (beside [`ToolCall`]) means a harness adapter, the
-//! app's artifact list, a preview and a test all derive the same plan from the
-//! same call instead of each inventing a shape.
+//! Keeping the parser here (beside [`ToolCall`]) means the transcript, a
+//! preview and a test all derive the same plan from the same call instead of
+//! each inventing a shape.
 
 use serde_json::Value;
 
 use super::tool_call::ToolCall;
-
-/// The prefix every plan artifact's synthetic path carries. A plan is not a
-/// file on disk, but the Artifacts list and its opener are path-keyed, so the
-/// plan gets a stable, recognisable path in that same list.
-pub const PLAN_ARTIFACT_PREFIX: &str = "plan:";
 
 /// Where one step stands. The plan tools' own three-state vocabulary.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -102,8 +97,8 @@ impl PlanStep {
 /// steps with their statuses.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChatPlan {
-    /// The call id (or a stable fallback) the plan was parsed from. The card's
-    /// open action and the artifact path both key off it.
+    /// The call id (or a stable fallback) the plan was parsed from, keying the
+    /// card's live fold state.
     pub key: String,
     /// The plan's title: the tool's title/explanation, or the Markdown
     /// document's first heading, or `Plan`.
@@ -170,11 +165,6 @@ impl ChatPlan {
         )
     }
 
-    /// The path this plan occupies in the conversation's artifact list.
-    pub fn artifact_path(&self) -> String {
-        format!("{PLAN_ARTIFACT_PREFIX}{}", self.key)
-    }
-
     pub fn total(&self) -> usize {
         self.steps.len()
     }
@@ -208,7 +198,7 @@ impl ChatPlan {
         PlanStepStatus::Pending
     }
 
-    /// A short, honest status line for the Artifacts row and the card header.
+    /// A short, honest status line for the plan card header.
     pub fn progress(&self) -> String {
         format!(
             "{}/{} · {}",
@@ -522,14 +512,13 @@ mod tests {
     }
 
     #[test]
-    fn the_artifact_path_is_stable_and_prefixed() {
+    fn the_plan_progress_is_stable_text() {
         let plan = ChatPlan::from_tool_call(&call(
             "call-9",
             "update_plan",
             r#"{"plan":[{"step":"x","status":"pending"}]}"#,
         ))
         .expect("a plan");
-        assert_eq!(plan.artifact_path(), "plan:call-9");
         assert_eq!(plan.progress(), "0/1 · Pending");
     }
 }

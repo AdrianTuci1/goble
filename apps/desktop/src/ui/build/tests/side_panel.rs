@@ -1968,7 +1968,8 @@ fn terminal_rail_shows_completed_and_running_tasks_without_artifacts() {
                     goble_ui::ToolCall {
                         id: "task-running".to_string(),
                         name: "Shell".to_string(),
-                        arguments: r#"{"command":"cargo test --lib"}"#.to_string(),
+                        arguments: r#"{"command":"cargo test --lib","run_in_background":true}"#
+                            .to_string(),
                         status: ToolCallStatus::Running,
                         result: None,
                         diff: None,
@@ -2005,7 +2006,6 @@ fn terminal_rail_shows_completed_and_running_tasks_without_artifacts() {
                     created_at: "2026-01-01T00:00:00Z".to_string(),
                     updated_at: "2026-01-01T00:00:00Z".to_string(),
                     source: ArtifactSource::Workspace,
-                    plan: None,
                     message_id: None,
                 }],
             );
@@ -2743,7 +2743,8 @@ fn overview_task_cards_are_icon_plus_title_only_in_both_themes() {
                 goble_ui::elements::ToolCall {
                     id: "task-running".to_string(),
                     name: "Shell".to_string(),
-                    arguments: r#"{"command":"cargo test --lib"}"#.to_string(),
+                    arguments: r#"{"command":"cargo test --lib","run_in_background":true}"#
+                        .to_string(),
                     status: ToolCallStatus::Running,
                     result: None,
                     diff: None,

@@ -1,6 +1,4 @@
-use super::helpers::{
-    overview_icon_card, overview_icon_card_with_leading, overview_section_see_all,
-};
+use super::helpers::{overview_icon_card_with_leading, overview_section_see_all};
 use super::*;
 
 /// One row of the Overview popover that the keyboard can land on.
@@ -1201,22 +1199,14 @@ pub(super) fn build_overview_popover_content(
             for artifact in artifacts.iter().take(4.min(total)) {
                 let on_open = actions.on_open_artifact.clone();
                 let path = artifact.path.clone();
-                let meta = artifact
-                    .plan
-                    .as_ref()
-                    .map(|plan| format!("{}/{}", plan.done_count(), plan.total()));
                 let run: Rc<RefCell<dyn FnMut()>> =
                     Rc::new(RefCell::new(move || (on_open.borrow_mut())(path.clone())));
                 let selected = Some(flat.len() + row_actions.len() + 1) == highlight;
                 let (row, action) = overview_action_card(
                     app,
-                    if artifact.plan.is_some() {
-                        "flat-list"
-                    } else {
-                        "file"
-                    },
+                    "file",
                     &artifact.title,
-                    meta,
+                    None,
                     selected,
                     run,
                     true,

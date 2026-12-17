@@ -1489,11 +1489,7 @@ impl UiState {
         if self.overview_section_enabled("Side Questions") && self.side_questions().len() > 4 {
             keys.push("side-questions".to_string());
         }
-        let tasks = self
-            .pane_live_work(self.active_pane_id)
-            .iter()
-            .filter(|item| item.kind == crate::state::PaneWorkKind::Task)
-            .count();
+        let tasks = self.pane_background_tasks(self.active_pane_id).len();
         if self.overview_section_enabled("Background Tasks") && tasks > 4 {
             keys.push("background-tasks".to_string());
         }

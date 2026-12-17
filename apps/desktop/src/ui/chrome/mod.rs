@@ -981,19 +981,11 @@ fn build_overview_content(
         for artifact in state.artifacts.iter().take(4.min(total)) {
             let on_open = actions.on_open_artifact.clone();
             let path = artifact.path.clone();
-            let meta = artifact
-                .plan
-                .as_ref()
-                .map(|plan| format!("{}/{}", plan.done_count(), plan.total()));
             rows.push(overview_icon_card(
                 app,
-                if artifact.plan.is_some() {
-                    "flat-list"
-                } else {
-                    "file"
-                },
+                "file",
                 artifact.title.clone(),
-                meta,
+                None,
                 false,
                 move || (on_open.borrow_mut())(path.clone()),
             ));
@@ -1215,31 +1207,32 @@ fn build_overview_section_page(
         }
         OVERVIEW_TASKS_SEE_ALL => {
             let tasks: Vec<_> = state
-                .pane_live_work
+                .pane_background_tasks
                 .get(&state.active_pane_id)
-                .map(|items| {
-                    items
-                        .iter()
-                        .filter(|item| item.kind == crate::state::PaneWorkKind::Task)
-                        .collect()
-                })
+                .cloned()
                 .unwrap_or_default();
             let on_side = actions.on_side_tab.clone();
             for task in &tasks {
-                let text = task.description.to_ascii_lowercase();
-                let icon = if text.contains("elapsed") || text.contains("timed") {
-                    "timer"
+                let label = if task.description.trim().is_empty() {
+                    "Background task".to_string()
                 } else {
-                    "terminal-2"
+                    task.description.clone()
                 };
                 let on_side = on_side.clone();
-                rows.push(overview_icon_card(
+                let task_id = task.id.clone();
+                let mark = StatusMark::new(StatusMarkKind::for_terminal(
+                    task.is_running(),
+                    task.status == goble_core::harness::ToolCallStatus::Error,
+                ));
+                rows.push(overview_icon_card_with_leading(
                     app,
-                    icon,
-                    task.description.clone(),
+                    mark.finish(),
+                    label,
                     None,
                     false,
-                    move || (on_side.borrow_mut())(SideTabAction::Add(SideTabKind::TaskOutput)),
+                    move || {
+                        (on_side.borrow_mut())(SideTabAction::OpenTaskOutput(task_id.clone()))
+                    },
                 ));
             }
             if rows.is_empty() {
@@ -1252,15 +1245,11 @@ fn build_overview_section_page(
             for artifact in &state.artifacts {
                 let on_open = on_open.clone();
                 let path = artifact.path.clone();
-                let meta = artifact
-                    .plan
-                    .as_ref()
-                    .map(|plan| format!("{}/{}", plan.done_count(), plan.total()));
                 rows.push(overview_icon_card(
                     app,
                     "file",
                     artifact.title.clone(),
-                    meta,
+                    None,
                     false,
                     move || (on_open.borrow_mut())(path.clone()),
                 ));

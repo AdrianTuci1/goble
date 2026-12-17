@@ -1,7 +1,8 @@
 //! The plan card: the plan an agent turn produced, drawn as its own surface.
 //!
-//! The plan is the turn's artifact, so it stays visible while the run is live
-//! and after it completes. The card carries no title or description of its own:
+//! The plan stays in the chat's tool flow: it is visible while the run is live
+//! and after it completes, and it is never an artifact. The card carries no
+//! title or description of its own:
 //! the tool-chain header above it owns the elapsed time and the `N/M steps`
 //! progress, and the card is only the step rows. Its width follows the steps,
 //! capped at a readable maximum, so a short plan reads as an inline card in the
@@ -12,14 +13,11 @@
 //! place, a step moves from pending to active to done as the tool reports it,
 //! and the settled card survives the completed turn.
 
-use std::cell::RefCell;
-use std::rc::Rc;
-
 use crate::elements::chat_content::{ChatPlan, PlanStep, PlanStepStatus};
 use crate::elements::chat_typography;
 use crate::elements::{
     Border, ConstrainedBox, Container, CrossAxisAlignment, EdgeInsets, Element, Expanded,
-    Flex, HoverRow, LayoutContext, MainAxisSize, PaintContext, Padding, Point, SizeConstraint,
+    Flex, LayoutContext, MainAxisSize, PaintContext, Padding, Point, SizeConstraint,
     Text,
 };
 use crate::elements::{AppContext, EventContext};
@@ -75,21 +73,8 @@ pub(super) fn build_plan_rows(plan: &ChatPlan, app: &AppContext) -> Box<dyn Elem
 /// Build the standalone plan card for a message. Kept for the component
 /// catalog and previews; the transcript draws [`build_plan_rows`] inside the
 /// tool chain so the chain header can own the progress.
-///
-/// `on_open` receives the plan's artifact path; the app focuses the plan's
-/// entry in the Artifacts section.
-pub fn build_plan_card(
-    app: &AppContext,
-    plan: &ChatPlan,
-    on_open: Rc<RefCell<dyn FnMut(String)>>,
-) -> Box<dyn Element> {
-    let path = plan.artifact_path();
-    let rows = build_plan_rows(plan, app);
-    HoverRow::new(rows)
-        .with_corner_radius(CARD_RADIUS)
-        .with_hover_token(ColorToken::SurfaceRaised)
-        .with_on_click(move || (on_open.borrow_mut())(path.clone()))
-        .finish()
+pub fn build_plan_card(app: &AppContext, plan: &ChatPlan) -> Box<dyn Element> {
+    build_plan_rows(plan, app)
 }
 
 /// The width the card wants for its longest step, before the max cap and the

@@ -1659,11 +1659,7 @@ fn plan_card_for(app: &AppContext) -> Box<dyn Element> {
             PlanStep::pending("Cover it with tests"),
         ],
     };
-    let card = goble_ui::elements::chat_message_bubble::build_plan_card(
-        app,
-        &plan,
-        Rc::new(RefCell::new(|_| {})),
-    );
+    let card = goble_ui::elements::chat_message_bubble::build_plan_card(app, &plan);
     ConstrainedBox::new(card).with_width(720.0).finish()
 }
 

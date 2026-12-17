@@ -176,56 +176,16 @@ impl UiState {
         self.ensure_side_terminal();
     }
 
-    /// Show `task_id`'s output in the Background Task Output tab and focus (or
-    /// create) its OWN general-topbar tab. One tab per task id: opening the
-    /// same task twice focuses the existing tab instead of stacking a
-    /// duplicate. The panel is brought forward when it was collapsed.
+    /// Show `task_id`'s output in the side panel's Background Task Output
+    /// tab. Opening the same task twice focuses the existing tab instead of
+    /// stacking a duplicate; the panel is brought forward when collapsed.
+    /// Background tasks live in the side panel and its tabs only, never as a
+    /// chip beside the main conversation title.
     pub fn open_side_task_output(&mut self, task_id: String) {
-        self.focus_topbar_task(task_id);
-    }
-
-    /// The task record's one-line title from any pane's background list, used
-    /// when the tab is created. A task that is no longer listed keeps the
-    /// title it already had.
-    fn topbar_task_title(&self, task_id: &str) -> String {
-        let pane_ids: Vec<u64> = self.pane_runtime.keys().copied().collect();
-        for pane_id in pane_ids {
-            if let Some(task) = self
-                .pane_background_tasks(pane_id)
-                .into_iter()
-                .find(|task| task.id == task_id)
-            {
-                return task.title().to_string();
-            }
-        }
-        "Background task".to_string()
-    }
-
-    /// Open the general topbar's task tab for `task_id`: create it when the
-    /// task has no tab yet, focus it, and bring its side-panel detail forward.
-    /// Closing the tab later only forgets the tab; nothing here stops the work.
-    pub fn focus_topbar_task(&mut self, task_id: String) {
-        let title = self.topbar_task_title(&task_id);
-        match self
-            .topbar_task_tabs
-            .iter_mut()
-            .find(|tab| tab.id == task_id)
-        {
-            Some(tab) => tab.title = title,
-            None => self
-                .topbar_task_tabs
-                .push(super::TopbarTaskTab::new(task_id.clone(), title)),
-        }
         self.side_task_output = Some(task_id);
         self.add_side_tab(SideTabKind::TaskOutput);
         self.right_sidebar_open = true;
         self.start_side_panel_animation();
-    }
-
-    /// Close a task's general-topbar tab. The task keeps running and its
-    /// history/output stay intact; opening it again recreates the tab.
-    pub fn close_topbar_task(&mut self, task_id: &str) {
-        self.topbar_task_tabs.retain(|tab| tab.id != task_id);
     }
 
     /// The tab the side panel is showing. Overview is the fallback, so the
@@ -569,12 +529,61 @@ impl UiState {
         }
     }
 
-    /// Close the tab at `index`. Closing the active tab selects its neighbour —
-    /// the next one when there is one, the previous one otherwise — and closing
-    /// the last tab brings Overview back, so the panel always has a surface.
+    /// Terminate the terminal the side panel's Terminal tab shows. A terminal
+    /// leaf closes like a pane (its shell is killed and the leaf removed); any
+    /// other attached session is killed in place without closing the pane that
+    /// owns it. Returns the pane id that was closed.
+    fn close_side_terminal_pane(&mut self) -> u64 {
+        let pane_id = self.side_terminal_pane_id();
+        let is_terminal_leaf = self
+            .spaces
+            .iter()
+            .any(|space| matches!(space.leaf_kind(pane_id), Some(PaneKind::Terminal)));
+        if is_terminal_leaf {
+            self.close_pane(pane_id, None);
+            // A space whose only pane is that terminal keeps its root leaf:
+            // close_pane cannot remove the last leaf, so the dead shell's pane
+            // returns to an empty chat surface instead of leaving a terminal
+            // leaf that would keep the Terminal tab alive.
+            if let Some(space_idx) = self.space_index_of_pane(pane_id) {
+                if matches!(
+                    self.spaces[space_idx].leaf_kind(pane_id),
+                    Some(PaneKind::Terminal)
+                ) {
+                    self.spaces[space_idx].set_leaf_kind(pane_id, PaneKind::Chat);
+                    self.sync_active_view();
+                    self.refresh_space_labels();
+                }
+            }
+        } else {
+            self.terminal.borrow_mut().kill_pane(pane_id);
+        }
+        if self.side_terminal_pane == Some(pane_id) {
+            self.side_terminal_pane = None;
+        }
+        pane_id
+    }
+
+    /// Close the tab at `index`. Closing the Terminal tab terminates the
+    /// terminal session it shows: when another terminal is still live the tab
+    /// stays and reattaches to the surviving terminal, and when it was the last
+    /// terminal the tab closes like any other tab. Closing the active tab
+    /// selects its neighbour — the next one when there is one, the previous one
+    /// otherwise — and closing the last tab brings Overview back, so the panel
+    /// always has a surface.
     pub fn close_side_tab(&mut self, index: usize) {
-        if index >= self.side_tabs.len() {
+        let Some(kind) = self.side_tabs.get(index).copied() else {
             return;
+        };
+        if kind == super::SideTabKind::Terminal {
+            self.close_side_terminal_pane();
+            if self.has_open_terminal() {
+                // The Terminal tab is an invariant of live terminals: another
+                // shell still owns it, and the next frame attaches the tab to
+                // it through `side_terminal_pane_id`.
+                self.ensure_side_tabs();
+                return;
+            }
         }
         let removed = self.side_tabs.remove(index);
         if removed == super::SideTabKind::SubAgent {
@@ -932,7 +941,6 @@ impl UiState {
             side_rail_open: true,
             side_terminal_pane: None,
             side_task_output: None,
-            topbar_task_tabs: Vec::new(),
             side_tab_add_menu_open: Rc::new(RefCell::new(false)),
             side_swipe_accum: Rc::new(RefCell::new(0.0)),
             send_immediately: false,

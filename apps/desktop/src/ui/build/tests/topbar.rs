@@ -1636,111 +1636,11 @@ fn more_split_right_replaces_the_open_side_panel_with_x_only_topbar() {
     }
 }
 
-/// JA2: every opened background task owns one general-topbar tab, titled by
-/// its command/name. Re-opening the same task focuses the existing tab (no
-/// duplicate), clicking a tab focuses its task detail, and closing the tab
-/// leaves the task and its output in place.
+/// JN: background tasks live in the side panel and its tabs only — never as a
+/// Background Tasks item or per-task chip next to the main conversation title.
+/// The side-panel Terminal tab still tracks live shells.
 #[test]
-fn background_tasks_get_one_general_topbar_tab_each_and_closing_keeps_the_task() {
-    use crate::state::BackgroundTaskRecord;
-    use goble_core::harness::ToolCallStatus;
-    use std::time::Duration;
-
-    let app = AppContext::default();
-    let (mut root, state, _dir) = app_root();
-    seed_active_conversation(&state);
-    {
-        let mut s = state.borrow_mut();
-        let pane = s.active_pane_id;
-        let runtime = s.pane_runtime.entry(pane).or_default();
-        runtime.task_history.push(BackgroundTaskRecord {
-            id: "task-build".to_string(),
-            description: "Run cargo build".to_string(),
-            command: "cargo build".to_string(),
-            status: ToolCallStatus::Finished,
-            output: "Finished dev profile".to_string(),
-            elapsed: Some(Duration::from_millis(3200)),
-        });
-        runtime.task_history.push(BackgroundTaskRecord {
-            id: "task-test".to_string(),
-            description: "Run cargo test --lib".to_string(),
-            command: "cargo test --lib".to_string(),
-            status: ToolCallStatus::Running,
-            output: String::new(),
-            elapsed: Some(Duration::from_secs(1)),
-        });
-        s.open_side_task_output("task-build".to_string());
-        s.open_side_task_output("task-test".to_string());
-        // Opening the same task again must focus the tab, not stack another.
-        s.open_side_task_output("task-test".to_string());
-        assert_eq!(s.topbar_task_tabs.len(), 2, "one tab per task");
-        // Keep the panel on Overview so the tab labels are unique in the frame.
-        s.side_tabs = vec![SideTabKind::Overview];
-        s.active_side_tab = 0;
-        s.side_task_output = None;
-    }
-    let commands = render_element(&mut root, vec2f(1400.0, 1000.0), &app);
-    let texts = drawn_texts(&commands);
-    for expected in ["cargo build", "cargo test --lib"] {
-        assert_eq!(
-            texts.iter().filter(|text| *text == expected).count(),
-            1,
-            "exactly one general tab titled {expected:?}: {texts:?}"
-        );
-    }
-
-    // Clicking the test task's tab focuses its task detail in the side panel.
-    let tab = text_origin(&commands, "cargo test --lib").expect("the test task tab");
-    click(&mut root, &app, tab + vec2f(8.0, 6.0));
-    {
-        let s = state.borrow();
-        assert_eq!(s.active_side_tab_kind(), SideTabKind::TaskOutput);
-        assert_eq!(s.side_task_output.as_deref(), Some("task-test"));
-        assert!(s.right_sidebar_open, "the tab brings the panel forward");
-    }
-
-    // Closing the tab does not stop or delete the task: its record survives.
-    state.borrow_mut().close_topbar_task("task-build");
-    {
-        let s = state.borrow();
-        assert_eq!(
-            s.topbar_task_tabs
-                .iter()
-                .map(|tab| tab.id.as_str())
-                .collect::<Vec<_>>(),
-            vec!["task-test"],
-            "the closed tab is gone, the other stays"
-        );
-        let pane = s.active_pane_id;
-        let tasks = s.pane_background_tasks(pane);
-        assert!(
-            tasks.iter().any(|task| task.id == "task-build"),
-            "closing a tab never kills the task: {tasks:?}"
-        );
-    }
-
-    // Re-opening the closed task recreates exactly one tab.
-    state
-        .borrow_mut()
-        .open_side_task_output("task-build".to_string());
-    assert_eq!(
-        state
-            .borrow()
-            .topbar_task_tabs
-            .iter()
-            .filter(|tab| tab.id == "task-build")
-            .count(),
-        1,
-        "no duplicate tabs for the same task"
-    );
-}
-
-/// JA2 revised: the terminal lives in the SIDE-PANEL topbar, never beside the
-/// conversation title. Opening a terminal adds the panel's Terminal tab;
-/// closing the last one removes it. The general topbar keeps exactly the
-/// opened task tabs, unchanged.
-#[test]
-fn the_terminal_tab_lives_in_the_side_panel_topbar_and_tracks_live_shells() {
+fn background_tasks_stay_in_the_side_panel_and_the_terminal_tab_tracks_live_shells() {
     use crate::state::BackgroundTaskRecord;
     use goble_core::harness::ToolCallStatus;
     use std::time::Duration;
@@ -1768,9 +1668,14 @@ fn the_terminal_tab_lives_in_the_side_panel_topbar_and_tracks_live_shells() {
                 output: "Finished dev profile".to_string(),
                 elapsed: Some(Duration::from_millis(3200)),
             });
-        // One opened task is the only general-topbar tab this test allows.
+        // Opening a task selects its side-panel Task output tab; no general
+        // topbar tab is created for it.
         s.open_side_task_output("task-keep".to_string());
-        s.side_tabs = vec![SideTabKind::Overview];
+        assert_eq!(s.active_side_tab_kind(), SideTabKind::TaskOutput);
+        assert_eq!(s.side_task_output.as_deref(), Some("task-keep"));
+        // Put Overview back in front so the strip carries a Task output chip
+        // that is visible while the task still lives in the panel.
+        s.side_tabs = vec![SideTabKind::Overview, SideTabKind::TaskOutput];
         s.active_side_tab = 0;
         s.side_task_output = None;
     }
@@ -1797,26 +1702,38 @@ fn the_terminal_tab_lives_in_the_side_panel_topbar_and_tracks_live_shells() {
             _ => None,
         })
     };
+    let assert_no_title_task_chip = |commands: &[RenderCommand], context: &str| {
+        let topbar = topbar_texts(commands);
+        for forbidden in [
+            "Background Tasks",
+            "cargo build",
+            "Run cargo build",
+            "task-keep",
+        ] {
+            assert!(
+                !topbar.iter().any(|text| text == forbidden),
+                "{context}: {forbidden:?} must not sit in the general topbar: {topbar:?}"
+            );
+        }
+    };
 
-    // No terminal open: the task tab is there, and the side-panel strip has no
-    // Terminal chip (Overview is the only surface).
+    // No terminal open: the task lives in the side panel (its chip is in the
+    // side-panel strip) and nothing task-shaped sits beside the title.
     let commands = render_element(&mut root, vec2f(1200.0, 900.0), &app);
-    let topbar = topbar_texts(&commands);
-    assert!(
-        topbar.iter().any(|text| text == "cargo build"),
-        "the opened task keeps its general tab: {topbar:?}"
-    );
+    assert_no_title_task_chip(&commands, "no terminal");
     assert!(
         terminal_chip(&commands).is_none(),
-        "no terminal open: no Terminal chip in the side-panel topbar: {topbar:?}"
+        "no terminal open: no Terminal chip in the side-panel topbar: {:?}",
+        topbar_texts(&commands)
     );
     assert!(
-        !topbar.iter().any(|text| text == "Terminals"),
-        "the general topbar never carries a Terminals chip: {topbar:?}"
+        topbar_texts(&commands).iter().any(|text| text == "Task output"),
+        "the side-panel strip keeps the Task output tab: {:?}",
+        topbar_texts(&commands)
     );
 
     // A live shell appends the side panel's Terminal tab without touching the
-    // task tabs or the conversation title's row.
+    // conversation title's row or adding any task chip there.
     {
         let mut s = state.borrow_mut();
         let pane = s.active_pane_id;
@@ -1826,17 +1743,13 @@ fn the_terminal_tab_lives_in_the_side_panel_topbar_and_tracks_live_shells() {
             .insert(pane, crate::terminal::TerminalSession::preview_screen("$ "));
     }
     let commands = render_element(&mut root, vec2f(1200.0, 900.0), &app);
-    let topbar = topbar_texts(&commands);
-    assert!(
-        topbar.iter().any(|text| text == "cargo build"),
-        "the task tab survives the terminal opening: {topbar:?}"
-    );
-    assert!(
-        !topbar.iter().any(|text| text == "Terminals"),
-        "a live terminal adds no general Terminals chip: {topbar:?}"
-    );
-    let chip = terminal_chip(&commands)
-        .unwrap_or_else(|| panic!("the side-panel topbar draws the Terminal chip: {topbar:?}"));
+    assert_no_title_task_chip(&commands, "live terminal");
+    let chip = terminal_chip(&commands).unwrap_or_else(|| {
+        panic!(
+            "the side-panel topbar draws the Terminal chip: {:?}",
+            topbar_texts(&commands)
+        )
+    });
     assert!(
         chip.y < crate::ui::chrome::CHROME_HEIGHT,
         "the Terminal chip sits in the side-panel topbar: {chip:?}"
@@ -1855,18 +1768,15 @@ fn the_terminal_tab_lives_in_the_side_panel_topbar_and_tracks_live_shells() {
         "clicking the Terminal chip opens the live shell in the panel"
     );
 
-    // Closing the last shell removes the side-panel tab (and its chip), while
-    // the opened task tab is untouched.
+    // Closing the last shell removes the side-panel Terminal chip/tab, while
+    // the side-panel Task output tab and the task itself stay put.
     state.borrow_mut().terminal.borrow_mut().sessions.clear();
     let commands = render_element(&mut root, vec2f(1200.0, 900.0), &app);
-    let topbar = topbar_texts(&commands);
-    assert!(
-        topbar.iter().any(|text| text == "cargo build"),
-        "the task tab survives the terminal closing: {topbar:?}"
-    );
+    assert_no_title_task_chip(&commands, "closed terminal");
     assert!(
         terminal_chip(&commands).is_none(),
-        "the last shell closed: the side-panel Terminal chip is gone: {topbar:?}"
+        "the last shell closed: the side-panel Terminal chip is gone: {:?}",
+        topbar_texts(&commands)
     );
     assert!(
         !state.borrow().side_tabs.contains(&SideTabKind::Terminal),
@@ -1874,15 +1784,17 @@ fn the_terminal_tab_lives_in_the_side_panel_topbar_and_tracks_live_shells() {
         state.borrow().side_tabs
     );
     assert!(
-        !topbar.iter().any(|text| text == "Terminals"),
-        "closing the last shell adds no general-topbar chip: {topbar:?}"
+        state.borrow().side_tabs.contains(&SideTabKind::TaskOutput),
+        "the task stays in the side-panel strip: {:?}",
+        state.borrow().side_tabs
     );
+    let pane = state.borrow().active_pane_id;
     assert!(
         state
             .borrow()
-            .topbar_task_tabs
+            .pane_background_tasks(pane)
             .iter()
-            .any(|tab| tab.id == "task-keep"),
-        "opening/closing terminals never changes the opened task tabs"
+            .any(|task| task.id == "task-keep"),
+        "the task record itself is untouched by the topbar cleanup"
     );
 }

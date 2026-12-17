@@ -23,7 +23,6 @@ pub(super) struct ShellBindings {
     pub on_close_settings_overlay: Rc<RefCell<dyn FnMut()>>,
     pub on_toggle_side_panel_maximized: Rc<RefCell<dyn FnMut()>>,
     pub on_side_tab: Rc<RefCell<dyn FnMut(SideTabAction)>>,
-    pub on_topbar_tab: Rc<RefCell<dyn FnMut(TopbarTabAction)>>,
     pub settings: crate::ui::settings::SettingsActions,
     pub on_onboarding: Rc<RefCell<dyn FnMut(OnboardingAction)>>,
     pub on_setup_remote_with_agent: Rc<RefCell<dyn FnMut()>>,
@@ -96,8 +95,6 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ShellBindings {
     let on_close_settings_overlay = Rc::clone(&state);
     let on_toggle_side_panel_maximized = Rc::clone(&state);
     let on_side_tab = Rc::clone(&state);
-    let on_topbar_tab = Rc::clone(&state);
-    let desktop_topbar_tab = desktop.clone();
     let on_setup_remote_with_agent = Rc::clone(&state);
     let desktop_setup_remote_with_agent = desktop.clone();
     let media_setup_remote_with_agent = Rc::clone(&media);
@@ -278,18 +275,6 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ShellBindings {
         // The side panel's tab strip. Selecting, closing, adding and the
         // horizontal swipe all land here; the state machine keeps the strip
         // non-empty and the selection in range.
-        // The general topbar's own tabs: one per opened background task. A
-        // task close only forgets the tab; terminals have no topbar tab.
-        on_topbar_tab: Rc::new(RefCell::new(move |action: TopbarTabAction| {
-            let mut state = on_topbar_tab.borrow_mut();
-            match action {
-                TopbarTabAction::SelectTask(task_id) => state.focus_topbar_task(task_id),
-                TopbarTabAction::CloseTask(task_id) => state.close_topbar_task(&task_id),
-            }
-            if let Some(desktop) = desktop_topbar_tab.as_deref() {
-                state.persist_current_side_panel(desktop);
-            }
-        })),
         on_side_tab: Rc::new(RefCell::new(move |action: SideTabAction| {
             let mut state = on_side_tab.borrow_mut();
             state.ensure_side_tabs();

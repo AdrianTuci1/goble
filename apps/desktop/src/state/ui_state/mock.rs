@@ -431,7 +431,6 @@ impl UiState {
             side_rail_open: true,
             side_terminal_pane: None,
             side_task_output: None,
-            topbar_task_tabs: Vec::new(),
             side_tab_add_menu_open: Rc::new(RefCell::new(false)),
             side_swipe_accum: Rc::new(RefCell::new(0.0)),
             send_immediately: false,

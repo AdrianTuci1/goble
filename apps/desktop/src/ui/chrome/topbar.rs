@@ -132,140 +132,6 @@ pub(super) fn topbar_pane_split(state: &UiSnapshot) -> Option<TopbarPaneSplit> {
     })
 }
 
-/// The general tab strip's scroll offset. The tabs are rebuilt every frame, so
-/// the wheel offset lives in a thread-local cell that survives the rebuild
-/// (each window owns one thread). It also makes the strip a real clipped
-/// viewport: a row of task tabs never paints under the trailing controls.
-thread_local! {
-    static TOPBAR_TABS_SCROLL: Rc<RefCell<ScrollState>> =
-        Rc::new(RefCell::new(ScrollState::default()));
-}
-
-fn topbar_tabs_scroll() -> Rc<RefCell<ScrollState>> {
-    TOPBAR_TABS_SCROLL.with(Rc::clone)
-}
-
-/// The general topbar's own task tab strip. Each background task the user
-/// opened owns one tab here (its command/name); a terminal never gets a chip
-/// here — its tab lives in the side panel's own strip. The tabs are independent
-/// of that strip: selecting one brings its side-panel surface forward, and
-/// closing a task tab never stops the task.
-fn topbar_task_mark(state: &UiSnapshot, id: &str) -> StatusMarkKind {
-    let task = state
-        .pane_background_tasks
-        .values()
-        .flatten()
-        .find(|task| task.id == id);
-    match task {
-        Some(task) => StatusMarkKind::for_terminal(
-            task.is_running(),
-            task.status == goble_core::harness::ToolCallStatus::Error,
-        ),
-        None => StatusMarkKind::TerminalFinished,
-    }
-}
-
-/// The label width every general-topbar tab caps at: the chip stays compact
-/// while the command/name keeps its opening words. A long command is clipped
-/// to one line by the text itself, never wrapped.
-const TOPBAR_TAB_LABEL_MAX: f32 = 168.0;
-
-fn topbar_task_tab_chip(
-    app: &AppContext,
-    label: &str,
-    mark: StatusMarkKind,
-    selected: bool,
-    on_select: Rc<RefCell<dyn FnMut()>>,
-    on_close: Rc<RefCell<dyn FnMut()>>,
-) -> Box<dyn Element> {
-    let label_width = advance_width(label, 12.0, FontWeight::Medium, FontFamily::System, false)
-        .min(TOPBAR_TAB_LABEL_MAX);
-    let label = ConstrainedBox::new(
-        Text::new(label.to_string())
-            .with_font_size(12.0)
-            .with_weight(FontWeight::Medium)
-            .with_theme_color(
-                if selected {
-                    ColorToken::Text
-                } else {
-                    ColorToken::Muted
-                },
-                app,
-            )
-            .with_max_lines(1)
-            .finish(),
-    )
-    .with_width(label_width)
-    .finish();
-    let close = TopbarButton::new(
-        Icon::new("x")
-            .with_size(9.0)
-            .with_theme_color(ColorToken::Muted, app)
-            .finish(),
-    )
-    .with_size(16.0)
-    .with_corner_radius(8.0)
-    .with_on_click(move || (on_close.borrow_mut())())
-    .finish();
-    let content = Flex::row()
-        .with_main_axis_size(MainAxisSize::Min)
-        .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_spacing(6.0)
-        .with_child(StatusMark::new(mark).with_size(12.0).finish())
-        .with_child(label)
-        .with_child(close)
-        .finish();
-    let tab = HoverRow::new(content)
-        .with_padding(EdgeInsets::new(8.0, 4.0, 6.0, 4.0))
-        .with_corner_radius(6.0)
-        .with_hover_token(ColorToken::Selected)
-        .with_selected(selected)
-        .with_on_click(move || (on_select.borrow_mut())())
-        .finish();
-    ConstrainedBox::new(tab).with_height(26.0).finish()
-}
-
-/// The general tab strip, or `None` when there is nothing to show. Task tabs
-/// come in open order; the terminal's chip belongs to the side-panel strip,
-/// never to this one.
-fn build_general_topbar_tabs(
-    app: &AppContext,
-    state: &UiSnapshot,
-    actions: &UiActions,
-) -> Option<Box<dyn Element>> {
-    let active_kind = state.side_tabs.get(state.active_side_tab).copied();
-    let mut row = Flex::row()
-        .with_main_axis_size(MainAxisSize::Min)
-        .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_spacing(4.0);
-    let mut any = false;
-    for tab in &state.topbar_task_tabs {
-        let on_select = actions.on_topbar_tab.clone();
-        let select_id = tab.id.clone();
-        let on_close = actions.on_topbar_tab.clone();
-        let close_id = tab.id.clone();
-        let selected = state.right_sidebar_open
-            && active_kind == Some(SideTabKind::TaskOutput)
-            && state.side_task_output.as_deref() == Some(tab.id.as_str());
-        row = row.with_child(topbar_task_tab_chip(
-            app,
-            &tab.title,
-            topbar_task_mark(state, &tab.id),
-            selected,
-            Rc::new(RefCell::new(move || {
-                (on_select.borrow_mut())(crate::state::TopbarTabAction::SelectTask(
-                    select_id.clone(),
-                ))
-            })),
-            Rc::new(RefCell::new(move || {
-                (on_close.borrow_mut())(crate::state::TopbarTabAction::CloseTask(close_id.clone()))
-            })),
-        ));
-        any = true;
-    }
-    any.then(|| row.finish())
-}
-
 /// The single top row, partitioned left to right: the sidebar section (lights,
 /// sidebar toggle and navigation), the main section (the active conversation
 /// name, More and the side-panel toggle), and — while the side panel is open —
@@ -503,12 +369,7 @@ pub fn build_chrome_row(
         } else {
             advance_width(&shown, 14.5, FontWeight::Regular, FontFamily::System, false) + 20.0
         };
-        let tabs_present = !state.topbar_task_tabs.is_empty();
-        let editor_width = natural_width.min(if tabs_present {
-            (box_max * 0.42).max(96.0)
-        } else {
-            box_max
-        });
+        let editor_width = natural_width.min(box_max);
         let editor = ConstrainedBox::new(editor)
             .with_width(editor_width)
             .with_height(26.0)
@@ -588,11 +449,7 @@ pub fn build_chrome_row(
                 false,
             ) + 20.0
         }
-        .min(if !state.topbar_task_tabs.is_empty() {
-            (box_max * 0.42).max(96.0)
-        } else {
-            box_max
-        });
+        .min(box_max);
         let label: Box<dyn Element> = if label_text.is_empty() {
             Empty::new().finish()
         } else {
@@ -786,26 +643,11 @@ pub fn build_chrome_row(
     // Panel 1 always keeps its trailing controls — the 3-dot More menu and the
     // Overview launcher — whether the side panel is open or not: the agent's
     // own topbar must never lose them.
-    let mut title_row = Flex::row()
+    let title_row = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(8.0)
         .with_child(title);
-    if let Some(tabs) = build_general_topbar_tabs(app, state, actions) {
-        // The title keeps its natural width; the general tabs take the rest of
-        // the row and scroll horizontally when many tasks are open, so a full
-        // tab set never pushes the trailing controls off the bar.
-        title_row = title_row.with_child(
-            Expanded::new(
-                Scrollable::new(tabs, Axis::Horizontal)
-                    .with_state(topbar_tabs_scroll())
-                    .with_scrollbar(false)
-                    .with_edge_fades(true)
-                    .finish(),
-            )
-            .finish(),
-        );
-    }
     let mut main_section = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)

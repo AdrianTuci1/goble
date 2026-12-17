@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::oneshot;
 
-use goble_core::harness::PaneSession;
+use goble_core::harness::{command_is_read_only, PaneSession};
 use goble_terminal::{BlockOwner, ToolResult};
 
 /// How long a claim waits for the shell's `Preexec` before it is failed.
@@ -180,6 +180,14 @@ impl PaneSession for PaneCommandRunner {
 /// running and carries the output that had arrived.
 pub(super) fn tool_result_text(result: &ToolResult) -> Result<String, String> {
     if result.is_failure() {
+        // A read-only inspection command exits 1 for an answer (no match, or
+        // differences found); it must not fail the tool chain. The pane's own
+        // shell route classifies the line the same way the sandbox runner does.
+        if result.exit_code() == Some(1)
+            && command_is_read_only(&result.command)
+        {
+            return Ok(result.output.clone());
+        }
         return Err(format!(
             "command failed (exit {}): {}",
             result.exit_code().unwrap_or(-1),

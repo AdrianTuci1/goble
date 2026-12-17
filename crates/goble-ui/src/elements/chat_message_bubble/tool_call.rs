@@ -379,27 +379,6 @@ fn action_token(text: &str) -> String {
         .to_string()
 }
 
-/// A command's short subject: the program and, when it is a plain word, its
-/// first argument. Never the whole command line, its flags or its output.
-fn action_command(command: &str) -> String {
-    let line = one_line(command);
-    let mut words = line.split_whitespace();
-    let Some(program) = words.next() else {
-        return String::new();
-    };
-    let mut subject = program.to_string();
-    if let Some(first) = words.next() {
-        if first
-            .chars()
-            .all(|character| character.is_alphanumeric() || "-_./".contains(character))
-        {
-            subject.push(' ');
-            subject.push_str(first);
-        }
-    }
-    subject
-}
-
 /// The host of a URL, without its scheme, userinfo, port or path.
 fn action_host(url: &str) -> Option<String> {
     let rest = url
@@ -499,7 +478,12 @@ fn tool_action(call: &ToolCall, running: bool) -> ToolAction {
         }
         ToolKind::List | ToolKind::Skill => String::new(),
         ToolKind::Execute => {
-            action_command(argument_str(&arguments, "command").unwrap_or(parsed.subject.as_str()))
+            let line = goble_core::harness::display_command_line(&arguments);
+            if line.is_empty() {
+                parsed.subject.clone()
+            } else {
+                line
+            }
         }
         ToolKind::Search => {
             let pattern = argument_str(&arguments, "pattern")
@@ -567,15 +551,12 @@ enum ChevronState {
     Expanded,
     Collapsed,
     Completed,
-    Error,
 }
 
 impl ChevronState {
-    fn of(open: bool, running: bool, failed: bool, complete: bool) -> Self {
+    fn of(open: bool, running: bool, _failed: bool, complete: bool) -> Self {
         if open {
             Self::Expanded
-        } else if failed {
-            Self::Error
         } else if running {
             Self::Running
         } else if complete {
@@ -588,14 +569,15 @@ impl ChevronState {
     fn direction(self) -> &'static str {
         match self {
             Self::Expanded => "chevron-down",
-            Self::Running | Self::Collapsed | Self::Completed | Self::Error => "chevron-right",
+            Self::Running | Self::Collapsed | Self::Completed => "chevron-right",
         }
     }
 
     fn ink(self, app: &crate::elements::AppContext) -> ColorU {
+        // The chevron only states open/closed/running; a failed row keeps the
+        // neutral ink and lets the row/status mark carry the error.
         match self {
             Self::Expanded | Self::Running => chat_typography::chat_ink(app),
-            Self::Error => app.theme.color(ColorToken::Error),
             Self::Collapsed | Self::Completed => app.theme.color(ColorToken::Muted),
         }
     }
@@ -1479,6 +1461,9 @@ fn verb_group_header(
     label: &str,
     failed: usize,
     running: bool,
+    shimmers: bool,
+    spinner_phase: f32,
+    animations: bool,
     key: &str,
     fold: &Rc<RefCell<HashMap<String, ToolDisplayMode>>>,
     hover: &Rc<RefCell<Option<String>>>,
@@ -1504,11 +1489,16 @@ fn verb_group_header(
             app,
         ));
     }
-    let words = InlineText::new(spans)
-        .with_font_size(TOOL_ROW_FONT_SIZE)
-        .with_line_height(TOOL_ROW_LINE_HEIGHT)
-        .with_fit_content(true)
-        .finish();
+    let words = shimmer_if(
+        InlineText::new(spans)
+            .with_font_size(TOOL_ROW_FONT_SIZE)
+            .with_line_height(TOOL_ROW_LINE_HEIGHT)
+            .with_fit_content(true)
+            .finish(),
+        shimmers,
+        spinner_phase,
+        animations,
+    );
     // DSH's disclosure: the aggregated run is the one tool row with a small
     // trailing chevron (right closed, down open). A member call is plain text.
     let chevron = crate::elements::Container::new(disclosure_chevron(
@@ -1563,10 +1553,12 @@ fn verb_group_header(
 /// One call drawn on its own: its header and the body its own fold calls for.
 /// `chain_open` is true for a member of a chain the user opened, which draws
 /// its label white whatever the member's own fold is.
+#[allow(clippy::too_many_arguments)]
 fn single_call_column(
     call: &ToolCall,
     index: usize,
     chain_open: bool,
+    shimmers: bool,
     fold: &Rc<RefCell<HashMap<String, ToolDisplayMode>>>,
     hover: &Rc<RefCell<Option<String>>>,
     sub_agents: &HashMap<String, SubAgentRow>,
@@ -1608,6 +1600,7 @@ fn single_call_column(
         sub_agent_model,
         spinner_phase,
         animations,
+        shimmers,
         on_action,
         app,
     );
@@ -1706,6 +1699,7 @@ fn build_work_run_rows(
     let header = work_run_header(
         &label,
         running,
+        running,
         open,
         knowledge_work,
         failed,
@@ -1738,16 +1732,24 @@ fn build_work_run_rows(
                 .finish(),
             );
         }
-        for phase in phase_spans(tool_calls) {
+        let phases = phase_spans(tool_calls);
+        let last_phase = phases.len().saturating_sub(1);
+        for (phase_index, phase) in phases.iter().enumerate() {
             let calls = phase.calls(tool_calls);
             let phase_key = phase_key(tool_calls, phase.start);
             let phase_is_open = phase_open(fold, &phase_key);
             let phase_is_running = phase_running(calls);
             let phase_has_failed = phase_failed(calls) > 0;
             let phase_label = phase_label(calls, phase_is_running);
+            // Shimmer belongs to the first element (the run header above) and
+            // to the last element only while it is still in progress. A closed
+            // final phase is represented by its own header; an open one by its
+            // final call row.
+            let phase_shimmers = phase_index == last_phase && !phase_is_open && phase_is_running;
             column = column.with_child(phase_group_header(
                 &phase_label,
                 phase_is_running,
+                phase_shimmers,
                 phase_is_open,
                 phase_has_failed,
                 &phase_key,
@@ -1762,10 +1764,14 @@ fn build_work_run_rows(
             }
             for index in phase.start..phase.end {
                 let call = &tool_calls[index];
+                let call_shimmers = phase_index == last_phase
+                    && index + 1 == phase.end
+                    && member_running(call);
                 let (element, _) = single_call_column(
                     call,
                     index,
                     false,
+                    call_shimmers,
                     fold,
                     hover,
                     sub_agents,
@@ -1798,6 +1804,7 @@ fn build_work_run_rows(
                     call,
                     index,
                     false,
+                    false,
                     fold,
                     hover,
                     sub_agents,
@@ -1820,6 +1827,7 @@ fn build_work_run_rows(
 fn phase_group_header(
     label: &str,
     running: bool,
+    shimmers: bool,
     open: bool,
     failed: bool,
     key: &str,
@@ -1840,7 +1848,7 @@ fn phase_group_header(
             .with_line_height(TOOL_ROW_LINE_HEIGHT)
             .with_fit_content(true)
             .finish(),
-        running,
+        shimmers,
         spinner_phase,
         animations,
     );
@@ -1896,6 +1904,7 @@ fn phase_group_header(
 fn work_run_header(
     label: &str,
     running: bool,
+    shimmers: bool,
     open: bool,
     knowledge_work: bool,
     failed: usize,
@@ -1918,7 +1927,7 @@ fn work_run_header(
             .with_line_height(TOOL_ROW_LINE_HEIGHT)
             .with_fit_content(true)
             .finish(),
-        running,
+        shimmers,
         spinner_phase,
         animations,
     );
@@ -2117,6 +2126,7 @@ pub(super) fn build_tool_call_rows(
     };
 
     let mut index = 0usize;
+    let mut rendered_any = false;
     while index < tool_calls.len() {
         let key = tool_fold_key(&tool_calls[index], index);
         let mode = fold
@@ -2127,10 +2137,15 @@ pub(super) fn build_tool_call_rows(
         // A transparent call — one the user opened — cannot anchor a run; it
         // keeps its own rows, and the next folded call starts a fresh run.
         if !matches!(run_step(&tool_calls[index], mode), RunStep::Member(_)) {
+            let is_first = !rendered_any;
+            let is_last = index + 1 == tool_calls.len();
+            let call_shimmers =
+                member_running(&tool_calls[index]) && (is_first || is_last);
             let (element, collapsed) = single_call_column(
                 &tool_calls[index],
                 index,
                 false,
+                call_shimmers,
                 fold,
                 hover,
                 sub_agents,
@@ -2147,6 +2162,7 @@ pub(super) fn build_tool_call_rows(
                 .with_on_double_click(collapse_on_double_click(fold, key))
                 .finish();
             column = push(column, element, collapsed);
+            rendered_any = true;
             index += 1;
             continue;
         }
@@ -2182,12 +2198,24 @@ pub(super) fn build_tool_call_rows(
         // inside it closes the member rather than the run. `segment` gathers the
         // piece being drawn — the header and the folded members beside it — and
         // is flushed into `blocks` whenever an opened member interrupts it.
+        let is_first = !rendered_any;
+        let is_last_group = end >= tool_calls.len() && !open;
+        let header_shimmers = running && (is_first || is_last_group);
         let mut blocks: Vec<Box<dyn Element>> = Vec::new();
         let mut segment = Flex::column()
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
             .with_spacing(2.0)
             .with_child(verb_group_header(
-                &label, failed, running, &group_key, fold, hover, app,
+                &label,
+                failed,
+                running,
+                header_shimmers,
+                spinner_phase,
+                animations,
+                &group_key,
+                fold,
+                hover,
+                app,
             ));
         // The header is what the first segment always holds, so it is never
         // empty; a segment started after an opened member is, until a folded
@@ -2206,10 +2234,15 @@ pub(super) fn build_tool_call_rows(
             if !open && member_mode == ToolDisplayMode::Collapsed {
                 continue;
             }
+            let member_shimmers = open
+                && end >= tool_calls.len()
+                && member + 1 == end
+                && member_running(&tool_calls[member]);
             let (element, collapsed) = single_call_column(
                 &tool_calls[member],
                 member,
                 open,
+                member_shimmers,
                 fold,
                 hover,
                 sub_agents,
@@ -2261,6 +2294,7 @@ pub(super) fn build_tool_call_rows(
             group = group.with_child(block);
         }
         column = push(column, group.finish(), !open);
+        rendered_any = true;
         index = end.max(start + 1);
     }
     column.finish()
@@ -2450,6 +2484,7 @@ fn tool_action_header(
     mode: ToolDisplayMode,
     chain_open: bool,
     running: bool,
+    shimmers: bool,
     fold: &Rc<RefCell<HashMap<String, ToolDisplayMode>>>,
     hover: &Rc<RefCell<Option<String>>>,
     spinner_phase: f32,
@@ -2459,12 +2494,14 @@ fn tool_action_header(
 ) -> Box<dyn Element> {
     let hovered = hover.borrow().as_deref() == Some(key);
     let active = chain_open || hovered || mode != ToolDisplayMode::Collapsed;
-    let ink = if active {
+    let failed = call.status == ToolCallStatus::Error;
+    let ink = if failed {
+        app.theme.color(ColorToken::Error)
+    } else if active {
         chat_typography::chat_ink(app)
     } else {
         chat_typography::chat_ink_quiet(app)
     };
-    let failed = call.status == ToolCallStatus::Error;
     let text_run = |text: String| {
         InlineText::new(vec![row_span(text, ink, app)])
             .with_font_size(TOOL_ROW_FONT_SIZE)
@@ -2488,7 +2525,7 @@ fn tool_action_header(
             .finish(),
         _ => text_run(action.line()),
     };
-    let words = shimmer_if(words, running, spinner_phase, animations);
+    let words = shimmer_if(words, shimmers, spinner_phase, animations);
     let mut row = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
@@ -2598,6 +2635,7 @@ pub(super) fn tool_call_header(
     sub_agent_model: &str,
     spinner_phase: f32,
     animations: bool,
+    shimmers: bool,
     on_action: &Option<Rc<RefCell<dyn FnMut(ChatAction) + 'static>>>,
     app: &crate::elements::AppContext,
 ) -> Box<dyn Element> {
@@ -2624,6 +2662,7 @@ pub(super) fn tool_call_header(
         mode,
         chain_open,
         running,
+        shimmers,
         fold,
         hover,
         spinner_phase,

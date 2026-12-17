@@ -491,9 +491,7 @@ fn command_detail_card(
     arguments: &serde_json::Value,
     app: &crate::elements::AppContext,
 ) -> Box<dyn Element> {
-    let command = argument_str(arguments, "command")
-        .unwrap_or_default()
-        .to_string();
+    let command = goble_core::harness::display_command_line(arguments);
 
     // GB's one-line contract applies to the command header too: mono, one fixed
     // line, clipped on the right, never wrapped or spilled into the output.

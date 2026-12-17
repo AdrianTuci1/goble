@@ -137,15 +137,12 @@ impl SandboxedCommandRunner {
         let stderr = cap_stream(&output.stderr, self.output_cap_bytes);
         let body = format!("{stdout}{stderr}").trim().to_string();
         if !output.status.success() {
-            // A search that selected no line exits 1, which is an answer and
-            // not an error: reporting it as a failed tool call sends the model
-            // chasing a fault that is not there. A search that could not run at
-            // all exits 2 and stays a failure.
-            let program = std::path::Path::new(command)
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or(command);
-            if output.status.code() == Some(1) && matches!(program, "grep" | "rg") {
+            // A read-only inspection command that exits 1 has answered
+            // ("nothing matched", "differences exist"): treating it as a failed
+            // tool call turns the chain red over an answer. A command that
+            // could not run (or a mutation) keeps its failure.
+            let line = shell_line(command, args).unwrap_or_default();
+            if super::commands::read_only_exit_is_success(&line, output.status.code()) {
                 return Ok(body);
             }
             // What the command did print leaves with the failure: `ls` over a

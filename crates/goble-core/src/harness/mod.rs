@@ -81,7 +81,10 @@ pub use types::{
     MIN_PARALLEL_TOOL_CALLS, MIN_SHELL_OUTPUT_CAP_BYTES, MIN_SHELL_TIMEOUT_MS,
 };
 
-pub use commands::command_line;
+pub use commands::{
+    command_is_read_only, command_line, command_workdir, display_command_line,
+    read_only_exit_is_success,
+};
 pub(crate) use commands::{command_candidates, run_approved_command, COMMAND_TOOL};
 pub use definitions::RICH_TEXT_GUIDE;
 pub(crate) use definitions::{

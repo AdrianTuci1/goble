@@ -83,6 +83,7 @@ impl UiState {
                 // row) is live now, so its previous finished row is replaced
                 // by the running one instead of both being listed.
                 rt.task_history.retain(|task| task.id != call.id);
+                overlay_in_flight(&mut rt.messages, &rt.in_flight_tools);
             } else {
                 rt.in_flight_tools.remove(&call.id);
                 let elapsed = rt
@@ -110,8 +111,14 @@ impl UiState {
                     );
                     rt.task_history.truncate(50);
                 }
+                overlay_in_flight(&mut rt.messages, &rt.in_flight_tools);
+                // The finished call is no longer in the in-flight map, so
+                // apply its terminal state to the row it belongs to directly:
+                // a fast plan/tool update must not wait for the next store
+                // re-read to show its final steps/status.
+                let renderable = tool_call_from_event(call);
+                overlay_terminal_call(&mut rt.messages, &renderable);
             }
-            overlay_in_flight(&mut rt.messages, &rt.in_flight_tools);
         }
         // A plan is an artifact as well as a card: a live plan call updates the
         // Artifacts list in the same frame, without waiting for the store's

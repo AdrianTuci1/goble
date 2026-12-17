@@ -526,8 +526,9 @@ pub(crate) fn overlay_in_flight(
                 let mut message = ChatMessage::new(ChatRole::Assistant, Vec::new());
                 message.tool_calls.push(call.clone());
                 stamp_live_work_start(&mut message);
-                messages.push(message);
-                touched.push(messages.len() - 1);
+                let index = live_assistant_insert_index(messages);
+                messages.insert(index, message);
+                touched.push(index);
             }
         }
     }
@@ -537,6 +538,70 @@ pub(crate) fn overlay_in_flight(
         if let Some(message) = messages.get_mut(index) {
             restamp_live_calls(message);
         }
+    }
+}
+
+/// Where a live assistant row with no earlier assistant of its own belongs:
+/// inside the active turn, before any newer user message that arrived while the
+/// turn was still working. A synthetic reasoning block already marks the turn's
+/// start, so the live row follows it.
+fn live_assistant_insert_index(messages: &[ChatMessage]) -> usize {
+    if let Some(index) = messages.iter().rposition(is_reasoning_overlay) {
+        return index + 1;
+    }
+    let last_assistant = messages
+        .iter()
+        .rposition(|message| message.role == ChatRole::Assistant);
+    let start = last_assistant.map(|index| index + 1).unwrap_or(0);
+    if let Some((index, _)) = messages
+        .iter()
+        .enumerate()
+        .skip(start)
+        .find(|(_, message)| message.role == ChatRole::User)
+    {
+        return index + 1;
+    }
+    messages.len()
+}
+
+/// Overlay a call's terminal transition on the transcript built from persisted
+/// rows. A plan or tool that finished in the same frame it started (or whose
+/// store re-read has not landed yet) must still show its final status, result
+/// and arguments — and a plan rewrite must reach the card immediately instead
+/// of staying on the previous running snapshot.
+pub(crate) fn overlay_terminal_call(messages: &mut Vec<ChatMessage>, call: &ToolCall) {
+    if is_hidden_tool(&call.name) {
+        return;
+    }
+    let mut touched = None;
+    for (index, message) in messages.iter_mut().enumerate() {
+        if let Some(existing) = message.tool_calls.iter_mut().find(|c| c.id == call.id) {
+            let diff = call.diff.clone().or_else(|| existing.diff.clone());
+            let mut updated = existing.clone();
+            if !call.name.trim().is_empty() {
+                updated.name = call.name.clone();
+            }
+            if !call.arguments.trim().is_empty() && call.arguments != "null" {
+                updated.arguments = call.arguments.clone();
+            }
+            updated.status = call.status;
+            if call.result.is_some() {
+                updated.result = call.result.clone();
+            }
+            updated.diff = diff;
+            *existing = updated;
+            touched = Some(index);
+            break;
+        }
+    }
+    let Some(index) = touched else {
+        return;
+    };
+    if let Some(message) = messages.get_mut(index) {
+        if message.work_started_at.is_none() {
+            message.work_started_at = Some(Utc::now().to_rfc3339());
+        }
+        restamp_live_calls(message);
     }
 }
 
@@ -635,10 +700,12 @@ pub(crate) fn overlay_reasoning(
 fn reasoning_anchor(messages: &[ChatMessage]) -> usize {
     let mut newest_prompt = None;
     let mut answered_prompt = None;
+    let mut last_assistant = None;
     for (index, message) in messages.iter().enumerate() {
         match message.role {
             ChatRole::User => newest_prompt = Some(index),
             ChatRole::Assistant => {
+                last_assistant = Some(index);
                 if newest_prompt.is_some() {
                     answered_prompt = newest_prompt;
                 }
@@ -646,7 +713,18 @@ fn reasoning_anchor(messages: &[ChatMessage]) -> usize {
             _ => {}
         }
     }
+    // When no prompt has an assistant row yet (a message arrived while the
+    // model was still thinking, before the first reply row was persisted), the
+    // thinking block belongs to the turn opened by the first prompt of that
+    // trailing user run — above the newer message, never dragged below it.
+    let first_unanswered_prompt = messages
+        .iter()
+        .enumerate()
+        .skip(last_assistant.map(|index| index + 1).unwrap_or(0))
+        .find(|(_, message)| message.role == ChatRole::User)
+        .map(|(index, _)| index);
     answered_prompt
+        .or(first_unanswered_prompt)
         .or(newest_prompt)
         .map(|index| index + 1)
         .unwrap_or(0)

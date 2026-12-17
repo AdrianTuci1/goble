@@ -449,7 +449,9 @@ impl UiState {
             .and_then(|path| explicit_workspace(&path))
             .map(|path| path.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let now = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
+        // Nanosecond precision keeps a live update newer than the store row it
+        // overlays even when both were written in the same wall-clock second.
+        let now = Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true);
         let title = plan.title.clone();
         let preview = plan.progress();
         let records = self
@@ -457,35 +459,44 @@ impl UiState {
             .entry(conversation_id.to_string())
             .or_default();
         // Only the standing plan is listed: a plan call that updates the list
-        // supersedes the previous artifact rather than stacking beside it.
-        // A repeat update of the same call keeps its path and row in place.
-        records.retain(|record| record.source != ArtifactSource::Plan || record.path == path);
-        match records.iter_mut().find(|record| record.path == path) {
-            Some(existing) => {
-                existing.plan = Some(plan);
-                existing.title = title;
-                existing.preview = preview;
-                existing.display_path = path.clone();
-                existing.workspace = workspace;
-                existing.updated_at = now;
-                if message_id.is_some() {
-                    existing.message_id = message_id;
-                }
-            }
-            None => records.push(Artifact {
-                path: path.clone(),
-                display_path: path,
-                workspace,
-                conversation_id: conversation_id.to_string(),
-                title,
-                preview,
-                created_at: now.clone(),
-                updated_at: now,
-                source: ArtifactSource::Plan,
-                plan: Some(plan),
-                message_id,
-            }),
-        }
+        // supersedes the previous artifact rather than stacking beside it, and
+        // a rewritten plan keeps the standing artifact's path and created time
+        // so it updates in place.
+        let existing = records
+            .iter()
+            .find(|record| record.source == ArtifactSource::Plan)
+            .cloned();
+        let path = existing
+            .as_ref()
+            .map(|record| record.path.clone())
+            .unwrap_or(path);
+        let workspace = if workspace.trim().is_empty() {
+            existing
+                .as_ref()
+                .map(|record| record.workspace.clone())
+                .unwrap_or_default()
+        } else {
+            workspace
+        };
+        let created_at = existing
+            .as_ref()
+            .map(|record| record.created_at.clone())
+            .unwrap_or_else(|| now.clone());
+        let message_id = message_id.or_else(|| existing.and_then(|record| record.message_id));
+        records.retain(|record| record.source != ArtifactSource::Plan);
+        records.push(Artifact {
+            path: path.clone(),
+            display_path: path,
+            workspace,
+            conversation_id: conversation_id.to_string(),
+            title,
+            preview,
+            created_at,
+            updated_at: now,
+            source: ArtifactSource::Plan,
+            plan: Some(plan),
+            message_id,
+        });
         records.sort_by(|left, right| {
             right
                 .updated_at
@@ -501,10 +512,15 @@ impl UiState {
         if !path.starts_with(PLAN_ARTIFACT_PREFIX) {
             return;
         }
-        let message_id = self
-            .artifacts()
+        let artifacts = self.artifacts();
+        let message_id = artifacts
             .iter()
             .find(|artifact| artifact.path == path)
+            .or_else(|| {
+                artifacts
+                    .iter()
+                    .find(|artifact| artifact.source == ArtifactSource::Plan)
+            })
             .and_then(|artifact| artifact.message_id.clone());
         self.open_overview_section_page("artifacts");
         if let Some(message_id) = message_id {
@@ -584,10 +600,21 @@ fn plan_artifact_for_messages(
         }
     }
     let (plan, updated_at, message_id) = latest?;
-    let path = plan.artifact_path();
-    let created_at = previous
+    // The standing plan is one artifact for the conversation: a rewritten plan
+    // (even under a newer tool-call id) updates the existing record in place
+    // rather than minting a second path and losing the selected row's identity.
+    let existing = previous
         .iter()
-        .find(|record| record.path == path && record.workspace == workspace)
+        .find(|record| record.source == ArtifactSource::Plan && record.workspace == workspace)
+        .or_else(|| {
+            previous
+                .iter()
+                .find(|record| record.source == ArtifactSource::Plan)
+        });
+    let path = existing
+        .map(|record| record.path.clone())
+        .unwrap_or_else(|| plan.artifact_path());
+    let created_at = existing
         .map(|record| record.created_at.clone())
         .unwrap_or_else(|| updated_at.clone());
     Some(Artifact {
@@ -618,7 +645,7 @@ fn newest_plan_artifact(
         .filter(|record| record.source == ArtifactSource::Plan && record.workspace == workspace)
         .max_by(|left, right| left.updated_at.cmp(&right.updated_at));
     match (stored, live) {
-        (Some(stored), Some(live)) if live.updated_at > stored.updated_at => Some(live.clone()),
+        (Some(stored), Some(live)) if live.updated_at >= stored.updated_at => Some(live.clone()),
         (Some(stored), _) => Some(stored),
         (None, Some(live)) => Some(live.clone()),
         (None, None) => None,

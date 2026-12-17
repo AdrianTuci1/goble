@@ -2034,6 +2034,26 @@ impl ChatView {
                 .messages
                 .iter()
                 .rposition(|message| message.role == ChatRole::Assistant);
+            // The live phase only rides an assistant row that belongs to a turn
+            // opened by a user prompt. An assistant row from a prelude (or a
+            // different conversation) cannot host the new turn's thinking.
+            let live_assistant = last_assistant.filter(|&index| {
+                self.messages[..index]
+                    .iter()
+                    .any(|message| message.role == ChatRole::User)
+            });
+            let active_prompt = self
+                .messages
+                .iter()
+                .enumerate()
+                .skip(last_assistant.map(|index| index + 1).unwrap_or(0))
+                .find(|(_, message)| message.role == ChatRole::User)
+                .map(|(index, _)| index)
+                .or_else(|| {
+                    self.messages
+                        .iter()
+                        .rposition(|message| message.role == ChatRole::User)
+                });
             let mut live_chain_drawn = false;
             let build_bubble = |message: &ChatMessage,
                                 live_turn: bool,
@@ -2113,12 +2133,22 @@ impl ChatView {
             // re-read that lands a new prompt mid-chain): that message belongs
             // after the chain that preceded it, so the live phase stays on the
             // assistant row above it and no placeholder is appended below it.
-            let live_batch = if matches!(self.turn_status, TurnStatus::Busy { .. }) {
-                last_assistant
+            let busy = matches!(self.turn_status, TurnStatus::Busy { .. });
+            let live_batch = if busy {
+                live_assistant
+                    .or(active_prompt)
                     .and_then(|index| batches.iter().position(|(_, _, end)| *end >= index))
                     .unwrap_or(last_batch)
             } else {
                 last_batch
+            };
+            // A prompt whose live turn has no assistant row yet draws the
+            // chain's first row right after that prompt, before any newer user
+            // message that arrived while the turn was still working.
+            let placeholder_after = if busy && live_assistant.is_none() && live_phase.is_some() {
+                active_prompt
+            } else {
+                None
             };
             let folds = self.turn_fold.borrow().clone();
             let mut retained_keys = std::collections::HashSet::new();
@@ -2145,12 +2175,12 @@ impl ChatView {
                         .clone()
                         .unwrap_or_else(|| format!("anon-{index}-{}", message.revision));
                     retained_keys.insert(row_key.clone());
-                    let live_turn = batch_index == live_batch
-                        && matches!(self.turn_status, TurnStatus::Busy { .. });
-                    // The live phase rides the newest assistant row wherever it
-                    // sits: a later user message must not drag the running
+                    let live_turn =
+                        message.role == ChatRole::Assistant && batch_index == live_batch && busy;
+                    // The live phase rides the newest assistant row of the live
+                    // turn; a later user message must not drag the running
                     // chain's own row below itself.
-                    let live = if Some(index) == last_assistant && live_phase.is_some() {
+                    let live = if Some(index) == live_assistant && live_phase.is_some() {
                         live_phase
                             .as_ref()
                             .map(|(label, elapsed)| (label.as_str(), *elapsed))
@@ -2217,6 +2247,17 @@ impl ChatView {
                             Align::new(card).with_alignment(Alignment::TopLeft).finish(),
                         );
                     }
+                    if placeholder_after == Some(index) && !live_chain_drawn {
+                        if let Some((label, elapsed)) = live_chain.as_ref() {
+                            let placeholder = ChatMessage::new(ChatRole::Assistant, Vec::new());
+                            message_column = message_column.with_child(build_bubble(
+                                &placeholder,
+                                true,
+                                Some((label.as_str(), *elapsed)),
+                            ));
+                            live_chain_drawn = true;
+                        }
+                    }
                 }
             }
             if let Some(cache) = &self.row_cache {
@@ -2229,14 +2270,16 @@ impl ChatView {
             // the live phase and clock, drawn in the same place the tools will
             // appear. It is not cached; the next event replaces it, and the
             // chain never waits for a tool to acknowledge the send.
-            if let Some((label, elapsed)) = live_chain.as_ref() {
-                if !live_chain_drawn {
-                    let placeholder = ChatMessage::new(ChatRole::Assistant, Vec::new());
-                    message_column = message_column.with_child(build_bubble(
-                        &placeholder,
-                        true,
-                        Some((label.as_str(), *elapsed)),
-                    ));
+            if placeholder_after.is_none() {
+                if let Some((label, elapsed)) = live_chain.as_ref() {
+                    if !live_chain_drawn {
+                        let placeholder = ChatMessage::new(ChatRole::Assistant, Vec::new());
+                        message_column = message_column.with_child(build_bubble(
+                            &placeholder,
+                            true,
+                            Some((label.as_str(), *elapsed)),
+                        ));
+                    }
                 }
             }
             // DSH closes a completed assistant turn with its artifact card

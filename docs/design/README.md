@@ -256,11 +256,13 @@ real workspace), the Conversations
 heading with its new-chat "+" and shared project menu, the Automations panel
 (tasks and empty, switch on/off), the no-model announcement and the turn-driven
 scroll rail hover, the terminal rail with prev/next and per-window close, the
-square+hue colour control, the composer's name-only model chip and its model
-popover — first stage `Model / Reasoning level / Teamwork`, the provider/model
-destination and the reasoning-level destination (`composer-model-first-*`,
-`composer-model-open-*`, `composer-effort-open-*`, `popover-scale-model-*`) —
-and the permission tray, Settings
+square+hue colour control, the composer's name-only model chip (same muted
+chrome ink as the approval label beside it) and its model popover listing every
+configured usable model first with `Manage models` / `Add model` after it, the
+chip's separate hover flyouts for the reasoning levels and the `Agent teamwork`
+toggle (`composer-model-chip-*`, `composer-model-open-*`,
+`composer-model-hover-*`, `composer-model-teamwork-*`,
+`popover-scale-model-*`) — and the permission tray, Settings
 (with an open select above later rows, integrations, General, Appearance in
 System/Light/Dark modes with the circular theme triple and mode-named palette
 section, the Appearance continuation with Code Preview open and the Chat

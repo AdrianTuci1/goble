@@ -64,7 +64,7 @@ const HOVER_SWITCH_WIDTH: f32 = 32.0;
 const HOVER_SWITCH_HEIGHT: f32 = 18.0;
 const HOVER_CHECK_SIZE: f32 = 14.0;
 const HOVER_REASONING_WIDTH: f32 = 190.0;
-const HOVER_TEAMWORK_WIDTH: f32 = 280.0;
+const HOVER_TEAMWORK_WIDTH: f32 = 320.0;
 
 /// The old model list cap, kept as a public constant for hosts that referenced
 /// it. The standard popover scrolls by the window height, not a fixed row count.
@@ -733,8 +733,16 @@ fn place_hover_panels(
 
     let mut placements: Vec<(RectF, Vector2F)> = Vec::with_capacity(count);
     if fits_horizontal {
-        let x0 = (chip_rect.max_x() - total_w)
-            .clamp(margin, (win_w - total_w - margin).max(margin));
+        // Start the panel group on the chip's leading edge (opening towards
+        // the pane's empty middle) and slide it left only when the window's
+        // trailing edge leaves no room. Right-aligning to the chip would push
+        // the flyouts over the pane's left edge on a wide composer.
+        let preferred = chip_rect.min_x().max(margin);
+        let x0 = if preferred + total_w <= win_w - margin {
+            preferred
+        } else {
+            (win_w - total_w - margin).max(margin)
+        };
         let above_bottom = chip_rect.min_y() - gap;
         let place_above = above_bottom - max_h >= margin;
         let top_floor = margin;
@@ -1266,35 +1274,24 @@ impl ModelKeyRouter {
         match key {
             "ArrowDown" | "ArrowUp" | "Home" | "End" => {
                 let current = self.state.borrow().hover_highlight;
-                let start = || {
+                // With no keyboard highlight yet, start from the selected
+                // reasoning level (the model's current level index in the
+                // action list), else the first selectable row.
+                let start = current.unwrap_or_else(|| {
                     let state = self.state.borrow();
-                    // The selected reasoning level is the natural first stop;
-                    // it is the model's current level index in the action list.
                     if state.level < len {
                         state.level
                     } else {
                         0
                     }
-                };
+                });
                 let index = match key {
-                    "ArrowDown" => {
-                        let from = current.unwrap_or_else(|| start().saturating_sub(1));
-                        (0..len)
-                            .map(|step| (from + 1 + step).rem_euclid(len))
-                            .find(|candidate| *candidate < len)
-                            .unwrap_or(0)
-                    }
-                    "ArrowUp" => {
-                        let from = current.unwrap_or_else(|| start() + 1);
-                        (0..len)
-                            .map(|step| (from + len - 1 - step) % len)
-                            .next()
-                            .unwrap_or(0)
-                    }
+                    "ArrowDown" => (start + 1) % len,
+                    "ArrowUp" => (start + len - 1) % len,
                     "Home" => 0,
                     _ => len - 1,
                 };
-                self.state.borrow_mut().hover_highlight = Some(index.min(len - 1));
+                self.state.borrow_mut().hover_highlight = Some(index);
                 true
             }
             "Enter" | " " => {
@@ -2147,7 +2144,11 @@ mod tests {
             teamwork_row.min_y() + teamwork_row.height() / 2.0,
         );
         paint(&mut menu, teamwork_point);
-        assert!(menu.dispatch_event(&down, &mut ctx, &app));
+        let teamwork_down = DispatchedEvent::MouseDown {
+            position: teamwork_point,
+            button: 0,
+        };
+        assert!(menu.dispatch_event(&teamwork_down, &mut ctx, &app));
         assert_eq!(*chosen_teamwork.borrow(), Some(true));
         assert!(state.borrow().teamwork);
         assert!(state.borrow().hover, "the switch stays on screen while toggling");
@@ -2247,10 +2248,7 @@ mod tests {
     #[test]
     fn hover_keyboard_moves_between_the_reasoning_levels_and_teamwork() {
         let app = AppContext::default();
-        let state = Rc::new(RefCell::new(ModelTrayState {
-            seeded: true,
-            ..ModelTrayState::default()
-        }));
+        let state = Rc::new(RefCell::new(ModelTrayState::default()));
         let open = Rc::new(RefCell::new(false));
         let chosen_level = Rc::new(RefCell::new(None));
         let chosen_teamwork = Rc::new(RefCell::new(None));
@@ -2291,7 +2289,7 @@ mod tests {
             state.hover_suppressed = false;
             state.hover_highlight = None;
         }
-        assert!(composer.dispatch_event(&key("ArrowDown"), &mut ctx, &app));
+        assert!(composer.dispatch_event(&key("End"), &mut ctx, &app));
         assert!(composer.dispatch_event(&key("Enter"), &mut ctx, &app));
         assert_eq!(*chosen_teamwork.borrow(), Some(true));
         assert!(state.borrow().hover, "the teamwork toggle stays up");

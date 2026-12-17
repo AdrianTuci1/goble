@@ -3854,7 +3854,7 @@ fn the_model_chip_opens_its_card_and_takes_the_keyboard() {
 #[test]
 fn hovering_the_model_chip_exposes_reasoning_and_agent_teamwork_menus() {
     use crate::elements::{
-        ComposerModelTray, ModelTrayHarness, ModelTrayModel, ModelTrayState,
+        ComposerModelTray, EventContext, ModelTrayHarness, ModelTrayModel, ModelTrayState,
     };
     use crate::render::RenderCommand;
 

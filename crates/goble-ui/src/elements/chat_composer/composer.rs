@@ -1892,9 +1892,15 @@ impl ChatComposer {
                 },
             }
         };
-        let trigger = Tooltip::new(button, "Select model")
-            .with_position(TooltipPosition::Above)
-            .finish();
+        // A tray-backed chip owns hover for its reasoning/Agent teamwork
+        // flyouts, so it carries no competing tooltip above the chip.
+        let trigger = if self.model_tray.is_some() {
+            button
+        } else {
+            Tooltip::new(button, "Select model")
+                .with_position(TooltipPosition::Above)
+                .finish()
+        };
         // The standard popover is anchored to this chip and clamps into the
         // window above the composer.
         match self.model_tray.as_ref() {

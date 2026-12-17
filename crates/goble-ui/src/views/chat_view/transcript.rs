@@ -2037,10 +2037,15 @@ impl ChatView {
             // The live phase only rides an assistant row that belongs to a turn
             // opened by a user prompt. An assistant row from a prelude (or a
             // different conversation) cannot host the new turn's thinking.
+            let has_any_user = self
+                .messages
+                .iter()
+                .any(|message| message.role == ChatRole::User);
             let live_assistant = last_assistant.filter(|&index| {
-                self.messages[..index]
-                    .iter()
-                    .any(|message| message.role == ChatRole::User)
+                !has_any_user
+                    || self.messages[..index]
+                        .iter()
+                        .any(|message| message.role == ChatRole::User)
             });
             let active_prompt = self
                 .messages

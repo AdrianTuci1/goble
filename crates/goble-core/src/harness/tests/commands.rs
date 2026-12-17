@@ -266,3 +266,50 @@ async fn auto_lets_the_same_model_reviewer_allow_or_surface_a_command() {
         "the refused command did not run: {events:?}"
     );
 }
+
+
+/// Read-only inspection commands are classified as such: pipelines and shell
+/// wrappers of inspection commands stay safe, output redirection or a mutation
+/// does not, and their exit 1 ("no match"/"differences") is an answer rather
+/// than a failed tool call.
+#[test]
+fn read_only_commands_are_classified_and_exit_one_is_an_answer() {
+    for command in [
+        "grep -rn missing src",
+        "rg needle .",
+        "git status",
+        "git diff --stat",
+        "git diff --stat | head -20",
+        "ls -la && cat NOTES.md",
+        "sh -c 'rg needle src'",
+        "sed -n '1,20p' NOTES.md",
+        "find src -type f -name '*.rs'",
+    ] {
+        assert!(
+            command_is_read_only(command),
+            "{command:?} only reads or inspects"
+        );
+        assert!(
+            !command_is_sensitive_or_external(command),
+            "a read-only pipeline needs no approval: {command:?}"
+        );
+    }
+    for command in [
+        "rm -rf /tmp/x",
+        "git push origin main",
+        "grep needle src > out.txt",
+        "echo hi && rm x",
+        "sh -c 'rm -rf /tmp/x'",
+        "find src -delete",
+        "sed -i 's/a/b/' file.txt",
+    ] {
+        assert!(
+            !command_is_read_only(command),
+            "{command:?} mutates or is not an inspection command"
+        );
+    }
+    assert!(read_only_exit_is_success("rg needle src", Some(1)));
+    assert!(read_only_exit_is_success("git diff --exit-code", Some(1)));
+    assert!(!read_only_exit_is_success("rg needle src", Some(2)));
+    assert!(!read_only_exit_is_success("rm -rf /tmp/x", Some(1)));
+}

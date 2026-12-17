@@ -365,17 +365,21 @@ fn a_resting_row_carries_its_diamond() {
         ToolCallStatus::Finished,
         ToolCallStatus::Error,
     ] {
-        let (commands, _) = paint_tool_calls(vec![call("ls", "{}", status, None)]);
+        let (commands, _) = paint_tool_calls_still(vec![call("ls", "{}", status, None)]);
         assert_eq!(
             drawn_row_texts(&commands),
             vec!["ls".to_string()],
             "status {status:?} draws its diamond and the tool's own words"
         );
         let runs = text_runs(&commands);
+        let expected = if status == ToolCallStatus::Error {
+            app.theme.color(ColorToken::Error)
+        } else {
+            app.theme.color(ColorToken::Muted)
+        };
         assert_eq!(
-            runs[0].1,
-            app.theme.color(ColorToken::Muted),
-            "status {status:?} rests in the quiet colour"
+            runs[0].1, expected,
+            "status {status:?} carries its own ink (error on the row, quiet otherwise)"
         );
     }
 

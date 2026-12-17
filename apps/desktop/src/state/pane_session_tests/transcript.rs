@@ -944,3 +944,113 @@ fn the_reasoning_anchor_moves_to_the_newest_answered_prompt() {
         "the second turn's reply stays after its thinking"
     );
 }
+
+
+/// A new user message sent while the model is still thinking (before the first
+/// assistant row exists) stays BELOW the live thinking status: both the
+/// reasoning overlay and a live in-flight call land inside the turn opened by
+/// the earlier prompt, never below the new prompt.
+#[test]
+fn live_thinking_stays_above_a_later_user_message_with_no_assistant_row() {
+    use crate::state::transcript::{overlay_in_flight, overlay_reasoning};
+
+    let user = |text: &str| ChatMessage::new(ChatRole::User, vec![ChatFragment::text(text)]);
+    let row = ReasoningRow {
+        chat_id: "c1".into(),
+        step: 0,
+        mode: "contemplating".into(),
+        text: "weighing the options".into(),
+        done: false,
+    };
+    let mut messages = vec![user("run the suite"), user("also check the docs")];
+    overlay_reasoning(&mut messages, "c1", std::slice::from_ref(&row));
+    assert_eq!(messages.len(), 3);
+    assert_eq!(messages[0].role, ChatRole::User);
+    assert!(
+        crate::state::transcript::is_reasoning_overlay(&messages[1]),
+        "the thinking block sits before the later user message: {messages:?}"
+    );
+    assert!(
+        messages[2]
+            .fragments
+            .iter()
+            .any(|fragment| matches!(&fragment.kind, goble_ui::ChatFragmentKind::Text(text) if text.contains("also check"))),
+        "the later message stays below the live status"
+    );
+
+    let mut messages = vec![user("run the suite"), user("also check the docs")];
+    let call = ToolCall {
+        id: "call-live".into(),
+        name: "read_file".into(),
+        arguments: r#"{"path":"src/a.rs"}"#.to_string(),
+        status: ToolCallStatus::Running,
+        result: None,
+        diff: None,
+    };
+    let in_flight = std::collections::HashMap::from([("call-live".to_string(), call)]);
+    overlay_in_flight(&mut messages, &in_flight);
+    assert_eq!(messages.len(), 3);
+    assert_eq!(messages[0].role, ChatRole::User);
+    assert_eq!(messages[1].role, ChatRole::Assistant);
+    assert_eq!(messages[1].tool_calls[0].id, "call-live");
+    assert_eq!(messages[2].role, ChatRole::User);
+    assert!(
+        messages[2]
+            .fragments
+            .iter()
+            .any(|fragment| matches!(&fragment.kind, goble_ui::ChatFragmentKind::Text(text) if text.contains("also check"))),
+        "a live call lands before the later user message: roles {:?}",
+        messages.iter().map(|m| m.role).collect::<Vec<_>>()
+    );
+}
+
+/// A finished plan call updates the message's plan and revision even when it
+/// left the in-flight map before the store re-read, so the card and progress
+/// never stay on the previous running snapshot.
+#[test]
+fn a_finished_plan_call_updates_the_card_without_waiting_for_a_store_re_read() {
+    use crate::state::transcript::overlay_terminal_call;
+
+    let row = goble_desktop_service::ChatMessage {
+        id: "a1".into(),
+        role: "assistant".into(),
+        content: String::new(),
+        tool_calls: Some(
+            serde_json::json!([{
+                "id": "plan-1",
+                "name": "update_plan",
+                "arguments": {
+                    "plan": [
+                        { "step": "Parse the call", "status": "in_progress" },
+                        { "step": "Render the card", "status": "pending" }
+                    ]
+                },
+                "status": "running"
+            }])
+            .to_string(),
+        ),
+        created_at: "2026-01-01T00:00:00Z".into(),
+    };
+    let mut messages = vec![parse_chat_row(&row)];
+    let before = messages[0].revision;
+    let finished = ToolCall {
+        id: "plan-1".into(),
+        name: "update_plan".into(),
+        arguments: serde_json::json!({
+            "plan": [
+                { "step": "Parse the call", "status": "completed" },
+                { "step": "Render the card", "status": "completed" }
+            ]
+        })
+        .to_string(),
+        status: ToolCallStatus::Finished,
+        result: Some("Plan updated: 2/2 steps complete. Plan done.".to_string()),
+        diff: None,
+    };
+    overlay_terminal_call(&mut messages, &finished);
+    let plan = messages[0].plan.as_ref().expect("the plan");
+    assert_eq!(plan.done_count(), 2, "the finished rewrite reaches the card");
+    assert_eq!(plan.progress(), "2/2 · Done");
+    assert_eq!(messages[0].tool_calls[0].status, ToolCallStatus::Finished);
+    assert_ne!(messages[0].revision, before);
+}

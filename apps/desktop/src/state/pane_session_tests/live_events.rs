@@ -1223,3 +1223,146 @@ fn a_sent_prompt_draws_working_before_the_first_tool_and_the_tool_replaces_it() 
         "the tool chain replaces the placeholder: {after:?}"
     );
 }
+
+
+/// A multi-step planner's live updates rewrite the card, progress and artifact
+/// in place: same artifact path, no duplicate, no stale steps after a finish.
+#[test]
+fn planner_updates_progress_and_artifact_in_place_live() {
+    let plan_args = |statuses: [&str; 3]| {
+        serde_json::json!({
+            "explanation": "Ship the artifact",
+            "plan": [
+                { "step": "Parse the call", "status": statuses[0] },
+                { "step": "Render the card", "status": statuses[1] },
+                { "step": "Add tests", "status": statuses[2] }
+            ]
+        })
+    };
+    let mut state = UiState::mock();
+    let initial = ToolCall {
+        id: "plan-1".into(),
+        name: "update_plan".into(),
+        arguments: plan_args(["pending", "pending", "pending"]).to_string(),
+        status: ToolCallStatus::Running,
+        result: None,
+        diff: None,
+    };
+    let message = ChatMessage::new(ChatRole::Assistant, Vec::new()).with_tool_calls(vec![initial]);
+    state.pane_runtime.entry(1).or_default().messages = vec![message];
+    let event = |id: &str, status: ToolCallStatus, statuses: [&str; 3], result: Option<&str>| {
+        goble_desktop_service::ToolCallEvent {
+            chat_id: "c1".into(),
+            id: id.into(),
+            name: "update_plan".into(),
+            arguments: plan_args(statuses),
+            status,
+            result: result.map(str::to_string),
+        }
+    };
+
+    state.apply_tool_event(&event(
+        "plan-1",
+        ToolCallStatus::Running,
+        ["completed", "in_progress", "pending"],
+        None,
+    ));
+    let plan = state.pane_runtime[&1].messages[0]
+        .plan
+        .as_ref()
+        .expect("the live plan");
+    assert_eq!(plan.done_count(), 1);
+    assert_eq!(plan.active_count(), 1);
+    let records = state
+        .conversation_artifacts
+        .get("c1")
+        .cloned()
+        .expect("the live plan artifact");
+    let plans: Vec<_> = records
+        .iter()
+        .filter(|record| record.source == crate::state::ArtifactSource::Plan)
+        .collect();
+    assert_eq!(plans.len(), 1, "one standing plan artifact: {records:?}");
+    let path = plans[0].path.clone();
+    assert_eq!(path, "plan:plan-1");
+    assert_eq!(plans[0].preview, "1/3 · In progress");
+    assert_eq!(
+        plans[0].plan.as_ref().expect("plan").done_count(),
+        1
+    );
+
+    // The same call rewrites the checklist while running: both the card and
+    // the artifact update in place.
+    state.apply_tool_event(&event(
+        "plan-1",
+        ToolCallStatus::Running,
+        ["completed", "completed", "in_progress"],
+        None,
+    ));
+    let plan = state.pane_runtime[&1].messages[0]
+        .plan
+        .as_ref()
+        .expect("the live plan");
+    assert_eq!(plan.done_count(), 2);
+    let records = &state.conversation_artifacts["c1"];
+    let plans: Vec<_> = records
+        .iter()
+        .filter(|record| record.source == crate::state::ArtifactSource::Plan)
+        .collect();
+    assert_eq!(plans.len(), 1);
+    assert_eq!(plans[0].path, path, "same artifact path");
+    assert_eq!(plans[0].preview, "2/3 · In progress");
+    assert_eq!(plans[0].plan.as_ref().expect("plan").done_count(), 2);
+
+    // The finish arrives after the call left the in-flight map: the card still
+    // shows the final 3/3 immediately, and the artifact stays one row.
+    state.apply_tool_event(&event(
+        "plan-1",
+        ToolCallStatus::Finished,
+        ["completed", "completed", "completed"],
+        Some("Plan updated: 3/3 steps complete. Plan done."),
+    ));
+    let message = &state.pane_runtime[&1].messages[0];
+    let plan = message.plan.as_ref().expect("the settled plan");
+    assert_eq!(plan.done_count(), 3);
+    assert_eq!(plan.progress(), "3/3 · Done");
+    assert_eq!(message.tool_calls[0].status, ToolCallStatus::Finished);
+    let records = &state.conversation_artifacts["c1"];
+    let plans: Vec<_> = records
+        .iter()
+        .filter(|record| record.source == crate::state::ArtifactSource::Plan)
+        .collect();
+    assert_eq!(plans.len(), 1, "still one artifact after finish");
+    assert_eq!(plans[0].path, path);
+    assert_eq!(plans[0].preview, "3/3 · Done");
+
+    // A newer plan tool call (new call id, as DSH's todo_write uses) replaces
+    // the steps in the SAME standing artifact rather than minting a new path.
+    state.apply_tool_event(&goble_desktop_service::ToolCallEvent {
+        chat_id: "c1".into(),
+        id: "plan-2".into(),
+        name: "todo_write".into(),
+        arguments: serde_json::json!({
+            "todos": [
+                { "content": "Rewrite the list", "status": "completed" },
+                { "content": "Verify live", "status": "in_progress" }
+            ]
+        }),
+        status: ToolCallStatus::Running,
+        result: None,
+    });
+    let plan = state.pane_runtime[&1].messages[0]
+        .plan
+        .as_ref()
+        .expect("the newest plan");
+    assert_eq!(plan.total(), 2);
+    assert_eq!(plan.done_count(), 1);
+    let records = &state.conversation_artifacts["c1"];
+    let plans: Vec<_> = records
+        .iter()
+        .filter(|record| record.source == crate::state::ArtifactSource::Plan)
+        .collect();
+    assert_eq!(plans.len(), 1, "no duplicate plan artifact: {records:?}");
+    assert_eq!(plans[0].path, path, "the standing artifact keeps its path");
+    assert_eq!(plans[0].preview, "1/2 · In progress");
+}

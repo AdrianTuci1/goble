@@ -9080,6 +9080,64 @@ fn a_message_sent_during_a_tool_chain_stays_after_it() {
     );
 }
 
+/// JA: a newly sent user message during the model's thinking appears BELOW
+/// the live thinking/working status, never above it. The header belongs to the
+/// assistant turn opened before that message, even before an assistant row has
+/// been persisted.
+#[test]
+fn a_new_user_message_during_thinking_stays_below_the_live_status() {
+    use std::time::Duration;
+
+    use crate::elements::{TurnActivity, TurnStatus};
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+
+    let app = AppContext::default();
+    let first = ChatMessage::new(
+        ChatRole::User,
+        vec![ChatFragment::text("Run the suite and tell me what broke.")],
+    );
+    let later = ChatMessage::new(
+        ChatRole::User,
+        vec![ChatFragment::text("One more thing: check the docs too.")],
+    );
+    let status = TurnStatus::busy(
+        TurnActivity::WaitingForResponse,
+        Some(Duration::from_secs(5)),
+        0,
+    );
+    let mut view = ChatView::new()
+        .without_composer()
+        .with_messages(vec![first, later])
+        .with_turn_status(status)
+        .with_animations(false)
+        .finish();
+    let commands = render_element(&mut view, vec2f(760.0, 700.0), &app);
+    let y = |needle: &str| {
+        commands.iter().find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. } if text.starts_with(needle) => {
+                Some(origin.y)
+            }
+            _ => None,
+        })
+    };
+    let live = y("Thinking 5s").expect("the live thinking status is drawn");
+    let first_y = y("Run the suite").expect("the first prompt is drawn");
+    let later_y = y("One more thing").expect("the later user message is drawn");
+    assert!(
+        first_y < live && live < later_y,
+        "the later user message stays below the live status: first {first_y}, live {live}, later {later_y}"
+    );
+    assert_eq!(
+        commands
+            .iter()
+            .filter(|command| matches!(command, RenderCommand::DrawText { text, .. } if text.starts_with("Thinking 5s")))
+            .count(),
+        1,
+        "the live status is drawn once, above the later message"
+    );
+}
+
 /// IU: the closing running-work summary is the newest item only while the
 /// pane is idle. A running turn hides it; a later unanswered prompt hides it;
 /// the same live tasks bring it back once that prompt is answered and the pane

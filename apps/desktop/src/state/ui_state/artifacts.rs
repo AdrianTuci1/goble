@@ -1806,7 +1806,10 @@ mod plan_artifact_tests {
             1,
             "a newer plan replaces the old one: {records:?}"
         );
-        assert_eq!(plans[0].path, "plan:plan-2");
+        assert_eq!(
+            plans[0].path, "plan:plan-1",
+            "the standing plan updates in place, keeping its artifact path"
+        );
         assert_eq!(plans[0].preview, "2/2 · Done");
         assert_eq!(plans[0].plan.as_ref().expect("plan").done_count(), 2);
 

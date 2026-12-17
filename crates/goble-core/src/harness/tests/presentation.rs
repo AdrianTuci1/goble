@@ -50,3 +50,56 @@ fn the_parse_answers_for_every_defined_tool() {
         );
     }
 }
+
+
+/// Command rows name the real command and every argument it carries, unwrap
+/// shell placeholders, accept the tool spellings other harnesses use, and name
+/// the working directory when the call supplies one.
+#[test]
+fn command_rows_keep_args_target_and_workdir_and_unwrap_shells() {
+    let row = tool_row(
+        "run_command",
+        &serde_json::json!({ "command": "ls", "args": ["-la", "/tmp/gl/repo"] }),
+        None,
+    );
+    assert_eq!(row.kind, ToolKind::Execute);
+    assert_eq!(row.subject, "ls -la /tmp/gl/repo");
+
+    let wrapped = tool_row(
+        "run_command",
+        &serde_json::json!({ "command": "sh", "args": ["-c", "grep -rn needle src"] }),
+        None,
+    );
+    assert_eq!(
+        wrapped.subject, "grep -rn needle src",
+        "a shell wrapper is unwrapped to the real command instead of a repeated `sh -c`"
+    );
+
+    let bash = tool_row(
+        "bash",
+        &serde_json::json!({
+            "command": "cargo test -p goble-ui",
+            "description": "Run the UI tests",
+            "workdir": "/repo/crates/goble-ui"
+        }),
+        None,
+    );
+    assert_eq!(bash.kind, ToolKind::Execute);
+    assert!(bash.subject.contains("cargo test -p goble-ui"), "{}", bash.subject);
+    assert!(bash.subject.contains("/repo/crates/goble-ui"), "{}", bash.subject);
+
+    let sh = tool_row(
+        "sh",
+        &serde_json::json!({ "command": "cat NOTES.md" }),
+        None,
+    );
+    assert_eq!(sh.kind, ToolKind::Execute);
+    assert_eq!(sh.subject, "cat NOTES.md");
+
+    let cmd = tool_row(
+        "run_command",
+        &serde_json::json!({ "cmd": "echo", "args": ["one", "two"] }),
+        None,
+    );
+    assert_eq!(cmd.subject, "echo one two");
+}

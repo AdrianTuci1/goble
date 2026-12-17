@@ -353,6 +353,9 @@ pub struct UiActions {
     pub on_settings: Rc<RefCell<dyn FnMut()>>,
     /// Open Settings on the Providers/Models page.
     pub on_open_models_settings: Rc<RefCell<dyn FnMut()>>,
+    /// Open the Add model form in Settings (the composer model popover's
+    /// Add model row).
+    pub on_add_model: Rc<RefCell<dyn FnMut()>>,
     pub on_close_settings_overlay: Rc<RefCell<dyn FnMut()>>,
     /// Maximize the right overview panel over the main pane, or restore it.
     pub on_toggle_side_panel_maximized: Rc<RefCell<dyn FnMut()>>,

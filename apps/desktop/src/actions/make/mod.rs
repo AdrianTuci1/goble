@@ -170,6 +170,7 @@ pub fn make_actions(
         on_agent_dashboard: panels.on_agent_dashboard,
         on_settings: shell.on_settings,
         on_open_models_settings: shell.on_open_models_settings,
+        on_add_model: shell.on_add_model,
         on_close_settings_overlay: shell.on_close_settings_overlay,
         on_toggle_side_panel_maximized: shell.on_toggle_side_panel_maximized,
         on_side_tab: shell.on_side_tab,

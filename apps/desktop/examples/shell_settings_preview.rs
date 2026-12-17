@@ -843,6 +843,24 @@ fn main() -> anyhow::Result<()> {
                 SettingsCategory::General,
             ),
             (
+                "composer-model-chip",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "composer-model-hover",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "composer-model-teamwork",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
                 "composer-permissions-open",
                 vec2f(1600.0, 1000.0),
                 false,
@@ -1778,6 +1796,9 @@ fn main() -> anyhow::Result<()> {
                 }
                 if name == "composer-model-open"
                     || name == "composer-model-first"
+                    || name == "composer-model-chip"
+                    || name == "composer-model-hover"
+                    || name == "composer-model-teamwork"
                     || name == "composer-effort-open"
                 {
                     use goble_desktop_service::ModelGroup;
@@ -1859,24 +1880,22 @@ fn main() -> anyhow::Result<()> {
                     s.llm_credential_source = Some("environment".to_string());
                     let pane = s.active_pane_id;
                     s.selected_model = "claude-sonnet-4".to_string();
+                    let teammate_on = name == "composer-model-teamwork";
+                    s.agent_teamwork = teammate_on;
                     let controls = s.pane_controls_mut(pane);
                     controls.model = "claude-sonnet-4".to_string();
                     controls.thinking = "high".to_string();
                     {
                         let mut tray = controls.model_tray_state.borrow_mut();
                         tray.seeded = true;
-                        tray.pane = goble_ui::elements::ModelTrayPane::Model;
+                        tray.pane = goble_ui::elements::ModelTrayPane::Root;
                         tray.row = 1;
+                        tray.teamwork = teammate_on;
                     }
-                    if name == "composer-model-first" {
-                        controls.model_tray_state.borrow_mut().pane =
-                            goble_ui::elements::ModelTrayPane::Root;
-                    } else if name == "composer-effort-open" {
-                        controls.model_tray_state.borrow_mut().pane =
-                            goble_ui::elements::ModelTrayPane::Effort;
-                    }
-                    *controls.model_menu_open.borrow_mut() = true;
-                    *controls.model_tray_open.borrow_mut() = true;
+                    let click_open =
+                        name == "composer-model-open" || name == "composer-model-first";
+                    *controls.model_menu_open.borrow_mut() = click_open;
+                    *controls.model_tray_open.borrow_mut() = click_open;
                 }
                 if name == "composer-permissions-open" {
                     let pane = s.active_pane_id;
@@ -2800,6 +2819,34 @@ fn main() -> anyhow::Result<()> {
                     _ => {}
                 }
             }
+            if name == "composer-model-hover"
+                || name == "composer-model-teamwork"
+                || name == "composer-effort-open"
+            {
+                // Hovering the model chip reveals the separate reasoning and
+                // Agent teamwork flyouts; park the pointer on the chip label.
+                let commands = raster::render_commands(&mut root, size, &app);
+                if let Some(origin) = commands.iter().find_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. }
+                        if text == "Claude Sonnet 4" =>
+                    {
+                        Some(*origin)
+                    }
+                    _ => None,
+                }) {
+                    let _ = raster::render_element_to_png_at(
+                        &assets,
+                        &app,
+                        &mut root,
+                        size.x,
+                        size.y,
+                        2.0,
+                        origin + vec2f(18.0, 6.0),
+                        None,
+                        &path,
+                    );
+                }
+            }
             if name == "chat-scroll-rail-hover" {
                 let _ = raster::render_element_to_png_at(
                     &assets,
@@ -3170,6 +3217,9 @@ fn main() -> anyhow::Result<()> {
                 && name != "new-conversation-hover"
                 && name != "automations-split-hover"
                 && name != "overview-menu-hover"
+                && name != "composer-model-hover"
+                && name != "composer-model-teamwork"
+                && name != "composer-effort-open"
             {
                 // The hover shot already carries its pointer; a final
                 // pointer-free pass would overwrite the revealed X.

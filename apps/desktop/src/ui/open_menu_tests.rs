@@ -760,7 +760,7 @@ fn an_open_app_menu_re_measures_inside_a_resized_window() {
         Some("composer.model"),
         "the model card is the open menu"
     );
-    assert!(text_origin(&commands, "Model").is_some());
+    assert!(text_origin(&commands, "Manage models").is_some());
 
     let small = vec2f(520.0, 360.0);
     let commands = frame_at(&mut root, &app, small, None);
@@ -788,7 +788,7 @@ fn an_open_app_menu_re_measures_inside_a_resized_window() {
         );
     }
     assert!(
-        text_origin(&commands, "Model").is_some(),
-        "its first level is still drawn after the resize"
+        text_origin(&commands, "Manage models").is_some(),
+        "the model list is still drawn after the resize"
     );
 }

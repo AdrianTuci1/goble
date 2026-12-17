@@ -20,6 +20,7 @@ complete(#{ output: result.output });
 pub(super) struct ShellBindings {
     pub on_settings: Rc<RefCell<dyn FnMut()>>,
     pub on_open_models_settings: Rc<RefCell<dyn FnMut()>>,
+    pub on_add_model: Rc<RefCell<dyn FnMut()>>,
     pub on_close_settings_overlay: Rc<RefCell<dyn FnMut()>>,
     pub on_toggle_side_panel_maximized: Rc<RefCell<dyn FnMut()>>,
     pub on_side_tab: Rc<RefCell<dyn FnMut(SideTabAction)>>,
@@ -159,6 +160,7 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ShellBindings {
     let on_ssh_reconnect_dismiss = Rc::clone(&state);
     let on_onboarding_state = Rc::clone(&state);
     let on_open_models_settings = Rc::clone(&state);
+    let on_add_model = Rc::clone(&state);
     let on_open_remote_settings = Rc::clone(&state);
     let desktop_side_tab = desktop.clone();
     let desktop_side_split_end = desktop.clone();
@@ -262,6 +264,22 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ShellBindings {
             state.settings.region = crate::ui::settings::SettingsRegion::Rail;
             state.settings.focused_field = None;
             eprintln!("[settings-profile] open={:?} (models)", started.elapsed());
+        })),
+        on_add_model: Rc::new(RefCell::new(move || {
+            let mut state = on_add_model.borrow_mut();
+            state.leave_content_pages();
+            state.settings.page = crate::ui::SettingsCategory::Providers;
+            state.settings_overlay_open = true;
+            let models = state.settings.models();
+            state.settings.form = Some(crate::ui::settings::SettingsForm::Model(Box::new(
+                crate::ui::settings::ModelForm::add_for(&models),
+            )));
+            state.settings.drafts.retain(|key, _| !key.starts_with("model-form."));
+            state.settings.region = crate::ui::settings::SettingsRegion::Sheet;
+            state.settings.sheet_row = 0;
+            state.settings.focused_field = None;
+            state.settings.theme_select_open = false;
+            state.settings.sheet_scroll.borrow_mut().reset();
         })),
         on_close_settings_overlay: Rc::new(RefCell::new(move || {
             let mut state = on_close_settings_overlay.borrow_mut();

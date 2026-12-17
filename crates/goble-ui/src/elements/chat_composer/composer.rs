@@ -1784,9 +1784,10 @@ impl ChatComposer {
     /// The chip is the same quiet control as the context pills: 24pt tall, an
     /// 8pt inset, the 13pt model name (and only the name — no reasoning-level
     /// caption), the reference's 6pt gap and a 12pt chevron, the shared 6pt
-    /// control radius, and the standard hover band. A closed chip reads muted;
-    /// an open one takes the primary ink. A pane with no model configured reads
-    /// [`MODEL_NOT_CONFIGURED`] rather than a model name.
+    /// control radius, and the standard hover band. Its label keeps the same
+    /// muted chrome ink as the approval-mode label beside it, open or closed.
+    /// A pane with no model configured reads [`MODEL_NOT_CONFIGURED`] rather
+    /// than a model name.
     fn model_control(&self, app: &AppContext, label: String) -> Box<dyn Element> {
         // The catalogue's own display name, with the host label as the fallback
         // when the catalogue no longer holds the model.
@@ -1803,11 +1804,6 @@ impl ChatComposer {
             None if label.trim().is_empty() => MODEL_NOT_CONFIGURED.to_string(),
             None => label,
         };
-        let open = *self.model_menu_open.borrow()
-            || self
-                .model_tray
-                .as_ref()
-                .is_some_and(|tray| *tray.open.borrow());
         // The chip never grows past DSH's 360pt cap or the footer it sits in: a
         // long name ellipsizes. The chip is one compact line and names only the
         // model; the reasoning level lives in the popover, not beside the name.
@@ -1828,14 +1824,7 @@ impl ChatComposer {
             .with_spacing(6.0)
             .with_child(
                 Text::new(text)
-                    .with_theme_color(
-                        if open {
-                            ColorToken::Text
-                        } else {
-                            ColorToken::Muted
-                        },
-                        app,
-                    )
+                    .with_theme_color(ColorToken::Muted, app)
                     .with_font_size(CONTEXT_PILL_LABEL_SIZE)
                     .with_max_lines(1)
                     .finish(),
@@ -1931,7 +1920,8 @@ impl ChatComposer {
         let compact = self.layout_width.is_some_and(|width| width < 460.0);
         let mut pill =
             ContextPill::new(mode.icon(), if compact { "" } else { mode.display_label() })
-                .with_label_color(ColorToken::Text)
+                // The same muted chrome ink as the model chip beside it.
+                .with_label_color(ColorToken::Muted)
                 .with_hover_fill(ColorToken::ContentBg)
                 .with_tooltip(format!(
                     "Approval mode · {} · shift+tab to cycle",

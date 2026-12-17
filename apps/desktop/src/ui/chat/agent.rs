@@ -407,9 +407,17 @@ pub fn build_agent_chat(
     // unconfigured/not-installed states.
     let mut groups = state.model_groups.clone();
     for integration in &state.integrations {
-        // 515: only adapters that are actually installed/available (or that
-        // report models) appear; a missing CLI is Settings-only.
-        if !integration.installed && integration.models.is_empty() {
+        // Only an installed, usable integration can run a turn: a missing CLI,
+        // a disabled adapter or a signed-out one is Settings-only and never
+        // appears in the composer's usable model picker.
+        if !integration.installed
+            || matches!(
+                integration.health,
+                goble_core::integration::IntegrationHealth::NotFound
+                    | goble_core::integration::IntegrationHealth::Disabled
+                    | goble_core::integration::IntegrationHealth::NotAuthenticated
+            )
+        {
             continue;
         }
         let mut models: Vec<goble_harness_types::HarnessModel> = integration
@@ -456,22 +464,27 @@ pub fn build_agent_chat(
     }
     let tray_harnesses: Vec<ModelTrayHarness> = groups
         .iter()
-        .map(|group| {
-            ModelTrayHarness::new(group.harness.clone(), group.label.clone()).with_models(
-                group
-                    .models
-                    .iter()
-                    .map(|model| {
-                        ModelTrayModel::new(model.id.clone(), model.name.clone())
-                            .with_thinking(model.thinking.clone())
-                    })
-                    .collect(),
-            )
+        .filter_map(|group| {
+            let models: Vec<ModelTrayModel> = group
+                .models
+                .iter()
+                .filter(|model| {
+                    !model.id.trim().is_empty() && !model.id.starts_with("__configure__:")
+                })
+                .map(|model| {
+                    ModelTrayModel::new(model.id.clone(), model.name.clone())
+                        .with_thinking(model.thinking.clone())
+                })
+                .collect();
+            (!models.is_empty()).then(|| {
+                ModelTrayHarness::new(group.harness.clone(), group.label.clone())
+                    .with_models(models)
+            })
         })
         .collect();
     // What a pick resolves to: the model ids in the order the tray draws them,
     // since the tray reports the row it took rather than the id behind it.
-    let tray_model_ids: Vec<String> = groups
+    let tray_model_ids: Vec<String> = tray_harnesses
         .iter()
         .flat_map(|group| group.models.iter().map(|model| model.id.clone()))
         .collect();
@@ -900,7 +913,8 @@ pub fn build_agent_chat(
             let on_model_select = actions.on_model_select.clone();
             let on_thinking_select = actions.on_thinking_select.clone();
             let on_toggle_teamwork = actions.on_toggle_agent_teamwork.clone();
-            let on_configure = actions.on_open_models_settings.clone();
+            let on_manage_models = actions.on_open_models_settings.clone();
+            let on_add_model = actions.on_add_model.clone();
             let tray = ComposerModelTray::new(
                 tray_harnesses.clone(),
                 controls.model_tray_state.clone(),
@@ -913,13 +927,15 @@ pub fn build_agent_chat(
                 (on_toggle_teamwork.borrow_mut())(enabled);
             })
             .with_max_height(goble_ui::elements::popover::max_height(state.window_size.y))
+            .with_on_manage_models(move || {
+                (on_manage_models.borrow_mut())();
+            })
+            .with_on_add_model(move || {
+                (on_add_model.borrow_mut())();
+            })
             .with_on_select_model(move |row| {
                 if let Some(id) = tray_model_ids.get(row) {
-                    if id.starts_with("__configure__:") {
-                        (on_configure.borrow_mut())();
-                    } else {
-                        (on_model_select.borrow_mut())(pane_id, id.clone());
-                    }
+                    (on_model_select.borrow_mut())(pane_id, id.clone());
                 }
             })
             .with_on_select_level(move |level| {

@@ -4493,7 +4493,18 @@ fn a_sensitive_auto_run_shows_a_shield_after_the_action_text() {
             Some("pushed"),
         );
         sensitive.auto_approved_sensitive = true;
-        let (commands, _) = paint_tool_calls_with_run_open(vec![sensitive], 0);
+        let paint_open = |calls: Vec<ToolCall>, app: &AppContext| {
+            let key = run_key(&calls, 0);
+            let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, Vec::new())
+                .with_tool_calls(calls)
+                .with_tool_fold(Rc::new(RefCell::new(HashMap::from([(
+                    key,
+                    ToolDisplayMode::Expanded,
+                )]))))
+                .with_animations(false);
+            paint_bubble_at(&mut bubble, app, 400.0)
+        };
+        let commands = paint_open(vec![sensitive], &app);
         let shield = commands
             .iter()
             .find_map(|command| match command {
@@ -4573,7 +4584,7 @@ fn a_sensitive_auto_run_shows_a_shield_after_the_action_text() {
             ToolCallStatus::Finished,
             Some("ok"),
         );
-        let (normal, _) = paint_tool_calls_with_run_open(vec![ordinary], 0);
+        let normal = paint_open(vec![ordinary], &app);
         assert!(
             !normal.iter().any(|command| matches!(
                 command,

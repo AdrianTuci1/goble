@@ -445,7 +445,7 @@ fn main() -> anyhow::Result<()> {
         let (messages, folds, status) = failed_scene();
         render(
             "failed-chevron",
-            &mut view(messages.clone(), folds.clone(), status, true),
+            &mut view(messages.clone(), folds.clone(), status.clone(), true),
             920.0,
             420.0,
         )?;
